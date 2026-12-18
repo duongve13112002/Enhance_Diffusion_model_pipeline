@@ -90,7 +90,10 @@ from .csv_glossary import (
     load_configured_glossary,
 )
 from .deterministic_composite import (
+    DILATION_BELOW_FEATHER_MESSAGE,
     MAX_PNG_COMPRESS_LEVEL,
+    MaskDilationOperation,
+    dilation_inside_feather,
 )
 from .embedding_families import (
     EMBEDDING_IMAGE_MEDIA_TYPES,
@@ -8758,7 +8761,13 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     ``mask_dilation_scope`` (decision 973) selects whether ``mask_dilation_px`` applies to
     ``all`` edits or ``remove_only`` (pure ``REMOVE`` edits without forbidden region kinds,
     ``COUNT`` selections, active layout/relation envelopes, or ``object_fit``; other edits run
-    with effective dilation 0); ``remove_only`` requires ``deterministic_composite``.
+    with effective dilation 0); a selective scope requires ``deterministic_composite``.
+    Decision 1004 adds a non-empty, duplicate-free list of edit operation kinds (for example
+    ``[remove, replace, attribute]``): the plan is dilated only when every edit's operation is
+    listed, under the same region, count, envelope and ``object_fit`` exclusions as
+    ``remove_only`` (``remove_only`` is the list ``[remove]``). A selective scope with a
+    nonzero ``mask_dilation_px`` needs ``mask_dilation_px >= inner_feather_px``: a narrower band
+    leaves the seam ramp on the old object edge and keeps its colour in the composite.
     ``restore_resample`` is required (R-255). A non-default value requires
     ``deterministic_composite``.
     """
@@ -8773,8 +8782,15 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     restore_resample: Literal["bilinear", "bicubic", "lanczos"] | None
     source_resample: Literal["bilinear", "bicubic", "lanczos"] | None
     mask_dilation_px: StrictInt = Field(ge=0)
-    mask_dilation_scope: Literal["all", "remove_only"]
+    mask_dilation_scope: Literal["all", "remove_only"] | tuple[MaskDilationOperation, ...]
     max_resolution: StrictInt | None = Field(ge=1)
+
+    @field_validator("mask_dilation_scope")
+    @classmethod
+    def validate_mask_dilation_scope(cls, value: str | tuple[str, ...]) -> str | tuple[str, ...]:
+        if isinstance(value, tuple) and (not value or len(set(value)) != len(value)):
+            raise ValueError("mask_dilation_scope operation list must be non-empty and unique")
+        return value
 
     @model_validator(mode="after")
     def validate_strategy_settings(self) -> CorrectionPreservationSettings:
@@ -8795,8 +8811,11 @@ class CorrectionPreservationSettings(FrozenConfigModel):
                 "mask_dilation_px and max_resolution require deterministic_composite, which "
                 "restores source pixels outside the mask"
             )
-        if self.strategy == "native_only" and self.mask_dilation_scope == "remove_only":
-            raise ValueError("mask_dilation_scope remove_only requires deterministic_composite")
+        if self.strategy == "native_only" and self.mask_dilation_scope != "all":
+            raise ValueError(
+                "a selective mask_dilation_scope (remove_only or an operation list) requires "
+                "deterministic_composite"
+            )
         if self.strategy == "deterministic_composite" and any(
             item is None for item in composite_values
         ):
@@ -8804,6 +8823,10 @@ class CorrectionPreservationSettings(FrozenConfigModel):
                 "deterministic_composite requires inner_feather_px, compression, the feather "
                 "pass bound, candidate_color_metadata, restore_resample and source_resample"
             )
+        if self.inner_feather_px is not None and dilation_inside_feather(
+            self.mask_dilation_scope, self.mask_dilation_px, self.inner_feather_px
+        ):
+            raise ValueError(DILATION_BELOW_FEATHER_MESSAGE)
         return self
 
 

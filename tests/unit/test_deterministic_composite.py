@@ -18,6 +18,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from PIL import Image, ImageChops
 
+from image_correction.audit_plan import EditOperationKind
 from image_correction.deterministic_composite import (
     COMPOSITE_PRECALL_REFUSALS,
     NATIVE_ONLY_PRESERVATION,
@@ -953,6 +954,215 @@ def test_effective_mask_dilation_px_and_strategy_scoping() -> None:
             )
             == 16
         ), label
+
+
+def _scope_plan(
+    operations: tuple[object, ...],
+    *,
+    kind: object | None = None,
+    selection: object | None = None,
+) -> object:
+    from image_correction.audit_plan import (
+        AuditPlan,
+        EditOperation,
+        RegionKind,
+        RegionProposal,
+        RegionSelection,
+    )
+
+    region = RegionProposal.model_construct(
+        id="r1",
+        kind=RegionKind.EXISTING if kind is None else kind,
+        selection=RegionSelection.ROI if selection is None else selection,
+    )
+    edits = tuple(
+        EditOperation.model_construct(id=f"ed-{index}", operation=operation)
+        for index, operation in enumerate(operations)
+    )
+    return AuditPlan.model_construct(regions=(region,), edits=edits)
+
+
+def test_mask_dilation_operation_literal_matches_the_planner_operation_kinds() -> None:
+    from typing import get_args
+
+    from image_correction.audit_plan import EditOperationKind
+    from image_correction.deterministic_composite import MaskDilationOperation
+
+    assert set(get_args(MaskDilationOperation)) == {kind.value for kind in EditOperationKind}
+
+
+def test_operation_list_scope_validates_and_keeps_feather_inside_the_grown_band() -> None:
+    from image_correction.audit_plan import EditOperationKind
+
+    scope = (EditOperationKind.REMOVE, EditOperationKind.REPLACE, EditOperationKind.ATTRIBUTE)
+    listed = replace(_strategy(12), mask_dilation_px=16, mask_dilation_scope=scope)
+    assert listed.mask_dilation_scope == scope
+    # The band may equal the ramp; a wider ramp than band keeps the old edge colour.
+    replace(listed, mask_dilation_px=12)
+    for bad_px in (1, 11):
+        with pytest.raises(ValueError, match="mask_dilation_px >= inner_feather_px"):
+            replace(listed, mask_dilation_px=bad_px)
+        with pytest.raises(ValueError, match="mask_dilation_px >= inner_feather_px"):
+            replace(listed, mask_dilation_px=bad_px, mask_dilation_scope="remove_only")
+    # ``all`` and a zero dilation never opt in to growing the support, so they are exempt.
+    replace(listed, mask_dilation_px=4, mask_dilation_scope="all")
+    replace(listed, mask_dilation_px=0)
+    for bad_scope in (
+        (),
+        (EditOperationKind.REMOVE, EditOperationKind.REMOVE),
+        ("remove",),
+        (EditOperationKind.REMOVE, "replace"),
+    ):
+        with pytest.raises(ValueError, match="composite mask dilation scope"):
+            replace(_strategy(), mask_dilation_scope=bad_scope)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="native_only preservation"):
+        replace(NATIVE_ONLY_PRESERVATION, mask_dilation_scope=scope)
+
+
+def test_operation_list_scope_selects_which_edit_kinds_get_dilation() -> None:
+    from types import SimpleNamespace
+
+    from image_correction.audit_plan import EditOperationKind as Op
+    from image_correction.audit_plan import RegionKind, RegionSelection
+    from image_correction.deterministic_composite import (
+        effective_mask_dilation_px,
+        effective_preservation_strategy,
+    )
+
+    selective = replace(
+        _strategy(12),
+        mask_dilation_px=16,
+        mask_dilation_scope=(Op.REMOVE, Op.REPLACE, Op.ATTRIBUTE),
+    )
+    for label, plan in (
+        ("remove", _scope_plan((Op.REMOVE,))),
+        ("replace", _scope_plan((Op.REPLACE,))),
+        ("attribute", _scope_plan((Op.ATTRIBUTE,))),
+        ("mixed listed", _scope_plan((Op.REMOVE, Op.ATTRIBUTE, Op.REPLACE))),
+    ):
+        assert effective_mask_dilation_px(selective, plan) == 16, label
+        assert effective_preservation_strategy(selective, plan) is selective, label
+    # An operation outside the list (ADD here) keeps the whole plan at zero growth.
+    for label, plan in (
+        ("add", _scope_plan((Op.ADD,))),
+        ("add beside a listed kind", _scope_plan((Op.REMOVE, Op.ADD))),
+        ("global", _scope_plan((Op.GLOBAL,))),
+        ("no edits", _scope_plan(())),
+    ):
+        assert effective_mask_dilation_px(selective, plan) == 0, label
+        assert effective_preservation_strategy(selective, plan).mask_dilation_px == 0, label
+    # The region, count, envelope and object_fit exclusions still apply to a listed kind.
+    for label, plan, evidence, object_fit_active in (
+        (
+            "placement",
+            _scope_plan((Op.REPLACE,), kind=RegionKind.PLACEMENT, selection=RegionSelection.ONE),
+            None,
+            False,
+        ),
+        ("count", _scope_plan((Op.REMOVE,), selection=RegionSelection.COUNT), None, False),
+        ("object_fit", _scope_plan((Op.REPLACE,)), None, True),
+        (
+            "support envelope",
+            _scope_plan((Op.ATTRIBUTE,)),
+            SimpleNamespace(support_envelopes=(object(),)),
+            False,
+        ),
+    ):
+        assert (
+            effective_mask_dilation_px(
+                selective, plan, evidence, object_fit_active=object_fit_active
+            )
+            == 0
+        ), label
+    # ``remove_only`` is the one-element list ``(REMOVE,)``.
+    remove_only = replace(selective, mask_dilation_scope="remove_only")
+    remove_list = replace(selective, mask_dilation_scope=(Op.REMOVE,))
+    for operations in ((Op.REMOVE,), (Op.REPLACE,), (Op.REMOVE, Op.ATTRIBUTE), (Op.ADD,)):
+        plan = _scope_plan(operations)
+        assert effective_mask_dilation_px(remove_only, plan) == effective_mask_dilation_px(
+            remove_list, plan
+        )
+    # ``all`` still dilates everything, ADD included.
+    assert (
+        effective_mask_dilation_px(
+            replace(selective, mask_dilation_scope="all"), _scope_plan((Op.ADD,))
+        )
+        == 16
+    )
+
+
+@given(
+    scope=st.sets(st.sampled_from(sorted(EditOperationKind)), min_size=1),
+    operations=st.lists(st.sampled_from(sorted(EditOperationKind)), min_size=1, max_size=4),
+)
+def test_operation_list_scope_dilates_exactly_when_every_edit_is_listed(
+    scope: set[object], operations: list[object]
+) -> None:
+    from image_correction.deterministic_composite import effective_mask_dilation_px
+
+    strategy = replace(
+        _strategy(12),
+        mask_dilation_px=16,
+        mask_dilation_scope=tuple(sorted(scope)),  # type: ignore[type-var]
+    )
+    expected = 16 if all(operation in scope for operation in operations) else 0
+    assert effective_mask_dilation_px(strategy, _scope_plan(tuple(operations))) == expected  # type: ignore[arg-type]
+
+
+def test_dilated_support_leaves_no_source_edge_in_the_old_object_and_keeps_outside_exact() -> None:
+    from image_correction.audit_plan import EditOperationKind as Op
+    from image_correction.deterministic_composite import dilate_mask
+
+    width, height = 80, 60
+    source = _encode(_noise(1, size=(width, height)))
+    candidate = _encode(_noise(2, size=(width, height)))
+    reviewed_box = (30, 20, 50, 40)
+    reviewed = Image.new("L", (width, height), 0)
+    reviewed.paste(255, reviewed_box)
+    reviewed_png = _encode(reviewed)
+    dilated = dilate_mask(reviewed, 16)
+    dilated_png = _encode(dilated)
+    base = replace(
+        _strategy(12),
+        max_image_pixels=width * height,
+        mask_dilation_px=16,
+        mask_dilation_scope=(Op.REPLACE, Op.ATTRIBUTE),
+    )
+
+    def run(strategy: PreservationStrategy, mask_png: bytes, reviewed_png: bytes | None):  # type: ignore[no-untyped-def]
+        inputs = CompositeInputs(
+            source_bytes=source,
+            raw_candidate_bytes=candidate,
+            support_mask_png=mask_png,
+            expected_source_sha256=hashlib.sha256(source).hexdigest(),
+            expected_raw_candidate_sha256=hashlib.sha256(candidate).hexdigest(),
+            expected_support_mask_sha256=hashlib.sha256(mask_png).hexdigest(),
+            reviewed_support_mask_png=reviewed_png,
+        )
+        return deterministic_composite(inputs, strategy)
+
+    source_image, candidate_image = _rgba(source), _rgba(candidate)
+    undilated = run(replace(base, mask_dilation_px=0), reviewed_png, None)
+    final_undilated = _rgba(undilated.final_png)
+    # Without growth the ramp keeps most of the old object at the reviewed edge (the defect).
+    edge = (reviewed_box[0], 30)
+    assert final_undilated.getpixel(edge) != candidate_image.getpixel(edge)
+
+    grown = run(base, dilated_png, reviewed_png)
+    final_grown = _rgba(grown.final_png)
+    # With the band >= the ramp, every pixel of the old object is the candidate's.
+    for x in range(reviewed_box[0], reviewed_box[2]):
+        for y in range(reviewed_box[1], reviewed_box[3]):
+            assert final_grown.getpixel((x, y)) == candidate_image.getpixel((x, y)), (x, y)
+    # Outside the grown support the source is bit-exact, and the report says so.
+    assert grown.provenance.outside_mismatch_pixels == 0
+    assert grown.provenance.core_mismatch_pixels == 0
+    assert grown.provenance.dilation_band_pixels > 0
+    grown_box = (14, 4, 66, 56)
+    for x in range(width):
+        for y in range(height):
+            if not (grown_box[0] <= x < grown_box[2] and grown_box[1] <= y < grown_box[3]):
+                assert final_grown.getpixel((x, y)) == source_image.getpixel((x, y)), (x, y)
 
 
 def test_plan_sent_edit_clips_dilated_mask_against_protected_masks() -> None:

@@ -2862,9 +2862,66 @@ def test_correction_preservation_mask_dilation_scope_override_and_refusals() -> 
     native_payload["correction"]["preservation"]["flux2-klein-images-edit"][
         "mask_dilation_scope"
     ] = "remove_only"
-    with pytest.raises(
-        ValueError, match="mask_dilation_scope remove_only requires deterministic_composite"
-    ):
+    with pytest.raises(ValueError, match="selective mask_dilation_scope"):
+        RuntimeSettings.model_validate(native_payload)
+
+
+def test_correction_preservation_mask_dilation_scope_operation_list_override_and_refusals() -> None:
+    """Decision 1004: the scope may name the edit operation kinds that get dilation."""
+
+    from image_correction.audit_plan import EditOperationKind
+    from image_correction.config import runtime_settings_identity_payload
+    from image_correction.correction_composition import preservation_strategy_from_settings
+
+    def payload_with(scope: object, *, dilation: int = 16, feather: int = 12) -> dict[str, Any]:
+        payload = _profile_payload("configs/dev.yaml")
+        block = payload["correction"]["preservation"]["sdxl-images-edit"]
+        block["mask_dilation_px"] = dilation
+        block["inner_feather_px"] = feather
+        block["max_feather_pixel_passes"] = 1 << 40
+        block["mask_dilation_scope"] = scope
+        return payload
+
+    listed = RuntimeSettings.model_validate(payload_with(["remove", "replace", "attribute"]))
+    assert listed.correction is not None
+    block = listed.correction.preservation["sdxl-images-edit"]
+    assert block.mask_dilation_scope == ("remove", "replace", "attribute")
+    strategy = preservation_strategy_from_settings(
+        block, max_final_bytes=1 << 20, max_image_pixels=1 << 20
+    )
+    assert strategy.mask_dilation_scope == (
+        EditOperationKind.REMOVE,
+        EditOperationKind.REPLACE,
+        EditOperationKind.ATTRIBUTE,
+    )
+    identity = runtime_settings_identity_payload(listed)["correction"]["preservation"]
+    assert identity["sdxl-images-edit"]["mask_dilation_scope"] == [
+        "remove",
+        "replace",
+        "attribute",
+    ]
+    # A different operation list is a different profile identity; ``all`` stays omitted.
+    other = RuntimeSettings.model_validate(payload_with(["remove"]))
+    assert runtime_settings_identity_payload(other) != runtime_settings_identity_payload(listed)
+    # The band may equal the ramp.
+    RuntimeSettings.model_validate(payload_with(["replace"], dilation=12, feather=12))
+
+    # Empty, duplicate, unknown, wrong-case, nested and count-removal entries are all refused.
+    for bad in ([], ["remove", "remove"], ["remove", "paint"], ["REMOVE"], [["remove"]], ["count"]):
+        with pytest.raises(ValueError, match="mask_dilation_scope"):
+            RuntimeSettings.model_validate(payload_with(bad))
+    with pytest.raises(ValueError, match="mask_dilation_px >= inner_feather_px"):
+        RuntimeSettings.model_validate(payload_with(["replace"], dilation=8, feather=12))
+    with pytest.raises(ValueError, match="mask_dilation_px >= inner_feather_px"):
+        RuntimeSettings.model_validate(payload_with("remove_only", dilation=8, feather=12))
+    # ``all`` keeps its identity and is exempt from the band rule.
+    RuntimeSettings.model_validate(payload_with("all", dilation=8, feather=12))
+
+    native_payload = _profile_payload("configs/dev.yaml")
+    native_payload["correction"]["preservation"]["flux2-klein-images-edit"][
+        "mask_dilation_scope"
+    ] = ["remove"]
+    with pytest.raises(ValueError, match="selective mask_dilation_scope"):
         RuntimeSettings.model_validate(native_payload)
 
 

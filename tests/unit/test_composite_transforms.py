@@ -1943,6 +1943,69 @@ def test_remove_only_scope_dilates_pure_remove_roi_clipped_to_user_mask() -> Non
     assert prov.outside_mismatch_pixels == 0
 
 
+def test_operation_list_scope_dilates_replace_with_feather_and_keeps_outside_exact() -> None:
+    """Decision 1004: a listed REPLACE grows the support by the band that holds the ramp."""
+
+    import io
+    from dataclasses import replace as _replace
+
+    from PIL import Image
+
+    from image_correction.audit_plan import EditOperationKind
+    from image_correction.correction_pipeline import PipelineStatus
+
+    request, sam, caps, width, height, _ = _build_scoped_pipeline_request(mode="replace")
+    strategy = _replace(
+        _strategy(dilation=16, feather=12),
+        max_image_pixels=width * height,
+        max_feather_pixel_passes=(12 + 2 * 16) * width * height,
+        mask_dilation_scope=(EditOperationKind.REMOVE, EditOperationKind.REPLACE),
+    )
+    _work, result, sent_masks = _run_scoped_pipeline(
+        request, sam, caps, width=width, height=height, strategy=strategy
+    )
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    assert len(sent_masks) == 1
+    with Image.open(io.BytesIO(sent_masks[0])) as sent_img:
+        # The SAM box (64, 36, 96, 60) grows by 16 px on every side.
+        assert sent_img.getbbox() == (48, 20, 112, 76)
+    assert result.composite is not None
+    prov = result.composite.provenance
+    assert prov.mask_dilation_px == 16
+    assert prov.inner_feather_px == 12
+    assert prov.dilation_band_pixels > 0
+    assert prov.outside_mismatch_pixels == 0
+    assert prov.core_mismatch_pixels == 0
+
+
+@pytest.mark.parametrize("mode", ["replace", "mixed", "placement"])
+def test_operation_list_scope_without_the_edit_kind_keeps_zero_dilation(mode: str) -> None:
+    from dataclasses import replace as _replace
+
+    from image_correction.audit_plan import EditOperationKind
+    from image_correction.correction_pipeline import PipelineStatus
+
+    request, sam, caps, width, height, _ = _build_scoped_pipeline_request(mode=mode)
+    # ADD and ATTRIBUTE are listed, REPLACE is not: no plan here is dilated. A pass budget that
+    # covers the feather only would refuse any growth before the composite pre-call.
+    strategy = _replace(
+        _strategy(dilation=16, feather=12),
+        max_image_pixels=width * height,
+        max_feather_pixel_passes=12 * width * height,
+        mask_dilation_scope=(EditOperationKind.ADD, EditOperationKind.ATTRIBUTE),
+    )
+    work, result, sent_masks = _run_scoped_pipeline(
+        request, sam, caps, width=width, height=height, strategy=strategy
+    )
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    assert sent_masks[0] == work.diagnostic_support_mask_png
+    assert result.composite is not None
+    prov = result.composite.provenance
+    assert prov.mask_dilation_px == 0
+    assert prov.reviewed_support_mask_sha256 is None
+    assert prov.dilation_band_pixels == 0
+
+
 @pytest.mark.parametrize("mode", ["replace", "mixed", "placement"])
 def test_remove_only_scope_downgrades_non_remove_edits_to_zero_dilation(mode: str) -> None:
     from dataclasses import replace as _replace

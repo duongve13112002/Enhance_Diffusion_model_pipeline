@@ -60,6 +60,14 @@ RESTORE_RESAMPLE_FILTERS: dict[str, Image.Resampling] = {
     "bicubic": Image.Resampling.BICUBIC,
     "lanczos": Image.Resampling.LANCZOS,
 }
+# Edit operation kinds a profile may select for mask dilation (protocol-bound: the planner's
+# ``EditOperationKind`` wire values; a test pins the two lists together).
+MaskDilationOperation = Literal[
+    "attribute", "add", "remove", "replace", "reshape_pose", "interaction", "relation", "global"
+]
+# ``all`` dilates every edit; ``remove_only`` is the decision 973 shorthand for ``("remove",)``;
+# a non-empty tuple of operation kinds dilates only a plan whose every edit is one of them.
+MaskDilationScope = Literal["all", "remove_only"] | tuple[EditOperationKind, ...]
 # EXIF orientation tag (protocol-bound, EXIF 2.32 table 4).
 # Only these decoded modes map to RGBA8 without an interpretation choice (safety-bound).
 _CANONICAL_MODES = frozenset({"RGB", "RGBA"})
@@ -124,12 +132,21 @@ class PreservationStrategy:
     max_resolution: int | None
     # Decision 973: ``all`` dilates every edit; ``remove_only`` dilates only pure REMOVE
     # edits without forbidden region kinds, COUNT selections, active envelopes, or object_fit.
-    mask_dilation_scope: Literal["all", "remove_only"]
+    # Decision 1004: a tuple of operation kinds generalises ``remove_only`` to any set of kinds.
+    mask_dilation_scope: MaskDilationScope
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, PreservationStrategyName):
             raise TypeError("preservation strategy name is invalid")
-        if self.mask_dilation_scope not in {"all", "remove_only"}:
+        scope = self.mask_dilation_scope
+        if isinstance(scope, tuple):
+            if (
+                not scope
+                or len(set(scope)) != len(scope)
+                or not all(isinstance(kind, EditOperationKind) for kind in scope)
+            ):
+                raise ValueError("composite mask dilation scope is invalid")
+        elif scope not in {"all", "remove_only"}:
             raise ValueError("composite mask dilation scope is invalid")
         values = (
             self.inner_feather_px,
@@ -152,7 +169,7 @@ class PreservationStrategy:
                 or self.source_resample is not None
                 or self.mask_dilation_px
                 or self.max_resolution is not None
-                or self.mask_dilation_scope == "remove_only"
+                or self.mask_dilation_scope != "all"
             ):
                 raise ValueError("native_only preservation takes no composite settings")
             return
@@ -177,6 +194,10 @@ class PreservationStrategy:
             raise ValueError("composite byte and pixel bounds must be positive")
         if self.max_feather_pixel_passes < 0:
             raise ValueError("composite feather pass budget cannot be negative")
+        if dilation_inside_feather(
+            self.mask_dilation_scope, self.mask_dilation_px, self.inner_feather_px
+        ):
+            raise ValueError(DILATION_BELOW_FEATHER_MESSAGE)
 
     @property
     def is_composite(self) -> bool:
@@ -202,6 +223,34 @@ NATIVE_ONLY_PRESERVATION = PreservationStrategy(
 _DILATION_FORBIDDEN_REGION_KINDS = frozenset(
     {RegionKind.PLACEMENT, RegionKind.GLOBAL, RegionKind.EDITOR_PLACED}
 )
+DILATION_BELOW_FEATHER_MESSAGE = (
+    "a selective mask_dilation_scope needs mask_dilation_px >= inner_feather_px, so the seam "
+    "ramp lies inside the grown band and not on the old object edge"
+)
+
+
+def dilation_inside_feather(
+    scope: str | tuple[str, ...], dilation_px: int, feather_px: int
+) -> bool:
+    """Whether a selective scope grows the support by less than the seam ramp is wide.
+
+    The ramp keeps ``1 - min(d, f + 1) / (f + 1)`` of the source at inside-distance ``d``; a band
+    narrower than the ramp leaves the old edge colour in the composite (decision 1004). ``all``
+    and a zero dilation are exempt: they never opt in to growing the support.
+    """
+
+    return scope != "all" and 0 < dilation_px < feather_px
+
+
+def dilation_scope_operations(scope: MaskDilationScope) -> frozenset[EditOperationKind] | None:
+    """Return the operation kinds ``scope`` dilates, or ``None`` for ``all``."""
+
+    if scope == "all":
+        return None
+    if scope == "remove_only":
+        return frozenset({EditOperationKind.REMOVE})
+    assert isinstance(scope, tuple)
+    return frozenset(scope)
 
 
 def effective_mask_dilation_px(
@@ -213,19 +262,17 @@ def effective_mask_dilation_px(
 ) -> int:
     """Return the active ``mask_dilation_px`` for ``plan`` under ``strategy.mask_dilation_scope``.
 
-    ``all`` returns ``strategy.mask_dilation_px`` unchanged. ``remove_only`` applies
-    ``strategy.mask_dilation_px`` only when every edit is ``REMOVE``, no region uses
-    ``PLACEMENT``, ``GLOBAL``, ``EDITOR_PLACED``, or ``COUNT``, and no plural/relation
-    envelope or ``object_fit`` is active; otherwise it returns ``0``.
+    ``all`` returns ``strategy.mask_dilation_px`` unchanged. A selective scope (``remove_only``
+    or a tuple of operation kinds, decision 1004) applies it only when every edit's operation
+    is one of the scope's kinds, no region uses ``PLACEMENT``, ``GLOBAL``, ``EDITOR_PLACED``,
+    or ``COUNT``, and no plural/relation envelope or ``object_fit`` is active; otherwise it
+    returns ``0``.
     """
 
-    if strategy.mask_dilation_scope == "all" or strategy.mask_dilation_px == 0:
+    kinds = dilation_scope_operations(strategy.mask_dilation_scope)
+    if kinds is None or strategy.mask_dilation_px == 0:
         return strategy.mask_dilation_px
-    if (
-        plan is None
-        or not plan.edits
-        or not all(edit.operation is EditOperationKind.REMOVE for edit in plan.edits)
-    ):
+    if plan is None or not plan.edits or not all(edit.operation in kinds for edit in plan.edits):
         return 0
     if any(region.kind in _DILATION_FORBIDDEN_REGION_KINDS for region in plan.regions):
         return 0
@@ -1662,6 +1709,7 @@ __all__ = [
     "CANDIDATE_ROUTE_UNSUPPORTED",
     "COMPOSITE_PRECALL_REFUSALS",
     "COMPOSITE_PROVENANCE_SCHEMA",
+    "DILATION_BELOW_FEATHER_MESSAGE",
     "MAX_PNG_COMPRESS_LEVEL",
     "NATIVE_ONLY_PRESERVATION",
     "RESTORE_RESAMPLE_FILTERS",
@@ -1677,6 +1725,8 @@ __all__ = [
     "CompositeProvenance",
     "CompositeRefusalError",
     "CompositeResize",
+    "MaskDilationOperation",
+    "MaskDilationScope",
     "PreservationStrategy",
     "PreservationStrategyName",
     "RestoreResample",
@@ -1688,6 +1738,8 @@ __all__ = [
     "decode_support_mask",
     "deterministic_composite",
     "dilate_mask",
+    "dilation_inside_feather",
+    "dilation_scope_operations",
     "downscaled_png",
     "effective_mask_dilation_px",
     "effective_preservation_strategy",

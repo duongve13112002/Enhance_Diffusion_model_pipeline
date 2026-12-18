@@ -2238,9 +2238,23 @@
   },
   {
    "file": "src/image_correction/deterministic_composite.py",
+   "name": "MaskDilationOperation",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/deterministic_composite.py",
+   "name": "MaskDilationScope",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/deterministic_composite.py",
    "name": "__all__",
    "class": "protocol-bound",
-   "entries": 16,
+   "entries": 18,
    "reason": "Export list or display label; no user-language matching."
   },
   {
