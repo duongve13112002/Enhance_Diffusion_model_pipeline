@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from image_correction.contracts import PromptEvidenceIdentity
-from image_correction.prompt_segments import DECLARED_KIND_KEYS
+from image_correction.prompt_segments import declared_kind_keys
 from image_correction.prompts import (
     ATOMIC_TAG_PATTERN,
     TAG_DELIMITER_PATTERN,
@@ -81,4 +81,4 @@ def _is_recognized_typed_tag(segment: str) -> bool:
     if separator is None:
         return False
     kind_text, value = segment.split(separator, 1)
-    return kind_text.strip().casefold() in DECLARED_KIND_KEYS and bool(value.strip())
+    return kind_text.strip().casefold() in declared_kind_keys() and bool(value.strip())

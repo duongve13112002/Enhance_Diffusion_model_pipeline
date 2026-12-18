@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import importlib.metadata
 import json
@@ -106,6 +107,10 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         scope.__exit__(*sys.exc_info())
         raise
     _FIXTURE_ROOT_SCOPES.append(scope)
+    # Test modules may segment prompts at import time, before any fixture runs.
+    from image_correction import prompt_segments
+
+    prompt_segments.bind_declared_kind_keys(_committed_declared_kind_keys())
 
 
 def pytest_runtest_logstart(nodeid: str, location: object) -> None:
@@ -116,6 +121,34 @@ def pytest_runtest_logstart(nodeid: str, location: object) -> None:
 def pytest_runtest_logfinish(nodeid: str, location: object) -> None:
     for heartbeat in _HEARTBEAT:
         heartbeat.test_finished()
+
+
+@functools.lru_cache(maxsize=1)
+def _committed_declared_kind_keys() -> dict[str, str]:
+    """The committed profile's ``correction.declared_kind_keys`` (the one table, never a copy)."""
+    import yaml
+
+    text = (REPOSITORY_ROOT / "configs" / "dev.yaml").read_text(encoding="utf-8")
+    keys = yaml.safe_load(text)["correction"]["declared_kind_keys"]
+    assert isinstance(keys, dict)
+    return keys
+
+
+@pytest.fixture(autouse=True)
+def declared_kind_keys_are_bound() -> Generator[None, None, None]:
+    """Prompt segmentation reads the profile's key map, bound when a profile loads (decision 589).
+
+    Unit tests build envelopes without loading a profile, so bind the committed map before each
+    test and restore the previous binding after it (a test that loads another profile or unbinds
+    it never leaks into the next one).
+    """
+
+    from image_correction import prompt_segments
+
+    previous = prompt_segments._declared_kind_keys
+    prompt_segments.bind_declared_kind_keys(_committed_declared_kind_keys())
+    yield
+    prompt_segments._declared_kind_keys = previous
 
 
 @pytest.fixture(autouse=True)

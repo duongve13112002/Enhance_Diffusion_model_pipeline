@@ -1780,6 +1780,7 @@ def _assemble(
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         min_host_contact_fraction=contact,
         placement_authority=_support_placement_authority(request),
+        host_contact_base_fraction=1.0,
     )
 
 
@@ -1789,6 +1790,7 @@ def test_hosted_addition_still_refuses_without_exact_placement_authority() -> No
         request,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         min_host_contact_fraction=DEV_HOST_CONTACT,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.UNSUPPORTED
     assert work.support_reason_code == "placement_not_permitted"
@@ -1888,6 +1890,7 @@ def test_hosted_placement_with_an_all_host_and_no_frozen_preview_refuses_before_
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         min_host_contact_fraction=DEV_HOST_CONTACT,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.NEEDS_REVIEW
     assert work.support_reason_code == "sam_frozen_preview_missing"
@@ -1916,6 +1919,7 @@ def test_reviewed_composer_passes_its_configured_host_contact() -> None:
             route_resolver=lambda _capabilities: None,
             sam_executor=SamExecutor((_mask((2, 3, 3, 4)),)),
             min_host_contact_fraction=contact,
+            host_contact_base_fraction=None,
         )
         request = _frozen_support_request(
             ON_TABLE, MaskTransport.NATIVE_MASK, (_mask((2, 3, 3, 4)),)

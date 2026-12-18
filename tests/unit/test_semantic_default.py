@@ -206,7 +206,7 @@ def test_global_permission_false_returns_precise_refusal() -> None:
         evidence=replace(support.evidence, policy_sha256=policy_sha256(denied)),
     )
     result = assemble_correction_pipeline_input(
-        support, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        support, preservation_strategy=NATIVE_ONLY_PRESERVATION, host_contact_base_fraction=1.0
     )
     assert result.support_reason_code == "global_edit_not_permitted"
 

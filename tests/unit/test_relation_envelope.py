@@ -517,6 +517,7 @@ def build_case(
         cancel_requested=lambda: False,
         monotonic=lambda: 0.0,
         min_host_contact_fraction=None,
+        host_contact_base_fraction=1.0,
     )
     assert isinstance(resolved, tuple), resolved
     masks, response = resolved
@@ -543,7 +544,9 @@ def base_case() -> Case:
 
 
 def assemble(request: SupportAssemblyRequest, strategy: Any = NATIVE_ONLY_PRESERVATION) -> Any:
-    return assemble_correction_pipeline_input(request, preservation_strategy=strategy)
+    return assemble_correction_pipeline_input(
+        request, preservation_strategy=strategy, host_contact_base_fraction=1.0
+    )
 
 
 def with_approval(case: Case, **updates: Any) -> SupportAssemblyRequest:
@@ -2845,13 +2848,15 @@ def test_envelope_dilation_scope_admits_remove_only_and_refuses_all() -> None:
     remove_only = replace(all_scope, mask_dilation_scope="remove_only")
 
     case = base_case()
-    refused_rel = assemble_correction_pipeline_input(case.request, preservation_strategy=all_scope)
+    refused_rel = assemble_correction_pipeline_input(
+        case.request, preservation_strategy=all_scope, host_contact_base_fraction=1.0
+    )
     assert (refused_rel.support_status, refused_rel.support_reason_code) == (
         SupportStatus.UNSUPPORTED,
         "relation_envelope_transform_unqualified",
     )
     admitted_rel = assemble_correction_pipeline_input(
-        case.request, preservation_strategy=remove_only
+        case.request, preservation_strategy=remove_only, host_contact_base_fraction=1.0
     )
     assert admitted_rel.support_status is SupportStatus.READY
     assert admitted_rel.support_reason_code is None
@@ -2860,14 +2865,20 @@ def test_envelope_dilation_scope_admits_remove_only_and_refuses_all() -> None:
         operation=EditOperationKind.INTERACTION
     )
     refused_plural = assemble_correction_pipeline_input(
-        plural_request, sam_executor=plural_sam, preservation_strategy=all_scope
+        plural_request,
+        sam_executor=plural_sam,
+        preservation_strategy=all_scope,
+        host_contact_base_fraction=1.0,
     )
     assert (refused_plural.support_status, refused_plural.support_reason_code) == (
         SupportStatus.UNSUPPORTED,
         "envelope_transform_unqualified",
     )
     admitted_plural = assemble_correction_pipeline_input(
-        plural_request, sam_executor=plural_sam, preservation_strategy=remove_only
+        plural_request,
+        sam_executor=plural_sam,
+        preservation_strategy=remove_only,
+        host_contact_base_fraction=1.0,
     )
     assert admitted_plural.support_status is SupportStatus.READY
     assert admitted_plural.support_reason_code is None

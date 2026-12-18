@@ -177,7 +177,17 @@ def test_counter_cli_forwards_the_explicit_nondefault_choices(monkeypatch):
     from scripts import wp13_qwen_live as runner
 
     seen = {}
-    plan, profile, token_counter = object(), object(), object()
+    plan, profile, token_counter = (
+        SimpleNamespace(base_profile="configs/dev.yaml"),
+        object(),
+        object(),
+    )
+
+    def bound(path, root):
+        # Labelled double of the profile loader: the probes segment prompts, so the base profile
+        # must be loaded (declared kind keys bound) before the first one is rendered.
+        assert "probes" not in seen
+        seen["bound"] = (path, Path(root).resolve())
 
     def artifact(root, path):
         seen["artifact"] = path
@@ -215,6 +225,9 @@ def test_counter_cli_forwards_the_explicit_nondefault_choices(monkeypatch):
         assert path == seen["artifact_out"]
         return token_counter
 
+    from image_correction import config as runtime_config
+
+    monkeypatch.setattr(runtime_config, "load_runtime_settings", bound)
     monkeypatch.setattr(counter, "counter_artifact", artifact)
     monkeypatch.setattr(runner, "load_run_plan", selected_plan)
     monkeypatch.setattr(lmf, "load_profile", selected_profile)
@@ -225,6 +238,7 @@ def test_counter_cli_forwards_the_explicit_nondefault_choices(monkeypatch):
     assert counter.main(_counter_arguments()) == 0
     assert seen["artifact"] == Path("scripts/double.gguf")
     assert seen["plan"] == "configs/nondefault-plan.json"
+    assert seen["bound"][0] == "configs/dev.yaml"
     assert seen["profile"].as_posix().endswith("/scripts/nondefault-experiment.yaml")
     assert seen["probes"] == [("synthetic probe A", plan), ("synthetic probe B", plan)]
     assert seen["server"] == "http://127.0.0.1:9876" and seen["timeout"] == 3.25

@@ -89,6 +89,7 @@ def assemble(support: Any) -> Any:
         _approved(support, executor),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
 
 

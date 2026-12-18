@@ -171,7 +171,9 @@ def count_request(
 
 
 def assemble(request: Any, strategy: Any = NATIVE_ONLY_PRESERVATION) -> Any:
-    return assemble_correction_pipeline_input(request, preservation_strategy=strategy)
+    return assemble_correction_pipeline_input(
+        request, preservation_strategy=strategy, host_contact_base_fraction=1.0
+    )
 
 
 def test_import_origin_is_the_worktree() -> None:

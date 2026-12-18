@@ -695,7 +695,10 @@ def test_future_sam_and_protection_evidence_cannot_widen_support(field):
     authorization = _bind(store, replace(authorization, support_request=support), raw)
     assert _slots(registry.resolve_authority(authorization)) == before
     result = assemble_correction_pipeline_input(
-        support, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        support,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert result.support_status is SupportStatus.NEEDS_REVIEW
     assert result.edit_request is None

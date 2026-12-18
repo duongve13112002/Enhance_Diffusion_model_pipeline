@@ -1,5 +1,8 @@
 import asyncio
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -31,6 +34,46 @@ def e2_project(tmp_path: Path) -> Path:
         copy.parent.mkdir(parents=True, exist_ok=True)
         copy.write_bytes((ROOT / relative).read_bytes())
     return tmp_path
+
+
+def test_e2_dry_run_binds_declared_kind_keys_without_the_test_bind(e2_project: Path) -> None:
+    """A fresh process has no conftest bind: ``main`` must load the profile before segmenting."""
+
+    scratch = e2_project / ".tmp" / "subprocess-dry-run"
+    scratch.parent.mkdir()
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), str(ROOT)]),
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "faulthandler",
+            "-m",
+            "scripts.r3_e2e.run_retag_e2",
+            "--project-root",
+            str(e2_project),
+            "--config",
+            str(runner.APPROVED_CONFIG),
+            "--runtime-profile",
+            "configs/dev.yaml",
+            "--output-dir",
+            str(scratch),
+            "--dry-run",
+        ],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=240,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    summary = json.loads((scratch / "summary.json").read_bytes())
+    assert summary["evidence"] == "offline_double" and summary["calls_sent"] == 0
 
 
 def test_e2_frozen_suite_and_offline_contrast(

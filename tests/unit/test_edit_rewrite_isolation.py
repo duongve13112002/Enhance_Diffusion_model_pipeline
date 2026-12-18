@@ -170,7 +170,10 @@ def test_refused_rewrite_leaves_compiled_instruction_byte_identical_to_base() ->
     executor = SamExecutor((_mask((1, 1, 5, 6)),))
     request = _approved(_request(editor_seed=7), executor)
     plain = assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     rewrite = RewrittenIntent(text="entity:cat", keep_pose=True, keep_layout=False)
     executor_again = SamExecutor((_mask((1, 1, 5, 6)),))
@@ -178,6 +181,7 @@ def test_refused_rewrite_leaves_compiled_instruction_byte_identical_to_base() ->
         replace(_approved(_request(editor_seed=7), executor_again), rewritten_intent=rewrite),
         sam_executor=executor_again,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
 
     assert plain.edit_request is not None and rewritten.edit_request is not None

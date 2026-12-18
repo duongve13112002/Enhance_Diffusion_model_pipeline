@@ -279,7 +279,10 @@ def build(
         capabilities=capabilities or request.capabilities,
     )
     return assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=strategy
+        request,
+        sam_executor=executor,
+        preservation_strategy=strategy,
+        host_contact_base_fraction=1.0,
     )
 
 
@@ -404,6 +407,7 @@ def test_unsupported_shapes_are_refused_by_name_never_skipped(label: str, reason
             replace(request, object_fit_settings=settings(2.0)),
             sam_executor=executor,
             preservation_strategy=NATIVE_ONLY_PRESERVATION,
+            host_contact_base_fraction=1.0,
         )
     else:
         request = _approved(with_operation(request, "replace"), executor)
@@ -417,6 +421,7 @@ def test_unsupported_shapes_are_refused_by_name_never_skipped(label: str, reason
             replace(request, object_fit_settings=settings(2.0), capabilities=capabilities),
             sam_executor=executor,
             preservation_strategy=strategy,
+            host_contact_base_fraction=1.0,
         )
     assert work.support_status is SupportStatus.UNSUPPORTED
     assert work.support_reason_code == reason

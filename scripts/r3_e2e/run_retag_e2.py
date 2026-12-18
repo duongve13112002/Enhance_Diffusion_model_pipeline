@@ -24,6 +24,7 @@ from image_correction.claude_requirement_provider import (
 )
 from image_correction.claude_runtime import verified_claude_runtime_revision
 from image_correction.claude_settings import ClaudeSettings, normalized_ledger_path
+from image_correction.config import load_runtime_settings
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.paths import ProjectPaths
 from image_correction.production_prompt_formats import build_verified_prompt_envelope
@@ -579,6 +580,9 @@ def main(argv: list[str] | None = None) -> int:
         profile, manifest = load_profile(root, args.config, live=args.live)
         directory = project_path(root, args.output_dir, area=Path("runs" if args.live else ".tmp"))
         settings = configured_claude(root, args.runtime_profile, profile)
+        # Segmenting the case prompts needs the profile's declared kind keys (decision 589). Only
+        # the normal loader binds them; the partial `claude` read above does not.
+        load_runtime_settings(project_path(root, args.runtime_profile, area=Path("configs")), root)
         prepare_cases(profile, manifest)
         if args.live:
             verified_claude_runtime_revision()

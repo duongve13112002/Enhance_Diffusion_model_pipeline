@@ -1538,7 +1538,9 @@ def test_reviewed_correction_composer_forwards_and_validates_host_contact_base_f
         capabilities=edit_request(reviewed_plan(edit_plan_payload())).capabilities,
     )
 
-    default_composer = ReviewedCorrectionComposer(route_resolver=lambda _cap: None)
+    default_composer = ReviewedCorrectionComposer(
+        route_resolver=lambda _cap: None, host_contact_base_fraction=None
+    )
     default_composer.region_drop(support_request)
     default_composer.compose("exec-default", support_request)
 

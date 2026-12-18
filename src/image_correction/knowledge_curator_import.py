@@ -131,7 +131,9 @@ CloudUse = Literal["denied", "granted"]
 _LICENSE_ID = re.compile(
     r"(?P<family>CC0)-1\.0|CC-BY(?P<sa>-SA)?-(?:4\.0|(?:2\.0|2\.5|3\.0)(?:-(?P<port>[A-Z]{2}))?)"
 )
-_REFUSED_LICENSE_MARKS = ("NC", "ND", "PDM", "PD", "PUBLICDOMAIN")
+# The licence marks a refusal names (``NC``, ``ND``, public-domain marks) are the profile's own
+# ``refused_license_marks`` (decision 589): they only word the message, the allowlist above gates.
+_LICENSE_MARK = re.compile(r"[A-Z]+")
 # Safety-bound: two-letter licence elements that are never a jurisdiction port (`CC-BY-3.0-NC` is
 # an NC licence, not a port). Unknown country codes remain a profile-author residual (review P3).
 _NON_PORT_SUFFIXES = frozenset({"NC", "ND", "PD", "SA", "BY"})
@@ -201,14 +203,16 @@ def _check_plain_filename(value: str) -> str:
     return value
 
 
-def _check_license_family(name: str, rule: LicenseRule) -> None:
-    """Only the R-230 families, with flags that agree with the family (fail closed)."""
+def _check_license_family(name: str, rule: LicenseRule, refused_marks: Sequence[str]) -> None:
+    """Only the R-230 families, with flags that agree with the family (fail closed).
+
+    ``refused_marks`` is the profile's ``refused_license_marks``; a refused id that carries one
+    is refused with that mark named, any other id outside the families without it.
+    """
 
     match = _LICENSE_ID.fullmatch(name)
     if match is None:
-        marks = [
-            mark for mark in _REFUSED_LICENSE_MARKS if mark in re.split(r"[^A-Z]+", name.upper())
-        ]
+        marks = [mark for mark in refused_marks if mark in re.split(r"[^A-Z]+", name.upper())]
         reason = f" ({marks[0]} licences are never allowed)" if marks else ""
         raise ValueError(
             f"licence {_short(name)!r} is outside the allowed CC0/CC BY/CC BY-SA set{reason}"
@@ -395,6 +399,10 @@ class CuratorImportProfile(_ProfileModel):
     # records (send_to_cloud DENIED, retention unstated). It is only a record-level grant: the
     # request still needs ``allow_cloud`` and the deployment its own cloud gates.
     cloud_use: CloudUse
+    # Required, no default (decision 589): the licence marks (upper-case letters) a refusal of a
+    # licence id outside the allowlist names, e.g. ``NC``. They word the message only; the
+    # ``licenses`` allowlist and the R-230 family check remain the gate. ``[]`` names none.
+    refused_license_marks: tuple[str, ...]
     licenses: dict[str, LicenseRule] = Field(min_length=1)
     max_publisher_name_characters: StrictInt = Field(gt=0)
     max_publisher_jurisdiction_characters: StrictInt = Field(gt=0)
@@ -445,14 +453,21 @@ class CuratorImportProfile(_ProfileModel):
             raise ValueError("the PIN file must be a direct child of .secrets/")
         return value
 
+    @field_validator("refused_license_marks")
+    @classmethod
+    def validate_refused_license_marks(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(value)) != len(value) or any(
+            _LICENSE_MARK.fullmatch(mark) is None for mark in value
+        ):
+            raise ValueError("refused_license_marks must be unique upper-case letter marks")
+        return value
+
     @field_validator("licenses")
     @classmethod
     def validate_licenses(cls, value: dict[str, LicenseRule]) -> dict[str, LicenseRule]:
         folded = [name.casefold() for name in value]
         if len(folded) != len(set(folded)) or any(not name.strip() for name in value):
             raise ValueError("licence identifiers must be non-empty and unique ignoring case")
-        for name, rule in value.items():
-            _check_license_family(name, rule)
         return value
 
     @field_validator("publishers")
@@ -464,6 +479,8 @@ class CuratorImportProfile(_ProfileModel):
 
     @model_validator(mode="after")
     def validate_consistency(self) -> CuratorImportProfile:
+        for name, rule in self.licenses.items():
+            _check_license_family(name, rule, self.refused_license_marks)
         self._validate_refused_identity_patterns()
         if len(self.source_title_template) > self.max_source_title_template_characters:
             raise ValueError("source_title_template exceeds max_source_title_template_characters")

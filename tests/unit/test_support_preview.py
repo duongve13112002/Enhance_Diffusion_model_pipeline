@@ -119,7 +119,10 @@ def frozen_request(*, masks=None, operation=EditOperationKind.ATTRIBUTE, **overr
 
 def assemble(request, executor=None):
     return assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
 
 
@@ -487,7 +490,9 @@ def test_composite_uses_envelope_gap_and_keeps_outside_pixels_exact():
 def test_secondary_composite_dilation_cannot_expand_approved_envelope():
     request, _, _ = frozen_request(operation=EditOperationKind.INTERACTION)
     work = assemble_correction_pipeline_input(
-        request, preservation_strategy=replace(_strategy(), mask_dilation_px=1)
+        request,
+        preservation_strategy=replace(_strategy(), mask_dilation_px=1),
+        host_contact_base_fraction=1.0,
     )
     assert work.support_reason_code == "envelope_transform_unqualified"
     assert work.edit_request is None

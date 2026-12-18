@@ -507,7 +507,9 @@ async def test_composed_reviewed_no_op_flows_through_the_correction_api() -> Non
         sam_timeout_seconds=120.0,
         sam_max_candidates=32,
     )
-    binding = ReviewedCorrectionComposer(route_resolver=lambda _capability: None).compose(
+    binding = ReviewedCorrectionComposer(
+        route_resolver=lambda _capability: None, host_contact_base_fraction=None
+    ).compose(
         "execution-composed-no-op",
         support_request,
     )

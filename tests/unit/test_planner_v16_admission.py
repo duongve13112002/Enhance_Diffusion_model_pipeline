@@ -303,6 +303,7 @@ async def test_v16_lowered_edit_keeps_selector_and_native_mask_admission(support
         _approved(request, sam),
         sam_executor=sam,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     if support == "inside":
         assert sam.calls == 1
@@ -523,6 +524,7 @@ def test_v16_source_selector_remove_mask_dilation_scope(
         _approved(request, sam),
         sam_executor=sam,
         preservation_strategy=strategy,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is expected_status
     assert work.support_reason_code == expected_reason

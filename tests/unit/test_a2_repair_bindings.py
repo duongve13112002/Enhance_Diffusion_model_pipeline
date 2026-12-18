@@ -31,7 +31,9 @@ def test_model_declared_entities_are_repair_obligations_too() -> None:
     text = "cat dog"
     first = wire([("cat", "entity", None), ("dog", "entity", None)])
     first["coverage_complete"] = False
-    obligations = _reply_obligations(env(text), json.dumps(first), max_response_bytes=1_048_576)
+    obligations = _reply_obligations(
+        env(text), json.dumps(first), max_response_bytes=1_048_576, wire_revision="v15"
+    )
     assert {item.kind for item in obligations} == {RequirementKind.ENTITY}
     repaired = build(text, [("cat", "entity", None)])
     unmet = _unmet_obligations(obligations, repaired.requirements)

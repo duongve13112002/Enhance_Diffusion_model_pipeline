@@ -164,7 +164,11 @@ def test_capability_loader_uses_shared_exact_evidence_verifier(monkeypatch) -> N
         settings=SimpleNamespace(
             editor=SimpleNamespace(
                 services={
-                    "sdxl": SimpleNamespace(model_id="sdxl-inpaint-0.1", backend="sdxl_inpainting")
+                    "sdxl": SimpleNamespace(
+                        model_id="sdxl-inpaint-0.1",
+                        backend="sdxl_inpainting",
+                        protocol="project_editor_v1",
+                    )
                 },
                 local=local,
             )
@@ -214,7 +218,11 @@ def test_capability_loader_rejects_oversized_exact_evidence(
         settings=SimpleNamespace(
             editor=SimpleNamespace(
                 services={
-                    "sdxl": SimpleNamespace(model_id="sdxl-inpaint-0.1", backend="sdxl_inpainting")
+                    "sdxl": SimpleNamespace(
+                        model_id="sdxl-inpaint-0.1",
+                        backend="sdxl_inpainting",
+                        protocol="project_editor_v1",
+                    )
                 },
                 local=local,
             )
@@ -241,7 +249,7 @@ def test_unknown_backend_refuses_without_sdxl_fallback(monkeypatch, backend: obj
         production_module, "_load_editor_capabilities", lambda *args: called.append(args)
     )
     resolved = _registry_resolved(
-        SimpleNamespace(model_id="sdxl-inpaint-0.1", backend=backend),
+        SimpleNamespace(model_id="sdxl-inpaint-0.1", backend=backend, protocol="project_editor_v1"),
         SimpleNamespace(service=object()),
     )
     with pytest.raises(CorrectionProductionError, match=EDITOR_BACKEND_ADAPTER_MISSING):
@@ -255,9 +263,27 @@ def test_absent_backend_attribute_refuses_instead_of_defaulting_to_sdxl(monkeypa
         production_module, "_load_editor_capabilities", lambda *args: called.append(args)
     )
     resolved = _registry_resolved(
-        SimpleNamespace(model_id="sdxl-inpaint-0.1"), SimpleNamespace(service=object())
+        SimpleNamespace(model_id="sdxl-inpaint-0.1", protocol="project_editor_v1"),
+        SimpleNamespace(service=object()),
     )
     with pytest.raises(CorrectionProductionError, match=EDITOR_BACKEND_ADAPTER_MISSING):
+        _load_route_capabilities(resolved, "route")  # type: ignore[arg-type]
+    assert called == []
+
+
+def test_absent_protocol_attribute_is_refused_instead_of_read_as_project_editor_v1(
+    monkeypatch,
+) -> None:
+    """F3 (decision 589): ``protocol`` is a required profile field, never defaulted in source."""
+    called: list[object] = []
+    monkeypatch.setattr(
+        production_module, "_load_editor_capabilities", lambda *args: called.append(args)
+    )
+    resolved = _registry_resolved(
+        SimpleNamespace(model_id="sdxl-inpaint-0.1", backend="sdxl_inpainting"),
+        SimpleNamespace(service=object()),
+    )
+    with pytest.raises(AttributeError, match="protocol"):
         _load_route_capabilities(resolved, "route")  # type: ignore[arg-type]
     assert called == []
 
@@ -295,7 +321,9 @@ def test_registry_dispatch_routes_each_backend_to_its_own_adapter(monkeypatch) -
     monkeypatch.setattr(production_module, "EDITOR_BACKEND_ADAPTERS", patched)
     for name in patched:
         resolved = _registry_resolved(
-            SimpleNamespace(model_id=_capabilities().model_id, backend=name),
+            SimpleNamespace(
+                model_id=_capabilities().model_id, backend=name, protocol="project_editor_v1"
+            ),
             SimpleNamespace(service=object()),
         )
         if name == "external":

@@ -50,6 +50,7 @@ def test_editor_placed_visual_pass_does_not_supply_active_text_scope() -> None:
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         placement_authority=editor_authority(request),
         text_plan_sha256=plan.sha256,
+        host_contact_base_fraction=1.0,
     )
     judge = ScriptedJudge(_answer("no_change"))
     doubles = Doubles(work)

@@ -193,6 +193,7 @@ def attempt_for(root: Path, operation: EditOperationKind, *, composite: bool) ->
         sam_executor=executor,
         preservation_strategy=_strategy() if composite else NATIVE_ONLY_PRESERVATION,
         placement_authority=stored.placement_authority,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status.value == "ready", work.support_reason_code
     assert work.auto_reference_assignments and prepared.use is not None
@@ -558,7 +559,10 @@ def test_the_accessor_refuses_missing_or_foreign_authority(tmp_path: Path) -> No
     replaced = Stored(tmp_path / "replace", replace_support, verdict="mismatch")
     routed, prepared = _prepare(replaced, replace_support, _resolved())
     work = assemble_correction_pipeline_input(
-        routed, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        routed,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.edit_request is not None
     copied = work.model_copy(

@@ -10258,6 +10258,11 @@ class CorrectionSettings(FrozenConfigModel):
     # for a plan inside the user's mask when every edit lies outside it. A deployment choice with
     # no source ceiling and no default; 0 turns the re-plan off. Required, never defaulted.
     region_replan_max_attempts: StrictInt = Field(ge=0)
+    # Decision 589: the structural key names (case-folded) that declare a requirement kind in tag,
+    # JSON and XML prompts, mapped to a ``RequirementKind`` value. Required, never defaulted: a
+    # missing or empty map is refused, and the loader binds it for prompt segmentation. It is
+    # left out of ``runtime_settings_identity_payload`` so no committed identity digest moves.
+    declared_kind_keys: dict[str, str] = Field(min_length=1)
     # R3-A3: optional for ignored local profiles written before it; absent means off.
     # Every tracked profile declares it (test_auto_reference_config).
     # G9b: the profile dump is complete (an ``off`` block is dumped); the identity digest omits an
@@ -10343,6 +10348,19 @@ class CorrectionSettings(FrozenConfigModel):
             raise ValueError("correction.source_marks must be declared explicitly")
         if missing:
             raise ValueError("correction profile must declare every setting explicitly")
+        return value
+
+    @field_validator("declared_kind_keys")
+    @classmethod
+    def validate_declared_kind_keys(cls, value: dict[str, str]) -> dict[str, str]:
+        from image_correction.audit_plan import RequirementKind
+
+        kinds = {kind.value for kind in RequirementKind}
+        for name, kind in value.items():
+            if not name or name != name.strip().casefold():
+                raise ValueError("declared_kind_keys names must be non-empty and case-folded")
+            if kind not in kinds:
+                raise ValueError("declared_kind_keys values must be requirement kinds")
         return value
 
     @field_validator("technical_verification")
@@ -17234,6 +17252,8 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
         payload["count_verification"]["qualification"].pop("report_path", None)
     if settings.correction is not None:
         payload["correction"]["store"] = correction_store_identity_payload(settings.correction)
+        # A prompt-syntax table (decision 589), not run configuration: keeps pre-change digests.
+        payload["correction"].pop("declared_kind_keys")
         service = settings.correction.service
         legacy_placement_bytes = min(
             service.max_metadata_bytes, LEGACY_PLACEMENT_PROPOSAL_MAX_BYTES
@@ -18365,6 +18385,11 @@ def load_runtime_settings(
                 if isinstance(detail, _OcrThreadCountError):
                     raise ConfigurationError(str(detail)) from error
         raise ConfigurationError("configuration did not pass validation") from error
+    if settings.correction is not None:
+        # Lazy: ``prompt_segments`` imports ``audit_plan``, which imports this module.
+        from image_correction.prompt_segments import bind_profile_declared_kind_keys
+
+        bind_profile_declared_kind_keys(settings.correction)
     return replace(resolved, config_path=resolved_config)
 
 

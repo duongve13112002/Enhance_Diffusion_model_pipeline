@@ -1669,13 +1669,16 @@ def _load_route_capabilities(
 ) -> EditorCapabilities:
     settings = resolved.settings
     selected = settings.editor.services[service_id]
-    if getattr(selected, "protocol", "project_editor_v1") == "openai_images_edit":
+    # ``protocol`` is a required profile field (``EditorServiceSettings.protocol``); an object
+    # without it is refused by the attribute access, never read as ``project_editor_v1``.
+    protocol = selected.protocol
+    if protocol == "openai_images_edit":
         config = _openai_images_route_config(resolved, service_id)
         capabilities = openai_images_capabilities_from_config(config)
         if capabilities.model_id != selected.model_id:
             raise CorrectionProductionError("OpenAI Images route capability identity changed")
         return capabilities
-    if getattr(selected, "protocol", "project_editor_v1") == "gemini_interactions":
+    if protocol == "gemini_interactions":
         mask_profile = getattr(selected, "gemini_mask_transport", None)
         if mask_profile is None:
             raise CorrectionProductionError(

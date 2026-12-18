@@ -478,7 +478,10 @@ def test_visible_support_builds_exact_capability_and_plan_bound_request() -> Non
     executor = SamExecutor((_mask((1, 1, 5, 6)),))
     request = _approved(_request(editor_seed=987_654_321), executor)
     work = assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
 
     assert work.support_status is SupportStatus.READY and executor.calls == 1
@@ -522,7 +525,10 @@ def test_source_selector_support_keeps_only_grounded_instance(
     )
     sam = SamExecutor((_mask(bounds),))
     work = assemble_correction_pipeline_input(
-        _approved(request, sam), sam_executor=sam, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        _approved(request, sam),
+        sam_executor=sam,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert sam.calls == 1
     if ready:
@@ -543,6 +549,7 @@ def test_text_scope_is_the_admitted_rendered_rectangle_keyed_by_requirement_id()
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         text_plan_sha256="d" * 64,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.READY
     assert work._text_regions == {"q1": (1, 1, 5, 6)}
@@ -557,6 +564,7 @@ def test_text_scope_is_the_admitted_rendered_rectangle_keyed_by_requirement_id()
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         text_plan_sha256="d" * 64,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.READY
     assert work._text_regions == {}
@@ -635,6 +643,7 @@ def test_host_subregion_intersects_parent_and_excludes_parent_from_union() -> No
         _approved(_request("host"), executor),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
 
     assert work.edit_request is not None and work.edit_request.native_mask is not None
@@ -653,6 +662,7 @@ def test_disjoint_host_subregion_requires_review() -> None:
         _approved(_request("host"), executor),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.NEEDS_REVIEW
     assert work.support_reason_code == "support_empty_host_intersection"
@@ -666,7 +676,10 @@ def test_approved_scope_placement_without_registry_authority_is_refused() -> Non
     request = _request("placement")
     assert request.policy.placement_approval == "approved_scope"
     work = assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert executor.calls == 0 and work.edit_request is None
     assert work.support_status is SupportStatus.UNSUPPORTED
@@ -736,7 +749,10 @@ def test_r3_addition_on_any_region_family_needs_attested_authority(kind: str) ->
         region.kind.value == "placement" for region in request.reviewed_plan.plan.regions
     )
     work = assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert executor.calls == 0 and work.edit_request is None
     assert work.support_status is SupportStatus.UNSUPPORTED
@@ -746,6 +762,7 @@ def test_r3_addition_on_any_region_family_needs_attested_authority(kind: str) ->
         _approved(_request(kind), executor),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert control.support_status is SupportStatus.READY
 
@@ -768,7 +785,10 @@ def test_r3_observed_spatial_footprint_keeps_approved_scope(operation: str) -> N
         "visible"
     }
     work = assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.READY, work.support_reason_code
     assert work.edit_request is not None and executor.calls == 0
@@ -787,6 +807,7 @@ def test_r3_observed_spatial_footprint_keeps_approved_scope(operation: str) -> N
         replace(request, policy=review_policy),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert refused.support_status is not SupportStatus.READY and refused.edit_request is None
 
@@ -797,7 +818,10 @@ def test_reviewed_placement_and_global_support_do_not_call_sam(
 ) -> None:
     executor = SamExecutor((_mask((0, 0, 8, 8)),))
     work = assemble_correction_pipeline_input(
-        _request(kind), sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        _request(kind),
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
 
     assert executor.calls == 0 and work.edit_request is not None
@@ -821,6 +845,7 @@ def test_placement_and_global_require_exact_support_evidence(kind: str, field: s
     work = assemble_correction_pipeline_input(
         replace(request, evidence=replace(request.evidence, **{field: frozenset()})),
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.NEEDS_REVIEW
     assert work.edit_request is None
@@ -833,6 +858,7 @@ def test_no_op_and_review_routes_never_call_sam_or_build_edit(recommendation: st
         _request(recommendation=recommendation),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
 
     assert executor.calls == 0 and work.edit_request is None
@@ -856,7 +882,7 @@ def test_no_op_does_not_require_source_decode_capability_or_support_evidence() -
         expected_sam_provenance=None,
     )
     work = assemble_correction_pipeline_input(
-        request, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request, preservation_strategy=NATIVE_ONLY_PRESERVATION, host_contact_base_fraction=1.0
     )
     assert work.support_status is SupportStatus.READY and work.edit_request is None
 
@@ -864,7 +890,9 @@ def test_no_op_does_not_require_source_decode_capability_or_support_evidence() -
 def test_no_op_still_requires_the_reviewed_source_hash() -> None:
     request = replace(_request(recommendation="unchanged"), source_bytes=b"different-source")
     with pytest.raises(ValueError, match="source bytes"):
-        assemble_correction_pipeline_input(request, preservation_strategy=NATIVE_ONLY_PRESERVATION)
+        assemble_correction_pipeline_input(
+            request, preservation_strategy=NATIVE_ONLY_PRESERVATION, host_contact_base_fraction=1.0
+        )
 
 
 @pytest.mark.parametrize(
@@ -887,7 +915,10 @@ def test_empty_and_ambiguous_candidates_stop_until_explicit_selection(
     if accepted:
         request = _approved(request, executor, next(iter(accepted.values())))
     work = assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is status
 
@@ -898,6 +929,7 @@ def test_all_selection_with_multiple_candidates_routes_to_review() -> None:
         _request(selection="all"),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.NEEDS_REVIEW
     assert work.support_reason_code == "sam_frozen_preview_missing"
@@ -911,6 +943,7 @@ def test_all_selection_without_frozen_preview_refuses_even_a_singleton() -> None
         _request(selection="all"),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.edit_request is None
     assert work.support_reason_code == "sam_frozen_preview_missing"
@@ -923,7 +956,10 @@ def test_stale_evidence_stops_before_sam() -> None:
     assert request.evidence is not None
     request = replace(request, evidence=replace(request.evidence, plan_sha256="a" * 64))
     work = assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_reason_code == "support_evidence_stale"
     assert executor.calls == 0
@@ -939,7 +975,10 @@ def test_substituted_source_identity_or_policy_invalidates_evidence(mutation: st
         else replace(request, policy=request.policy.model_copy(update={"allow_global_edit": True}))
     )
     work = assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_reason_code == "support_evidence_stale"
     assert executor.calls == 0
@@ -975,6 +1014,7 @@ def test_detector_box_may_differ_from_mask_bounds_but_mask_digest_may_not() -> N
         _approved(_request(), executor),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.READY
     assert work.edit_request is not None and work.edit_request.native_mask is not None
@@ -985,6 +1025,7 @@ def test_detector_box_may_differ_from_mask_bounds_but_mask_digest_may_not() -> N
         _approved(_request(), tampered),
         sam_executor=tampered,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert rejected.support_reason_code == "sam_candidate_invalid"
     assert rejected.edit_request is None
@@ -1011,6 +1052,7 @@ def test_sam_worker_startup_timeout_has_its_own_support_reason(
         _approved(_request(), SamExecutor((_mask((1, 1, 5, 6)),))),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert executor.calls == 1
     assert work.support_status is SupportStatus.NEEDS_REVIEW
@@ -1026,6 +1068,7 @@ def test_sam_provenance_mismatch_and_response_hash_mismatch_fail_closed() -> Non
         replace(request, expected_sam_provenance=wrong_provenance),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert mismatch.support_reason_code == "sam_provenance_mismatch"
 
@@ -1041,6 +1084,7 @@ def test_sam_provenance_mismatch_and_response_hash_mismatch_fail_closed() -> Non
         ),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert wrong_hash.support_status is SupportStatus.NEEDS_REVIEW
     assert wrong_hash.edit_request is None
@@ -1057,6 +1101,7 @@ def test_deadline_and_cancellation_stop_before_sam(cancelled: bool) -> None:
         cancel_requested=lambda: cancelled,
         monotonic=lambda: 5.0,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.NEEDS_REVIEW
     assert executor.calls == 0
@@ -1081,6 +1126,7 @@ def test_sam_finishing_at_support_deadline_is_refused() -> None:
         sam_executor=SlowSam(),
         monotonic=lambda: now[0],
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert executor.calls == 1
     assert work.support_status is SupportStatus.NEEDS_REVIEW
@@ -1097,6 +1143,7 @@ def test_protected_overlap_stops_as_conflict() -> None:
         replace(request, evidence=evidence),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.CONFLICT
     assert work.support_reason_code == "protected_support_conflict"
@@ -1170,7 +1217,10 @@ def test_reference_rights_gate_stops_before_sam(
         ),
     )
     work = assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is expected and executor.calls == 0
 
@@ -1208,7 +1258,10 @@ def test_non_editor_reference_role_stops_before_sam(
     )
 
     work = assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
 
     assert work.support_status is SupportStatus.UNSUPPORTED
@@ -1237,6 +1290,7 @@ def test_accepted_reference_bytes_and_visual_guide_are_bound() -> None:
         request,
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
 
     assert work.edit_request is not None and work.edit_request.region_guide is not None
@@ -1276,6 +1330,7 @@ def test_the_request_reference_budget_refuses_a_plan_above_it_and_never_trims() 
             _approved(rebound, executor),
             sam_executor=executor,
             preservation_strategy=NATIVE_ONLY_PRESERVATION,
+            host_contact_base_fraction=1.0,
         )
         assert work.support_status is status, work.support_reason_code
         if budget == 0:
@@ -1294,6 +1349,7 @@ def test_fixed_output_canvas_keeps_source_sized_visual_support() -> None:
         _approved(_request(capabilities=capabilities), executor),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
 
     assert work.edit_request is not None and work.edit_request.region_guide is not None
@@ -1309,6 +1365,7 @@ def test_instruction_only_capability_keeps_reviewed_regions_without_sending_a_gu
         _approved(_request(capabilities=instruction_only), executor),
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.READY
     assert work.edit_request is not None
@@ -1322,7 +1379,10 @@ def test_source_hash_mismatch_is_rejected_before_sam() -> None:
     request = replace(_approved(_request(), executor), source_bytes=_png((1, 1, 1)))
     with pytest.raises(ValueError, match="source bytes"):
         assemble_correction_pipeline_input(
-            request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+            request,
+            sam_executor=executor,
+            preservation_strategy=NATIVE_ONLY_PRESERVATION,
+            host_contact_base_fraction=1.0,
         )
     assert executor.calls == 0
 
@@ -1454,6 +1514,7 @@ def test_composer_runs_assembly_editor_and_both_gates_with_exact_route() -> None
     binding = ReviewedCorrectionComposer(
         route_resolver=lambda requested: route if requested == capability else None,
         sam_executor=sam,
+        host_contact_base_fraction=None,
     ).compose("execution-1", assembly_request)
 
     result = binding.runner(binding.work)
@@ -1470,6 +1531,7 @@ def test_composer_missing_route_stops_before_any_editor_call() -> None:
     binding = ReviewedCorrectionComposer(
         route_resolver=lambda _capabilities: None,
         sam_executor=sam,
+        host_contact_base_fraction=None,
     ).compose("execution-no-route", _approved(_request(), sam))
 
     result = binding.runner(binding.work)
@@ -1690,6 +1752,7 @@ def test_placement_support_dilation_scope_admits_remove_only_and_refuses_all(
         sam_executor=sam,
         preservation_strategy=strategy,
         placement_authority=authority,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is expected_status
     assert work.support_reason_code == expected_reason
@@ -1740,7 +1803,7 @@ def test_object_fit_dilation_scope_admits_remove_only_and_refuses_all(
         mask_dilation_scope=scope,  # type: ignore[arg-type]
     )
     work = assemble_correction_pipeline_input(
-        request, sam_executor=sam, preservation_strategy=strategy
+        request, sam_executor=sam, preservation_strategy=strategy, host_contact_base_fraction=1.0
     )
     assert work.support_status is expected_status
     assert work.support_reason_code == expected_reason
@@ -1911,6 +1974,7 @@ def test_composer_populates_protected_mask_for_technical_verification(mode: str)
     binding = ReviewedCorrectionComposer(
         route_resolver=lambda requested: route if requested == capability else None,
         sam_executor=sam,
+        host_contact_base_fraction=None,
     ).compose("execution-protected", assembly_request)
 
     result = binding.runner(binding.work)
@@ -2081,6 +2145,7 @@ def test_composer_dilated_composite_clips_protected_masks_with_optional_downscal
     composer = ReviewedCorrectionComposer(
         route_resolver=lambda requested: route if requested == capability else None,
         sam_executor=sam,
+        host_contact_base_fraction=None,
     )
     unprotected_binding = composer.compose("exec-unprot", unprotected_req)
     binding = composer.compose("exec-prot", protected_req)
@@ -2543,7 +2608,10 @@ def test_source_selector_scope_allows_configured_boundary_overhang() -> None:
     # Without preview settings, strict unpadded bounds reject overhang.
     strict_req = _approved(_roi_selector_request(box, support_preview_settings=None), sam)
     strict_work = assemble_correction_pipeline_input(
-        strict_req, sam_executor=sam, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        strict_req,
+        sam_executor=sam,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert strict_work.support_status is SupportStatus.NEEDS_REVIEW
     assert strict_work.support_reason_code == "source_selector_mask_scope"
@@ -2559,7 +2627,10 @@ def test_source_selector_scope_allows_configured_boundary_overhang() -> None:
         sam,
     )
     configured_work = assemble_correction_pipeline_input(
-        configured_req, sam_executor=sam, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        configured_req,
+        sam_executor=sam,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert configured_work.support_status is SupportStatus.READY
     assert configured_work.edit_request is not None
@@ -2575,7 +2646,10 @@ def test_source_selector_scope_allows_configured_boundary_overhang() -> None:
             _roi_selector_request(box, support_preview_settings=tight_settings), sam
         )
         tight_work = assemble_correction_pipeline_input(
-            tight_req, sam_executor=sam, preservation_strategy=NATIVE_ONLY_PRESERVATION
+            tight_req,
+            sam_executor=sam,
+            preservation_strategy=NATIVE_ONLY_PRESERVATION,
+            host_contact_base_fraction=1.0,
         )
         assert tight_work.support_status is SupportStatus.NEEDS_REVIEW
         assert tight_work.support_reason_code == "source_selector_mask_scope"
@@ -2595,6 +2669,7 @@ def test_source_selector_scope_allows_configured_boundary_overhang() -> None:
         ),
         sam_executor=wider_sam,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert default_refused.support_reason_code == "source_selector_mask_scope"
     widened_ready = assemble_correction_pipeline_input(
@@ -2609,6 +2684,7 @@ def test_source_selector_scope_allows_configured_boundary_overhang() -> None:
         ),
         sam_executor=wider_sam,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert widened_ready.support_status is SupportStatus.READY
 
@@ -2630,6 +2706,7 @@ def test_source_selector_scope_allows_configured_boundary_overhang() -> None:
         ),
         sam_executor=r13_sam,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert r13_work.support_status is SupportStatus.READY
 
@@ -2652,7 +2729,10 @@ def test_source_selector_scope_refuses_external_and_low_inside_masks(
         sam,
     )
     work = assemble_correction_pipeline_input(
-        request, sam_executor=sam, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=sam,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.NEEDS_REVIEW
     assert work.support_reason_code == "source_selector_mask_scope"
@@ -2674,6 +2754,7 @@ def test_source_selector_roi_selects_trusted_candidate_among_multiple_in_box() -
         ),
         sam_executor=sam_both_in,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert ready_work.support_status is SupportStatus.READY
     assert ready_work.edit_request is not None
@@ -2690,6 +2771,7 @@ def test_source_selector_roi_selects_trusted_candidate_among_multiple_in_box() -
         ),
         sam_executor=sam_mixed,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert unverified_work.support_status is SupportStatus.NEEDS_REVIEW
     assert unverified_work.support_reason_code == "source_selector_unverified"
@@ -2703,6 +2785,7 @@ def test_source_selector_roi_selects_trusted_candidate_among_multiple_in_box() -
         ),
         sam_executor=sam_none_in,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert scope_work.support_status is SupportStatus.NEEDS_REVIEW
     assert scope_work.support_reason_code == "source_selector_mask_scope"

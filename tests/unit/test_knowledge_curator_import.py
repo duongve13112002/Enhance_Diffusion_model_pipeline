@@ -331,6 +331,37 @@ def test_profile_names_the_refused_mark(project_root: Path, license_id: str) -> 
         _licence_profile(project_root, license_id)
 
 
+def test_refused_license_marks_are_a_profile_value_that_only_words_the_refusal(
+    project_root: Path,
+) -> None:
+    """Override: a profile naming no marks still refuses the id, without naming a mark."""
+
+    base = example_profile(project_root).model_dump(mode="python")
+    assert base["refused_license_marks"] == ("NC", "ND", "PDM", "PD", "PUBLICDOMAIN")
+    rule = base["licenses"]["CC-BY-4.0"]
+    for marks, named in (((), False), (("ND",), False), (("NC",), True)):
+        payload = {**base, "refused_license_marks": marks, "licenses": {"CC-BY-NC-4.0": rule}}
+        with pytest.raises(ValidationError, match="outside the allowed") as refusal:
+            CuratorImportProfile.model_validate(payload)
+        assert ("NC licences are never allowed" in str(refusal.value)) is named
+
+
+@pytest.mark.parametrize("bad", [("nc",), ("N C",), ("",), ("NC", "NC"), ("N1",)])
+def test_refused_license_marks_refuse_invalid_marks(
+    project_root: Path, bad: tuple[str, ...]
+) -> None:
+    base = example_profile(project_root).model_dump(mode="python")
+    with pytest.raises(ValidationError, match="refused_license_marks"):
+        CuratorImportProfile.model_validate({**base, "refused_license_marks": bad})
+
+
+def test_refused_license_marks_are_required(project_root: Path) -> None:
+    base = example_profile(project_root).model_dump(mode="python")
+    del base["refused_license_marks"]
+    with pytest.raises(ValidationError, match="refused_license_marks"):
+        CuratorImportProfile.model_validate(base)
+
+
 @pytest.mark.parametrize(
     ("license_id", "flags"),
     [
@@ -408,7 +439,7 @@ def test_property_licence_validation_matches_the_independent_oracle(name: str) -
         granted_actions=(RightsAction.INDEX_TEXT,),
     )
     try:
-        importer._check_license_family(name, rule)
+        importer._check_license_family(name, rule, ("NC", "ND", "PDM", "PD", "PUBLICDOMAIN"))
         accepted = True
     except ValueError:
         accepted = False

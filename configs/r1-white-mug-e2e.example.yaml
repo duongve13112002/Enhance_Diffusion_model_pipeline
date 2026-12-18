@@ -841,6 +841,25 @@ correction:
   # Decision 378, example E6: how many times the planning gate asks for a plan inside the
   # user's mask when every edit lies outside it; 0 turns the re-plan off.
   region_replan_max_attempts: 1
+  # Decision 589: structural key names that declare a requirement kind in tag, JSON and XML
+  # prompts (case-folded name -> requirement kind). Required; bound for prompt segmentation.
+  declared_kind_keys:
+    entity: entity
+    object: entity
+    subject: entity
+    attribute: attribute
+    detail: attribute
+    count: count
+    identity: identity
+    relation: relation
+    event: event
+    action: event
+    global: global
+    scene: global
+    context: global
+    negative: negative
+    negation: negative
+    forbidden: negative
   # R3-OBJECT-FIT (decisions 473, 474): off is today's behaviour. On, a replaced object's
   # support gets a centred margin (bbox scaled by factor), clipped to the frame, user mask,
   # protected masks and other regions; the margin is recorded as editable region.

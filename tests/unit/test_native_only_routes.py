@@ -548,6 +548,7 @@ def _compose_native(
     binding = ReviewedCorrectionComposer(
         route_resolver=lambda requested: editor_route if requested == capability else None,
         sam_executor=sam,
+        host_contact_base_fraction=None,
     ).compose("execution-1", support)
     visual.work = binding.work
     return binding, active_editor, visual
@@ -921,7 +922,10 @@ def test_support_stage_refusal_follows_the_shared_eligibility_rule(
     strategy = NATIVE_ONLY_PRESERVATION if strategy_name == NATIVE_ONLY else _strategy()
 
     work = assemble_correction_pipeline_input(
-        pixel_exact_request, sam_executor=sam, preservation_strategy=strategy
+        pixel_exact_request,
+        sam_executor=sam,
+        preservation_strategy=strategy,
+        host_contact_base_fraction=1.0,
     )
 
     expected_refused = route_ineligibility(

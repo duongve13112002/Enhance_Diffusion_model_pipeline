@@ -166,7 +166,10 @@ def test_grouped_replacement_reaches_the_request_binding_check_and_the_flux_rout
     assert plan.edits[0].replacement_source_id == "q1"
     assert plan.edits[0].requirement_ids == ("q1", "q2")
     work = assemble_correction_pipeline_input(
-        support, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        support,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.READY, work.support_reason_code
     request = work.edit_request
@@ -222,7 +225,10 @@ def test_user_reference_on_a_grouped_replace_binds_only_the_projected_ids() -> N
         _approved(with_plan(request, _grouped_replace), executor), user_references=(reference,)
     )
     work = assemble_correction_pipeline_input(
-        support, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        support,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.READY, work.support_reason_code
     assert work.edit_request is not None
@@ -254,7 +260,10 @@ def test_an_edit_with_nothing_left_to_bind_is_refused_with_one_reason_everywhere
             plan, projection="flux_correction_compact_v1", mask_transport=MaskTransport.NATIVE_MASK
         )
     work = assemble_correction_pipeline_input(
-        support, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        support,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.NEEDS_REVIEW
     assert work.support_reason_code == "edit_request_binding_invalid"

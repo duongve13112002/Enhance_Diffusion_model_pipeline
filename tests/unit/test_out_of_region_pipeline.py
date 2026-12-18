@@ -199,6 +199,7 @@ def run(
     composer = ReviewedCorrectionComposer(
         route_resolver=lambda requested: route if requested == capability else None,
         sam_executor=sam,
+        host_contact_base_fraction=None,
     )
     seen.binding = composer.compose("execution-1", request)
     return seen.binding.runner(seen.binding.work), seen
@@ -260,7 +261,9 @@ def test_the_replay_identity_changes_with_the_drop_scope() -> None:
     from image_correction.correction_pipeline import _support_identity_sha256
 
     request, sam = masked_request(USER_ON_A)
-    composer = ReviewedCorrectionComposer(route_resolver=lambda _: None, sam_executor=sam)
+    composer = ReviewedCorrectionComposer(
+        route_resolver=lambda _: None, sam_executor=sam, host_contact_base_fraction=None
+    )
     dropped = composer.compose("e1", request).work
     kept_all = composer.compose("e2", masked_request(_mask((0, 0, 8, 8)))[0]).work
     assert dropped.support_status.value == kept_all.support_status.value
@@ -269,7 +272,9 @@ def test_the_replay_identity_changes_with_the_drop_scope() -> None:
 
 def test_region_drop_discovers_the_scope_and_runs_no_editor() -> None:
     request, sam = masked_request(USER_ON_A)
-    composer = ReviewedCorrectionComposer(route_resolver=lambda _: None, sam_executor=sam)
+    composer = ReviewedCorrectionComposer(
+        route_resolver=lambda _: None, sam_executor=sam, host_contact_base_fraction=None
+    )
     assert composer.region_drop(request) == ("ed2",)
     assert composer.region_drop(masked_request(_mask((0, 0, 8, 8)))[0]) == ()
     # An all-outside plan is a refusal the route answers itself: unknown, not an empty scope.

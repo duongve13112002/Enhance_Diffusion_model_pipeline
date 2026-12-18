@@ -979,6 +979,7 @@ def test_support_assembly_opens_a_row_only_for_an_automatic_authority() -> None:
             preservation_strategy=NATIVE_ONLY_PRESERVATION,
             min_host_contact_fraction=base.DEV_HOST_CONTACT,
             placement_authority=authority(automatic),
+            host_contact_base_fraction=1.0,
         )
         row = next(item for item in work.requirements if item.requirement_id == entity)
         return (row.applicable, row.placer_not_applicable, work.automatic_placement)

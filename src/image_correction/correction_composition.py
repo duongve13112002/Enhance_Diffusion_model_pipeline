@@ -525,7 +525,7 @@ class ReviewedCorrectionComposer:
         route_resolver: EditorRouteResolver,
         sam_executor: SamSupportExecutor | None = None,
         min_host_contact_fraction: float | None = None,
-        host_contact_base_fraction: float | None = None,
+        host_contact_base_fraction: float | None,
         optional_policy: OptionalCheckPolicy = BLOCK_OPTIONAL_CHECKS,
         global_structure: GlobalStructureParameters | None = None,
         global_structure_decides: bool = False,
@@ -534,8 +534,9 @@ class ReviewedCorrectionComposer:
     ) -> None:
         """``min_host_contact_fraction`` is the configured placement host contact
         (``placement_host_contact_fraction``); None routes hosted placements to review.
-        ``host_contact_base_fraction`` is ``placement_host_contact_base_fraction(settings)``
-        in production; None preserves the neutral full-box check (``1.0``).
+        ``host_contact_base_fraction`` is required and is
+        ``placement_host_contact_base_fraction(settings)`` in production; an explicit None
+        (placement not configured) selects the neutral full-box check (``1.0``).
         ``optional_policy`` is ``optional_check_policy_from(settings)`` in production.
         ``global_structure`` is ``global_structure_parameters_from(settings)`` in production;
         None gathers no pixel structure evidence, so a global edit can never auto-pass.

@@ -117,7 +117,10 @@ def removal_work(*, rewrite: bool = False):
         )
         assert decision.applied
     work = assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.READY, work.support_reason_code
     assert work.edit_request is not None
@@ -334,7 +337,10 @@ def compiled_legacy_control(renderer: str):
             ),
         )
     work = assemble_correction_pipeline_input(
-        support, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        support,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.READY, work.support_reason_code
     request = work.edit_request
@@ -395,7 +401,10 @@ def test_non_membership_targets_keep_plain_rewrite_scope(operation: str) -> None
     targets = membership_targets(edit)
     assert targets == ()
     work = assemble_correction_pipeline_input(
-        support, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        support,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.READY, work.support_reason_code
     request = work.edit_request

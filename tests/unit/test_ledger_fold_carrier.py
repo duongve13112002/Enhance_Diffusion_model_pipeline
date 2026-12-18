@@ -940,7 +940,10 @@ def test_support_assembly_the_pipeline_input_and_the_visual_context_agree_on_the
     executor = sa.SamExecutor((sa._mask((1, 1, 5, 6)),))
     request = sa._approved(sa.with_plan(sa._request(), _replaced_entity_plan), executor)
     work = assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     # The CorrectionPipelineInput validator accepts the frozen rows only if it reads the same rule.
     assert [(r.requirement_id, r.mandatory, r.applicable) for r in work.requirements] == [

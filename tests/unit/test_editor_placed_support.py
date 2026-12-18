@@ -134,6 +134,7 @@ def assemble(request: SupportAssemblyRequest, authority: object) -> tuple[Any, S
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         min_host_contact_fraction=None,
         placement_authority=authority,
+        host_contact_base_fraction=1.0,
     )
     return work, executor
 

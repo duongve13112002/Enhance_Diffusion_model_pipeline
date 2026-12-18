@@ -126,6 +126,7 @@ def _assemble(
             monotonic=lambda: now[0],
             preservation_strategy=NATIVE_ONLY_PRESERVATION,
             placement_authority=authority,
+            host_contact_base_fraction=1.0,
         )
     assert now[0] == tail_clock  # The labelled hook fired inside the assembler.
     return work, executor, now
@@ -222,6 +223,7 @@ def test_a_no_op_plan_without_an_edit_request_is_not_refused_by_the_guard() -> N
         request,
         monotonic=lambda: SUPPORT_DEADLINE + 1.0,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     # No editor can run for a no-op, so there is no support budget to protect.
     assert work.support_status is SupportStatus.READY and work.edit_request is None

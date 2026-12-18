@@ -101,6 +101,7 @@ def test_foreign_store_or_job_never_dispatches_revoked_bytes(tmp_path: Path, job
         support,
         sam_executor=SamExecutor((_mask((1, 1, 5, 6)),)),
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     calls: list[str] = []
 

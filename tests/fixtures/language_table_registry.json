@@ -3765,13 +3765,6 @@
   },
   {
    "file": "src/image_correction/knowledge_curator_import.py",
-   "name": "_REFUSED_LICENSE_MARKS",
-   "class": "safety-bound",
-   "entries": 5,
-   "reason": "security-parser"
-  },
-  {
-   "file": "src/image_correction/knowledge_curator_import.py",
    "name": "_NON_PORT_SUFFIXES",
    "class": "protocol-bound",
    "entries": 5,
@@ -4821,13 +4814,6 @@
    "class": "protocol-bound",
    "entries": 1,
    "reason": "wire-vocabulary"
-  },
-  {
-   "file": "src/image_correction/prompt_segments.py",
-   "name": "DECLARED_KIND_KEYS",
-   "class": "protocol-bound",
-   "entries": 16,
-   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
   },
   {
    "file": "src/image_correction/prompt_segments.py",

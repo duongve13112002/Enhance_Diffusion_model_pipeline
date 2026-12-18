@@ -43,7 +43,10 @@ def assemble(user_mask: bytes | None, capabilities=None):  # type: ignore[no-unt
     )
     request = replace(request, user_mask=user_mask)
     work = assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     return work, executor
 

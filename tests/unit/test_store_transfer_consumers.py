@@ -229,7 +229,10 @@ def test_support_assembly_never_conveys_an_uncertified_prohibition():
         ),
     )
     work = assemble_correction_pipeline_input(
-        _approved(request, sam), sam_executor=sam, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        _approved(request, sam),
+        sam_executor=sam,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.NEEDS_REVIEW
     assert work.support_reason_code == "reference_transfer_unsafe" and work.edit_request is None

@@ -112,7 +112,10 @@ def test_r3_i1_support_assembly_attack_table(
     assert plan_content(plan_edit_facts(request.reviewed_plan.plan)) == expected
     executor = SamExecutor((_mask((0, 0, 8, 8)),))
     work = assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     if expected == "ordinary":
         assert work.support_status is SupportStatus.READY, work.support_reason_code
@@ -279,7 +282,10 @@ def test_r3_i1_property_operation_visibility_region_family(
     if "existing" in family or family == "host":
         request = _approved(request, executor)
     work = assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     if expected == "ordinary":
         assert work.support_reason_code != "placement_not_permitted"

@@ -131,6 +131,7 @@ def test_revoke_between_preparation_and_dispatch(
             sam_executor=executor,
             preservation_strategy=NATIVE_ONLY_PRESERVATION,
             placement_authority=stored.placement_authority,
+            host_contact_base_fraction=1.0,
         )
         assert work.support_status.value == "ready"
         pipeline = CorrectionPipeline(
@@ -193,6 +194,7 @@ def test_revocation_invalidates_active_use_before_purge_completion(
             routed,
             sam_executor=executor,
             preservation_strategy=NATIVE_ONLY_PRESERVATION,
+            host_contact_base_fraction=1.0,
         )
         return CorrectionPipeline(
             auto_reference_store=stored.store,
@@ -417,6 +419,7 @@ def test_serialized_pipeline_input_cannot_recreate_use_authority(tmp_path: Path)
         routed,
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     # Binary image inputs use the Python transport dump; private authority is absent.
     dumped = work.model_dump(mode="python")

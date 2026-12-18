@@ -395,7 +395,9 @@ async def test_two_removals_mint_end_to_end_to_the_editor_request(
         )
         for stored in grants:
             work = assemble_correction_pipeline_input(
-                stored.support_request, preservation_strategy=NATIVE_ONLY_PRESERVATION
+                stored.support_request,
+                preservation_strategy=NATIVE_ONLY_PRESERVATION,
+                host_contact_base_fraction=1.0,
             )
             assert work.support_status is SupportStatus.READY, work.support_reason_code
             assert work.edit_request.native_mask.image.descriptor.sha256 == expected.sha256

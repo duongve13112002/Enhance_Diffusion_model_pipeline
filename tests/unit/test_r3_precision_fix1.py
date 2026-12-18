@@ -96,6 +96,7 @@ def test_managed_sam_review_replay_matches_only_configured_policy(
         request,
         sam_executor=executor,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status == ("needs_review" if mismatch else "ready")
     assert work.support_reason_code == ("sam_provenance_mismatch" if mismatch else None)

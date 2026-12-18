@@ -229,6 +229,7 @@ async def inherited(tmp_path, project_root, monkeypatch, request):
             support,
             preservation_strategy=NATIVE_ONLY_PRESERVATION,
             placement_authority=registry.resolve_placement(context.job_id, actor_id=auth.actor_id),
+            host_contact_base_fraction=1.0,
         )
         assert work.edit_request is not None, work.support_reason_code
         wire = [ReferenceWireValue(item.image, "bytes") for item in work.edit_request.references]

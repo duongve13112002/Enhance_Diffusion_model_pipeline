@@ -426,10 +426,15 @@ def test_repair_preserves_exact_model_obligations(provider: str, mutate: str) ->
 def test_non_atomic_global_is_still_a_bound_repair_obligation() -> None:
     body = wire([("red cup", "global", [])])
     body["requirements"][0]["atomic"] = False
-    obligations = _reply_obligations(env("red cup"), json.dumps(body), max_response_bytes=1_048_576)
+    obligations = _reply_obligations(
+        env("red cup"), json.dumps(body), max_response_bytes=1_048_576, wire_revision="v15"
+    )
     assert [(item.kind.value, item.atomic) for item in obligations] == [("global", False)]
 
 
 def test_unreadable_reply_provides_no_repair_obligations() -> None:
     for bad in (None, "{", "[]", json.dumps({"contract_version": "3"})):
-        assert _reply_obligations(env(VASE), bad, max_response_bytes=1_048_576) == frozenset()
+        assert (
+            _reply_obligations(env(VASE), bad, max_response_bytes=1_048_576, wire_revision="v15")
+            == frozenset()
+        )

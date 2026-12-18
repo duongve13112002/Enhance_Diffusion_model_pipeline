@@ -217,6 +217,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     gguf = counter_artifact(root, arguments.gguf)
     plan, _plan_digest = load_run_plan(arguments.run_plan)
+    # Segmenting a probe needs the profile's declared kind keys (decision 589); only the normal
+    # loader binds them, the partial YAML read in ``rendered_probe`` does not.
+    from image_correction.config import load_runtime_settings
+
+    base_profile = harness.inside(root, plan.base_profile).relative_to(root.resolve())
+    load_runtime_settings(base_profile.as_posix(), root)
     probes = arguments.probe
     profile = harness.load_profile(harness.inside(root, arguments.experiment_profile))
     inputs = harness.load_inputs(root, profile)

@@ -573,6 +573,7 @@ def test_assignments_must_extend_reviewed_edits(tmp_path: Path) -> None:
         routed,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         placement_authority=stored.placement_authority,
+        host_contact_base_fraction=1.0,
     )
     fields = {name: getattr(work, name) for name in CorrectionPipelineInput.model_fields}
     with pytest.raises(ValueError, match="extend reviewed edits"):
@@ -605,7 +606,7 @@ def test_route_attempt_allocates_into_reviewed_support_and_assembly(tmp_path: Pa
     assert routed.evidence.reference_bindings[-2:] == prepared.bindings
     assert set(routed.evidence.reference_images) == {"asset-hat-1", "asset-hat-2"}
     refused = assemble_correction_pipeline_input(
-        routed, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        routed, preservation_strategy=NATIVE_ONLY_PRESERVATION, host_contact_base_fraction=1.0
     )
     assert refused.support_status.value == "unsupported"
     assert refused.support_reason_code == "placement_not_permitted"
@@ -614,6 +615,7 @@ def test_route_attempt_allocates_into_reviewed_support_and_assembly(tmp_path: Pa
         routed,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         placement_authority=stored.placement_authority,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status.value == "ready", work.support_reason_code
     assert work.edit_request is not None
@@ -629,6 +631,7 @@ def test_route_attempt_allocates_into_reviewed_support_and_assembly(tmp_path: Pa
         support,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         placement_authority=stored.placement_authority,
+        host_contact_base_fraction=1.0,
     )
     assert plain.edit_request is not None and plain.edit_request.references == ()
     # Empty assignments are omitted from dumps, so off-mode pipeline input bytes are unchanged.
@@ -659,6 +662,7 @@ def test_route_conditions_drop_every_reference(
         routed,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         placement_authority=stored.placement_authority,
+        host_contact_base_fraction=1.0,
     )
     assert work.edit_request is not None and work.edit_request.references == ()
 
@@ -697,7 +701,10 @@ def _replace_with_automatic(
     routed, prepared = _prepare(stored, support, resolved)
     assert prepared is not None
     work = assemble_correction_pipeline_input(
-        routed, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        routed,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     return stored, prepared, work
 

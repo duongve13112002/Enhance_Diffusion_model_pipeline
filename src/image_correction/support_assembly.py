@@ -534,7 +534,7 @@ def assemble_correction_pipeline_input(
     cancel_requested: Callable[[], bool] = lambda: False,
     monotonic: Callable[[], float] = time.monotonic,
     min_host_contact_fraction: float | None = None,
-    host_contact_base_fraction: float = 1.0,
+    host_contact_base_fraction: float,
     placement_authority: object = None,
     reference_pass: ReferencePass | None = None,
     text_plan_sha256: str | None = None,
@@ -545,6 +545,10 @@ def assemble_correction_pipeline_input(
     ``preservation_strategy`` is the selected route's explicit strategy. Under
     ``deterministic_composite`` the editor is asked for semantic preservation and the
     policy's pixel-exact requirement is enforced later on the verified composite final.
+
+    ``host_contact_base_fraction`` is required: it is the profile's
+    ``placement_planning.host_contact_base_fraction`` (``1.0`` is the explicit neutral value a
+    caller passes when placement is not configured), never a default of this function.
 
     ``min_host_contact_fraction`` is the configured
     ``placement_planning.min_host_contact_fraction`` (see
@@ -630,7 +634,7 @@ def _assemble_support(
     cancel_requested: Callable[[], bool],
     monotonic: Callable[[], float],
     min_host_contact_fraction: float | None,
-    host_contact_base_fraction: float = 1.0,
+    host_contact_base_fraction: float,
     placement_authority: object,
     reference_pass: ReferencePass | None,
     text_plan_sha256: str | None,
@@ -1275,7 +1279,7 @@ def _resolve_regions(
     cancel_requested: Callable[[], bool],
     monotonic: Callable[[], float],
     min_host_contact_fraction: float | None,
-    host_contact_base_fraction: float = 1.0,
+    host_contact_base_fraction: float,
 ) -> tuple[dict[str, ValidatedMask], SamResponse | None] | _SupportFailure:
     """Resolve every region; also return the frozen response when one is bound."""
     plan = request.reviewed_plan.plan

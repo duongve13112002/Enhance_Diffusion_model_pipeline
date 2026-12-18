@@ -395,7 +395,9 @@ def execute(
         verify_with_diagnostic_support=True,
     )
     composer = ReviewedCorrectionComposer(
-        route_resolver=lambda _: route, text_plan_sha256=text_plan_sha256
+        route_resolver=lambda _: route,
+        text_plan_sha256=text_plan_sha256,
+        host_contact_base_fraction=None,
     )
     references = references_override or _references(
         mode="off",
@@ -1063,6 +1065,7 @@ def test_same_canvas_and_encoded_hash_are_required_for_next_source() -> None:
         request,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         sam_executor=SamExecutor((_mask((1, 1, 5, 6)),)),
+        host_contact_base_fraction=1.0,
     )
     assert work.edit_request is not None
     source = _source_payload(request)
@@ -1138,6 +1141,7 @@ def test_whole_verification_admits_same_authority_carriers_without_expanding_edi
         first_support,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         placement_authority=stored.placement_authority,
+        host_contact_base_fraction=1.0,
     )
     assert work.edit_request is not None
     stored.registry.validate_auto_reference_request(first.use, work.edit_request)

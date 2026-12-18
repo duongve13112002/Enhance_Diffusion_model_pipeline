@@ -31,6 +31,13 @@ class FluxGlobalEditSettings(GenerationModel):
     """Independent global inference policy; resource and deadline bounds remain shared."""
 
     mode: Literal["disabled", "qualification", "qualified"]
+    # Artifact-bound (class artifact-bound, decision 589 check): the pinned FLUX.2 Klein
+    # checkpoint is step-wise distilled. The loader refuses a pipeline whose
+    # ``config.is_distilled`` is not true (``flux2_image_backend._load``), the WeeLLM builder is
+    # constructed with ``is_distilled=True`` (``flux2_editor``), and diffusers 0.41.0.dev0
+    # ``Flux2KleinPipeline`` disables classifier-free guidance for a distilled model and ignores
+    # ``guidance_scale > 1`` (``do_classifier_free_guidance``, ``check_inputs`` warning). Any other
+    # value would be silently ineffective, so the single value is the model's, not a user choice.
     guidance_scale: StrictFloat = Field(ge=1.0, le=1.0)
     inference_steps: StrictInt = Field(ge=1)
     reference_hard_limit: StrictInt = Field(ge=0)

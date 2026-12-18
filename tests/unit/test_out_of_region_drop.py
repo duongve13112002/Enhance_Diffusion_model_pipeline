@@ -55,7 +55,10 @@ USER_ON_A = _mask((0, 0, 4, 4))
 def assemble(user_mask: bytes | None, **kwargs: Any) -> Any:
     request, sam = masked_request(user_mask, **kwargs)
     return assemble_correction_pipeline_input(
-        request, sam_executor=sam, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=sam,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
 
 

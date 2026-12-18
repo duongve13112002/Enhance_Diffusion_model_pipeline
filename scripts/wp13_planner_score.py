@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.config import load_runtime_settings
 from image_correction.prompt_segments import segment_prompt
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import BLOCKING_PLANNER_ISSUES
@@ -428,7 +429,11 @@ def main() -> int:
     parser.add_argument("--gold", required=True)
     parser.add_argument("--run", required=True)
     parser.add_argument("--output")
+    # Segmenting a prompt needs the profile's declared kind keys (decision 589); loading the
+    # profile binds them. A profile without a correction block binds nothing and is refused.
+    parser.add_argument("--profile", required=True)
     arguments = parser.parse_args()
+    load_runtime_settings(arguments.profile, ROOT)
     result = score(
         load_json(project_file(arguments.gold, area="gold", must_exist=True)),
         load_json(project_file(arguments.run, area="run", must_exist=True)),

@@ -14,31 +14,54 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
+from typing import TYPE_CHECKING
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.json_depth import decode_string_token, require_json_depth
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, TagToken
 
-# Structural key names that explicitly declare a requirement kind in tags, JSON and XML.
-# They are part of the accepted structured-prompt protocol, not a semantic lexicon.
-DECLARED_KIND_KEYS: Mapping[str, RequirementKind] = {
-    "entity": RequirementKind.ENTITY,
-    "object": RequirementKind.ENTITY,
-    "subject": RequirementKind.ENTITY,
-    "attribute": RequirementKind.ATTRIBUTE,
-    "detail": RequirementKind.ATTRIBUTE,
-    "count": RequirementKind.COUNT,
-    "identity": RequirementKind.IDENTITY,
-    "relation": RequirementKind.RELATION,
-    "event": RequirementKind.EVENT,
-    "action": RequirementKind.EVENT,
-    "global": RequirementKind.GLOBAL,
-    "scene": RequirementKind.GLOBAL,
-    "context": RequirementKind.GLOBAL,
-    "negative": RequirementKind.NEGATIVE,
-    "negation": RequirementKind.NEGATIVE,
-    "forbidden": RequirementKind.NEGATIVE,
-}
+if TYPE_CHECKING:
+    from image_correction.config import CorrectionSettings
+
+# Structural key names that explicitly declare a requirement kind in tags, JSON and XML are the
+# profile's ``correction.declared_kind_keys`` (decision 589), bound once when the profile loads
+# (``bind_declared_kind_keys``). The source holds no key list; an unbound process refuses.
+_declared_kind_keys: Mapping[str, RequirementKind] | None = None
+
+
+def bind_declared_kind_keys(keys: Mapping[str, str]) -> None:
+    """Bind the profile's key-to-kind map (lower-cased keys, ``RequirementKind`` values).
+
+    Process-wide like the other profile-bound runtime registries; a second call replaces it.
+    """
+
+    bound: dict[str, RequirementKind] = {}
+    for name, kind in keys.items():
+        if not name or name != name.strip().casefold():
+            raise PromptSegmentationError("declared kind key must be a non-empty case-folded name")
+        try:
+            bound[name] = RequirementKind(kind)
+        except ValueError as error:
+            raise PromptSegmentationError("declared kind key names an unknown kind") from error
+    global _declared_kind_keys
+    _declared_kind_keys = bound
+
+
+def bind_profile_declared_kind_keys(correction: CorrectionSettings) -> None:
+    """Bind ``correction.declared_kind_keys`` of a loaded runtime profile."""
+
+    bind_declared_kind_keys(correction.declared_kind_keys)
+
+
+def declared_kind_keys() -> Mapping[str, RequirementKind]:
+    """The bound map; refuses when no profile bound one (never a built-in table)."""
+
+    if _declared_kind_keys is None:
+        raise PromptSegmentationError(
+            "correction.declared_kind_keys is not bound: load a runtime profile first"
+        )
+    return _declared_kind_keys
+
 
 # Sentence terminators followed by whitespace, or full-width/CJK terminators and newlines.
 _PROSE_BOUNDARY = re.compile(r"(?<=[.!?;])\s+|[\u3002\uff01\uff1f\uff1b\r\n]+")
@@ -93,6 +116,7 @@ def segment_prompt(envelope: PromptEnvelope) -> tuple[PromptSegment, ...]:
     """Split the authoritative raw prompt into ordered, non-overlapping segments."""
 
     raw = envelope.raw_content
+    declared_keys = declared_kind_keys()
     pieces: list[_Piece]
     parsed = envelope.parse_status is ParseStatus.PARSED
     if parsed and envelope.declared_format is PromptFormat.TAGS:
@@ -121,7 +145,7 @@ def segment_prompt(envelope: PromptEnvelope) -> tuple[PromptSegment, ...]:
                 declared_kind=kind,
                 context=path[-1] if path else None,
                 path=path,
-                path_declared=all(name.casefold() in DECLARED_KIND_KEYS for name in path[:-1]),
+                path_declared=all(name.casefold() in declared_keys for name in path[:-1]),
             )
         )
     for earlier, later in pairwise(segments):
@@ -155,7 +179,7 @@ def _tag_pieces(
         separator = ":" if ":" in token.value else "=" if "=" in token.value else None
         if separator is not None:
             declared, value = token.value.split(separator, 1)
-            kind = DECLARED_KIND_KEYS.get(declared.strip().casefold())
+            kind = declared_kind_keys().get(declared.strip().casefold())
             if kind is not None and value.strip():
                 value_start = token.start + len(declared) + len(separator)
                 pieces.append((locator, value_start, token.end, kind, ()))
@@ -291,7 +315,7 @@ def _json_pieces(raw: str) -> list[_Piece]:
             continue
         kind = declared.get(position)
         if kind is None and leaf.key is not None:
-            kind = DECLARED_KIND_KEYS.get(leaf.key.casefold())
+            kind = declared_kind_keys().get(leaf.key.casefold())
         pieces.append((leaf.pointer, leaf.start, leaf.end, kind, leaf.path))
     return pieces
 
@@ -375,7 +399,7 @@ def _xml_pieces(raw: str) -> list[_Piece]:
                     )
                 )
             if kind is None:
-                kind = DECLARED_KIND_KEYS.get(tag.casefold())
+                kind = declared_kind_keys().get(tag.casefold())
             if not token.group("selfclose"):
                 stack.append((tag, xpath, kind, {}))
     add_text(position, len(raw))
@@ -587,9 +611,11 @@ def spans_coincide(
 
 
 __all__ = [
-    "DECLARED_KIND_KEYS",
     "PromptSegment",
     "PromptSegmentationError",
+    "bind_declared_kind_keys",
+    "bind_profile_declared_kind_keys",
+    "declared_kind_keys",
     "excerpt_is_ambiguous",
     "excerpt_occurrences",
     "locate_excerpt",

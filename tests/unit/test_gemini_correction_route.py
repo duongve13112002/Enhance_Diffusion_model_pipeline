@@ -212,6 +212,7 @@ def test_support_union_is_diagnostic_for_both_gemini_profiles(mode: MaskTranspor
     work = assemble_correction_pipeline_input(
         _request(kind="footprint", capabilities=capabilities),
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status.value == "ready"
     assert work.diagnostic_support_mask_png is not None

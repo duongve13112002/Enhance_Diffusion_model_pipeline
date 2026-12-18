@@ -251,10 +251,16 @@ def test_fix1_repair_lineage_second_repair_preserves_baseline(malformed: bool) -
         del intermediate["requirements"][0]["kind"]
     intermediate_content = json.dumps(intermediate)
     first = _reply_text_carriers(
-        original, first_content, max_response_bytes=len(first_content.encode("utf-8"))
+        original,
+        first_content,
+        max_response_bytes=len(first_content.encode("utf-8")),
+        wire_revision="v15",
     )
     second = _reply_text_carriers(
-        original, intermediate_content, max_response_bytes=len(intermediate_content.encode("utf-8"))
+        original,
+        intermediate_content,
+        max_response_bytes=len(intermediate_content.encode("utf-8")),
+        wire_revision="v15",
     )
     assert first is not None and second is not None
     clean = [*HEAD, SIGN_ENTITY, DOOR]

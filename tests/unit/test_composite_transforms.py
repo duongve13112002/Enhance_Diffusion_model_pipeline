@@ -257,6 +257,7 @@ def _compose(
     )
     binding = ReviewedCorrectionComposer(
         route_resolver=lambda requested: route if requested == capability else None,
+        host_contact_base_fraction=None,
     ).compose("execution-1", request)
     visual.work = binding.work
     return binding, editor, visual
@@ -418,6 +419,7 @@ def _compose_with(strategy: PreservationStrategy, editor: Any, bounds: SourceGeo
     )
     return ReviewedCorrectionComposer(
         route_resolver=lambda requested: route if requested == capability else None,
+        host_contact_base_fraction=None,
     ).compose("execution-1", request)
 
 
@@ -815,7 +817,10 @@ def _reference_work(reference: bytes) -> CorrectionPipelineInput:
     )
     request = assembly_fixtures._approved(request, executor)
     return assemble_correction_pipeline_input(
-        request, sam_executor=executor, preservation_strategy=_strategy()
+        request,
+        sam_executor=executor,
+        preservation_strategy=_strategy(),
+        host_contact_base_fraction=1.0,
     )
 
 
@@ -1894,6 +1899,7 @@ def _run_scoped_pipeline(
     binding = ReviewedCorrectionComposer(
         route_resolver=lambda requested: route if requested == caps else None,
         sam_executor=sam,
+        host_contact_base_fraction=None,
     ).compose("exec-1", request)
     visual.work = binding.work
     result = binding.runner(binding.work)

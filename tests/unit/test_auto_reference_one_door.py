@@ -415,6 +415,7 @@ def test_composite_and_cap_transform_chain_recreates_each_bound_digest(tmp_path)
         routed,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         placement_authority=stored.placement_authority,
+        host_contact_base_fraction=1.0,
     )
     assert work.edit_request is not None
     reference = work.edit_request.references[0]

@@ -158,7 +158,9 @@ def run(
         cancel_and_cleanup=lambda: None,
         verify_with_diagnostic_support=True,
     )
-    composer = ReviewedCorrectionComposer(route_resolver=lambda _: route)
+    composer = ReviewedCorrectionComposer(
+        route_resolver=lambda _: route, host_contact_base_fraction=None
+    )
     resolved: Any = SimpleNamespace(
         settings=SimpleNamespace(execution=SimpleNamespace(max_edit_rounds=deployment_rounds))
     )

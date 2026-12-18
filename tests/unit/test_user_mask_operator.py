@@ -82,6 +82,7 @@ def editor_request(h: Any, authorization_id: str, plan_sam: Any) -> Any:
         support,
         sam_executor=adapt_external_sam_executor(plan_sam.segment),
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
 
 

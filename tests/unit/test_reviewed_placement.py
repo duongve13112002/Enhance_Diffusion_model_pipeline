@@ -131,6 +131,7 @@ def integrated(
             preservation_strategy=NATIVE_ONLY_PRESERVATION,
             placement_authority=registry.resolve_placement(context.job_id, actor_id=auth.actor_id),
             min_host_contact_fraction=fixture.proposal.placement_settings.min_host_contact_fraction,
+            host_contact_base_fraction=1.0,
         )
         assert work.edit_request is not None, work.support_reason_code
         editor_calls.append(work.edit_request)

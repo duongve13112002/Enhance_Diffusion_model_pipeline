@@ -271,18 +271,21 @@ def test_support_requires_authority_and_preserves_exact_box_mask() -> None:
     refused = assemble_correction_pipeline_input(
         request,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert refused.edit_request is None
     result = assemble_correction_pipeline_input(
         request,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         placement_authority=token,
+        host_contact_base_fraction=1.0,
     )
     # R3: approved_scope is no longer an authority-free baseline, so the exact box mask
     # is compared with the independently rasterized fixture box (0.25-0.75 of 8 px).
     baseline = assemble_correction_pipeline_input(
         _request("placement", editor_seed=37),
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert baseline.edit_request is None
     assert baseline.support_reason_code == "placement_not_permitted"
@@ -308,6 +311,7 @@ def test_support_refuses_cross_child_config_route_seed_and_region(
         request,
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
         placement_authority=token,
+        host_contact_base_fraction=1.0,
     )
     assert result.edit_request is None
 
@@ -318,6 +322,7 @@ def test_f4_dilation_refuses_before_any_editor_call() -> None:
         request,
         preservation_strategy=replace(_strategy(), mask_dilation_px=1),
         placement_authority=token,
+        host_contact_base_fraction=1.0,
     )
     assert result.edit_request is None
     assert result.support_reason_code == "placement_support_dilation_forbidden"
@@ -366,7 +371,9 @@ def test_composer_compares_exact_request_after_transform_boundary() -> None:
         verify_with_diagnostic_support=False,
         cancel_and_cleanup=lambda: None,
     )
-    binding = ReviewedCorrectionComposer(route_resolver=lambda _caps: route).compose(
+    binding = ReviewedCorrectionComposer(
+        route_resolver=lambda _caps: route, host_contact_base_fraction=None
+    ).compose(
         "execution-test",
         request,
         placement_authority=token,

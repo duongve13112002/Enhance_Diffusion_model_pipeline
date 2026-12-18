@@ -89,6 +89,7 @@ def _masked(strategy: PreservationStrategy) -> tuple[Any, SizedEditor]:
     )
     binding = ReviewedCorrectionComposer(
         route_resolver=lambda requested: route if requested == capability else None,
+        host_contact_base_fraction=None,
     ).compose("execution-1", request)
     route.visual_verifier.work = binding.work
     return binding, editor

@@ -643,7 +643,10 @@ def test_bound_attribute_offer_and_assembly_use_the_retained_entity(candidates: 
             ),
         )
     work = assemble_correction_pipeline_input(
-        request, sam_executor=sam, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=sam,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     if candidates == 1:
         assert sam.calls == 1
@@ -799,7 +802,10 @@ def test_bound_attribute_region_preserves_grounded_scope(
     )
     request = _with_plural_approval(request, sam)
     work = assemble_correction_pipeline_input(
-        request, sam_executor=sam, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        request,
+        sam_executor=sam,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.support_status is SupportStatus.READY, work.support_reason_code
     assert work.edit_request is not None and work.edit_request.native_mask is not None

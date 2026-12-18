@@ -2520,7 +2520,7 @@ def _decode_reply_for_repair_baseline(
     content: str | None,
     *,
     max_response_bytes: int,
-    wire_revision: PlannerWireRevision = "v15",
+    wire_revision: PlannerWireRevision,
 ) -> RequirementPlannerPayload | None:
     if content is None:
         return None
@@ -2541,7 +2541,7 @@ def _reply_obligations(
     content: str | None,
     *,
     max_response_bytes: int,
-    wire_revision: PlannerWireRevision = "v15",
+    wire_revision: PlannerWireRevision,
 ) -> frozenset[ReplyObligation]:
     """Return every obligation a readable model reply bound to the prompt.
 
@@ -2575,7 +2575,7 @@ def _reply_entity_kinds(
     content: str | None,
     *,
     max_response_bytes: int,
-    wire_revision: PlannerWireRevision = "v15",
+    wire_revision: PlannerWireRevision,
 ) -> frozenset[EntityKindBinding]:
     """Return the change kind the readable reply bound to each of its tagged entity items."""
 
@@ -2596,7 +2596,7 @@ def _reply_flagged_negatives(
     content: str | None,
     *,
     max_response_bytes: int,
-    wire_revision: PlannerWireRevision = "v15",
+    wire_revision: PlannerWireRevision,
 ) -> frozenset[tuple[int, int]]:
     """Return the spans of the readable reply's negative items that carry the edit flag."""
 
@@ -2691,7 +2691,7 @@ def _reply_flagged_events(
     content: str | None,
     *,
     max_response_bytes: int,
-    wire_revision: PlannerWireRevision = "v15",
+    wire_revision: PlannerWireRevision,
 ) -> frozenset[tuple[int, int]]:
     """Return the spans of the readable reply's event items that carry ``edit_command``."""
 
@@ -2706,7 +2706,7 @@ def _reply_text_carriers(
     content: str | None,
     *,
     max_response_bytes: int,
-    wire_revision: PlannerWireRevision = "v15",
+    wire_revision: PlannerWireRevision,
 ) -> TextBaseline | None:
     """Bind valid replies and retain unresolved declarations from bounded invalid objects."""
 
@@ -2732,7 +2732,7 @@ def _provider_items(
     content: str | None,
     *,
     max_response_bytes: int,
-    wire_revision: PlannerWireRevision = "v15",
+    wire_revision: PlannerWireRevision,
 ) -> list[BoundRequirement]:
     """The provider-authored items a readable reply bound to the prompt (none when unreadable)."""
 

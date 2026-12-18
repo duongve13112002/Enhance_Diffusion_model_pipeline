@@ -931,6 +931,7 @@ def support_box(capabilities: Any) -> tuple[int, int, int, int]:
     work = assemble_correction_pipeline_input(
         _request(kind="footprint", capabilities=capabilities),
         preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
     )
     assert work.diagnostic_support_mask_png is not None
     with Image.open(io.BytesIO(work.diagnostic_support_mask_png)) as mask:
@@ -1793,7 +1794,9 @@ def test_f4_placement_authority_refusal_preserved_on_bounds_resized_request(
         verify_with_diagnostic_support=True,
         source_geometry=bounds,
     )
-    composer = ReviewedCorrectionComposer(route_resolver=lambda _cap: route)
+    composer = ReviewedCorrectionComposer(
+        route_resolver=lambda _cap: route, host_contact_base_fraction=None
+    )
     binding = composer.compose(
         "exec-f4-resize",
         support_request,
@@ -1991,6 +1994,7 @@ async def test_openai_images_route_wires_active_glossary_and_preserves_none_lega
         base_work = assemble_correction_pipeline_input(
             authorization.support_request,
             preservation_strategy=NATIVE_ONLY_PRESERVATION,
+            host_contact_base_fraction=1.0,
         )
         assert base_work.edit_request is not None
         sample_request = base_work.edit_request

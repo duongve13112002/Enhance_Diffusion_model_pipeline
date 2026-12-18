@@ -333,6 +333,7 @@ def _compose(
     binding = ReviewedCorrectionComposer(
         route_resolver=lambda requested: route if requested == capability else None,
         sam_executor=sam,
+        host_contact_base_fraction=None,
     ).compose("execution-1", request)
     visual.work = binding.work
     return binding, active_editor, visual
@@ -918,7 +919,8 @@ def test_assembly_requires_an_explicit_strategy() -> None:
     with pytest.raises(TypeError, match="explicit preservation strategy"):
         assembly_module.assemble_correction_pipeline_input(
             _request(),
-            preservation_strategy="native_only",  # type: ignore[arg-type]
+            preservation_strategy="native_only",
+            host_contact_base_fraction=1.0,  # type: ignore[arg-type]
         )
 
 
