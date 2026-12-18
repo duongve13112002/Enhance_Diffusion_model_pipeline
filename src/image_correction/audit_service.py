@@ -797,6 +797,7 @@ class QwenAuditService:
                 ),
                 context=context,
             )
+            self._save_audit_diagnostics(request, ledger, plan)
             if (
                 count_review is not None
                 and count_verdicts
@@ -1746,6 +1747,33 @@ class QwenAuditService:
             self._artifacts.register(artifact)
             artifacts.append(artifact)
         return tuple(artifacts)
+
+    def _save_audit_diagnostics(
+        self, request: CorrectionRequest, ledger: RequirementLedger, plan: AuditPlan
+    ) -> None:
+        """Keep the trusted ledger and the assembled plan beside the first audit's raw replies.
+
+        Replay aids only (decision 1012-B): the replies alone cannot show which gate routed a plan
+        to review. They are no receipt artifact and bind nothing, so a failed write is dropped and
+        never changes the audit outcome.
+        """
+
+        try:
+            directory = (
+                self._paths.resolve(request.output_dir, approved_directories={"runs"}) / "vlm"
+            )
+            directory.mkdir(parents=True, exist_ok=True)
+            if self._paths.resolve(directory, approved_directories={"runs"}) != directory:
+                return
+            for stem, text in (
+                ("requirement_ledger", ledger.model_dump_json()),
+                ("audit_plan", plan.model_dump_json()),
+            ):
+                content = text.encode("utf-8")
+                digest = hashlib.sha256(content).hexdigest()[:16]
+                self._write_private_file_once(directory / f"{stem}-{digest}.json", content)
+        except (AuditExecutionError, OSError, ValueError):
+            return
 
     @staticmethod
     def _write_private_file_once(target: Path, content: bytes) -> None:

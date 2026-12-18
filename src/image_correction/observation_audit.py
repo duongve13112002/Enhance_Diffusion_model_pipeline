@@ -29,7 +29,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from itertools import combinations, pairwise
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, Protocol, cast
 
 if TYPE_CHECKING:
     from image_correction.language_fields import CountReading as LedgerCountReading
@@ -861,6 +861,66 @@ def _row_actions(
     ]
 
 
+class _CoverageSource(Protocol):
+    @property
+    def locator(self) -> str: ...
+
+
+class _CoverageRow(Protocol):
+    """The ledger fields ``fold_covered_needs_human`` reads (structure only, never text)."""
+
+    @property
+    def source(self) -> _CoverageSource: ...
+
+    @property
+    def change_kind(self) -> ChangeKind | None: ...
+
+
+def _segment_key(row: _CoverageRow) -> str:
+    """The prompt segment a row was cut from: its source locator without the trailing offsets.
+
+    The ledger mints ``<segment locator>[<start>:<end>]`` (``_mint_requirements``); two rows
+    with the same prefix come from one application-cut segment of the prompt.
+    """
+
+    locator = row.source.locator
+    return locator.rpartition("[")[0] or locator
+
+
+def fold_covered_needs_human(
+    rows: Sequence[_CoverageRow],
+    proposals: Mapping[int, EditProposal],
+    eligible: Collection[int],
+) -> dict[int, EditProposal]:
+    """Let an executable sibling cover a ``needs_human`` row (decision 1012-B, class 1).
+
+    A violated row the model answered ``needs_human`` is folded into the whole-image edit a
+    sibling already carries when all of these hold, each read from the trusted ledger's
+    structure and never from words: the row is in ``eligible`` (its own enum offered
+    ``whole_image``, so the request's global-edit permission, the change-kind grants and the
+    global-scope gate already admit it), it has the same non-``None`` change kind as the sibling,
+    and both were cut from one prompt segment (global rows carry no ``depends_on``). The row then
+    rides the sibling's edit with the sibling's instruction, so the plan binds it (an edit plan
+    must bind every violated row) and the grouped edit keeps one kind. A row without such a
+    sibling, with another kind or with no kind keeps ``needs_human``. Only the model's own
+    ``whole_image`` proposals count as siblings, so folding never chains.
+    """
+
+    covering: dict[tuple[str, ChangeKind], EditProposal] = {}
+    for index, proposal in proposals.items():
+        kind = rows[index].change_kind
+        if proposal.scope == "whole_image" and kind is not None:
+            covering.setdefault((_segment_key(rows[index]), kind), proposal)
+    folded = dict(proposals)
+    for index in eligible:
+        kind = rows[index].change_kind
+        if proposals[index].scope != "needs_human" or kind is None:
+            continue
+        if (sibling := covering.get((_segment_key(rows[index]), kind))) is not None:
+            folded[index] = sibling
+    return folded
+
+
 def _selection_offered(
     actions: Sequence[str],
     *,
@@ -1676,6 +1736,7 @@ def parse_edit_proposals(
         and (ChangeKind.ATTRIBUTE, ChangeScope.TARGET) in effective_kinds
     )
     proposals: dict[int, EditProposal] = {}
+    foldable: list[int] = []
     for index in violated_indices:
         requirement = ledger.requirements[index]
         item = payload[_key(index)]
@@ -1797,7 +1858,15 @@ def parse_edit_proposals(
                 else None
             ),
         )
-    return proposals
+        if (
+            "whole_image" in actions
+            and not selectors
+            and attribute is None
+            and removal is None
+            and requirement.kind is not RequirementKind.NEGATIVE
+        ):
+            foldable.append(index)
+    return fold_covered_needs_human(ledger.requirements, proposals, foldable)
 
 
 def _remove_count(value: object) -> int | None:
@@ -5588,6 +5657,7 @@ __all__ = [
     "assemble_audit_plan",
     "edit_schema",
     "finalize_placements",
+    "fold_covered_needs_human",
     "location_phrase",
     "observation_schema",
     "parse_edit_proposals",
