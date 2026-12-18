@@ -547,7 +547,7 @@ def test_pending_old_shard_rows_keep_their_pending_state_in_every_reader(tmp_pat
     root = make_root(tmp_path, live, {NAME: shard_text(GOOD), PNAME: shard_text(PENDING)})
     rows = dr.read_rows(root)
     assert [r.ident for r in dr.ordered(rows)] == ["341", "342", "650", "651b", "700"]
-    assert {r.source for r in rows if r.number < 400} == {f"tasks/archive/{PNAME}"}
+    assert {r.source for r in rows if r.ident in {"341", "342"}} == {f"tasks/archive/{PNAME}"}
     states = Counter(x.state for x in da.scan_rows(rows, 340, root))
     assert states == Counter(applied=2, pending=3)
     assert da.main(["check", "--root", str(root), "--config", str(config(tmp_path))]) == 0
