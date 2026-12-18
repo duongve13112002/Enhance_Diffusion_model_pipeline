@@ -228,7 +228,9 @@ _SCOPES = st.sampled_from(["whole_image", "needs_human", "existing_object", "alr
 
 
 def _proposal(scope: str, index: int) -> EditProposal:
-    return EditProposal(scope, f"target {index}", None, f"instruction {index}")  # type: ignore[arg-type]
+    return EditProposal(  # type: ignore[arg-type]
+        scope, f"target {index}", None, f"instruction {index}"
+    )
 
 
 def _segment(row: SimpleNamespace) -> str:
