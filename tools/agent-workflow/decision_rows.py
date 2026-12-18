@@ -1,10 +1,12 @@
-"""One reader for the decision rows of `tasks/DECISIONS_INDEX.md` and its closed-row shards (decision 165, 263).
+"""One reader for the decision rows of `tasks/DECISIONS_INDEX.md` and its row shards (decision 165, 263).
 
-Closed rows (an `applied:` marker naming repository files) may move verbatim out of the live index into
-`tasks/archive/DECISIONS_INDEX-closed-YYYYMMDD[a-z].md`. Shards are found only through links in the live file
-(`archive/DECISIONS_INDEX-closed-...md`) and cross-checked against the directory, so a pointer without a file and a
-file without a pointer both fail. A shard holds exactly one manifest line (`<!-- manifest ids=A,B; sha256=HEX -->`,
-the hash of its row lines joined by `\\n` plus a final `\\n`) and strict rows whose marker is `applied` (never `pending`).
+Two shard families hold rows moved verbatim out of the live index into `tasks/archive/`:
+`DECISIONS_INDEX-closed-YYYYMMDD[a-z].md` (strict rows whose marker is `applied`, never `pending`) and
+`DECISIONS_INDEX-pending-old-YYYYMMDD[a-z].md` (older rows archived to meet the live budget; any marker state, so a
+`pending` row keeps its real state for `decisions_applied.py` and the session hook). Shards are found only through
+links in the live file (`archive/DECISIONS_INDEX-<family>-...md`) and cross-checked against the directory, so a
+pointer without a file and a file without a pointer both fail. A shard holds exactly one manifest line
+(`<!-- manifest ids=A,B; sha256=HEX -->`, the hash of its row lines joined by `\\n` plus a final `\\n`).
 Any malformed row, duplicate id (live/shard or shard/shard), bad hash, id-list mismatch, path escape or non-UTF-8 byte
 raises `DecisionRowsError` with file:line; nothing is skipped silently. Legacy archive families
 (`001-200`, `applied-*`, `condensed-rows-*`, `pending-full-*`, `full-*`) are outside this reader: they overlap live ids by design.
@@ -24,9 +26,14 @@ from typing import NamedTuple
 
 LIVE_REL = "tasks/DECISIONS_INDEX.md"  # artifact-bound layout
 ARCHIVE_REL = "tasks/archive"  # artifact-bound layout; containment is checked
-SHARD_GLOB = "DECISIONS_INDEX-closed-*"
-SHARD_NAME = re.compile(r"DECISIONS_INDEX-closed-\d{8}[a-z]?\.md")
-SHARD_REF = re.compile(r"[^\s()\[\]<>`\"']*DECISIONS_INDEX-closed-[^\s()\[\]<>`\"']*")
+SHARD_GLOBS = ("DECISIONS_INDEX-closed-*", "DECISIONS_INDEX-pending-old-*")
+PENDING_PREFIX = (
+    "DECISIONS_INDEX-pending-old-"  # the pending-row family; every other shard is a closed shard
+)
+SHARD_NAME = re.compile(r"DECISIONS_INDEX-(?:closed|pending-old)-\d{8}[a-z]?\.md")
+SHARD_REF = re.compile(
+    r"[^\s()\[\]<>`\"']*DECISIONS_INDEX-(?:closed|pending-old)-[^\s()\[\]<>`\"']*"
+)
 ROW = re.compile(r"^\|\s*(\d+)([a-z]?)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|(.*)$")
 ROW_START = re.compile(r"^\|\s*\d")
 LOOSE_ID = re.compile(r"^\|\s*(\d+[a-z]?)\s*\|")
@@ -101,8 +108,14 @@ def pointer_names(live_text: str) -> list[str]:
     return sorted(names)
 
 
+def is_pending_shard(name: str) -> bool:
+    """True for the pending-row family (`DECISIONS_INDEX-pending-old-*`), judged by the file name only."""
+    return Path(name.replace("\\", "/")).name.startswith(PENDING_PREFIX)
+
+
 def parse_shard(rel: str, text: str) -> tuple[DecisionRow, ...]:
     applied = _applied()
+    pending_family = is_pending_shard(rel)
     rows: list[DecisionRow] = []
     manifests: list[tuple[int, re.Match[str]]] = []
     for number, raw in enumerate(text.split("\n"), start=1):
@@ -120,7 +133,7 @@ def parse_shard(rel: str, text: str) -> tuple[DecisionRow, ...]:
             raise DecisionRowsError(f"{rel}:{number}: malformed decision row")
         ident = f"{match[1]}{match[2]}"
         state = applied.parse_marker(match[4])[0]
-        if state != "applied":
+        if state != "applied" and not pending_family:
             raise DecisionRowsError(
                 f"{rel}:{number}: decision {ident} has a {state} marker; shards hold only `applied:` rows"
             )
@@ -156,7 +169,7 @@ def load_shards(root: Path, live_text: str, check_unpointed: bool = True) -> lis
     archive = root / ARCHIVE_REL
     names = pointer_names(live_text)
     on_disk = (
-        sorted(p.name for p in archive.glob(SHARD_GLOB))
+        sorted(p.name for pattern in SHARD_GLOBS for p in archive.glob(pattern))
         if check_unpointed and archive.is_dir()
         else []
     )

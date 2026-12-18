@@ -194,6 +194,29 @@ def test_pending_block_reads_the_rows_of_a_shard(hook, monkeypatch, capsys) -> N
     assert "Pending-decision check failed" not in text
 
 
+def test_pending_old_shard_rows_stay_in_the_pending_list(hook, monkeypatch, capsys) -> None:
+    """dicond1218b: pending rows archived to a `pending-old-*` shard are still counted as pending by the hook."""
+    name = "DECISIONS_INDEX-pending-old-20261218c.md"
+    rows = [
+        "| 341 | 2026-10-15 | archived pending rule | applied: pending |",
+        "| 342 | 2026-10-15 | archived pending rule two | applied: pending |",
+    ]
+    module_spec = importlib.util.spec_from_file_location("dr_sc2", hook.ROWS_MODULE)
+    module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(module)
+    archive = hook.ROOT / "tasks" / "archive"
+    archive.mkdir(parents=True, exist_ok=True)
+    (archive / name).write_text(
+        f"# s\n\n{module.manifest_line(rows)}\n\n" + "\n".join(rows) + "\n", encoding="utf-8"
+    )
+    write_decisions(
+        hook, f"[s](archive/{name})\n| 902 | 2026-11-02 | live pending rule | applied: pending |\n"
+    )
+    text = run(hook, monkeypatch, capsys, {"session_id": "s-pm", "source": "startup"})
+    assert "(`applied: pending`): 902, 341, 342." in text
+    assert "Pending-decision check failed" not in text
+
+
 def test_a_missing_shard_is_reported_without_blocking_the_hook(hook, monkeypatch, capsys) -> None:
     write_decisions(hook, f"[s](archive/{SHARD})\n" + DECISIONS)
     text = run(hook, monkeypatch, capsys, {"session_id": "s-pm", "source": "startup"})

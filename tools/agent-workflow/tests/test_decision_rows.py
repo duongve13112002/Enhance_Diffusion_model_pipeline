@@ -534,3 +534,167 @@ def test_marker_regex_pointer_is_not_confused_by_prose(tmp_path) -> None:
     text = "see archive/DECISIONS_INDEX-closed-20261123.md, and (archive/DECISIONS_INDEX-closed-20261123.md)."
     assert dr.pointer_names(text) == [NAME]
     assert re.fullmatch(dr.SHARD_NAME, NAME)
+
+
+# ------------------------------------------------------------------ pending-old shard family (dicond1218b)
+
+PNAME = "DECISIONS_INDEX-pending-old-20261218c.md"
+PENDING = [row(341, marker="applied: pending"), row(342, marker="applied: pending")]
+
+
+def test_pending_old_shard_rows_keep_their_pending_state_in_every_reader(tmp_path, capsys) -> None:
+    live = [row(700, marker="applied: pending")]
+    root = make_root(tmp_path, live, {NAME: shard_text(GOOD), PNAME: shard_text(PENDING)})
+    rows = dr.read_rows(root)
+    assert [r.ident for r in dr.ordered(rows)] == ["341", "342", "650", "651b", "700"]
+    assert {r.source for r in rows if r.number < 400} == {f"tasks/archive/{PNAME}"}
+    states = Counter(x.state for x in da.scan_rows(rows, 340, root))
+    assert states == Counter(applied=2, pending=3)
+    assert da.main(["check", "--root", str(root), "--config", str(config(tmp_path))]) == 0
+    assert "pending 3 (700, 341, 342)" in capsys.readouterr().out
+    out = root / ".tmp" / "settled.md"
+    recall.build_settled(root, out, TOOLS / "memory_hooks.json")
+    assert "Rule 341." in out.read_text(encoding="utf-8")
+    doc_id = load("doc_id_unique", "doc_id_t2")
+    live_text = (root / "tasks" / "DECISIONS_INDEX.md").read_text(encoding="utf-8")
+    assert doc_id.shard_decision_lines(root, live_text)["341"] == [f"tasks/archive/{PNAME}:9"]
+    lines = dr.shard_row_lines(root, live_text)
+    assert PENDING[0] in lines and GOOD[0] in lines
+
+
+def test_pending_old_shard_keeps_other_states_visible_not_hidden(tmp_path, capsys) -> None:
+    """A pending-old row without a valid marker is reported by `check` (bad), never silently dropped."""
+    bad = [row(341, marker="applied: pending"), row(342, marker="no marker here")]
+    root = make_root(tmp_path, [], {PNAME: shard_text(bad)})
+    assert da.main(["check", "--root", str(root), "--config", str(config(tmp_path))]) == 1
+    assert "decision 342" in capsys.readouterr().out
+    done = [row(341)]  # an applied row in the family is read as applied
+    root2 = make_root(tmp_path / "two", [], {PNAME: shard_text(done)})
+    assert [x.state for x in da.scan_rows(dr.read_rows(root2), 340, root2)] == ["applied"]
+
+
+def pending_refusal_cases() -> dict[str, dict]:
+    good = shard_text(PENDING)
+    swap = lambda text, old, new: text.replace(old, new, 1)  # noqa: E731
+    return {
+        "missing_file": {"shards": {}, "tokens": [f"archive/{PNAME}"]},
+        "unpointed_shard": {"shards": {PNAME: good}, "tokens": []},
+        "duplicate_live_shard": {"live": [row(341)], "shards": {PNAME: good}},
+        "duplicate_closed_pending": {"shards": {NAME: shard_text([row(341)]), PNAME: good}},
+        "bad_hash": {"shards": {PNAME: swap(good, "sha256=", "sha256=0")}},
+        "edited_row": {"shards": {PNAME: swap(good, "Rule 341.", "Rule 341 edited.")}},
+        "no_manifest": {"shards": {PNAME: shard_text(PENDING, manifest=None)}},
+        "empty_shard": {"shards": {PNAME: shard_text([], manifest=None)}},
+        "bad_name_date": {
+            "shards": {},
+            "tokens": ["archive/DECISIONS_INDEX-pending-old-latest.md"],
+        },
+        "dotdot_pointer": {"shards": {}, "tokens": [f"archive/../x/{PNAME}"]},
+    }
+
+
+@pytest.mark.parametrize("case", sorted(pending_refusal_cases()))
+def test_every_invalid_pending_old_shard_fails_closed(case, tmp_path, capsys) -> None:
+    spec = pending_refusal_cases()[case]
+    root = make_root(tmp_path, spec.get("live", []), spec["shards"], spec.get("tokens"))
+    with pytest.raises(dr.DecisionRowsError):
+        dr.read_rows(root)
+    assert da.main(["check", "--root", str(root), "--config", str(config(tmp_path))]) == 2
+    assert "decisions_applied:" in capsys.readouterr().err
+    with pytest.raises(recall.RecallError, match="closed-row shards"):
+        recall.build_settled(root, root / ".tmp" / "settled.md", TOOLS / "memory_hooks.json")
+
+
+def test_closed_family_still_refuses_pending_and_other_families_stay_outside(tmp_path) -> None:
+    with pytest.raises(dr.DecisionRowsError, match="pending marker"):
+        dr.parse_shard(NAME, shard_text(PENDING))
+    assert [r.ident for r in dr.parse_shard(PNAME, shard_text(PENDING))] == ["341", "342"]
+    assert dr.is_pending_shard(f"tasks/archive/{PNAME}") and not dr.is_pending_shard(NAME)
+    root = make_root(tmp_path, [row(650)], {NAME: shard_text([row(651)])})
+    for legacy in (
+        "DECISIONS_INDEX-pending-full-20261016.md",
+        "DECISIONS_INDEX-full-pending-20261124.md",
+    ):
+        (root / "tasks" / "archive" / legacy).write_text(row(650) + "\n", encoding="utf-8")
+    assert [r.ident for r in dr.read_rows(root)] == ["650", "651"]
+
+
+OLD_LINK = "see [full](archive/DECISIONS_INDEX-pending-full-20261016.md) and [x](https://e.org/a)"
+NEW_LINK = "see [full](DECISIONS_INDEX-pending-full-20261016.md) and [x](https://e.org/a)"
+
+
+def pending_verify_case() -> tuple[str, str, str]:
+    """(old index, live index without the pending rows, pending shard whose rows use the rebased link base)."""
+    old_rows = [row(341, "applied: pending", rule=OLD_LINK), row(342, "applied: pending"), row(700)]
+    new_rows = [row(341, "applied: pending", rule=NEW_LINK), row(342, "applied: pending")]
+    pointer = f"Rows archived: [archive/{PNAME}](archive/{PNAME})."
+    old = index_text(old_rows)
+    live = index_text(old_rows[2:]).replace("| Id |", f"{pointer}\n\n| Id |", 1)
+    return old, live, shard_text(new_rows)
+
+
+def test_verify_accepts_a_pending_shard_with_the_documented_link_rebase() -> None:
+    old, live, shard = pending_verify_case()
+    assert arch.verify_split(old, live, [], [], None, [shard]) == []
+    assert (
+        arch.verify_split(old, live, [], [], None, None) != []
+    )  # without --pending the rows are missing
+    assert arch.rebase(OLD_LINK) == NEW_LINK and arch.rebase("[a](docs/x.md)") == "[a](docs/x.md)"
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda s: s.replace("Rule 342.", "Rule 342 edited."),
+        lambda s: s.replace(
+            NEW_LINK, OLD_LINK
+        ),  # unrebased link no longer matches the rebased form
+        lambda s: s.replace(NEW_LINK, NEW_LINK.replace("pending-full", "pending-fuel")),
+        lambda s: s.replace("| 342 |", "| 343 |"),
+    ],
+)
+def test_verify_rejects_any_other_change_in_a_pending_shard(mutate) -> None:
+    old, live, shard = pending_verify_case()
+    bad = mutate(shard)
+    assert bad != shard
+    # a hand-edited shard also breaks its own manifest; verify_split compares row text, so refresh the manifest
+    rows = row_list(bad)
+    bad = shard_text(rows)
+    assert arch.verify_split(old, live, [], [], None, [bad]) != []
+
+
+def test_verify_flags_a_pending_row_that_is_also_live_or_extra() -> None:
+    old, live, shard = pending_verify_case()
+    still_live = live + row(341, "applied: pending", rule=OLD_LINK) + "\n"
+    twice = arch.verify_split(old, still_live, [], [], None, [shard])
+    assert any("pending-shard row not in the old index" in p for p in twice)
+    extra = shard_text([*row_list(shard), row(344, "applied: pending")])
+    found = arch.verify_split(old, live, [], [], None, [extra])
+    assert any("pending-shard row not in the old index" in p for p in found)
+
+
+def test_verify_cli_takes_pending_shards_and_refuses_a_misnamed_one(tmp_path, capsys) -> None:
+    old, live, shard = pending_verify_case()
+    paths = {"old": tmp_path / "old.md", "live": tmp_path / "live.md", "pend": tmp_path / PNAME}
+    for key, text in zip(("old", "live", "pend"), (old, live, shard), strict=True):
+        paths[key].write_text(text, encoding="utf-8")
+    budgets = tmp_path / "b.json"
+    budgets.write_text(
+        json.dumps({"project": {"tasks/DECISIONS_INDEX.md": 100000}}), encoding="utf-8"
+    )
+    base = [
+        "verify",
+        "--old",
+        str(paths["old"]),
+        "--live",
+        str(paths["live"]),
+        "--budgets",
+        str(budgets),
+    ]
+    assert arch.main([*base, "--pending", str(paths["pend"])]) == 0
+    assert "verify OK" in capsys.readouterr().out
+    assert arch.main(base) == 1 and "old row missing" in capsys.readouterr().out
+    wrong = tmp_path / NAME
+    wrong.write_text(shard, encoding="utf-8")
+    assert arch.main([*base, "--pending", str(wrong)]) == 2
+    assert "pending-old" in capsys.readouterr().err

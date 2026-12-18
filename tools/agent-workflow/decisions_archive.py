@@ -2,13 +2,16 @@
 
 `close`: rows with a valid `applied: <files>` marker whose files all exist and are tracked by Git move, byte for byte,
 to the shard `tasks/archive/DECISIONS_INDEX-closed-<date>.md` (read by `decision_rows.py`, which fails closed);
-the live index keeps one pointer paragraph. `pending` rows never move.
+the live index keeps one pointer paragraph. `close` never moves `pending` rows. Pending rows archived by hand for the
+live budget sit in `tasks/archive/DECISIONS_INDEX-pending-old-<date>.md` (also read by `decision_rows.py`, any marker
+state, so they stay `pending` for `decisions_applied.py` and the session hook); `verify --pending FILE` proves them.
 `condense`: the rule cell of each `pending` row named in `--map` (JSON, id -> hand-written rule text; the tool has no
 cutter and no length cap) is replaced by that text plus ` [full]`; the verbatim row goes to
 `tasks/archive/DECISIONS_INDEX-full-pending-<date>.md`. The id, date and `applied:` marker must stay equal and the new
 cell must be shorter than the old one, else the tool refuses. Whether the text keeps every number, limit, negation and
 scope is a human judgement (the per-row table of the task), not a machine check.
-`verify`: closed rows byte for byte in the closed shards; condensed rows keep id, date and marker and their `[full]`
+`verify`: closed rows byte for byte in the closed shards; pending-shard rows byte for byte except that a relative
+`](archive/` link base becomes `](` (the shard sits in `tasks/archive/`); condensed rows keep id, date and marker and their `[full]`
 target holds the original row byte for byte; non-row lines unchanged but for the pointer lines; the live size is
 printed against the budget of `doc_budgets.json`.
 
@@ -18,7 +21,8 @@ Standard library only (`python -B -I`).
 
 Usage: decisions_archive.py close --root R --date YYYYMMDD[a-z] (--out DIR | --apply) [--index P] [--config C]
        decisions_archive.py condense --root R --date YYYYMMDD[a-z] --map FILE (--out DIR | --apply) [--index P]
-       decisions_archive.py verify --old FILE --live FILE [--closed FILE ...] [--full FILE ...] [--budgets FILE]
+       decisions_archive.py verify --old FILE --live FILE [--closed FILE ...] [--pending FILE ...] [--full FILE ...]
+                                   [--budgets FILE]
 """
 
 from __future__ import annotations
@@ -40,7 +44,17 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 DATE = re.compile(r"\d{8}[a-z]?")
 FULL_DEF = re.compile(r"^\[full\]: archive/(DECISIONS_INDEX-full-pending-\d{8}[a-z]?\.md)$")
-PRESERVED = re.compile(r"DECISIONS_INDEX-(?:closed|full-pending)-\d{8}[a-z]?\.md|^\[full\]:")
+PRESERVED = re.compile(
+    r"DECISIONS_INDEX-(?:closed|pending-old|full-pending)-\d{8}[a-z]?\.md|^\[full\]:"
+)
+LINK_BASE = re.compile(
+    r"\]\(archive/"
+)  # a link written for tasks/ becomes `](` inside tasks/archive/
+
+
+def rebase(row: str) -> str:
+    """The row as it reads inside `tasks/archive/`: relative `](archive/...)` links lose the `archive/` base."""
+    return LINK_BASE.sub("](", row)
 
 
 def load(name: str) -> ModuleType:
@@ -223,9 +237,11 @@ def verify_split(
     closed: list[str],
     full: list[str],
     full_names: list[str] | None = None,
+    pending: list[str] | None = None,
 ) -> list[str]:
     """Problems found when comparing the old index with the live index plus shard texts; empty means: closed rows
-    byte for byte in the closed shards, every other old row unchanged live or condensed with id, date and marker
+    byte for byte in the closed shards, pending-shard rows byte for byte but for the `](archive/` link base
+    (`rebase`), every other old row unchanged live or condensed with id, date and marker
     equal, its `[full]` target (the `[full]: archive/<name>` line) naming a given full shard that holds the original
     row byte for byte, and the non-row lines unchanged but for pointer lines. The wording of a condensed rule is
     hand-written and NOT checked here. `full_names` are the file names of `full`, in the same order."""
@@ -236,6 +252,7 @@ def verify_split(
         problems.append("line ending or trailing newline changed")
     old_rows, live_rows = row_lines(old), row_lines(live)
     closed_rows = Counter(r for t in closed for r in row_lines(t))
+    pending_rows = Counter(r for t in pending or [] for r in row_lines(t))
     full_rows = Counter(r for t in full for r in row_lines(t))
     left = Counter(old_rows)
     live_ids = {m.group(1, 2) for m in map(rows_mod.ROW.match, (r.strip() for r in live_rows)) if m}
@@ -282,15 +299,18 @@ def verify_split(
         for _ in range(count):
             if closed_rows[row] > 0:
                 closed_rows[row] -= 1
-                match = rows_mod.ROW.match(row.strip())
-                if match and match.group(1, 2) in live_ids:
-                    problems.append(
-                        f"row {''.join(match.group(1, 2))} is in the shard and still live"
-                    )
+            elif pending_rows[rebase(row)] > 0:
+                pending_rows[rebase(row)] -= 1
             else:
                 problems.append(f"old row missing from live and shards: {row[:70]!r}")
+                continue
+            match = rows_mod.ROW.match(row.strip())
+            if match and match.group(1, 2) in live_ids:
+                problems.append(f"row {''.join(match.group(1, 2))} is in the shard and still live")
     for row, count in (+closed_rows).items():
         problems.append(f"shard row not in the old index (x{count}): {row[:70]!r}")
+    for row, count in (+pending_rows).items():
+        problems.append(f"pending-shard row not in the old index (x{count}): {row[:70]!r}")
     for row, count in (+full_rows).items():
         problems.append(f"full-shard row not condensed live (x{count}): {row[:70]!r}")
     old_non = [x.rstrip("\r") for x in old.split("\n") if not is_row(x)]
@@ -370,6 +390,7 @@ def main(argv: list[str] | None = None) -> int:
     ver.add_argument("--old", type=Path, required=True)
     ver.add_argument("--live", type=Path, required=True)
     ver.add_argument("--closed", type=Path, action="append", default=[])
+    ver.add_argument("--pending", type=Path, action="append", default=[])
     ver.add_argument("--full", type=Path, action="append", default=[])
     ver.add_argument("--budgets", type=Path, default=HERE / "doc_budgets.json")
     args = parser.parse_args(argv)
@@ -391,12 +412,20 @@ def run_verify(args: argparse.Namespace) -> int:
     closed = [read(p) for p in args.closed]
     for path, text in zip(args.closed, closed, strict=True):
         rows_mod.parse_shard(path.name, text)  # manifest, markers, ids
+    pending = [read(p) for p in args.pending]
+    for path, text in zip(args.pending, pending, strict=True):
+        if not rows_mod.is_pending_shard(path.name):
+            raise ValueError(
+                f"--pending file is not a `DECISIONS_INDEX-pending-old-*` shard: {path.name}"
+            )
+        rows_mod.parse_shard(path.name, text)  # manifest, ids
     problems = verify_split(
         read(args.old),
         read(args.live),
         closed,
         [read(p) for p in args.full],
         [p.name for p in args.full],
+        pending,
     )
     for problem in problems:
         print(f"FAIL {problem}")
@@ -404,7 +433,7 @@ def run_verify(args: argparse.Namespace) -> int:
     budgets = json.loads(args.budgets.read_text(encoding="utf-8-sig"))["project"]
     limit = budgets["tasks/DECISIONS_INDEX.md"]
     proves = (
-        "verify OK: closed rows byte for byte in the closed shards; condensed rows keep id, date and marker and "
+        "verify OK: closed rows byte for byte in the closed shards (pending-shard rows too, but for the link base); condensed rows keep id, date and marker and "
         "their `[full]` target holds the original row byte for byte (the condensed wording is hand-written, "
         "not checked here)"
     )
