@@ -981,6 +981,12 @@ def test_unreadable_cloud_record_keeps_evidence_and_stops_the_run(tmp_path: Path
     assert summary["abort_code"] == "cloud_call_record_unreadable"
     calls = _read(tmp_path / "runs/e2e-test/run-1/e2e-a/calls.json")
     assert calls["gemini"]["call_record"] == "cloud_call_record_unreadable"
+    # An unreadable record leaves the counts unmeasured (None), never a made-up zero.
+    assert calls["gemini"]["successful_calls"] is None
+    assert calls["gemini"]["unfinished_or_failed_calls"] is None
+    first = summary["cases"][0]
+    assert first["gemini_call_record"] == "cloud_call_record_unreadable"
+    assert first["gemini_successful_calls"] is None
     assert summary["cases"][1]["status"] == "skipped_after_abort"
 
 

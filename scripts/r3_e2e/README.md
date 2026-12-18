@@ -479,7 +479,14 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
   still reads `/1` run evidence as the default geometry; a set geometry joins the prompt-set digest.
 - Evidence per case: `job.json`, `terminal.json` (state, caps, result, candidate files),
   `timing.json` (VLM load, GPU wait, rewrite call; decision 250b), `calls.json` (Gemini
-  and Claude counts), `candidates/`, `deliverable.<ext>`. Per run: `environment.json`,
+  and Claude counts), `candidates/`, `deliverable.<ext>`. An edit case's counts are read, never
+  constants: Gemini calls from the profile's `gemini_vlm` ledger (read-only, by job id, stage and
+  state; `gemini_call_record` is `ledger_read`, `unmeasured` with `gemini_call_unmeasured_reason`,
+  or `not_configured`, and the counts are then `null`), Claude calls as `claude_call_delta` (the
+  ledger snapshot difference across the case). An edit `terminal.json` also carries `result_gate`
+  (each final report's stored status, terminal stage, reason codes, final decision and
+  per-requirement and per-preservation verdicts; `unmeasured` with a reason when a service, such
+  as the HTTP one, does not return them), so a candidate held for review shows why. Per run: `environment.json`,
   `plan.json`, `run-summary.json`. `environment.json` `methods` names the profile's
   speed-versus-certainty method labels (`method_comparison.METHOD_SETTINGS`, decision 305), read
   from the validated `--config`.

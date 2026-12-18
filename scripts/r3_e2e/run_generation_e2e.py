@@ -56,6 +56,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -137,12 +138,14 @@ from image_correction.outbound_tls import OutboundTlsError
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.planner_attribution import summarize_attributions
 from image_correction.provider_windows import edit_cloud_refusal
+from image_correction.sqlite_driver import SqliteDriver
 from image_correction.vlm_arm import (
     ARM_UNLABELLED,
     VlmArm,
     row_arm_label,
     vlm_arm_from_settings,
 )
+from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
 # Single local operator, as in ``generation-run``: the job store scopes by actor.
 ACTOR_ID: Final = "r3-e2e-driver"
@@ -323,6 +326,20 @@ class CallCounter(Protocol):
     """Read-only Claude call counts: the whole ledger and one job's escalation calls."""
 
     def snapshot(self) -> Mapping[str, int]: ...
+
+    def job(self, job_id: str) -> Mapping[str, int]: ...
+
+
+class CallCountUnmeasuredError(Exception):
+    """A paid-call count that cannot be read: evidence says ``unmeasured`` and why, never 0."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class GeminiJobCounter(Protocol):
+    """Read-only Gemini call counts of one job, keyed ``<stage>.<state>`` (ledger rows)."""
 
     def job(self, job_id: str) -> Mapping[str, int]: ...
 
@@ -874,8 +891,135 @@ async def _claude_job(counter: CallCounter | None, job_id: str) -> dict[str, Any
         return {"status": "not_configured"}
     try:
         return {"status": "ok", "counts": dict(await asyncio.to_thread(counter.job, job_id))}
+    except CallCountUnmeasuredError as error:
+        return {"status": "unmeasured", "reason": error.reason}
     except Exception as error:
         return {"status": "unreadable", "error_type": type(error).__name__}
+
+
+def _claude_delta(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+    """The Claude ledger's change across one case: the two snapshots' difference (never a guess).
+
+    Cases run one at a time, so the difference is what the case's calls added. A snapshot that
+    could not be read makes the delta ``unmeasured``; no counter at all is ``not_configured``.
+    """
+
+    statuses = (before.get("status"), after.get("status"))
+    if statuses != ("ok", "ok"):
+        if "not_configured" in statuses:
+            return {"status": "not_configured"}
+        return {"status": "unmeasured", "reason": "claude_snapshot_unreadable"}
+    start = before.get("counts")
+    end = after.get("counts")
+    if not isinstance(start, Mapping) or not isinstance(end, Mapping):
+        return {"status": "unmeasured", "reason": "claude_snapshot_unreadable"}
+    return {
+        "status": "ok",
+        "counts_delta": {
+            key: value - start.get(key, 0)
+            for key, value in end.items()
+            if type(value) is int and value != start.get(key, 0)
+        },
+    }
+
+
+async def _gemini_job(counter: GeminiJobCounter | None, job_id: str) -> dict[str, Any]:
+    """One job's Gemini calls from the ledger that booked them (``ok``), or why they are unknown."""
+
+    if counter is None:
+        return {"status": "not_configured"}
+    try:
+        counts = dict(await asyncio.to_thread(counter.job, job_id))
+    except CallCountUnmeasuredError as error:
+        return {"status": "unmeasured", "reason": error.reason}
+    except Exception as error:
+        return {
+            "status": "unmeasured",
+            "reason": "ledger_unreadable",
+            "error_type": type(error).__name__,
+        }
+    # Protocol-bound: the call states of ``gemini_vlm_ledger``. A call that was sent (or may have
+    # been sent) and did not succeed is unfinished or failed; ``cancelled`` was never sent.
+    succeeded = "succeeded"
+    unfinished = {"reserved", "dispatch_started", "api_error", "ambiguous", "no_response"}
+    states = {key: key.rpartition(".")[2] for key in counts}
+    return {
+        "status": "ok",
+        "source": "gemini_vlm_ledger",
+        "counts": counts,
+        "successful_calls": sum(count for key, count in counts.items() if states[key] == succeeded),
+        "unfinished_or_failed_calls": sum(
+            count for key, count in counts.items() if states[key] in unfinished
+        ),
+    }
+
+
+def _gemini_edit_fields(measured: Mapping[str, Any]) -> dict[str, Any]:
+    """The edit row's Gemini fields: real counts when read, else ``None`` and the reason."""
+
+    ok = measured["status"] == "ok"
+    fields: dict[str, Any] = {
+        "gemini_call_record": "ledger_read" if ok else measured["status"],
+        "gemini_successful_calls": measured["successful_calls"] if ok else None,
+        "gemini_unfinished_or_failed_calls": measured["unfinished_or_failed_calls"] if ok else None,
+    }
+    if "reason" in measured:
+        fields["gemini_call_unmeasured_reason"] = measured["reason"]
+    return fields
+
+
+def _result_gate(outputs: EditOutputs) -> dict[str, Any]:
+    """The stored result-gate decision of each final report, or why none is available."""
+
+    reports = [
+        {"report_sha256": report.get("report_sha256"), **gate}
+        for report in outputs.final_reports
+        if isinstance(gate := report.get("gate_decision"), Mapping)
+    ]
+    if reports:
+        return {"status": "ok", "reports": reports}
+    reason = "gate_decision_not_in_outputs" if outputs.final_reports else "no_final_report"
+    return {"status": "unmeasured", "reason": reason}
+
+
+def _edit_gemini_summary(plan: RunPlan, rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The run's Gemini block of an edit plan, summed from its cases' ledger reads."""
+
+    records = {row["gemini_call_record"] for row in rows if "gemini_call_record" in row}
+    # A row that names a job (or the key it was submitted under) but has no call record failed
+    # after submit: the job may still book paid calls, so its count is unknown, never zero.
+    unmeasured_cases = sorted(
+        str(row.get("case_id"))
+        for row in rows
+        if "gemini_call_record" not in row
+        and (row.get("job_id") is not None or row.get("idempotency_key") is not None)
+    )
+    if unmeasured_cases:
+        records.add("case_not_measured")
+    if records != {"ledger_read"}:
+        # Nothing ran, or some case's count is unknown or not configured: a sum would be a guess.
+        label = "unmeasured" if len(records) != 1 or unmeasured_cases else next(iter(records))
+        summary: dict[str, Any] = {
+            "success_budget": plan.gemini_success_budget,
+            "call_record": label if records else "no_case_ran",
+            "successful_calls": None,
+            "remaining": None,
+            "unfinished_or_failed_calls_not_counted": None,
+            "case_call_records": sorted(records),
+        }
+        if unmeasured_cases:
+            summary["cases_not_measured"] = unmeasured_cases
+        return summary
+    successes = sum(row["gemini_successful_calls"] for row in rows if "gemini_call_record" in row)
+    return {
+        "success_budget": plan.gemini_success_budget,
+        "call_record": "ledger_read",
+        "successful_calls": successes,
+        "remaining": max(0, plan.gemini_success_budget - successes),
+        "unfinished_or_failed_calls_not_counted": sum(
+            row["gemini_unfinished_or_failed_calls"] for row in rows if "gemini_call_record" in row
+        ),
+    }
 
 
 def _skipped(case: CaseSpec | EditCaseSpec, status: str) -> dict[str, Any]:
@@ -1142,16 +1286,19 @@ async def _run_case(
         totals.abort_code = "service_error"
         return row
     wall = clock() - started
+    successes: int | None
+    unfinished: int | None
     try:
         successes, unfinished = gemini_successes(job.record)
         call_record = "readable"
+        totals.gemini_successes += successes
+        totals.gemini_unfinished += unfinished
     except E2EError as error:
-        # The evidence is still written; the paid budget is unknowable, so the run stops.
-        successes, unfinished = 0, 0
+        # The evidence is still written; the paid budget is unknowable, so the run stops. The
+        # counts are unmeasured (``None``), never a made-up zero.
+        successes, unfinished = None, None
         call_record = error.code
         totals.abort_code = error.code
-    totals.gemini_successes += successes
-    totals.gemini_unfinished += unfinished
     files = await _write_candidates(service, job, case_dir)
     claude_job = await _claude_job(claude, job.job_id)
     result = job.record.get("result")
@@ -1183,6 +1330,7 @@ async def _run_case(
         "generation": job.record.get("generation"),
         "result": result,
         "driver_wall_seconds": round(wall, 3),
+        "gemini_call_record": call_record,
         "gemini_successful_calls": successes,
         "gemini_unfinished_or_failed_calls": unfinished,
         "claude_job_escalation": claude_job,
@@ -1318,6 +1466,7 @@ async def _run_edit_case(
     paths: ProjectPaths,
     plan: RunPlan,
     claude: CallCounter | None,
+    gemini: GeminiJobCounter | None,
     run_id: str,
     run_dir: Path,
     limit_seconds: float,
@@ -1332,6 +1481,7 @@ async def _run_edit_case(
     case_dir.mkdir()
     started = clock()
     request_id = edit_request_id(run_id, case.case_id)
+    claude_before = await _claude_snapshot(claude)
     # The correction job writes its own files (e.g. VLM records) below this case's folder.
     output_dir = f"{run_dir.relative_to(paths.root).as_posix()}/{case.case_id}/correction"
     try:
@@ -1378,12 +1528,15 @@ async def _run_edit_case(
         return _service_error(case, case_dir, totals, error.code, job_id=job.job_id)
     files = _write_edit_images(outputs, case_dir)
     claude_job = await _claude_job(claude, job.job_id)
+    claude_delta = _claude_delta(claude_before, await _claude_snapshot(claude))
+    gemini_job = await _gemini_job(gemini, job.job_id)
     status = job.state.value if how == "terminal" else f"{how}_{deadline_kind}"
     if status == "completed" and (not outputs.passed or files["deliverable_file"] is None):
         # ``completed`` is a pass only with the stored automatic disposition and its delivered
         # image written here; a completion without them is never counted as a pass.
         status = EVIDENCE_INCOMPLETE
     planning = outputs.planning or {}
+    planning_status = planning.get("status", "unavailable")
     row = {
         "case_id": case.case_id,
         "status": status,
@@ -1396,12 +1549,18 @@ async def _run_edit_case(
         "caps": list(outputs.cap_reasons),
         "planner_attribution": planning.get("planner_attribution"),
         "provider_failures": planning.get("provider_failures", []),
-        "audit_reason_codes": planning.get("audit_codes", []),
-        "planning_evidence_status": planning.get("status", "unavailable"),
+        # ``None`` (unmeasured) when the planning evidence is not available, never an empty list.
+        "audit_reason_codes": planning.get("audit_codes")
+        if planning_status == "available"
+        else None,
+        "planning_evidence_status": planning_status,
         "driver_wall_seconds": round(wall, 3),
-        "gemini_successful_calls": 0,
-        "gemini_unfinished_or_failed_calls": 0,
+        # Real counts from the ledger that booked the job's Gemini calls, else ``None`` + reason.
+        **_gemini_edit_fields(gemini_job),
         "claude_job_escalation": claude_job,
+        "claude_call_delta": claude_delta,
+        # The stored result-gate decision: why a candidate passed, was held for review or failed.
+        "result_gate": _result_gate(outputs),
         **files,
     }
     _write_json(
@@ -1421,12 +1580,13 @@ async def _run_edit_case(
         case_dir / "calls.json",
         {
             "gemini": {
-                "call_record": "cloud_not_allowed",
-                "successful_calls": 0,
-                "unfinished_or_failed_calls": 0,
-                "cloud_generation": [],
+                "call_record": row["gemini_call_record"],
+                "successful_calls": row["gemini_successful_calls"],
+                "unfinished_or_failed_calls": row["gemini_unfinished_or_failed_calls"],
+                **{key: value for key, value in gemini_job.items() if key != "status"},
             },
             "claude": claude_job,
+            "claude_delta": claude_delta,
         },
     )
     if totals.abort_code is None and how == DEADLINE_NOT_TERMINAL:
@@ -1447,8 +1607,12 @@ async def run_plan(
     sleep: Sleep = asyncio.sleep,
     now: Now = lambda: datetime.now(UTC),
     vlm_arm: VlmArm | None = None,
+    gemini: GeminiJobCounter | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Run every case in order and write the evidence; return ``(exit_code, summary)``.
+
+    ``gemini`` reads an edit job's Gemini calls from the ledger that booked them; without it the
+    edit evidence says ``not_configured`` (never a zero).
 
     ``vlm_arm`` (decision 412) labels the whole run: one run is one arm, written beside the
     environment before the first case, and a summary never mixes arms. A run without it (an HTTP
@@ -1496,6 +1660,7 @@ async def run_plan(
             plan,
             service=service,
             claude=claude,
+            gemini=gemini,
             paths=paths,
             run_id=run_id,
             run_dir=run_dir,
@@ -1553,6 +1718,7 @@ async def _run_cases(
     *,
     service: GenerationServiceLike | EditServiceLike,
     claude: CallCounter | None,
+    gemini: GeminiJobCounter | None,
     paths: ProjectPaths,
     run_id: str,
     run_dir: Path,
@@ -1599,6 +1765,7 @@ async def _run_cases(
                 paths=paths,
                 plan=plan,
                 claude=claude,
+                gemini=gemini,
                 run_id=run_id,
                 run_dir=run_dir,
                 limit_seconds=limit_seconds,
@@ -1666,12 +1833,16 @@ def _summary(
         "cases": rows,
         "cases_total": len(rows),
         "cases_completed": sum(1 for row in rows if row["status"] == "completed"),
-        "gemini": {
-            "success_budget": plan.gemini_success_budget,
-            "successful_calls": totals.gemini_successes,
-            "remaining": max(0, plan.gemini_success_budget - totals.gemini_successes),
-            "unfinished_or_failed_calls_not_counted": totals.gemini_unfinished,
-        },
+        "gemini": (
+            _edit_gemini_summary(plan, rows)
+            if plan.edit is not None
+            else {
+                "success_budget": plan.gemini_success_budget,
+                "successful_calls": totals.gemini_successes,
+                "remaining": max(0, plan.gemini_success_budget - totals.gemini_successes),
+                "unfinished_or_failed_calls_not_counted": totals.gemini_unfinished,
+            }
+        ),
         "claude": {"before": claude_before, "after": claude_after},
         # Counts reconcile with `cases`: by_provider plus unattributed equals cases_total.
         "planner_attribution": summarize_attributions(
@@ -1993,8 +2164,53 @@ class NamedEditLedgerCounter:
         return read_named_edit_counts(self._path, self._settings)
 
     def job(self, job_id: str) -> Mapping[str, int]:
-        # Slot lifetime spans multiple run IDs. Report the arm-wide deltas in the run summary.
-        return {}
+        # Slot ids are hashed from window, arm and case, not from a job id, and a slot's lifetime
+        # spans several run ids: no per-job count exists. Say so; ``claude_call_delta`` carries
+        # the case's real before/after difference.
+        raise CallCountUnmeasuredError("named_edit_slots_are_arm_wide")
+
+
+class GeminiVlmLedgerCounter:
+    """``GeminiJobCounter`` over the profile's Gemini VLM call ledger (read-only ``mode=ro``).
+
+    Every row of the ledger names its job and stage, so a job's calls are counted exactly as the
+    ledger admitted them. A ledger file that is absent or unreadable is ``unmeasured``: the reader
+    never creates the file and never reports a zero it could not read.
+    """
+
+    def __init__(self, paths: ProjectPaths, block: Any) -> None:
+        self._settings = block.ledger
+        self._path = paths.resolve(
+            str(block.ledger.path).replace("\\", "/"), approved_directories={"runs", ".tmp"}
+        )
+
+    def job(self, job_id: str) -> Mapping[str, int]:
+        if not self._path.exists():
+            raise CallCountUnmeasuredError("gemini_ledger_file_absent")
+        driver = SqliteDriver(self._settings.sqlite_policy())
+        try:
+            with closing(
+                driver.connect(
+                    f"{self._path.as_uri()}?mode=ro",
+                    uri=True,
+                    timeout=bounded_wait(milliseconds_to_seconds(self._settings.busy_timeout_ms)),
+                )
+            ) as connection:
+                rows = connection.execute(
+                    "SELECT stage, state, COUNT(*) FROM gemini_vlm_reservations WHERE job_id=? "
+                    "GROUP BY stage, state",
+                    (job_id,),
+                ).fetchall()
+        except driver.Error:
+            raise CallCountUnmeasuredError("gemini_ledger_unreadable") from None
+        return {f"{stage}.{state}": int(total) for stage, state, total in rows}
+
+
+def _gemini_counter(resolved: ResolvedRuntimeSettings) -> GeminiJobCounter | None:
+    block = getattr(resolved.settings, "gemini_vlm", None)
+    if block is None or not block.enabled:
+        return None
+    return GeminiVlmLedgerCounter(resolved.project_paths, block)
 
 
 def edit_cloud_permitted(settings: Any) -> bool:
@@ -2147,6 +2363,7 @@ async def _run_edit_live(
             paths=paths,
             service=service,
             claude=_claude_counter(resolved),
+            gemini=_gemini_counter(resolved),
             run_id=run_id,
             environment=environment,
             plan_sha256=plan_sha256,

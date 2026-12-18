@@ -42,6 +42,7 @@ from image_correction.edit_e2e_service import (
     EditServiceError,
     EditSubmission,
     _finite_timings,
+    stored_gate_decision,
 )
 
 _MOMENT = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
@@ -625,6 +626,7 @@ def test_an_unreadable_final_image_or_report_is_recorded_not_hidden() -> None:
     assert [image.kind for image in outputs.images] == ["composite_candidate"]
     assert [report["error"] for report in outputs.final_reports] == ["unreadable", "unreadable"]
     assert all(report["stage_timings"] is None for report in outputs.final_reports)
+    assert all(report["gate_decision"] is None for report in outputs.final_reports)
 
 
 @pytest.mark.parametrize("where", ["job", "records"])
@@ -666,3 +668,78 @@ def test_outputs_of_another_actors_job_are_never_read() -> None:
 )
 def test_only_finite_stage_timings_are_kept(value: Any, kept: bool) -> None:
     assert (_finite_timings(value) == value) if kept else _finite_timings(value) is None
+
+
+# --- the stored result-gate decision --------------------------------------------------------
+
+
+def _held_report() -> dict[str, Any]:
+    """A stored FINAL_REPORT of a candidate the result gate held for review (test fixture)."""
+
+    reasons = ["verifier_uncertainty", "mandatory_requirement_unverifiable"]
+    return {
+        "status": "needs_review",
+        "terminal_stage": "result_gate",
+        "reason_codes": reasons,
+        "final_decision": {
+            "status": "needs_review",
+            "reason_codes": reasons,
+            "candidate_retained_sha256": IMAGE_SHA,
+        },
+        "visual_report": {
+            "payload": {
+                "checks": [
+                    {"requirement_id": "req-count", "status": "uncertain", "evidence": "two?"},
+                    {"requirement_id": "req-noodle", "status": "satisfied", "evidence": None},
+                    {"status": "satisfied"},
+                ],
+                "preservation_checks": [{"preservation_id": "pres-bg", "status": "preserved"}],
+            }
+        },
+    }
+
+
+def test_a_held_candidates_stored_gate_decision_is_passed_through_unchanged() -> None:
+    service, store, _dispatcher, _runtime, _lifespan = _service()
+    store.jobs[JOB] = _durable(JOB, _State.COMPLETED_UNVERIFIED)
+    store.add(JOB, _Kind.RAW_CANDIDATE, IMAGE, "image/png")
+    store.add(JOB, _Kind.FINAL_REPORT, json.dumps(_held_report()).encode("utf-8"))
+    (report,) = _outputs(service).final_reports
+    gate = report["gate_decision"]
+    reasons = _held_report()["reason_codes"]
+    assert gate["status"] == "needs_review" and gate["terminal_stage"] == "result_gate"
+    assert gate["reason_codes"] == reasons
+    assert gate["final_decision"] == {
+        "status": "needs_review",
+        "reason_codes": reasons,
+        # The fixture report states no advisory ids: unmeasured (None), never an empty list.
+        "advisory_check_ids": None,
+    }
+    stated = _held_report()
+    stated["final_decision"]["advisory_check_ids"] = ["optional-1"]
+    assert stored_gate_decision(stated)["final_decision"]["advisory_check_ids"] == ["optional-1"]
+    # A check without an id is not a verdict; the others keep their stored status and evidence.
+    assert gate["requirement_checks"] == [
+        {"id": "req-count", "status": "uncertain", "evidence": "two?"},
+        {"id": "req-noodle", "status": "satisfied", "evidence": None},
+    ]
+    assert gate["preservation_checks"] == [
+        {"id": "pres-bg", "status": "preserved", "evidence": None}
+    ]
+
+
+@pytest.mark.parametrize("document", [[], "text", 7, None])
+def test_a_report_that_is_not_an_object_has_no_gate_decision(document: Any) -> None:
+    assert stored_gate_decision(document) is None
+
+
+def test_a_gate_part_the_report_does_not_hold_is_none_never_invented() -> None:
+    gate = stored_gate_decision({"status": 5, "reason_codes": ["ok", 3], "visual_report": []})
+    assert gate == {
+        "status": None,
+        "terminal_stage": None,
+        "reason_codes": None,
+        "final_decision": None,
+        "requirement_checks": None,
+        "preservation_checks": None,
+    }

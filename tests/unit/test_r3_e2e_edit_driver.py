@@ -48,10 +48,18 @@ from image_correction.edit_e2e_service import (
     EditServiceError,
     EditSubmission,
 )
+from image_correction.gemini_vlm_ledger import GeminiVlmCallLedger
 from image_correction.method_comparison import SPEC_SCHEMA, build_report, method_labels
 from image_correction.paths import ProjectPaths
 from tests.support.field_readings import observe_count, relative_attested
 from tests.unit.count_qualification_doubles import bound_block
+from tests.unit.gemini_vlm_fixtures import MODE as GEMINI_MODE
+from tests.unit.gemini_vlm_fixtures import Clock as GeminiClock
+from tests.unit.gemini_vlm_fixtures import digest as gemini_digest
+from tests.unit.gemini_vlm_fixtures import job_digest as gemini_job_digest
+from tests.unit.gemini_vlm_fixtures import manifest_for as gemini_manifest_for
+from tests.unit.gemini_vlm_fixtures import raw_settings as gemini_raw_settings
+from tests.unit.gemini_vlm_fixtures import usd_call as gemini_usd_call
 from tests.unit.test_r3_e2e_generation_driver import FakeClock, FakeCounter, _completed_service, drv
 
 _REPOSITORY = Path(__file__).resolve().parents[2]
@@ -272,7 +280,8 @@ def _run(
     *,
     run_id: str = "run-1",
     environment: dict[str, Any] | None = None,
-    claude: FakeCounter | None = None,
+    claude: Any = None,
+    gemini: Any = None,
 ) -> tuple[int, dict[str, Any]]:
     clock = FakeClock()
     outcome: tuple[int, dict[str, Any]] = asyncio.run(
@@ -281,6 +290,7 @@ def _run(
             paths=ProjectPaths(root),
             service=service,
             claude=claude,
+            gemini=gemini,
             run_id=run_id,
             environment=environment or {"python": "test"},
             plan_sha256="c" * 64,
@@ -528,7 +538,12 @@ def test_methods_a_and_b_on_one_edit_prompt_set_are_recorded_and_compared(
     ]
     assert timing["driver_wall_seconds"] == b["driver_wall_seconds"] == 5.0
     calls = _read(case_dir / "calls.json")
-    assert calls["gemini"]["call_record"] == "cloud_not_allowed"
+    # No Gemini counter in this double run: the count is not configured, never a made-up zero.
+    assert calls["gemini"] == {
+        "call_record": "not_configured",
+        "successful_calls": None,
+        "unfinished_or_failed_calls": None,
+    }
     assert _read(case_dir / "job.json")["state"] == "completed"
     plan_record = _read(tmp_path / "runs/e2e-edit/run-b/plan.json")
     assert plan_record["plan"]["schema"] == drv.EDIT_PLAN_SCHEMA
@@ -725,6 +740,336 @@ def test_the_claude_escalation_of_an_edit_job_is_recorded(tmp_path: Path) -> Non
     assert row["claude_job_escalation"] == {"status": "ok", "counts": {"escalations": 0}}
     assert summary["claude"]["before"]["status"] == "ok"
     assert summary["gemini"]["success_budget"] == 0
+
+
+# --- real call counts, never constants (fixdiag1219) ----------------------------------------
+
+
+class StepCounter:
+    """Labelled double of a Claude ledger: its snapshot moves 3 calls per submitted case and its
+    per-job view is unmeasured, as the named-edit counter's is (slots are arm-wide)."""
+
+    def __init__(self, service: MethodEditService) -> None:
+        self._service = service
+
+    def snapshot(self) -> dict[str, int]:
+        return {"consumed": 3 * len(self._service.submissions), "fixed": 7}
+
+    def job(self, job_id: str) -> dict[str, int]:
+        raise drv.CallCountUnmeasuredError("named_edit_slots_are_arm_wide")
+
+
+def test_the_claude_count_of_an_edit_case_is_its_real_ledger_change(tmp_path: Path) -> None:
+    _write_source(tmp_path)
+    service = MethodEditService(SAM_CROSS_CHECK)
+    _code, summary = _run(tmp_path, _edit_plan(), service, claude=StepCounter(service))
+    for case_id in ("edit-a", "edit-b"):
+        row = _rows(summary)[case_id]
+        # A snapshot difference, not a constant; an unchanged counter is left out.
+        assert row["claude_call_delta"] == {"status": "ok", "counts_delta": {"consumed": 3}}
+        assert row["claude_job_escalation"] == {
+            "status": "unmeasured",
+            "reason": "named_edit_slots_are_arm_wide",
+        }
+    calls = _read(tmp_path / "runs/e2e-edit/run-1/edit-a/calls.json")
+    assert calls["claude_delta"]["counts_delta"] == {"consumed": 3}
+
+
+def test_an_unreadable_or_absent_claude_ledger_is_never_a_zero_delta(tmp_path: Path) -> None:
+    _write_source(tmp_path)
+    _code, summary = _run(
+        tmp_path,
+        _edit_plan(cases=[_edit_case("edit-a")]),
+        MethodEditService(SAM_CROSS_CHECK),
+        claude=FakeCounter(fail=True),
+    )
+    assert _rows(summary)["edit-a"]["claude_call_delta"] == {
+        "status": "unmeasured",
+        "reason": "claude_snapshot_unreadable",
+    }
+    _code, summary = _run(
+        tmp_path,
+        _edit_plan(cases=[_edit_case("edit-a")]),
+        MethodEditService(SAM_CROSS_CHECK),
+        run_id="run-2",
+    )
+    assert _rows(summary)["edit-a"]["claude_call_delta"] == {"status": "not_configured"}
+
+
+def test_the_named_edit_counter_has_no_per_job_view_and_says_so() -> None:
+    counter = object.__new__(drv.NamedEditLedgerCounter)
+    with pytest.raises(drv.CallCountUnmeasuredError) as caught:
+        counter.job("any-job")
+    assert caught.value.reason == "named_edit_slots_are_arm_wide"
+
+
+def _book_gemini_call(
+    ledger: GeminiVlmCallLedger, number: int, job_id: str, job_index: int, state: str
+) -> None:
+    """Book one call of ``job_id`` in the real Gemini VLM ledger and settle it in ``state``."""
+
+    call_id = f"gemini-vlm:{number}"
+    reservation = ledger.reserve(
+        call_id,
+        gemini_digest(call_id),
+        "concept_select",
+        job_id,
+        job_mode=GEMINI_MODE,
+        original_sha256=gemini_job_digest(job_index),
+        usd_call=gemini_usd_call(),
+        role_cap=None,
+    )
+    if state != "cancelled":
+        ledger.dispatch(reservation)
+    ledger.settle(reservation, state)  # type: ignore[arg-type]
+
+
+def _gemini_ledger(root: Path) -> tuple[GeminiVlmCallLedger, Any]:
+    settings, manifest = gemini_manifest_for(gemini_raw_settings())
+    ledger = GeminiVlmCallLedger(ProjectPaths(root), settings, manifest, clock=GeminiClock())
+    counter = drv.GeminiVlmLedgerCounter(
+        ProjectPaths(root), SimpleNamespace(ledger=settings.ledger)
+    )
+    return ledger, counter
+
+
+def test_the_gemini_count_of_an_edit_case_is_read_from_the_ledger_that_booked_it(
+    tmp_path: Path,
+) -> None:
+    _write_source(tmp_path)
+    ledger, counter = _gemini_ledger(tmp_path)
+    # edit-a: two succeeded calls, one API error and one never-sent (cancelled) reservation.
+    for number, state in enumerate(["succeeded", "succeeded", "api_error", "cancelled"]):
+        _book_gemini_call(ledger, number, "run-1-edit-a", 0, state)
+    _book_gemini_call(ledger, 4, "run-1-edit-b", 1, "succeeded")
+    _code, summary = _run(
+        tmp_path, _edit_plan(), MethodEditService(SAM_CROSS_CHECK), gemini=counter
+    )
+    rows = _rows(summary)
+    fields = ("gemini_call_record", "gemini_successful_calls", "gemini_unfinished_or_failed_calls")
+    assert tuple(rows["edit-a"][name] for name in fields) == ("ledger_read", 2, 1)
+    assert tuple(rows["edit-b"][name] for name in fields) == ("ledger_read", 1, 0)
+    calls = _read(tmp_path / "runs/e2e-edit/run-1/edit-a/calls.json")["gemini"]
+    assert calls["call_record"] == "ledger_read" and calls["source"] == "gemini_vlm_ledger"
+    assert calls["counts"] == {
+        "concept_select.succeeded": 2,
+        "concept_select.api_error": 1,
+        "concept_select.cancelled": 1,
+    }
+    assert summary["gemini"] == {
+        "success_budget": 0,
+        "call_record": "ledger_read",
+        "successful_calls": 3,
+        "remaining": 0,
+        "unfinished_or_failed_calls_not_counted": 1,
+    }
+    terminal = _read(tmp_path / "runs/e2e-edit/run-1/edit-a/terminal.json")
+    assert terminal["gemini_successful_calls"] == 2
+
+
+def test_a_job_the_ledger_never_booked_is_a_read_zero_not_an_unmeasured_count(
+    tmp_path: Path,
+) -> None:
+    _write_source(tmp_path)
+    ledger, counter = _gemini_ledger(tmp_path)
+    _book_gemini_call(ledger, 0, "another-job", 3, "succeeded")
+    _code, summary = _run(
+        tmp_path,
+        _edit_plan(cases=[_edit_case("edit-a")]),
+        MethodEditService(SAM_CROSS_CHECK),
+        gemini=counter,
+    )
+    row = _rows(summary)["edit-a"]
+    assert (row["gemini_call_record"], row["gemini_successful_calls"]) == ("ledger_read", 0)
+
+
+def test_a_case_that_failed_after_submit_makes_the_gemini_block_unmeasured(
+    tmp_path: Path,
+) -> None:
+    _write_source(tmp_path)
+    ledger, counter = _gemini_ledger(tmp_path)
+    for number in range(2):
+        _book_gemini_call(ledger, number, "run-1-edit-a", 0, "succeeded")
+    service = MethodEditService(SAM_CROSS_CHECK)
+    # The submit reply was lost: the job may exist and book paid calls the driver cannot see.
+    service.refuse["edit-b"] = EditServiceError("edit_submission_ambiguous")
+    _code, summary = _run(tmp_path, _edit_plan(), service, gemini=counter)
+    rows = _rows(summary)
+    assert rows["edit-a"]["gemini_call_record"] == "ledger_read"
+    assert "gemini_call_record" not in rows["edit-b"]
+    assert summary["gemini"]["call_record"] == "unmeasured"
+    assert summary["gemini"]["successful_calls"] is None
+    assert summary["gemini"]["remaining"] is None
+    assert summary["gemini"]["cases_not_measured"] == ["edit-b"]
+
+
+@pytest.mark.parametrize("named", ["job_id", "idempotency_key"])
+def test_a_row_naming_a_job_without_a_call_record_is_never_skipped_in_the_sum(named: str) -> None:
+    ok = {
+        "case_id": "a",
+        "gemini_call_record": "ledger_read",
+        "gemini_successful_calls": 2,
+        "gemini_unfinished_or_failed_calls": 0,
+    }
+    failed = {"case_id": "b", "status": "service_error", named: "run-b"}
+    never_ran = {"case_id": "c", "status": "skipped_after_abort", "job_id": None}
+    plan = SimpleNamespace(gemini_success_budget=10)
+    block = drv._edit_gemini_summary(plan, [ok, failed, never_ran])  # type: ignore[arg-type]
+    assert (block["call_record"], block["successful_calls"], block["remaining"]) == (
+        "unmeasured",
+        None,
+        None,
+    )
+    assert block["cases_not_measured"] == ["b"]
+    # A row that never reached a service has no job: it stays out of the sum.
+    clean = drv._edit_gemini_summary(plan, [ok, never_ran])  # type: ignore[arg-type]
+    assert (clean["call_record"], clean["successful_calls"], clean["remaining"]) == (
+        "ledger_read",
+        2,
+        8,
+    )
+
+
+@pytest.mark.parametrize(
+    ("ledger_bytes", "reason"),
+    [
+        (None, "gemini_ledger_file_absent"),
+        (b"this is not a database", "gemini_ledger_unreadable"),
+    ],
+)
+def test_a_gemini_ledger_that_cannot_be_read_is_unmeasured_never_zero(
+    tmp_path: Path, ledger_bytes: bytes | None, reason: str
+) -> None:
+    _write_source(tmp_path)
+    settings, _manifest = gemini_manifest_for(gemini_raw_settings())
+    if ledger_bytes is not None:
+        target = tmp_path / settings.ledger.path
+        target.parent.mkdir(parents=True)
+        target.write_bytes(ledger_bytes)
+    counter = drv.GeminiVlmLedgerCounter(
+        ProjectPaths(tmp_path), SimpleNamespace(ledger=settings.ledger)
+    )
+    _code, summary = _run(
+        tmp_path,
+        _edit_plan(cases=[_edit_case("edit-a")]),
+        MethodEditService(SAM_CROSS_CHECK),
+        gemini=counter,
+    )
+    row = _rows(summary)["edit-a"]
+    assert row["gemini_call_record"] == "unmeasured"
+    assert row["gemini_call_unmeasured_reason"] == reason
+    assert row["gemini_successful_calls"] is None
+    assert row["gemini_unfinished_or_failed_calls"] is None
+    calls = _read(tmp_path / "runs/e2e-edit/run-1/edit-a/calls.json")["gemini"]
+    assert (calls["call_record"], calls["reason"], calls["successful_calls"]) == (
+        "unmeasured",
+        reason,
+        None,
+    )
+    assert summary["gemini"]["successful_calls"] is None
+    assert summary["gemini"]["call_record"] == "unmeasured"
+
+
+def test_an_edit_run_without_a_gemini_counter_reports_not_configured(tmp_path: Path) -> None:
+    _write_source(tmp_path)
+    _code, summary = _run(
+        tmp_path, _edit_plan(cases=[_edit_case("edit-a")]), MethodEditService(SAM_CROSS_CHECK)
+    )
+    row = _rows(summary)["edit-a"]
+    assert (row["gemini_call_record"], row["gemini_successful_calls"]) == ("not_configured", None)
+    assert summary["gemini"]["call_record"] == "not_configured"
+    assert summary["gemini"]["successful_calls"] is None
+
+
+# --- the held candidate's gate decision (fixdiag1219) ---------------------------------------
+
+
+def _held_gate() -> dict[str, Any]:
+    """The stored gate decision of a candidate held for review (test fixture)."""
+
+    reasons = ["verifier_uncertainty", "mandatory_requirement_unverifiable"]
+    return {
+        "status": "needs_review",
+        "terminal_stage": "result_gate",
+        "reason_codes": reasons,
+        "final_decision": {
+            "status": "needs_review",
+            "reason_codes": reasons,
+            "advisory_check_ids": [],
+        },
+        "requirement_checks": [{"id": "req-count", "status": "uncertain", "evidence": "two?"}],
+        "preservation_checks": [{"id": "pres-bg", "status": "preserved", "evidence": None}],
+    }
+
+
+def _held(outputs: EditOutputs) -> EditOutputs:
+    report = {
+        "report_sha256": "f" * 64,
+        "stage_timings": None,
+        "gate_decision": _held_gate(),
+        "error": None,
+    }
+    return replace(outputs, passed=False, final_reports=(report,))
+
+
+def test_terminal_json_names_why_the_candidate_was_held_for_review(tmp_path: Path) -> None:
+    _write_source(tmp_path)
+    service = MethodEditService(SAM_CROSS_CHECK)
+    service.outputs_change = _held
+    _code, summary = _run(tmp_path, _edit_plan(cases=[_edit_case("edit-b")]), service)
+    row = _rows(summary)["edit-b"]
+    assert (row["status"], row["pipeline_passed"]) == ("completed_unverified", False)
+    expected = {"status": "ok", "reports": [{"report_sha256": "f" * 64, **_held_gate()}]}
+    assert row["result_gate"] == expected
+    terminal = _read(tmp_path / "runs/e2e-edit/run-1/edit-b/terminal.json")
+    assert terminal["result_gate"] == expected
+    assert terminal["result_gate"]["reports"][0]["reason_codes"] == _held_gate()["reason_codes"]
+
+
+def test_a_service_that_omits_the_gate_decision_is_unmeasured_not_empty(tmp_path: Path) -> None:
+    _write_source(tmp_path)
+    _code, summary = _run(
+        tmp_path, _edit_plan(cases=[_edit_case("edit-b")]), MethodEditService(SAM_CROSS_CHECK)
+    )
+    # The double's report (as an HTTP-read report is) carries timings but no gate decision.
+    assert _rows(summary)["edit-b"]["result_gate"] == {
+        "status": "unmeasured",
+        "reason": "gate_decision_not_in_outputs",
+    }
+
+
+def test_a_job_with_no_final_report_has_no_gate_decision_to_show(tmp_path: Path) -> None:
+    _write_source(tmp_path)
+    service = MethodEditService(SAM_CROSS_CHECK)
+    service.review_mode = "always_review"
+    service.pause["edit-a"] = _State.NEEDS_REVIEW
+    _code, summary = _run(tmp_path, _edit_plan(cases=[_edit_case("edit-a")]), service)
+    assert _rows(summary)["edit-a"]["result_gate"] == {
+        "status": "unmeasured",
+        "reason": "no_final_report",
+    }
+
+
+def test_audit_reason_codes_are_unmeasured_when_the_planning_evidence_is_unavailable(
+    tmp_path: Path,
+) -> None:
+    _write_source(tmp_path)
+    service = MethodEditService(SAM_CROSS_CHECK)
+    _code, summary = _run(tmp_path, _edit_plan(cases=[_edit_case("edit-a")]), service)
+    row = _rows(summary)["edit-a"]
+    assert (row["planning_evidence_status"], row["audit_reason_codes"]) == ("unavailable", None)
+    service = MethodEditService(SAM_CROSS_CHECK)
+    service.outputs_change = lambda outputs: replace(
+        outputs, planning={"status": "available", "audit_codes": ["audit_x"]}
+    )
+    _code, summary = _run(
+        tmp_path, _edit_plan(cases=[_edit_case("edit-a")]), service, run_id="run-2"
+    )
+    row = _rows(summary)["edit-a"]
+    assert (row["planning_evidence_status"], row["audit_reason_codes"]) == (
+        "available",
+        ["audit_x"],
+    )
 
 
 def test_a_plan_runs_only_on_its_own_kind_of_service(tmp_path: Path) -> None:

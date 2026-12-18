@@ -168,7 +168,8 @@ class EditOutputs:
     cap_reasons: tuple[str, ...]
     delivered_sha256: str | None
     images: tuple[EditImage, ...]
-    # One entry per FINAL_REPORT: its digest and its ``stage_timings`` (decision 305.1).
+    # One entry per FINAL_REPORT: its digest, its ``stage_timings`` (decision 305.1) and the stored
+    # result-gate decision (``stored_gate_decision``; absent from a service that does not carry it).
     final_reports: tuple[Mapping[str, Any], ...]
     error: str | None
     planning: Mapping[str, Any] | None = None
@@ -374,7 +375,12 @@ class CorrectionEditService:
                 )
             except (CorrectionJobStoreError, OSError, ValueError):
                 reports.append(
-                    {"report_sha256": item.sha256, "stage_timings": None, "error": "unreadable"}
+                    {
+                        "report_sha256": item.sha256,
+                        "stage_timings": None,
+                        "gate_decision": None,
+                        "error": "unreadable",
+                    }
                 )
                 continue
             timings = document.get("stage_timings") if isinstance(document, Mapping) else None
@@ -382,6 +388,7 @@ class CorrectionEditService:
                 {
                     "report_sha256": item.sha256,
                     "stage_timings": _finite_timings(timings),
+                    "gate_decision": stored_gate_decision(document),
                     "error": None,
                 }
             )
@@ -436,6 +443,67 @@ def build_edit_request(
     except ValidationError:
         raise EditRefusedError("edit_request_invalid") from None
     return request, header.media_type
+
+
+def _text_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _texts(value: object) -> list[str] | None:
+    """A list of strings as stored, or None when the field is absent or malformed."""
+
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        return None
+    return list(value)
+
+
+def _verdicts(value: object, id_key: str) -> list[dict[str, str | None]] | None:
+    """``id``, ``status`` and ``evidence`` of each stored check, or None when the list is absent."""
+
+    if not isinstance(value, list):
+        return None
+    return [
+        {
+            "id": item[id_key],
+            "status": _text_or_none(item.get("status")),
+            "evidence": _text_or_none(item.get("evidence")),
+        }
+        for item in value
+        if isinstance(item, Mapping) and isinstance(item.get(id_key), str)
+    ]
+
+
+def stored_gate_decision(document: object) -> dict[str, Any] | None:
+    """The result-gate decision a stored FINAL_REPORT already holds (read-only pass-through).
+
+    It restates what ``candidate_coordinator._result_summary`` stored: the attempt's status, its
+    terminal stage and reason codes, the gate's final decision and the visual checks'
+    per-requirement and per-preservation verdicts. Nothing is recomputed; a part the report does
+    not hold is ``None``, never a made-up value. ``None`` as a whole means no readable report.
+    """
+
+    if not isinstance(document, Mapping):
+        return None
+    decision = document.get("final_decision")
+    visual = document.get("visual_report")
+    payload = visual.get("payload") if isinstance(visual, Mapping) else None
+    checks = payload if isinstance(payload, Mapping) else {}
+    return {
+        "status": _text_or_none(document.get("status")),
+        "terminal_stage": _text_or_none(document.get("terminal_stage")),
+        "reason_codes": _texts(document.get("reason_codes")),
+        "final_decision": (
+            {
+                "status": _text_or_none(decision.get("status")),
+                "reason_codes": _texts(decision.get("reason_codes")),
+                "advisory_check_ids": _texts(decision.get("advisory_check_ids")),
+            }
+            if isinstance(decision, Mapping)
+            else None
+        ),
+        "requirement_checks": _verdicts(checks.get("checks"), "requirement_id"),
+        "preservation_checks": _verdicts(checks.get("preservation_checks"), "preservation_id"),
+    }
 
 
 def _finite_timings(value: object) -> list[Any] | None:
