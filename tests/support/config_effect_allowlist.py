@@ -435,7 +435,13 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
 # treats a name with smoke, probe, qualification, parity or comparison as a tool and every module
 # that production cannot reach through imports as non-runtime (``config_effect_modules``); this
 # reviewed list covers a driver that is reachable and still not a service. Module -> reason.
-EXTRA_TOOL_MODULES: tuple[tuple[str, str], ...] = ()
+EXTRA_TOOL_MODULES: tuple[tuple[str, str], ...] = (
+    (
+        "image_correction.vlm_backends",
+        "decision 1011 T2: validation-only reads; drop when T3 makes the binding the runtime "
+        "source",
+    ),
+)
 
 # Modules that no production entry point reaches and whose name carries no tool marker (F1). Their
 # reads never count as effects. The test requires this list to equal the computed set: a new module
@@ -1432,6 +1438,43 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "model_id",
         "config.py|RuntimeSettings.validate_source_marks",
         _TESTS + "test_mark_inventory.py::test_the_local_identity_and_deadlines_are_checked",
+    ),
+    # Decision 1011 T2: the backend blocks are validated and compiled into legacy leaves at load;
+    # no served path reads them until T3 makes the binding the runtime source (drop these rows and
+    # the EXTRA_TOOL_MODULES entry of vlm_backends then).
+    *_exempt(
+        TOOL_PREFIX + "src/image_correction/vlm_backends.py",
+        "decision 1011 T2: validation-only block; vlm_backends checks and compiles it at load and "
+        "no served path reads it until T3 (tests/unit/test_vlm_backends.py holds the refusals)",
+        "",
+        (
+            "config.RuntimeSettings.vlm_backends",
+            "config.RuntimeSettings.vlm_role_backends",
+            "vlm_backends.VlmBackendCapabilities.image_input",
+            "vlm_backends.VlmBackendCapabilities.max_images",
+            "vlm_backends.VlmBackendCapabilities.structured_output",
+            "vlm_backends.VlmBackendDefinition.capabilities",
+            "vlm_backends.VlmBackendDefinition.connection",
+            "vlm_backends.VlmBackendDefinition.model_id",
+            "vlm_backends.VlmBackendDefinition.provider",
+            "vlm_backends.VlmRoleBackendsSettings.audit",
+            "vlm_backends.VlmRoleBackendsSettings.concept_select",
+            "vlm_backends.VlmRoleBackendsSettings.count",
+            "vlm_backends.VlmRoleBackendsSettings.edit_planner",
+            "vlm_backends.VlmRoleBackendsSettings.edit_verifier",
+            "vlm_backends.VlmRoleBackendsSettings.generation_verifier",
+            "vlm_backends.VlmRoleBackendsSettings.identity_judge",
+            "vlm_backends.VlmRoleBackendsSettings.image_reader",
+            "vlm_backends.VlmRoleBackendsSettings.mark_inventory",
+            "vlm_backends.VlmRoleBackendsSettings.merged_vlm",
+            "vlm_backends.VlmRoleBackendsSettings.model_memory",
+            "vlm_backends.VlmRoleBackendsSettings.model_text_reader",
+            "vlm_backends.VlmRoleBackendsSettings.prompt_enhancement",
+            "vlm_backends.VlmRoleBackendsSettings.reference_judge",
+            "vlm_backends.VlmRoleBackendsSettings.reference_verifier",
+            "vlm_backends.VlmRoleBackendsSettings.reviewed_second_reader",
+            "vlm_backends.VlmRoleBackendsSettings.sam_concept",
+        ),
     ),
     *_gates(
         "contracts.CorrectionPolicy",

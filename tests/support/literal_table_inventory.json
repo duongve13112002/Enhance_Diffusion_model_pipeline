@@ -205,7 +205,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The knowledge service's optional section names (claude, policy) in the per-service standalone-section map; these are profile section keys of that service and choose no provider or model.",
-      "source_sha256": "08618b86371e752f209d484e3336416042c8fcd75973702fe91b33ac2e41cd4d"
+      "source_sha256": "a8ebe08fd628bd06d9ae092e794f72fd6d20c62f49ccb4e250dfdb62e32a63d8"
     },
     {
       "key": "image_correction/config.py::_planner_member_identity::name-set::claude",
@@ -260,8 +260,8 @@
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "The optional section names (placement_planning, merged_vlm, claude, gemini, generation_pipeline, text_verification, qualification and others) a standalone correction profile may omit; a schema vocabulary of config keys, not a provider choice.",
-      "source_sha256": "6abaada30356eeb374e2f3344ba1b6dcf5bea67bbda41b8e4c37e49700fb5852"
+      "reason": "The optional section names (placement_planning, merged_vlm, claude, gemini, vlm_backends, vlm_role_backends, generation_pipeline, text_verification, qualification and others) a standalone correction profile may omit; a schema vocabulary of config keys, not a provider choice.",
+      "source_sha256": "1ca89bf7b9f6654da3b73f8acc3332f160c02a4197ee05aa3b168a7c4d9bc85f"
     },
     {
       "key": "image_correction/flux_prompt_contract.py::<module>::name-set::flux2-klein-4b,flux2-klein-9b",
@@ -309,7 +309,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The editor service's optional section names (gemini, qualification) in the per-service standalone-section map; config key vocabulary that lets an editor profile omit the Gemini block, and a present block is still validated.",
-      "source_sha256": "a8eaf37f8291282197eef29ea3ec059edd2e1583d8909edfe99a401cf7cf5dc3"
+      "source_sha256": "f7b1f9465eb7fd56bcfc75af3bee91caf89ffd8ccb4625ada32a36203357e6ed"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::gemini,claude",

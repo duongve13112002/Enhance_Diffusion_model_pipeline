@@ -228,6 +228,14 @@ from .verifier_attestation import (
     verifier_may_attest,
     verifier_provider_rule,
 )
+from .vlm_backends import (
+    BackendName,
+    VlmBackendDefinition,
+    VlmRoleBackendsSettings,
+    bind_settings,
+    compile_role_leaves,
+    warn_shared_backends,
+)
 from .vlm_evidence import (
     EvidenceWriteFailurePolicy,
 )
@@ -10470,6 +10478,8 @@ STANDALONE_OPTIONAL_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
                 "glossary",
                 "claude",
                 "gemini",
+                "vlm_backends",
+                "vlm_role_backends",
                 "generation_pipeline",
                 "text_verification",
                 "qualification",
@@ -12308,6 +12318,14 @@ class RuntimeSettings(FrozenConfigModel):
     qualification: QualificationCriteria | None = None
     vision: VisionSettings | None = None
     vlm: VlmSelectionSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Decision 1011: named VLM/LLM backends and one backend per role. Both are omitted while
+    # absent (the legacy shape keeps every profile digest) and are declared together.
+    vlm_backends: dict[BackendName, VlmBackendDefinition] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    vlm_role_backends: VlmRoleBackendsSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     verification: VerificationSettings
     named_edit_verification: NamedEditSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -12437,6 +12455,13 @@ class RuntimeSettings(FrozenConfigModel):
         """
 
         return resolve_pinned_window_ids(value) if isinstance(value, Mapping) else value
+
+    @model_validator(mode="before")
+    @classmethod
+    def compile_vlm_role_backends(cls, value: object) -> object:
+        """Decision 1011: fill the legacy role leaves a backend binding determines (T2)."""
+
+        return compile_role_leaves(value) if isinstance(value, Mapping) else value
 
     def replication(self) -> Replication:
         """The local stores this profile's process keeps; replicable only without any.
@@ -17125,6 +17150,18 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("vision gateway port collides with another managed service")
         return self
 
+    @model_validator(mode="after")
+    def validate_vlm_role_backends(self) -> RuntimeSettings:
+        """Decision 1011 (T2): every used role names one backend that agrees with the profile."""
+
+        bind_settings(self)
+        return self
+
+    def vlm_backend_sharing(self) -> tuple[dict[str, Any], ...]:
+        """The run-record list of backends that serve two or more used roles (empty: none)."""
+
+        return tuple(record.as_json() for record in bind_settings(self))
+
 
 @dataclass(frozen=True, slots=True)
 class ResolvedRuntimeSettings:
@@ -18390,6 +18427,8 @@ def load_runtime_settings(
         from image_correction.prompt_segments import bind_profile_declared_kind_keys
 
         bind_profile_declared_kind_keys(settings.correction)
+    # Decision 1011: sharing a backend between roles is allowed; log it once per process start.
+    warn_shared_backends(bind_settings(settings))
     return replace(resolved, config_path=resolved_config)
 
 

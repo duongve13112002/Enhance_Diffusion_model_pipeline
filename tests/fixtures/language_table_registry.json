@@ -1768,7 +1768,9 @@
      "gemini",
      "generation_pipeline",
      "text_verification",
-     "qualification"
+     "qualification",
+     "vlm_backends",
+     "vlm_role_backends"
     ],
     "editor": ["gemini", "qualification"],
     "knowledge": ["claude", "policy"]
@@ -9975,7 +9977,17 @@
   {"file": "src/image_correction/deterministic_composite.py", "name": "NATIVE_ONLY_PRESERVATION", "class": "protocol-bound", "entries": 1, "reason": "Immutable protocol sentinel instance for PreservationStrategyName.NATIVE_ONLY with composite settings unset and mask_dilation_scope='all' (decision 973); profiles select native_only explicitly."},
   {"file": "src/image_correction/generation_acceptance.py", "name": "_LEAK_STATUSES", "class": "protocol-bound", "entries": 2, "reason": "Closed candidate-leak status vocabulary recorded in generation acceptance evidence; machine status tokens, not natural-language text."},
   {"file": "src/image_correction/visual_verifier.py", "name": "VisualVerifierSettings.watermark_check", "class": "protocol-bound", "entries": 1, "reason": "Closed configuration mode default ('off' or 'vlm_prompt') for VisualVerifierSettings.watermark_check forwarded from candidate_leak_check."},
-  {"file": "tests/unit/test_candidate_leak_check_config.py", "name": "LEAK_FIELDS", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."}
+  {"file": "tests/unit/test_candidate_leak_check_config.py", "name": "LEAK_FIELDS", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "src/image_correction/vlm_backends.py", "name": "VLM_ROLES", "class": "protocol-bound", "entries": 2, "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."},
+  {"file": "src/image_correction/vlm_backends.py", "name": "LIST_ROLES", "class": "protocol-bound", "entries": 1, "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."},
+  {"file": "src/image_correction/vlm_backends.py", "name": "RETIRED_ROLE_KEYS", "class": "protocol-bound", "entries": 6, "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."},
+  {"file": "src/image_correction/vlm_backends.py", "name": "CLAUDE_ROLE_GRANTS", "class": "protocol-bound", "entries": 10, "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."},
+  {"file": "src/image_correction/vlm_backends.py", "name": "GEMINI_ROLE_STAGES", "class": "protocol-bound", "entries": 7, "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."},
+  {"file": "src/image_correction/vlm_backends.py", "name": "_LEAVES", "class": "protocol-bound", "entries": 32, "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."},
+  {"file": "tests/unit/test_vlm_backends.py", "name": "STANDARD_BACKENDS", "class": "test-only", "entries": 5, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_vlm_backends.py", "name": "PROPERTY_ROLES", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_vlm_backends.py", "name": "PROPERTY_BACKENDS", "class": "test-only", "entries": 6, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_vlm_backends.py", "name": "PROPERTY_LEGACY", "class": "test-only", "entries": 6, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."}
  ],
  "data_files": [],
  "reasons": {
