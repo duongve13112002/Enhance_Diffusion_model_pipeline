@@ -11,8 +11,9 @@ from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
+from image_correction.call_limits import remaining
 from image_correction.claude_call_ledger import ClaudeBudgetExhaustedError
-from image_correction.claude_capabilities import ClaudeWindowRefusedError
+from image_correction.claude_capabilities import WINDOW_EXHAUSTED_CODE, ClaudeWindowRefusedError
 from image_correction.claude_client import (
     ClaudeImage,
     ClaudeStageClient,
@@ -219,6 +220,28 @@ class ClaudeVisualVerifierTransport:
         finally:
             with self._lock:
                 self._active.pop(task, None)
+
+    def verification_slot_refusal(self) -> str | None:
+        """Read-only, before the edit runs: the closed code when the arm window cannot admit the
+        verification call that must follow it, else ``None`` (edf1008).
+
+        Only the edit verifier inside the arm window is checked here (a binding that sets
+        ``window_refusal_is_unverified``); another binding or the evaluation budget keeps its
+        reservation-time refusal. Nothing is reserved, so a concurrent job may still take the last
+        slot; the call's own reservation stays the authority and refuses it then.
+        """
+
+        escalation = self._escalation
+        if escalation is None or not escalation.window_refusal_is_unverified:
+            return None
+        controller = escalation.controller
+        arm = controller.arm_admission()
+        status = controller.ledger.arm_window_status(arm.authorizing_decision)
+        left = remaining(0, arm.ceiling) if status is None else status.remaining
+        needed = controller.client.settings.attempts_per_call
+        if left is not None and left < needed:
+            return WINDOW_EXHAUSTED_CODE
+        return None
 
     async def _complete_escalated(
         self,

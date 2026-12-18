@@ -78,6 +78,10 @@ class _NoExteriorJudge:
     def complete_inline(self, *_args: object, **_kwargs: object) -> str:
         raise AssertionError("labelled double: no exterior judgement expected")
 
+    def verification_slot_refusal(self) -> None:
+        # Edf1008: the route asks the verifier for its slot before any editor work.
+        return None
+
 
 def _profile():  # type: ignore[no-untyped-def]
     root = Path(__file__).resolve().parents[2]
@@ -528,6 +532,50 @@ def test_durable_route_changes_edit_id_and_owns_async_call(  # type: ignore[no-u
     assert policies == [optional_check_policy_from(executor._resolved.settings)]
     assert seen == [gemini_logical_edit_id("job-1", "gemini-c06", 2)]
     assert registry.validations == 4
+    assert closed == ["visual"]
+    assert executor._calls == {}
+
+
+def test_a_refused_verifier_slot_stops_the_gemini_job_before_any_editor_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Edf1008b: no slot refuses as a known route refusal, before composing or editing."""
+
+    from image_correction.candidate_coordinator import CandidateRouteRefusalError
+    from image_correction.deterministic_composite import (
+        ROUTE_ELIGIBILITY_REFUSALS,
+        VERIFIER_SLOT_UNAVAILABLE,
+    )
+
+    executor, context, _registry, _capabilities = _executor(monkeypatch)
+    closed: list[str] = []
+    composed: list[object] = []
+
+    class Visual(_NoExteriorJudge):
+        def verification_slot_refusal(self) -> str:
+            return "window_exhausted"
+
+        def close(self) -> None:
+            closed.append("visual")
+
+    class Composer:
+        def __init__(self, **_kwargs: object) -> None:
+            composed.append("constructed")
+
+    monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", Composer)
+    monkeypatch.setattr(
+        route_module, "visual_pipeline_verifier_from_settings", lambda *_a, **_k: Visual()
+    )
+    monkeypatch.setattr(route_module, "SecretLoader", lambda _paths: object())
+    with pytest.raises(
+        route_module.VerifierSlotRefusalError, match="verifier_slot_unavailable:window_exhausted"
+    ) as caught:
+        executor.execute(context)
+    assert isinstance(caught.value, CandidateRouteRefusalError)
+    assert isinstance(caught.value, route_module.GeminiCorrectionRouteError)
+    assert caught.value.code == VERIFIER_SLOT_UNAVAILABLE
+    assert VERIFIER_SLOT_UNAVAILABLE in ROUTE_ELIGIBILITY_REFUSALS
+    assert composed == []
     assert closed == ["visual"]
     assert executor._calls == {}
 

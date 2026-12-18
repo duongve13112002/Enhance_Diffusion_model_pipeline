@@ -347,6 +347,47 @@ def named_edit_visual_slot(suffix: str) -> int:
     return 2 * (round_number - 2) + (1 if phase == "pass" else 2)
 
 
+def edit_verification_slot_refusal(resolved: ResolvedRuntimeSettings) -> str | None:
+    """Read-only, before the edit runs: the closed refusal code of the verification slot, else None.
+
+    Edf1008: the candidate-independent part of ``admit_edit_call`` for phase ``verification`` (the
+    profile isolation, the bound source, the registered job and a first verification slot), so a
+    job whose verifier could never be admitted fails before the editor spends anything. The
+    candidate binding and the call deadline exist only after the edit and stay checked there.
+    """
+
+    settings = resolved.settings
+    block = settings.named_edit_verification
+    claude = settings.claude
+    correction = settings.correction
+    source = current_edit_source()
+    if (
+        block is None
+        or claude is None
+        or correction is None
+        or source is None
+        or settings.policy.allow_cloud is not True
+        or settings.verification.protocol != "observation_first_v1"
+        or source.manifest_sha256 != block.manifest.sha256
+        or source.window != block.window.reader_window
+        or block.window != window_identity(settings)
+        or not _named_edit_verifier_isolated(settings, phase="verification", check_bounds=False)
+        or not claude.enabled
+        or not claude.roles.allows("verification")
+    ):
+        return "named_edit_call_refused"
+    try:
+        manifest, _ = load_edit_manifest(resolved.project_paths, block)
+    except (OSError, ValueError):
+        return "named_edit_registration_refused"
+    if source.job not in manifest.jobs:
+        return "named_edit_job_not_registered"
+    grant = next((slot for slot in manifest.slots if slot.arm == source.job.arm), None)
+    if grant is None or grant.verification < 1:
+        return "named_edit_slot_refused"
+    return None
+
+
 def admit_edit_call(
     resolved: ResolvedRuntimeSettings,
     request: ClaudeStageRequest,

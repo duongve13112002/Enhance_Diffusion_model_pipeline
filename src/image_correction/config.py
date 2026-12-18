@@ -10707,6 +10707,11 @@ class VerificationSettings(FrozenConfigModel):
     max_response_bytes: StrictInt = Field(ge=1)
     max_prompt_bytes: StrictInt = Field(ge=1)
     max_images: StrictInt = Field(ge=2)
+    # Edf1008: required, no source ceiling. Further attempts of one verifier call after a failure
+    # no layer classified (``transport_error``); a refusal, window, timeout or classified provider
+    # error is never retried. A ledger-booked call owns its id once, so a retry that follows a
+    # reservation is refused, not paid twice.
+    transport_error_retries: StrictInt = Field(ge=0)
     # b1fix B: required; the copy of a reply the strict validator refused (off when committed).
     output_failure_capture: VerifierOutputFailureCaptureSettings
 

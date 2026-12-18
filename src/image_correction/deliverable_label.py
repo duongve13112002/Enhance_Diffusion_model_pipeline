@@ -39,6 +39,9 @@ REASON_REASON_NOT_RECORDED: Final = "reason_not_recorded"
 REASON_COMPOSITE_NOT_CERTIFIED: Final = "composite_not_certified"
 REASON_MASK_FREE_BEST_EFFORT: Final = "mask_free_best_effort"
 REASON_EDITOR_MASK_REQUIRED: Final = "editor_mask_required"
+# Edf1008: a blocked plan (the planner's reply was not trusted) is not a missing mask. The source is
+# delivered under this reason; ``editor_mask_required`` stays for a real mask absence.
+REASON_PLANNER_UNTRUSTED: Final = "planner_untrusted"
 REASON_OUT_OF_REGION_DROPPED: Final = "out_of_region_dropped"
 # Decision 384: a soft-guide editor only hinted at the user's mask; the planned support lies
 # wholly outside the user's mask (the source is returned).
@@ -463,6 +466,7 @@ __all__ = [
     "REASON_OUT_OF_REGION_DROPPED",
     "REASON_PASS_GATE_NOT_MET",
     "REASON_PASS_NOT_BOUND",
+    "REASON_PLANNER_UNTRUSTED",
     "REASON_REASONS_TRUNCATED",
     "REASON_REASON_NOT_RECORDED",
     "REASON_REQUEST_AMBIGUOUS",

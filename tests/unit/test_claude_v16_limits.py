@@ -161,7 +161,12 @@ def test_v16_planner_wire_budget_and_retained_fields(
     assert counts.optional_per_occurrence < DOCUMENTED_OPTIONAL_LIMIT
     assert counts.union_valued_properties < measure(original).union_valued_properties
     assert counts.canonical_bytes < measure(original).canonical_bytes
-    assert counts.enum_values == counts.const_nodes == 0
+    # Edf1008: no enum survives; the two single-valued pipeline-owned root fields keep their const.
+    assert counts.enum_values == 0
+    assert counts.const_nodes == 2
+    assert {"contract_version", "stage"} == {
+        name for name, node in wire["properties"].items() if "const" in node
+    }
     prompt_items = json.loads(rendered.user_text)["output_schema"]["properties"]["requirements"][
         "items"
     ]

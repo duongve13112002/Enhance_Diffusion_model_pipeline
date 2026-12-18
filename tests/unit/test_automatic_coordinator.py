@@ -48,8 +48,19 @@ from image_correction.correction_jobs import (
     CorrectionJobState,
 )
 from image_correction.correction_pipeline import CorrectionPipelineResult, PipelineStatus
-from image_correction.deterministic_composite import CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
-from image_correction.openai_images_correction_route import CapacityOneRouteRefusalError
+from image_correction.deterministic_composite import (
+    CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY,
+    VERIFIER_SLOT_UNAVAILABLE,
+)
+from image_correction.gemini_correction_route import (
+    VerifierSlotRefusalError as GeminiVerifierSlotRefusalError,
+)
+from image_correction.openai_images_correction_route import (
+    CapacityOneRouteRefusalError,
+)
+from image_correction.openai_images_correction_route import (
+    VerifierSlotRefusalError as OpenAIVerifierSlotRefusalError,
+)
 from image_correction.result_gate import FinalResultStatus
 
 HUMAN_STATES = frozenset(
@@ -279,6 +290,42 @@ async def test_a_route_refusal_raised_by_execute_is_named_not_ambiguous(project_
     settled = await coordinator.run_until_pause(human.job_id, expected_etag=human.etag)
     assert settled.state is CorrectionJobState.NEEDS_REVIEW
     assert settled.reason_code == CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error_type", [OpenAIVerifierSlotRefusalError, GeminiVerifierSlotRefusalError]
+)
+async def test_a_verifier_slot_refusal_settles_as_a_known_route_refusal(
+    project_tmp, error_type: type[CandidateRouteRefusalError]
+) -> None:
+    """Edf1008b F1: a pre-edit slot refusal sent nothing, so it is never an ambiguous outcome."""
+
+    store = job_store(project_tmp)
+    calls: list[str] = []
+    refusal = error_type(f"{VERIFIER_SLOT_UNAVAILABLE}:window_exhausted")
+    job = queue_candidate(store, "auto-slot-refusal", "route0", candidate_review_mode="automatic")
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route("route0", _refusing(refusal, calls), lambda: None),),
+        settings=automatic_settings("route0"),
+    )
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert final.state is CorrectionJobState.FAILED
+    assert final.reason_code == VERIFIER_SLOT_UNAVAILABLE
+    assert final.reason_code != "candidate_outcome_ambiguous"
+    assert disposition(store, job.job_id)["gate_id"] == "G34"
+    assert calls == ["route0"]
+
+    human = queue_candidate(store, "human-slot-refusal", "route0")
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route("route0", _refusing(refusal, []), lambda: None),),
+        settings=settings("route0"),
+    )
+    settled = await coordinator.run_until_pause(human.job_id, expected_etag=human.etag)
+    assert settled.state is CorrectionJobState.NEEDS_REVIEW
+    assert settled.reason_code == VERIFIER_SLOT_UNAVAILABLE
 
 
 @pytest.mark.asyncio

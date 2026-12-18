@@ -49,7 +49,6 @@ from image_correction.correction_pipeline import (
     editor_placed_settled,
 )
 from image_correction.deliverable_label import (
-    REASON_EDITOR_MASK_REQUIRED,
     REASON_INTERPRETATION_UNCONFIRMED,
 )
 from image_correction.deterministic_composite import (
@@ -3080,7 +3079,8 @@ class CandidateCoordinator:
                 expected_etag=job.etag,
                 reason_code="cancellation_acknowledged",
             )
-        primary = REASON_EDITOR_MASK_REQUIRED if provider_detail is None else trigger
+        source_reason = effort.source_reason(trigger)
+        primary = source_reason if provider_detail is None else trigger
         settled = self._store.transition(
             job.job_id,
             CorrectionJobState.COMPLETED_UNVERIFIED,
@@ -3096,9 +3096,7 @@ class CandidateCoordinator:
             pool=None,
             delivered=None,
             reason_codes=(
-                (REASON_EDITOR_MASK_REQUIRED, trigger)
-                if provider_detail is None
-                else (trigger, provider_detail)
+                (source_reason, trigger) if provider_detail is None else (trigger, provider_detail)
             ),
             passed_automated_checks=False,
         )

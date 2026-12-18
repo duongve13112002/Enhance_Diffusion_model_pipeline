@@ -43,6 +43,7 @@ Header size (protocol-bound): one list header value is at most `MAX_HEADER_VALUE
 | Edit | G15/G21, composite verification failed | the **raw** candidate, never the composite | `unverified` + `composite_not_certified` |
 | Edit | no trusted plan (G39), instruction-capable route | mask-free candidate | `unverified` + `mask_free_best_effort` |
 | Edit | the same with SDXL and no user mask; nothing left in the region | source | `not_edited` + `editor_mask_required` / `out_of_region_dropped` |
+| Edit | the planner itself failed or was untrusted (`planner_execution_failed`, `planner_incomplete`, `planner_identity_mismatch`; edf1008) | source | `not_edited` + `planner_untrusted` (the trigger stays in the disposition) |
 | Edit | `awaiting_candidate_review` | candidate | `awaiting_review` |
 | Edit | permission, capability or authorizer gates with no candidate | source (no editor run) | `not_edited` + gate reason |
 

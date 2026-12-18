@@ -54,6 +54,7 @@ from image_correction.csv_glossary import require_optional_compiled_glossary
 from image_correction.deterministic_composite import (
     CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY,
     EDITOR_ENVELOPE_UNPROVEN,
+    VERIFIER_SLOT_UNAVAILABLE,
 )
 from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.edit_rewrite_execution import prepare_edit_rewrite_support
@@ -139,6 +140,16 @@ class CapacityOneRouteRefusalError(OpenAIImagesCorrectionRouteError, CandidateRo
             f"{CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY}: route {route_id!r} serves only an "
             f"editor-placed ADD ({subject})"
         )
+
+
+class VerifierSlotRefusalError(OpenAIImagesCorrectionRouteError, CandidateRouteRefusalError):
+    """No verifier slot was available before any editor work (edf1008b).
+
+    Nothing was sent, so the coordinator settles the job under ``code``; the slot's own
+    cause is only in the message.
+    """
+
+    code = VERIFIER_SLOT_UNAVAILABLE
 
 
 class ImagesEditAdmissionTimeoutError(TimeoutError):
@@ -649,6 +660,10 @@ class OpenAIImagesCorrectionRouteExecutor:
                 ),
             )
             owned.own_cleanup(visual.close)
+            # Edf1008: no editor work without a verifier slot (fail before the GPU, not after).
+            slot_refusal = visual.verification_slot_refusal()
+            if slot_refusal is not None:
+                raise VerifierSlotRefusalError(f"{VERIFIER_SLOT_UNAVAILABLE}:{slot_refusal}")
             pass_source: bytes | None = None
 
             def select_pass_source(source: bytes, deadline: float) -> None:

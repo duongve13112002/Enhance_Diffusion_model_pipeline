@@ -766,6 +766,7 @@ def _claude_runtime(*, role_enabled: bool) -> Any:
             max_response_bytes=2_000_000,
             max_prompt_bytes=300_000,
             max_images=7,
+            transport_error_retries=3,
             # b1fix B: the required ``verification.output_failure_capture`` block, committed off
             # (an off capture is read for ``enabled`` only).
             output_failure_capture=SimpleNamespace(enabled=False),
@@ -790,6 +791,7 @@ def test_the_arm_and_role_routes_build_identical_verifier_settings_field_for_fie
     # Every declared field is carried, none left to a source default (a new field fails here).
     assert set(arm.model_fields_set) == set(VisualVerifierSettings.model_fields)
     assert arm.max_images == 7 and arm.max_response_bytes == 2_000_000
+    assert arm.transport_error_retries == 3
 
 
 def test_the_settings_builder_still_refuses_a_profile_without_the_role_or_the_window() -> None:

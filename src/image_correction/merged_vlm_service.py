@@ -168,6 +168,25 @@ def _cloud_route(descriptor: PlannerProviderDescriptor) -> Literal["claude", "ge
     raise ValueError("a merged cloud route is a Claude or Gemini route")
 
 
+def _repair_issue_codes(
+    failure: str, attempts: Sequence[PlannerAttemptEvidence], retag: bool
+) -> tuple[str, ...]:
+    """The closed issue codes one merged repair names: the failure, then the validator's own codes.
+
+    Edf1008: the repaired reply is held to the same payload validator as the first one, so the
+    fixed schema labels it refused (``field_extra``, ``binding_kind``, ``binding_version``, ...)
+    ride beside the failure code. The retag repair names its one missing destination alone.
+    """
+
+    if retag or not attempts:
+        return (failure,)
+    codes = [failure]
+    for code in attempts[-1].schema_error_codes:
+        if code not in codes:
+            codes.append(code)
+    return tuple(codes)
+
+
 @dataclass(frozen=True, slots=True)
 class MergedTarget:
     """The image model the prompt is written for: its family and its prompt budget."""
@@ -1399,7 +1418,9 @@ class MergedVlmService:
                     repair_request = render_merged_repair(
                         rendered,
                         previous_reply=first_content,
-                        issue_codes=(cast("str", state.claude_failure),),
+                        issue_codes=_repair_issue_codes(
+                            cast("str", state.claude_failure), state.attempts, retag is not None
+                        ),
                         operation_retag_allowed=retag is not None,
                     )
                 except ValueError:

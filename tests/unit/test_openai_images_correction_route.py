@@ -34,6 +34,7 @@ from image_correction.candidate_coordinator import (
     CandidateCoordinator,
     CandidateExecutionContext,
     CandidateRoute,
+    CandidateRouteRefusalError,
     StoredCompositeError,
     verify_stored_composite,
 )
@@ -50,6 +51,7 @@ from image_correction.correction_production import (
 )
 from image_correction.deterministic_composite import (
     NATIVE_ONLY_PRESERVATION,
+    VERIFIER_SLOT_UNAVAILABLE,
     PreservationStrategyName,
     canonical_rgba8,
     downscaled_png,
@@ -63,6 +65,7 @@ from image_correction.editor_contracts import (
 from image_correction.openai_images_correction_route import (
     OpenAIImagesCorrectionRouteError,
     OpenAIImagesCorrectionRouteExecutor,
+    VerifierSlotRefusalError,
     _OwnedImagesCall,
     _TransportGate,
     listener_source_geometry,
@@ -354,6 +357,36 @@ def test_executor_attaches_the_verified_user_mask_to_the_support_request(
         compose_requests=composed,
     )
     assert [item.user_mask for item in composed] == [mask]
+
+
+def test_a_refused_verifier_slot_stops_the_job_before_any_editor_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Edf1008: with no verifier slot left, the route refuses before composing or editing."""
+    from test_qwen_condition_size import FakeTokenizer, contract, request
+
+    from image_correction.edit_compiler import compile_edit_instruction
+
+    monkeypatch.setattr(Visual, "verification_slot_refusal", lambda _self: "window_exhausted")
+    req = request("runtime_default")
+    composed: list[Any] = []
+    closed_before = Visual.closed
+    with pytest.raises(
+        VerifierSlotRefusalError, match="verifier_slot_unavailable:window_exhausted"
+    ) as caught:
+        qwen_dispatch(
+            monkeypatch,
+            req,
+            compile_edit_instruction(req),
+            QwenPromptCounter(FakeTokenizer(), contract("runtime_default")),
+            compose_requests=composed,
+        )
+    # Edf1008b: a known route refusal (nothing was sent), never an ambiguous outcome.
+    assert isinstance(caught.value, CandidateRouteRefusalError)
+    assert isinstance(caught.value, OpenAIImagesCorrectionRouteError)
+    assert caught.value.code == VERIFIER_SLOT_UNAVAILABLE
+    assert composed == []
+    assert Visual.closed == closed_before + 1
 
 
 def _user_references(*, required: bool = True) -> tuple[Any, ...]:
@@ -824,6 +857,10 @@ class Visual:
         # A mask-free route binds the exterior judge eagerly (decision 289a); these box-plan
         # tests never call it.
         raise AssertionError("labelled double: no exterior judgement expected")
+
+    def verification_slot_refusal(self) -> None:
+        # Edf1008: the route asks the verifier for its slot before any editor work.
+        return None
 
     def close(self) -> None:
         Visual.closed += 1

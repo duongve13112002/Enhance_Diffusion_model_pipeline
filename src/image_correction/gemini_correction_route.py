@@ -16,7 +16,10 @@ from image_correction.auto_reference_execution import (
     finalize_auto_reference_result,
     prepare_auto_reference_support,
 )
-from image_correction.candidate_coordinator import CandidateExecutionContext
+from image_correction.candidate_coordinator import (
+    CandidateExecutionContext,
+    CandidateRouteRefusalError,
+)
 from image_correction.candidate_text import text_scope_plan_digest, text_shadow_from_settings
 from image_correction.composite_transport import is_planned_sent_source
 from image_correction.config import (
@@ -44,6 +47,7 @@ from image_correction.correction_pipeline import (
 from image_correction.correction_runtime import DurableCorrectionRuntime
 from image_correction.count_source_counter import editor_count_source_references
 from image_correction.csv_glossary import require_optional_compiled_glossary
+from image_correction.deterministic_composite import VERIFIER_SLOT_UNAVAILABLE
 from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.edit_rewrite_execution import prepare_edit_rewrite_support
 from image_correction.edit_rounds import run_edit_rounds
@@ -80,6 +84,16 @@ from image_correction.wait_limits import bounded_wait
 
 class GeminiCorrectionRouteError(RuntimeError):
     """A reviewed cloud route lost an exact safety or lifecycle binding."""
+
+
+class VerifierSlotRefusalError(GeminiCorrectionRouteError, CandidateRouteRefusalError):
+    """No verifier slot was available before any editor work (edf1008b).
+
+    Nothing was sent, so the coordinator settles the job under ``code``; the slot's own
+    cause is only in the message.
+    """
+
+    code = VERIFIER_SLOT_UNAVAILABLE
 
 
 class _TransportGate:
@@ -349,6 +363,10 @@ class GeminiCorrectionRouteExecutor:
                 ),
             )
             owned.own_cleanup(visual.close)
+            # Edf1008: no editor work without a verifier slot (fail before the GPU, not after).
+            slot_refusal = visual.verification_slot_refusal()
+            if slot_refusal is not None:
+                raise VerifierSlotRefusalError(f"{VERIFIER_SLOT_UNAVAILABLE}:{slot_refusal}")
             pass_source: bytes | None = None
 
             def select_pass_source(source: bytes, deadline: float) -> None:

@@ -593,6 +593,7 @@ def test_all_committed_profiles_declare_selection_and_budget_keys_without_legacy
             "max_response_bytes",
             "max_prompt_bytes",
             "max_images",
+            "transport_error_retries",
             "output_failure_capture",
         }, path
         # b1fix B: the raw verifier reply capture is a required block and committed off.

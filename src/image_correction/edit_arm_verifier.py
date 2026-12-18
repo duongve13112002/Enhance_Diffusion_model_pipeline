@@ -49,6 +49,9 @@ class UnregisteredEditTransport:
     def evidence_store(self) -> VisualEvidenceStore:
         return self._evidence
 
+    def verification_slot_refusal(self) -> str | None:
+        return "arm_job_not_registered"
+
     async def __call__(self, call: VisualVerifierCall) -> object:
         raise ClaudeWindowRefusedError("arm_job_not_registered")
 

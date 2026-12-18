@@ -503,6 +503,9 @@ def restore_pre_b1fix_capture_leaves(payload: dict[str, Any]) -> dict[str, Any]:
     verification = payload.get("verification")
     if verification is not None:
         assert verification.pop("output_failure_capture")["enabled"] is False
+        # Edf1008 added the required ``verification.transport_error_retries`` (committed 1); every
+        # pin that predates b1fix predates it too, so this one restore serves all of those chains.
+        assert verification.pop("transport_error_retries") == 1
     pipeline = payload.get("generation_pipeline")
     if pipeline is not None:
         assert pipeline.pop("prompt_text_record")["enabled"] is False

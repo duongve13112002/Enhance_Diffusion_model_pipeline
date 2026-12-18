@@ -524,6 +524,29 @@ class PipelineVisualVerifier:
     def evidence_store(self) -> VisualEvidenceStore:
         return self._transport.evidence_store
 
+    def verification_slot_refusal(self) -> str | None:
+        """Read-only, before the edit runs (edf1008): the closed code when the cloud verifier
+        could not be admitted for this job, so the editor never runs without a verifier slot.
+
+        A local verifier books nothing and returns ``None``; a transport without the check keeps
+        its reservation-time refusal.
+        """
+
+        if self._named_edit_runtime is not None:
+            if self._named_edit_runtime.settings.verification.provider_id != PROVIDER_CLAUDE:
+                return self._transport_refusal()
+            from image_correction.named_edit_verification import edit_verification_slot_refusal
+
+            return edit_verification_slot_refusal(self._named_edit_runtime)
+        return self._transport_refusal()
+
+    def _transport_refusal(self) -> str | None:
+        check = getattr(self._transport, "verification_slot_refusal", None)
+        if check is None:
+            return None
+        refusal = check()
+        return None if refusal is None else str(refusal)
+
     def __call__(
         self,
         request: EditRequest,
@@ -1066,6 +1089,7 @@ def visual_verifier_settings_from_runtime(
             max_response_bytes=selection.max_response_bytes,
             max_prompt_bytes=selection.max_prompt_bytes,
             max_images=selection.max_images,
+            transport_error_retries=selection.transport_error_retries,
             failure_capture_directory=capture_directory,
             failure_capture_max_bytes=capture_max_bytes,
             watermark_check=watermark_check,
@@ -1081,6 +1105,7 @@ def visual_verifier_settings_from_runtime(
             max_response_bytes=selection.max_response_bytes,
             max_prompt_bytes=selection.max_prompt_bytes,
             max_images=selection.max_images,
+            transport_error_retries=selection.transport_error_retries,
             failure_capture_directory=capture_directory,
             failure_capture_max_bytes=capture_max_bytes,
             watermark_check=watermark_check,
@@ -1103,6 +1128,7 @@ def visual_verifier_settings_from_runtime(
             max_response_bytes=selection.max_response_bytes,
             max_prompt_bytes=selection.max_prompt_bytes,
             max_images=selection.max_images,
+            transport_error_retries=selection.transport_error_retries,
             failure_capture_directory=capture_directory,
             failure_capture_max_bytes=capture_max_bytes,
             watermark_check=watermark_check,

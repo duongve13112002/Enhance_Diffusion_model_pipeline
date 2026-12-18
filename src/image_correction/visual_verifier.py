@@ -774,6 +774,10 @@ class VisualVerifierSettings(VerificationModel):
     # No original-byte budget lives here: the bytes that count are the fitted transfer bytes,
     # bounded by the provider client after the transfer fit (``image_transfer``).
     max_images: StrictInt = Field(ge=2)
+    # Edf1008: further attempts after an unclassified transport failure (``verification.
+    # transport_error_retries``; every profile-driven composition sets it). 0 here is "no retry",
+    # the value of a caller that composes no profile row (a count route, a decision 236 escalation).
+    transport_error_retries: StrictInt = Field(default=0, ge=0)
     # b1fix B: the profile's ``output_failure_capture`` when enabled (directory and record cap),
     # both ``None`` when off or when a caller composes no capture (a count-route verifier).
     failure_capture_directory: str | None = None
@@ -1177,6 +1181,40 @@ class VisualVerifier:
                 "gemini_spatial_image_invalid", "Gemini spatial image metadata is invalid."
             ) from None
 
+    async def _send(
+        self, call: VisualVerifierCall, timeout: float, deadline_monotonic: float | None
+    ) -> object:
+        """One transport call, plus ``verification.transport_retries`` further attempts.
+
+        Edf1008: only a failure no layer classified (``transport_error``) is retried, inside the
+        caller's deadline. A refusal, a window, a timeout or a classified provider error is final,
+        and a ledger-booked call owns its call id once, so a retry after a reservation is refused
+        by the ledger (fail closed) and never spends twice.
+        """
+
+        retries_left = self._settings.transport_error_retries
+        while True:
+            try:
+                return await asyncio.wait_for(self._transport(call), timeout=timeout)
+            except Exception as error:
+                if (
+                    retries_left < 1
+                    or isinstance(
+                        error,
+                        ClaudeSpatialEvidenceError
+                        | WindowRefusedError
+                        | ClaudeSetupError
+                        | TimeoutError,
+                    )
+                    or failure_reason(error) != TRANSPORT_ERROR_REASON
+                ):
+                    raise
+                if deadline_monotonic is not None:
+                    timeout = min(timeout, deadline_monotonic - time.monotonic())
+                if timeout <= 0:
+                    raise
+                retries_left -= 1
+
     async def _dispatch(
         self, call: VisualVerifierCall, deadline_monotonic: float | None
     ) -> tuple[VisualVerifierCall, object]:
@@ -1189,10 +1227,7 @@ class VisualVerifier:
                 raise VisualVerifierError("visual_verifier_timeout", "Visual deadline expired.")
             call = replace(call, deadline_monotonic=deadline_monotonic)
         try:
-            raw = await asyncio.wait_for(
-                self._transport(call),
-                timeout=timeout,
-            )
+            raw = await self._send(call, timeout, deadline_monotonic)
         except asyncio.CancelledError:
             raise
         except ClaudeSpatialEvidenceError as error:

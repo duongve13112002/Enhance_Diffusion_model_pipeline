@@ -8,7 +8,11 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from image_correction.contracts import CorrectionPolicy
-from image_correction.deliverable_label import REASON_EDITOR_MASK_REQUIRED, REASON_TOKEN
+from image_correction.deliverable_label import (
+    REASON_EDITOR_MASK_REQUIRED,
+    REASON_PLANNER_UNTRUSTED,
+    REASON_TOKEN,
+)
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 # Protocol-bound reason of jobs queued for fallback by an earlier version.
@@ -29,6 +33,12 @@ PLANNING_TRIGGERS: Final[frozenset[str]] = frozenset(
         "reconciliation_missing",
         "reconciliation_mismatch",
     }
+)
+# Edf1008: the triggers that mean the planner's reply was not trusted (no plan to edit on). They are
+# reported as ``planner_untrusted``; every other trigger keeps ``editor_mask_required`` as the
+# reason the source is the answer.
+PLANNER_UNTRUSTED_TRIGGERS: Final[frozenset[str]] = frozenset(
+    {"planner_execution_failed", "planner_incomplete", "planner_identity_mismatch"}
 )
 # SAM failures at the support stage of a planned run (``support_assembly`` reasons).
 SUPPORT_TRIGGERS: Final[frozenset[str]] = frozenset(
@@ -113,6 +123,17 @@ def provider_failure_detail(reason_codes: Sequence[str]) -> str | None:
         ):
             return item
     return None
+
+
+def source_reason(trigger: str | None) -> str:
+    """The reason the source is delivered without a plan-less edit: the planner's untrusted reply
+    for a planner trigger, else the missing mask every eligible route needs."""
+
+    return (
+        REASON_PLANNER_UNTRUSTED
+        if trigger in PLANNER_UNTRUSTED_TRIGGERS
+        else (REASON_EDITOR_MASK_REQUIRED)
+    )
 
 
 def planning_trigger(reason_codes: Sequence[str]) -> str | None:

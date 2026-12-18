@@ -402,6 +402,10 @@ def _exercise_route_support_budget(
             # Bound eagerly by a mask-free route (decision 289a); never called here.
             pytest.fail("exterior judgement is outside the regression")
 
+        def verification_slot_refusal(self):
+            # None means the verifier slot is free (edf1008 preflight).
+            return None
+
         def close(self):
             pass
 

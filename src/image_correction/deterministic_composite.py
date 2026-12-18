@@ -387,12 +387,16 @@ CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY = "capacity_one_route_editor_placed_only"
 # Protocol-bound terminal reason of a chain no configured route can serve.
 CANDIDATE_ROUTE_UNSUPPORTED = "candidate_route_unsupported"
 EDITOR_ENVELOPE_UNPROVEN = "editor_envelope_unproven"
+# Edf1008b: a route found no verifier slot before any editor work, so nothing was sent. The
+# slot's own cause stays in the raised error's message, never in this closed job reason.
+VERIFIER_SLOT_UNAVAILABLE = "verifier_slot_unavailable"
 ROUTE_ELIGIBILITY_REFUSALS = frozenset(
     {
         PIXEL_EXACT_UNSUPPORTED,
         EDITOR_PLACED_ROUTE_MASK_BOUND,
         CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY,
         EDITOR_ENVELOPE_UNPROVEN,
+        VERIFIER_SLOT_UNAVAILABLE,
     }
 )
 

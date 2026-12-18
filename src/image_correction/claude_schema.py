@@ -181,8 +181,18 @@ def compact_claude_planner_schema(projected: dict[str, Any]) -> None:
 
 
 def simplify_claude_v16_planner_schema(projected: dict[str, Any]) -> None:
-    """Keep the closed wire shape and scalar types, with literal domains checked locally."""
+    """Keep the closed wire shape and scalar types, with literal domains checked locally.
+
+    The one exception is the root's single-valued pipeline-owned fields (``contract_version``,
+    ``stage``): a ``const`` costs the grammar no alternative, and the provider then cannot return
+    the wrong binding version (edf1008, rca1008e cause 1). Row enums stay local-only.
+    """
     compact_claude_planner_schema(projected)
+    pinned = {
+        name: child["const"]
+        for name, child in projected.get("properties", {}).items()
+        if "const" in child and isinstance(child.get("type"), str)
+    }
 
     def drop_literals(node: dict[str, Any]) -> None:
         # Literal alternatives add compiler work even below the published parameter counts.
@@ -200,6 +210,8 @@ def simplify_claude_v16_planner_schema(projected: dict[str, Any]) -> None:
                 drop_literals(child)
 
     drop_literals(projected)
+    for name, value in pinned.items():
+        projected["properties"][name]["const"] = value
 
 
 def validate_claude_planner_branches(schema: Mapping[str, Any], payload: Mapping[str, Any]) -> None:

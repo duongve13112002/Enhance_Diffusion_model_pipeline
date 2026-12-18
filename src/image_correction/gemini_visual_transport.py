@@ -114,6 +114,20 @@ class GeminiVisualVerifierTransport:
     def evidence_store(self) -> VisualEvidenceStore:
         return self._evidence
 
+    def verification_slot_refusal(self) -> str | None:
+        """Read-only, before the edit runs: the closed code when the window cannot admit the
+        verification call that must follow it, else ``None`` (edf1008; nothing is reserved)."""
+
+        refusal = self._provider.admission_refusal(
+            allow_cloud=self._allow_cloud, original_prompt_sha256=self._original_sha256
+        )
+        if refusal == JOB_NOT_REGISTERED:
+            return "arm_job_not_registered"
+        if refusal is not None:
+            return refusal
+        left = self._provider.window_remaining()
+        return WINDOW_EXHAUSTED_CODE if left is not None and left < 1 else None
+
     async def __call__(self, call: VisualVerifierCall) -> object:
         from image_correction.visual_composition import VisualRawEvidence
 
