@@ -1,10 +1,10 @@
 # Requirements Register (active)
 
-Built 2026-10-09 by an independent requirements audit; decisions through 278. Provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md) (row = decision number). Gaps and user questions: [REQUIREMENTS_GAP_AUDIT_2026-10-09.md](REQUIREMENTS_GAP_AUDIT_2026-10-09.md). The PM checks this register before every brief and updates a row when its status changes.
+Built 2026-10-09 by an independent requirements audit; header refreshed 2026-12-18 (decisions through 1007). Provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md) (row = decision number). Gaps and user questions: [REQUIREMENTS_GAP_AUDIT_2026-10-09.md](REQUIREMENTS_GAP_AUDIT_2026-10-09.md). The PM checks this register before every brief and updates a row when its status changes.
 
 - Status values: `met` (evidence path), `in-progress` (task), `planned` (task), `missing` (no task), `superseded (N)`.
 - `INT` = the R3 integration line (batch branch `r3-batch-20261011`; originally `.tmp/worktrees/r3-integration`); `main` carries no R3 code. Evidence cells cite config key paths, not line numbers. "s10" = CLAUDE.md section 10. Rxx = invariant in [docs/architecture.md](../docs/architecture.md#invariants).
-- `met` means implemented and accepted in its stated scope (CPU/contract unless the evidence says live). It never means quality-qualified.
+- `met` means implemented and accepted in its stated scope (CPU/contract unless the evidence cell cites a `runs/` path for live evidence). It never means quality-qualified.
 
 ## Capability parity matrix (decisions 185, 188a, 200b)
 

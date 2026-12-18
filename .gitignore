@@ -24,6 +24,7 @@ configs/evaluation/*.local.yaml
 configs/evaluation/*.local.json
 configs/preflight/*.local.yaml
 configs/hosts/*.local.yaml
+configs/**/*.local.*
 wheelhouse/
 build/
 dist/
