@@ -37,6 +37,7 @@ from image_correction.language_fields import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.prompts import PromptRole
+from image_correction.qwen_client import QwenClientError
 from image_correction.requirement_ledger import (
     ExtractionMethod,
     LanguageCountRecord,
@@ -1881,10 +1882,10 @@ def test_a_failure_record_never_carries_reply_text(monkeypatch: pytest.MonkeyPat
 
 
 def test_a_long_failure_message_is_one_bounded_line(monkeypatch: pytest.MonkeyPatch) -> None:
-    run = run_planner_failure(monkeypatch, OSError("lease\nlost " + "x" * 1000))
+    run = run_planner_failure(monkeypatch, QwenClientError("code", "lease\nlost " + "x" * 1000))
     message = str(run.detail["error_message"])
     assert "\n" not in message and len(message) == m.FAILURE_MESSAGE_CHARACTERS
-    assert run.detail["error"] == "OSError"
+    assert run.detail["error"] == "QwenClientError"
 
 
 def test_a_reader_exception_records_message_and_site(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1909,5 +1910,6 @@ def test_a_reader_exception_records_message_and_site(monkeypatch: pytest.MonkeyP
 
     run = asyncio.run(once())
     assert run.detail["reader_error"] == "OSError"
-    assert run.detail["reader_error_message"] == "lease lost"
+    # k23fix F2: a builtin exception's message is withheld (it could quote the reply).
+    assert run.detail["reader_error_message"] == m.FAILURE_MESSAGE_WITHHELD
     assert str(run.detail["reader_error_site"]).startswith("tests/unit/test_lmf691_negation.py:")

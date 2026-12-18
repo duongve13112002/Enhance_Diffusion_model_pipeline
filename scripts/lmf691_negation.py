@@ -793,6 +793,9 @@ def ledger_detail(ledger: Any) -> dict[str, Any]:
 
 FAILURE_MESSAGE_CHARACTERS: Final = 200  # protocol-bound: one bounded line in a stored record
 _PROJECT_ROOT: Final = Path(__file__).resolve().parents[1]
+# protocol-bound: the module prefix of the project's own exception classes (fixed messages).
+_PROJECT_PACKAGE_PREFIX: Final = "image_correction."
+FAILURE_MESSAGE_WITHHELD: Final = "<message withheld: not a project exception>"  # protocol-bound
 
 
 def _key_shape(key: object) -> str:
@@ -813,6 +816,10 @@ def _failure_message(error: BaseException) -> str:
         return f"{error.error_count()} validation errors: {', '.join(kinds)}"
     if isinstance(error, KeyError) and error.args:
         return f"missing key {_key_shape(error.args[0])}"
+    if not type(error).__module__.startswith(_PROJECT_PACKAGE_PREFIX):
+        # A builtin or third-party message (a provider SDK, a parser) can quote the reply it
+        # refused; only the project's own exception classes carry fixed, redacted messages.
+        return FAILURE_MESSAGE_WITHHELD
     return " ".join(str(error).split())[:FAILURE_MESSAGE_CHARACTERS]
 
 
@@ -832,8 +839,9 @@ def _failure_site(error: BaseException) -> str | None:
 def failure_record(prefix: str, error: BaseException) -> dict[str, str | None]:
     """The class name (the key older reports read), a bounded message and the failing site.
 
-    The message never carries reply text: a missing key is described by its shape and a
-    validation error by its count and codes (a bare ``KeyError`` hid lmf691 row B05's cause).
+    The message never carries reply text: a missing key is described by its shape, a validation
+    error by its count and codes, a project exception by its own fixed message and any other
+    exception not at all (a bare ``KeyError`` hid lmf691 row B05's cause).
     """
 
     return {

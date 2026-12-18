@@ -5138,17 +5138,20 @@ def _scope_issues(
     ids = {key: _bound_requirement_id(original, item) for key, item in bound.items()}
     # A model dependency or entity target that names a typed negative, or an item the binder
     # already refused, has no carrier key here; the reply is refused as unbound, never read blind.
+    unbound_keys = {
+        key
+        for key, item in bound.items()
+        if any(dep not in ids for dep in item.explicit_dependencies or ())
+        or any(carrier not in bound for carrier in item.explicit_carriers or ())
+        or (isinstance(item.negative_target, tuple) and item.negative_target not in ids)
+    }
     unbound = tuple(
         PlannerIssue(
             "binding_unbound", item.segment.index, "Model dependency is unbound.", first[key]
         )
         for key, item in bound.items()
-        if any(dep not in ids for dep in item.explicit_dependencies or ())
-        or any(carrier not in bound for carrier in item.explicit_carriers or ())
-        or (isinstance(item.negative_target, tuple) and item.negative_target not in ids)
+        if key in unbound_keys
     )
-    if unbound:
-        return unbound
     # An order's covered removal establishes which participant is consumed. Leave all
     # other edges visible to the scope check, including dependencies of retained rows.
     covered_targets = {
@@ -5157,11 +5160,17 @@ def _scope_issues(
             for key in command.explicit_carriers or ()
             if (carrier := bound[key]).requested_edit
             and isinstance(target := carrier.negative_target, tuple)
+            and target in ids
         }
         for command in discharged
+        if _bound_key(command) not in unbound_keys
     }
     rows = []
     for key, item in bound.items():
+        if key in unbound_keys:
+            # Refused above; the fold still runs over every row that resolves, so an ambiguous
+            # negative scope stays reported beside the unbound row (it is not hidden by it).
+            continue
         row = _bound_carrier_row(item, ids[key], ids)
         if targets := covered_targets.get(key):
             row = row._replace(
@@ -5172,7 +5181,7 @@ def _scope_issues(
         _strip_covered_swap_sources(rows),
         include_edit_targets=True,
     )
-    return tuple(
+    return unbound + tuple(
         PlannerIssue(
             "binding_negative_scope", item.segment.index, "Negative scope is ambiguous.", first[key]
         )
