@@ -15,7 +15,6 @@ verification:
   max_response_bytes: 1048576
   max_prompt_bytes: 294912
   max_images: 66
-  # Edf1008: further attempts after an unclassified transport failure.
   transport_error_retries: 1
   output_failure_capture:
     enabled: false

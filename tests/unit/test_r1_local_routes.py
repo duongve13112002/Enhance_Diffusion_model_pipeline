@@ -199,7 +199,8 @@ def test_editor_serve_selects_named_managed_service(monkeypatch) -> None:
 
 
 def test_flux_route_requires_resolved_settings_before_evidence_or_compute() -> None:
-    selected = SimpleNamespace(backend="flux2_klein_native_mask")
+    # ``protocol`` is a required route field; the route under test names the project protocol.
+    selected = SimpleNamespace(backend="flux2_klein_native_mask", protocol="project_editor_v1")
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             editor=SimpleNamespace(

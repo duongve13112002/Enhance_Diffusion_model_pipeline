@@ -136,7 +136,12 @@ def test_rafix_f04_readme_separates_historical_reports_from_deployment() -> None
 
 
 def test_rafix_f05_807_import_receipt_is_draft_pending_review() -> None:
-    decisions = (ROOT / "tasks/DECISIONS_INDEX.md").read_text(encoding="utf-8")
+    # A closed row moves verbatim to the dated archive, so the live index may no longer hold it.
+    sources = [
+        ROOT / "tasks/DECISIONS_INDEX.md",
+        *sorted(ROOT.glob("tasks/archive/DECISIONS_INDEX-closed-*.md")),
+    ]
+    decisions = "\n".join(path.read_text(encoding="utf-8") for path in sources)
     row = next(line for line in decisions.splitlines() if line.startswith("| 807 |"))
     assert "as drafts" in row and "approval only by the user's PIN" in row
     status = (ROOT / "tasks/STATUS.md").read_text(encoding="utf-8")

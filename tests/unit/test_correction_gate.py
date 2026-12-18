@@ -300,7 +300,7 @@ class UntrustedCoveragePlanner(RequirementPlannerService):
 
 class RecordingComposer(ReviewedCorrectionComposer):
     def __init__(self) -> None:
-        super().__init__(route_resolver=lambda _capability: None)
+        super().__init__(route_resolver=lambda _capability: None, host_contact_base_fraction=None)
         self.calls = 0
 
     def compose(

@@ -44,6 +44,12 @@
       "call_sha256": "5e5c32788003523d593ce7f4d6bdcf3e0b3ccdca06a1f2a673bf819c6c618e8d"
     },
     {
+      "key": "default-number::image_correction/visual_verifier.py::VisualVerifierSettings::transport_error_retries::default=0",
+      "class": "protocol-bound",
+      "reason": "Zero means no further attempt after a transport failure, the state of a caller that composes no profile row (a count route, a decision 236 escalation). Every profile-driven composition passes the required verification.transport_error_retries value.",
+      "call_sha256": "a64aedb113a3837e608993e6870efe827aea2b1d2fa6637480c92df122f15fc9"
+    },
+    {
       "key": "default-number::image_correction/correction_pipeline.py::CorrectionPipelineResult::editor_dispatches::default=0",
       "class": "protocol-bound",
       "reason": "An old result without dispatch receipts represents zero recorded editor invocations. The counter is derived from transport evidence.",
