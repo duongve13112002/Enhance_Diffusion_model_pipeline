@@ -1,0 +1,27 @@
+# Decision 1019 (R-261, R-267): native-mask FLUX.2 Klein with two extra references.
+# Compose over configs/dev.yaml or configs/evaluation/r3-gen-8gb-correction.example.yaml;
+# this fragment inherits model, endpoint, resources, global-edit policy and grants.
+# Fresh bound qualification reports are required for the composed reference-bearing route.
+editor:
+  local_services:
+    flux2-klein:
+      # The 64 MiB request body and two-item batch require a larger Base64 worker frame.
+      worker_max_frame_bytes: 268435456
+      reference_evaluation_enabled: true
+      reference_hard_limit: 2
+      reference_soft_limit: 2
+      reference_overflow_mode: strict
+      max_total_reference_pixels: 2097152
+      max_pixels_per_reference: 1048576
+      reference_size_policy: one_size
+      prompt_projections: [flux_correction_compact_v1, flux_reference_compact_v2]
+  openai_images_routes:
+    flux2-klein-images-edit:
+      prompt_projection: flux_reference_compact_v2
+      max_reference_images: 2
+      reference_max_pixels: 1048576
+      reference_size_policy: one_size
+      max_raw_reference_pixels: 16777216
+  services:
+    flux2-klein:
+      reference_evaluation_enabled: true

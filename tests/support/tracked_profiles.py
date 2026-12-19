@@ -68,6 +68,8 @@ C11_EDIT_OVERLAY = "c11-haiku-laptop-edit.example.yaml"
 CORRECTION_REFERENCES_OVERLAYS = frozenset(
     {"demo-8gb-correction-references.yaml", "c11-haiku-laptop-gen-references.example.yaml"}
 )
+# Decision 1019: native-mask FLUX.2 reference limits merged over a full laptop profile.
+FLUX_REFERENCE_LAPTOP_OVERLAY = "flux-ref-laptop.yaml"
 # Decision 821: the shadow fragment supplies OCR and source-mark settings over a full profile.
 SOURCE_MARKS_SHADOW_OVERLAY = "source-marks-shadow.example.yaml"
 # Decision 840: the enforce fragment adds an enabled local mark inventory over a full profile.
@@ -101,6 +103,7 @@ def is_partial_overlay(path: str) -> bool:
                 C11_SECOND_WINDOW_OVERLAY,
                 C11_THIRD_WINDOW_OVERLAY,
                 C11_EDIT_OVERLAY,
+                FLUX_REFERENCE_LAPTOP_OVERLAY,
                 SOURCE_MARKS_SHADOW_OVERLAY,
                 SOURCE_MARKS_ENFORCE_OVERLAY,
                 *DEMO_FLOW_OVERLAYS,

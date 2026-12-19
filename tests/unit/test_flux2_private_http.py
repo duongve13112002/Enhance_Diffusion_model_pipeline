@@ -15,14 +15,19 @@ from copy import deepcopy
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
+import yaml
 from test_local_editor import capabilities, completed_result, make_request, png
 
 from image_correction.config import (
+    ConfigurationError,
     EditorServiceSelectionSettings,
+    ResolvedRuntimeSettings,
     RuntimeSettings,
+    load_profile_yaml,
     load_runtime_settings,
     resolve_runtime_settings,
 )
@@ -35,12 +40,145 @@ from image_correction.flux2_private_http import (
     validate_flux_http_report,
 )
 from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
+from image_correction.vast_flow_profile import merge_overlay
 from tests.config_factories import gguf_package_identity, safetensors_package_identity
 from tests.support.module_view import ModuleView
 from tests.support.qualification import TEST_FIXTURE_PLAN
+from tests.support.tracked_profiles import is_partial_overlay
 
 REFERENCE_PROFILE = "configs/r1-private-flux-evaluation.example.yaml"
 FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
+LAPTOP_REFERENCE_OVERLAY = "configs/overlays/flux-ref-laptop.yaml"
+LAPTOP_REFERENCE_BASES = (
+    "configs/dev.yaml",
+    "configs/evaluation/r3-gen-8gb-correction.example.yaml",
+)
+
+
+def _laptop_document(project_root: Path, base: str) -> dict[str, Any]:
+    raw = load_profile_yaml((project_root / base).read_text(encoding="utf-8"))
+    fragment = load_profile_yaml(
+        (project_root / LAPTOP_REFERENCE_OVERLAY).read_text(encoding="utf-8")
+    )
+    merge_overlay(raw, fragment)
+    return raw
+
+
+def _load_laptop_reference_profile(project_root: Path, base: str) -> ResolvedRuntimeSettings:
+    raw = _laptop_document(project_root, base)
+    return load_runtime_settings(base, project_root, encoded=yaml.safe_dump(raw).encode())
+
+
+@pytest.mark.parametrize("base", LAPTOP_REFERENCE_BASES)
+def test_laptop_reference_overlay_composes_only_native_mask_reference_controls(
+    project_root: Path, base: str
+) -> None:
+    from image_correction.editor_worker_protocol import minimum_reference_request_frame_bytes
+
+    assert is_partial_overlay(LAPTOP_REFERENCE_OVERLAY)
+    assert not is_partial_overlay("configs/overlays/flux-ref-other.yaml")
+    original = load_runtime_settings(base, project_root).settings.model_dump(mode="json")
+    resolved = _load_laptop_reference_profile(project_root, base)
+    merged = resolved.settings.model_dump(mode="json")
+    local = resolved.settings.editor.local_services["flux2-klein"]
+    assert local.max_batch_size is not None and local.worker_max_frame_bytes is not None
+    minimum_frame = minimum_reference_request_frame_bytes(
+        max_request_body_bytes=local.max_request_body_bytes,
+        max_batch_size=local.max_batch_size,
+    )
+    assert minimum_frame == 179_485_360
+    assert local.worker_max_frame_bytes >= minimum_frame
+
+    # Assert the exact approved effective delta, including every inherited grant, model and
+    # global-edit setting. A typo or an extra overlay field cannot hide in this comparison.
+    assert original["editor"]["local_services"]["flux2-klein"]["reference_hard_limit"] == 0
+    assert original["editor"]["local_services"]["flux2-klein"]["worker_max_frame_bytes"] == (
+        134_217_728
+    )
+    assert (
+        original["editor"]["openai_images_routes"]["flux2-klein-images-edit"][
+            "max_reference_images"
+        ]
+        == 0
+    )
+    merge_overlay(
+        original,
+        {
+            "editor": {
+                "local_services": {
+                    "flux2-klein": {
+                        "worker_max_frame_bytes": 268_435_456,
+                        "reference_evaluation_enabled": True,
+                        "reference_hard_limit": 2,
+                        "reference_soft_limit": 2,
+                        "reference_overflow_mode": "strict",
+                        "max_total_reference_pixels": 2_097_152,
+                        "max_pixels_per_reference": 1_048_576,
+                        "reference_size_policy": "one_size",
+                        "prompt_projections": [
+                            "flux_correction_compact_v1",
+                            "flux_reference_compact_v2",
+                        ],
+                    }
+                },
+                "openai_images_routes": {
+                    "flux2-klein-images-edit": {
+                        "prompt_projection": "flux_reference_compact_v2",
+                        "max_reference_images": 2,
+                        "reference_max_pixels": 1_048_576,
+                        "reference_size_policy": "one_size",
+                        "max_raw_reference_pixels": 16_777_216,
+                    }
+                },
+                "services": {"flux2-klein": {"reference_evaluation_enabled": True}},
+            }
+        },
+    )
+    assert merged == original
+    assert local.flux_global_edit is not None and local.flux_global_edit.reference_hard_limit == 0
+    assert (
+        resolved.settings.editor.openai_images_routes[
+            "flux2-klein-global-images-edit"
+        ].max_reference_images
+        == 0
+    )
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "invalid", "message"),
+    [
+        ("local", "worker_max_frame_bytes", 134_217_728, "reference input batch"),
+        ("local", "reference_evaluation_enabled", False, "require reference_evaluation_enabled"),
+        ("local", "reference_hard_limit", 5, "input ceiling"),
+        ("local", "reference_soft_limit", 3, "soft limit exceeds hard limit"),
+        ("local", "reference_overflow_mode", "drop", "reference_overflow_mode"),
+        ("local", "max_total_reference_pixels", 1, "max_pixels_per_reference"),
+        ("local", "max_pixels_per_reference", None, "requires max_pixels_per_reference"),
+        ("local", "reference_size_policy", None, "requires reference_size_policy"),
+        ("local", "prompt_projections", ["flux_correction_compact_v1"], "route prompt identity"),
+        ("route", "prompt_projection", "flux_reference_compact_v1", "projection"),
+        ("route", "max_reference_images", 3, "bounds exceed its managed editor"),
+        ("route", "reference_max_pixels", None, "requires a reference_max_pixels cap"),
+        ("route", "reference_size_policy", "per_reference", "size policy differs"),
+        ("route", "max_raw_reference_pixels", None, "max_raw_reference_pixels is required"),
+        ("service", "reference_evaluation_enabled", False, "reference setting differs"),
+    ],
+)
+def test_laptop_reference_overlay_refuses_invalid_controls(
+    project_root: Path, section: str, key: str, invalid: object, message: str
+) -> None:
+    base = LAPTOP_REFERENCE_BASES[0]
+    raw = _laptop_document(project_root, base)
+    editor = raw["editor"]
+    controls = {
+        "local": editor["local_services"]["flux2-klein"],
+        "route": editor["openai_images_routes"]["flux2-klein-images-edit"],
+        "service": editor["services"]["flux2-klein"],
+    }
+    controls[section][key] = invalid
+    with pytest.raises(ConfigurationError) as error:
+        load_runtime_settings(base, project_root, encoded=yaml.safe_dump(raw).encode())
+    assert message in str(error.value.__cause__)
 
 
 def _report_payload() -> dict[str, object]:
@@ -2868,6 +3006,174 @@ def test_reference_route_rejects_evidence_without_its_exercised_references(
         with pytest.raises(FluxHttpError) as raised:
             validate_flux_http_report(resolved, binding)
         assert "memory budget was not enforced" in str(raised.value.__cause__)
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3, 4])
+def test_laptop_http_report_binds_exactly_two_exercised_references(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    """CPU mock contract: coherent report counts still need the exact configured count."""
+    from test_private_flux_evaluation import _stubbed_reports
+
+    import image_correction.flux2_private_http as module
+    from image_correction.editor_contracts import RawCandidateProvenance, ReferenceInputProvenance
+    from image_correction.private_flux_evaluation import load_flux_route_binding
+
+    resolved = _load_laptop_reference_profile(project_root, LAPTOP_REFERENCE_BASES[1])
+    local = resolved.settings.editor.local_services["flux2-klein"]
+    route = resolved.settings.editor.services["flux2-klein"]
+    assert local.reference_hard_limit == 2 and local.max_pixels_per_reference is not None
+    # Stub only base/concurrency evidence (not the HTTP validator or its count/digest checks).
+    _stubbed_reports(monkeypatch, resolved)
+    binding = load_flux_route_binding(resolved, "flux2-klein")
+    assert binding.capabilities.max_reference_images == 2
+
+    payload = _report_payload()
+    vram_limit, ram_limit = module._memory_limits(local, 10)
+    capacity_digest, transport_digest = module._wire_config_digests(resolved, binding)
+    payload.update(
+        capability_id=binding.capabilities.capability_id,
+        base_report_sha256=binding.base_report_sha256,
+        service_report_sha256=binding.service_report_sha256,
+        configuration_sha256=configuration_sha256(resolved, binding),
+        implementation_sha256=implementation_sha256(),
+        service_capacity_sha256=capacity_digest,
+        transport_config_sha256=transport_digest,
+        production_eligible=route.production_eligible,
+        evaluation_only=route.evaluation_only,
+        memory_budget={
+            "check": "enforced",
+            "vram_limit_mib": vram_limit,
+            "ram_limit_bytes": ram_limit,
+        },
+    )
+    for item, mask_sha256 in zip(
+        payload["inputs"], (binding.batch_a_mask_sha256, binding.batch_b_mask_sha256), strict=True
+    ):
+        item.update(source_sha256=binding.source_sha256, mask_sha256=mask_sha256)
+
+    def retain(
+        request_id: str, reference_inputs: tuple[ReferenceInputProvenance, ...] = ()
+    ) -> dict[str, Any]:
+        image = png(64, 64, color=(3, 4, 5))
+        digest = hashlib.sha256(image).hexdigest()
+        output_file = f"candidate-{request_id}.png"
+        provenance_file = f"provenance-{request_id}.json"
+        (project_tmp / output_file).write_bytes(image)
+        provenance = (
+            RawCandidateProvenance(
+                provenance_id=f"{request_id}-provenance",
+                request_id=request_id,
+                capability_id=binding.capabilities.capability_id,
+                raw_candidate_image_id=f"{request_id}-candidate",
+                raw_candidate_sha256=digest,
+                raw_candidate_byte_count=len(image),
+                raw_candidate_retained=True,
+                reference_inputs=reference_inputs,
+            )
+            .model_dump_json()
+            .encode()
+        )
+        (project_tmp / provenance_file).write_bytes(provenance)
+        return {
+            "request_id": request_id,
+            "output_file": output_file,
+            "provenance_file": provenance_file,
+            "image_sha256": digest,
+            "provenance_sha256": hashlib.sha256(provenance).hexdigest(),
+            "byte_count": len(image),
+            "width": 64,
+            "height": 64,
+            "raw_candidate_retained": True,
+        }
+
+    payload["candidates"] = [retain(request_id) for request_id in ("flux-http-a", "flux-http-b")]
+    if count:
+        sent_references = []
+        reference_inputs = []
+        for index in range(count):
+            image = png(64, 64, color=(index, 20, 40))
+            digest = hashlib.sha256(image).hexdigest()
+            original_file = f"reference-original-{index}.png"
+            sent_file = f"reference-sent-{index}.png"
+            (project_tmp / original_file).write_bytes(image)
+            (project_tmp / sent_file).write_bytes(image)
+            reference_inputs.append(
+                ReferenceInputProvenance(
+                    order_index=index,
+                    reference_id=f"reference-{index}",
+                    image_id=f"image-{index}",
+                    role="illustration",
+                    sha256=digest,
+                )
+            )
+            sent_references.append(
+                {
+                    "order_index": index,
+                    "original_file": original_file,
+                    "sent_file": sent_file,
+                    "record": {
+                        "reference_id": f"reference-{index}",
+                        "original_image_id": f"image-{index}",
+                        "original_sha256": digest,
+                        "original_width": 64,
+                        "original_height": 64,
+                        "original_byte_count": len(image),
+                        "sent_image_id": f"image-{index}",
+                        "sent_sha256": digest,
+                        "sent_width": 64,
+                        "sent_height": 64,
+                        "sent_byte_count": len(image),
+                        "max_pixels": local.max_pixels_per_reference,
+                    },
+                }
+            )
+        payload.update(
+            exercised_reference_count=count,
+            scheduler_admitted=3,
+            scheduler_completed=3,
+            reference_case={
+                **retain("flux-http-reference", tuple(reference_inputs)),
+                "source_sha256": binding.source_sha256,
+                "mask_sha256": binding.batch_a_mask_sha256,
+                "reference_sha256s": [item.sha256 for item in reference_inputs],
+                "seed": 3,
+                "submitted_monotonic": 4.0,
+                "completed_monotonic": 5.0,
+                "prompt_projection": "flux_reference_compact_v2",
+                "prompt_sha256": "8" * 64,
+                "prompt_characters": 900,
+                "max_pixels_per_reference": local.max_pixels_per_reference,
+                "reference_size_policy": local.reference_size_policy,
+                "sent_references": sent_references,
+            },
+            reference_cap_refusal={
+                "request_id": "flux-http-reference-cap-probe",
+                "status_code": 422,
+                "code": "reference_too_large",
+                "retryable": False,
+                "reference_width": 1040,
+                "reference_height": 1040,
+                "max_pixels_per_reference": local.max_pixels_per_reference,
+                "admission_unchanged": True,
+            },
+        )
+    # Every count is internally coherent. The profile binding, rather than a malformed case
+    # or stale package/configuration, must be what refuses a count different from two.
+    assert FluxHttpReport.model_validate(payload).exercised_reference_count == count
+    monkeypatch.setattr(
+        module,
+        "_verified_evidence",
+        lambda *_args, **_kwargs: (project_tmp / "cpu-fixture.json", json.dumps(payload).encode()),
+    )
+    # Keep all test artifacts in scratch rather than the production runs/ evidence directory.
+    monkeypatch.setattr(module, "resolve_project_path", lambda _root, path, **_kw: Path(path))
+    if count == 2:
+        assert validate_flux_http_report(resolved, binding).exercised_reference_count == 2
+    else:
+        with pytest.raises(FluxHttpError) as error:
+            validate_flux_http_report(resolved, binding)
+        assert "identity or code changed" in str(error.value.__cause__)
 
 
 def test_marked_wp12b2b_diagnostics_are_refused(project_root: Path) -> None:
