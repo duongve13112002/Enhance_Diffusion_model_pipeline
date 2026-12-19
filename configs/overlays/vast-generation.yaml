@@ -8,6 +8,13 @@
 # generation_pipeline.deadlines.enhancement_seconds >= 725 (the 27B call plus its repair),
 # editor frame size 268435456 while reference generation is on, auto-bundle lifetimes >= the job
 # deadline plus the margin (knowledge.auto_bundle.deadline_margin_seconds).
+# Decision 1011: the roles this flow turns on name the local backend of the rendered Vast profile.
+vlm_role_backends:
+  generation_verifier: local_vlm
+  reference_verifier: local_vlm
+  identity_judge: local_vlm
+  model_text_reader: local_vlm
+  prompt_enhancement: local_vlm
 generation_pipeline:
   enabled: true
   deadlines:

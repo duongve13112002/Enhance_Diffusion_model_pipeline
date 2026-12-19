@@ -76,7 +76,7 @@ def escalate(
 
 def settle(store: ClaudeCallLedger, slot: Any, state: str = "succeeded") -> None:
     store.dispatch(slot)
-    store.settle(slot, state, {"escalation_trigger": "per_request"})  # type: ignore[arg-type]
+    store.settle(slot, state, {"escalation_trigger": "primary_vlm_route"})  # type: ignore[arg-type]
 
 
 def spend_rows(store: ClaudeCallLedger) -> list[tuple[Any, ...]]:

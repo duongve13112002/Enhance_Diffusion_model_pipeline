@@ -151,6 +151,7 @@ def route_a_provider_from_registry(
             managed_clients=managed_clients,
             ledger=ledger,
             gemini_stage=gemini_stage if gemini else None,
+            backend_role="edit_concept_select" if edit_catalogue else "concept_select",
         ),
         field="generation concept_selection.provider_id",
     )

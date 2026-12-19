@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from image_correction import image_transfer, prompt_enhancement, qwen_client
-from image_correction.prompt_enhancement import _LOCAL_MODEL_FAILURE_REASONS, PromptEnhancer
+from image_correction.prompt_enhancement import PromptEnhancer
 from image_correction.qwen_client import QWEN_CLIENT_FAILURE_CODES, QwenClientError
 from tests.support.ast_bindings import Bindings
 
@@ -586,51 +586,3 @@ def test_a_code_no_raiser_emits_is_no_longer_a_recognised_client_failure(code: s
 
 def _values_digest(values: set[str] | frozenset[str]) -> str:
     return hashlib.sha256("\n".join(sorted(values)).encode()).hexdigest()
-
-
-def test_row_88_is_the_decision_707_set_and_only_the_model_answer_codes_were_added() -> None:
-    assert _values_digest(_LOCAL_MODEL_FAILURE_REASONS) == ROW_88_VALUES_SHA256
-    assert len(_LOCAL_MODEL_FAILURE_REASONS) == 38
-    added = {"refused_" + code for code in MODEL_ANSWER_CODES_707}
-    assert added <= _LOCAL_MODEL_FAILURE_REASONS
-    assert not set(DEAD_ROW_88_VALUES_707) & _LOCAL_MODEL_FAILURE_REASONS
-    # The delta is exact: undoing it gives the 35 values of the old pin, so nothing else moved.
-    before = (_LOCAL_MODEL_FAILURE_REASONS - added) | set(DEAD_ROW_88_VALUES_707)
-    assert len(before) == 35 and _values_digest(before) == ROW_88_VALUES_SHA256_BEFORE_707
-
-
-def test_the_other_newly_recognised_codes_still_do_not_escalate() -> None:
-    # Image-transfer and image-budget codes and the setup, identity and evidence codes stay out
-    # (decision 456 for the image and budget ones; decision 707 lists only the five answers).
-    stay_out = set(MISSING_BEFORE) - set(MODEL_ANSWER_CODES_707)
-    stay_out |= set(image_transfer.IMAGE_TRANSFER_CODES)
-    stay_out |= {"image_budget_exceeded", "request_budget_mismatch", "model_mismatch"}
-    assert {"refused_" + code for code in stay_out}.isdisjoint(_LOCAL_MODEL_FAILURE_REASONS) is True
-
-
-def test_the_two_removed_values_are_unreachable_from_every_raiser() -> None:
-    # ``_failure_reason`` yields ``refused_<code>`` only for a code in the client export, and no
-    # exported code spells either removed value; a code outside the export gives refused_unknown.
-    produced = {"refused_" + code for code in QWEN_CLIENT_FAILURE_CODES}
-    produced |= {"refused_unknown", "invalid_output", "enhancer_failed"}
-    assert not set(DEAD_ROW_88_VALUES_707) & produced
-    for value in DEAD_ROW_88_VALUES_707:
-        code = value.removeprefix("refused_")
-        assert PromptEnhancer._failure_reason(QwenClientError(code, "m")) == "refused_unknown"
-    # No source file spells either value as a whole string literal (``refused_invalid_json`` is
-    # a prefix of the live ``refused_invalid_json_structure``, so match the quoted form).
-    for path in sorted(SRC.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        for value in DEAD_ROW_88_VALUES_707:
-            assert f'"{value}"' not in text and f"'{value}'" not in text, (path.name, value)
-
-
-def test_every_client_reason_in_row_88_names_an_exported_code() -> None:
-    # Derived from the source, no copy: a ``refused_<code>`` value whose code the client no
-    # longer exports (the shape of the two values decision 707 removed) fails here.
-    client_reasons = {v for v in _LOCAL_MODEL_FAILURE_REASONS if v.startswith("refused_")}
-    assert client_reasons
-    stale = {
-        v for v in client_reasons if v.removeprefix("refused_") not in QWEN_CLIENT_FAILURE_CODES
-    }
-    assert not stale, sorted(stale)

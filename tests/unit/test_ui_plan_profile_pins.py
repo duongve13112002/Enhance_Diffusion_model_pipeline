@@ -14,6 +14,7 @@ from tests.support.profile_identity_history import (
     restore_pre_929_930_count_leaves,
     restore_pre_936_reread_leaves,
     restore_pre_945_second_look,
+    restore_pre_1011_planner_backend,
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_b1fix_capture_leaves,
     restore_pre_c13le_concept_repair,
@@ -47,8 +48,11 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
         settings = STACKS[name]()
     else:
         settings = composition(name)
+    # Decision 1011 replaced the planner chain, Gemini fallback and planner switches with the two
+    # backend blocks; these pins name the earlier spelling.
+    payload = restore_pre_1011_planner_backend(runtime_settings_identity_payload(settings))
     # n7gen1 merged the per-family prompt contract keys; these pins name the earlier spelling.
-    payload = restore_pre_n7gen1_prompt_contract(runtime_settings_identity_payload(settings))
+    payload = restore_pre_n7gen1_prompt_contract(payload)
     # This table predates trusted entity-span rows and the explicit planner revision and route.
     assert payload["generation_pipeline"]["retrieval"].pop("entity_span_rows") is True
     restore_pre_v16_planner_settings(payload)

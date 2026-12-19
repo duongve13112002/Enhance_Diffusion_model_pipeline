@@ -69,6 +69,7 @@ from tests.support.tracked_profiles import (
     C11_THIRD_WINDOW_OVERLAY,
     is_partial_overlay,
 )
+from tests.support.vlm_backend_profiles import bind_used_roles
 
 ROOT = Path(__file__).resolve().parents[2]
 ROUTE_A_OVERLAY = ROOT / "configs/overlays/route-a-generation.example.yaml"
@@ -989,6 +990,7 @@ def test_enhancement_evidence_is_required_for_every_enabled_managed_generator(
 
     root, raw = generation_root(tmp_path, ["prompt", "enhanced_prompt"])
     raw["vlm"]["enhancement"]["mode"] = "vlm"
+    bind_used_roles(raw)
     resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)
     # A second enabled managed generator on the same listener, without qualification
     # evidence, is refused even though the first one lists enhanced_prompt.
@@ -1021,6 +1023,7 @@ def test_c01_an_external_generator_registered_first_does_not_skip_a_later_manage
 
     root, raw = generation_root(tmp_path, ["prompt"])
     raw["vlm"]["enhancement"]["mode"] = "vlm"
+    bind_used_roles(raw)
     external = _client_of("external-sglang-qwen-image-2-1.example.yaml")
     external["request"].update(mode="qualification", evidence_path=None, evidence_sha256=None)
     generators = raw["generation_pipeline"]["generators"]

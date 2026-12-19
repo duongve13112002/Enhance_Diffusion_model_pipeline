@@ -21,6 +21,7 @@ from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
 from tests.config_factories import declared_vlm_identity, verification_settings
 from tests.support.tracked_configs import tracked_configs
+from tests.support.vlm_backend_profiles import with_claude_planner
 from tests.unit.claude_fixtures import (
     ROOT,
     client,
@@ -169,7 +170,6 @@ def test_sdk_retries_are_a_profile_value_reserved_per_call(retries: int) -> None
     [
         "enabled",
         "roles.planner_primary.enabled",
-        "roles.planner_fallback.enabled",
         "roles.audit.enabled",
         "roles.verification.enabled",
         "roles.reader.enabled",
@@ -203,9 +203,6 @@ def test_boolean_switch_override_and_refusal(key: str) -> None:
         for role in raw["roles"].values():
             role["enabled"] = False
         raw["enabled"] = False
-    elif key == "roles.planner_fallback.enabled":
-        raw["roles"]["planner_primary"]["enabled"] = False
-        set_leaf(raw, key, True)
     else:
         set_leaf(raw, key, False)
     ClaudeSettings.model_validate(raw)
@@ -337,7 +334,7 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
         }
         | {
             f"roles.{role}.enabled"
-            for role in ("planner_primary", "planner_fallback", "audit", "verification", "reader")
+            for role in ("planner_primary", "audit", "verification", "reader")
         }
         # Decision 236 leaves have their rows in test_claude_escalation.
         | {f"escalation.{leaf}" for leaf in ESCALATION_LEAVES}
@@ -492,33 +489,26 @@ def test_all_settings_must_be_explicit() -> None:
             ClaudeSettings.model_validate(raw)
 
 
-def test_cloud_role_security_and_exclusive_fallbacks() -> None:
+def test_cloud_role_security_and_one_backend_planner() -> None:
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["claude"] = profile()
     raw["claude"]["roles"]["audit"]["enabled"] = False
-    # The enabled Claude planner primary role makes the chain a Claude chain.
-    raw["requirement_planner"]["chain"] = [{"member": "claude"}]
-    # The enabled verification role is only valid with the matching claude selection.
-    raw["verification"] = verification_settings(
-        "trust_all",
-        provider_id="claude",
-        model_id=raw["claude"]["model_id"],
-        timeout_seconds=raw["claude"]["request_timeout_seconds"],
-    )
+    raw["claude"]["roles"]["verification"]["enabled"] = False
+    # The planner is bound to the Claude backend alone (decision 1011).
+    raw = with_claude_planner(raw)
     raw["policy"]["allow_cloud"] = False
     with pytest.raises(ValidationError, match="allow_cloud"):
         RuntimeSettings.model_validate(raw)
     raw["policy"]["allow_cloud"] = True
     RuntimeSettings.model_validate(raw)
+    # A Claude planner whose grant is off is refused: no other provider answers in its place.
     raw["claude"]["roles"]["planner_primary"]["enabled"] = False
-    raw["claude"]["roles"]["planner_fallback"]["enabled"] = True
-    raw["requirement_planner"]["gemini_fallback"]["enabled"] = True
-    # Three planner members are not a chain, so only the exclusivity rule can refuse this.
-    raw["requirement_planner"]["chain"] = [
-        {"member": "local_vlm", "attempts": 1},
-        {"member": "gemini"},
-    ]
-    with pytest.raises(ValidationError, match="only one"):
+    with pytest.raises(ValidationError, match="planner"):
+        RuntimeSettings.model_validate(raw)
+    raw["claude"]["roles"]["planner_primary"]["enabled"] = True
+    # The retired keys are refused, never read (decision 1011).
+    raw["requirement_planner"]["gemini_fallback"] = {"enabled": True}
+    with pytest.raises(ValidationError, match="vlm_backend_fallback_refused"):
         RuntimeSettings.model_validate(raw)
 
 

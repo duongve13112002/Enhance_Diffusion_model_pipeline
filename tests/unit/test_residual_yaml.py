@@ -85,6 +85,18 @@ def test_recursive_yaml_alias_refuses_before_construction(raw: str) -> None:
         yaml.load(raw, Loader=UniqueKeySafeLoader)
 
 
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ("[" * (MAX_CONFIG_DEPTH + 1) + "0" + "]" * (MAX_CONFIG_DEPTH + 1), "depth exceeded"),
+        ("&a [*a]", "recursive configuration alias"),
+    ],
+)
+def test_yaml_composer_used_for_profile_retargeting_refuses_unsafe_graphs(raw, message) -> None:
+    with pytest.raises(yaml.YAMLError, match=message):
+        yaml.compose(raw, Loader=UniqueKeySafeLoader)
+
+
 def test_config_byte_cap_precedes_decoder_and_loader(tmp_path: Path, monkeypatch) -> None:
     path = tmp_path / "configs/size.yaml"
     path.parent.mkdir()

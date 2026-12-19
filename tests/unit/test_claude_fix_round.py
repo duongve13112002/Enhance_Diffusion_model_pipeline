@@ -23,6 +23,7 @@ from image_correction.visual_verifier import (
     VisualVerifierError,
     VisualVerifierSettings,
 )
+from tests.support.vlm_backend_profiles import bind_role_to_cloud, bind_used_roles
 from tests.unit.audit_provider_rig import claude_audit, cloud_invocation
 from tests.unit.claude_fixtures import ROOT, DummySecretLoader, client, request
 from tests.unit.test_observation_audit import _invocation, observations
@@ -181,7 +182,11 @@ def test_claude_audit_configuration_loads_and_the_job_policy_refuses_before_spen
     raw["claude"]["enabled"] = True
     raw["claude"]["roles"]["audit"]["enabled"] = True
     raw["requirement_planner"]["audit_provider_id"] = "claude"
-    loaded = RuntimeSettings.model_validate(raw)
+    bind_role_to_cloud(raw, "audit", "claude")
+    raw["correction"]["review"]["automatic_add"]["post_edit_verification"]["verifiers"] = [
+        {"provider_id": "local", "model_id": raw["verification"]["model_id"]}
+    ]
+    loaded = RuntimeSettings.model_validate(bind_used_roles(raw))
     assert loaded.requirement_planner is not None
     assert loaded.requirement_planner.audit_provider_id == "claude"
 

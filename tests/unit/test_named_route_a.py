@@ -27,6 +27,7 @@ from image_correction.route_a_provider import route_a_provider_from_registry
 from image_correction.route_a_reply_capture import ReplyCapture
 from image_correction.vlm_providers import ProviderRequest, ProviderSetupError
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.route_a_doubles import controller_for, overlay_values, same
 from tests.unit.test_named_generation_verifier import raw_profile
 
@@ -62,7 +63,7 @@ def _document(decision: str = "901", cap: int = 3) -> dict[str, Any]:
         catalogue_required=True, concept_selection=selection
     )
     raw["generation_pipeline"]["deadlines"]["retrieval_seconds"] -= selection["stage_seconds"]
-    return raw
+    return bind_used_roles(raw)
 
 
 @given(

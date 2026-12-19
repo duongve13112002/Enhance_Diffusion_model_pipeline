@@ -8,8 +8,11 @@ may name one backend; that is allowed and logged once per process (``warn_shared
 This layer compiles into the existing validated settings: ``compile_role_leaves`` fills the legacy
 role leaves (``verification.provider_id`` and the like) from the bindings while they are absent, and
 ``validate_role_bindings`` refuses a binding that disagrees with a leaf the profile wrote itself, so
-every existing validator keeps running on the same fields until T3-T6 retire them. Both blocks are
-optional while the legacy shape still exists; a profile that declares neither keeps its digest.
+every existing validator keeps running on the same fields until T4-T6 retire them. T3 made the
+planner a single backend (``requirement_planner.planner_provider_id`` is compiled from
+``edit_planner``; the planner chain, its Gemini fallback and the Claude planner escalation are
+gone), so a profile with a requirement planner declares both blocks together; a lone block or an
+unbound used role is refused at load.
 
 Attestation is unchanged: it stays keyed on the provider family through
 ``verification.attesting_providers`` (decisions 457, 537). A backend name is never an attester and
@@ -22,7 +25,7 @@ import copy
 import logging
 import threading
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
@@ -62,9 +65,11 @@ VLM_ROLES: Final[tuple[str, ...]] = (
     "reference_verifier",
     "identity_judge",
     "count",
+    "count_source",
     "merged_vlm",
     "prompt_enhancement",
     "concept_select",
+    "edit_concept_select",
     "reference_judge",
     "reviewed_second_reader",
     "image_reader",
@@ -102,14 +107,18 @@ RETIRED_ROLE_KEYS: Final = frozenset(
 )
 StructuredOutput = Literal["json_schema", "json_object", "prompt_only"]
 # Protocol-bound: the weakest structured-output level each role can run on. Every role accepts
-# ``prompt_only`` today (the existing role configurations allow it), so a stricter need is a
-# reviewed row here, never a profile choice.
+# ``prompt_only`` today (the existing role configurations allow it; the single-backend planner
+# adapters for local, Claude and Gemini all run on it), so a stricter need is a reviewed row
+# here, never a profile choice.
 ROLE_MIN_STRUCTURED: Final[dict[str, str]] = dict.fromkeys(VLM_ROLES, "prompt_only")
 # Protocol-bound strictness order of the structured-output capability.
 STRUCTURED_RANK: Final[Mapping[str, int]] = {"prompt_only": 0, "json_object": 1, "json_schema": 2}
 BACKEND_NAME_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 BackendName = Annotated[StrictStr, Field(pattern=BACKEND_NAME_PATTERN)]
 VLM_BACKENDS_LOGGER: Final = "image_correction.vlm_backends"
+# Protocol-bound: the Gemini planner adapter sends at most the one SOURCE image per call
+# (``gemini_flash_lite_planner`` reads a single ``require_prompt_source_image``).
+GEMINI_PLANNER_MAX_IMAGES: Final = 1
 
 
 class VlmBackendError(ValueError):
@@ -177,11 +186,15 @@ class VlmRoleBackendsSettings(SelectionModel):
     count: BackendName | tuple[BackendName, ...] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    count_source: BackendName | None = Field(default=None, exclude_if=lambda value: value is None)
     merged_vlm: BackendName | None = Field(default=None, exclude_if=lambda value: value is None)
     prompt_enhancement: BackendName | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     concept_select: BackendName | None = Field(default=None, exclude_if=lambda value: value is None)
+    edit_concept_select: BackendName | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     reference_judge: BackendName | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -240,9 +253,11 @@ def role_bound(bindings: VlmRoleBackendsSettings, role: str) -> tuple[str, ...] 
         "reference_verifier": bindings.reference_verifier,
         "identity_judge": bindings.identity_judge,
         "count": bindings.count,
+        "count_source": bindings.count_source,
         "merged_vlm": bindings.merged_vlm,
         "prompt_enhancement": bindings.prompt_enhancement,
         "concept_select": bindings.concept_select,
+        "edit_concept_select": bindings.edit_concept_select,
         "reference_judge": bindings.reference_judge,
         "reviewed_second_reader": bindings.reviewed_second_reader,
         "image_reader": bindings.image_reader,
@@ -256,12 +271,78 @@ def role_bound(bindings: VlmRoleBackendsSettings, role: str) -> tuple[str, ...] 
     return (value,) if isinstance(value, str) else tuple(value)
 
 
+def bound_backend(
+    settings: Any, role: str, *, member_index: int | None = None
+) -> VlmBackendDefinition | None:
+    """Read the selected backend of a role or of one ordered agreement member."""
+
+    bindings = getattr(settings, "vlm_role_backends", None)
+    backends = getattr(settings, "vlm_backends", None)
+    if bindings is None or backends is None:
+        return None
+    names = role_bound(bindings, role)
+    if names is None:
+        return None
+    if member_index is None:
+        return backends.get(names[0]) if len(names) == 1 else None
+    return backends.get(names[member_index]) if 0 <= member_index < len(names) else None
+
+
+def backend_image_refusal(backend: VlmBackendDefinition | None, image_count: int) -> str | None:
+    """Check the final roster, including anchors, before charging or leasing a role.
+
+    A standalone callable may have no registry. RuntimeSettings requires a binding for
+    every active role. A text-only backend has a validated capacity of zero.
+    """
+    if backend is not None and image_count > backend.capabilities.max_images:
+        return CODE_CAPABILITY
+    return None
+
+
+def planner_writer_role(settings: Any) -> str:
+    """The actual intent-ledger author in the standalone or merged path."""
+    merged = getattr(settings, "merged_vlm", None)
+    return "merged_vlm" if merged is not None and merged.mode == "on" else "edit_planner"
+
+
+def count_candidate_verifier_role(settings: Any) -> Literal["edit_verifier", "generation_verifier"]:
+    """The local verdict route that qualifies candidate VLM counts for this profile."""
+    pipeline = settings.generation_pipeline
+    if (
+        settings.correction is None
+        and pipeline is not None
+        and pipeline.enabled
+        and settings.generation_verification.provider_id == PROVIDER_LOCAL
+    ):
+        return "generation_verifier"
+    return "edit_verifier"
+
+
+def local_backend_override(
+    settings: Any, role: str, stage: str, *, member_index: int | None = None
+) -> str | None:
+    """A local binding with a different transport from the legacy prompt stage."""
+    backend = bound_backend(settings, role, member_index=member_index)
+    if backend is None or backend.provider != PROVIDER_LOCAL:
+        return None
+    if (backend.connection, backend.model_id) == (
+        _stage_connection(settings, stage),
+        _stage_model(settings, stage),
+    ):
+        return None
+    return role
+
+
 @dataclass(frozen=True)
 class LegacyMember:
     """What the existing role fields say one call of a role uses (``model`` None: not stated)."""
 
     provider: str
     model: str | None = None
+    # Connection the existing runtime actually leases for a local call.
+    connection: str | None = None
+    # A candidate count inside the verdict call uses the verdict's grant.
+    via_verifier: bool = False
 
 
 @dataclass(frozen=True)
@@ -274,6 +355,8 @@ class RoleReading:
     min_images: int
     # True: one binding serves every member (a reader trio); False: one binding per member.
     shared: bool = True
+    # A generation-only verifier can declare its own policy in the named window.
+    attesting_providers: tuple[str, ...] | None = None
 
     @property
     def min_structured(self) -> str:
@@ -303,6 +386,12 @@ class FamilyFacts:
     attesting_providers: tuple[str, ...]
     # Retired fallback switches that are on, as readable keys; any entry refuses the profile.
     fallbacks_on: tuple[str, ...] = ()
+    # The model of ``requirement_planner.gemini_planner`` (the Gemini planner adapter), else None.
+    gemini_planner_model: str | None = None
+    gemini_planner_structured: str = "prompt_only"
+    # Most images one call of a local connection may carry, where the profile declares a limit
+    # (the vision gateway or the attached server); a connection absent here has no declared limit.
+    local_max_images: Mapping[str, int] = field(default_factory=dict)
 
 
 # Protocol-bound: which family grant a role needs (a Claude call role or a Gemini stage). ``None``
@@ -315,9 +404,11 @@ CLAUDE_ROLE_GRANTS: Final[Mapping[str, str | None]] = {
     "reference_verifier": "reference_verify_primary",
     "identity_judge": "reference_verify_primary",
     "count": "count",
+    "count_source": "count",
     "merged_vlm": "merged_vlm_primary",
     "prompt_enhancement": "prompt_enhancement_primary",
     "concept_select": "concept_select_primary",
+    "edit_concept_select": None,
     "reference_judge": None,
     "reviewed_second_reader": "reader",
     "image_reader": "reader",
@@ -334,9 +425,11 @@ GEMINI_ROLE_STAGES: Final[Mapping[str, str | None]] = {
     "reference_verifier": "reference_verify",
     "identity_judge": "reference_verify",
     "count": "count",
+    "count_source": "count",
     "merged_vlm": "edit_planner",
     "prompt_enhancement": "prompt_enhancement",
     "concept_select": "concept_select",
+    "edit_concept_select": "edit_concept_select",
     "reference_judge": "reference_judge",
     "reviewed_second_reader": "reader",
     "image_reader": "reader",
@@ -377,6 +470,13 @@ def _check_backend(name: str, backend: VlmBackendDefinition, facts: FamilyFacts)
             raise _refuse(
                 CODE_OVERDECLARED, f"backend {name!r} declares a stricter structured_output"
             )
+        limit = facts.local_max_images.get(backend.connection)
+        if limit is not None and caps.max_images > limit:
+            raise _refuse(
+                CODE_OVERDECLARED,
+                f"backend {name!r} declares {caps.max_images} images per call but connection "
+                f"{backend.connection!r} admits {limit}",
+            )
         return
     if backend.provider == PROVIDER_CLAUDE:
         if facts.claude_model is None or backend.model_id != facts.claude_model:
@@ -390,29 +490,76 @@ def _check_backend(name: str, backend: VlmBackendDefinition, facts: FamilyFacts)
                 CODE_OVERDECLARED, f"backend {name!r} declares a stricter structured_output"
             )
         return
-    if facts.gemini_model is None or backend.model_id != facts.gemini_model:
-        raise _refuse(CODE_FAMILY, f"backend {name!r} model_id must equal gemini_vlm.model")
-    if caps.max_images > facts.gemini_max_images:
+    is_vlm_model = facts.gemini_model is not None and backend.model_id == facts.gemini_model
+    is_planner_model = (
+        facts.gemini_planner_model is not None and backend.model_id == facts.gemini_planner_model
+    )
+    if not (is_vlm_model or is_planner_model):
         raise _refuse(
-            CODE_OVERDECLARED, f"backend {name!r} declares more images than the Gemini window"
+            CODE_FAMILY,
+            f"backend {name!r} model_id must equal gemini_vlm.model or "
+            "requirement_planner.gemini_planner.model",
+        )
+    limit = max(
+        facts.gemini_max_images if is_vlm_model else 0,
+        GEMINI_PLANNER_MAX_IMAGES if is_planner_model else 0,
+    )
+    if caps.max_images > limit:
+        raise _refuse(
+            CODE_OVERDECLARED, f"backend {name!r} declares more images than the Gemini adapter"
+        )
+    if not is_vlm_model and rank > STRUCTURED_RANK[facts.gemini_planner_structured]:
+        raise _refuse(
+            CODE_OVERDECLARED, f"backend {name!r} declares a stricter Gemini structured_output"
         )
 
 
-def _has_grant(role: str, backend: VlmBackendDefinition, facts: FamilyFacts) -> bool:
+def _check_gemini_role_capabilities(
+    role: str, name: str, backend: VlmBackendDefinition, facts: FamilyFacts
+) -> None:
+    # Direct planning and the metered Gemini VLM use different request adapters, even when
+    # configured with the same model. A shared declaration must fit every role it serves.
+    direct = role == ROLE_EDIT_PLANNER
+    structured = facts.gemini_planner_structured if direct else "json_schema"
+    limit = GEMINI_PLANNER_MAX_IMAGES if direct else facts.gemini_max_images
+    if STRUCTURED_RANK[backend.capabilities.structured_output] > STRUCTURED_RANK[structured]:
+        raise _refuse(
+            CODE_OVERDECLARED,
+            f"role {role} backend {name!r} declares a stricter Gemini structured_output",
+        )
+    if backend.capabilities.max_images > limit:
+        raise _refuse(
+            CODE_OVERDECLARED,
+            f"role {role} backend {name!r} declares more images than its Gemini adapter",
+        )
+
+
+def _has_grant(
+    role: str, backend: VlmBackendDefinition, facts: FamilyFacts, *, via_verifier: bool = False
+) -> bool:
     if backend.provider == PROVIDER_LOCAL:
         return True
     if backend.provider == PROVIDER_CLAUDE:
-        grant = CLAUDE_ROLE_GRANTS[role]
+        grant = CLAUDE_ROLE_GRANTS["edit_verifier" if via_verifier else role]
         return facts.claude_enabled and grant is not None and grant in facts.claude_grants
-    stage = GEMINI_ROLE_STAGES[role]
+    if role == ROLE_EDIT_PLANNER:
+        # The Gemini planner adapter is granted by its own block and ledger, not a vlm stage.
+        return facts.gemini_planner_model == backend.model_id
+    stage = GEMINI_ROLE_STAGES["edit_verifier" if via_verifier else role]
     return facts.gemini_enabled and stage is not None and stage in facts.gemini_stages
 
 
-def _attest_ok(role: str, backend: VlmBackendDefinition, facts: FamilyFacts) -> bool:
+def _attest_ok(reading: RoleReading, backend: VlmBackendDefinition, facts: FamilyFacts) -> bool:
+    role = reading.role
     if role in VERIFIER_ROLES or (
         role in OTHER_ATTESTING_ROLES and backend.provider != PROVIDER_LOCAL
     ):
-        return verifier_may_attest(backend.provider, facts.attesting_providers)
+        listing = (
+            facts.attesting_providers
+            if reading.attesting_providers is None
+            else reading.attesting_providers
+        )
+        return verifier_may_attest(backend.provider, listing)
     return True
 
 
@@ -447,6 +594,11 @@ def validate_role_bindings(
     for role in VLM_ROLES:
         reading = readings.get(role)
         names = role_bound(bindings, role)
+        for name in names or ():
+            if name not in backends:
+                raise _refuse(
+                    CODE_UNKNOWN, f"role {role} names backend {name!r}, which is not defined"
+                )
         if reading is None:
             continue
         if names is None:
@@ -463,11 +615,8 @@ def validate_role_bindings(
             )
         if len(set(names)) != len(names):
             raise _refuse(CODE_DUPLICATE, f"role {role} names one backend twice")
-        for name in names:
-            if name not in backends:
-                raise _refuse(
-                    CODE_UNKNOWN, f"role {role} names backend {name!r}, which is not defined"
-                )
+        if len({backends[name].identity for name in names}) != len(names):
+            raise _refuse(CODE_DUPLICATE, f"role {role} repeats one backend identity")
         for name, member in _members_for(reading, names):
             backend = backends[name]
             caps = backend.capabilities
@@ -485,13 +634,15 @@ def validate_role_bindings(
                     f"role {role} needs structured_output {reading.min_structured}; backend "
                     f"{name!r} declares {caps.structured_output}",
                 )
-            if not _has_grant(role, backend, facts):
+            if not _has_grant(role, backend, facts, via_verifier=member.via_verifier):
                 raise _refuse(
                     CODE_BUDGET,
                     f"role {role} on backend {name!r} ({backend.provider}) has no family grant "
                     "or window for this role",
                 )
-            if not _attest_ok(role, backend, facts):
+            if backend.provider == PROVIDER_GEMINI:
+                _check_gemini_role_capabilities(role, name, backend, facts)
+            if not _attest_ok(reading, backend, facts):
                 raise _refuse(
                     CODE_ATTEST,
                     f"role {role} on backend {name!r}: provider {backend.provider} is not listed "
@@ -509,6 +660,12 @@ def validate_role_bindings(
                     CODE_BINDING,
                     f"role {role} binds backend {name!r} ({backend.model_id}) but the role "
                     f"fields say {expected_model}",
+                )
+            if member.connection is not None and backend.connection != member.connection:
+                raise _refuse(
+                    CODE_BINDING,
+                    f"role {role} binds backend {name!r} on connection {backend.connection!r} "
+                    f"but the runtime leases {member.connection!r}",
                 )
 
 
@@ -617,12 +774,9 @@ def reset_shared_warning_memory() -> None:
 # Legacy role leaves a binding fills while absent. ``provider`` always, ``model`` only where the
 # legacy leaf states the model; ``cloud_model`` where a local role stays null (the stage names it).
 _LEAVES: Final[Mapping[str, tuple[tuple[tuple[str, ...], str], ...]]] = {
+    "edit_planner": ((("requirement_planner", "planner_provider_id"), "provider"),),
     "audit": ((("requirement_planner", "audit_provider_id"), "provider"),),
     "edit_verifier": (
-        (("verification", "provider_id"), "provider"),
-        (("verification", "model_id"), "model"),
-    ),
-    "generation_verifier": (
         (("verification", "provider_id"), "provider"),
         (("verification", "model_id"), "model"),
     ),
@@ -636,6 +790,10 @@ _LEAVES: Final[Mapping[str, tuple[tuple[tuple[str, ...], str], ...]]] = {
     "concept_select": (
         (("generation_pipeline", "retrieval", "concept_selection", "provider_id"), "provider"),
         (("generation_pipeline", "retrieval", "concept_selection", "model_id"), "model"),
+    ),
+    "edit_concept_select": (
+        (("correction", "references", "catalogue", "selection", "provider_id"), "provider"),
+        (("correction", "references", "catalogue", "selection", "model_id"), "model"),
     ),
     "reference_judge": ((("correction", "references", "judge_provider_id"), "provider"),),
     "prompt_enhancement": ((("vlm", "enhancement", "provider_id"), "provider"),),
@@ -690,6 +848,10 @@ def compile_role_leaves(raw: Mapping[str, Any]) -> Mapping[str, Any]:
 
     backends = raw.get("vlm_backends")
     bindings = raw.get("vlm_role_backends")
+    if (backends is None) != (bindings is None):
+        # Refused here, before the field validators: a lone block would otherwise surface as a
+        # missing planner binding, which hides the real mistake.
+        raise _refuse(CODE_PAIRING, "vlm_backends and vlm_role_backends are declared together")
     if not isinstance(backends, Mapping) or not isinstance(bindings, Mapping):
         return raw
     result: dict[str, Any] = copy.copy(dict(raw))
@@ -705,6 +867,13 @@ def compile_role_leaves(raw: Mapping[str, Any]) -> Mapping[str, Any]:
             _fill(result, path, value)
 
     for role, leaves in _LEAVES.items():
+        if (
+            role == "edit_verifier"
+            and raw.get("correction") is None
+            and definition("generation_verifier") is not None
+            and _dig(result, ("generation_pipeline", "named_claude_verification")) is None
+        ):
+            continue
         backend = definition(role)
         if backend is None:
             continue
@@ -713,7 +882,7 @@ def compile_role_leaves(raw: Mapping[str, Any]) -> Mapping[str, Any]:
                 block = _dig(result, path[:-1])
                 if (
                     block is not None
-                    and path[0] == "correction"
+                    and path[-2] == "mark_inventory"
                     and block.get("enabled") is not True
                 ):
                     continue
@@ -721,6 +890,15 @@ def compile_role_leaves(raw: Mapping[str, Any]) -> Mapping[str, Any]:
                 apply(path, backend.get("provider"))
             elif kind == "model" or (kind == "cloud_model" and backend.get("provider") != "local"):
                 apply(path, backend.get("model_id"))
+    generation = definition("generation_verifier")
+    if generation is not None:
+        named_path = ("generation_pipeline", "named_claude_verification")
+        if _dig(result, named_path) is not None:
+            apply((*named_path, "provider_id"), generation.get("provider"))
+            apply((*named_path, "model_id"), generation.get("model_id"))
+        elif raw.get("correction") is None or definition("edit_verifier") is None:
+            apply(("verification", "provider_id"), generation.get("provider"))
+            apply(("verification", "model_id"), generation.get("model_id"))
     members = bindings.get("model_memory")
     confirmers = _dig(result, ("generation_pipeline", "model_memory_pass"))
     if isinstance(members, list) and confirmers is not None:
@@ -746,7 +924,17 @@ def _stage_model(settings: Any, stage: str | None) -> str | None:
     """The local model a VLM stage name resolves to today (``verification`` or a role)."""
 
     if stage == "verification":
-        return str(settings.verification.model_id)
+        selection = settings.vlm
+        if selection is not None:
+            models = {
+                item.model_id
+                for item in selection.providers.values()
+                if item.connection == "vision"
+            }
+            if len(models) == 1:
+                return str(next(iter(models)))
+        vision = settings.vision
+        return None if vision is None else str(vision.model_alias)
     selection = settings.vlm
     if selection is None:
         # A correction service profile has the external ``vision`` connection and no role table.
@@ -762,8 +950,77 @@ def _stage_model(settings: Any, stage: str | None) -> str | None:
 
 def _cloud_or_stage(settings: Any, provider: str, stage: str | None) -> LegacyMember:
     if provider == PROVIDER_LOCAL:
-        return LegacyMember(provider, _stage_model(settings, stage))
+        return LegacyMember(
+            provider, _stage_model(settings, stage), _stage_connection(settings, stage)
+        )
     return LegacyMember(provider, None)
+
+
+def _cloud_or_bound_stage(
+    settings: Any, role: str, provider: str, stage: str | None
+) -> LegacyMember:
+    backend = bound_backend(settings, role)
+    if provider == PROVIDER_LOCAL and backend is not None and backend.provider == PROVIDER_LOCAL:
+        return LegacyMember(provider, backend.model_id, backend.connection)
+    return _cloud_or_stage(settings, provider, stage)
+
+
+def _stage_connection(settings: Any, stage: str | None) -> str | None:
+    if stage == "verification" or (stage is not None and settings.vlm is None):
+        return "vision"
+    if stage is None:
+        return None
+    try:
+        return str(settings.vlm.descriptor(stage).connection)
+    except ValueError:
+        return None
+
+
+def _selection_member(
+    settings: Any, selection: Any, role: str | None = None, *, member_index: int | None = None
+) -> LegacyMember:
+    backend = None if role is None else bound_backend(settings, role, member_index=member_index)
+    connection = None
+    if selection.provider_id == PROVIDER_LOCAL:
+        connection = (
+            backend.connection
+            if backend is not None and backend.provider == PROVIDER_LOCAL
+            else _stage_connection(settings, selection.vlm_stage)
+        )
+    return LegacyMember(
+        selection.provider_id,
+        selection.model_id,
+        connection,
+    )
+
+
+def _verifier_member(settings: Any, role: str, selection: Any) -> LegacyMember:
+    backend = bound_backend(settings, role)
+    connection = None
+    if selection.provider_id == PROVIDER_LOCAL:
+        connection = "vision" if backend is None else backend.connection
+    return LegacyMember(selection.provider_id, selection.model_id, connection)
+
+
+def local_count_member(settings: Any, role: str) -> LegacyMember:
+    """The local counter or translator with the model it actually leases.
+
+    The legacy count block supplies the deadline for both roles and projects the source
+    counter's model when that counter is local; otherwise it projects the SAM translator.
+    """
+    count = settings.count_verification
+    local = count.local_vlm
+    if local is None:
+        raise ValueError("count_verification.local_vlm is not configured")
+    backend = bound_backend(settings, role)
+    if backend is None or backend.provider != PROVIDER_LOCAL:
+        return LegacyMember(PROVIDER_LOCAL, local.model_id, "vision")
+    model_id = (
+        backend.model_id
+        if role == "sam_concept" and count.source_counter() == "vlm"
+        else local.model_id
+    )
+    return LegacyMember(PROVIDER_LOCAL, model_id, backend.connection)
 
 
 def _gen_enabled(settings: Any) -> Any:
@@ -778,18 +1035,20 @@ def role_readings(settings: Any) -> dict[str, RoleReading]:
     planner = settings.requirement_planner
     edits = settings.correction is not None
     if planner is not None:
-        head = planner.chain[0]
-        stage = "planner"
-        member = (
-            LegacyMember(head.provider_id, _stage_model(settings, stage))
-            if (head.provider_id == PROVIDER_LOCAL)
-            else LegacyMember(head.provider_id, None)
-        )
+        provider = planner.planner_provider_id
+        if provider == PROVIDER_LOCAL:
+            member = _cloud_or_bound_stage(settings, "edit_planner", provider, "planner")
+        elif provider == PROVIDER_GEMINI and planner.gemini_planner is not None:
+            member = LegacyMember(provider, planner.gemini_planner.model)
+        else:
+            member = LegacyMember(provider, None)
         found["edit_planner"] = RoleReading(
             "edit_planner", (member,), 1 if planner.include_source_image else 0
         )
         found["audit"] = RoleReading(
-            "audit", (_cloud_or_stage(settings, planner.audit_provider_id, "audit"),), 1
+            "audit",
+            (_cloud_or_bound_stage(settings, "audit", planner.audit_provider_id, "audit"),),
+            1,
         )
         fields = planner.language_fields
         if fields.mode == "required":
@@ -800,69 +1059,115 @@ def role_readings(settings: Any) -> dict[str, RoleReading]:
             ):
                 if reader.mode == "judge":
                     found[role] = RoleReading(
-                        role, (_cloud_or_stage(settings, reader.provider_id, reader.role),), 1
+                        role,
+                        (_cloud_or_bound_stage(settings, role, reader.provider_id, reader.role),),
+                        0,  # Negation judgment consumes text; the reader names its subject.
                     )
     verification = settings.verification
-    verifier = LegacyMember(verification.provider_id, verification.model_id)
+    verifier = _verifier_member(settings, "edit_verifier", verification)
     if edits:
         found["edit_verifier"] = RoleReading("edit_verifier", (verifier,), 2)
     pipeline = _gen_enabled(settings)
     if pipeline is not None:
-        found["generation_verifier"] = RoleReading("generation_verifier", (verifier,), 1)
+        generation = settings.generation_verification
+        found["generation_verifier"] = RoleReading(
+            "generation_verifier",
+            (_verifier_member(settings, "generation_verifier", generation),),
+            1,
+            attesting_providers=tuple(generation.attesting_providers),
+        )
         reference = pipeline.retrieval.reference_verification
-        if pipeline.retrieval.mode == "auto" and reference.mode == "on":
+        if reference.mode == "on" and (
+            pipeline.retrieval.mode == "auto"
+            or pipeline.retrieval.catalogue_required
+            or reference.second_look.mode == "on"
+        ):
             found["reference_verifier"] = RoleReading(
                 "reference_verifier",
-                (_cloud_or_stage(settings, reference.provider_id, reference.vlm_stage),),
-                1,
-            )
-        judge = pipeline.acceptance.identity_judge
-        if pipeline.acceptance.identity_metric != "off":
-            found["identity_judge"] = RoleReading(
-                "identity_judge",
                 (
-                    LegacyMember(judge.provider_id, judge.model_id)
-                    if judge.model_id is not None
-                    else _cloud_or_stage(settings, judge.provider_id, judge.vlm_stage),
+                    _cloud_or_bound_stage(
+                        settings, "reference_verifier", reference.provider_id, reference.vlm_stage
+                    ),
                 ),
-                1,
+                2 if reference.second_look.mode == "on" else 1,
             )
+        # The VLM identity judge reads candidate/reference pairs even when the optional
+        # DINO cosine is off. An enabled generation pipeline always composes this role.
+        judge = pipeline.acceptance.identity_judge
+        found["identity_judge"] = RoleReading(
+            "identity_judge",
+            (
+                _selection_member(settings, judge, "identity_judge")
+                if judge.model_id is not None
+                else _cloud_or_bound_stage(
+                    settings, "identity_judge", judge.provider_id, judge.vlm_stage
+                ),
+            ),
+            2,
+        )
         selection = pipeline.retrieval.concept_selection
         if selection is not None:
             found["concept_select"] = RoleReading(
-                "concept_select", (LegacyMember(selection.provider_id, selection.model_id),), 0
+                "concept_select", (_selection_member(settings, selection, "concept_select"),), 0
             )
         memory = pipeline.model_memory_pass
         if memory.mode == "on":
             found["model_memory"] = RoleReading(
                 "model_memory",
-                tuple(LegacyMember(item.provider_id, item.model_id) for item in memory.confirmers),
+                tuple(
+                    _selection_member(settings, item, "model_memory", member_index=index)
+                    for index, item in enumerate(memory.confirmers)
+                ),
                 1,
                 shared=False,
             )
     count = settings.count_verification
     if count is not None and count.route not in ("none", "sam"):
+        count_verifier_role = count_candidate_verifier_role(settings)
+        count_verification = (
+            settings.generation_verification
+            if count_verifier_role == "generation_verifier"
+            else verification
+        )
+        count_verifier = _verifier_member(settings, count_verifier_role, count_verification)
         members: list[LegacyMember] = []
+        # A ``vlm`` counter with no local block of its own reads through the verdict verifier.
         for kind in count.counters():
             if kind == "vlm":
-                members.append(LegacyMember(PROVIDER_LOCAL, verification.model_id))
+                provider = (
+                    count_verification.provider_id
+                    if count_verification.provider_id in {PROVIDER_CLAUDE, PROVIDER_GEMINI}
+                    else PROVIDER_LOCAL
+                )
+                # A candidate vlm count is read inside the verdict call. The local_vlm block
+                # belongs solely to the independent source count or SAM concept translator.
+                model_id = count_verification.model_id
+                members.append(
+                    LegacyMember(provider, model_id, count_verifier.connection, via_verifier=True)
+                )
             elif kind == "claude":
                 members.append(LegacyMember(PROVIDER_CLAUDE, None))
             elif kind == "gemini":
                 members.append(LegacyMember(PROVIDER_GEMINI, None))
         if members:
-            found["count"] = RoleReading("count", tuple(members), 1, shared=len(members) == 1)
+            found["count"] = RoleReading("count", tuple(members), 2, shared=len(members) == 1)
+    if count is not None:
+        source = count.source_counter()
+        if source == "vlm" and count.local_vlm is not None:
+            found["count_source"] = RoleReading(
+                "count_source",
+                (local_count_member(settings, "count_source"),),
+                1,
+            )
+        elif source is not None and source in {PROVIDER_CLAUDE, PROVIDER_GEMINI}:
+            found["count_source"] = RoleReading("count_source", (LegacyMember(source),), 1)
     if count is not None and count.sam is not None and count.sam.concept_provider_id is not None:
-        local = count.local_vlm
         found["sam_concept"] = RoleReading(
             "sam_concept",
             (
-                LegacyMember(
-                    count.sam.concept_provider_id,
-                    local.model_id
-                    if count.sam.concept_provider_id == PROVIDER_LOCAL and local is not None
-                    else None,
-                ),
+                local_count_member(settings, "sam_concept")
+                if count.sam.concept_provider_id == PROVIDER_LOCAL and count.local_vlm is not None
+                else LegacyMember(count.sam.concept_provider_id),
             ),
             0,
         )
@@ -875,24 +1180,56 @@ def role_readings(settings: Any) -> dict[str, RoleReading]:
         elif gemini is not None and gemini.enabled and "edit_planner" in gemini.stages:
             member = LegacyMember(PROVIDER_GEMINI, None)
         else:
-            member = LegacyMember(PROVIDER_LOCAL, _stage_model(settings, "planner"))
+            member = _cloud_or_bound_stage(settings, "merged_vlm", PROVIDER_LOCAL, "planner")
         found["merged_vlm"] = RoleReading("merged_vlm", (member,), 1 if edits else 0)
     enhancement = settings.vlm.enhancement if settings.vlm is not None else None
-    if enhancement is not None and enhancement.mode == "vlm":
+    generation_enhancement = None if pipeline is None else pipeline.enhancement
+    generation_direct = generation_enhancement is not None and (
+        generation_enhancement.verify_caller_supplied
+        or (
+            generation_enhancement.mode in {"vlm", "caller_or_vlm"}
+            and (merged is None or merged.mode != "on")
+        )
+    )
+    if enhancement is not None and (
+        enhancement.mode == "vlm" or enhancement.verify_caller_supplied or generation_direct
+    ):
         found["prompt_enhancement"] = RoleReading(
             "prompt_enhancement",
-            (_cloud_or_stage(settings, enhancement.provider_id, "prompt_enhancer"),),
-            0,
+            (
+                _cloud_or_bound_stage(
+                    settings, "prompt_enhancement", enhancement.provider_id, "prompt_enhancer"
+                ),
+            ),
+            generation_enhancement.max_reference_images
+            if generation_direct and generation_enhancement is not None
+            else 0,
         )
     references = settings.correction.references if edits else None
     if references is not None and references.mode == "auto":
         found["reference_judge"] = RoleReading(
-            "reference_judge", (LegacyMember(references.judge_provider_id, None),), 1
+            "reference_judge",
+            (
+                _cloud_or_bound_stage(
+                    settings, "reference_judge", references.judge_provider_id, "audit"
+                ),
+            ),
+            2,
         )
+        if references.catalogue is not None:
+            found["edit_concept_select"] = RoleReading(
+                "edit_concept_select",
+                (
+                    _selection_member(
+                        settings, references.catalogue.selection, "edit_concept_select"
+                    ),
+                ),
+                0,
+            )
     marks = settings.correction.source_marks.mark_inventory if edits else None
     if marks is not None and marks.enabled:
         found["mark_inventory"] = RoleReading(
-            "mark_inventory", (LegacyMember(str(marks.provider_id), marks.model_id),), 1
+            "mark_inventory", (_verifier_member(settings, "mark_inventory", marks),), 2
         )
     return found
 
@@ -917,18 +1254,11 @@ def family_facts(settings: Any) -> FamilyFacts:
     gemini = settings.gemini_vlm
     fallbacks: list[str] = []
     planner = settings.requirement_planner
-    if planner is not None:
-        if len(planner.chain) > 1 or planner.chain[0].member == "claude_escalation":
-            fallbacks.append("requirement_planner.chain")
-        if planner.gemini_fallback.enabled:
-            fallbacks.append("requirement_planner.gemini_fallback.enabled")
     grants: set[str] = set()
     claude_enabled = claude is not None and claude.enabled
     if claude is not None and claude_enabled:
         if claude.roles.planner_primary.enabled:
             grants.add("planner")
-        if claude.roles.planner_fallback.enabled:
-            fallbacks.append("claude.roles.planner_fallback")
         for role in ("audit", "verification", "reader"):
             if getattr(claude.roles, role).enabled:
                 grants.add(role)
@@ -944,21 +1274,8 @@ def family_facts(settings: Any) -> FamilyFacts:
         ):
             if claude.escalation.allows(role):
                 grants.add(role)
-        if claude.escalation.enabled:
-            if claude.escalation.triggers.per_request.enabled:
-                fallbacks.append("claude.escalation.triggers.per_request")
-            if claude.escalation.triggers.failure_rate_window.enabled:
-                fallbacks.append("claude.escalation.triggers.failure_rate_window")
-            for role in (
-                "planner",
-                "prompt_enhancement",
-                "verification",
-                "concept_card",
-                "merged_vlm",
-                "audit",
-            ):
-                if getattr(claude.escalation.roles, role).enabled:
-                    fallbacks.append(f"claude.escalation.roles.{role}")
+        # The decision-236 fallback switches no longer exist (the claude_settings model layer
+        # refuses them with ``vlm_backend_fallback_refused``), so none can be listed here.
         if "verification" in grants or "verification_primary" in grants:
             grants.update({"verification", "verification_primary"})
     gemini_enabled = gemini is not None and gemini.enabled
@@ -983,8 +1300,42 @@ def family_facts(settings: Any) -> FamilyFacts:
             structured[name] = str(connection.get("structured_output", "json_object"))
             if connection.get("deployment_mode") == "managed_local":
                 managed.add(name)
+    image_limits: dict[str, int] = {}
+
+    def add_image_limits(name: str, connection: Any) -> None:
+        declared = [
+            int(limit)
+            for limit in (
+                None if connection.service is None else connection.service.max_images_per_request,
+                None if connection.backend is None else connection.backend.image_limit_per_prompt,
+            )
+            if limit is not None
+        ]
+        if declared:
+            image_limits[name] = min(declared)
+
+    if vision is not None:
+        add_image_limits("vision", vision)
+    if selection is not None:
+        from .config import VisionSettings
+
+        for name, connection_data in selection.connections.items():
+            add_image_limits(name, VisionSettings.model_validate(connection_data))
     return FamilyFacts(
         claude_enabled=claude_enabled,
+        gemini_planner_model=(
+            None
+            if planner is None or planner.gemini_planner is None
+            else str(planner.gemini_planner.model)
+        ),
+        gemini_planner_structured=(
+            "json_schema"
+            if planner is not None
+            and planner.gemini_planner is not None
+            and planner.gemini_planner.response_format_mode == "provider_json_schema"
+            else "prompt_only"
+        ),
+        local_max_images=image_limits,
         claude_model=None if claude is None else str(claude.model_id),
         claude_max_images=0 if claude is None else int(claude.max_images),
         claude_structured=claude_structured_level(claude),
@@ -1006,12 +1357,18 @@ def family_facts(settings: Any) -> FamilyFacts:
 def bind_settings(settings: Any) -> tuple[SharingRecord, ...]:
     """Validate a profile's two blocks against its settings; return its sharing list.
 
-    Neither block: the legacy shape (an empty list). One block without the other is refused.
+    Neither block is valid only when the profile uses no VLM role.
     """
 
     backends = settings.vlm_backends
     bindings = settings.vlm_role_backends
     if backends is None and bindings is None:
+        readings = role_readings(settings)
+        if readings:
+            raise _refuse(
+                CODE_ROLE_MISSING,
+                f"role {next(iter(readings))} is used but has no vlm_role_backends entry",
+            )
         return ()
     if backends is None or bindings is None:
         raise _refuse(CODE_PAIRING, "vlm_backends and vlm_role_backends are declared together")

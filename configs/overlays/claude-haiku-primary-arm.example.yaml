@@ -39,6 +39,19 @@ merged_vlm:
   # Evidence size of a refused equivalence reply (decisions 449, 452).
   # Measurement value, decision 452; choose the cap from observed lengths.
   reply_excerpt_bytes: 16384
+# Decision 1011: the merged_vlm role is bound to one named Claude backend (the merge adds it beside
+# the base profile's backends and binds only that role to it).
+vlm_backends:
+  claude_haiku:
+    provider: claude
+    model_id: claude-haiku-5-5
+    connection: null
+    capabilities:
+      image_input: true
+      structured_output: json_schema
+      max_images: 20
+vlm_role_backends:
+  merged_vlm: claude_haiku
 claude:
   enabled: true
   model_id: claude-haiku-5-5
@@ -57,34 +70,10 @@ claude:
     enabled: true
     model_id: claude-haiku-5-5
     roles:
-      planner:
-        enabled: false
-      prompt_enhancement:
-        enabled: false
-      verification:
-        enabled: false
       count:
-        enabled: false
-      concept_card:
-        enabled: false
-      # The fallback role of the merged call; refused beside the primary arm.
-      merged_vlm:
         enabled: false
       merged_vlm_primary:
         enabled: true
-      # Refused at load until a provider-neutral audit receipt exists (R-093, 202j).
-      audit:
-        enabled: false
-    # The primary arm has no trigger; these stay declared and off.
-    triggers:
-      per_request:
-        enabled: false
-        repair_attempts: 0
-      failure_rate_window:
-        enabled: false
-        window_jobs: 10
-        failure_threshold: 0.5
-        cooldown_jobs: 10
     # User caps (decision 236): raising one needs the user's instruction. Decision 423 (PM
     # reading, pending user review): 30 calls per rolling 24 h per API key and per host for this
     # run (decision 296a had 25 per key, 15 for the 8 GB host).

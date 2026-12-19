@@ -68,7 +68,10 @@ _READER_ADMISSION_SHA256: ContextVar[str | None] = ContextVar(
 
 
 def configured_reader_identity(
-    resolved: ResolvedRuntimeSettings, settings: ImageReaderSettings
+    resolved: ResolvedRuntimeSettings,
+    settings: ImageReaderSettings,
+    *,
+    backend_role: str | None = None,
 ) -> ReaderIdentity:
     """Resolve durable reader identity from current profile data without opening a client."""
     if settings.mode != "judge":
@@ -77,6 +80,12 @@ def configured_reader_identity(
     if settings.provider_id == PROVIDER_LOCAL:
         if runtime.vlm is None:
             raise ValueError("the local reader has no configured VLM")
+        if backend_role is not None:
+            from image_correction.vlm_backends import bound_backend
+
+            backend = bound_backend(runtime, backend_role)
+            if backend is not None and backend.provider == PROVIDER_LOCAL:
+                return ReaderIdentity(PROVIDER_LOCAL, backend.model_id)
         return ReaderIdentity(PROVIDER_LOCAL, runtime.vlm.descriptor(settings.role).model_id)
     if settings.provider_id == PROVIDER_CLAUDE:
         if runtime.claude is None or not runtime.claude.enabled:
@@ -149,34 +158,31 @@ def ledger_model_authors(ledger: RequirementLedger) -> tuple[ReaderIdentity, ...
 
 
 def planner_identities(
-    chain_kinds: Iterable[str],
+    planner_provider_id: str,
     *,
     local: ReaderIdentity | None,
     claude: ReaderIdentity | None,
     gemini: ReaderIdentity | None,
 ) -> tuple[ReaderIdentity, ...]:
-    """The identities of every planner chain member (the chain kinds name the provider)."""
+    """The identity of the one planner backend (decision 1011); a one-element tuple.
 
-    by_kind = {
-        "local_vlm": local,
-        "gemini": gemini,
-        "claude": claude,
-        "claude_escalation": claude,
-    }
-    found: list[ReaderIdentity] = []
-    for kind in chain_kinds:
-        identity = by_kind.get(kind)
-        if identity is None:
-            raise ValueError(f"the planner chain member {kind} has no configured model identity")
-        if identity not in found:
-            found.append(identity)
-    return tuple(found)
+    The tuple shape stays so ``reader_relation`` reads a list of planner identities; there is no
+    chain, so it never holds more than one.
+    """
+
+    by_provider = {PROVIDER_LOCAL: local, PROVIDER_GEMINI: gemini, PROVIDER_CLAUDE: claude}
+    identity = by_provider.get(planner_provider_id)
+    if identity is None:
+        raise ValueError(
+            f"the planner backend provider {planner_provider_id!r} has no configured model identity"
+        )
+    return (identity,)
 
 
 def reader_relation(
     reader: ReaderIdentity, planners: Iterable[ReaderIdentity]
 ) -> VerificationRelation:
-    """How the reader relates to the planner chain; ``same_model`` when it is any member's model."""
+    """How the reader relates to the planner backend; ``same_model`` when it is that model."""
 
     relations = [
         verification_relation(

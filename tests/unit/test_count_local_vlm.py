@@ -38,6 +38,7 @@ from image_correction.count_source_counter import (
     source_counter_from_settings,
 )
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_claude_arm_config import overlaid
 from tests.unit.test_count_routes import (
     ATTEST,
@@ -58,7 +59,7 @@ APPROVED_OTHER = "qwen3-vl-2b"
 
 
 def load(raw: dict[str, Any]) -> RuntimeSettings:
-    return RuntimeSettings.model_validate(copy.deepcopy(raw))
+    return RuntimeSettings.model_validate(bind_used_roles(copy.deepcopy(raw)))
 
 
 def refused(raw: dict[str, Any], text: str) -> None:
@@ -270,9 +271,11 @@ def test_an_attesting_vlm_route_still_refuses_a_cloud_verifier_with_the_local_vl
     assert payload["count_verification"]["local_vlm"] == LOCAL_VLM
     payload["verification"].update(provider_id="claude", model_id=payload["claude"]["model_id"])
     payload["policy"]["allow_cloud"] = True
+    payload["claude"]["enabled"] = True
     payload["claude"]["roles"]["verification"]["enabled"] = True
+    payload["verification"]["attesting_providers"] = ["local", "claude"]
     with pytest.raises(ValidationError, match="local observation_first_v1"):
-        RuntimeSettings.model_validate(payload)
+        RuntimeSettings.model_validate(bind_used_roles(payload))
 
 
 def test_a_cloud_verifier_never_makes_a_vlm_route_qualifiable() -> None:

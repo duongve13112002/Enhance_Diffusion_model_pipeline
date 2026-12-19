@@ -13,7 +13,6 @@ import pytest
 from google import genai
 from google.genai import types
 
-from image_correction.config import load_runtime_settings
 from image_correction.contracts import CloudLogicalCallCapabilityError
 from image_correction.gemini_call_ledger import (
     GeminiCallLedger,
@@ -23,6 +22,7 @@ from image_correction.gemini_call_ledger import (
 from image_correction.gemini_planner_protocol_probe import run_probe
 from image_correction.secrets import LoadedSecret
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.r1_gemini_planner import resolved_gemini_example
 
 _DUMMY_KEY = "unit-test-secret-must-not-appear"
 
@@ -39,7 +39,7 @@ class _FakeSecretLoader:
 def _fixture(
     project_root: Path, project_tmp: Path
 ) -> tuple[Any, GeminiCallLedger, _FakeSecretLoader]:
-    resolved = load_runtime_settings("configs/r1-gemini-planner-e2e.example.yaml", project_root)
+    resolved = resolved_gemini_example(project_root)
     # Recreate the historical slot-eight profile without downgrading today's
     # authorized eleven-call runtime profile or reopening the real ledger.
     planner = resolved.settings.requirement_planner
@@ -163,12 +163,12 @@ async def test_minimal_probe_uses_the_fallback_blocks_trust_env(
 ) -> None:
     resolved, ledger, loader = _fixture(project_root, project_tmp)
     planner = resolved.settings.requirement_planner
-    assert planner is not None and planner.gemini_fallback.trust_env is False
-    fallback = planner.gemini_fallback.model_copy(update={"trust_env": True})
+    assert planner is not None and planner.gemini_planner.trust_env is False
+    fallback = planner.gemini_planner.model_copy(update={"trust_env": True})
     resolved = replace(
         resolved,
         settings=resolved.settings.model_copy(
-            update={"requirement_planner": planner.model_copy(update={"gemini_fallback": fallback})}
+            update={"requirement_planner": planner.model_copy(update={"gemini_planner": fallback})}
         ),
     )
     await _seed_seven(ledger)
@@ -200,20 +200,20 @@ async def test_minimal_probe_sends_the_profile_model_and_refuses_an_unusable_one
     )
     planner = resolved.settings.requirement_planner
     assert result.status == "generated" and planner is not None
-    assert f"/models/{planner.gemini_fallback.model}:generateContent" in str(requests[0].url)
+    assert f"/models/{planner.gemini_planner.model}:generateContent" in str(requests[0].url)
     gemini = resolved.settings.gemini
     assert gemini is not None
     for update, message in (
         ({"model": "gemini-9-unreviewed"}, "not a reviewed Gemini model"),
         ({"model": "gemini-3.1-flash-lite-image"}, "is a image model, not a text model"),
     ):
-        bad_fallback = planner.gemini_fallback.model_copy(update=update)
+        bad_fallback = planner.gemini_planner.model_copy(update=update)
         bad = replace(
             resolved,
             settings=resolved.settings.model_copy(
                 update={
                     "requirement_planner": planner.model_copy(
-                        update={"gemini_fallback": bad_fallback}
+                        update={"gemini_planner": bad_fallback}
                     )
                 }
             ),

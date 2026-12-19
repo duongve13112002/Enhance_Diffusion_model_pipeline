@@ -105,7 +105,6 @@ from image_correction.requirement_ledger import (
     with_repaired_negative_targets,
 )
 from image_correction.requirement_planner import (
-    ESCALATION_TRIGGER_OUTCOMES,
     PlannerBusyError,
     PlannerImage,
     PlannerProviderDescriptor,
@@ -289,29 +288,23 @@ class MergedEscalationError(RuntimeError):
 
 
 class MergedEscalationRoute(Protocol):
-    """Decision 236 hook: the merged step's one budgeted, labelled Claude route.
+    """The merged step's one budgeted, labelled cloud backend (Claude arm or Gemini stage).
 
-    The hook owns admission (cloud policy, role switch, ledger caps); the service owns when to
-    ask. ``complete`` sends one already rendered request (the merged request or its repair) and
-    returns the reply text; it raises ``MergedEscalationError`` for every failure.
+    The hook owns admission (cloud policy, role grant, ledger caps). A merged step with a route
+    makes no local call and never falls back (decisions 412, 1011). ``complete`` sends one
+    already rendered request (the merged request or its repair) and returns the reply text; it
+    raises ``MergedEscalationError`` for every failure.
     """
 
     descriptor: PlannerProviderDescriptor
 
     @property
     def primary(self) -> bool:
-        """True for the Haiku arm of decision 412: Claude first, no local call, no fallback."""
+        """Always true: the route is the step's one backend (Claude first, no local call)."""
         ...
 
     @property
-    def per_request(self) -> bool: ...
-
-    @property
     def repair_attempts(self) -> int: ...
-
-    async def window_route(self, job_id: str) -> bool: ...
-
-    async def record_local(self, job_id: str, *, failed: bool) -> None: ...
 
     async def complete(
         self,
@@ -779,14 +772,16 @@ class MergedVlmService:
         if escalation is not None and (
             escalation.descriptor.provider_kind not in _CLOUD_ROUTE_KINDS
             or escalation.repair_attempts not in {0, 1}
+            or not escalation.primary
         ):
             raise ValueError(
-                "the merged escalation route must be a Claude or Gemini route with 0 or 1 repair"
+                "the merged cloud route must be a primary Claude or Gemini route with 0 or 1 "
+                "repair (decision 1011: no local-first escalation)"
             )
-        # Decision 412: a primary route makes no local call, so the local attempt keys are null
+        # Decision 412: a cloud route makes no local call, so the local attempt keys are null
         # exactly then (the profile validator says the same; this keeps the service honest alone).
-        if (escalation is not None and escalation.primary) != (settings.local_attempts is None):
-            raise ValueError("the local attempt settings are null exactly for the primary route")
+        if (escalation is not None) != (settings.local_attempts is None):
+            raise ValueError("the local attempt settings are null exactly for the cloud route")
         self._transport = transport
         self._settings = settings
         self._escalation = escalation
@@ -886,13 +881,9 @@ class MergedVlmService:
         return self._settings.edit_check_timeout_seconds
 
     def require_text_route(self) -> None:
-        routes: tuple[object, ...]
-        if self._escalation is None:
-            routes = (self._transport,)
-        elif self._escalation.primary:
-            routes = (self._escalation,)
-        else:
-            routes = (self._transport, self._escalation)
+        routes: tuple[object, ...] = (
+            (self._transport,) if self._escalation is None else (self._escalation,)
+        )
         if any(not callable(getattr(route, "complete_text", None)) for route in routes) or (
             self._escalation is not None
             and not callable(getattr(self._escalation, "check_capacity", None))
@@ -916,13 +907,9 @@ class MergedVlmService:
         calls: int,
     ) -> AsyncIterator[MergedTextSession]:
         if context is None or context.descriptor.provider_kind not in _CLOUD_ROUTE_KINDS:
-            if (
-                (self._escalation is not None and self._escalation.primary)
-                or (context is None and self._escalation is not None)
-                or (
-                    context is not None
-                    and (context.descriptor != self.descriptor or context.job_id != job_id)
-                )
+            if self._escalation is not None or (
+                context is not None
+                and (context.descriptor != self.descriptor or context.job_id != job_id)
             ):
                 raise ValueError("the local check requires its accepted route and job")
             async with self.text_session(job_id=job_id, timeout_seconds=timeout_seconds) as session:
@@ -935,14 +922,11 @@ class MergedVlmService:
             or route.descriptor != context.descriptor
             or context.escalation_job_id is None
             or context.trigger is None
-            or route.primary != (context.trigger == PRIMARY_VLM_ROUTE_TRIGGER)
+            or context.trigger != PRIMARY_VLM_ROUTE_TRIGGER
             or not context.allow_cloud
             or context.job_id != job_id
-            or (
-                route.primary
-                and not cast("MergedPrimaryRoute", route).admits(
-                    mode=context.mode, original_sha256=context.original_sha256
-                )
+            or not cast("MergedPrimaryRoute", route).admits(
+                mode=context.mode, original_sha256=context.original_sha256
             )
         ):
             raise MergedEscalationError(
@@ -1059,14 +1043,10 @@ class MergedVlmService:
             language_fields=planning.language_fields,
         )
         rendered = render_merged_request(request, edit_instruction=step.edit_instruction)
-        # Decision 236: escalation only under the request's own cloud permission. A service with
-        # a route refuses a cloud-permitted step without the job id that every role shares (a
-        # per-call id would split one job's caps and window).
-        # A primary route is never skipped: without the cloud permission it refuses the call, it
-        # does not turn into a local one.
+        # A cloud route is never skipped: without the cloud permission it refuses the call, it
+        # does not turn into a local one. It needs the job id that every role shares (a per-call
+        # id would split one job's caps and window).
         route = self._escalation
-        if route is not None and not route.primary and not step.allow_cloud:
-            route = None
         if route is not None and step.escalation_job_id is None:
             raise ValueError("Claude escalation needs the job id that every role shares")
         with self._state_lock:
@@ -1112,71 +1092,23 @@ class MergedVlmService:
         route: MergedEscalationRoute | None,
         stage_start: float,
     ) -> None:
-        """The local attempts, then (decision 236) the Claude route when it is due.
+        """The step's one backend (decision 1011): the local attempts, or the cloud route.
 
-        The stage budget is ``local_attempts * local_timeout + escalation_timeout + cleanup``. The
-        local attempts end ``escalation_timeout + cleanup`` before the stage ends, so the
-        escalation share is always left; a window-routed job spends no local time first, so after a
-        failed Claude call its local attempts may use the share the Claude call did not.
+        The stage budget is ``local_attempts * local_timeout + escalation_timeout + cleanup``. A
+        local step ends its attempts ``escalation_timeout + cleanup`` before the stage ends; a
+        cloud route makes no local call and never falls back (decision 412).
         """
 
         settings = self._settings
         cleanup = self._planning.cleanup_timeout_seconds
         stage_end = stage_start + self._stage_seconds
-        local_end = stage_end - settings.escalation_timeout_seconds - cleanup
         if route is None:
+            local_end = stage_end - settings.escalation_timeout_seconds - cleanup
             await self._local(step, rendered, structured, plan_required, state, local_end)
             return
-        job_id = cast("str", step.escalation_job_id)
-        if route.primary:
-            # Decision 412: Claude first and only; no local call, no window routing, no fallback.
-            await self._primary(
-                step, rendered, structured, plan_required, state, route, stage_end - cleanup
-            )
-            return
-        if await route.window_route(job_id):
-            # Trigger (b): the job goes straight to Claude and is not a local outcome.
-            await self._escalate(
-                step,
-                rendered,
-                structured,
-                plan_required,
-                state,
-                route,
-                "failure_rate_window",
-                stage_end - cleanup,
-            )
-            if (
-                state.reply is None
-                and state.failure not in UNREPAIRABLE_CODES
-                and operation_issue_from_attempts(state.attempts) is None
-            ):
-                await self._local(
-                    step, rendered, structured, plan_required, state, stage_end - cleanup
-                )
-            return
-        await self._local(step, rendered, structured, plan_required, state, local_end)
-        if state.reply is not None:
-            await route.record_local(job_id, failed=False)
-            return
-        if operation_issue_from_attempts(state.attempts) is not None:
-            return
-        # Only an allowlisted model failure enters the window or escalates; a refusal, a rate
-        # limit, a setup failure, a busy queue or a spent stage records nothing.
-        if not state.attempts or state.attempts[-1].outcome not in ESCALATION_TRIGGER_OUTCOMES:
-            return
-        await route.record_local(job_id, failed=True)
-        if route.per_request and asyncio.get_running_loop().time() < stage_end - cleanup:
-            await self._escalate(
-                step,
-                rendered,
-                structured,
-                plan_required,
-                state,
-                route,
-                "per_request",
-                stage_end - cleanup,
-            )
+        await self._primary(
+            step, rendered, structured, plan_required, state, route, stage_end - cleanup
+        )
 
     async def _primary(
         self,
@@ -1374,9 +1306,7 @@ class MergedVlmService:
         deadline = min(loop.time() + self._settings.escalation_timeout_seconds, work_end)
         job_id = cast("str", step.escalation_job_id)
         state.trigger = trigger
-        state.local_failure = (
-            (state.failure or STAGE_DEADLINE) if trigger == "per_request" else None
-        )
+        state.local_failure = None
         image = rendered.request.source_image if rendered.include_source_image else None
         descriptor = route.descriptor
         method = ExtractionMethod(descriptor.provider_kind.value)
@@ -1386,11 +1316,10 @@ class MergedVlmService:
             negative_scopes = None
             retag = None
             if repair:
-                # Decision 296b: one strict repair of a refused reply, only for the
-                # per-request trigger and only when the profile allows it.
+                # Decision 296b: one strict repair of a refused reply, only when the profile
+                # allows it.
                 if (
                     previous is None
-                    or trigger not in {"per_request", PRIMARY_VLM_ROUTE_TRIGGER}
                     or route.repair_attempts < 1
                     or state.claude_failure in UNREPAIRABLE_CODES
                 ):
@@ -1439,13 +1368,8 @@ class MergedVlmService:
                 if not repair:
                     state.claude_failure = state.failure = CLAUDE_DEADLINE_EXCEEDED
                 return
-            # The arm's call is its first attempt, not a fallback after a local one (decision 412).
-            first_kind = (
-                PlannerAttemptKind.NORMAL
-                if trigger == PRIMARY_VLM_ROUTE_TRIGGER
-                else PlannerAttemptKind.FALLBACK
-            )
-            kind = PlannerAttemptKind.REPAIR if repair else first_kind
+            # The route's call is its first attempt, never a fallback after a local one (412).
+            kind = PlannerAttemptKind.REPAIR if repair else PlannerAttemptKind.NORMAL
             # Counted before the await: a cancelled call was still reserved by the ledger.
             state.calls += 1
             state.claude_calls += 1

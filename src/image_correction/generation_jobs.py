@@ -538,9 +538,16 @@ class GenerationJobStore:
         limits: GenerationStoreLimits,
         sqlite_policy: SqlitePolicy,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        *,
+        vlm_backend_sharing: tuple[dict[str, Any], ...] | None = None,
     ) -> None:
         if not isinstance(limits, GenerationStoreLimits):
             raise TypeError("limits must be GenerationStoreLimits")
+        # Only runtime composition has a validated profile. Freeze its diagnostic at admission,
+        # even if the job fails before any stage has written progress.
+        self._initial_record = _record_json(
+            {} if vlm_backend_sharing is None else {"vlm_backend_sharing": vlm_backend_sharing}
+        )
         self._limits = limits
         self._clock = clock
         self._project_root = resolve_project_root(project_root)
@@ -712,8 +719,17 @@ class GenerationJobStore:
             connection.execute(
                 "INSERT INTO generation_jobs(job_id, actor_id, state, version, request_sha256, "
                 "config_sha256, created_at, updated_at, deadline_at, record_json) "
-                "VALUES (?, ?, 'accepted', 1, ?, ?, ?, ?, ?, '{}')",
-                (identifier, actor, request, config, stamp, stamp, _stamp(deadline_at)),
+                "VALUES (?, ?, 'accepted', 1, ?, ?, ?, ?, ?, ?)",
+                (
+                    identifier,
+                    actor,
+                    request,
+                    config,
+                    stamp,
+                    stamp,
+                    _stamp(deadline_at),
+                    self._initial_record,
+                ),
             )
             connection.execute(
                 "INSERT INTO generation_idempotency(key_sha256, actor_id, request_sha256, "
@@ -1157,6 +1173,12 @@ class GenerationJobStore:
         record = {} if replace_record else dict(job.record)
         if record_update:
             record.update(record_update)
+        # Even terminal record replacement must retain the original profile, never the
+        # current process's profile or a value supplied by a stage.
+        if "vlm_backend_sharing" in job.record:
+            record["vlm_backend_sharing"] = job.record["vlm_backend_sharing"]
+        else:
+            record.pop("vlm_backend_sharing", None)
         changed = connection.execute(
             "UPDATE generation_jobs SET state = ?, version = version + 1, updated_at = ?, "
             "terminal_at = ?, reason_code = COALESCE(?, reason_code), record_json = ? "

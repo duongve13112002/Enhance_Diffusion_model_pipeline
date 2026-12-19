@@ -10,12 +10,11 @@ Subcommands:
 - ``accept``: model-free acceptance (folded-name collision, self-retrieval rank 1 from the
   cached vectors), near neighbours by document cosine, and the final ``concept_card_v1``
   records.
-- ``plan-escalation``: the Haiku run for the failed cards, written as "paid run pending
-  user permission". It makes no API call and opens the Claude ledger read-only. A card
+- ``plan-escalation``: historical Haiku cost-planning format for failed cards.
+  It makes no API call and opens the Claude ledger read-only. A card
   that already has a Haiku row (a merged set) is deferred, never planned again.
-- ``run-escalation``: the paid Haiku calls of one plan, run only after the user allowed that
-  run (decision 365); role ``concept_card`` under the Claude ledger and USD guard. Writes a
-  merged card set (local rows plus Haiku rows) that ``accept`` reads like any other.
+- ``run-escalation``: retired by decision 1011. This subcommand refuses before reading a plan
+  or opening a client or ledger. Historical merged card sets remain readable by ``accept``.
 
 Every path stays inside the project root; every output lives under the card profile's
 ``card_store_path`` and is written once. Cards are sidecars: nothing here writes
@@ -37,11 +36,11 @@ from collections.abc import Mapping, Sequence
 from contextlib import closing
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import yaml
 
-from image_correction.call_limits import UNLIMITED_LABEL, admits, record_limit
+from image_correction.call_limits import UNLIMITED_LABEL, record_limit
 from image_correction.claude_settings import ClaudeLedgerSettings, ClaudeUsdBudget
 from image_correction.concept_cards import (
     FAIL_NO_VALID_RESPONSE,
@@ -102,13 +101,6 @@ _CARD_ROUTES = ("local_vlm", HAIKU_ROUTE)
 CLIENT_REFUSED_ERROR = "claude:request_refused_before_call"
 DEFER_ALREADY_ESCALATED = "already_escalated"
 DEFER_BUDGET = "cloud_budget_exhausted"
-# Protocol-bound: the Claude receipt usage fields a card row keeps.
-_USAGE_KEYS = (
-    "input_tokens",
-    "output_tokens",
-    "cache_creation_input_tokens",
-    "cache_read_input_tokens",
-)
 
 
 class CardRunError(RuntimeError):
@@ -752,183 +744,6 @@ def command_plan_escalation(arguments: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def _read_plan(path: Path) -> dict[str, Any]:
-    try:
-        plan = json.loads(path.read_bytes().decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise CardRunError("the escalation plan is not readable JSON") from error
-    if not isinstance(plan, dict) or not isinstance(plan.get("calls"), list):
-        raise CardRunError("the escalation plan has no call list")
-    return plan
-
-
-def _escalation_images(
-    folder: Path, planned: Sequence[Mapping[str, Any]]
-) -> tuple[list[tuple[bytes, dict[str, Any]]], list[str]]:
-    """The planned images, re-read from the keyword folder and checked against the plan."""
-
-    files = {path.name: path for path in _image_files(folder)}
-    payloads = []
-    for image in planned:
-        path = files.get(image["file"])
-        if path is None:
-            raise CardRunError(f"{folder.name}/{image['file']}: planned image is missing")
-        data, record = _image_payload(path)
-        if record["source_sha256"] != image["source_sha256"]:
-            raise CardRunError(f"{folder.name}/{image['file']}: image changed since the plan")
-        payloads.append((data, record))
-    return payloads, [record["sent_sha256"] for _, record in payloads]
-
-
-async def _run_escalation_calls(
-    plan: Mapping[str, Any],
-    by_id: Mapping[str, dict[str, Any]],
-    concepts: Mapping[str, Concept],
-    database: Path,
-    settings: ConceptCardSettings,
-    client: Any,
-    *,
-    run_id: str,
-    model_revision: str,
-    price: Any,
-    us_inference: bool,
-    rows: list[dict[str, Any]],
-) -> None:
-    """Appends one row per planned call to ``rows`` as it settles, so an aborted run keeps
-    the rows of the calls it already paid for.
-
-    Every planned card is read, bound to the plan and checked by the client's own offline
-    request checks (``ClaudeStageClient.prepare``: snapshot image limits, byte and context
-    bounds) before the first call. A changed input refuses the run before anything is paid;
-    a card the client would refuse is written as a failed row without a call, so it can
-    neither stop the run half-way nor be reserved.
-    """
-
-    from image_correction.claude_capabilities import ClaudeSetupError
-    from image_correction.claude_client import (
-        ClaudeEscalationTicket,
-        ClaudeImage,
-        ClaudeStageRequest,
-    )
-    from image_correction.claude_usd_budget import settled_cost
-    from image_correction.requirement_planner import PlannerProviderError
-
-    prepared: list[tuple[str, str, int, list[dict[str, Any]], Any, str | None]] = []
-    for call in plan["calls"]:
-        concept_id = call["concept_id"]
-        concept, local = concepts[concept_id], by_id[concept_id]
-        payloads, sent = _escalation_images(database / concept_id, call["images"])
-        count = card_image_count(len(payloads), settings)
-        if count != len(payloads):
-            raise CardRunError(f"{concept_id}: the plan sends more images than the card allows")
-        input_sha = card_input_sha256(
-            concept_id=concept_id,
-            keyword=concept.keyword,
-            description=concept.description,
-            image_sha256=sent,
-            settings=settings,
-        )
-        if input_sha != call["input_sha256"] or input_sha != local["input_sha256"]:
-            raise CardRunError(f"{concept_id}: the card input changed since the plan")
-        request = ClaudeStageRequest(
-            role="concept_card",
-            call_id=f"{run_id}.{concept_id}",
-            prompt_revision=settings.prompt_revision,
-            system_text=settings.prompt_text,
-            user_text=card_user_text(
-                keyword=concept.keyword,
-                description=concept.description,
-                settings=settings,
-                image_count=count,
-            ),
-            schema=card_response_schema(settings, count),
-            images=tuple(
-                ClaudeImage(
-                    label=f"REFERENCE:image_{index}",
-                    image_id=record["sent_sha256"],
-                    media_type=record["media_type"],
-                    width=record["width"],
-                    height=record["height"],
-                    sha256=record["sent_sha256"],
-                    data=data,
-                )
-                for index, (data, record) in enumerate(payloads, 1)
-            ),
-        )
-        try:
-            client.prepare(request, escalation=True)
-            refusal = None
-        except ClaudeSetupError as error:
-            refusal = str(error)
-        images = [record for _, record in payloads]
-        prepared.append((concept_id, input_sha, count, images, request, refusal))
-    for concept_id, input_sha, count, images, request, refusal in prepared:
-        # One escalation job per failed card: the per-job cap meters one card's calls.
-        ticket = ClaudeEscalationTicket(job_id=f"{run_id}.{concept_id}", trigger="per_request")
-        loop = asyncio.get_running_loop()
-        started = time.perf_counter()
-        attempt: dict[str, Any] = {"call_id": request.call_id}
-        content: CardContent | None = None
-        completion: Any = None
-        try:
-            if refusal is not None:
-                # Neither sent nor reserved; the client's closed setup message names the limit.
-                attempt |= {"error": CLIENT_REFUSED_ERROR, "detail": refusal}
-            else:
-                completion = await client.complete(
-                    request,
-                    lambda payload, n=count: parse_card_response(
-                        payload, settings=settings, image_count=n
-                    ),
-                    deadline=loop.time() + settings.deadline_seconds,
-                    escalation=ticket,
-                )
-        except PlannerProviderError as error:
-            attempt["error"] = f"claude:{error.outcome.value}"
-            if error.escalation_failure_code is not None:
-                attempt["escalation_failure"] = error.escalation_failure_code.value
-            if error.response_sha256 is not None:
-                attempt["response_sha256"] = error.response_sha256
-        if completion is not None:
-            content = completion.value
-            receipt = completion.receipt
-            attempt["response_sha256"] = completion.sha256
-            for key in ("message_id", "request_id", "stop_reason", "response_identity_verified"):
-                if key in receipt:
-                    attempt[key] = receipt[key]
-            attempt["usage"] = usage = {
-                key: receipt[key] for key in _USAGE_KEYS if isinstance(receipt.get(key), int)
-            }
-            if "input_tokens" in usage and "output_tokens" in usage:
-                cost = settled_cost(
-                    price,
-                    input_tokens=usage["input_tokens"],
-                    output_tokens=usage["output_tokens"],
-                    cache_write_tokens=usage.get("cache_creation_input_tokens", 0),
-                    cache_read_tokens=usage.get("cache_read_input_tokens", 0),
-                    us_inference=us_inference,
-                )
-                attempt["settled_usd"] = f"{float(cost):.6f}"
-        attempt["seconds"] = time.perf_counter() - started
-        rows.append(
-            {
-                "concept_id": concept_id,
-                "route": HAIKU_ROUTE,
-                "status": "failed" if content is None else "parsed",
-                "failure_reason": FAIL_NO_VALID_RESPONSE if content is None else None,
-                "input_sha256": input_sha,
-                "prompt_revision": settings.prompt_revision,
-                "prompt_sha256": settings.prompt_sha256,
-                "model_id": client.settings.model_id,
-                "model_revision": model_revision,
-                "images": images,
-                "attempts": [attempt],
-                "names": {} if content is None else {k: list(v) for k, v in content.names},
-                "captions": [] if content is None else list(content.captions),
-            }
-        )
-
-
 def recorded_settled_usd(rows: Sequence[Mapping[str, Any]]) -> float:
     """Sum recorded settled costs; refused-before-call rows prove no call was sent."""
     costs = []
@@ -957,164 +772,9 @@ def recorded_settled_usd(rows: Sequence[Mapping[str, Any]]) -> float:
         raise CardRunError("settled_cost_invalid") from error
 
 
-def command_run_escalation(arguments: argparse.Namespace) -> dict[str, Any]:
-    """The paid Haiku card calls of one plan, after the user's permission for that run.
-
-    Every call is reserved in the Claude ledger (per-card job cap, rolling-day cap, API-error
-    stop) and priced by the monthly USD guard before it is sent; the plan's card count and the
-    calendar-day cap are checked again here. The merged card set holds the local rows of every
-    other concept and the Haiku rows of the planned ones (a planned card the client refused
-    before any call is a failed Haiku row without a call, listed in ``refused_before_call``).
-    """
-
-    from image_correction.claude_call_ledger import ClaudeCallLedger
-    from image_correction.claude_runtime import claude_stage_client_from_settings
-    from image_correction.claude_usd_budget import price_for
-    from image_correction.config import load_runtime_settings
-
-    root = resolve_root(arguments.project_root)
-    settings = load_card_settings(root, arguments.card_profile)
-    if settings.cloud_route != "haiku_escalation":
-        raise CardRunError("the card profile allows no cloud route")
-    if not settings.allows(RightsClassUse.CLOUD_VLM):
-        raise CardRunError("the source rights class does not permit cloud_vlm")
-    rows, manifest, directory = _load_responses(root, settings, arguments.card_set)
-    accepted_dir = inside(root, directory / "accepted" / arguments.accepted_id, base=directory)
-    _, accepted_manifest = read_bound(accepted_dir, CARDS_NAME)
-    plan_path = inside(
-        root, accepted_dir / "plans" / arguments.plan_id / PLAN_NAME, base=accepted_dir
-    )
-    plan = _read_plan(plan_path)
-    target = inside(
-        root, _store(root, settings) / arguments.merged_set_id, base=_store(root, settings)
-    )
-    if target.exists():
-        raise CardRunError(f"{target} exists; card sets are written once")
-    resolved = load_runtime_settings(inside(root, arguments.runtime_profile), root)
-    claude = resolved.settings.claude
-    if claude is None or not claude.escalation.allows("concept_card"):
-        raise CardRunError("the runtime profile does not enable the concept_card escalation")
-    if (
-        plan.get("status") != PLAN_STATUS
-        or plan.get("claude_call_role") != "concept_card"
-        or plan.get("settings_sha256") != settings.digest()
-        or plan.get("accepted_sha256") != accepted_manifest["sha256"]
-        or plan.get("prompt_sha256") != settings.prompt_sha256
-        or plan.get("model_id") != claude.escalation.model_id
-        or plan.get("attempts_per_call") != claude.attempts_per_call
-    ):
-        raise CardRunError("the plan does not match this card set, profile or Claude route")
-    calls = plan["calls"]
-    by_id = {row["concept_id"]: row for row in rows}
-    planned = [call["concept_id"] for call in calls]
-    if len(set(planned)) != len(planned) or not set(planned) <= set(by_id):
-        raise CardRunError("the plan names a concept twice or outside the card set")
-    weight = len(calls) * claude.attempts_per_call
-    if not admits(len(calls), settings.max_cloud_calls_per_run):
-        raise CardRunError("the plan exceeds max_cloud_calls_per_run")
-    ledger_path = inside(root, Path(claude.ledger.path))
-    spent_today = calendar_day_calls(
-        ledger_path, settings.calendar_day_zone, time.time(), claude.ledger
-    )
-    if not admits(spent_today + weight, settings.max_cloud_calls_per_calendar_day):
-        raise CardRunError(
-            f"{spent_today} calls today plus {weight} exceed max_cloud_calls_per_calendar_day"
-        )
-    concepts = {concept.concept_id: concept for concept in _base(arguments, root)}
-    database = inside(root, arguments.real_database)
-    ledger = ClaudeCallLedger(resolved.project_paths, claude.ledger)
-    client = claude_stage_client_from_settings(resolved, ledger=ledger)
-    usd_before = ledger.usd_status(claude.escalation.budget).as_record()
-    run_id = f"concept-card.{arguments.merged_set_id}"
-    started = time.perf_counter()
-    escalated: list[dict[str, Any]] = []
-    aborted: BaseException | None = None
-    try:
-        asyncio.run(
-            _run_escalation_calls(
-                plan,
-                by_id,
-                concepts,
-                database,
-                settings,
-                client,
-                run_id=run_id,
-                model_revision=f"capability-snapshot:{claude.capability_snapshot_sha256}",
-                price=price_for(claude.escalation.budget.usd, claude.escalation.model_id),
-                us_inference=claude.inference_geo == "us",
-                rows=escalated,
-            )
-        )
-    except Exception as error:
-        # The calls that already settled are written below; the run then fails.
-        aborted = error
-    refused = [
-        row["concept_id"]
-        for row in escalated
-        if row["attempts"][0].get("error") == CLIENT_REFUSED_ERROR
-    ]
-    replaced = {row["concept_id"]: row for row in escalated}
-    merged = [
-        replaced.get(
-            row["concept_id"], row if "route" in row else row | {"route": manifest["route"]}
-        )
-        for row in rows
-    ]
-    usd_after = ledger.usd_status(claude.escalation.budget).as_record()
-    settled: float | None = None
-    try:
-        settled = recorded_settled_usd(escalated)
-    except CardRunError as cost_error:
-        # Preserve completed evidence, but never publish a complete run with unknown spend.
-        if aborted is None:
-            aborted = cost_error
-    written = write_bound(
-        target,
-        RESPONSES_NAME,
-        merged,
-        {
-            "card_set_id": arguments.merged_set_id,
-            "settings_sha256": settings.digest(),
-            "route": "merged",
-            "local_responses_sha256": manifest["sha256"],
-            "plan_sha256": hashlib.sha256(plan_path.read_bytes()).hexdigest(),
-            "user_permission": arguments.user_permission,
-            "claude_model_id": client.settings.model_id,
-            "claude_call_role": "concept_card",
-            "calls_today_before_run": spent_today,
-            "planned_calls": len(calls),
-            "settled_calls": sum(
-                "settled_usd" in attempt for row in escalated for attempt in row["attempts"]
-            ),
-            "settled_usd": settled,
-            "refused_before_call": refused,
-            "aborted": None if aborted is None else type(aborted).__name__,
-            "usd_before": usd_before,
-            "usd_after": usd_after,
-            "generated_at": dt.datetime.now(dt.UTC).isoformat(),
-            "seconds": time.perf_counter() - started,
-        },
-    )
-    if aborted is not None:
-        raise CardRunError(
-            f"the run stopped after {len(escalated) - len(refused)} of {len(calls)} calls; "
-            f"{target} keeps them"
-        ) from aborted
-    assert settled is not None
-    return {
-        "card_set": str(target),
-        "calls": len(escalated) - len(refused),
-        "refused_before_call": refused,
-        "parsed": sum(row["status"] == "parsed" for row in escalated),
-        "failed": {
-            row["concept_id"]: row["attempts"][0].get("error")
-            for row in escalated
-            if row["status"] == "failed"
-        },
-        "settled_usd": f"{settled:.6f}",
-        "month_to_date_usd": [usd_before["month_to_date_usd"], usd_after["month_to_date_usd"]],
-        "sha256": written["sha256"],
-    }
+def command_run_escalation(arguments: argparse.Namespace) -> NoReturn:
+    """The historical concept-card call role retired with decision 1011."""
+    raise CardRunError("the concept_card escalation is retired (decision 1011)")
 
 
 def _common(parser: argparse.ArgumentParser) -> None:

@@ -114,7 +114,11 @@ def _failed(text: str = FLAGGED, **changes: Any) -> FailedReply:
 
 def _planner_raw() -> dict[str, Any]:
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
-    return copy.deepcopy(raw["requirement_planner"])
+    planner = copy.deepcopy(raw["requirement_planner"])
+    # Decision 1011: a standalone planner block names its backend (a profile compiles it from the
+    # ``edit_planner`` binding).
+    planner["planner_provider_id"] = "local"
+    return planner
 
 
 def test_every_committed_profile_declares_the_switch_off() -> None:

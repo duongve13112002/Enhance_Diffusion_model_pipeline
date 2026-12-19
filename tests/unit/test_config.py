@@ -59,6 +59,7 @@ from tests.support.tracked_profiles import (
     is_non_runtime,
     is_noncomposable,
 )
+from tests.support.vlm_backend_profiles import with_gemini_planner
 
 
 def test_qwen_raw_capture_setting_is_forbidden_in_all_planner_profiles() -> None:
@@ -348,7 +349,8 @@ def test_dev_configuration_resolves_without_reading_credentials(project_root: Pa
     assert planner.provider == "qwen-requirement-planner"
     assert planner.max_concurrent_requests == 2
     assert planner.max_queue_depth == 16
-    assert planner.gemini_fallback.enabled is False
+    assert planner.gemini_planner is None and planner.local_attempts == 2
+    assert planner.planner_provider_id == "local"
     assert resolved.component_paths["gemini_call_ledger"].is_relative_to(project_root)
     assert resolved.settings.editor.local.max_concurrent_requests == 2
     assert resolved.settings.editor.local.max_batch_size == 2
@@ -1028,6 +1030,8 @@ def test_qwen_inference_profile_overrides_and_fail_closed_boundaries() -> None:
     assert selected.structured_output == "json_schema"
     json_object = _profile_payload("configs/dev.yaml")
     json_object["vision"]["structured_output"] = "json_object"
+    # The backend may not declare a stricter output than the connection serves (decision 1011).
+    json_object["vlm_backends"]["local_vlm"]["capabilities"]["structured_output"] = "json_object"
     assert RuntimeSettings.model_validate(json_object).vision.structured_output == "json_object"
     disabled_top_k = _profile_payload("configs/dev.yaml")
     disabled_top_k["vision"]["sampling_top_k"] = 0
@@ -1877,32 +1881,34 @@ def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> 
     configured = RuntimeSettings.model_validate(payload)
     assert configured.requirement_planner is not None
     assert configured.requirement_planner.gemini_planner_logical_call_limit == 12
-    assert configured.requirement_planner.gemini_fallback.response_format_mode == "prompt_only"
+    assert configured.requirement_planner.planner_provider_id == "local"
+    assert configured.requirement_planner.local_attempts == 2
+    assert configured.requirement_planner.gemini_planner is None
     assert configured.policy.allow_global_edit is True
 
     with_policy_flags(payload["policy"], allow_global_edit=False)
     restricted = RuntimeSettings.model_validate(payload)
     assert restricted.policy.allow_global_edit is False
 
-    payload = _profile_payload("configs/dev.yaml")
-    assert payload["requirement_planner"]["gemini_fallback"]["response_format_mode"] == (
+    payload = _gemini_planner_payload()
+    assert payload["requirement_planner"]["gemini_planner"]["response_format_mode"] == (
         "provider_json_schema"
     )
-    del payload["requirement_planner"]["gemini_fallback"]["response_format_mode"]
-    with pytest.raises(ValueError, match="fallback profile must declare every setting explicitly"):
+    del payload["requirement_planner"]["gemini_planner"]["response_format_mode"]
+    with pytest.raises(ValueError, match="Gemini planner profile must declare every setting"):
         RuntimeSettings.model_validate(payload)
 
     for invalid_mode in ("json", "", None, True):
-        payload = _profile_payload("configs/dev.yaml")
-        payload["requirement_planner"]["gemini_fallback"]["response_format_mode"] = invalid_mode
+        payload = _gemini_planner_payload()
+        payload["requirement_planner"]["gemini_planner"]["response_format_mode"] = invalid_mode
         with pytest.raises(ValueError):
             RuntimeSettings.model_validate(payload)
 
-    payload = _profile_payload("configs/dev.yaml")
-    payload["requirement_planner"]["gemini_fallback"]["response_format_mode"] = "prompt_only"
+    payload = _gemini_planner_payload(response_format_mode="prompt_only")
     override = RuntimeSettings.model_validate(payload)
     assert override.requirement_planner is not None
-    assert override.requirement_planner.gemini_fallback.response_format_mode == "prompt_only"
+    assert override.requirement_planner.gemini_planner is not None
+    assert override.requirement_planner.gemini_planner.response_format_mode == "prompt_only"
 
     payload = _profile_payload("configs/dev.yaml")
     payload["requirement_planner"]["request_timeout_seconds"] = 100.0
@@ -1921,38 +1927,40 @@ def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> 
     assert configured.requirement_planner is not None
     assert configured.requirement_planner.gemini_ledger_busy_timeout_ms == 777
 
-    payload = _profile_payload("configs/dev.yaml")
-    del payload["requirement_planner"]["gemini_fallback"]["model"]
-    with pytest.raises(ValueError, match="fallback profile must declare every setting explicitly"):
+    payload = _gemini_planner_payload()
+    del payload["requirement_planner"]["gemini_planner"]["model"]
+    with pytest.raises(ValueError, match="Gemini planner profile must declare every setting"):
         RuntimeSettings.model_validate(payload)
 
-    payload = _profile_payload("configs/dev.yaml")
-    del payload["requirement_planner"]["gemini_fallback"]["sampling_temperature"]
-    with pytest.raises(ValueError, match="fallback profile must declare every setting explicitly"):
+    payload = _gemini_planner_payload()
+    del payload["requirement_planner"]["gemini_planner"]["sampling_temperature"]
+    with pytest.raises(ValueError, match="Gemini planner profile must declare every setting"):
         RuntimeSettings.model_validate(payload)
 
     for invalid_temperature in (True, -0.1, 2.1, "0.8"):
-        payload = _profile_payload("configs/dev.yaml")
-        payload["requirement_planner"]["gemini_fallback"]["sampling_temperature"] = (
+        payload = _gemini_planner_payload()
+        payload["requirement_planner"]["gemini_planner"]["sampling_temperature"] = (
             invalid_temperature
         )
         with pytest.raises(ValueError):
             RuntimeSettings.model_validate(payload)
 
-    payload = _profile_payload("configs/dev.yaml")
-    payload["requirement_planner"]["gemini_fallback"]["sampling_temperature"] = 0.8
+    payload = _gemini_planner_payload(sampling_temperature=0.8)
     configured = RuntimeSettings.model_validate(payload)
     assert configured.requirement_planner is not None
-    assert configured.requirement_planner.gemini_fallback.sampling_temperature == 0.8
+    assert configured.requirement_planner.gemini_planner is not None
+    assert configured.requirement_planner.gemini_planner.sampling_temperature == 0.8
 
 
-def test_requirement_planner_cloud_fallback_requires_policy_and_shared_gemini_boundary() -> None:
-    payload = _profile_payload("configs/dev.yaml")
-    payload["requirement_planner"]["gemini_fallback"]["enabled"] = True
-    payload["requirement_planner"]["chain"] = [
-        {"member": "local_vlm", "attempts": 2},
-        {"member": "gemini"},
-    ]
+def _gemini_planner_payload(**overrides: Any) -> dict[str, Any]:
+    """The dev profile with its planner bound to the Gemini backend alone (decision 1011)."""
+
+    return with_gemini_planner(_profile_payload("configs/dev.yaml"), **overrides)
+
+
+def test_a_gemini_planner_requires_policy_and_the_shared_gemini_boundary() -> None:
+    payload = _gemini_planner_payload()
+    payload["policy"]["allow_cloud"] = False
     with pytest.raises(ValueError, match="allow_cloud"):
         RuntimeSettings.model_validate(payload)
 
@@ -1966,7 +1974,47 @@ def test_requirement_planner_cloud_fallback_requires_policy_and_shared_gemini_bo
     payload["editor"]["gemini"]["enabled"] = True
     settings = RuntimeSettings.model_validate(payload)
     assert settings.requirement_planner is not None
-    assert settings.requirement_planner.gemini_fallback.model == "gemini-3.1-flash-lite"
+    assert settings.requirement_planner.gemini_planner is not None
+    assert settings.requirement_planner.gemini_planner.model == "gemini-3.1-flash-lite"
+    assert settings.requirement_planner.local_attempts is None
+
+
+@pytest.mark.parametrize("retired", ["chain", "gemini_fallback"])
+def test_the_retired_planner_chain_keys_are_refused(retired: str) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"][retired] = [] if retired == "chain" else {"enabled": False}
+    with pytest.raises(ValueError, match="vlm_backend_fallback_refused"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_a_planner_without_its_backend_binding_is_refused() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    del payload["vlm_role_backends"]["edit_planner"]
+    with pytest.raises(ValueError, match="vlm_role_backend_missing"):
+        RuntimeSettings.model_validate(payload)
+    payload = _profile_payload("configs/dev.yaml")
+    del payload["requirement_planner"]["local_attempts"]
+    with pytest.raises(ValueError, match="planner profile must declare every setting"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_a_local_planner_declares_its_attempts_and_a_cloud_planner_does_not() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"]["local_attempts"] = None
+    with pytest.raises(ValueError, match="local_attempts"):
+        RuntimeSettings.model_validate(payload)
+    for invalid in (0, -1, True, 2.0, "2"):
+        payload = _profile_payload("configs/dev.yaml")
+        payload["requirement_planner"]["local_attempts"] = invalid
+        with pytest.raises(ValueError):
+            RuntimeSettings.model_validate(payload)
+    payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"]["local_attempts"] = 1
+    assert RuntimeSettings.model_validate(payload).requirement_planner.local_attempts == 1  # type: ignore[union-attr]
+    payload = _gemini_planner_payload()
+    payload["requirement_planner"]["local_attempts"] = 2
+    with pytest.raises(ValueError, match="local_attempts"):
+        RuntimeSettings.model_validate(payload)
 
 
 _EXTERNAL_SAM3 = {

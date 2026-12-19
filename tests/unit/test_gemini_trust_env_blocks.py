@@ -1,6 +1,6 @@
 """R3-VLMN-R3 A4 (decision 479): ``trust_env`` is a required profile value in every Gemini block.
 
-Blocks: ``editor.gemini``, ``requirement_planner.gemini_fallback``, ``vlm_diagnostic`` and a
+Blocks: ``editor.gemini``, ``requirement_planner.gemini_planner``, ``vlm_diagnostic`` and a
 ``generation_pipeline.generators`` entry of kind ``gemini`` (the Gemini VLM provider has its own
 ``transport.trust_env``, tested with its settings). Per block: a non-default override reaches both
 httpx argument dictionaries and the pinned client, a missing or non-boolean value is refused, and
@@ -23,7 +23,7 @@ from image_correction.config import (
     GeminiEditorSettings as ProfileEditorBlock,
 )
 from image_correction.config import (
-    GeminiPlannerFallbackSettings,
+    GeminiPlannerSettings,
     RuntimeSettings,
     UniqueKeySafeLoader,
     VlmDiagnosticSettings,
@@ -58,8 +58,8 @@ def editor_block(raw: dict[str, Any]) -> dict[str, Any] | None:
     return (raw.get("editor") or {}).get("gemini")
 
 
-def fallback_block(raw: dict[str, Any]) -> dict[str, Any] | None:
-    return (raw.get("requirement_planner") or {}).get("gemini_fallback")
+def planner_block(raw: dict[str, Any]) -> dict[str, Any] | None:
+    return (raw.get("requirement_planner") or {}).get("gemini_planner")
 
 
 def diagnostic_block(raw: dict[str, Any]) -> dict[str, Any] | None:
@@ -73,14 +73,19 @@ def generator_blocks(raw: dict[str, Any]) -> list[dict[str, Any]]:
 
 BLOCKS: dict[str, tuple[type[BaseModel], Callable[[dict[str, Any]], Any]]] = {
     "editor.gemini": (ProfileEditorBlock, editor_block),
-    "requirement_planner.gemini_fallback": (GeminiPlannerFallbackSettings, fallback_block),
+    "requirement_planner.gemini_planner": (GeminiPlannerSettings, planner_block),
     "vlm_diagnostic": (VlmDiagnosticSettings, diagnostic_block),
     "generators.gemini": (GeminiGeneratorSettings, lambda raw: generator_blocks(raw)[0]),
 }
 
 
 def reference_block(name: str) -> dict[str, Any]:
-    source = load(GENERATOR_OVERLAY) if name == "generators.gemini" else load(CONFIGS / "dev.yaml")
+    if name == "generators.gemini":
+        source = load(GENERATOR_OVERLAY)
+    elif name == "requirement_planner.gemini_planner":
+        source = load(CONFIGS / "overlays/r1-gemini-primary.example.yaml")
+    else:
+        source = load(CONFIGS / "dev.yaml")
     block = BLOCKS[name][1](source)
     assert block is not None
     return copy.deepcopy(block)
@@ -129,7 +134,7 @@ def test_every_committed_profile_block_says_false() -> None:
             continue
         found = {
             "editor.gemini": [editor_block(raw)],
-            "requirement_planner.gemini_fallback": [fallback_block(raw)],
+            "requirement_planner.gemini_planner": [planner_block(raw)],
             "vlm_diagnostic": [diagnostic_block(raw)],
             "generators.gemini": generator_blocks(raw),
         }
@@ -180,7 +185,7 @@ def test_the_runtime_mapping_carries_the_editor_block_value(
 
 
 @pytest.mark.parametrize("value", [False, True])
-def test_the_planner_options_carry_the_fallback_value(value: bool) -> None:
+def test_the_planner_options_carry_the_planner_value(value: bool) -> None:
     options = planner_http_options(30.0, trust_env=value)
 
     assert options.client_args is not None and options.async_client_args is not None

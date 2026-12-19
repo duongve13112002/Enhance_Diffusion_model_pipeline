@@ -839,13 +839,14 @@ def test_external_factory_uses_https_client_context_without_managed_pool(
     completion = ObservationCompletionTransport()
     opened: list[str] = []
 
-    def open_external(actual: object, *, stage: str) -> Any:
+    def open_external(actual: object, *, stage: str, backend_role: str | None = None) -> Any:
         assert isinstance(actual, ResolvedRuntimeSettings)
         assert actual.settings == resolved.settings
         assert actual.project_paths == resolved.project_paths
-        # The verifier is not role-selected: it receives the unmodified resolved settings.
+        # This verifier's declared backend uses the primary connection.
         assert actual == resolved
         assert stage == "verification"
+        assert backend_role is None
         opened.append(resolved.settings.vision.base_url)
         return _client_context(
             project_root,

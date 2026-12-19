@@ -56,6 +56,7 @@ from image_correction.reviewed_authorizations import (
     runtime_config_sha256,
 )
 from tests.support.model_text import enable_fixture_reader, fixture_plan_reading
+from tests.support.vlm_backend_profiles import bind_role_to_cloud, bind_used_roles
 from tests.unit.auto_reference_doubles import Ref, build_bundle
 from tests.unit.claude_fixtures import profile as claude_profile
 from tests.unit.reviewed_placement_fixtures import TEST_GUARD, placement_fixture
@@ -411,11 +412,17 @@ def _setup_auto_reference_minted(
         claude["roles"]["verification"]["enabled"] = False
         payload["claude"] = claude
         payload["requirement_planner"]["audit_provider_id"] = "claude"
+        bind_role_to_cloud(payload, "audit", "claude")
+        payload["correction"]["review"]["automatic_add"]["post_edit_verification"]["verifiers"] = [
+            {"provider_id": "local", "model_id": payload["verification"]["model_id"]}
+        ]
         payload["policy"]["allow_cloud"] = True
         request = request.model_copy(
             update={"policy": request.policy.model_copy(update={"allow_cloud": True})}
         )
-    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    resolved = resolve_runtime_settings(
+        RuntimeSettings.model_validate(bind_used_roles(payload)), project_root
+    )
     config_sha = runtime_config_sha256(resolved)
     minted.resolved = resolved
     minted.config = config_sha

@@ -185,6 +185,7 @@ def test_the_authorization_reload_checks_the_stored_count_against_the_profile(
     from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
     from tests.support.generation_polarity import with_edit_judge, with_test_authority
     from tests.support.model_text import enable_fixture_reader
+    from tests.support.vlm_backend_profiles import bind_used_roles
     from tests.unit.auto_reference_placement_fixture import addition_fixture, addition_profile_data
     from tests.unit.test_auto_reference_execution import NOW, Stored, _support
 
@@ -207,7 +208,9 @@ def test_the_authorization_reload_checks_the_stored_count_against_the_profile(
         stored.store,
         config_sha256=stored.authorization.config_sha256,
         now=lambda: NOW,
-        resolved=resolve_runtime_settings(RuntimeSettings.model_validate(data), ROOT),
+        resolved=resolve_runtime_settings(
+            RuntimeSettings.model_validate(bind_used_roles(data)), ROOT
+        ),
     )
     if admitted:
         assert registry.auto_reference_material(stored.authorization) is not None

@@ -11,3 +11,6 @@
 # evidence; the measured generation/edit/flow quality and latency gates remain unchanged.
 merged_vlm:
   mode: "on"
+# Decision 1011: the merged_vlm role names the local backend of the base profile.
+vlm_role_backends:
+  merged_vlm: local_vlm

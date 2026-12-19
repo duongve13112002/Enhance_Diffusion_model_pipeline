@@ -1,5 +1,19 @@
 # Application Contracts
 
+Decision 1011 records the configured sharing groups on admission. Generation exposes
+`record.vlm_backend_sharing`. The correction store and its in-process edit export use
+`vlm_backend_sharing` alongside the job metadata, leaving the public edit receipt unchanged.
+Each entry contains `backend`, `provider`, `model_id` and `roles`. The list can be empty.
+An absent snapshot means unknown. Replaying a job never substitutes the current profile.
+These labels describe configuration and confer no verification authority.
+
+For the pre-1011 windows, call `load_profile_yaml` on each UTF-8 fragment before merging.
+The seven [unchanged historical fragments](../tests/fixtures/vlm_windows_pre_1011/) from
+`631f6311` have content-addressed replacements in [configs/overlays](../configs/overlays/).
+The loader checks the incoming text and replacement digests. A changed fragment takes the
+ordinary strict configuration path. A missing or changed replacement refuses the migration.
+Unchanged route-A fragments need no translation. Use the current example files for new work.
+
 The [rewrite same-intent contract](PROMPT_REWRITE_SAME_INTENT.md) defines direct rewrite admission and candidate-reader fallback for decisions 787 and 790.
 
 The [requirement planner contract](REQUIREMENT_PLANNER.md) covers the committed
@@ -29,7 +43,7 @@ The Qwen-Image-2.1 Images Edit route carries the generic `prompt_contract` (`mod
 
 In wire 0.5, an unmistakable delimited list of at least two atomic Unicode identifiers is inferred as tags without adding a wire field. Each tag retains an exact source span and requires its own provider binding; ambiguous or mixed syntax remains reviewable. Tag prompt evidence uses parser revision `prompt-envelope-tags-v2`, while natural language, JSON and XML retain `prompt-envelope-v1`. The grammar and its limits are recorded in [N022](../docs/note/N022-wire05-atomic-tag-coverage.md).
 
-Planner attempt evidence optionally records a fixed `qwen_failure_code` for Qwen transport/response failures. Old ledgers without the field remain readable; arbitrary provider error text is rejected. An escalated (Claude) attempt may also record a fixed `escalation_failure_code` (`budget_exhausted`, `output_truncated`) when its outcome alone cannot say why the call failed; it is omitted otherwise and old evidence stays readable (R3-HAIKU-ESCALATION). The allowlist and outcome constraints are recorded in [N023](../docs/note/N023-qwen-planner-response-failure-codes.md).
+Planner attempt evidence optionally records a fixed `qwen_failure_code` for Qwen transport/response failures. Old ledgers without the field remain readable; arbitrary provider error text is rejected. A historical escalated Claude attempt may also carry a fixed `escalation_failure_code` (`budget_exhausted`, `output_truncated`) when its outcome alone cannot say why the call failed; it is omitted otherwise and old evidence stays readable (R3-HAIKU-ESCALATION). New jobs use a single configured backend for each role (1011). The allowlist and outcome constraints are recorded in [N023](../docs/note/N023-qwen-planner-response-failure-codes.md).
 
 The durable requirement ledger is contract version `2`, with a required `coverage_verdict`. A version `1` ledger is deterministically upgraded to version `2`, marked `upgraded_from_version: "1"`, and assigned `needs_review` regardless of its old structural status or any unversioned verdict. It cannot authorize automatic action from old coverage evidence. Unknown versions and version `2` records missing the verdict are refused. The reviewed execution authorization is `reviewed-execution-authorization-v2`; it requires kind bindings. Its version-aware decoder derives missing version `1` kinds only from the embedded validated reviewed plan, checks any present old kinds against that plan, and marks the result upgraded. The registry additionally compares the bindings with the saved review ledger. Parsing preserves historical readability without fabricating reviewer approval; execution still requires current registry resolution. New records are written as version `2`; old record bytes and evidence hashes remain unchanged.
 

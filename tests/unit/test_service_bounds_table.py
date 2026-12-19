@@ -42,7 +42,7 @@ from image_correction.config import (
     GenerationCountReseedSettings,
     GenerationStoreSettings,
     MergedVlmSettings,
-    PlannerChainMember,
+    RequirementPlannerSettings,
     RuntimeSettings,
 )
 from image_correction.editor_contracts import EditRequest
@@ -379,14 +379,16 @@ def test_a_profile_without_the_placement_editor_seed_key_keeps_loading_as_before
     assert RuntimeSettings.model_validate(raw).correction is not None
 
 
-def test_a_planner_chain_member_keeps_the_ledger_limit_of_two_local_attempts() -> None:
-    for attempts in (1, 2):
-        assert PlannerChainMember(member="local_vlm", attempts=attempts).attempts == attempts
-    for attempts in (0, 3, -1, True, 1.5, None):
+def test_the_planner_local_attempts_keep_the_ledger_limit_of_two() -> None:
+    # Decision 1011: the former chain member's ``attempts`` is
+    # ``requirement_planner.local_attempts`` (an integer exactly when the planner backend is
+    # local, else null).
+    adapter = _adapter(RequirementPlannerSettings.model_fields["local_attempts"])
+    for attempts in (1, 2, None):
+        assert adapter.validate_python(attempts) == attempts
+    for attempts in (0, 3, -1, True, 1.5, "2"):
         with pytest.raises(ValidationError):
-            PlannerChainMember(member="local_vlm", attempts=attempts)  # type: ignore[arg-type]
-    with pytest.raises(ValidationError):
-        PlannerChainMember.model_validate({"member": "local_vlm"})
+            adapter.validate_python(attempts)
 
 
 def test_the_concept_selection_block_pins_no_repair_count() -> None:

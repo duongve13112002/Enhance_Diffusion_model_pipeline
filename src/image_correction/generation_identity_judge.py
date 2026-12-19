@@ -40,6 +40,7 @@ from image_correction.generation_reference_verification import (
     VerifierReply,
 )
 from image_correction.qwen_client import InlineImageAttachment
+from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal
 from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 
 # Protocol-bound closed failure codes of a call without a usable reply.
@@ -134,6 +135,7 @@ class IdentityJudgeRoute:
     admission: Callable[..., str | None] | None = None
     budgets: dict[str, IdentityJudgeBudget] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    backend: VlmBackendDefinition | None = None
 
     def bind(
         self,
@@ -236,6 +238,9 @@ class BoundIdentityJudge:
         return reply.content, reply.sha256
 
     def _admit(self, images: Sequence[InlineImageAttachment], *, cloud: bool) -> None:
+        capacity = backend_image_refusal(self._route.backend, len(images))
+        if capacity is not None:
+            raise IdentityCallRefusedError(capacity)
         if not cloud:
             return
         admission = self._route.admission

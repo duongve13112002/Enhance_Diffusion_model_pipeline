@@ -62,8 +62,13 @@ from image_correction.generation_verifier_route import (
 from image_correction.verification_contracts import verification_trust
 from image_correction.visual_verifier import VisualVerifierError
 from tests.support.cloud_verifier_stack import relative_unverified
+from tests.support.generation_verifier_doubles import (
+    claude_reply,
+    claude_settings,
+)
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.tracked_configs import tracked_configs
+from tests.support.vlm_backend_profiles import bind_role_to_cloud, bind_used_roles
 from tests.unit.claude_fixtures import ROOT, USD_CALL
 from tests.unit.generation_acceptance_doubles import (
     PROMPT_TAGS,
@@ -78,10 +83,6 @@ from tests.unit.test_claude_arm_ledger import WIDE, admission
 from tests.unit.test_claude_escalation import ScriptedClaude, controller_for, merged
 from tests.unit.test_count_routes import _generation_route, _verdict
 from tests.unit.test_generation_pipeline_runtime import JOB, stages
-from tests.unit.test_generation_verification_escalation import (
-    claude_reply,
-    claude_settings,
-)
 
 pytestmark = pytest.mark.usefixtures("no_network")
 
@@ -132,11 +133,14 @@ def verifier_payload() -> dict[str, Any]:
         timeout_seconds=raw["claude"]["request_timeout_seconds"],
         independence_scope="trust_all",
     )
+    bind_role_to_cloud(raw, "edit_verifier")
+    bind_role_to_cloud(raw, "generation_verifier")
     return raw
 
 
 def load(raw: dict[str, Any]) -> RuntimeSettings:
-    return RuntimeSettings.model_validate(raw)
+    # Decision 1011: each used role binds the one backend its fields name (test-only step).
+    return RuntimeSettings.model_validate(bind_used_roles(raw))
 
 
 # --- A1, A3, A8, A9, A11: load-time allow and refuse table -----------------------------------
@@ -169,6 +173,8 @@ def test_the_tracked_verifier_overlay_on_the_arm_profile_loads_and_names_window_
     pipeline = raw["generation_pipeline"]
     pipeline["enabled"] = True
     pipeline["generators"]["flux2-klein"]["client"]["request"]["mode"] = "qualification"
+    bind_role_to_cloud(raw, "edit_verifier")
+    bind_role_to_cloud(raw, "generation_verifier")
 
     loaded = load(raw)
 
@@ -183,9 +189,9 @@ def _arm_off(raw: dict[str, Any]) -> None:
     # The arm is the only allowance: without it the evaluation role is the only other door.
     esc = raw["claude"]["escalation"]
     esc["roles"]["merged_vlm_primary"]["enabled"] = False
-    esc["roles"]["merged_vlm"]["enabled"] = True
-    esc["triggers"]["per_request"]["enabled"] = True
     esc["primary_vlm_arm"] = dict.fromkeys(esc["primary_vlm_arm"])
+    # Decision 1011: with the arm off the merged VLM role binds the one local backend.
+    raw["vlm_role_backends"]["merged_vlm"] = "local_vlm"
     raw["merged_vlm"]["local_attempts"] = 1
     raw["merged_vlm"]["local_timeout_seconds"] = 60.0
     raw["merged_vlm"]["candidate_check"] = "structured_only"
@@ -202,13 +208,6 @@ def _set(path: str, value: Any) -> Any:
     return apply
 
 
-def _escalation_verification_with_trigger(raw: dict[str, Any]) -> None:
-    # A complete Qwen-first escalation (role plus its trigger) is a second cloud route.
-    escalation = raw["claude"]["escalation"]
-    escalation["roles"]["verification"]["enabled"] = True
-    escalation["triggers"]["per_request"]["enabled"] = True
-
-
 def _arm_off_beside_the_evaluation_role(raw: dict[str, Any]) -> None:
     # The correction-side ``claude.roles.verification`` is on, so the profile-level provider check
     # passes; only the generation gate says the arm is the one allowed door.
@@ -223,14 +222,9 @@ def _cap_holds_no_verification(raw: dict[str, Any]) -> None:
 
 REFUSALS: list[tuple[str, Any, str]] = [
     ("a1_arm_off", _arm_off, ""),
-    ("a1_arm_off_beside_the_evaluation_role", _arm_off_beside_the_evaluation_role, "primary Haiku"),
+    ("a1_arm_off_beside_the_evaluation_role", _arm_off_beside_the_evaluation_role, ""),
     ("a1_policy_allow_cloud_false", _set("policy.allow_cloud", False), "allow_cloud"),
     ("a1_claude_disabled", _set("claude.enabled", False), ""),
-    (
-        "a8_claude_escalation_verification_on_with_its_trigger",
-        _escalation_verification_with_trigger,
-        "requires the local verifier",
-    ),
     (
         "a9_protocol_full_payload",
         _set("verification.protocol", "full_payload_v06"),
@@ -295,6 +289,7 @@ def test_a_non_default_timeout_is_accepted_and_reaches_the_arm_verifier_settings
 def test_qwen_is_unchanged_on_the_same_profile() -> None:
     raw = verifier_payload()
     raw["verification"].update(provider_id="local", model_id="qwen35-2b")
+    raw["vlm_role_backends"].update(edit_verifier="local_vlm", generation_verifier="local_vlm")
     assert load(raw).verification.provider_id == "local"
 
 
@@ -308,14 +303,13 @@ def test_the_committed_profiles_keep_the_local_verifier_and_let_only_it_attest()
 
 
 def _gates_payload(
-    arm: bool, cloud: bool, claude: bool, esc_verification: bool, protocol: str, enforcement: str
+    arm: bool, cloud: bool, claude: bool, protocol: str, enforcement: str
 ) -> dict[str, Any]:
     raw = verifier_payload()
     if not arm:
         _arm_off(raw)
     raw["policy"]["allow_cloud"] = cloud
     raw["claude"]["enabled"] = claude
-    raw["claude"]["escalation"]["roles"]["verification"]["enabled"] = esc_verification
     raw["verification"]["protocol"] = protocol
     raw["count_verification"]["enforcement"]["generation"] = enforcement
     return raw
@@ -326,22 +320,20 @@ def _gates_payload(
     arm=st.booleans(),
     cloud=st.booleans(),
     claude=st.booleans(),
-    esc_verification=st.booleans(),
     protocol=st.sampled_from(["observation_first_v1", "full_payload_v06"]),
     enforcement=st.sampled_from(["qualified_route", "verifier_status"]),
 )
 def test_property_a_claude_generation_verifier_loads_only_when_every_gate_holds(
-    arm: bool, cloud: bool, claude: bool, esc_verification: bool, protocol: str, enforcement: str
+    arm: bool, cloud: bool, claude: bool, protocol: str, enforcement: str
 ) -> None:
     expected = (
         arm
         and cloud
         and claude
-        and not esc_verification
         and protocol == "observation_first_v1"
         and enforcement == "qualified_route"
     )
-    raw = _gates_payload(arm, cloud, claude, esc_verification, protocol, enforcement)
+    raw = _gates_payload(arm, cloud, claude, protocol, enforcement)
     try:
         load(raw)
     except ValidationError:
@@ -648,13 +640,12 @@ async def test_the_stages_never_reach_the_qwen_verifier_when_claude_fails(
     assert record["calls_dispatched"] == 1 and record["calls_ok"] == 0
 
 
-async def accept(built: Any, *, allow_cloud: bool, escalation: bool = True) -> Any:
+async def accept(built: Any, *, allow_cloud: bool) -> Any:
     ctx = StageContext(
         job_id=JOB,
         submission=resolved_submission(PROMPT_TAGS, None, 1, GENERATOR, None, allow_cloud),
         deadline_monotonic=1e12,
         cancelled=lambda: False,
-        escalation=escalation,
     )
     return await built.accept(
         ctx,
@@ -663,23 +654,6 @@ async def accept(built: Any, *, allow_cloud: bool, escalation: bool = True) -> A
         references=(),
         cap_reasons=(),
     )
-
-
-@pytest.mark.asyncio
-async def test_the_arm_route_composes_no_second_cloud_call_even_with_an_escalation_factory(
-    project_tmp: Path,
-) -> None:
-    built, _, _ = stages()
-    source, store, _ = source_for(project_tmp, claude_reply(request_of()))
-    built._verifier_source = source
-    built._count_gate = PRIMARY_GATE
-    composed: list[int] = []
-    built._escalation_factory = lambda: composed.append(1)
-
-    result = await accept(built, allow_cloud=True)
-
-    assert composed == [] and result.best is not None
-    assert [row[0] for row in rows(store)] == [CLAUDE_PRIMARY_VERIFY_ROLE]
 
 
 @pytest.mark.asyncio
@@ -923,15 +897,23 @@ async def test_a_hand_built_claude_verdict_without_the_primary_mark_is_refused(
 
 
 def test_the_production_gate_follows_the_profile_provider() -> None:
+    # Decision 1011: a Claude verifier backend that the attesting list omits is refused at load
+    # (it can no longer load as a non-attesting verifier), so the gate only reads loadable rows.
+    unlisted = verifier_payload()
+    unlisted["verification"]["attesting_providers"] = ["local"]
+    with pytest.raises(ValueError, match="vlm_backend_attest_unlisted"):
+        load(unlisted)
     for provider, attesters, may_attest in (
         ("claude", ["local", "claude"], True),
-        ("claude", ["local"], False),
         ("local", ["local", "claude"], True),
     ):
         raw = verifier_payload()
         raw["verification"]["attesting_providers"] = attesters
         if provider == "local":
             raw["verification"].update(provider_id="local", model_id="qwen35-2b")
+            raw["vlm_role_backends"].update(
+                edit_verifier="local_vlm", generation_verifier="local_vlm"
+            )
         resolved: ResolvedRuntimeSettings = resolve_runtime_settings(load(raw), ROOT)
         gate = generation_count_gate(resolved)
         assert gate.verifier_may_attest is may_attest
@@ -1009,16 +991,13 @@ def test_the_arm_verification_role_takes_only_the_arm_label_and_no_repair(
     assert escalation_label_admitted(CLAUDE_PRIMARY_VERIFY_ROLE, "primary_vlm_route")
     assert controller.allows(CLAUDE_PRIMARY_VERIFY_ROLE)
     assert controller.repair_attempts(CLAUDE_PRIMARY_VERIFY_ROLE) == 0
-    assert controller.per_request(CLAUDE_PRIMARY_VERIFY_ROLE) is False
-    assert asyncio.run(controller.window_route("job-1", CLAUDE_PRIMARY_VERIFY_ROLE)) is None
 
 
 def test_the_role_without_the_arm_switch_is_not_admitted(project_tmp: Path) -> None:
     raw = arm_raw()
     raw["escalation"]["roles"]["merged_vlm_primary"]["enabled"] = False
     raw["escalation"]["primary_vlm_arm"] = dict.fromkeys(raw["escalation"]["primary_vlm_arm"])
-    raw["escalation"]["roles"]["merged_vlm"]["enabled"] = True
-    raw["escalation"]["triggers"]["per_request"]["enabled"] = True
+    raw["escalation"]["roles"]["count"]["enabled"] = True
     configured = ClaudeSettings.model_validate(raw)
     assert not configured.escalation.allows(CLAUDE_PRIMARY_VERIFY_ROLE)
     controller, _, _ = controller_for(project_tmp, configured=configured)
@@ -1150,6 +1129,8 @@ def overlay_payload(*, claude_verifier: bool = True) -> dict[str, Any]:
         raw = merged(raw, yaml.safe_load(ATTEST_OVERLAY.read_text(encoding="utf-8")))
         # The 439 window cannot grant sam_concept, so the stack runs method B off (G2k).
         raw = relative_unverified(raw)
+        bind_role_to_cloud(raw, "edit_verifier")
+        bind_role_to_cloud(raw, "generation_verifier")
     pipeline = raw["generation_pipeline"]
     pipeline["enabled"] = True
     pipeline["generators"]["flux2-klein"]["client"]["request"]["mode"] = "qualification"
@@ -1303,7 +1284,6 @@ def test_build_production_stages_follows_the_profile_verifier_provider(
     # bound qualification, which this stack (count_verification.use: qualify_only) has none of.
     assert cloud._count_gate.verifier_may_attest is True
     assert cloud._count_gate.qualification is None
-    assert cloud._escalation_factory is None  # no second cloud call beside the arm's
 
     local_resolved, local_ledger = composed(project_tmp, overlay_payload(claude_verifier=False))
     local = build_production_stages(
@@ -1312,7 +1292,6 @@ def test_build_production_stages_follows_the_profile_verifier_provider(
 
     assert isinstance(local._verifier_source, LocalGenerationVerifierSource)
     assert local._count_gate.verifier_may_attest is True
-    assert local._escalation_factory is not None
     assert local._verifier_source.new_record().as_record()["window_decision"] is None
     assert local._verifier_source._attesting_providers == ("local", "claude")
 
@@ -1383,8 +1362,9 @@ def test_the_correction_role_with_claude_api_and_no_arm_still_loads() -> None:
     )
     raw["claude"]["roles"]["verification"]["enabled"] = True
     raw["claude"]["escalation"]["roles"]["merged_vlm_primary"]["enabled"] = False
-    raw["claude"]["escalation"]["roles"]["merged_vlm"]["enabled"] = True
-    raw["claude"]["escalation"]["triggers"]["per_request"]["enabled"] = True
+    raw["claude"]["escalation"]["enabled"] = False
+    # With the arm off the merged VLM role binds the one local backend.
+    raw["vlm_role_backends"]["merged_vlm"] = "local_vlm"
     raw["claude"]["escalation"]["primary_vlm_arm"] = dict.fromkeys(
         raw["claude"]["escalation"]["primary_vlm_arm"]
     )

@@ -60,6 +60,7 @@ from image_correction.count_qualification import (
 from image_correction.paths import ProjectPaths
 from scripts import count_verifier_qualification as script
 from tests.support.field_readings import observe_count
+from tests.support.vlm_backend_profiles import bind_used_roles
 
 # The SAM member reports here are exactly-English sets (the pre-guard shape): the tests combine
 # member readings, not a translator.
@@ -88,10 +89,15 @@ def member_document(count_set: CountVerifierSet | None, route: str, **block: Any
             "max_calls_per_job": 1,
             "timeout_seconds": 60.0,
         }
+        # The 8 GB profile ships with every Claude role off (decision 1011); the count member
+        # needs the block enabled and its own count role.
+        document["claude"]["enabled"] = True
+        document["claude"]["escalation"]["enabled"] = True
         document["claude"]["escalation"]["roles"]["count"]["enabled"] = True
         document["verification"]["attesting_providers"] = ["local", "claude"]
     counting.update(block)
-    return document
+    # Decision 1011: the count role binds the Claude backend the count block names.
+    return bind_used_roles(document) if route == "claude" else document
 
 
 def vlm_report(

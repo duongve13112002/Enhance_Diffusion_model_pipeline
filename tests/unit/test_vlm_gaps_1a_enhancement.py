@@ -49,6 +49,7 @@ from image_correction.vlm_selection import identity_digest
 from tests.support.model_text import clear_reader, fixture_reading_job
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.tracked_configs import tracked_configs
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit import gemini_vlm_fixtures as fx
 from tests.unit.test_gemini_edit_profiles import edit_raw, load, refused, with_path
 from tests.unit.test_gemini_vlm_provider import (
@@ -83,7 +84,7 @@ ORIGINAL_SHA = hashlib.sha256(ORIGINAL.encode()).hexdigest()
 # --- the profile (B1, B2, B9, B10, B12) ---------------------------------------------------------
 
 
-def enh_raw(**updates: Any) -> dict[str, Any]:
+def enh_raw(bound: bool = True, **updates: Any) -> dict[str, Any]:
     """The edit-overlay profile with the ``prompt_enhancement`` stage granted and used."""
 
     raw = edit_raw()
@@ -101,7 +102,8 @@ def enh_raw(**updates: Any) -> dict[str, Any]:
         for part in parents:
             node = node[part]
         node[leaf] = value
-    return raw
+    # Decision 1011: the enhancer is one bound role (here the Gemini backend).
+    return bind_used_roles(raw) if bound else raw
 
 
 def test_a_gemini_enhancer_loads_from_the_profile() -> None:
@@ -167,7 +169,7 @@ def test_a_retired_spelling_is_named_and_a_claude_primary_is_named() -> None:
 
 
 def test_a_missing_provider_id_is_refused() -> None:
-    raw = enh_raw()
+    raw = enh_raw(bound=False)
     del raw["vlm"]["enhancement"]["provider_id"]
     refused(raw, "VLM selection must declare every setting explicitly")
 
@@ -227,10 +229,10 @@ def test_a_caller_prompt_check_counts_as_using_the_model() -> None:
     assert load(raw).vlm is not None
 
 
-def test_gemini_enhancement_excludes_claude_role() -> None:
+def test_gemini_enhancement_refuses_the_retired_claude_keys() -> None:
     raw = enh_raw()
-    raw["claude"]["escalation"]["roles"]["prompt_enhancement"]["enabled"] = True
-    refused(raw, "refused beside the claude.escalation prompt_enhancement role")
+    raw["claude"]["escalation"]["roles"]["prompt_enhancement"] = {"enabled": True}
+    refused(raw, "vlm_backend_fallback_refused")
     recheck = enh_raw()
     recheck["generation_pipeline"]["enhancement"]["claude_ledger_recheck"] = True
     with pytest.raises(ValidationError, match="claude_ledger_recheck"):
@@ -801,7 +803,6 @@ async def test_gemini_enhancement_with_references_on_a_text_only_window_is_the_p
         mode="vlm",
         verify_caller_supplied=False,
         ledger_check="strict",
-        claude_ledger_recheck=False,
         prompt_ids={
             family: sorted(ids)[0] for family, ids in GENERATION_ENHANCER_PROMPT_IDS.items()
         },

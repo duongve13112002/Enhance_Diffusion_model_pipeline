@@ -968,7 +968,7 @@ def check_runtime(settings: Any, profile: Profile, *, row_count: int) -> None:
     reader = fields.reviewed_second_reader
     if profile.provider_id == PROVIDER_LOCAL:
         arm_matches = (
-            tuple(planner.chain_kinds) == ("local_vlm",)
+            planner.planner_provider_id == PROVIDER_LOCAL
             and planner.local_attempts == profile.planner_attempts
             and settings.policy.allow_cloud is False
             and profile.claude_window is None
@@ -992,7 +992,7 @@ def check_runtime(settings: Any, profile: Profile, *, row_count: int) -> None:
         # No split/re-judge call exists in the harness: any repair budget above 0 would be a
         # pipeline this measurement did not run (and a Claude window it did not size).
         or fields.mixed_span_repair_max_calls != 0
-        # (A Gemini fallback needs a gemini chain member, which the chain checks refuse.)
+        # (A Gemini planner needs a gemini planner backend, which the arm checks refuse.)
         # Composing the runtime always opens the Gemini call ledger (requirement_runtime.py);
         # it must be this run's own pre-registered file, never a shared ledger.
         or os.path.normpath(planner.gemini_call_ledger_path)
@@ -1012,7 +1012,7 @@ def claude_arm_matches(settings: Any, profile: Profile, *, row_count: int) -> bo
         return False
     ledger, roles, limits = claude.ledger, claude.roles, claude.ledger.role_limits
     return (
-        tuple(settings.requirement_planner.chain_kinds) == ("claude",)
+        settings.requirement_planner.planner_provider_id == "claude"
         and settings.policy.allow_cloud is True
         and claude.enabled is True
         and claude.model_id == profile.model_id
@@ -1021,7 +1021,6 @@ def claude_arm_matches(settings: Any, profile: Profile, *, row_count: int) -> bo
         and roles.planner_primary.enabled is True
         and roles.planner_primary.repair_attempts == profile.planner_attempts - 1
         and roles.planner_primary.max_fresh_attempts_after_unusable_reply == 0
-        and roles.planner_fallback.enabled is False
         and roles.audit.enabled is False
         and roles.verification.enabled is False
         and roles.reader.enabled is True

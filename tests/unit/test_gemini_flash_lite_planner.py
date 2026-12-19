@@ -47,7 +47,7 @@ from tests.config_factories import (
     make_requirement_planner_service,
 )
 from tests.sqlite_support import TEST_SQLITE_POLICY
-from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
+from tests.unit.test_requirement_planner import invocation, valid_payload
 
 DUMMY_KEY = "unit-test-planner-key-never-sent"
 
@@ -220,28 +220,25 @@ def provider(
             actual_loader,  # type: ignore[arg-type]
             provider_descriptor or descriptor(),
             client_factory=factory,
-            position="fallback",
+            position="primary",
         ),
         factory,
         actual_loader,
     )
 
 
-def fallback_prompt() -> tuple[Any, Any]:
+def planner_prompt() -> tuple[Any, Any]:
     work = invocation("flash-lite-transport")
     return work, render_requirement_planner_prompt(
         work,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=True,
     )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("position", "refused"),
-    [("fallback", PlannerAttemptKind.NORMAL), ("primary", PlannerAttemptKind.FALLBACK)],
-)
+@pytest.mark.parametrize(("position", "refused"), [("primary", PlannerAttemptKind.FALLBACK)])
 async def test_the_adapter_refuses_an_attempt_its_position_does_not_issue(
     position: str, refused: PlannerAttemptKind
 ) -> None:
@@ -256,7 +253,7 @@ async def test_the_adapter_refuses_an_attempt_its_position_does_not_issue(
         client_factory=factory,
         position=position,  # type: ignore[arg-type]
     )
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     with pytest.raises(ValueError, match=f"does not accept {refused.value} as {position}"):
         await transport.complete(invocation=work, prompt=prompt, attempt=refused)
     assert loader.calls == 0 and factory.clients == []
@@ -275,7 +272,7 @@ def test_installed_sdk_surface_and_single_attempt_policy_match_transport() -> No
 async def test_the_profile_trust_env_reaches_both_transport_argument_dictionaries(
     value: bool,
 ) -> None:
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     transport, factory, _ = provider(
         FakeModels(response()),
         settings=make_gemini_planner_settings(
@@ -283,7 +280,7 @@ async def test_the_profile_trust_env_reaches_both_transport_argument_dictionarie
         ),
     )
 
-    await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK)
+    await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
 
     (options,) = factory.http_options
     assert options.client_args == {"follow_redirects": False, "trust_env": value}
@@ -292,13 +289,13 @@ async def test_the_profile_trust_env_reaches_both_transport_argument_dictionarie
 
 @pytest.mark.asyncio
 async def test_async_generate_content_uses_inline_source_schema_system_text_and_cleanup() -> None:
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     transport, factory, loader = provider(FakeModels(response()))
 
     completion = await transport.complete(
         invocation=work,
         prompt=prompt,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
     )
 
     assert completion.content == '{"contract_version":"1"}'
@@ -332,7 +329,7 @@ async def test_async_generate_content_uses_inline_source_schema_system_text_and_
 
 @pytest.mark.asyncio
 async def test_configured_max_output_tokens_reaches_generate_content_config() -> None:
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     models = FakeModels(response())
     transport, _, _ = provider(
         models,
@@ -341,7 +338,7 @@ async def test_configured_max_output_tokens_reaches_generate_content_config() ->
         ),
     )
 
-    await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK)
+    await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
 
     assert models.calls[0]["config"].max_output_tokens == 3072
 
@@ -373,14 +370,14 @@ def test_max_output_tokens_is_a_positive_strict_integer(bad: object) -> None:
 async def test_gemini_modes_keep_local_wire_prompt_and_separate_provider_projection(
     mode: Literal["provider_json_schema", "prompt_only"],
 ) -> None:
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     models = FakeModels(response())
     transport, _, _ = provider(
         models,
         settings=make_gemini_planner_settings(response_format_mode=mode, max_output_tokens=8192),
     )
 
-    await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK)
+    await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
 
     user_payload = json.loads(prompt.user_text)
     assert user_payload["output_schema"] == prompt.response_schema
@@ -399,7 +396,7 @@ async def test_gemini_modes_keep_local_wire_prompt_and_separate_provider_project
 async def test_cleanup_is_cancelled_at_absolute_planner_deadline(
     response_format_mode: Literal["provider_json_schema", "prompt_only"],
 ) -> None:
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     models = FakeModels(response())
     cleanup_cancelled = asyncio.Event()
 
@@ -428,7 +425,7 @@ async def test_cleanup_is_cancelled_at_absolute_planner_deadline(
         FakeSecretLoader(),  # type: ignore[arg-type]
         descriptor(),
         client_factory=factory,
-        position="fallback",
+        position="primary",
     )
     loop = asyncio.get_running_loop()
     deadline = loop.time() + 0.03
@@ -437,7 +434,7 @@ async def test_cleanup_is_cancelled_at_absolute_planner_deadline(
         await transport.complete(
             invocation=work,
             prompt=prompt,
-            attempt=PlannerAttemptKind.FALLBACK,
+            attempt=PlannerAttemptKind.NORMAL,
             deadline=deadline,
             work_deadline=loop.time() + 0.01,
         )
@@ -479,13 +476,13 @@ def _closing_transport(
         FakeSecretLoader(),  # type: ignore[arg-type]
         descriptor(),
         client_factory=factory,
-        position="fallback",
+        position="primary",
     )
 
 
 @pytest.mark.asyncio
 async def test_client_close_still_runs_when_the_cleanup_budget_is_already_spent() -> None:
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     client = _SuspendingClient(FakeModels(response()))
     transport = _closing_transport(client)
     loop = asyncio.get_running_loop()
@@ -495,7 +492,7 @@ async def test_client_close_still_runs_when_the_cleanup_budget_is_already_spent(
             transport.complete(
                 invocation=work,
                 prompt=prompt,
-                attempt=PlannerAttemptKind.FALLBACK,
+                attempt=PlannerAttemptKind.NORMAL,
                 deadline=loop.time() - 1.0,
                 work_deadline=loop.time() + 5.0,
             ),
@@ -509,7 +506,7 @@ async def test_client_close_still_runs_when_the_cleanup_budget_is_already_spent(
 
 @pytest.mark.asyncio
 async def test_outer_cancellation_during_client_close_is_not_swallowed() -> None:
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     client = _SuspendingClient(FakeModels(response()))
     transport = _closing_transport(client)
     loop = asyncio.get_running_loop()
@@ -517,7 +514,7 @@ async def test_outer_cancellation_during_client_close_is_not_swallowed() -> None
         transport.complete(
             invocation=work,
             prompt=prompt,
-            attempt=PlannerAttemptKind.FALLBACK,
+            attempt=PlannerAttemptKind.NORMAL,
             deadline=loop.time() + 30.0,
             work_deadline=loop.time() + 5.0,
         )
@@ -611,7 +608,7 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
             ),
         )
 
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     planner = GeminiFlashLitePlannerProvider(
         make_gemini_planner_settings(
             sampling_temperature=sampling_temperature,
@@ -621,13 +618,13 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
         FakeSecretLoader(),  # type: ignore[arg-type]
         descriptor(),
         client_factory=factory,  # type: ignore[arg-type],
-        position="fallback",
+        position="primary",
     )
 
     completion = await planner.complete(
         invocation=work,
         prompt=prompt,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
     )
 
     assert completion.content
@@ -805,7 +802,7 @@ async def test_http_failures_are_bounded_and_redacted(
     caplog: pytest.LogCaptureFixture,
     response_format_mode: Literal["provider_json_schema", "prompt_only"],
 ) -> None:
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     error = genai_errors.APIError(status_code, {"message": DUMMY_KEY, "status": "SECRET"})
     transport, factory, _ = provider(
         FakeModels(response(), failure=error),
@@ -815,9 +812,7 @@ async def test_http_failures_are_bounded_and_redacted(
     )
 
     with pytest.raises(PlannerProviderError) as captured:
-        await transport.complete(
-            invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK
-        )
+        await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
 
     assert captured.value.outcome is outcome
     assert captured.value.retry_safe is (status_code == 429)
@@ -847,13 +842,11 @@ async def test_structured_schema_field_is_logged_without_raw_provider_body(
             ],
         }
     }
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     error = genai_errors.APIError(400, body)
     transport, _, _ = provider(FakeModels(response(), failure=error))
     with pytest.raises(PlannerProviderError):
-        await transport.complete(
-            invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK
-        )
+        await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
     assert f"http_status=400 schema_field={safe_path}" in caplog.text
     assert DUMMY_KEY not in caplog.text
 
@@ -957,12 +950,10 @@ async def test_http_400_unknown_field_message_is_classified_without_raw_text(
         + "'generation_config.response_schema': Cannot find field."
     )
     error = genai_errors.APIError(400, {"message": raw_message, "status": "INVALID_ARGUMENT"})
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     transport, _, _ = provider(FakeModels(response(), failure=error))
     with pytest.raises(PlannerProviderError):
-        await transport.complete(
-            invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK
-        )
+        await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
     assert "rejection_kind=unavailable" in caplog.text
     assert DUMMY_KEY not in caplog.text
 
@@ -983,7 +974,7 @@ async def test_timeout_and_connection_failures_are_redacted(
     caplog: pytest.LogCaptureFixture,
     response_format_mode: Literal["provider_json_schema", "prompt_only"],
 ) -> None:
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     transport, factory, _ = provider(
         FakeModels(response(), failure=failure),
         settings=make_gemini_planner_settings(
@@ -992,9 +983,7 @@ async def test_timeout_and_connection_failures_are_redacted(
     )
 
     with pytest.raises(PlannerProviderError) as captured:
-        await transport.complete(
-            invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK
-        )
+        await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
 
     assert captured.value.outcome is outcome
     assert DUMMY_KEY not in repr(captured.value)
@@ -1026,7 +1015,7 @@ async def test_invalid_response_is_provider_failure_and_client_is_closed(
     bad_response: FakeResponse,
     response_format_mode: Literal["provider_json_schema", "prompt_only"],
 ) -> None:
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     transport, factory, _ = provider(
         FakeModels(bad_response),
         settings=make_gemini_planner_settings(
@@ -1035,9 +1024,7 @@ async def test_invalid_response_is_provider_failure_and_client_is_closed(
     )
 
     with pytest.raises(PlannerProviderError) as captured:
-        await transport.complete(
-            invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK
-        )
+        await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
 
     assert captured.value.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
     assert all(client.closed and client.aio.closed for client in factory.clients)
@@ -1045,14 +1032,12 @@ async def test_invalid_response_is_provider_failure_and_client_is_closed(
 
 @pytest.mark.asyncio
 async def test_safety_block_never_promotes_a_completion() -> None:
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     blocked = FakeResponse(candidates=[], prompt_feedback=FakeFeedback(block_reason="SAFETY"))
     transport, _, _ = provider(FakeModels(blocked))
 
     with pytest.raises(PlannerProviderError) as captured:
-        await transport.complete(
-            invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK
-        )
+        await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
 
     assert captured.value.outcome is PlannerAttemptOutcome.SAFETY_BLOCKED
 
@@ -1061,7 +1046,7 @@ async def test_safety_block_never_promotes_a_completion() -> None:
 async def test_invalid_source_media_or_secret_error_stops_before_transport(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     invalid_media = work.model_copy(
         update={"source_image": work.source_image.model_copy(update={"media_type": "image/gif"})}
     )
@@ -1071,7 +1056,7 @@ async def test_invalid_source_media_or_secret_error_stops_before_transport(
         await transport.complete(
             invocation=invalid_media,
             prompt=prompt,
-            attempt=PlannerAttemptKind.FALLBACK,
+            attempt=PlannerAttemptKind.NORMAL,
         )
     assert loader.calls == 0 and factory.models.calls == []
 
@@ -1081,7 +1066,7 @@ async def test_invalid_source_media_or_secret_error_stops_before_transport(
         await transport.complete(
             invocation=work,
             prompt=prompt,
-            attempt=PlannerAttemptKind.FALLBACK,
+            attempt=PlannerAttemptKind.NORMAL,
         )
     assert captured.value.outcome is PlannerAttemptOutcome.PROVIDER_FAILURE
     assert DUMMY_KEY not in repr(captured.value)
@@ -1106,7 +1091,7 @@ def test_provider_model_and_fallback_binding_are_strict() -> None:
             ),
             FakeSecretLoader(),  # type: ignore[arg-type]
             descriptor(model_id="other-model"),
-            position="fallback",
+            position="primary",
         )
     wrong_descriptor = descriptor().model_copy(update={"provider_kind": PlannerProviderKind.LOCAL})
     with pytest.raises(ValueError, match="provider kind"):
@@ -1116,7 +1101,7 @@ def test_provider_model_and_fallback_binding_are_strict() -> None:
             ),
             FakeSecretLoader(),  # type: ignore[arg-type]
             wrong_descriptor,
-            position="fallback",
+            position="primary",
         )
 
 
@@ -1124,7 +1109,7 @@ def test_provider_model_and_fallback_binding_are_strict() -> None:
 async def test_raw_transport_only_accepts_fallback_and_is_ledger_wrappable(
     project_tmp: Any,
 ) -> None:
-    work, prompt = fallback_prompt()
+    work, prompt = planner_prompt()
     raw, factory, loader = provider(FakeModels(response()))
     from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
 
@@ -1139,19 +1124,19 @@ async def test_raw_transport_only_accepts_fallback_and_is_ledger_wrappable(
     wrapped = GeminiLedgerPlannerProvider(
         provider=raw,
         call_ledger=ledger,
-        position="fallback",
+        position="primary",
     )
     completion = await wrapped.complete(
         invocation=work,
         prompt=prompt,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
     )
     assert completion.provider_id == raw.descriptor.provider_id
     assert await ledger.used(GeminiCallRole.PLANNER) == 1
     assert loader.calls == 1 and len(factory.models.calls) == 1
 
-    with pytest.raises(ValueError, match="fallback"):
-        await raw.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
+    with pytest.raises(ValueError, match="does not accept fallback"):
+        await raw.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK)
 
 
 @pytest.mark.asyncio
@@ -1171,7 +1156,6 @@ async def test_prompt_only_response_keeps_strict_planner_review_gate(
 ) -> None:
     from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
 
-    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [valid_payload(bad_source=True)] * 2)
     raw, factory, _ = provider(
         FakeModels(response(bad_content)),
         settings=make_gemini_planner_settings(
@@ -1188,18 +1172,16 @@ async def test_prompt_only_response_keeps_strict_planner_review_gate(
     )
     service = make_requirement_planner_service(
         include_source_image=False,
-        qwen=qwen,
-        fallback=GeminiLedgerPlannerProvider(provider=raw, call_ledger=ledger, position="fallback"),
-        fallback_enabled=True,
+        primary=GeminiLedgerPlannerProvider(provider=raw, call_ledger=ledger, position="primary"),
         primary_repair_attempts=0,
         max_attempts=4,
     )
 
     result = await service.plan(invocation("prompt-only-review", allow_cloud=True))
 
+    # Decision 1011: the one backend answers once; a bad reply ends in review, never another call.
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
-    assert result.fallback_used
-    assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    assert not result.fallback_used
     assert len(factory.models.calls) == 1
     assert await ledger.used(GeminiCallRole.PLANNER) == 1
     assert all(client.closed and client.aio.closed for client in factory.clients)
@@ -1210,13 +1192,13 @@ async def test_prompt_only_extraction_sends_no_source_image_part() -> None:
     work = invocation("flash-lite-text-only")
     prompt = render_requirement_planner_prompt(
         work,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=False,
     )
     transport, factory, _loader = provider(FakeModels(response()))
 
-    await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK)
+    await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
 
     content = factory.models.calls[0]["contents"]
     assert content.parts is not None and len(content.parts) == 1

@@ -42,7 +42,6 @@ from image_correction.generation_pipeline import (
 )
 from image_correction.generation_pipeline_runtime import ProductionGenerationStages
 from image_correction.prompt_enhancement import (
-    _LOCAL_MODEL_FAILURE_REASONS,
     ENHANCEMENT_OVERRUN_REASONS,
     ENHANCEMENT_TIMING_SINK,
     ENHANCER_SHUTDOWN_TIMEOUT,
@@ -206,20 +205,6 @@ def test_the_window_plus_cleanup_must_fit_the_stage_deadline() -> None:
     raw["vlm"]["enhancement"]["timeout_seconds"] = 576.0
     with pytest.raises(ValueError, match=r"must fit generation_pipeline\.deadlines"):
         RuntimeSettings.model_validate(raw)
-
-
-def test_an_enabled_claude_enhancement_window_must_fit_too() -> None:
-    raw = vlm_payload()
-    raw["policy"]["allow_cloud"] = True
-    raw["claude"]["enabled"] = True
-    raw["claude"]["escalation"]["enabled"] = True
-    raw["claude"]["escalation"]["roles"]["prompt_enhancement"]["enabled"] = True
-    raw["claude"]["escalation"]["triggers"]["per_request"]["enabled"] = True
-    # 300 + 25 + a second 300 s Claude window exceeds the 600 s stage.
-    with pytest.raises(ValueError, match="Claude escalation window"):
-        RuntimeSettings.model_validate(raw)
-    raw["generation_pipeline"]["deadlines"]["enhancement_seconds"] = 700
-    assert RuntimeSettings.model_validate(raw).claude is not None
 
 
 # --- root cause: one 60 s-style window covered the cold start and both calls ----------------
@@ -1143,33 +1128,6 @@ SWEEP = [
 ]
 
 
-@pytest.mark.parametrize(("arrange", "reason", "timer", "counted"), SWEEP)
-@pytest.mark.asyncio
-async def test_only_a_model_failure_is_recorded_and_escalated(
-    arrange: Any, reason: str, timer: str, counted: bool
-) -> None:
-    harness = GenHarness(collar_script())
-    harness.enhancer.settings = enhancement_settings(call_timeout_seconds=0.2, timeout_seconds=0.4)
-    harness.enhancer._cleanup_seconds = 0.05
-    spy = escalating(harness)
-    arrange(harness)
-    result = await harness.run()
-    assert result.enhanced_prompt is None and result.lineage["reason"] == reason
-    assert result.lineage["timing"]["timer_fired"] == timer
-    assert spy.recorded == ([True] if counted else [])
-    assert spy.paid_calls == (1 if counted else 0)
-    # The cap set (read by the runtime) holds exactly the overrun reasons, counted or not.
-    assert (reason in ENHANCEMENT_OVERRUN_REASONS) == (reason in OVERRUN_EXPECTED)
-
-
-def test_the_infrastructure_reasons_are_overruns_but_never_model_failures() -> None:
-    infrastructure = {ENHANCER_STARTUP_TIMEOUT, ENHANCER_SHUTDOWN_TIMEOUT}
-    assert infrastructure <= ENHANCEMENT_OVERRUN_REASONS
-    assert not infrastructure & _LOCAL_MODEL_FAILURE_REASONS
-    assert {"timeout", "refused_deadline_exceeded"} <= _LOCAL_MODEL_FAILURE_REASONS
-    assert ENHANCEMENT_OVERRUN_REASONS == OVERRUN_EXPECTED
-
-
 @pytest.mark.asyncio
 async def test_a_cancelled_attempt_is_never_recorded_as_a_model_failure() -> None:
     harness = GenHarness(collar_script())
@@ -1179,15 +1137,6 @@ async def test_a_cancelled_attempt_is_never_recorded_as_a_model_failure() -> Non
         async with asyncio.timeout(0.05):
             await harness.run()
     assert spy.recorded == [] and spy.paid_calls == 0
-
-
-@pytest.mark.asyncio
-async def test_a_successful_attempt_after_a_slow_start_is_recorded_as_a_success() -> None:
-    harness = cold_start_harness(0.1, 0.05, timeout_seconds=1.0)
-    spy = escalating(harness)
-    result = await harness.run()
-    assert result.enhanced_prompt == COLLAR_TEXT
-    assert spy.recorded == [False] and spy.paid_calls == 0
 
 
 # --- F2: the gate survives a waiter cancelled in the tick of a release ----------------------
@@ -1280,40 +1229,6 @@ def test_a_committed_profile_with_the_vlm_enhancement_on_refuses_a_short_window(
         RuntimeSettings.model_validate(raw)
 
 
-@pytest.mark.asyncio
-async def test_a_work_deadline_timeout_keeps_its_reason_when_the_teardown_hangs_too() -> None:
-    # The model ran out of time first (a model failure); the later teardown overrun does not
-    # rewrite that into an infrastructure reason.
-    harness = GenHarness(collar_script())
-    harness.enhancer.settings = enhancement_settings(call_timeout_seconds=0.2, timeout_seconds=0.4)
-    harness.enhancer._cleanup_seconds = 0.05
-    spy = escalating(harness)
-    hanging_call(harness)
-    hanging_teardown(harness)
-    result = await harness.run()
-    assert result.lineage["reason"] == "timeout"
-    assert result.lineage["timing"]["timer_fired"] == "work_deadline"
-    assert spy.recorded == [True] and spy.paid_calls == 1
-
-
-@pytest.mark.asyncio
-async def test_a_work_deadline_timeout_keeps_its_label_when_the_cleanup_overruns_its_reserve() -> (
-    None
-):
-    harness = GenHarness(collar_script())
-    # Wide margins: with 0.2/0.4 s a loaded Windows runner let the outer window lapse
-    # during the cleanup, so the shutdown timer fired instead of the work deadline.
-    harness.enhancer.settings = enhancement_settings(call_timeout_seconds=0.5, timeout_seconds=3.0)
-    harness.enhancer._cleanup_seconds = 0.05
-    spy = escalating(harness)
-    hanging_call(harness)
-    cleanup_overrun(harness)
-    result = await harness.run()
-    assert result.lineage["reason"] == "timeout"
-    assert result.lineage["timing"]["timer_fired"] == "work_deadline"
-    assert spy.recorded == [True] and spy.paid_calls == 1
-
-
 # R3-CI-FIX6: the work and the shutdown deadline are only the cleanup reserve apart; one stall
 # of the event loop longer than both makes the two timers due in the same loop iteration.
 STALL_START_SECONDS = 0.05
@@ -1345,35 +1260,6 @@ def stall_the_loop(harness: GenHarness, where: str) -> None:
                     await asyncio.sleep(30)
 
     harness.enhancer._context = stalled
-
-
-@pytest.mark.parametrize(
-    ("where", "reason", "timer", "counted"),
-    [
-        ("calls", "timeout", "work_deadline", True),
-        ("start", ENHANCER_STARTUP_TIMEOUT, "shutdown_deadline", False),
-        ("teardown", ENHANCER_SHUTDOWN_TIMEOUT, "shutdown_deadline", False),
-        ("teardown_after_failure", ENHANCER_SHUTDOWN_TIMEOUT, "shutdown_deadline", False),
-    ],
-)
-@pytest.mark.asyncio
-async def test_a_loop_stall_past_both_deadlines_keeps_the_first_deadline_that_ran_out(
-    where: str, reason: str, timer: str, counted: bool
-) -> None:
-    harness = GenHarness(collar_script())
-    harness.enhancer.settings = enhancement_settings(call_timeout_seconds=0.2, timeout_seconds=0.4)
-    harness.enhancer._cleanup_seconds = 0.05
-    spy = escalating(harness)
-    if where == "calls":
-        hanging_call(harness)
-    if where == "teardown_after_failure":
-        harness.script[REWRITE_STAGE] = [QwenClientError("model_mismatch", "identity refused")]
-    stall_the_loop(harness, where)
-    result = await harness.run()
-    assert result.enhanced_prompt is None and result.lineage["reason"] == reason
-    assert result.lineage["timing"]["timer_fired"] == timer
-    assert spy.recorded == ([True] if counted else [])
-    assert spy.paid_calls == (1 if counted else 0)
 
 
 # --- N1: the shared startup budget is on inside the enhancer's start and off after it --------

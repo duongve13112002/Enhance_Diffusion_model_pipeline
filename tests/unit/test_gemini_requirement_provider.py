@@ -50,12 +50,12 @@ async def test_planner_wrapper_drains_settlement_before_repeated_cancellation(
     monkeypatch.setattr(ledger, "_settle_sync", delayed_settle)
     delegate = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
     provider = GeminiLedgerPlannerProvider(
-        provider=delegate, call_ledger=ledger, position="fallback"
+        provider=delegate, call_ledger=ledger, position="primary"
     )
     work = invocation("wrapper-cancelled-settlement")
     prompt = render_requirement_planner_prompt(
         work,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=True,
     )
@@ -63,7 +63,7 @@ async def test_planner_wrapper_drains_settlement_before_repeated_cancellation(
         provider.complete(
             invocation=work,
             prompt=prompt,
-            attempt=PlannerAttemptKind.FALLBACK,
+            attempt=PlannerAttemptKind.NORMAL,
         )
     )
     assert await asyncio.to_thread(settlement_started.wait, 1.0)
@@ -78,13 +78,13 @@ async def test_planner_wrapper_drains_settlement_before_repeated_cancellation(
         await task
     replay = await ledger.reserve(
         GeminiCallRole.PLANNER,
-        "wrapper-cancelled-settlement:requirement-planner-fallback",
+        "wrapper-cancelled-settlement:requirement-planner-primary-normal",
     )
     assert replay.state == "completed"
 
 
 @pytest.mark.asyncio
-async def test_gemini_fallback_claims_and_settles_shared_planner_ledger(
+async def test_gemini_planner_claims_and_settles_shared_planner_ledger(
     project_tmp: Path,
 ) -> None:
     ledger = GeminiCallLedger(
@@ -97,12 +97,12 @@ async def test_gemini_fallback_claims_and_settles_shared_planner_ledger(
     )
     delegate = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
     provider = GeminiLedgerPlannerProvider(
-        provider=delegate, call_ledger=ledger, position="fallback"
+        provider=delegate, call_ledger=ledger, position="primary"
     )
     work = invocation("budgeted-planner")
     prompt = render_requirement_planner_prompt(
         work,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=True,
     )
@@ -110,10 +110,10 @@ async def test_gemini_fallback_claims_and_settles_shared_planner_ledger(
     result = await provider.complete(
         invocation=work,
         prompt=prompt,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
     )
 
-    assert result.provider_id == "gemini-fallback"
+    assert result.provider_id == "gemini-planner"
     assert await ledger.used(GeminiCallRole.PLANNER) == 1
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
 
@@ -121,10 +121,10 @@ async def test_gemini_fallback_claims_and_settles_shared_planner_ledger(
         await provider.complete(
             invocation=work,
             prompt=prompt,
-            attempt=PlannerAttemptKind.FALLBACK,
+            attempt=PlannerAttemptKind.NORMAL,
         )
     assert captured.value.outcome is PlannerAttemptOutcome.PROVIDER_FAILURE
-    assert delegate.calls == [PlannerAttemptKind.FALLBACK]
+    assert delegate.calls == [PlannerAttemptKind.NORMAL]
 
 
 @pytest.mark.asyncio
@@ -144,12 +144,12 @@ async def test_gemini_planner_failure_is_settled_without_a_second_transport(
         [PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)],
     )
     provider = GeminiLedgerPlannerProvider(
-        provider=delegate, call_ledger=ledger, position="fallback"
+        provider=delegate, call_ledger=ledger, position="primary"
     )
     work = invocation("timed-out-planner")
     prompt = render_requirement_planner_prompt(
         work,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=True,
     )
@@ -158,7 +158,7 @@ async def test_gemini_planner_failure_is_settled_without_a_second_transport(
         await provider.complete(
             invocation=work,
             prompt=prompt,
-            attempt=PlannerAttemptKind.FALLBACK,
+            attempt=PlannerAttemptKind.NORMAL,
         )
     assert captured.value.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED
     assert await ledger.used(GeminiCallRole.PLANNER) == 1
@@ -192,12 +192,12 @@ async def test_gemini_planner_retries_only_explicit_safe_provider_failures(
         call_ledger=ledger,
         max_safe_transport_attempts=3,
         timeout_seconds=30.0,
-        position="fallback",
+        position="primary",
     )
     work = invocation("safe-planner-retry")
     prompt = render_requirement_planner_prompt(
         work,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=True,
     )
@@ -205,15 +205,15 @@ async def test_gemini_planner_retries_only_explicit_safe_provider_failures(
     result = await provider.complete(
         invocation=work,
         prompt=prompt,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
     )
     reservation = await ledger.reserve(
         GeminiCallRole.PLANNER,
-        "safe-planner-retry:requirement-planner-fallback",
+        "safe-planner-retry:requirement-planner-primary-normal",
     )
 
-    assert result.provider_id == "gemini-fallback"
-    assert delegate.calls == [PlannerAttemptKind.FALLBACK, PlannerAttemptKind.FALLBACK]
+    assert result.provider_id == "gemini-planner"
+    assert delegate.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.NORMAL]
     assert await ledger.attempts_used(reservation) == 2
 
 
@@ -244,12 +244,12 @@ async def test_planner_retry_skips_wait_at_paid_cap(
         call_ledger=ledger,
         max_safe_transport_attempts=2,
         timeout_seconds=30.0,
-        position="fallback",
+        position="primary",
     )
     work = invocation("paid-cap")
     prompt = render_requirement_planner_prompt(
         work,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=True,
     )
@@ -261,9 +261,9 @@ async def test_planner_retry_skips_wait_at_paid_cap(
 
     monkeypatch.setattr("image_correction.gemini_requirement_provider.wait_for_gemini_retry", wait)
     with pytest.raises(PlannerProviderError) as error:
-        await provider.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK)
+        await provider.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
     assert error.value.outcome is PlannerAttemptOutcome.RATE_LIMITED
-    assert delegate.calls == [PlannerAttemptKind.FALLBACK]
+    assert delegate.calls == [PlannerAttemptKind.NORMAL]
     assert await ledger.used(GeminiCallRole.PLANNER) == 1
     assert waits == []
 
@@ -283,12 +283,12 @@ async def test_planner_does_not_enter_provider_when_claim_exhausts_deadline(
     deadline_error = PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
     delegate = ScriptedProvider(PlannerProviderKind.GEMINI, [deadline_error])
     provider = GeminiLedgerPlannerProvider(
-        provider=delegate, call_ledger=ledger, position="fallback"
+        provider=delegate, call_ledger=ledger, position="primary"
     )
     work = invocation("post-claim-deadline")
     prompt = render_requirement_planner_prompt(
         work,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=True,
     )
@@ -309,7 +309,7 @@ async def test_planner_does_not_enter_provider_when_claim_exhausts_deadline(
         await provider.complete(
             invocation=work,
             prompt=prompt,
-            attempt=PlannerAttemptKind.FALLBACK,
+            attempt=PlannerAttemptKind.NORMAL,
             work_deadline=loop.time() + 60.0,
         )
     assert delegate.calls == [], "provider entered after the claim deadline"
@@ -344,12 +344,12 @@ async def test_gemini_planner_does_not_retry_ambiguous_deadline(
         provider=delegate,
         call_ledger=ledger,
         max_safe_transport_attempts=3,
-        position="fallback",
+        position="primary",
     )
     work = invocation("ambiguous-planner")
     prompt = render_requirement_planner_prompt(
         work,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=True,
     )
@@ -358,13 +358,13 @@ async def test_gemini_planner_does_not_retry_ambiguous_deadline(
         await provider.complete(
             invocation=work,
             prompt=prompt,
-            attempt=PlannerAttemptKind.FALLBACK,
+            attempt=PlannerAttemptKind.NORMAL,
         )
     reservation = await ledger.reserve(
         GeminiCallRole.PLANNER,
-        "ambiguous-planner:requirement-planner-fallback",
+        "ambiguous-planner:requirement-planner-primary-normal",
     )
-    assert delegate.calls == [PlannerAttemptKind.FALLBACK]
+    assert delegate.calls == [PlannerAttemptKind.NORMAL]
     assert await ledger.attempts_used(reservation) == 1
 
 
@@ -394,12 +394,12 @@ async def test_gemini_planner_ignores_retry_safe_flag_for_provider_failure(
         provider=delegate,
         call_ledger=ledger,
         max_safe_transport_attempts=3,
-        position="fallback",
+        position="primary",
     )
     work = invocation("provider-failure-planner")
     prompt = render_requirement_planner_prompt(
         work,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=True,
     )
@@ -408,19 +408,19 @@ async def test_gemini_planner_ignores_retry_safe_flag_for_provider_failure(
         await provider.complete(
             invocation=work,
             prompt=prompt,
-            attempt=PlannerAttemptKind.FALLBACK,
+            attempt=PlannerAttemptKind.NORMAL,
         )
     reservation = await ledger.reserve(
         GeminiCallRole.PLANNER,
-        "provider-failure-planner:requirement-planner-fallback",
+        "provider-failure-planner:requirement-planner-primary-normal",
     )
     assert captured.value.outcome is PlannerAttemptOutcome.PROVIDER_FAILURE
-    assert delegate.calls == [PlannerAttemptKind.FALLBACK]
+    assert delegate.calls == [PlannerAttemptKind.NORMAL]
     assert await ledger.attempts_used(reservation) == 1
 
 
 @pytest.mark.asyncio
-async def test_gemini_accounting_adapter_rejects_non_fallback_attempt(
+async def test_gemini_accounting_adapter_rejects_the_retired_fallback_attempt_and_position(
     project_tmp: Path,
 ) -> None:
     ledger = GeminiCallLedger(
@@ -435,9 +435,9 @@ async def test_gemini_accounting_adapter_rejects_non_fallback_attempt(
     provider = GeminiLedgerPlannerProvider(
         provider=delegate,
         call_ledger=ledger,
-        position="fallback",
+        position="primary",
     )
-    work = invocation("invalid-non-fallback")
+    work = invocation("invalid-retired-fallback")
     prompt = render_requirement_planner_prompt(
         work,
         attempt=PlannerAttemptKind.NORMAL,
@@ -445,14 +445,20 @@ async def test_gemini_accounting_adapter_rejects_non_fallback_attempt(
         include_source_image=True,
     )
 
-    with pytest.raises(ValueError, match="fallback"):
+    with pytest.raises(ValueError, match="does not accept fallback"):
         await provider.complete(
             invocation=work,
             prompt=prompt,
-            attempt=PlannerAttemptKind.NORMAL,
+            attempt=PlannerAttemptKind.FALLBACK,
         )
     assert delegate.calls == []
     assert await ledger.used(GeminiCallRole.PLANNER) == 0
+    with pytest.raises(ValueError, match="position must be primary"):
+        GeminiLedgerPlannerProvider(
+            provider=delegate,
+            call_ledger=ledger,
+            position="fallback",  # type: ignore[arg-type]
+        )
 
 
 def test_gemini_accounting_adapter_rejects_wrong_provider_kind(project_tmp: Path) -> None:
@@ -468,7 +474,7 @@ def test_gemini_accounting_adapter_rejects_wrong_provider_kind(project_tmp: Path
                 planner_limit=6,
                 busy_timeout_ms=5_000,
             ),
-            position="fallback",
+            position="primary",
         )
 
 
@@ -493,12 +499,12 @@ async def test_gemini_ledger_settlement_is_bounded_by_absolute_deadline() -> Non
     provider = GeminiLedgerPlannerProvider(
         provider=delegate,
         call_ledger=cast(GeminiCallLedger, SlowLedger()),
-        position="fallback",
+        position="primary",
     )
     work = invocation("bounded-settlement")
     prompt = render_requirement_planner_prompt(
         work,
-        attempt=PlannerAttemptKind.FALLBACK,
+        attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=True,
     )
@@ -508,7 +514,7 @@ async def test_gemini_ledger_settlement_is_bounded_by_absolute_deadline() -> Non
         await provider.complete(
             invocation=work,
             prompt=prompt,
-            attempt=PlannerAttemptKind.FALLBACK,
+            attempt=PlannerAttemptKind.NORMAL,
             deadline=loop.time() + 0.02,
             work_deadline=loop.time() + 0.01,
         )

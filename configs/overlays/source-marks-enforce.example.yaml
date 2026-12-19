@@ -18,6 +18,10 @@ correction:
       # attest also needs "local" in verification.attesting_providers (decision 537).
       authority: attest
       max_response_bytes: 65536
+# Decision 1011: the mark_inventory role names the local backend of the base profile (it must
+# serve the model_id above).
+vlm_role_backends:
+  mark_inventory: local_vlm
 
 text_verification:
   default_mode: "off"

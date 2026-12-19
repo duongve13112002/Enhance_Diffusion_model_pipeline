@@ -71,6 +71,7 @@ from image_correction.reply_failure_evidence import (
     vouched,
 )
 from image_correction.requirement_ledger import RequirementLedger
+from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal
 
 # Code-owned prompt templates (artifact-bound: the selected id and digest are recorded in
 # evidence). The profile value ``template_id`` selects one; v01 stays for replay and pinned runs.
@@ -355,6 +356,7 @@ def verify_generation_references(
     cancelled: Callable[[], bool] = lambda: False,
     reserve: Sequence[GenerationRefillCandidate] = (),
     refusal: str | None = None,
+    backend: VlmBackendDefinition | None = None,
 ) -> ReferenceVerificationResult:
     """Verify every reference ``bundle`` would send; return the bundle to freeze.
 
@@ -382,6 +384,7 @@ def verify_generation_references(
         settings=settings,
         template=reference_verify_template(settings.template_id),
         ledger_trusted=ledger_trusted,
+        backend=backend,
     )
     # ``refusal`` is the provider's admission answer for this job (a Claude verifier refuses a job
     # that forbids cloud use or is not in the arm manifest): no call, every reference unverified.
@@ -894,6 +897,7 @@ class _Verification:
     template: VerifyTemplate
     # The pipeline's trust verdict for the job (``PlanOutcome.ledger_trusted``), not re-derived.
     ledger_trusted: bool
+    backend: VlmBackendDefinition | None = None
     calls: int = 0
     model: str | None = None
     verdicts: dict[str, tuple[str, str]] = field(default_factory=dict)
@@ -1112,6 +1116,9 @@ class _Verification:
         self.call_id = None
         if cancelled():
             return "cancelled", None
+        capacity = backend_image_refusal(self.backend, len(attachments))
+        if capacity is not None:
+            return capacity, None
         remaining = remaining_seconds()
         if remaining <= 0:
             return "stage_deadline", None

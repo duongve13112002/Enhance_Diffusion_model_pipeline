@@ -19,6 +19,7 @@ from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT
 from image_correction.requirement_ledger import MAX_PLANNER_ATTEMPTS
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import C11_SECOND_WINDOW_OVERLAY
+from tests.support.vlm_backend_profiles import with_gemini_planner
 
 ROOT = Path(__file__).resolve().parents[2]
 TOKEN_LIMIT = 8_192
@@ -153,9 +154,9 @@ def test_planner_attempt_cap_override_and_refusals() -> None:
         configured = RuntimeSettings.model_validate(payload)
         assert configured.requirement_planner is not None
         assert configured.requirement_planner.max_attempts == allowed
-    # The dev chain makes two local attempts: a cap of one would leave a member unreachable.
+    # The dev planner backend makes two local attempts: a cap of one would leave one unreachable.
     payload["requirement_planner"]["max_attempts"] = 1
-    with pytest.raises(ValueError, match="unreachable"):
+    with pytest.raises(ValueError, match="below the 2 attempts the planner backend can make"):
         RuntimeSettings.model_validate(payload)
 
     for invalid in (0, -1, PLANNER_ATTEMPT_PROTOCOL_LIMIT + 1, True, 4.0, "4", None):
@@ -170,28 +171,27 @@ def test_planner_attempt_cap_override_and_refusals() -> None:
         RuntimeSettings.model_validate(raw)
 
 
-def test_gemini_planner_fallback_output_limit_override_and_refusals() -> None:
-    payload = _payload("configs/dev.yaml")
-    payload["requirement_planner"]["gemini_fallback"]["max_output_tokens"] = 4_096
+def test_gemini_planner_output_limit_override_and_refusals() -> None:
+    # Decision 1011: the Gemini planner block exists only when the planner role binds Gemini.
+    base = _payload("configs/dev.yaml")
+    payload = with_gemini_planner(base, max_output_tokens=4_096)
     configured = RuntimeSettings.model_validate(payload)
     assert configured.requirement_planner is not None
-    assert configured.requirement_planner.gemini_fallback.max_output_tokens == 4_096
+    assert configured.requirement_planner.gemini_planner is not None
+    assert configured.requirement_planner.gemini_planner.max_output_tokens == 4_096
 
     # Decision 315: no source ceiling; a value above the former 65,536 bound loads.
-    payload = _payload("configs/dev.yaml")
-    payload["requirement_planner"]["gemini_fallback"]["max_output_tokens"] = 65_537
-    above = RuntimeSettings.model_validate(payload)
+    above = RuntimeSettings.model_validate(with_gemini_planner(base, max_output_tokens=65_537))
     assert above.requirement_planner is not None
-    assert above.requirement_planner.gemini_fallback.max_output_tokens == 65_537
+    assert above.requirement_planner.gemini_planner is not None
+    assert above.requirement_planner.gemini_planner.max_output_tokens == 65_537
 
     for invalid in (0, -1, True, 8_192.0, None):
-        payload = _payload("configs/dev.yaml")
-        payload["requirement_planner"]["gemini_fallback"]["max_output_tokens"] = invalid
         with pytest.raises(ValueError):
-            RuntimeSettings.model_validate(payload)
+            RuntimeSettings.model_validate(with_gemini_planner(base, max_output_tokens=invalid))
 
-    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
-    del raw["requirement_planner"]["gemini_fallback"]["max_output_tokens"]
+    raw = with_gemini_planner(base)
+    del raw["requirement_planner"]["gemini_planner"]["max_output_tokens"]
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(raw)
 

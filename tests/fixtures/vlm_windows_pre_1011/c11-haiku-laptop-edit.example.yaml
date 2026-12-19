@@ -1,0 +1,120 @@
+# Decision-712 overlay (decisions 412, 689, 691, 697, 700, 706, 712, 717; R-261): C11 authority from
+# Haiku for the laptop 8 GB EDIT flow, with the edit second reader.
+# LABELLED, TEMPORARY CLOUD ROUTE: Claude Haiku 5.5 is the primary requirement planner and the
+# second reader of this flow because the local Qwen3.5-2B reader is not trusted for C11 (decision
+# 706: the 2B, not every model). It says nothing about any other model and is never Qwen 2B
+# evidence (decision 344). It is not decision-236 escalation: the chain has no local member and no
+# local fallback. A request with allow_cloud false makes the cloud planner and the cloud reader
+# refuse, so the job fails or ends text-only; it never runs local.
+#
+# Why this overlay may list the authority while the committed edit profiles may not: the ledger
+# judgement admits an edit keyword on the planner alone (the planner-alone role admitted 1 of 69
+# excluded entities in the 691 run), and the load refuses a listed authority beside it (decision
+# 706). `negation_judgement.mode: second_reader` is the decision-712 edit reader: a keyword needs
+# the planner's checked item AND the `reviewed_second_reader` affirmation, as in generation. It
+# takes no timeout of its own (the reader's `timeout_seconds` is used), refuses frozen reuse, a
+# split budget, a Gemini judge and the merged step, and the load names each refusal.
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded alone. Compose order:
+# configs/evaluation/r3-gen-8gb-correction.example.yaml, then configs/overlays/demo-8gb-edit-flow.yaml
+# (the knowledge client and the edit flow switches), then this file. The generation flow overlay and
+# c11-haiku-laptop-gen.example.yaml are NOT part of this composition; the generation and edit
+# overlays are separate flows (the 706 window `c11-haiku-laptop` stays for the demo and the laptop
+# end-to-end run).
+#
+# Evidence bound by the authority entry: the tracked byte-identical copy of the 691 Haiku report
+# (the planner role is the same model and prompt family; the edit reader itself is measured by the
+# decision-712 run on the frozen edit set, which is `not_run` until both reviews pass, decision
+# 717).
+#
+# Window `c11-edit712` (decisions 712, 717): its own ledger file, whose stem is the window name, at
+# most 135 calls in total for the 45 frozen edit rows. Worst case per row = 2 planner calls (1 + 1
+# repair) + 1 reader call = 3, so the role ceilings are planner 90 and reader 45 (45 rows); audit
+# and verification stay 0. SDK retries are 0, so billed equals counted. The 706 window
+# `c11-haiku-laptop` and the 691 window `lmf691-haiku` are never used here.
+policy:
+  allow_cloud: true
+requirement_planner:
+  # Class A (fix round 3): a refused planner reply is kept (once per digest, under runs/, bounded
+  # by the claude path's max_response_bytes); the 712 full run kept none.
+  schema_failure_capture:
+    enabled: true
+    directory: ./runs/edit712-refusals
+  chain:
+    - member: claude
+  language_fields:
+    mode: "required"  # off | required; quote it (YAML reads bare off as false)
+    max_quote_characters: 64
+    # A Haiku planner has no split route (the route is local only) and the edit second reader
+    # refuses a split budget, so no split call.
+    mixed_span_repair_max_calls: 0
+    mixed_span_repair_timeout_seconds: 30.0
+    mixed_span_repair_max_split_items: 64
+    authority:
+      - provider_id: claude
+        model: claude-haiku-5-5
+        report_path: configs/authority/lmf691-haiku-20261124T070033Z.json
+        report_sha256: 405d7c925d18dc446e94d51774deb3b6920b283a1bfadb4cf8584280427e2b40
+    reviewed_second_reader:
+      mode: "judge"
+      role: audit  # names nothing a cloud reader uses (config.py ReviewedSecondReaderSettings)
+      provider_id: claude
+      require_different_model: false
+      timeout_seconds: 30.0
+      # One reader call per job; the edit reader makes no re-judge.
+      max_calls_per_job: 1
+correction:
+  source_marks:
+    mode: "off"
+    mark_inventory:
+      enabled: false
+  references:
+    mode: auto
+    # A keyword the reader did not affirm is never requested, so frozen reuse stays refused.
+    frozen_reuse_unproven_negation: refuse
+    # Decision 712: second proof beside the planner's checked item; null timeout (the reader's own
+    # timeout_seconds above is used).
+    negation_judgement:
+      mode: second_reader
+      timeout_seconds: null
+# The edit flow overlay turns the merged VLM step on; it replaces the planner chain and the
+# negation judge, so this file turns it off again (the load refuses `on` beside this composition).
+merged_vlm:
+  mode: "off"
+claude:
+  enabled: true
+  model_id: claude-haiku-5-5
+  approved_model_ids: [claude-haiku-5-5]
+  sdk_max_retries: 0
+  ledger:
+    path: ./runs/claude-provider/c11-edit712.sqlite3
+    max_successful_calls: 135
+    role_limits:
+      planner: 90
+      audit: 0
+      verification: 0
+      reader: 45
+  roles:
+    planner_primary:
+      enabled: true
+      repair_attempts: 1
+      # 0: a named-edit slot has no name for a further normal call and refuses > 0 (decision 941).
+      max_fresh_attempts_after_unusable_reply: 0
+    planner_fallback:
+      enabled: false
+    audit:
+      enabled: false
+    verification:
+      enabled: false
+    reader:
+      enabled: true
+  evidence_directory: ./runs/claude-provider/evidence-c11-edit712
+  escalation:
+    enabled: false
+    roles:
+      planner:
+        enabled: false
+    triggers:
+      per_request:
+        enabled: false
+        repair_attempts: 0

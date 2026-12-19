@@ -544,7 +544,13 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
   (`edit_plan_needs_correction_profile`, `edit_review_mode_not_automatic`,
   `correction_service_disabled`). The in-process store must not be shared with a running
   `correction-serve` on the same database. `job.json` records `record.original_prompt_sha256`,
-  `record.source_sha256` and `record.request_id` from the driver's submission. HTTP receipt
+  `record.source_sha256` and `record.request_id` from the driver's submission.
+  A profiled in-process edit also exports `vlm_backend_sharing` at the top level of
+  `job.json`. Generation stores the list under `record.vlm_backend_sharing`. Each entry
+  identifies the backend, provider, model ID and enabled roles that share it at submission.
+  An empty list means no sharing. Older rows and HTTP edit receipts omit this diagnostic.
+  It grants no attestation and makes no claim about calls actually made.
+  HTTP receipt
   timestamps and durable request digest are null. `timing.json` holds
   each final report's `stage_timings` (editor, `visual_verify`, `identity_verify`, ...). A
   `completed` job is a pass only with its stored automatic disposition and the delivered image

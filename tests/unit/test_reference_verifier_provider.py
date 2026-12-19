@@ -27,6 +27,7 @@ from image_correction.concept_selection_schema import CLOUD_NOT_ALLOWED
 from image_correction.config import RuntimeSettings
 from image_correction.generation_pipeline_runtime import reference_verifier_from_settings
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.vlm_backend_profiles import bind_role_to_cloud, bind_used_roles
 from tests.unit.test_generation_verifier_select import composed, overlay_payload
 
 pytestmark = pytest.mark.usefixtures("no_network")
@@ -37,11 +38,14 @@ def payload(provider: str = "claude", **verification: Any) -> dict[str, Any]:
     block = raw["generation_pipeline"]["retrieval"]["reference_verification"]
     block["provider_id"] = provider
     block.update(verification)
+    if provider == "claude":
+        bind_role_to_cloud(raw, "reference_verifier")
     return raw
 
 
 def load(raw: dict[str, Any]) -> RuntimeSettings:
-    return RuntimeSettings.model_validate(raw)
+    # Decision 1011: each used role binds the one backend its fields name (test-only step).
+    return RuntimeSettings.model_validate(bind_used_roles(raw))
 
 
 def reference_block(settings: RuntimeSettings) -> Any:
@@ -84,6 +88,8 @@ def test_a_local_verifier_profile_may_still_meter_the_reference_check_through_cl
     # Decision 537: the metered provider is listed.
     local["attesting_providers"] = ["local", "claude"]
     raw["verification"] = local
+    raw["vlm_role_backends"]["edit_verifier"] = "local_vlm"
+    raw["vlm_role_backends"]["generation_verifier"] = "local_vlm"
     settings = load(raw)
     assert settings.verification.provider_id == local["provider_id"] == "local"
     assert reference_block(settings).provider_id == "claude"
@@ -114,13 +120,15 @@ def test_a_listed_reference_provider_loads_whichever_other_providers_are_listed(
     raw = payload(provider)
     if provider == "local":
         raw["verification"].update(provider_id="local", model_id="qwen35-2b")
+        raw["vlm_role_backends"]["edit_verifier"] = "local_vlm"
+        raw["vlm_role_backends"]["generation_verifier"] = "local_vlm"
     raw["verification"]["attesting_providers"] = attesting
     assert reference_block(load(raw)).provider_id == provider
 
 
 def test_a_reference_check_that_is_off_needs_no_listing() -> None:
-    raw = payload("claude", mode="off")
-    raw["verification"]["attesting_providers"] = []
+    raw = payload("local", mode="off")
+    raw["verification"]["attesting_providers"] = ["claude"]
     assert reference_block(load(raw)).mode == "off"
 
 
@@ -177,11 +185,13 @@ def test_a_gemini_reference_verifier_needs_its_window_stage() -> None:
         load(payload("gemini"))
 
 
-def test_a_missing_provider_key_is_refused() -> None:
+def test_the_backend_binding_compiles_an_omitted_provider_key() -> None:
     raw = payload("claude")
     del raw["generation_pipeline"]["retrieval"]["reference_verification"]["provider_id"]
+    assert reference_block(load(raw)).provider_id == "claude"
+    del raw["vlm_role_backends"]["reference_verifier"]
     with pytest.raises(ValidationError, match="must declare every setting"):
-        load(raw)
+        RuntimeSettings.model_validate(raw)
 
 
 def test_the_claude_provider_needs_the_role_in_the_arm_window() -> None:

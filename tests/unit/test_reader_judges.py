@@ -152,12 +152,14 @@ def test_the_evidence_always_states_same_model() -> None:
     }
 
 
-def test_the_planner_identities_follow_the_configured_chain() -> None:
-    chain = ("local_vlm", "claude_escalation", "claude")
-    found = planner_identities(chain, local=LOCAL_2B, claude=CLAUDE, gemini=None)
-    assert found == (LOCAL_2B, CLAUDE)
+def test_the_planner_identity_is_the_one_bound_backend() -> None:
+    # Decision 1011: one planner backend, one identity; never a chain.
+    assert planner_identities("local", local=LOCAL_2B, claude=CLAUDE, gemini=None) == (LOCAL_2B,)
+    assert planner_identities("claude", local=LOCAL_2B, claude=CLAUDE, gemini=None) == (CLAUDE,)
     with pytest.raises(ValueError, match="no configured model identity"):
-        planner_identities(("gemini",), local=LOCAL_2B, claude=CLAUDE, gemini=None)
+        planner_identities("gemini", local=LOCAL_2B, claude=CLAUDE, gemini=None)
+    with pytest.raises(ValueError, match="no configured model identity"):
+        planner_identities("local", local=None, claude=CLAUDE, gemini=None)
 
 
 # ---- the factory from the profile's settings -------------------------------------------------

@@ -242,8 +242,6 @@ claude:
       repair_attempts: 0
       # Fresh normal calls after an unusable first reply that left no ledger (Q114); 0 = none.
       max_fresh_attempts_after_unusable_reply: 0
-    planner_fallback:
-      enabled: false
     # Decision 555: the audit stage runs on Claude exactly when this is true AND the profile's
     # requirement_planner.audit_provider_id is claude (local = any OpenAI-compatible deployment,
     # gemini = the gemini_vlm stage audit). It also needs policy.allow_cloud and a ledger
@@ -258,47 +256,22 @@ claude:
     reader:
       enabled: false
   evidence_directory: ./runs/claude-provider/evidence
-  # Decision 236 escalation; see configs/overlays/claude-escalation.example.yaml.
+  # Decision 236 escalation was retired by decision 1011; the ledger settings below stay.
   # Decision 296a: this local example replaces dev.yaml on the 8 GB host and shares
   # its ledger, so it carries the same share of 15 of the per-key 25 per rolling 24 h.
   escalation:
     enabled: false
     model_id: claude-haiku-5-5
     roles:
-      planner:
-        enabled: false
-      prompt_enhancement:
-        enabled: false
-      verification:
-        enabled: false
       # R-256 primary Claude count route (label primary_count_route); on exactly when
       # count_verification uses claude.
       count:
-        enabled: false
-      # Haiku cards for failed local concept cards (R3-CONCEPT-RETRIEVAL evaluation runner).
-      concept_card:
-        enabled: false
-      # R3-MERGED-VLM M4: Haiku escalation of the merged VLM step; needs merged_vlm.mode "on"
-      # (and then the planner and prompt_enhancement roles off). Off here.
-      merged_vlm:
         enabled: false
       # Decision 412: the primary Haiku VLM arm of the merged step (no local call first);
       # on exactly when primary_vlm_arm below is declared. Off here; see
       # configs/overlays/claude-haiku-primary-arm.example.yaml.
       merged_vlm_primary:
         enabled: false
-      audit:
-        enabled: false
-    triggers:
-      per_request:
-        enabled: false
-        # 0 or 1 strict Claude repair after an untrusted escalated reply (R-246, decision 296b).
-        repair_attempts: 0
-      failure_rate_window:
-        enabled: false
-        window_jobs: 10
-        failure_threshold: 0.5
-        cooldown_jobs: 10
     budget:
       max_calls_per_job: 3
       # Per-key rolling 24 h ceiling (decision 312c); this host share below must not exceed it.

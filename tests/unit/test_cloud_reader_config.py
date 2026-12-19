@@ -20,6 +20,7 @@ from image_correction.config import (
     load_runtime_settings,
     runtime_settings_identity_payload,
 )
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_gemini_edit_profiles import edit_raw
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,7 +44,7 @@ def judge(payload: dict[str, Any], provider: str, *, image_calls: int = 1) -> di
     fields["image_reader"].update(
         {"mode": "judge", "provider_id": provider, "max_calls": image_calls}
     )
-    return payload
+    return bind_used_roles(payload)
 
 
 def claude_reader(limit: int = 6) -> dict[str, Any]:
@@ -52,7 +53,7 @@ def claude_reader(limit: int = 6) -> dict[str, Any]:
     payload["claude"]["enabled"] = True
     payload["claude"]["roles"]["reader"]["enabled"] = True
     payload["claude"]["ledger"]["role_limits"]["reader"] = limit
-    return payload
+    return bind_used_roles(payload)
 
 
 def gemini_reader(limit: int | None = 6) -> dict[str, Any]:
@@ -61,7 +62,7 @@ def gemini_reader(limit: int | None = 6) -> dict[str, Any]:
     block["stages"] = [*block["stages"], "reader"]
     block["stage_limits"]["reader"] = limit
     block["max_calls_per_job"] = 12
-    return raw
+    return bind_used_roles(raw)
 
 
 def refused(payload: dict[str, Any], match: str) -> None:

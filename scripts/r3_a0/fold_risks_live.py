@@ -585,8 +585,7 @@ async def run(args: argparse.Namespace) -> int:
     # The cap counts the file the provider books into, taken from the profile, never typed.
     ledger_path = claude_ledger_path(resolved)
     claude_primary = bool(claude and claude.enabled and claude.roles.planner_primary.enabled)
-    primary = planner_settings.chain[0]
-    configured_route = "local" if primary.member == "local_vlm" else primary.provider_id
+    configured_route = planner_settings.planner_provider_id
     if args.route != configured_route:
         raise SystemExit("--route must match the validated primary planner provider")
     if configured_route not in {"local", "claude"}:

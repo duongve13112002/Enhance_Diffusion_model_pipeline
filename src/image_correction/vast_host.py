@@ -1573,6 +1573,134 @@ def _replace_block_values(
     return text[:begin] + block + text[stop:]
 
 
+def _retarget_primary_vlm_registry(
+    text: str,
+    model_id: str,
+    descriptor_values: Mapping[str, str],
+    hash_values: Mapping[str, str],
+) -> str:
+    """Retarget only the registry entries on ``vision``, retaining unrelated YAML bytes."""
+    import yaml
+
+    from image_correction.config import UniqueKeySafeLoader, load_profile_yaml
+    from image_correction.vlm_backends import VlmBackendDefinition
+
+    def mapping(node: Any) -> dict[str, Any]:
+        if not isinstance(node, yaml.MappingNode) or not all(
+            isinstance(key, yaml.ScalarNode) for key, _ in node.value
+        ):
+            raise VastHostError("VLM registry must be a YAML mapping")
+        return {key.value: value for key, value in node.value}
+
+    replacements: dict[tuple[int, int], str] = {}
+
+    def replace_values(node: Any, values: Mapping[str, str]) -> None:
+        fields = mapping(node)
+        for key, value in values.items():
+            scalar = fields.get(key)
+            if not isinstance(scalar, yaml.ScalarNode) or scalar.style not in (None, "'", '"'):
+                raise VastHostError(f"VLM registry field {key!r} must be an editable scalar")
+            first, last = scalar.start_mark.index, scalar.end_mark.index
+            if not (node.start_mark.index <= first < last <= node.end_mark.index):
+                raise VastHostError(f"VLM registry field {key!r} is an indirect YAML alias")
+            if (first, last) in replacements:
+                raise VastHostError(f"VLM registry field {key!r} shares an alias")
+            replacements[first, last] = json.dumps(value) if scalar.style is not None else value
+
+    try:
+        raw = load_profile_yaml(text)
+        root = mapping(yaml.compose(text, Loader=UniqueKeySafeLoader))
+        descriptors = raw["vlm"]["providers"]
+        backends = raw["vlm_backends"]
+        descriptor_nodes = mapping(mapping(root["vlm"])["providers"])
+        backend_nodes = mapping(root["vlm_backends"])
+        expected_descriptors = dict(descriptors)
+        expected_backends = dict(backends)
+        primary_descriptors = [
+            name for name, item in descriptors.items() if item["connection"] == "vision"
+        ]
+        primary_backends = [
+            name
+            for name, item in backends.items()
+            if VlmBackendDefinition.model_validate(item).connection == "vision"
+        ]
+        if not primary_descriptors or not primary_backends:
+            raise VastHostError(
+                "VLM registry names no primary vision connection backend or descriptor"
+            )
+        for name in primary_descriptors:
+            node = descriptor_nodes[name]
+            replace_values(node, descriptor_values)
+            replace_values(mapping(node)["artifact_hashes"], hash_values)
+            item = descriptors[name]
+            expected_descriptors[name] = {
+                **item,
+                **descriptor_values,
+                "artifact_hashes": {**item["artifact_hashes"], **hash_values},
+            }
+        for name in primary_backends:
+            replace_values(backend_nodes[name], {"model_id": model_id})
+            expected_backends[name] = {**backends[name], "model_id": model_id}
+        rendered = text
+        for (first, last), value in sorted(replacements.items(), reverse=True):
+            rendered = rendered[:first] + value + rendered[last:]
+        expected = {
+            **raw,
+            "vlm": {**raw["vlm"], "providers": expected_descriptors},
+            "vlm_backends": expected_backends,
+        }
+        if load_profile_yaml(rendered) != expected:
+            raise VastHostError("VLM registry retargeting changed an independent profile field")
+        return rendered
+    except VastHostError:
+        raise
+    except (KeyError, TypeError, AttributeError, ValueError, yaml.YAMLError) as error:
+        raise VastHostError("profile VLM registry could not be retargeted") from error
+
+
+def _validate_retargeted_profile(text: str) -> str:
+    """Refuse any selected backend whose model mirror the host renderer cannot retarget."""
+    import yaml
+
+    from image_correction.config import CountVerificationSettings, load_profile_yaml
+    from image_correction.vlm_backends import (
+        VlmBackendDefinition,
+        VlmRoleBackendsSettings,
+        role_bound,
+    )
+
+    try:
+        raw = load_profile_yaml(text)
+        bindings = VlmRoleBackendsSettings.model_validate(raw["vlm_role_backends"])
+
+        def require_mirror(role: str, model: str) -> None:
+            names = role_bound(bindings, role)
+            if names is None:
+                return
+            backend = VlmBackendDefinition.model_validate(raw["vlm_backends"][names[0]])
+            if backend.model_id != model:
+                raise VastHostError(
+                    f"derived VLM profile is unsupported after retargeting {role}'s model mirror"
+                )
+
+        if raw.get("correction") is not None:
+            require_mirror("edit_verifier", raw["verification"]["model_id"])
+        generation = raw.get("generation_pipeline") or {}
+        if generation.get("enabled") and generation.get("named_claude_verification") is None:
+            require_mirror("generation_verifier", raw["verification"]["model_id"])
+        count = CountVerificationSettings.model_validate(raw["count_verification"])
+        if count.local_vlm is not None:
+            if count.source_counter() == "vlm":
+                require_mirror("count_source", count.local_vlm.model_id)
+            elif count.sam is not None and count.sam.concept_provider_id == "local":
+                require_mirror("sam_concept", count.local_vlm.model_id)
+    except VastHostError:
+        raise
+    except (KeyError, TypeError, ValueError, yaml.YAMLError) as error:
+        raise VastHostError("derived VLM profile is unsupported after retargeting") from error
+    return text
+
+
 _VLM_BASE_URL_PATTERN = re.compile(r"^  - url: https?://[^/:\s]+:(\d+)(?:/\S*)?$", re.MULTILINE)
 
 
@@ -1661,31 +1789,35 @@ def render_vast_profile(
         "artifact_repository": identity.repository,
         "artifact_revision": identity.revision,
     }
-    text = _replace_block_values(
-        text, "\nvlm:\n  providers:\n", "\n  roles:\n", descriptor_values, "      "
-    )
     # The verifier is the host's selected VLM: one source of truth for its identity.
     text = _replace_block_values(
         text, "\nverification:\n", "\nservice_profile:", {"model_id": identity.model_id}, "  "
     )
     # Decision 659: the count block's own local VLM is the same host VLM (it was the verifier
     # before the split), so its model id follows the host identity too.
-    text = _replace_block_values(
-        text, "\n  local_vlm:", "\n  sam:", {"model_id": identity.model_id}, "    "
+    count_start = text.find("\ncount_verification:\n")
+    if count_start < 0:
+        raise VastHostError("profile block 'count_verification:' was not found")
+    text = text[:count_start] + _replace_block_values(
+        text[count_start:],
+        "\n  local_vlm:",
+        "\n  sam:",
+        {"model_id": identity.model_id},
+        "    ",
     )
     hashes_values = {
         "checkpoint": identity.model_sha256,
         "projector": identity.projector_sha256,
     }
-    text = _replace_block_values(
-        text, "      artifact_hashes:\n", "      runtime: llama_cpp\n", hashes_values, "        "
-    )
+    text = _retarget_primary_vlm_registry(text, identity.model_id, descriptor_values, hashes_values)
     # The knowledge embedding block is a client of the embedding service (decision 426) and
     # carries no dtype; the host's dtype lives in the service profile rendered below.
     profile_name = f"dev_vast_{profile.host_id.replace('-', '_')}"
     if text.count("\nprofile: dev_gemini_8gb\n") != 1:
         raise VastHostError("base profile name line did not match exactly once")
-    return text.replace("\nprofile: dev_gemini_8gb\n", f"\nprofile: {profile_name}\n")
+    return _validate_retargeted_profile(
+        text.replace("\nprofile: dev_gemini_8gb\n", f"\nprofile: {profile_name}\n")
+    )
 
 
 _EMBEDDING_CLIENT_START = "\n  embedding:\n    provider: openai_embeddings\n"

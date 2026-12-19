@@ -1804,7 +1804,6 @@
           "max(0, len(runs) - DETAIL_MAX_UNCOVERED)"
         ],
         "image_correction/requirement_runtime.py": [
-          "max(1, planner_settings.local_attempts)",
           "max(deadline - asyncio.get_running_loop().time(), 0.0)"
         ],
         "image_correction/resource_settings.py": [

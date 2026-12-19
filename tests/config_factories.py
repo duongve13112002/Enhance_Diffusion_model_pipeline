@@ -411,6 +411,12 @@ def make_requirement_planner_service[PlannerT: RequirementPlannerService](
     /,
     **kwargs: Any,
 ) -> PlannerT:
+    # Decision 1011: the service has one backend. A test that still spells "no fallback" passes;
+    # one that names a second provider fails here, never silently ignored.
+    if kwargs.get("fallback") is None:
+        kwargs.pop("fallback", None)
+    if kwargs.get("fallback_enabled", False) is False:
+        kwargs.pop("fallback_enabled", None)
     if "qwen" in kwargs:
         # Tests that still name the primary ``qwen`` keep doing so; the service says ``primary``.
         kwargs = {("primary" if key == "qwen" else key): value for key, value in kwargs.items()}
@@ -419,7 +425,6 @@ def make_requirement_planner_service[PlannerT: RequirementPlannerService](
             kwargs,
             {
                 "local_attempts": 2,
-                "fallback_enabled": False,
                 "max_concurrency": 2,
                 "max_queue_size": 8,
                 "timeout_seconds": 120.0,

@@ -1,5 +1,7 @@
 # Deployment guide (R2 WP12 step 10)
 
+Decision 1011 profiles bind every active VLM role to a named backend. Configure local model descriptors and endpoints together with `vlm_backends` and `vlm_role_backends`; cloud roles also need their existing project-local credentials and validated ledger windows. The loader rejects mismatches or an ungranted role, and logs sharing between active roles. [Role configuration and deployment limits](note/R3-vlm-role-backends.md).
+
 This is the operator-facing deployment guide for running every project service
 (correction, VLM gateway plus llama.cpp, SAM 3, each editor, knowledge and
 embedding) on its own host or cluster. It consolidates the standalone-profile,

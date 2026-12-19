@@ -536,6 +536,7 @@ class ProviderBuild:
     # The Gemini stage the call belongs to (a code constant of the stage; the profile's
     # ``gemini_vlm.stages`` must list it).
     gemini_stage: str | None = None
+    backend_role: str | None = None
 
 
 ProviderFactory = Callable[[Any, ProviderBuild], VlmProvider]
@@ -603,6 +604,7 @@ def _local_factory(resolved: Any, build: ProviderBuild) -> VlmProvider:
         model_id=build.model_id,
         call_prefix=build.call_prefix,
         managed_clients=build.managed_clients,
+        backend_role=build.backend_role,
     )
 
 
@@ -684,6 +686,7 @@ def local_provider_from_settings(
     model_id: str,
     call_prefix: str,
     managed_clients: Any = None,
+    backend_role: str | None = None,
 ) -> LocalVlmProvider:
     """The ``local`` provider of a profile: the lease of its configured VLM role's client.
 
@@ -697,16 +700,36 @@ def local_provider_from_settings(
         async_managed_qwen_client_pool_from_settings,
         async_qwen_client_from_settings,
     )
-    from image_correction.vlm_selection import connection_payload, identity_digest, role_settings
+    from image_correction.vlm_backends import local_backend_override
+    from image_correction.vlm_selection import (
+        backend_descriptor,
+        connection_payload,
+        identity_digest,
+        role_settings,
+    )
 
     planner = resolved.settings.requirement_planner
     if vlm_stage not in LOCAL_VLM_STAGES or planner is None:
         # The planner profile owns the cleanup budget of every VLM lease (as for the enhancer).
         raise ProviderSetupError("a local VLM provider needs vlm_stage and requirement_planner")
     stage: VlmStageRole = vlm_stage  # type: ignore[assignment]
-    selected = role_settings(resolved, stage)
+    override = (
+        None
+        if backend_role is None
+        else local_backend_override(resolved.settings, backend_role, stage)
+    )
+    selected = role_settings(resolved, stage, backend_role=override)
     vlm = selected.settings.vlm
-    if vlm is None or vlm.descriptor(stage).model_id != model_id:
+    descriptor = (
+        None
+        if vlm is None
+        else (
+            vlm.descriptor(stage)
+            if override is None
+            else backend_descriptor(selected.settings, stage, override)
+        )
+    )
+    if descriptor is None or descriptor.model_id != model_id:
         raise ProviderSetupError("the stage model is not the model of its vlm role")
     vision = selected.settings.require_vision()
     drain: Callable[[], Awaitable[None]] | None = None
@@ -717,7 +740,7 @@ def local_provider_from_settings(
         if managed_clients.connection_digest != identity_digest(connection_payload(vision)):
             raise ProviderSetupError("the managed pool serves another VLM connection")
         clients = async_managed_qwen_client_pool_from_settings(
-            selected, pool=managed_clients.pool, stage=stage
+            selected, pool=managed_clients.pool, stage=stage, backend_role=override
         )
         if clients.cleanup_reserve_seconds >= planner.cleanup_timeout_seconds:
             raise ProviderSetupError("the planner cleanup budget cannot hold the pool teardown")
@@ -726,7 +749,9 @@ def local_provider_from_settings(
 
         @asynccontextmanager
         async def external(_shutdown: float, _work: float) -> AsyncIterator[Any]:
-            async with async_qwen_client_from_settings(selected, stage=stage) as client:
+            async with async_qwen_client_from_settings(
+                selected, stage=stage, backend_role=override
+            ) as client:
                 yield client
 
         context = external

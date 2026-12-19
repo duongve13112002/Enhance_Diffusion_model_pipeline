@@ -311,9 +311,169 @@ def restore_pre_n7gen1_prompt_contract(payload: dict[str, Any]) -> dict[str, Any
     n7gen1 (decision 994) replaced ``flux_prompt_contract``/``qwen_prompt_contract``/
     ``flux_prompt_projections`` and ``qwen_image.max_prompt_tokens`` by ``prompt_contract`` and
     ``prompt_projections``; pins that predate it hash the old shape, so every historical chain
-    starts here.
+    starts here. It starts with the decision-1011 restore, which puts the planner chain back.
     """
+    restore_pre_1011_planner_backend(payload)
     _restore_pre_n7gen1_node(payload)
+    return payload
+
+
+# Decision 1011 (T3) replaced the planner chain, its Gemini fallback, the Claude
+# ``planner_fallback`` role and the planner escalation role with the ``vlm_backends`` and
+# ``vlm_role_backends`` blocks and the leaves ``requirement_planner.planner_provider_id``,
+# ``local_attempts`` and ``gemini_planner``.
+# Every committed profile that ran the single local planner declared the chain below and the
+# disabled Gemini fallback and Claude switches below, so a pin that predates 1011 omits only these.
+PRE_1011_GEMINI_FALLBACK = {
+    "enabled": False,
+    "model": "gemini-3.1-flash-lite",
+    "transport_retries": 0,
+    "repair_attempts": 0,
+    "sampling_temperature": None,
+    "response_format_mode": "provider_json_schema",
+    "max_output_tokens": 8192,
+    "trust_env": False,
+}
+
+
+def _replace_key_in_place(
+    node: dict[str, Any], replacements: dict[str, tuple[str, Any] | None]
+) -> None:
+    """Swap or drop keys of ``node`` keeping every other key at its position."""
+    entries: list[tuple[str, Any]] = []
+    for key, value in node.items():
+        if key not in replacements:
+            entries.append((key, value))
+            continue
+        replacement = replacements[key]
+        if replacement is not None:
+            entries.append(replacement)
+    node.clear()
+    node.update(entries)
+
+
+def restore_pre_1011_planner_backend(payload: dict[str, Any]) -> dict[str, Any]:
+    """Put the pre-1011 planner chain, Gemini fallback and Claude planner switches back.
+
+    A payload without the new planner leaves (a historical authorization body, a legacy dump) is
+    returned unchanged. Only the shapes the committed profiles used are restorable: a local
+    planner (``chain`` of one ``local_vlm`` member with its attempts, the fallback off) and the
+    former Gemini fallback of ``r1-gemini-planner-e2e`` (``local_vlm`` twice then ``gemini``, the
+    fallback on). Anything else fails loudly rather than guessing.
+    """
+    planner = payload.get("requirement_planner")
+    if isinstance(planner, dict) and "planner_provider_id" in planner:
+        provider = planner["planner_provider_id"]
+        attempts = planner["local_attempts"]
+        gemini = planner["gemini_planner"]
+        if provider == "local":
+            assert gemini is None and isinstance(attempts, int)
+            chain = [{"member": "local_vlm", "attempts": attempts}]
+            fallback = dict(PRE_1011_GEMINI_FALLBACK)
+            if payload.get("profile") == "r1_gemini_planner_e2e":
+                # Restore only this profile's historical second member for pre-1011 pins.
+                assert attempts == 2
+                chain.append({"member": "gemini", "attempts": None})
+                fallback.update(enabled=True, response_format_mode="prompt_only")
+        else:
+            assert provider == "gemini" and attempts is None and isinstance(gemini, dict)
+            chain = [
+                {"member": "local_vlm", "attempts": 2},
+                {"member": "gemini", "attempts": None},
+            ]
+            fallback = {"enabled": True, **gemini}
+        _replace_key_in_place(
+            planner,
+            {
+                "planner_provider_id": ("chain", chain),
+                "local_attempts": None,
+                "gemini_planner": ("gemini_fallback", fallback),
+            },
+        )
+    payload.pop("vlm_backends", None)
+    payload.pop("vlm_role_backends", None)
+    claude = payload.get("claude")
+    if isinstance(claude, dict) and "planner_fallback" not in claude.get(
+        "roles", {"planner_fallback": 1}
+    ):
+        roles = claude["roles"]
+        entries = []
+        for key, value in roles.items():
+            entries.append((key, value))
+            if key == "planner_primary":
+                entries.append(("planner_fallback", {"enabled": False}))
+        roles.clear()
+        roles.update(entries)
+        escalation_roles = claude["escalation"]["roles"]
+        assert "planner" not in escalation_roles
+        kept = list(escalation_roles.items())
+        escalation_roles.clear()
+        escalation_roles["planner"] = {"enabled": False}
+        escalation_roles.update(kept)
+    restore_pre_1011_t4_escalation(payload)
+    return payload
+
+
+def _insert_keys(
+    node: dict[str, Any], before: str | None, after: str | None, items: list[tuple[str, Any]]
+) -> None:
+    """Insert ``items`` before key ``before`` (or after key ``after``), else at the end."""
+    entries = list(node.items())
+    position = len(entries)
+    for index, (key, _) in enumerate(entries):
+        if before is not None and key == before:
+            position = index
+            break
+        if after is not None and key == after:
+            position = index + 1
+            break
+    entries[position:position] = items
+    node.clear()
+    node.update(entries)
+
+
+def restore_pre_1011_t4_escalation(payload: dict[str, Any]) -> dict[str, Any]:
+    """Put back the decision-236 escalation keys and the ledger-recheck switch that T4 removed.
+
+    Every committed profile carried the retired roles off, the ``triggers`` block and the
+    ``claude_ledger_recheck`` switch off, except the 8 GB generation profiles whose per-request
+    trigger was on with one repair attempt. Keys return at their old positions (ordered dumps are
+    hashed); a payload without a Claude escalation block is returned unchanged.
+    """
+    off = {"enabled": False}
+    claude = payload.get("claude")
+    if isinstance(claude, dict) and isinstance(claude.get("escalation"), dict):
+        escalation = claude["escalation"]
+        roles = escalation.get("roles")
+        if isinstance(roles, dict) and "verification" not in roles:
+            _insert_keys(
+                roles,
+                "count",
+                None,
+                [("prompt_enhancement", dict(off)), ("verification", dict(off))],
+            )
+            _insert_keys(
+                roles, None, "count", [("concept_card", dict(off)), ("merged_vlm", dict(off))]
+            )
+            _insert_keys(roles, None, "merged_vlm_primary", [("audit", dict(off))])
+        if "triggers" not in escalation:
+            admission = (payload.get("generation_pipeline") or {}).get("admission") or {}
+            share_8gb = admission.get("default_allow_cloud") is True
+            triggers = {
+                "per_request": {"enabled": share_8gb, "repair_attempts": int(share_8gb)},
+                "failure_rate_window": {
+                    "enabled": False,
+                    "window_jobs": 10,
+                    "failure_threshold": 0.5,
+                    "cooldown_jobs": 10,
+                },
+            }
+            _insert_keys(escalation, "budget", None, [("triggers", triggers)])
+    pipeline = payload.get("generation_pipeline")
+    if isinstance(pipeline, dict) and isinstance(pipeline.get("enhancement"), dict):
+        enhancement = pipeline["enhancement"]
+        if "claude_ledger_recheck" not in enhancement:
+            _insert_keys(enhancement, None, "ledger_check", [("claude_ledger_recheck", False)])
     return payload
 
 
@@ -491,6 +651,134 @@ def restore_pre_1007_declared_kind_keys(payload: dict[str, Any]) -> dict[str, An
     """Remove the required ``correction.declared_kind_keys`` table fix1007b added to a full dump."""
     assert payload["correction"].pop("declared_kind_keys") == DECLARED_KIND_KEYS_1007
     return payload
+
+
+def pre_1011_t4_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse decision 1011 (T4) on the two 8 GB generation base profiles, byte for byte.
+
+    T4 removed the decision-236 escalation roles and triggers, and the ledger-recheck switch; the
+    reversal runs before the T3 reversal because T4 is the newer change.
+    """
+
+    data = _replace_overlay_bytes(
+        data,
+        b"    ledger_check: additive  # strict (R-187) | additive (R-226: non-mandatory details "
+        b"allowed)\n    prompt_ids:",
+        b"    ledger_check: additive  # strict (R-187) | additive (R-226: non-mandatory details "
+        b"allowed)\n"
+        b"    claude_ledger_recheck: false  # decision 547: true = one Claude candidate-ledger "
+        b"call per job when the local one is untrusted; needs "
+        b"claude.escalation.roles.prompt_enhancement\n"
+        b"    prompt_ids:",
+    )
+    data = _replace_overlay_bytes(
+        data,
+        b"    roles:\n      # R-256 primary Claude count route",
+        b"    roles:\n"
+        b"      prompt_enhancement:\n        enabled: false\n"
+        b"      verification:\n        enabled: false\n"
+        b"      # R-256 primary Claude count route",
+    )
+    data = _replace_overlay_bytes(
+        data,
+        b"      count:\n        enabled: false\n      # Decision 412: the primary Haiku VLM arm",
+        b"      count:\n        enabled: false\n"
+        b"      # Haiku cards for failed local concept cards (R3-CONCEPT-RETRIEVAL evaluation "
+        b"runner).\n"
+        b"      concept_card:\n        enabled: false\n"
+        b"      # R3-MERGED-VLM M4: Haiku escalation of the merged VLM step; needs merged_vlm.mode "
+        b'"on"\n'
+        b"      # (and then the planner and prompt_enhancement roles off). Off here.\n"
+        b"      merged_vlm:\n        enabled: false\n"
+        b"      # Decision 412: the primary Haiku VLM arm",
+    )
+    return _replace_overlay_bytes(
+        data,
+        b"      merged_vlm_primary:\n        enabled: false\n    budget:\n",
+        b"      merged_vlm_primary:\n        enabled: false\n"
+        b"      audit:\n        enabled: false\n"
+        b"    triggers:\n"
+        b"      per_request:\n        enabled: true\n"
+        b"        # 0 or 1 strict Claude repair after an untrusted escalated reply (R-246, "
+        b"decision 296b).\n"
+        b"        repair_attempts: 1\n"
+        b"      failure_rate_window:\n        enabled: false\n"
+        b"        window_jobs: 10\n        failure_threshold: 0.5\n        cooldown_jobs: 10\n"
+        b"    budget:\n",
+    )
+
+
+def pre_1011_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse decision 1011 (T3) on the two 8 GB generation base profiles, byte for byte.
+
+    The newest change of that chain: reverse it before every older reversal. Four blocks moved: the
+    planner ``chain`` and ``gemini_fallback`` became ``local_attempts``, ``gemini_planner`` and the
+    role-binding blocks, and the retired decision-236 escalation keys left the Claude block (which
+    is then off, because the planner escalation was its only enabled role).
+    """
+
+    data = pre_1011_t4_base_profile_bytes(data)
+    planner_new = (
+        b"  local_attempts: 2\n"
+        b"  gemini_planner: null\n"
+        b"# Decision 1011: named backends and one backend per used role (no fallback, no default). "
+        b"The\n"
+        b"# decision-236 planner escalation to Claude is retired, so this profile runs the local "
+        b"planner only.\n"
+        b"vlm_backends:\n"
+        b"  local_vlm:\n"
+        b"    provider: local\n"
+        b"    model_id: qwen35-2b\n"
+        b"    connection: vision\n"
+        b"    capabilities:\n"
+        b"      image_input: true\n"
+        b"      structured_output: json_schema\n"
+        b"      max_images: 4\n"
+        b"vlm_role_backends:\n"
+        b"  edit_planner: local_vlm\n"
+        b"  audit: local_vlm\n"
+        b"  edit_verifier: local_vlm\n"
+        b"  count: local_vlm\n"
+        b"  sam_concept: local_vlm\n"
+    )
+    planner_old = (
+        b"  chain:\n"
+        b"    - member: local_vlm\n"
+        b"      attempts: 2\n"
+        b"    - member: claude_escalation\n"
+        b"  gemini_fallback:\n"
+        b"    enabled: false\n"
+        b"    trust_env: false\n"
+        b"    model: gemini-3.1-flash-lite\n"
+        b"    repair_attempts: 0\n"
+        b"    transport_retries: 0\n"
+        b"    sampling_temperature: null\n"
+        b"    response_format_mode: provider_json_schema\n"
+        b"    max_output_tokens: 8192\n"
+    )
+    data = _replace_overlay_bytes(data, planner_new, planner_old)
+    data = _replace_overlay_bytes(
+        data,
+        b"claude:\n"
+        b"  # Off: the only Claude role this profile ever enabled was the retired decision-236 "
+        b"planner\n"
+        b"  # escalation (decision 1011); no remaining role is enabled.\n"
+        b"  enabled: false\n",
+        b"claude:\n  enabled: true\n",
+    )
+    data = _replace_overlay_bytes(
+        data,
+        b"      max_fresh_attempts_after_unusable_reply: 0\n    audit:\n",
+        b"      max_fresh_attempts_after_unusable_reply: 0\n"
+        b"    planner_fallback:\n      enabled: false\n    audit:\n",
+    )
+    return _replace_overlay_bytes(
+        data,
+        b"  escalation:\n    enabled: false\n    model_id: claude-haiku-5-5\n    roles:\n"
+        b"      prompt_enhancement:\n",
+        b"  escalation:\n    enabled: true\n    model_id: claude-haiku-5-5\n    roles:\n"
+        b"      planner:\n        enabled: true\n      prompt_enhancement:\n",
+    )
 
 
 def pre_1007_1008_base_profile_bytes(data: bytes) -> bytes:
@@ -1163,6 +1451,17 @@ def restore_pre_c13le_concept_repair(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def pre_672_verifier_overlay_bytes(data: bytes) -> bytes:
+    # Decision 1011 (T4) removed the retired ``verification`` escalation role from the overlay.
+    data = _replace_overlay_bytes(
+        data,
+        b"  escalation:\n    budget:\n",
+        b"  escalation:\n"
+        b"    # The Qwen-first verification escalation (decision 248) stays off: a second cloud "
+        b"route for\n"
+        b"    # the same call is refused at load.\n"
+        b"    roles:\n      verification:\n        enabled: false\n"
+        b"    budget:\n",
+    )
     return _replace_overlay_bytes(
         data,
         b"      max_calls_per_job: 5  "
@@ -1171,8 +1470,61 @@ def pre_672_verifier_overlay_bytes(data: bytes) -> bytes:
     )
 
 
+def pre_1011_arm_overlay_bytes(data: bytes) -> bytes:
+    """Reverse decision 1011: the role binding added to the overlay and the retired planner key."""
+    binding = (
+        b"# Decision 1011: the merged_vlm role is bound to one named Claude backend (the merge "
+        b"adds it beside\n"
+        b"# the base profile's backends and binds only that role to it).\n"
+        b"vlm_backends:\n"
+        b"  claude_haiku:\n"
+        b"    provider: claude\n"
+        b"    model_id: claude-haiku-5-5\n"
+        b"    connection: null\n"
+        b"    capabilities:\n"
+        b"      image_input: true\n"
+        b"      structured_output: json_schema\n"
+        b"      max_images: 20\n"
+        b"vlm_role_backends:\n"
+        b"  merged_vlm: claude_haiku\n"
+    )
+    data = pre_1011_t4_arm_overlay_bytes(data)
+    data = _replace_overlay_bytes(data, binding, b"")
+    return _replace_overlay_bytes(
+        data,
+        b"    roles:\n      prompt_enhancement:\n",
+        b"    roles:\n      planner:\n        enabled: false\n      prompt_enhancement:\n",
+    )
+
+
+def pre_1011_t4_arm_overlay_bytes(data: bytes) -> bytes:
+    """Reverse decision 1011 (T4) on the Haiku arm overlay: the retired roles and triggers."""
+    data = _replace_overlay_bytes(
+        data,
+        b"    roles:\n      count:\n        enabled: false\n      merged_vlm_primary:\n"
+        b"        enabled: true\n",
+        b"    roles:\n"
+        b"      prompt_enhancement:\n        enabled: false\n"
+        b"      verification:\n        enabled: false\n"
+        b"      count:\n        enabled: false\n"
+        b"      concept_card:\n        enabled: false\n"
+        b"      # The fallback role of the merged call; refused beside the primary arm.\n"
+        b"      merged_vlm:\n        enabled: false\n"
+        b"      merged_vlm_primary:\n        enabled: true\n"
+        b"      # Refused at load until a provider-neutral audit receipt exists (R-093, 202j).\n"
+        b"      audit:\n        enabled: false\n"
+        b"    # The primary arm has no trigger; these stay declared and off.\n"
+        b"    triggers:\n"
+        b"      per_request:\n        enabled: false\n        repair_attempts: 0\n"
+        b"      failure_rate_window:\n        enabled: false\n"
+        b"        window_jobs: 10\n        failure_threshold: 0.5\n        cooldown_jobs: 10\n",
+    )
+    return data
+
+
 def pre_672_676_arm_overlay_bytes(data: bytes) -> bytes:
     """Reverse the edited leaves and their comments, leaving every other byte checked."""
+    data = pre_1011_arm_overlay_bytes(data)
     for current, historical in (
         (
             b"# Qwen 2B evidence. The merged call, its repair and eligible rewrite checks "

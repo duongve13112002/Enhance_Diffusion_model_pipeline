@@ -45,7 +45,16 @@ from tests.unit.test_requirement_runtime import (
 
 def _on(resolved: ResolvedRuntimeSettings, **updates: Any) -> ResolvedRuntimeSettings:
     block = MergedVlmSettings.model_validate({**SETTINGS, **updates})
-    return replace(resolved, settings=resolved.settings.model_copy(update={"merged_vlm": block}))
+    # Decision 1011: the merged VLM step is a used role, bound to the one local backend here.
+    bindings = resolved.settings.vlm_role_backends
+    assert bindings is not None
+    settings = resolved.settings.model_copy(
+        update={
+            "merged_vlm": block,
+            "vlm_role_backends": bindings.model_copy(update={"merged_vlm": "local_vlm"}),
+        }
+    )
+    return replace(resolved, settings=settings)
 
 
 def _assemble(
@@ -108,7 +117,7 @@ def test_mode_on_without_the_prompt_target_is_refused_at_assembly(project_tmp: P
 
 
 def test_mode_on_over_a_cloud_planner_chain_is_refused_at_assembly(project_tmp: Path) -> None:
-    with pytest.raises(ValueError, match="must be exactly local_vlm"):
+    with pytest.raises(ValueError, match="edit_planner backend must be local"):
         _assemble(_on(_resolved(project_tmp, fallback=True)))
 
 

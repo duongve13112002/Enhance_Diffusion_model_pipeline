@@ -122,6 +122,7 @@ class EditJob:
     cancel_requested: bool
     request_sha256: str | None
     candidate_review_mode: str | None
+    vlm_backend_sharing: tuple[dict[str, Any], ...] | None = None
 
     @property
     def terminal(self) -> bool:
@@ -146,6 +147,11 @@ class EditJob:
             cancel_requested=job.cancel_requested,
             request_sha256=job.request_sha256,
             candidate_review_mode=job.candidate_review_mode,
+            vlm_backend_sharing=(
+                None
+                if job.vlm_backend_sharing is None
+                else tuple(item.as_json() for item in job.vlm_backend_sharing)
+            ),
         )
 
 

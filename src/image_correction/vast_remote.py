@@ -53,6 +53,14 @@ from image_correction.vast_host import (
     resolve_in_root,
 )
 
+# Roles the rendered profile's enabled generation pipeline uses (decision 1011: one backend each).
+GENERATION_PIPELINE_ROLES = (
+    "generation_verifier",
+    "identity_judge",
+    "model_text_reader",
+    "reference_verifier",
+)
+
 
 class VastRemoteError(VastHostError):
     """A remote profile, host key, command or endpoint identity is invalid; safe to log."""
@@ -1535,7 +1543,11 @@ def render_local_profile(
     """
 
     from image_correction.model_artifacts import approved_vlm_gguf_identity
-    from image_correction.vast_host import _replace_block_values
+    from image_correction.vast_host import (
+        _replace_block_values,
+        _retarget_primary_vlm_registry,
+        _validate_retargeted_profile,
+    )
 
     if "\r\n" in base_text or "\r\n" in vision_text:
         raise VastRemoteError("base profiles must use LF line endings")
@@ -1574,35 +1586,31 @@ def render_local_profile(
         },
         "  ",
     )
-    text = _replace_block_values(
-        text,
-        "\nvlm:\n  providers:\n",
-        "\n  roles:\n",
-        {
-            "family": identity.family,
-            "variant": identity.variant,
-            "quantization": identity.quantization,
-            "model_id": identity.model_id,
-            "artifact_repository": identity.repository,
-            "artifact_revision": identity.revision,
-            "endpoint_mode": "external",
-        },
-        "      ",
-    )
+    descriptor_values = {
+        "family": identity.family,
+        "variant": identity.variant,
+        "quantization": identity.quantization,
+        "model_id": identity.model_id,
+        "artifact_repository": identity.repository,
+        "artifact_revision": identity.revision,
+        "endpoint_mode": "external",
+    }
     text = _replace_block_values(
         text, "\nverification:\n", "\nservice_profile:", {"model_id": identity.model_id}, "  "
     )
     # Decision 659: the count block's own local VLM is the same remote VLM, so its model id
     # follows the rendered identity too.
-    text = _replace_block_values(
-        text, "\n  local_vlm:", "\n  sam:", {"model_id": identity.model_id}, "    "
+    count_start = text.find("\ncount_verification:\n")
+    if count_start < 0:
+        raise VastHostError("profile block 'count_verification:' was not found")
+    text = text[:count_start] + _replace_block_values(
+        text[count_start:], "\n  local_vlm:", "\n  sam:", {"model_id": identity.model_id}, "    "
     )
-    text = _replace_block_values(
+    text = _retarget_primary_vlm_registry(
         text,
-        "      artifact_hashes:\n",
-        "      runtime: llama_cpp\n",
+        identity.model_id,
+        descriptor_values,
         {"checkpoint": identity.model_sha256, "projector": identity.projector_sha256},
-        "        ",
     )
     text = _replace_block_values(
         text,
@@ -1653,8 +1661,19 @@ def render_local_profile(
     text = _replace_block_values(
         text, "\ngeneration_pipeline:\n", "\n  host_class:", {"enabled": "true"}, "  "
     )
+    # Decision 1011: the enabled generation pipeline uses the roles below, each on the one backend
+    # the base profile binds to its edit verifier (never a default, never a second provider).
+    edit_binding = re.search(r"^  edit_verifier: (\S+)$", text, re.MULTILINE)
+    if edit_binding is None or text.count("\nvlm_role_backends:\n") != 1:
+        raise VastRemoteError("base profile binds no edit verifier backend to follow")
+    missing = "".join(
+        f"  {role}: {edit_binding.group(1)}\n"
+        for role in GENERATION_PIPELINE_ROLES
+        if f"\n  {role}: " not in text
+    )
+    text = text.replace("\nvlm_role_backends:\n", f"\nvlm_role_backends:\n{missing}", 1)
     name = f"vast_remote_{profile.result_label.removeprefix('vast-').replace('-', '_')}"
     marker = "\nprofile: external_sglang_qwen_image_2_1_example\n"
     if text.count(marker) != 1:
         raise VastRemoteError("base profile name line did not match exactly once")
-    return text.replace(marker, f"\nprofile: {name}\n")
+    return _validate_retargeted_profile(text.replace(marker, f"\nprofile: {name}\n"))

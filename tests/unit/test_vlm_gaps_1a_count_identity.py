@@ -122,7 +122,10 @@ def test_counter_identity_digest_covers_every_reader_value() -> None:
     base = source_identity(count_raw(source=True))
 
     for path, value in READER_VALUES:
-        changed = source_identity(set_path(count_raw(source=True), path, value))
+        raw = set_path(count_raw(source=True), path, value)
+        if path == "gemini_vlm.images.max_images_per_call":
+            raw["vlm_backends"]["gemini_vlm"]["capabilities"]["max_images"] = value
+        changed = source_identity(raw)
         assert changed.sha256 != base.sha256, path
         assert changed.kind == "gemini"
 

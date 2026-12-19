@@ -69,6 +69,7 @@ from tests.support.planner_payload import (
     model_ledger,
     model_payload,
 )
+from tests.support.vlm_backend_profiles import bind_used_roles
 
 SOURCE = b"gate-source-bytes"
 SOURCE_SHA = hashlib.sha256(SOURCE).hexdigest()
@@ -1687,7 +1688,7 @@ def test_auto_reference_configuration_override_and_refusals(project_root: Path) 
     raw["correction"]["references"]["knowledge"] = knowledge_cfg
     raw["correction"]["references"]["negation_judgement"] = {"mode": "vlm", "timeout_seconds": 30}
     raw["correction"]["references"]["total_reference_limit"] = 4
-    overridden = RuntimeSettings.model_validate(raw)
+    overridden = RuntimeSettings.model_validate(bind_used_roles(raw))
     assert overridden.correction is not None
     assert overridden.correction.references.mode == "auto"
     assert overridden.correction.references.total_reference_limit == 4

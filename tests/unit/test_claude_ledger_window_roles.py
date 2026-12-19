@@ -60,7 +60,7 @@ def window_profile(
         "repair_attempts": 0,
         "max_fresh_attempts_after_unusable_reply": 0,
     }
-    roles["planner_fallback"] = {"enabled": "planner_fallback" in on}
+    roles.pop("planner_fallback", None)
     roles["audit"] = {"enabled": "audit" in on}
     roles["verification"] = {"enabled": "verification" in on}
     roles["reader"] = {"enabled": "reader" in on}
@@ -73,7 +73,7 @@ def window_profile(
     )
     given = {"planner": planner, "audit": audit, "verification": verification, "reader": reader}
     enabled = {
-        "planner": bool({"planner", "planner_fallback"} & set(on)),
+        "planner": "planner" in on,
         "audit": "audit" in on,
         "verification": "verification" in on,
         "reader": "reader" in on,
@@ -134,11 +134,14 @@ def test_an_enabled_role_needs_a_finite_ceiling_in_a_named_window(role: str) -> 
         ClaudeSettings.model_validate(window_profile(**options))
 
 
-def test_a_planner_fallback_with_a_null_ceiling_is_refused_in_a_named_window() -> None:
-    options: dict[str, Any] = {"planner": None, "total": None, "on": ("reader", "planner_fallback")}
+def test_a_retired_planner_fallback_role_is_refused() -> None:
+    """Decision 1011: ``roles.planner_fallback`` no longer exists; the profile is refused."""
 
-    with pytest.raises(ValidationError, match=r"role_limits\.planner must be a finite ceiling"):
-        ClaudeSettings.model_validate(window_profile(**options))
+    value = window_profile()
+    value["roles"]["planner_fallback"] = {"enabled": False}
+
+    with pytest.raises(ValidationError, match="planner_fallback"):
+        ClaudeSettings.model_validate(value)
 
 
 @pytest.mark.parametrize("role", ["verification", "planner", "audit"])
@@ -214,8 +217,7 @@ def test_the_sum_of_the_role_ceilings_may_exceed_the_window_cap() -> None:
 def test_the_escalation_budget_is_refused_in_a_named_window() -> None:
     value = window_profile()
     value["escalation"]["enabled"] = True
-    value["escalation"]["roles"]["planner"]["enabled"] = True
-    value["escalation"]["triggers"]["per_request"]["enabled"] = True
+    value["escalation"]["roles"]["count"]["enabled"] = True
 
     with pytest.raises(ValidationError, match="reader_window cannot host the escalation budget"):
         ClaudeSettings.model_validate(value)

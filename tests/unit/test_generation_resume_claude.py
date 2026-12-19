@@ -90,7 +90,7 @@ def test_a_call_that_settles_after_the_exemption_does_not_double_count(tmp_path:
     slot = reserve(store, "late")
     store.dispatch(slot)
     store.exempt_interrupted_escalation_calls("job-1")
-    store.settle(slot, "succeeded", {"escalation_trigger": "per_request"})
+    store.settle(slot, "succeeded", {"escalation_trigger": "primary_count_route"})
     counts = store.escalation_counts("job-1")
     assert counts["job_consumed_or_held"] == 0 and counts["successful_24h"] == 1
 

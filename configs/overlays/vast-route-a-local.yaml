@@ -4,6 +4,9 @@
 # (a labelled, budgeted cloud path, decisions 236 and 412) with the local planner stage, and reaches
 # the knowledge service on the host's own loopback port (no tunnel). concept_selection.model_id must
 # equal the VLM role model of the rendered profile (qwen38-27b, configs/vast/l40s-host.json).
+# Decision 1011: the concept selection role names the local backend of the rendered Vast profile.
+vlm_role_backends:
+  concept_select: local_vlm
 generation_pipeline:
   deadlines:
     job_seconds: 8000

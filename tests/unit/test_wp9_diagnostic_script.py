@@ -9,6 +9,7 @@ call is used.
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib.util
 import json
 import shutil
@@ -876,11 +877,17 @@ def test_profile_response_format_choice_and_disabled_planner_fallback(
     assert formats[default].response_format_mode == "provider_json_schema"
     assert formats[prompt_only].response_format_mode == "prompt_only"
     base = yaml.safe_load((ROOT / "configs" / "dev.yaml").read_text("utf-8"))
-    base["requirement_planner"]["gemini_fallback"]["enabled"] = True
     payload = wp9.build_profile_payload(
         base, label="x", output_root="runs/wp9", gemini_stages=("audit",)
     )
-    assert payload["requirement_planner"]["gemini_fallback"]["enabled"] is False
+    # Decision 1011: the diagnostic profile has no Gemini planner; a base that has one is refused.
+    assert payload["requirement_planner"].get("gemini_planner") is None
+    gemini_base = copy.deepcopy(base)
+    gemini_base["requirement_planner"]["gemini_planner"] = {"model": "gemini-3.1-flash-lite"}
+    with pytest.raises(wp9.DiagnosticDriverError, match="no Gemini planner"):
+        wp9.build_profile_payload(
+            gemini_base, label="x", output_root="runs/wp9", gemini_stages=("audit",)
+        )
     assert payload["vlm_diagnostic"]["response_format_mode"] == "provider_json_schema"
     with pytest.raises(wp9.DiagnosticDriverError, match="response format"):
         wp9.build_profile_payload(

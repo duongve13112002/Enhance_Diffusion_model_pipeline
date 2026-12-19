@@ -9,7 +9,7 @@ from image_correction.config import (
     EditorServiceSelectionSettings,
     EditorSettings,
     GeminiEditorSettings,
-    GeminiPlannerFallbackSettings,
+    GeminiPlannerSettings,
     KnowledgeApiSettings,
     KnowledgeEmbeddingSettings,
     KnowledgeImportSettings,
@@ -24,6 +24,7 @@ from tests.support.embedding_service_profile import (
     swap_in_managed_knowledge_embedding,
 )
 from tests.support.resource_profiles import embedding_resource_block
+from tests.support.vlm_backend_profiles import with_gemini_planner
 
 
 def _profile_payload(path: str) -> dict[str, object]:
@@ -559,18 +560,20 @@ def test_edit_rounds_are_decoupled_from_routes_and_bound_the_candidate_budget() 
         RuntimeSettings.model_validate(payload)
 
 
-def test_gemini_planner_fallback_transport_retries_are_a_counted_profile_value() -> None:
-    fallback = _profile_payload("configs/dev.yaml")["requirement_planner"]["gemini_fallback"]
-    assert fallback["transport_retries"] == 0
-    fallback["transport_retries"] = 2
-    assert GeminiPlannerFallbackSettings.model_validate(fallback).transport_retries == 2
+def test_gemini_planner_transport_retries_are_a_counted_profile_value() -> None:
+    block = with_gemini_planner(_profile_payload("configs/dev.yaml"))["requirement_planner"][
+        "gemini_planner"
+    ]
+    assert block["transport_retries"] == 0
+    block["transport_retries"] = 2
+    assert GeminiPlannerSettings.model_validate(block).transport_retries == 2
     for bad in (-1, True, 1.0, "1", None):
-        fallback["transport_retries"] = bad
+        block["transport_retries"] = bad
         with pytest.raises(ValueError, match="transport_retries"):
-            GeminiPlannerFallbackSettings.model_validate(fallback)
-    del fallback["transport_retries"]
+            GeminiPlannerSettings.model_validate(block)
+    del block["transport_retries"]
     with pytest.raises(ValueError, match="declare every setting explicitly"):
-        GeminiPlannerFallbackSettings.model_validate(fallback)
+        GeminiPlannerSettings.model_validate(block)
 
 
 def test_knowledge_import_rejects_duplicate_media_validators() -> None:

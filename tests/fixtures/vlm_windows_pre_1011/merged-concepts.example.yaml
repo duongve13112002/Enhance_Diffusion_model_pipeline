@@ -1,0 +1,12 @@
+# Model-first merged VLM overlay (R-261, decisions 628-631).
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself. Apply
+# these keys to an untracked copy of configs/dev.yaml (8 GB). Committed profiles keep
+# merged_vlm.mode off until the M5 gate, so nothing here runs unless an operator applies it.
+#
+# The existing configured merged call reads intent before reference retrieval. Its structured
+# plan feeds the normal reference path and configured verifier. Missing intent caps the job;
+# no raw-prompt concept-client fallback or judgement about an unseen catalogue is permitted.
+# merged_vlm.concepts is retired and refused. Existing merged/planning deadlines still apply.
+merged_vlm:
+  mode: "on"

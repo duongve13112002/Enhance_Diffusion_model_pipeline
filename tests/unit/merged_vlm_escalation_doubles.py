@@ -113,18 +113,14 @@ class RouteDouble:
     steps: Sequence[Any] = ()
     default: Any = None
     descriptor: PlannerProviderDescriptor = CLAUDE_DESCRIPTOR
-    per_request: bool = True
     repair_attempts: int = 1
-    window: bool = False
-    # Decision 412: a primary route asks no window and records no local outcome; ``registered``
-    # answers the manifest question.
-    primary: bool = False
+    # Decisions 412, 1011: the route is the step's one backend; ``registered`` answers the
+    # manifest question.
+    primary: bool = True
     registered: bool = True
     model_id: str | None = None
     delay: float = 0.0
     calls: list[RouteCall] = field(default_factory=list)
-    locals_: list[tuple[str, bool]] = field(default_factory=list)
-    window_asks: list[str] = field(default_factory=list)
     admission_asks: list[tuple[str, str]] = field(default_factory=list)
     events: list[str] = field(default_factory=list)
     open_calls: int = 0
@@ -132,13 +128,6 @@ class RouteDouble:
     def admits(self, *, mode: str, original_sha256: str) -> bool:
         self.admission_asks.append((mode, original_sha256))
         return self.registered
-
-    async def window_route(self, job_id: str) -> bool:
-        self.window_asks.append(job_id)
-        return self.window
-
-    async def record_local(self, job_id: str, *, failed: bool) -> None:
-        self.locals_.append((job_id, failed))
 
     async def complete(
         self,

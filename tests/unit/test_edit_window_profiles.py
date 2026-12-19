@@ -22,6 +22,7 @@ from image_correction.provider_windows import (
 )
 from image_correction.verification_contracts import verification_relation, verification_trust
 from tests.support.cloud_verifier_stack import relative_unverified
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_call_limit_null import STACKS
 from tests.unit.test_claude_arm_config import ROOT, overlaid
 
@@ -71,7 +72,6 @@ def edit_window_raw(
             independence_scope="trust_all",
             attesting_providers=["local", "claude"] if attesting is None else attesting,
         )
-        raw["claude"]["escalation"]["roles"]["verification"]["enabled"] = False
         if concept:
             sam = raw["count_verification"]["sam"]
             sam.update(concept_provider_id="claude", concept_max_calls_per_job=1)
@@ -79,7 +79,7 @@ def edit_window_raw(
             raw["count_verification"]["local_vlm"] = None
         else:
             raw = relative_unverified(raw)
-    return raw
+    return bind_used_roles(raw)
 
 
 def load(raw: dict[str, Any]) -> RuntimeSettings:

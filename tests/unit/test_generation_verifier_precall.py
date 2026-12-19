@@ -41,10 +41,10 @@ from image_correction.verifier_attestation import (
     verifier_may_attest,
 )
 from image_correction.visual_verifier import VisualVerifierError
+from tests.support.generation_verifier_doubles import claude_reply
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.generation_acceptance_doubles import ScriptedTransport
 from tests.unit.test_generation_pipeline_runtime import JOB, stages
-from tests.unit.test_generation_verification_escalation import claude_reply
 from tests.unit.test_generation_verifier_select import (
     LISTED,
     PRIMARY_GATE,
@@ -195,41 +195,6 @@ async def test_a_listed_local_verifier_still_runs_once(attesting: tuple[str, ...
     assert len(transport.calls) == 1 and result.best is not None
     record = built.verifier_record(JOB)
     assert record is not None and "refusal" not in record and record["calls_ok"] == 1
-
-
-@pytest.mark.asyncio
-async def test_a_refused_local_verifier_does_not_open_the_claude_escalation() -> None:
-    # The refusal code is no local VLM failure, so the decision-248 escalation has nothing to lift.
-    from image_correction.claude_visual_transport import local_verification_failed
-
-    verified: list[object] = []
-
-    class Escalation:
-        per_request = True
-
-        async def window_route(self, job_id: str) -> None:
-            return None
-
-        async def record_local(self, job_id: str, *, failed: bool) -> None:
-            return None
-
-        def local_failed(self, report: Any, error: Any) -> bool | None:
-            return local_verification_failed(report, error)
-
-        async def verify(self, *args: Any, **kwargs: Any) -> Any:
-            verified.append(args)
-            raise AssertionError("the escalation must not be asked")
-
-    transport = ScriptedTransport()
-    built, _, _ = stages(transport=transport)
-    built._verifier_source = LocalGenerationVerifierSource(
-        built._verifier, provider_id="local", model_id="qwen35-2b", attesting_providers=("claude",)
-    )
-    built._escalation_factory = Escalation
-
-    result = await accept(built, allow_cloud=True)
-
-    assert verified == [] and transport.calls == [] and result.best is not None
 
 
 # --- property: dispatch happens only for a known AND listed provider -----------------------------

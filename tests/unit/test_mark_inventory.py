@@ -85,6 +85,7 @@ from image_correction.source_mark_evidence import (
 )
 from image_correction.technical_verifier import TechnicalOutcome
 from tests.support.tracked_profiles import SOURCE_MARKS_ENFORCE_OVERLAY, is_partial_overlay
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit import test_correction_pipeline as pipeline_fixtures
 from tests.unit import test_result_gate as gate_fixtures
 from tests.unit.test_phase2_text_gate import settings as ocr_settings
@@ -109,7 +110,7 @@ def _enforce_raw() -> dict[str, Any]:
     overlay = yaml.safe_load(ENFORCE.read_text(encoding="utf-8"))
     raw["correction"].update(copy.deepcopy(overlay["correction"]))
     raw["text_verification"] = copy.deepcopy(overlay["text_verification"])
-    return raw
+    return bind_used_roles(raw)
 
 
 def _inventory(raw: dict[str, Any]) -> dict[str, Any]:
@@ -204,8 +205,6 @@ def test_only_the_local_provider_loads(provider: str, match: str) -> None:
 @pytest.mark.parametrize(
     "key",
     [
-        "provider_id",
-        "model_id",
         "timeout_seconds",
         "max_calls_per_job",
         "max_marks",
@@ -217,6 +216,15 @@ def test_every_enabled_key_is_required(key: str) -> None:
     raw = _enforce_raw()
     del _inventory(raw)[key]
     _refuse(raw, "mark_inventory enabled must state")
+
+
+@pytest.mark.parametrize("key", ["provider_id", "model_id"])
+def test_an_omitted_identity_is_compiled_from_the_role_binding(key: str) -> None:
+    # Decision 1011: the identity of the role is the one bound backend, never a default.
+    raw = _enforce_raw()
+    del _inventory(raw)[key]
+    inventory = RuntimeSettings.model_validate(raw).correction.source_marks.mark_inventory  # type: ignore[union-attr]
+    assert (inventory.provider_id, inventory.model_id) == ("local", "qwen35-2b")
 
 
 @pytest.mark.parametrize(
@@ -259,8 +267,14 @@ def test_enforce_needs_a_text_reader_quorum() -> None:
 def test_attest_needs_the_537_listing_and_block_only_does_not() -> None:
     raw = _enforce_raw()
     raw["verification"]["attesting_providers"] = []
-    _refuse(raw, "decision 537")
+    # Decision 1011: the bound edit verifier of a profile that lists no attester is refused at load
+    # whatever the inventory authority, before the inventory's own listing rule is reached.
+    _refuse(raw, "attesting_providers")
     _inventory(raw)["authority"] = "block_only"
+    _refuse(raw, "attesting_providers")
+    raw["verification"]["attesting_providers"] = ["local"]
+    assert RuntimeSettings.model_validate(raw).correction is not None
+    _inventory(raw)["authority"] = "attest"
     assert RuntimeSettings.model_validate(raw).correction is not None
 
 

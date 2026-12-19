@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, Suppo
 from uuid import uuid4
 from weakref import ref
 
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, RootModel, StrictFloat, StrictInt
 
 from image_correction.admitted_threads import AUTHORITY_LOCK
 from image_correction.commit_identity import (
@@ -60,6 +60,7 @@ from image_correction.json_depth import (
 )
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.safe_artifact_io import NoClobberPublishUnsupportedError, publish_no_clobber
+from image_correction.vlm_backends import SharingRecord
 from image_correction.wait_limits import (
     SQLITE_COUNT_LIMIT_MAX,
     bounded_int32,
@@ -410,6 +411,10 @@ AUTO_REFERENCE_RECORDS_CURRENT: Final[AutoReferenceRecordsFormat] = "call-v1"
 AUTO_REFERENCE_RECORDS_LEGACY: Final[AutoReferenceRecordsFormat] = "legacy"
 
 
+class _StoredSharing(RootModel[tuple[SharingRecord, ...]]):
+    """Read-only diagnostic snapshot. No role is authorized by a stored record."""
+
+
 @dataclass(frozen=True, slots=True)
 class DurableCorrectionJob:
     """One optimistic-concurrency snapshot read from the durable store."""
@@ -433,6 +438,7 @@ class DurableCorrectionJob:
     # store: ``call-v1`` at job creation, ``legacy`` once by the migration for rows that existed
     # before the column; ``None`` (a row written without it) is refused by the replay.
     auto_reference_records: AutoReferenceRecordsFormat | None = None
+    vlm_backend_sharing: tuple[SharingRecord, ...] | None = None
 
     @property
     def deadline_expired(self) -> bool:
@@ -783,6 +789,7 @@ class CorrectionJobStore:
         *,
         max_placement_proposal_bytes: int = LEGACY_PLACEMENT_PROPOSAL_MAX_BYTES,
         max_stopped_placement_evidence_bytes: int = LEGACY_PLACEMENT_PROPOSAL_MAX_BYTES,
+        vlm_backend_sharing: tuple[dict[str, Any], ...] | None = None,
     ) -> None:
         if not isinstance(limits, CorrectionStoreLimits):
             raise TypeError("limits must be CorrectionStoreLimits")
@@ -799,6 +806,11 @@ class CorrectionJobStore:
         # required service profile values.
         self._max_placement_proposal_bytes = max_placement_proposal_bytes
         self._max_stopped_placement_evidence_bytes = max_stopped_placement_evidence_bytes
+        self._sharing_json = (
+            None
+            if vlm_backend_sharing is None
+            else json.dumps(vlm_backend_sharing, allow_nan=False)
+        )
         self._auto_reference_leases: set[AutoReferenceLease] = set()
         self._origin_pid = os.getpid()
         self._handoff_busy_count = 0
@@ -993,8 +1005,9 @@ class CorrectionJobStore:
                     (job_id, actor_id, idempotency_key_sha256, request_sha256, state, reason_code,
                      candidate_index, cancel_requested, version, etag, created_at,
                      updated_at, deadline_at, effective_preservation_mode,
-                     preservation_mode_source, candidate_review_mode, auto_reference_records)
-                VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+                     preservation_mode_source, candidate_review_mode, auto_reference_records,
+                     vlm_backend_sharing)
+                VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -1010,6 +1023,7 @@ class CorrectionJobStore:
                     preservation_mode_source,
                     candidate_review_mode,
                     AUTO_REFERENCE_RECORDS_CURRENT,
+                    self._sharing_json,
                 ),
             )
             self._insert_event(
@@ -1316,8 +1330,9 @@ class CorrectionJobStore:
                 "(job_id, actor_id, idempotency_key_sha256, request_sha256, state, reason_code, "
                 "candidate_index, cancel_requested, version, etag, created_at, "
                 "updated_at, deadline_at, effective_preservation_mode, "
-                "preservation_mode_source, candidate_review_mode, auto_reference_records) "
-                "VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "preservation_mode_source, candidate_review_mode, auto_reference_records, "
+                "vlm_backend_sharing) "
+                "VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     publication.child_job_id,
                     publication.parent_actor_id,
@@ -1332,6 +1347,7 @@ class CorrectionJobStore:
                     parent.preservation_mode_source,
                     parent.candidate_review_mode,
                     AUTO_REFERENCE_RECORDS_CURRENT,
+                    self._sharing_json,
                 ),
             )
             connection.execute(
@@ -4697,7 +4713,8 @@ class CorrectionJobStore:
                     effective_preservation_mode TEXT,
                     preservation_mode_source TEXT,
                     candidate_review_mode TEXT,
-                    auto_reference_records TEXT
+                    auto_reference_records TEXT,
+                    vlm_backend_sharing TEXT
                 );
                 CREATE TABLE IF NOT EXISTS correction_multipass_vlm_budgets (
                     job_id TEXT PRIMARY KEY REFERENCES correction_jobs(job_id),
@@ -4905,6 +4922,7 @@ class CorrectionJobStore:
                     "effective_preservation_mode",
                     "preservation_mode_source",
                     "candidate_review_mode",
+                    "vlm_backend_sharing",
                 ):
                     if column not in job_columns:
                         connection.execute(f"ALTER TABLE correction_jobs ADD COLUMN {column} TEXT")
@@ -5049,7 +5067,7 @@ class CorrectionJobStore:
             SELECT job_id, actor_id, request_sha256, state, reason_code, candidate_index,
                    cancel_requested, version, etag, created_at, updated_at, deadline_at,
                    effective_preservation_mode, preservation_mode_source, candidate_review_mode,
-                   auto_reference_records
+                   auto_reference_records, vlm_backend_sharing
             FROM correction_jobs WHERE job_id = ?
             """,
             (job_id,),
@@ -5220,6 +5238,14 @@ def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:
     records = None if row[15] is None else str(row[15])
     if records not in (None, AUTO_REFERENCE_RECORDS_LEGACY, AUTO_REFERENCE_RECORDS_CURRENT):
         raise CorrectionJobIntegrityError("stored auto-reference record format is invalid")
+    sharing = None
+    if row[16] is not None:
+        try:
+            sharing = validate_json_bounded(
+                _StoredSharing, str(row[16]), max_depth=MAX_STORED_JSON_DEPTH, strict=True
+            ).root
+        except ValueError as error:
+            raise CorrectionJobIntegrityError("stored VLM sharing record is invalid") from error
     if (mode, source) != (None, None) and (
         mode not in ("semantic", "pixel_exact") or source not in ("request", "deployment_default")
     ):
@@ -5243,6 +5269,7 @@ def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:
             Literal["automatic", "always_review", "policy_selectable"] | None, review_mode
         ),
         auto_reference_records=records,
+        vlm_backend_sharing=sharing,
     )
 
 

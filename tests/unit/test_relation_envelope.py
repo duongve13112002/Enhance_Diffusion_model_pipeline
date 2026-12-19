@@ -193,6 +193,7 @@ from tests.support.repin_638 import FIXTURE as REPIN_638
 from tests.support.repin_638 import pre_638_authorization
 from tests.support.reviewed_fork_profile import affirmative_items
 from tests.support.tracked_configs import copy_tracked_tree, tracked_configs
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit import test_support_preview as plural_fixtures
 from tests.unit.test_deterministic_composite import _inputs, _rgba, _strategy
 from tests.unit.test_language_fields_runtime import Judge
@@ -2940,6 +2941,7 @@ def test_propose_relation_envelope_forwards_host_contact_base_fraction(
         raw_cfg["policy"]["placement_approval"] = "approved_scope"
         raw_cfg["placement_planning"]["host_contact_base_fraction"] = fraction
         raw_cfg["requirement_planner"] = reader_settings().model_dump(mode="python")
+        bind_used_roles(raw_cfg)
         resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw_cfg), root)
         config_sha = runtime_config_sha256(resolved)
 

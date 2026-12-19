@@ -48,6 +48,7 @@ from image_correction.generation_reference_verification import (
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.verification_contracts import MAX_EVIDENCE_TEXT, RequirementCheck
+from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal
 
 # Artifact-bound: the id of the code-owned system text; ``config.py`` pins the same id (a test
 # compares them) and the digest below is what the evidence records.
@@ -191,6 +192,7 @@ class SecondLookStage:
     # known). The second look is bounded by it, so a first look that used most of the wall leaves
     # the rows unverifiable instead of letting the wall cancel the whole accept.
     wall_end: float | None = None
+    backend: VlmBackendDefinition | None = None
 
     def __post_init__(self) -> None:
         if self.settings.mode != "on":
@@ -451,6 +453,9 @@ def _ask_chunk(
                 positions[key] = len(attachments)
             row_positions.append(positions[key])
         wire_rows.append((wire_id, row.text, sorted(set(row_positions))))
+    capacity = backend_image_refusal(stage.backend, len(attachments))
+    if capacity is not None:
+        return all_unavailable(capacity)
     ids = list(wire_ids)
     text = user_text(request_text, wire_rows, subjects)
     budget.calls += 1

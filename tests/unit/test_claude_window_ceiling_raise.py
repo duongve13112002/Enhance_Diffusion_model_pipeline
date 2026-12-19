@@ -15,7 +15,7 @@ import copy
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, suppress
+from contextlib import closing
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
@@ -23,8 +23,6 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from hypothesis import HealthCheck, event, given
-from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
@@ -186,30 +184,6 @@ def escalate(config: ClaudeSettings, ledger: ClaudeCallLedger, count: int, prefi
 # Override tests (O1-O7).
 
 
-def test_o1_raise_applies_keeps_identity_and_admits_the_raised_role(tmp_path):
-    target, base_config, project = migrated(tmp_path)
-    before_meta = snapshot(tmp_path)[0]
-    profile = raised(target, merged=24)
-    config = settings_of(profile)
-
-    assert claude_window_budget_hash(config.ledger) == claude_window_budget_hash(base_config.ledger)
-    assert apply(project, profile) == "applied"
-    ledger = ClaudeCallLedger(project, config.ledger)
-    assert escalate(config, ledger, 9, "a") == 9  # beyond the base ceiling of 6
-    assert snapshot(tmp_path)[0] == before_meta
-    assert config.ledger.max_successful_calls == 5000
-
-
-def test_o1_the_raised_ceiling_still_stops_admission(tmp_path):
-    target, _, project = migrated(tmp_path)
-    profile = raised(target, merged=8)
-    config = settings_of(profile)
-    apply(project, profile)
-    ledger = ClaudeCallLedger(project, config.ledger)
-
-    assert escalate(config, ledger, 12, "a") == 8
-
-
 def test_o2_a_chained_second_raise_applies(tmp_path):
     target, _, project = migrated(tmp_path)
     first = raised(target, merged=24)
@@ -229,31 +203,6 @@ def test_o3_reapplying_the_same_record_is_a_no_op(tmp_path):
 
     assert [apply(project, profile) for _ in range(3)] == ["applied", "unchanged", "unchanged"]
     assert len(chain(tmp_path)) == 1
-
-
-def test_o4_old_limit_rows_stay_and_new_calls_record_the_raised_limit(tmp_path):
-    target, base_config, project = migrated(tmp_path)
-    old_ledger = ClaudeCallLedger(project, base_config.ledger)
-    finish(old_ledger, reserve(base_config, old_ledger, "old", "merged_vlm"), "merged_vlm")
-    before = snapshot(tmp_path)
-    profile = raised(target, merged=24)
-    config = settings_of(profile)
-    apply(project, profile)
-    ledger = ClaudeCallLedger(project, config.ledger)
-    finish(ledger, reserve(config, ledger, "new", "merged_vlm", job="other"), "merged_vlm")
-
-    after = snapshot(tmp_path)
-    assert after[0] == before[0]
-    assert set(before[1]) <= set(after[1]) and set(before[2]) <= set(after[2])
-    with closing(sqlite3.connect(ledger_file(tmp_path))) as connection:
-        limits = dict(
-            connection.execute(
-                "SELECT call_id, role_limit || '/' || limits_sha256 FROM claude_call_limits "
-                "WHERE call_id IN ('old', 'new')"
-            )
-        )
-    assert limits["old"] == f"6/{claude_window_budget_hash(base_config.ledger)}"
-    assert limits["new"] == f"24/{claude_ceiling_raise_sha256(config.ledger)}"
 
 
 @pytest.mark.parametrize("spelling", ("runs/{}.sqlite3", "./runs/{}.sqlite3", "runs\\{}.sqlite3"))
@@ -664,86 +613,6 @@ def flat(ceilings: dict[str, dict[str, int]]) -> dict[tuple[str, str], int]:
 
 
 # No max_examples here: the loaded profile (`ci` derandomized, `explore` wider) decides.
-@hypothesis_settings(deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
-@given(attempts=st.lists(ATTEMPT, min_size=2, max_size=5), prior=st.integers(0, 7))
-def test_h1_any_raise_sequence_keeps_the_window_invariants(tmp_path, attempts, prior):
-    root = tmp_path / uuid4().hex
-    total = 13
-    target, base_config, project = migrated(root, total=total, reader=3)
-    prior_spent = escalate(base_config, ClaudeCallLedger(project, base_config.ledger), prior, "p")
-    assert prior_spent == min(prior, 6)  # the base merged-VLM ceiling still holds before a raise
-    meta, reservations, limits = snapshot(root)
-    known: list[str] = []
-    profiles: dict[str, dict[str, Any]] = {}
-    for offsets, pointer in attempts:
-        heads = chain(root)[-1:]
-        start = list(BASES)
-        extend = pointer == -2 and bool(heads)
-        if extend:  # offsets from the head's ceilings, in smaller steps (-1..2) to fit the total
-            stored = json.loads(heads[0][2])
-            start = [*(stored["role_limits"][role] for role in ROLES)]
-            start += [stored[ESCALATION_LIMITS][role] for role in ("merged_vlm", "sam_concept")]
-            offsets = [offset // 3 for offset in offsets]
-        values = [value + offset for value, offset in zip(start, offsets, strict=True)]
-        previous = heads[0][0] if pointer == -2 and heads else None
-        if 0 <= pointer < len(known):
-            previous = known[pointer]
-        profile = raised(target, merged=values[4], sam=values[5], previous=previous)
-        profile["ledger"]["role_limits"] = dict(zip(ROLES, values[:4], strict=True))
-        try:
-            config = settings_of(profile)
-        except ValidationError:
-            continue
-        digest = claude_ceiling_raise_sha256(config.ledger)
-        assert digest is not None
-        known.append(digest)
-        profiles[digest] = profile
-        with suppress(ClaudeLedgerError):
-            raise_role_ceilings(project, config.ledger, apply=True)
-    rows = chain(root)
-    event(f"chain rows: {len(rows)}")
-    # The stored ceilings are the hashed form: decision 755's unused added fields are stripped.
-    floor = flat(
-        claude_ledger_ceilings(  # type: ignore[arg-type]
-            ClaudeLedgerSettings.model_validate(target["ledger"]),
-        )
-    )
-    assert len(floor) == 6
-    with closing(sqlite3.connect(ledger_file(root))) as connection:
-        stored_used = (
-            [json.loads(u) for (u,) in connection.execute(f"SELECT used_json FROM {TABLE}")]
-            if rows
-            else []
-        )
-    for index, (_digest, previous, ceilings_json) in enumerate(rows):
-        assert previous == (rows[index - 1][0] if index else None)  # linear
-        current = flat(json.loads(ceilings_json))
-        assert current.keys() == floor.keys()
-        assert all(current[key] >= floor[key] for key in floor)  # never decreases, all six
-        assert all(value <= total for value in current.values())  # each within the total
-        used = stored_used[index]
-        assert used["total"] == 1 + prior_spent  # the migrated reader call plus the prior spend
-        assert all(
-            value <= current[key]
-            for key, value in flat(
-                {group: used[group] for group in ("role_limits", ESCALATION_LIMITS)}
-            ).items()
-        )  # never below the spent calls
-        assert current[(ESCALATION_LIMITS, "merged_vlm")] >= prior_spent
-        floor = current
-    assert snapshot(root) == (meta, reservations, limits)  # nothing else was written
-
-    head = profiles[rows[-1][0]] if rows else target
-    config = settings_of(head)
-    ledger = ClaudeCallLedger(project, config.ledger)
-    admitted = escalate(config, ledger, total + 1, "h")
-    with closing(sqlite3.connect(ledger_file(root))) as connection:
-        spent = connection.execute("SELECT COUNT(*) FROM claude_call_reservations").fetchone()[0]
-    assert spent <= total
-    limits = config.ledger.named_escalation_role_limits
-    merged_ceiling = limits.merged_vlm  # type: ignore[union-attr]
-    assert prior_spent + admitted <= merged_ceiling
-
 
 # Operator script (dry run by default).
 

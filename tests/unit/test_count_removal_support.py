@@ -70,6 +70,7 @@ from tests.support.field_readings import (
     observe_count,
 )
 from tests.support.partial_off import without_partial_results
+from tests.support.vlm_backend_profiles import bind_role_to_cloud, bind_used_roles
 from tests.unit.test_count_removal import (
     COUNT_REGION,
     COUNTED,
@@ -840,7 +841,11 @@ def test_the_switch_loads_with_a_claude_audit_provider() -> None:
     payload["claude"]["enabled"] = True
     payload["claude"]["roles"]["audit"]["enabled"] = True
     payload["requirement_planner"]["audit_provider_id"] = "claude"
-    settings_ = RuntimeSettings.model_validate(payload)
+    bind_role_to_cloud(payload, "audit", "claude")
+    payload["correction"]["review"]["automatic_add"]["post_edit_verification"]["verifiers"] = [
+        {"provider_id": "local", "model_id": payload["verification"]["model_id"]}
+    ]
+    settings_ = RuntimeSettings.model_validate(bind_used_roles(payload))
     assert settings_.requirement_planner is not None
     assert settings_.requirement_planner.audit_provider_id == "claude"
 

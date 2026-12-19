@@ -35,6 +35,7 @@ from image_correction.gemini_vlm_settings import GEMINI_VLM_STAGE_MODES, GEMINI_
 from image_correction.generation_concept_selection import ConceptSelectionStage
 from image_correction.route_a_provider import route_a_provider_from_registry
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.gemini_edit_rig import edit_digest, make_edit_rig
 from tests.unit.route_a_doubles import PoolDouble, concept, keyword
@@ -68,7 +69,7 @@ def gemini_stack() -> dict[str, Any]:
             "max_calls_per_job": 3,
         }
     )
-    return raw
+    return bind_used_roles(raw)
 
 
 @pytest.mark.parametrize("stage", ["edit_concept_select", GEMINI_CONCEPT_STAGE])
@@ -89,9 +90,11 @@ def test_edit_catalogue_requires_its_own_hosted_stage_grant(stage: str) -> None:
     reader = raw["requirement_planner"]["language_fields"]["reviewed_second_reader"]
     reader["max_calls_per_job"] = 1
     correction["references"]["catalogue"] = {"selection": selection, "reserve_per_keyword": 0}
+    bind_used_roles(raw)
     if stage == "edit_concept_select":
         raw["gemini_vlm"]["stages"].append(stage)
         raw["gemini_vlm"]["stage_limits"][stage] = 1
+        bind_used_roles(raw)
         settings = RuntimeSettings.model_validate(raw)
         assert settings.correction is not None and settings.correction.references is not None
         assert settings.correction.references.catalogue is not None
@@ -296,13 +299,24 @@ def test_a_missing_gemini_block_is_refused() -> None:
         RuntimeSettings.model_validate(raw)
 
 
-@pytest.mark.parametrize("field", ["label", "provider_id", "model_id", "arm_role", "window_key"])
+@pytest.mark.parametrize("field", ["label", "arm_role", "window_key"])
 def test_a_missing_route_field_is_refused_never_filled(field: str) -> None:
     raw = gemini_stack()
     del raw["generation_pipeline"]["retrieval"]["concept_selection"][field]
 
     with pytest.raises(ValidationError):
         RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize("field", ["provider_id", "model_id"])
+def test_a_missing_route_identity_is_compiled_from_the_role_binding(field: str) -> None:
+    # Decision 1011: the identity of a role comes from its one bound backend, never from a default.
+    raw = gemini_stack()
+    del raw["generation_pipeline"]["retrieval"]["concept_selection"][field]
+
+    selection = RuntimeSettings.model_validate(raw).generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
+    assert selection is not None
+    assert (selection.provider_id, selection.model_id) == ("gemini", MODEL)
 
 
 def test_a_claude_block_with_the_gemini_provider_is_refused_for_its_label() -> None:

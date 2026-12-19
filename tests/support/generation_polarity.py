@@ -73,13 +73,18 @@ def with_test_authority(data: dict[str, Any]) -> dict[str, Any]:
     fields.setdefault("mixed_span_repair_max_calls", 0)
     fields.setdefault("mixed_span_repair_timeout_seconds", 30.0)
     fields.setdefault("mixed_span_repair_max_split_items", 64)
-    # C11 fix D and the producer check: load refuses an entry that is not the chain's primary
-    # planner producer, so the stand-in lists the profile's own local planner model alone (a
-    # profile with no local planner keeps ``PLANNER_IDENTITY``); the entry is a placeholder no
-    # composition verifies. Settings loaded from this dict therefore do not list
-    # ``PLANNER_IDENTITY``.
-    local = configured_local_planner(data)
-    identities = [PLANNER_IDENTITY] if local is None else [local]
+    # C11 fix D and the producer check: the stand-in lists the actual intent-ledger writer,
+    # including the merged backend where active. Older fixture shapes use the local planner
+    # descriptor as before. No composition verifies the stand-in report.
+    merged = data.get("merged_vlm") or {}
+    role = "merged_vlm" if merged.get("mode") == "on" else "edit_planner"
+    name = (data.get("vlm_role_backends") or {}).get(role)
+    backend = (data.get("vlm_backends") or {}).get(name) if isinstance(name, str) else None
+    if isinstance(backend, Mapping):
+        identity = (backend["provider"], backend["model_id"])
+    else:
+        identity = configured_local_planner(data) or PLANNER_IDENTITY
+    identities = [identity]
     # Decisions 697, 706 (PM ruling 2): an edit composition with ``auto`` references and the
     # ``ledger`` negation judgement may list NO authority, so the stand-in lists none there and
     # the load refuses with the named cause; a test that needs an admitting edit path calls

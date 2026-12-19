@@ -26,7 +26,6 @@ from image_correction.claude_capabilities import ClaudeImageTransferError
 from image_correction.claude_client import CLAUDE_RUNTIME_REVISION, ClaudeImage
 from image_correction.claude_visual_transport import (
     ClaudeVisualVerifierTransport,
-    local_verification_failed,
 )
 from image_correction.editor_contracts import (
     ImageDescriptor,
@@ -213,8 +212,6 @@ async def test_a_refused_claude_transfer_keeps_a_closed_reason_and_no_text_or_by
     assert record.as_record()["failures"] == [
         {"request_id": "r-1", "code": "claude_request_refused", "reason": code}
     ]
-    # A refusal is not a local-VLM outage: it never reads as a local verification failure.
-    assert local_verification_failed(None, error) is None
 
 
 @pytest.mark.asyncio
@@ -227,15 +224,13 @@ async def test_a_generic_transport_failure_keeps_a_generic_reason_and_no_message
 @pytest.mark.asyncio
 async def test_a_local_client_code_is_kept_and_an_unsafe_code_is_not() -> None:
     kept = await refused(QwenClientError("image_transfer_unfittable", MARKER))
-    # An image refusal is an input property: its own code, outside the escalation allowlist.
+    # An image refusal is an input property: its own code.
     assert (kept.code, kept.reason) == (
         "visual_image_transfer_refused",
         "image_transfer_unfittable",
     )
-    assert local_verification_failed(None, kept) is None
     other = await refused(QwenClientError("service_unavailable", MARKER))
     assert (other.code, other.reason) == ("visual_verifier_unavailable", "service_unavailable")
-    assert local_verification_failed(None, other) is True
     unsafe = await refused(ClaudeImageTransferError("m", code=f"Bad Code {MARKER}"))
     assert (unsafe.code, unsafe.reason) == ("claude_request_refused", "transport_error")
     assert MARKER not in str(unsafe) + str(unsafe.reason)

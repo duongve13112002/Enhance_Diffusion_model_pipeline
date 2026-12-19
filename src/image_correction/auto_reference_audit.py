@@ -54,6 +54,11 @@ from image_correction.qwen_client import (
     QwenClient,
     QwenClientError,
 )
+from image_correction.vlm_backends import (
+    VlmBackendDefinition,
+    VlmBackendError,
+    backend_image_refusal,
+)
 
 # Code-owned prompt templates (artifact-bound: their digest is recorded in evidence).
 AUTO_REFERENCE_AUDIT_TEMPLATE_ID = "auto_reference_audit_v02"
@@ -145,6 +150,31 @@ class JudgeCallable(Protocol):
         owner_run_id: str,
         response_schema: Mapping[str, Any],
     ) -> tuple[str, str]: ...
+
+
+def image_limited_judge(judge: JudgeCallable, backend: VlmBackendDefinition) -> JudgeCallable:
+    """Admit the complete edit audit or identity roster before leasing a local or cloud judge."""
+
+    def guarded(
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        owner_run_id: str,
+        response_schema: Mapping[str, Any],
+    ) -> tuple[str, str]:
+        refusal = backend_image_refusal(backend, len(images))
+        if refusal is not None:
+            raise VlmBackendError(refusal, "reference_judge image roster exceeds its capacity")
+        return judge(
+            system_text=system_text,
+            user_text=user_text,
+            images=images,
+            owner_run_id=owner_run_id,
+            response_schema=response_schema,
+        )
+
+    return guarded
 
 
 def inline_judgement(

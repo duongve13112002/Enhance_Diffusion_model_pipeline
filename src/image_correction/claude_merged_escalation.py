@@ -1,4 +1,4 @@
-"""Decision 236 for the merged VLM role: the Claude route of ``MergedVlmService``.
+"""The merged VLM role's Claude route (decisions 412, 1011): the route of ``MergedVlmService``.
 
 The service owns when to ask and trusts a reply exactly like a local one (``parse_merged_reply``
 and ``bind_merged_plan`` stay the authority). This module only sends one rendered request through
@@ -17,7 +17,7 @@ from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import ClaudeImage, ClaudeStageRequest
 from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
 from image_correction.claude_requirement_provider import claude_planner_descriptor
-from image_correction.claude_settings import ClaudeCallRole
+from image_correction.claude_settings import CLAUDE_PRIMARY_VLM_ROLE, ClaudeCallRole
 from image_correction.merged_concept_evidence import EscalationTrigger
 from image_correction.merged_vlm_equivalence import CANDIDATE_STAGE, EQUIVALENCE_STAGE
 from image_correction.merged_vlm_service import (
@@ -37,7 +37,7 @@ from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import SecretLoadError
 
 # Protocol-bound: the ledger call-id prefix of the merged role (a repair is a distinct call).
-_CALL_PREFIX = "claude-escalation-merged"
+_CALL_PREFIX = "claude-primary-merged"
 # Protocol-bound: a reply that names another model than the one billed is never accepted.
 _UNVERIFIED_MODEL = "unverified-response-model"
 _BUDGET_CODES = {
@@ -57,15 +57,15 @@ ClaudeRoleFollowups = Callable[
 class ClaudeMergedEscalation:
     """The merged VLM role's ``MergedEscalationRoute`` over the shared escalation controller.
 
-    ``_ROLE`` and ``_PREFIX`` are the only things the primary arm route
-    (``claude_merged_primary``) changes: the role it is admitted under and its ledger call ids.
+    Decision 1011: the merged step has one backend. This route is that backend when the
+    ``merged_vlm`` role names a Claude backend: the call goes to Claude first and only (decision
+    412), under the role ``merged_vlm_primary`` and the arm's ledger call ids. The decision-236
+    fallback form (local first, Claude after a failure) is retired.
     """
 
-    _ROLE: ClaudeCallRole = "merged_vlm"
+    _ROLE: ClaudeCallRole = CLAUDE_PRIMARY_VLM_ROLE
     _PREFIX = _CALL_PREFIX
-    # The fallback route asks Claude after (or instead of) the local call; the primary arm never
-    # makes a local call (decision 412).
-    primary = False
+    primary = True
 
     def __init__(
         self,
@@ -75,25 +75,15 @@ class ClaudeMergedEscalation:
         role_followups: ClaudeRoleFollowups | None = None,
     ) -> None:
         if not controller.allows(self._ROLE):
-            raise ClaudeSetupError("Claude merged VLM escalation is not enabled by the profile")
+            raise ClaudeSetupError("Claude merged VLM route is not enabled by the profile")
         self._controller = controller
         self.descriptor = claude_planner_descriptor(controller.model_id)
         self._check_followups = check_followups
         self._role_followups = role_followups
 
     @property
-    def per_request(self) -> bool:
-        return self._controller.per_request(self._ROLE)
-
-    @property
     def repair_attempts(self) -> int:
         return self._controller.repair_attempts(self._ROLE)
-
-    async def window_route(self, job_id: str) -> bool:
-        return await self._controller.window_route(job_id, self._ROLE) is not None
-
-    async def record_local(self, job_id: str, *, failed: bool) -> None:
-        await self._controller.record_local(job_id, self._ROLE, failed=failed)
 
     async def check_capacity(self, context: MergedCheckContext, calls: int) -> bool:
         try:

@@ -35,6 +35,7 @@ from image_correction.reviewed_authorizations import runtime_config_sha256
 from image_correction.wp8_evaluation import planning_identity
 from tests.support.generation_polarity import with_edit_judge, with_test_authority
 from tests.support.module_view import ModuleView
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_auto_reference_authority import prepared_at
 from tests.unit.test_auto_reference_config import _references
 from tests.unit.test_auto_reference_one_door import first_image
@@ -55,6 +56,7 @@ def test_complete_dumps_and_identity_only_retry_projection(tmp_path, mode):
         # Decision 706: no authority under ``ledger``, so the ``vlm`` judge decides (dev keeps
         # merged_vlm off).
         with_test_authority(with_edit_judge(payload))
+        bind_used_roles(payload)
     baseline = replace(resolved, settings=RuntimeSettings.model_validate(payload))
     changed = copy.deepcopy(payload)
     changed["correction"]["store"].update(

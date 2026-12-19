@@ -75,6 +75,7 @@ from image_correction.requirement_runtime import configured_store_transfer_polic
 from image_correction.vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
 from tests.support.generation_polarity import JudgeDouble
 from tests.support.store_transfer import fixture_store_policy
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.auto_reference_doubles import NOW, Ref
 from tests.unit.generation_acceptance_doubles import ScriptedTransport, real_verifier
 from tests.unit.generation_pipeline_doubles import (
@@ -1140,6 +1141,6 @@ def test_the_overlay_enables_the_pipeline_with_an_enabled_gemini_entry() -> None
     raw["policy"]["allow_cloud"] = True
     raw["generation_pipeline"]["enabled"] = True
     raw["generation_pipeline"]["default_generator"] = GEMINI
-    settings = RuntimeSettings.model_validate(raw)
+    settings = RuntimeSettings.model_validate(bind_used_roles(raw))
     assert settings.generation_pipeline is not None and settings.generation_pipeline.enabled
     assert set(settings.enabled_gemini_generators()) == {GEMINI}

@@ -17,7 +17,6 @@ CPU only; every provider is a scripted in-process double.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -38,16 +37,10 @@ from image_correction.requirement_ledger import (
     RequirementPlannerPayload,
     analyse_planner_reply,
 )
-from image_correction.requirement_planner import merged_review_ledger
-from tests.unit.claude_fixtures import message
-from tests.unit.test_claude_escalation import PLAN_JOB
-from tests.unit.test_haiku_escalation import plan, repair_controller, reserve
-from tests.unit.test_planner_attribution_deciding import (
-    CATCH_ALL,
-    UNCOVERED,
-    envelope_of,
-)
-from tests.unit.test_requirement_planner import valid_payload
+from image_correction.requirement_planner import PlannerProviderKind, merged_review_ledger
+from tests.unit.test_claude_escalation import plain, planner_service
+from tests.unit.test_planner_attribution_deciding import CATCH_ALL, UNCOVERED, envelope_of
+from tests.unit.test_requirement_planner import ScriptedProvider
 
 RAW = "A red fox with exactly two tails and no hat."
 LOCAL_ID = "local"
@@ -383,22 +376,16 @@ def test_a_review_ledger_without_requirements_keeps_the_local_standing_provider(
 
 
 @pytest.mark.asyncio
-async def test_a_service_ledger_without_requirements_keeps_the_local_standing_provider(
-    tmp_path: Path,
-) -> None:
-    controller, _, _ = repair_controller(tmp_path, message(UNCOVERED), repair_attempts=0)
-    result, _ = await plan(controller, [CATCH_ALL, CATCH_ALL])
+async def test_a_service_ledger_without_requirements_keeps_the_local_provider() -> None:
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [CATCH_ALL, CATCH_ALL])
+    result = await planner_service(None, qwen).plan(plain())
     assert result.ledger.requirements
     emptied = result.ledger.model_copy(update={"requirements": ()})
     record = attribute_ledger(emptied, trusted=False).as_record()
-    assert record["planner_provider"] == "claude_haiku"
-    assert record["untrusted_reason"] == "planner_segment_uncovered"
-    assert record["standing_ledger"] == {
-        "provider": "local",
-        "reason": "planner_segment_not_atomic",
-        "cause": "model",
-    }
-    # The same attempts with the requirements back: the service route is unchanged.
+    assert record["planner_provider"] == "local"
+    assert record["untrusted_reason"] == "planner_segment_not_atomic"
+    # One bound backend: there is never a second author, so no standing ledger exists.
+    assert record["standing_ledger"] is None
     assert (
         attribute_ledger(result.ledger, trusted=False).as_record()["standing_ledger"]
         == (record["standing_ledger"])
@@ -406,39 +393,16 @@ async def test_a_service_ledger_without_requirements_keeps_the_local_standing_pr
 
 
 @pytest.mark.asyncio
-async def test_a_standing_ledger_keeps_its_model_coverage_reason_without_requirements(
-    tmp_path: Path,
-) -> None:
-    """The budget-refusal shape with no authors to compare still keeps the model's reason."""
-
-    controller, store, _ = repair_controller(tmp_path, message(valid_payload()))
-    for index in range(3):
-        reserve(store, f"spent-{index}", job=PLAN_JOB)
-    result, _ = await plan(controller, [UNCOVERED, UNCOVERED])
-    assert result.ledger.status is LedgerStatus.NEEDS_REVIEW
-    emptied = result.ledger.model_copy(update={"requirements": ()})
-    record = attribute_ledger(emptied, trusted=False).as_record()
-    assert record["untrusted_reason"] == "escalation_budget_exhausted"
-    assert record["standing_ledger"] == {
-        "provider": "local",
-        "reason": "planner_segment_uncovered",
-        "cause": "model",
-    }
-
-
-@pytest.mark.asyncio
-async def test_diagnostics_decide_when_the_escalation_authored_the_returned_ledger(
-    tmp_path: Path,
-) -> None:
+async def test_diagnostics_decide_when_the_returned_ledger_carries_a_marker() -> None:
     """F5: the blocking-code reading applies only to a ledger the deciding attempt did not author.
 
-    The 2B returns no parseable reply, so Haiku's own incomplete ledger is the one returned; a
-    diagnostic that ledger carries (here the repair-dropped marker, which no blocking issue names)
-    decides, not the attempt's first blocking code.
+    The single backend returns a parseable incomplete ledger; a diagnostic that ledger carries
+    (here the repair-dropped marker, which no blocking issue names) decides, not the attempt's
+    first blocking code.
     """
 
-    controller, _, _ = repair_controller(tmp_path, message(CATCH_ALL), repair_attempts=0)
-    result, _ = await plan(controller, ["{", "{"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [CATCH_ALL, CATCH_ALL])
+    result = await planner_service(None, qwen).plan(plain())
     last = result.ledger.planner_attempts[-1]
     assert last.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
     assert last.detail is not None and last.detail.blocking_issue_count > 0

@@ -103,12 +103,6 @@
       "default": "'recoverable'"
     },
     {
-      "key": "field-default::image_correction/config.py::GeminiPlannerFallbackSettings::enabled",
-      "class": "safety-bound",
-      "reason": "fail-closed-deny",
-      "default": "False"
-    },
-    {
       "key": "field-default::image_correction/config.py::EditorServiceSelectionSettings::reference_evaluation_enabled",
       "class": "safety-bound",
       "reason": "fail-closed-deny",

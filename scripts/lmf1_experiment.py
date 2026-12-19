@@ -484,13 +484,12 @@ def check_runtime(settings: Any, profile: Lmf1Profile, *, arm: str) -> None:
         or not claude.roles.planner_primary.enabled
         or claude.roles.planner_primary.repair_attempts != profile.repair_attempts
         or claude.roles.planner_primary.max_fresh_attempts_after_unusable_reply
-        or claude.roles.planner_fallback.enabled
         or claude.escalation.enabled
         or claude.sdk_max_retries != 0
         or claude.ledger.max_successful_calls != profile.max_billed_calls
         or claude.ledger.role_limits.planner != profile.max_billed_calls
         or settings.policy.allow_cloud is not True
-        or tuple(planner.chain_kinds) != ("claude",)
+        or planner.planner_provider_id != "claude"
         or fields.mode != "required"
         or fields.max_quote_characters != profile.max_quote_characters
         or tuple(fields.authority) != ()

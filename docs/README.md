@@ -1,5 +1,7 @@
 # System Design Index
 
+[Per-role VLM/LLM backends](note/R3-vlm-role-backends.md) documents decision 1011's independent model-role bindings, provider grant and trust constraints, and CPU-only evidence.
+
 [DINO service](note/N065-dino-service.md): standalone image embeddings, deployment/API, local artifact trust and queue-drain lifecycle. Attempt 1 CPU/source scope, merged into the R3 batch branch; GPU/evaluation `not_run`.
 
 The [planner contract](../contracts/REQUIREMENT_PLANNER.md) documents the standalone v6/v16 opt-in and the v5/v15 profile setting. The [acceptance note](note/R3-planner-v16-binding.md) records offline evidence and open live measurements. [N044](note/N044-wp13-phase-c-atomic-decomposition.md) records the historical payload v3 / wire v4 extension.
@@ -30,7 +32,7 @@ Release 0.14 specifies the image-correction system and includes the delivered Sp
 | [upstream-integration.md](upstream-integration.md) | Existing generator boundary and callable/CLI interface. |
 | [deployment.md](deployment.md) | R2 WP12-D deployment guide: topology, standalone profiles, keys, TLS modes, GPU sharing, admission/backpressure, scaling and troubleshooting for running every service independently. |
 | [deployment-containers.md](deployment-containers.md) | R2 WP12-C per-service Dockerfiles, example compose file, base-image pins and known capability limits. Build/run itself stays `not_run`. |
-| [generation-pipeline.md](generation-pipeline.md) | Generation job stage machine, terminals, resume, enhancement deadline, Gemini route, Claude verification escalation. |
+| [generation-pipeline.md](generation-pipeline.md) | Generation job stage machine, terminals, resume, enhancement deadline, Gemini route, per-role verification. |
 | [migration-and-open-decisions.md](migration-and-open-decisions.md) | Changes from earlier handoffs and unresolved choices. |
 | [agent-workflow.md](agent-workflow.md) | Agent team overview: roles, lifecycle, orchestration flow, guard hooks, hard rules. Full orchestration rules: [.agents/ORCHESTRATION.md](../.agents/ORCHESTRATION.md). |
 | [sources.md](sources.md) | Inherited primary-source register; not a new API certification. |

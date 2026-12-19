@@ -50,7 +50,6 @@ from image_correction.claude_settings import (
     ArmLimits,
     ClaudeCallRole,
     ClaudeEscalationBudget,
-    ClaudeEscalationWindow,
     ClaudeLedgerSettings,
     ClaudeSettings,
     ClaudeUsdBudget,
@@ -1924,92 +1923,6 @@ class ClaudeCallLedger:
                 candidate = f"{call_id}.r{ordinal}"
             raise ClaudeLedgerError()
 
-    def route_escalation_job(self, job_id: str, window: ClaudeEscalationWindow) -> bool:
-        """Return whether trigger (b) routes this job to Claude; persists the decision.
-
-        One decision per job, so every role of a job routes the same way. A job that
-        already recorded a local outcome stays local. While a cooldown has free slots,
-        new jobs take them; after the cooldown, only outcomes recorded after its trip
-        count, so routing returns to local until a fresh window fails again.
-        """
-
-        if not isinstance(job_id, str) or not _IDENTIFIER.fullmatch(job_id):
-            raise ClaudeLedgerError()
-        if not isinstance(window, ClaudeEscalationWindow) or not window.enabled:
-            raise ClaudeLedgerError()
-        now = self._now()
-        with self._transaction() as connection:
-            if connection.execute(
-                "SELECT 1 FROM claude_escalation_routes WHERE job_id=?", (job_id,)
-            ).fetchone():
-                return True
-            if connection.execute(
-                "SELECT 1 FROM claude_escalation_outcomes WHERE job_id=?", (job_id,)
-            ).fetchone():
-                return False
-            current = connection.execute(
-                "SELECT cooldown_id, cooldown_jobs, outcome_floor_seq FROM "
-                "claude_escalation_cooldowns ORDER BY cooldown_id DESC LIMIT 1"
-            ).fetchone()
-            if current is not None:
-                taken = connection.execute(
-                    "SELECT COUNT(*) FROM claude_escalation_routes WHERE cooldown_id=?",
-                    (current[0],),
-                ).fetchone()[0]
-                if taken < current[1]:
-                    connection.execute(
-                        "INSERT INTO claude_escalation_routes VALUES (?, ?, ?)",
-                        (job_id, current[0], now),
-                    )
-                    return True
-            floor = 0 if current is None else int(current[2])
-            jobs = connection.execute(
-                "SELECT job_id, MAX(failed), MAX(seq) AS last FROM claude_escalation_outcomes "
-                "WHERE seq > ? GROUP BY job_id ORDER BY last DESC LIMIT ?",
-                (floor, window.window_jobs),
-            ).fetchall()
-            failed = sum(int(item[1]) for item in jobs)
-            if len(jobs) < window.window_jobs or Fraction(failed, len(jobs)) < Fraction(
-                window.failure_threshold
-            ):
-                return False
-            ceiling = connection.execute(
-                "SELECT COALESCE(MAX(seq), 0) FROM claude_escalation_outcomes"
-            ).fetchone()[0]
-            cursor = connection.execute(
-                "INSERT INTO claude_escalation_cooldowns (started_at, outcome_floor_seq, "
-                "window_jobs, failed_jobs, cooldown_jobs) VALUES (?, ?, ?, ?, ?)",
-                (now, ceiling, window.window_jobs, failed, window.cooldown_jobs),
-            )
-            connection.execute(
-                "INSERT INTO claude_escalation_routes VALUES (?, ?, ?)",
-                (job_id, cursor.lastrowid, now),
-            )
-            return True
-
-    def record_local_outcome(self, job_id: str, role: ClaudeCallRole, failed: bool) -> bool:
-        """Record one bounded local VLM outcome for the window; window-routed jobs skip."""
-
-        if (
-            not isinstance(job_id, str)
-            or not _IDENTIFIER.fullmatch(job_id)
-            or role not in CLAUDE_ESCALATION_CALL_ROLES
-            or type(failed) is not bool
-        ):
-            raise ClaudeLedgerError()
-        now = self._now()
-        with self._transaction() as connection:
-            if connection.execute(
-                "SELECT 1 FROM claude_escalation_routes WHERE job_id=?", (job_id,)
-            ).fetchone():
-                return False
-            connection.execute(
-                "INSERT INTO claude_escalation_outcomes (job_id, role, failed, recorded_at) "
-                "VALUES (?, ?, ?, ?)",
-                (job_id, role, int(failed), now),
-            )
-            return True
-
     async def areserve(
         self,
         call_id: str,
@@ -2055,12 +1968,6 @@ class ClaudeCallLedger:
 
     async def aexempt_interrupted_escalation_calls(self, job_id: str) -> int:
         return await run_non_abandonable_thread(self.exempt_interrupted_escalation_calls, job_id)
-
-    async def aroute_escalation_job(self, job_id: str, window: ClaudeEscalationWindow) -> bool:
-        return await run_non_abandonable_thread(self.route_escalation_job, job_id, window)
-
-    async def arecord_local_outcome(self, job_id: str, role: ClaudeCallRole, failed: bool) -> bool:
-        return await run_non_abandonable_thread(self.record_local_outcome, job_id, role, failed)
 
     async def adispatch(self, reservation: ClaudeReservation) -> None:
         await run_non_abandonable_thread(self.dispatch, reservation)

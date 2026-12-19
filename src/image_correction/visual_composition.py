@@ -93,7 +93,6 @@ from image_correction.window_refusal import is_window_refusal
 
 if TYPE_CHECKING:
     from image_correction.claude_escalation import ClaudeEscalationController
-    from image_correction.claude_visual_transport import ClaudeVisualEscalation
     from image_correction.reviewed_authorizations import RegistryResolvedReview
 
 
@@ -475,9 +474,6 @@ class PipelineVisualVerifier:
         transport: VisualProviderTransport,
         provider_attests: bool,
         allow_cloud: bool = False,
-        escalation: ClaudeVisualEscalation | None = None,
-        escalation_attests: bool = False,
-        escalation_job_id: str | None = None,
         count_source_references: Mapping[str, int] | None = None,
         not_applicable_kinds: frozenset[str] = frozenset(),
         count_readings: Mapping[str, CountReading] | None = None,
@@ -485,23 +481,11 @@ class PipelineVisualVerifier:
     ) -> None:
         # T-LANG-MODEL-FIRST G2: the ledger's checked counts; None keeps the word grammar.
         self._count_readings = count_readings
-        if (escalation is None) != (escalation_job_id is None):
-            raise ValueError("Claude verification escalation needs exactly one job id")
         # Decisions 457, 537: whether the profile's ``verification.attesting_providers`` lists the
         # verifier's provider. Required with no default, so an omitted flag can never attest.
         if type(provider_attests) is not bool:
             raise TypeError("provider_attests must be a bool")
         self._provider_attests = provider_attests
-        # Decisions 236, 537: the labelled Claude escalation returns a Claude verdict, so it may be
-        # composed only when the profile lists ``claude``. Refused here, not dropped, so a
-        # misconfigured caller sees it.
-        if type(escalation_attests) is not bool:
-            raise TypeError("escalation_attests must be a bool")
-        if escalation is not None and not escalation_attests:
-            raise ValueError(
-                "Claude verification escalation needs claude listed in "
-                "verification.attesting_providers"
-            )
         # Decision 304 method B: the stored SAM count of each relative COUNT, validated
         # against the request's rows when the request is built.
         self._count_sources = tuple(
@@ -516,8 +500,6 @@ class PipelineVisualVerifier:
         self._verifier = verifier
         self._transport = transport
         self._allow_cloud = allow_cloud is True
-        self._escalation = escalation
-        self._escalation_job_id = escalation_job_id
         self._named_edit_runtime = named_edit_runtime
 
     @property
@@ -711,70 +693,18 @@ class PipelineVisualVerifier:
             # stays unverified and no other verifier answers in its place (decision 537).
             raise VisualVerificationUnverifiedError(VERIFIER_NOT_LISTED_REASON)
         deadline = {} if deadline_monotonic is None else {"deadline_monotonic": deadline_monotonic}
-        escalation = self._escalation
-        job_id = self._escalation_job_id
-        if escalation is None or job_id is None:
-            try:
-                return await self._verifier.verify_live(request, **deadline)
-            except VisualVerifierError as refused:
-                if self._named_edit_runtime is not None:
-                    raise VisualVerificationUnverifiedError(
-                        refused.reason or refused.code
-                    ) from None
-                # A window that did not admit the call leaves the result unverified; the codes
-                # are the closed ones only a window-bound transport raises (decisions 526, 527),
-                # for whichever provider owns the window.
-                if is_window_refusal(refused.code, refused.reason):
-                    raise VisualVerificationUnverifiedError(cast("str", refused.reason)) from None
-                raise
-        from image_correction.claude_visual_transport import local_verification_failed
-
-        window_routed = await escalation.window_route(job_id) is not None
-        if window_routed:
-            try:
-                return await escalation.verify(
-                    request,
-                    job_id=job_id,
-                    trigger="failure_rate_window",
-                    local_report=None,
-                    local_error=None,
-                    deadline_monotonic=deadline_monotonic,
-                )
-            except VisualVerifierError:
-                # PM decision pending user review: a failed window-routed call runs local.
-                pass
-        report: VerificationReport | None = None
-        error: VisualVerifierError | None = None
+        # Decision 1011: the one bound verifier; a failure is the result's, never another model's.
         try:
-            report = await self._verifier.verify_live(request, **deadline)
-        except VisualVerifierError as exc:
-            error = exc
-        failed = local_verification_failed(report, error)
-        if failed is None:
-            # Preflight and binding errors are not local VLM failures: never escalated.
-            assert error is not None
-            raise error
-        # A window-routed job is the window's: it records no local outcome and never
-        # adds a per-request call, whatever order its roles' calls fail in (F3).
-        if not window_routed:
-            await escalation.record_local(job_id, failed=failed)
-        if failed and escalation.per_request and not window_routed:
-            try:
-                return await escalation.verify(
-                    request,
-                    job_id=job_id,
-                    trigger="per_request",
-                    local_report=report,
-                    local_error=error,
-                    deadline_monotonic=deadline_monotonic,
-                )
-            except VisualVerifierError:
-                # The local result stands; Claude's failed call stays in the call ledger.
-                pass
-        if error is not None:
-            raise error
-        assert report is not None
-        return report
+            return await self._verifier.verify_live(request, **deadline)
+        except VisualVerifierError as refused:
+            if self._named_edit_runtime is not None:
+                raise VisualVerificationUnverifiedError(refused.reason or refused.code) from None
+            # A window that did not admit the call leaves the result unverified; the codes
+            # are the closed ones only a window-bound transport raises (decisions 526, 527),
+            # for whichever provider owns the window.
+            if is_window_refusal(refused.code, refused.reason):
+                raise VisualVerificationUnverifiedError(cast("str", refused.reason)) from None
+            raise
 
     def complete_inline(
         self,
@@ -1054,6 +984,7 @@ def visual_verifier_settings_from_runtime(
     protocol: Literal["observation_first_v1", "full_payload_v06"] | None = None,
     arm_window: bool = False,
     selection: VerificationSettings | None = None,
+    verifier_role: Literal["edit_verifier", "generation_verifier"] = "edit_verifier",
 ) -> VisualVerifierSettings:
     """Build the verifier settings from ``verification.*`` and the selected provider's budgets.
 
@@ -1066,6 +997,7 @@ def visual_verifier_settings_from_runtime(
     """
 
     selection = settings.verification if selection is None else selection
+    backend_max_images = _verifier_backend_max_images(settings, verifier_role, selection)
     selected_protocol = selection.protocol if protocol is None else protocol
     capture_directory, capture_max_bytes = _failure_capture_fields(selection)
     watermark_check = _watermark_check_from_settings(settings)
@@ -1089,6 +1021,7 @@ def visual_verifier_settings_from_runtime(
             max_response_bytes=selection.max_response_bytes,
             max_prompt_bytes=selection.max_prompt_bytes,
             max_images=selection.max_images,
+            backend_max_images=backend_max_images,
             transport_error_retries=selection.transport_error_retries,
             failure_capture_directory=capture_directory,
             failure_capture_max_bytes=capture_max_bytes,
@@ -1105,6 +1038,7 @@ def visual_verifier_settings_from_runtime(
             max_response_bytes=selection.max_response_bytes,
             max_prompt_bytes=selection.max_prompt_bytes,
             max_images=selection.max_images,
+            backend_max_images=backend_max_images,
             transport_error_retries=selection.transport_error_retries,
             failure_capture_directory=capture_directory,
             failure_capture_max_bytes=capture_max_bytes,
@@ -1128,12 +1062,26 @@ def visual_verifier_settings_from_runtime(
             max_response_bytes=selection.max_response_bytes,
             max_prompt_bytes=selection.max_prompt_bytes,
             max_images=selection.max_images,
+            backend_max_images=backend_max_images,
             transport_error_retries=selection.transport_error_retries,
             failure_capture_directory=capture_directory,
             failure_capture_max_bytes=capture_max_bytes,
             watermark_check=watermark_check,
         )
     raise ValueError("verification provider is not allowlisted")
+
+
+def _verifier_backend_max_images(
+    settings: RuntimeSettings, role: str, selection: VerificationSettings
+) -> int | None:
+    from .vlm_backends import bound_backend
+
+    backend = bound_backend(settings, role)
+    if backend is None:
+        return None
+    if (backend.provider, backend.model_id) != (selection.provider_id, selection.model_id):
+        raise ValueError("verification role backend differs from the selected verifier")
+    return backend.capabilities.max_images
 
 
 def _failure_capture_fields(selection: VerificationSettings) -> tuple[str | None, int | None]:
@@ -1154,6 +1102,7 @@ def qwen_visual_verifier_from_settings(
     *,
     managed_clients: ManagedQwenClientPool | None = None,
     evidence_store: VisualEvidenceStore | None = None,
+    verifier_role: Literal["edit_verifier", "generation_verifier"] = "edit_verifier",
 ) -> tuple[VisualVerifier, QwenVisualVerifierTransport]:
     """The configured Qwen verifier and its transport; the caller closes the transport.
 
@@ -1162,23 +1111,46 @@ def qwen_visual_verifier_from_settings(
     qualification runner (R-073) share this one composition.
     """
 
-    if resolved.settings.verification.provider_id != PROVIDER_LOCAL:
+    selection = (
+        resolved.settings.generation_verification
+        if verifier_role == "generation_verifier"
+        else resolved.settings.verification
+    )
+    if selection.provider_id != PROVIDER_LOCAL:
         raise ValueError("verification provider is not local")
-    qwen_settings = visual_verifier_settings_from_runtime(resolved.settings)
-    vision = resolved.settings.require_vision()
+    from .vlm_backends import bound_backend
+    from .vlm_selection import connection_payload, identity_digest, role_settings
+
+    qwen_settings = visual_verifier_settings_from_runtime(
+        resolved.settings, selection=selection, verifier_role=verifier_role
+    )
+    backend = bound_backend(resolved.settings, verifier_role)
+    role = verifier_role if backend is not None and backend.connection != "vision" else None
+    selected = role_settings(resolved, "verification", backend_role=role) if role else resolved
+    vision = selected.settings.require_vision()
     owned_clients: ManagedQwenClientPool | None = None
     if vision.deployment_mode == "managed_local":
         clients = managed_clients
+        if (
+            role is not None
+            and clients is not None
+            and clients.connection_digest != identity_digest(connection_payload(vision))
+        ):
+            clients = None
         if clients is None:
-            clients = managed_qwen_client_pool_from_settings(resolved, stage="verification")
+            clients = managed_qwen_client_pool_from_settings(
+                resolved, stage="verification", backend_role=role
+            )
             owned_clients = clients
-        client_context: ClientContextFactory = clients.lease_factory("verification")
+        client_context: ClientContextFactory = (
+            clients.lease_factory("verification", backend_role=role)
+            if role is not None
+            else clients.lease_factory("verification")
+        )
     else:
-        if managed_clients is not None:
-            raise ValueError("external Qwen verification cannot use a managed client pool")
 
         def client_context() -> AbstractContextManager[QwenClient]:
-            return qwen_client_from_settings(resolved, stage="verification")
+            return qwen_client_from_settings(resolved, stage="verification", backend_role=role)
 
     transport = QwenVisualVerifierTransport(
         client_context=client_context,
@@ -1216,9 +1188,8 @@ def visual_pipeline_verifier_from_settings(
     """Compose the one verifier named by ``verification.provider_id``.
 
     Allowlist dispatch: ``claude``, ``gemini`` or ``local``, nothing else. There is no implicit
-    selection from the Claude role flags and no fallback to the other provider on any error.
-    The only cloud path from ``local`` is the explicit, labelled decision-236 escalation,
-    composed when the request allows cloud, a job id is given and the profile enables it.
+    selection from the Claude role flags and no fallback to another provider on any error
+    (decision 1011: a ``local`` verifier never escalates to Claude).
     ``count_source_references`` (decision 304 method B) is the stored SAM count of each
     relative COUNT (``count_source.count_source_references``); empty under method A.
     """
@@ -1342,16 +1313,6 @@ def visual_pipeline_verifier_from_settings(
     verifier, transport = qwen_visual_verifier_from_settings(
         resolved, managed_clients=managed_clients, evidence_store=evidence_store
     )
-    escalation = (
-        _verification_escalation(resolved, transport.evidence_store)
-        if allow_cloud is True and escalation_job_id is not None
-        else None
-    )
-    # Decision 537: the escalated verdict is Claude's, so it needs its own listing; the primary
-    # provider's flag below does not cover it.
-    escalation_attests = verifier_may_attest(
-        PROVIDER_CLAUDE, resolved.settings.verification.attesting_providers
-    )
     return PipelineVisualVerifier(
         context=context,
         reviewed_plan=reviewed_plan,
@@ -1361,9 +1322,6 @@ def visual_pipeline_verifier_from_settings(
         provider_attests=verifier_may_attest(
             provider_id, resolved.settings.verification.attesting_providers
         ),
-        escalation=escalation,
-        escalation_attests=escalation_attests,
-        escalation_job_id=None if escalation is None else escalation_job_id,
         count_source_references=count_source_references,
         count_readings=count_readings,
         not_applicable_kinds=_not_applicable_kinds(resolved),
@@ -1371,9 +1329,13 @@ def visual_pipeline_verifier_from_settings(
 
 
 def claude_verifier_settings_from_runtime(
-    resolved: ResolvedRuntimeSettings, controller: ClaudeEscalationController
+    resolved: ResolvedRuntimeSettings,
+    controller: ClaudeEscalationController,
+    *,
+    selection: VerificationSettings | None = None,
+    verifier_role: Literal["edit_verifier", "generation_verifier"] = "generation_verifier",
 ) -> VisualVerifierSettings:
-    """The Claude verifier settings of a decision 236 escalation, from validated configuration.
+    """The Claude primary-arm verifier settings from validated configuration.
 
     Shared by correction and generation: the protocol is the profile's, the bounds are the
     Claude profile's, and the pinned SDK revision is the one the runtime verified.
@@ -1384,7 +1346,7 @@ def claude_verifier_settings_from_runtime(
     claude = resolved.settings.claude
     if claude is None:
         raise ValueError("Claude escalation needs the Claude profile")
-    selection = resolved.settings.verification
+    selection = resolved.settings.verification if selection is None else selection
     capture_directory, capture_max_bytes = _failure_capture_fields(selection)
     watermark_check = _watermark_check_from_settings(resolved.settings)
     return VisualVerifierSettings(
@@ -1397,30 +1359,12 @@ def claude_verifier_settings_from_runtime(
         max_response_bytes=claude.max_response_bytes,
         max_prompt_bytes=claude.max_prompt_bytes,
         max_images=claude.max_images,
+        backend_max_images=_verifier_backend_max_images(
+            resolved.settings, verifier_role, selection
+        ),
         failure_capture_directory=capture_directory,
         failure_capture_max_bytes=capture_max_bytes,
         watermark_check=watermark_check,
-    )
-
-
-def _verification_escalation(
-    resolved: ResolvedRuntimeSettings, evidence_store: VisualEvidenceStore
-) -> ClaudeVisualEscalation | None:
-    """Decision 236 verification escalation, or ``None`` when the profile does not enable it."""
-
-    from image_correction.claude_escalation import escalation_controller_from_settings
-    from image_correction.claude_visual_transport import ClaudeVisualEscalation
-
-    controller = escalation_controller_from_settings(resolved, "verification")
-    claude = resolved.settings.claude
-    if controller is None or claude is None:
-        return None
-    return ClaudeVisualEscalation(
-        controller,
-        project_root=resolved.project_paths.root,
-        settings=claude_verifier_settings_from_runtime(resolved, controller),
-        evidence_store=evidence_store,
-        disagreement_directory=claude.escalation.disagreement_directory,
     )
 
 

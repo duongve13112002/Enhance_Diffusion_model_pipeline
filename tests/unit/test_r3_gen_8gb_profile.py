@@ -18,6 +18,7 @@ from pydantic import ValidationError
 
 from image_correction.config import RuntimeSettings, load_runtime_settings, resolve_runtime_settings
 from image_correction.image_generation import GenerationError
+from tests.support.vlm_backend_profiles import bind_used_roles
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = "configs/evaluation/r3-gen-8gb.example.yaml"
@@ -51,7 +52,9 @@ def switch_on(raw: dict[str, Any]) -> dict[str, Any]:
     listener(raw)["images_generations"]["mode"] = "qualification"
     raw["generation_pipeline"]["enabled"] = True
     client(raw)["request"]["mode"] = "qualification"
-    return raw
+    # Decision 1011: an enabled generation pipeline uses the generation_verifier role, which the
+    # committed (disabled) profile leaves unbound.
+    return bind_used_roles(raw)
 
 
 def test_example_loads_with_generation_disabled_and_the_explicit_run_values() -> None:
@@ -167,17 +170,11 @@ def test_example_differs_from_dev_only_in_the_documented_fields() -> None:
     # experiment profile keeps its frozen conditions (no partial result).
     expected["policy"]["allow_partial_result"] = False
     expected["generation_pipeline"]["correction"]["permissions"]["partial_result"] = False
-    expected["claude"]["enabled"] = True
+    # Decision 1011: the planner escalation is retired; both profiles bind the planner to the one
+    # local backend and keep Claude off, so no Claude switch differs from dev.
     # Decision 540: dev and this profile both carry max_output_tokens 16384 (no override needed).
     assert expected["claude"]["max_output_tokens"] == 16384
     escalation = expected["claude"]["escalation"]
-    escalation["enabled"] = True
-    escalation["roles"]["planner"]["enabled"] = True
-    expected["requirement_planner"]["chain"] = [
-        {"member": "local_vlm", "attempts": 2},
-        {"member": "claude_escalation"},
-    ]
-    escalation["triggers"]["per_request"].update(enabled=True, repair_attempts=1)
     # Decision 297c: the 8 GB host holds the month's USD 100 Haiku credit; dev keeps none.
     escalation["budget"]["usd"]["monthly_credit_usd"] = {"2026-10": 100.0, "2026-11": 100.0}
     # Decisions 280, 299c: the 8 GB host runs FLUX.2 only, so its editor-placed map names

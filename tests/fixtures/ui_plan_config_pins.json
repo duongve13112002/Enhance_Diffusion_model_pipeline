@@ -17,12 +17,12 @@
       "dcdaa1395ca2cd125da820be06032e081a792784bd117c0cbb79dfd75ccf3142"
     ],
     "configs/evaluation/r3-gen-8gb.example.yaml": [
-      "42faf3b21dab2d9c7a98fca81e864a2c432281c85c3159703855d64e8655fb9d",
-      "19c8dd3b52c0cc4f0bdfdbf283a12dbd9337eb0222cf1db18cda524ead848c84"
+      "ab0733be435752df563475b52e88d97ddda6d0aef458894d292318a5a4b1d899",
+      "f81a9a278c88023ea723d9558ebcd2c8d17fcfbfc0dbe8b22be17eeb6b2a72b5"
     ],
     "configs/evaluation/r3-gen-8gb-correction.example.yaml": [
-      "48f65a40be21c55ba8e3be0df37ce56eb3222ef6c4d256a7f2a1a99f0edc3c6e",
-      "01b7331d94172ccb8cdd6e634f479b8cb90df5fad8c25222f5c0db21ae9fc333"
+      "c2d678f2e838aedda10e00dd084ef58f7cea0a951758405e7fb8be7880d53a03",
+      "8811346e857efca06ceb2ba2a099f2050f047d7a0c3c432697f3c129189d8814"
     ]
   },
   "stacks": {
@@ -41,10 +41,6 @@
     "451": [
       "f332aa6147a9224a7fe9462310d861f24a142c0d9a5ca295ab391a0883041130",
       "146b42c7238148fa10a37a78955005f33ad44662309207dde181451ed8eb9c66"
-    ],
-    "claude-escalation": [
-      "1ff157ce0f7e8b3da3556244ea3291408189c95cf22a3cfbafc5da8b7f9b68e8",
-      "5d8a4dbe681a18e560a6f31e7e25a261533240421bceda144796da6a99a511b0"
     ],
     "439-attest": [
       "051b307a7c38da27ea344525566540657b0f235ded5b4f5b94b7b5f3175f97dc",

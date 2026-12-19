@@ -67,6 +67,7 @@ from image_correction.vlm_prompts import VlmPromptRenderer
 from tests.conftest import _project_tmp_scope, _remove_project_tmp
 from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.support.partial_off import without_partial_results
+from tests.support.reviewed_fork_profile import bind_judge_readers
 from tests.support.tracked_configs import copy_tracked_tree
 
 
@@ -169,6 +170,7 @@ def _resolved(project_root: Path, *, language_fields: dict[str, Any] | None = No
         # T-LANG-MODEL-FIRST: a labelled override of the planner's language-field profile (the
         # committed profiles keep ``off``); see ``tests/support/reviewed_fork_profile.py``.
         payload["requirement_planner"]["language_fields"] = language_fields
+        bind_judge_readers(payload)
     payload["correction"]["service"]["support_timeout_seconds"] = 320.0
     # Decision 301d: the 20 s longer support stage comes out of the batched chain's passes
     # (2 passes x 2 windows x 5 s), so the dev candidate deadline still fits.

@@ -295,13 +295,12 @@ def check_runtime(settings: Any, frozen: Any) -> None:
     per_row_planner = frozen.calls_per_row - 1
     ok = (
         settings.policy.allow_cloud is True
-        and tuple(planner.chain_kinds) == ("claude",)
+        and planner.planner_provider_id == "claude"
         and claude.enabled is True
         and claude.sdk_max_retries == 0
         and roles.planner_primary.enabled is True
         and roles.planner_primary.repair_attempts == per_row_planner - 1
         and roles.planner_primary.max_fresh_attempts_after_unusable_reply == 0
-        and roles.planner_fallback.enabled is False
         and roles.audit.enabled is False
         and roles.verification.enabled is False
         and roles.reader.enabled is True

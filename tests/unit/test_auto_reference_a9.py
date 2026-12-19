@@ -32,6 +32,7 @@ from tests.support.generation_polarity import with_edit_judge, with_test_authori
 from tests.support.module_view import ModuleView
 from tests.support.profile_identity_history import pre_candidate_check_profile_payload
 from tests.support.repin_638 import repin_row
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_auto_reference_a8 import peer_for
 from tests.unit.test_auto_reference_a8_fix1 import revoke_http
 from tests.unit.test_auto_reference_authority import prepared_at
@@ -329,14 +330,16 @@ def test_retry_digest_changes_only_in_auto_mode(profile):
             )
         if mode == "auto":
             planner = resolved.settings.requirement_planner
-            if planner is not None and "gemini" in planner.chain_kinds:
-                # ``language_fields: required`` is refused for a Gemini chain (no acceptance
+            if planner is not None and planner.planner_provider_id == "gemini":
+                # ``language_fields: required`` is refused for a Gemini planner (no acceptance
                 # evidence), so this profile takes the labelled frozen-bundle reuse instead.
                 data["correction"]["references"]["frozen_reuse_unproven_negation"] = "allow"
             else:
                 # C11 e1: ``auto`` must be able to admit a keyword; labelled test-only stand-in.
                 # Decision 706: no authority under ``ledger``, so the ``vlm`` judge decides.
                 with_test_authority(with_edit_judge(data))
+            # Decision 1011: automatic references use the reference judge role; bind it.
+            bind_used_roles(data)
         base = RuntimeSettings.model_validate(data)
         changed = copy.deepcopy(data)
         changed["correction"]["store"].update(

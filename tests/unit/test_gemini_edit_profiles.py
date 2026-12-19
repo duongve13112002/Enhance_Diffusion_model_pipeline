@@ -27,6 +27,7 @@ from image_correction.provider_windows import (
 from image_correction.verification_contracts import verification_relation, verification_trust
 from tests.support.cloud_verifier_stack import relative_unverified
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.vlm_backend_profiles import with_gemini_planner
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_claude_escalation import merged
 
@@ -164,7 +165,11 @@ def test_the_window_grants_both_edit_roles_to_the_gate_and_nothing_else() -> Non
     ],
 )
 def test_a_non_default_value_is_taken_from_the_profile(path: str, value: Any) -> None:
-    settings = load(with_path(edit_raw(), path, value))
+    raw = with_path(edit_raw(), path, value)
+    if path == "gemini_vlm.images.max_images_per_call":
+        # The backend may not declare more images than the window sends per call (P3-3).
+        raw["vlm_backends"]["gemini_vlm"]["capabilities"]["max_images"] = value
+    settings = load(raw)
     node: Any = settings
     for part in path.split("."):
         node = getattr(node, part)
@@ -296,9 +301,9 @@ def test_the_planner_stage_excludes_a_local_call_and_every_other_cloud_route() -
         with_path(edit_raw(), "merged_vlm.candidate_check", "equivalence"),
         "makes no local VLM call|candidate_check",
     )
-    fallback = with_path(edit_raw(), "requirement_planner.gemini_fallback.enabled", True)
-    fallback["requirement_planner"]["chain"].append({"member": "gemini"})
-    refused(fallback, "needs the enabled requirement planner without")
+    # Decision 1011: a Gemini planner backend beside the Gemini edit planner stage is refused.
+    other_cloud = with_gemini_planner(edit_raw())
+    refused(other_cloud, "needs the enabled requirement planner without|gemini")
 
 
 def test_a_claude_merged_route_beside_the_gemini_planner_stage_is_refused() -> None:
@@ -311,12 +316,20 @@ def test_a_claude_merged_route_beside_the_gemini_planner_stage_is_refused() -> N
         load(raw)
 
 
+def test_the_gemini_merged_grant_cannot_be_bound_to_the_local_backend() -> None:
+    raw = edit_raw()
+    raw["vlm_role_backends"]["merged_vlm"] = "local_vlm"
+    refused(raw, "vlm_backend_binding_mismatch: role merged_vlm")
+
+
 def test_a_planner_stage_off_keeps_the_verifier_only_profile_loadable() -> None:
     # The verifier stage alone is a valid window (the planner can stay local): no merged rules.
     raw = with_path(edit_raw(), "gemini_vlm.stages", ["edit_verifier"])
     raw["gemini_vlm"]["stage_limits"] = {"edit_verifier": 100}
     raw["gemini_vlm"].pop("edit_planner")
     raw["merged_vlm"].update(local_attempts=1, local_timeout_seconds=30.0)
+    # Without the planner stage the merged call runs on the local backend again.
+    raw["vlm_role_backends"]["merged_vlm"] = "local_vlm"
     settings = load(raw)
     assert window_grants_edit(settings, "gemini", EDIT_ROLE_VERIFIER) is True
     assert window_grants_edit(settings, "gemini", EDIT_ROLE_PLANNER) is False
@@ -341,6 +354,7 @@ def test_the_edit_planner_block_is_declared_exactly_when_the_stage_is_listed() -
     refused(verifier_only, "edit_planner is declared exactly when the stage edit_planner is listed")
     verifier_only["gemini_vlm"].pop("edit_planner")
     verifier_only["merged_vlm"].update(local_attempts=1, local_timeout_seconds=30.0)
+    verifier_only["vlm_role_backends"]["merged_vlm"] = "local_vlm"
     load(verifier_only)
 
 

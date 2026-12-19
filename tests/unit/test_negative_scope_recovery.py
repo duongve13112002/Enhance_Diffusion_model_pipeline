@@ -11,7 +11,6 @@ from hypothesis import strategies as st
 
 from image_correction import qwen_client
 from image_correction.change_kinds import ChangeKind
-from image_correction.claude_requirement_provider import ClaudePlannerEscalation
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, require_json_depth
 from image_correction.merged_vlm_service import MergedTransportReply
 from image_correction.requirement_ledger import (
@@ -29,15 +28,9 @@ from image_correction.requirement_planner import (
 )
 from tests.config_factories import make_requirement_planner_service
 from tests.support.network_guard import no_network  # noqa: F401
-from tests.unit.claude_fixtures import message
 from tests.unit.merged_vlm_escalation_doubles import oracle_reply
-from tests.unit.merged_vlm_service_doubles import DESCRIPTOR, fast_planning
-from tests.unit.test_claude_escalation import (
-    PLAN_JOB,
-    controller_for,
-    planner_service,
-)
-from tests.unit.test_merged_vlm_escalation_service import RouteDouble, execute, outage
+from tests.unit.merged_vlm_service_doubles import DESCRIPTOR
+from tests.unit.test_claude_escalation import PLAN_JOB, planner_service
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation
 from tests.unit.test_typed_negative_scope import bind, dependent, entity, reply
 
@@ -53,7 +46,7 @@ CASES = [
     ("invalid_declared_negative", "unsafe"),
     ("omitted_target", "recoverable"),
 ]
-ROUTES = ("standalone_repair", "standalone_escalation", "merged_repair")
+ROUTES = ("standalone_repair",)  # decision 1011: the merged Claude fallback repair is retired
 MAX_REPLY_BYTES = 8192
 # These tests check which repairs run, not a deadline. The shared merged doubles default to a 0.2 s
 # local and escalation budget (``FAST``), and a stall of that size between the first reply and its
@@ -120,56 +113,24 @@ class UnboundNegativeTransport:
         )
 
 
-def test_unbound_merged_qwen_negative_can_still_escalate_to_independent_claude():
-    cloud = RouteDouble(steps=[lambda call: merged_content(call, repaired_payload())])
-    result = asyncio.run(
-        execute(UnboundNegativeTransport(), cloud, "no hat", concepts=(), **ROOMY_BUDGETS)
-    )
-    assert result.ledger_trusted and [call.repair for call in cloud.calls] == [False]
-    first, fallback = result.attempts
-    assert first.detail is not None
-    assert "binding_unbound" in {issue.code for issue in first.detail.issues}
-    assert fallback.attempt is PlannerAttemptKind.FALLBACK
-    assert fallback.escalation_trigger == "per_request"
-
-
 @pytest.mark.parametrize(("case", "baseline"), CASES)
 @pytest.mark.parametrize("route", ROUTES)
 def test_first_reply_negative_scope_controls_recovery(tmp_path, case, baseline, route):
     first = first_payload(case)
     repaired = repaired_payload()
-    if route == "merged_repair":
-        cloud = RouteDouble(
-            steps=[
-                lambda call: merged_content(call, first),
-                lambda call: merged_content(call, repaired),
-            ]
-        )
-        result = asyncio.run(execute(outage(), cloud, "no hat", concepts=(), **ROOMY_BUDGETS))
-        ledger = result.ledger
-        assert [call.repair for call in cloud.calls] == (
-            [False] if baseline == "unsafe" else [False, True]
-        )
-        assert all(call.trigger == "per_request" for call in cloud.calls)
-    else:
-        escalates = route == "standalone_escalation" and baseline != "unsafe"
-        if escalates:
-            repaired["coverage_complete"] = False
-        local = ScriptedProvider(PlannerProviderKind.LOCAL, [encode(first), encode(repaired)])
-        controller, _, factory = controller_for(tmp_path, message(encode(repaired_payload())))
-        work = invocation(raw="no hat", allow_cloud=True).model_copy(
-            update={"enhanced_prompt": None, "escalation_job_id": PLAN_JOB}
-        )
-        outcome = asyncio.run(planner_service(controller, local).plan(work))
-        ledger = outcome.ledger
-        assert local.calls == (
-            [PlannerAttemptKind.NORMAL]
-            if baseline == "unsafe"
-            else [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
-        )
-        assert len(factory.client.calls) == int(escalates)
-        if escalates:
-            assert ledger.planner_attempts[-1].escalation_trigger == "per_request"
+    local = ScriptedProvider(PlannerProviderKind.LOCAL, [encode(first), encode(repaired)])
+    work = invocation(raw="no hat", allow_cloud=True).model_copy(
+        update={"enhanced_prompt": None, "escalation_job_id": PLAN_JOB}
+    )
+    outcome = asyncio.run(planner_service(None, local).plan(work))
+    ledger = outcome.ledger
+    assert local.calls == (
+        [PlannerAttemptKind.NORMAL]
+        if baseline == "unsafe"
+        else [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    )
+    # One bound backend: no second provider ever follows the repair.
+    assert all(a.escalation_trigger is None for a in ledger.planner_attempts)
 
     repairs = [a for a in ledger.planner_attempts if a.attempt is PlannerAttemptKind.REPAIR]
     if baseline == "unsafe":
@@ -200,46 +161,18 @@ def run_scope_route(
     oversized=False,
     held=False,
 ):
-    """Exercise Qwen repair with and without decision 236, and merged Claude repair."""
-    if route == "merged_repair":
-        cloud = RouteDouble(
-            steps=[
-                lambda call: merged_content(call, first),
-                lambda call: merged_content(call, candidate),
-            ],
-            repair_attempts=1,
-        )
-        result = asyncio.run(
-            execute(
-                outage(),
-                cloud,
-                prompt,
-                concepts=(),
-                planning=fast_planning(max_response_bytes=MAX_REPLY_BYTES),
-                **ROOMY_BUDGETS,
-            )
-        )
-        assert [call.repair for call in cloud.calls] == ([False] if blocked else [False, True])
-        assert all(call.trigger == "per_request" for call in cloud.calls)
-        return result.ledger
-
-    escalated = route == "standalone_escalation"
-    controller, factory = None, None
-    if escalated:
-        # Preserve the local verdict if the independently eligible fallback also fails.
-        controller, _, factory = controller_for(tmp_path, message("{"))
+    """Exercise the one-backend Qwen repair and the merged Claude repair."""
     provider = ScriptedProvider(
         PlannerProviderKind.LOCAL, [encode(first), encode(first if oversized else candidate)]
     )
     service = make_requirement_planner_service(
         qwen=provider,
         include_source_image=False,
-        escalation=ClaudePlannerEscalation(controller) if controller else None,
         primary_repair_attempts=0,
         max_attempts=4,
         max_response_bytes=MAX_REPLY_BYTES,
     )
-    work = invocation(raw=prompt, allow_cloud=escalated).model_copy(
+    work = invocation(raw=prompt, allow_cloud=False).model_copy(
         update={"enhanced_prompt": None, "escalation_job_id": PLAN_JOB}
     )
     outcome = asyncio.run(service.plan(work))
@@ -250,19 +183,16 @@ def run_scope_route(
     elif not blocked:
         expected.append(PlannerAttemptKind.REPAIR)
     assert provider.calls == expected
-    if factory is not None:
-        escalates = not trusted and not held and (not blocked or oversized)
-        assert len(factory.client.calls) == int(escalates)
-        if escalates:
-            assert ledger.planner_attempts[-1].escalation_trigger == "per_request"
-        if held:
-            assert outcome.decision is PlannerServiceDecision.NEEDS_REVIEW
-            assert not outcome.fallback_used
-            assert REPAIR_CHANGED_NEGATIVE_SCOPE_CODE in {item.code for item in ledger.diagnostics}
-            normal, repair = ledger.planner_attempts
-            assert [normal.attempt, repair.attempt] == expected
-            assert normal.response_sha256 == hashlib.sha256(encode(first).encode()).hexdigest()
-            assert repair.response_sha256 == hashlib.sha256(encode(candidate).encode()).hexdigest()
+    # The planner has one bound backend: no attempt is ever an escalation.
+    assert all(a.escalation_trigger is None for a in ledger.planner_attempts)
+    if held:
+        assert outcome.decision is PlannerServiceDecision.NEEDS_REVIEW
+        assert not outcome.fallback_used
+        assert REPAIR_CHANGED_NEGATIVE_SCOPE_CODE in {item.code for item in ledger.diagnostics}
+        normal, repair = ledger.planner_attempts
+        assert [normal.attempt, repair.attempt] == expected
+        assert normal.response_sha256 == hashlib.sha256(encode(first).encode()).hexdigest()
+        assert repair.response_sha256 == hashlib.sha256(encode(candidate).encode()).hexdigest()
     return ledger
 
 
@@ -294,7 +224,7 @@ def test_repair_admits_only_a_prompt_bound_fresh_negative(tmp_path, route, first
         "absent" if first_kind == "absent" else "recoverable"
     )
     assert (ledger.coverage_verdict is CoverageVerdict.TRUSTED) == trusted, ledger.diagnostics
-    if outcome == "flagged" and route == "standalone_escalation":
+    if outcome == "flagged" and route == "standalone_repair":
         assert repair.detail is not None
         (new_negative,) = (
             item for item in repair.detail.items if item.kind is RequirementKind.NEGATIVE
@@ -319,7 +249,7 @@ def test_repair_must_keep_a_declared_negative(tmp_path, route, outcome):
     assert ledger.coverage_verdict is not CoverageVerdict.TRUSTED
     (repair,) = [a for a in ledger.planner_attempts if a.attempt is PlannerAttemptKind.REPAIR]
     assert repair.negative_repair_baseline == "recoverable"
-    if route == "standalone_escalation":
+    if route == "standalone_repair":
         normal = ledger.planner_attempts[0]
         assert normal.detail is not None and repair.detail is not None
         (original,) = (

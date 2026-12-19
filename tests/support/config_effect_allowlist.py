@@ -187,7 +187,6 @@ _RECORD_CLASSES = (
     "verification_contracts.VerificationProvenance",
     "verification_contracts.VerificationValidationContext",
     "visual_composition.ReviewedVisualContext",
-    "visual_verifier.GenerationVerificationProvenance",
     "visual_verifier.VerificationRequirementInput",
     "wp8_contracts.ArtifactRef",
     "wp8_contracts.RowRecord",
@@ -435,13 +434,7 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
 # treats a name with smoke, probe, qualification, parity or comparison as a tool and every module
 # that production cannot reach through imports as non-runtime (``config_effect_modules``); this
 # reviewed list covers a driver that is reachable and still not a service. Module -> reason.
-EXTRA_TOOL_MODULES: tuple[tuple[str, str], ...] = (
-    (
-        "image_correction.vlm_backends",
-        "decision 1011 T2: validation-only reads; drop when T3 makes the binding the runtime "
-        "source",
-    ),
-)
+EXTRA_TOOL_MODULES: tuple[tuple[str, str], ...] = ()
 
 # Modules that no production entry point reaches and whose name carries no tool marker (F1). Their
 # reads never count as effects. The test requires this list to equal the computed set: a new module
@@ -552,14 +545,6 @@ class Derivation:
 
 
 DERIVATIONS: tuple[Derivation, ...] = (
-    Derivation(
-        "image_correction.config.RequirementPlannerSettings.local_attempts",
-        "local planner provider-call count from the chain; requirement_runtime passes it on",
-    ),
-    Derivation(
-        "image_correction.claude_settings.ClaudeEscalationSettings.allows",
-        "gate: decides whether a role may escalate; called by claude_client and claude_escalation",
-    ),
     Derivation(
         "image_correction.claude_settings.ClaudeNamedEscalationRoleLimits.ceiling",
         "selects the weighted ceiling used by the shared Claude ledger to admit an escalation",
@@ -810,16 +795,9 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
     *_mapping(
         "claude_settings.py",
         "ClaudeEscalationSettings.allows",
-        "the role switch is read by role name (getattr(self.roles, role)) by the escalation gate",
-        (
-            "claude_settings.ClaudeEscalationRoles.audit",
-            "claude_settings.ClaudeEscalationRoles.concept_card",
-            "claude_settings.ClaudeEscalationRoles.count",
-            "claude_settings.ClaudeEscalationRoles.merged_vlm",
-            "claude_settings.ClaudeEscalationRoles.planner",
-            "claude_settings.ClaudeEscalationRoles.prompt_enhancement",
-            "claude_settings.ClaudeEscalationRoles.verification",
-        ),
+        "the count role switch is read by the escalation gate (allows('count')), which every "
+        "count route calls before it spends; decision 1011 left count and merged_vlm_primary only",
+        ("claude_settings.ClaudeEscalationSettings.roles",),
     ),
     *_mapping(
         "claude_settings.py",
@@ -984,12 +962,6 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
             "boundary waits this long for a cancelled request task to finish"
         ),
         ("config.DinoApiSettings.cleanup_timeout_seconds",),
-    ),
-    *_mapping(
-        "vlm_selection.py",
-        "role_settings",
-        "role_settings picks the stage connection by name from selection.connections",
-        ("vlm_selection.VlmSelectionSettings.connections",),
     ),
     *_mapping(
         "ocr_supervisor.py",
@@ -1354,10 +1326,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "digest (validated against the vision connection; the wire model is vision.model_alias)"
         ),
         "count_qualification.py|_translator_identity",
-        (
-            "config.CountLocalVlmSettings.provider_id",
-            "config.CountLocalVlmSettings.model_id",
-        ),
+        ("config.CountLocalVlmSettings.provider_id",),
     ),
     *_exempt(
         "evidence-identity",
@@ -1409,7 +1378,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         (
             "vlm_selection.VlmProviderDescriptor.artifact_repository",
             "vlm_selection.VlmProviderDescriptor.artifact_revision",
-            "vlm_selection.VlmProviderDescriptor.endpoint_mode",
             "vlm_selection.VlmProviderDescriptor.family",
             "vlm_selection.VlmProviderDescriptor.format",
             "vlm_selection.VlmProviderDescriptor.quantization",
@@ -1417,64 +1385,20 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "vlm_selection.VlmProviderDescriptor.variant",
         ),
     ),
+    *_gates(
+        "config.VisionBackendSettings",
+        "image_limit_per_prompt",
+        "config.py|VisionSettings._validate_attached_gateway",
+        _TESTS
+        + "test_vlm_backend_config.py::"
+        + "test_image_limit_below_the_gateway_image_count_is_refused_by_the_gateway_check",
+    ),
     # Section 10 pixel integrity (safety-bound): false is the only admitted value.
     *_gates(
         "config.PolicySettings",
         "generated_region_reinsert reference_asset_paste",
         "config.py|PolicySettings.refuse_pixel_integrity_bypass",
         _PIXEL_GATE_TEST,
-    ),
-    # Decision 840/837: the inventory's provider and local model id are checked against the vision
-    # connection and the 537 listing at load, like ``count_verification.local_vlm``; the call uses
-    # that connection (cloud providers are refused until their budgets exist, 837 Q132).
-    *_gates(
-        "config.MarkInventorySettings",
-        "provider_id",
-        "config.py|RuntimeSettings.validate_source_marks",
-        _TESTS + "test_mark_inventory.py::test_only_the_local_provider_loads",
-    ),
-    *_gates(
-        "config.MarkInventorySettings",
-        "model_id",
-        "config.py|RuntimeSettings.validate_source_marks",
-        _TESTS + "test_mark_inventory.py::test_the_local_identity_and_deadlines_are_checked",
-    ),
-    # Decision 1011 T2: the backend blocks are validated and compiled into legacy leaves at load;
-    # no served path reads them until T3 makes the binding the runtime source (drop these rows and
-    # the EXTRA_TOOL_MODULES entry of vlm_backends then).
-    *_exempt(
-        TOOL_PREFIX + "src/image_correction/vlm_backends.py",
-        "decision 1011 T2: validation-only block; vlm_backends checks and compiles it at load and "
-        "no served path reads it until T3 (tests/unit/test_vlm_backends.py holds the refusals)",
-        "",
-        (
-            "config.RuntimeSettings.vlm_backends",
-            "config.RuntimeSettings.vlm_role_backends",
-            "vlm_backends.VlmBackendCapabilities.image_input",
-            "vlm_backends.VlmBackendCapabilities.max_images",
-            "vlm_backends.VlmBackendCapabilities.structured_output",
-            "vlm_backends.VlmBackendDefinition.capabilities",
-            "vlm_backends.VlmBackendDefinition.connection",
-            "vlm_backends.VlmBackendDefinition.model_id",
-            "vlm_backends.VlmBackendDefinition.provider",
-            "vlm_backends.VlmRoleBackendsSettings.audit",
-            "vlm_backends.VlmRoleBackendsSettings.concept_select",
-            "vlm_backends.VlmRoleBackendsSettings.count",
-            "vlm_backends.VlmRoleBackendsSettings.edit_planner",
-            "vlm_backends.VlmRoleBackendsSettings.edit_verifier",
-            "vlm_backends.VlmRoleBackendsSettings.generation_verifier",
-            "vlm_backends.VlmRoleBackendsSettings.identity_judge",
-            "vlm_backends.VlmRoleBackendsSettings.image_reader",
-            "vlm_backends.VlmRoleBackendsSettings.mark_inventory",
-            "vlm_backends.VlmRoleBackendsSettings.merged_vlm",
-            "vlm_backends.VlmRoleBackendsSettings.model_memory",
-            "vlm_backends.VlmRoleBackendsSettings.model_text_reader",
-            "vlm_backends.VlmRoleBackendsSettings.prompt_enhancement",
-            "vlm_backends.VlmRoleBackendsSettings.reference_judge",
-            "vlm_backends.VlmRoleBackendsSettings.reference_verifier",
-            "vlm_backends.VlmRoleBackendsSettings.reviewed_second_reader",
-            "vlm_backends.VlmRoleBackendsSettings.sam_concept",
-        ),
     ),
     *_gates(
         "contracts.CorrectionPolicy",
@@ -1607,13 +1531,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
                 "launch flag is operator-owned, so the gateway only refuses a contradiction",
                 "VisionParallelism.gpu_count",
                 "test_parallelism_that_does_not_match_gpu_ids_is_refused_by_vision_parallelism",
-            ),
-            (
-                "config.VisionBackendSettings.image_limit_per_prompt",
-                "the server's per-prompt image cap is operator-owned; the gateway refuses a "
-                "profile that admits more images per request than the backend accepts",
-                "VisionSettings._validate_attached_gateway",
-                "test_image_limit_below_the_gateway_image_count_is_refused_by_the_gateway_check",
             ),
         )
     ),

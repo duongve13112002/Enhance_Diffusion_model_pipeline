@@ -2,10 +2,10 @@
 
 ``language_fields.authority`` grants authority per job only when every planner attempt of the job's
 ledger is the one listed identity (``language_fields.segment_authority``, unchanged: an escalated,
-mixed ledger admits nothing). A job's attempts always start with the chain's primary, so a listed
-identity that is not the primary (an escalation, a fallback, a declared arm or a non-member) is
-never the only producer of any job; the load refuses it with a named cause instead of accepting a
-silent zero-reference profile. Profiles are the committed 8 GB profile (and the labelled Haiku 691
+mixed ledger admits nothing). A job's attempts all come from the one planner backend (decision
+1011), so a listed identity that is not that backend (a declared arm or a non-member) is never the
+only producer of any job; the load refuses it with a named cause instead of accepting a silent
+zero-reference profile. Profiles are the committed 8 GB profile (and the labelled Haiku 691
 overlay) with test-only authority entries; no report is read and no provider is called. The
 stand-ins in the matrix are labelled doubles, never live evidence.
 """
@@ -29,7 +29,7 @@ from tests.support.tracked_configs import tracked_configs
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "configs/evaluation/r3-gen-8gb.example.yaml"
 HAIKU_OVERLAY = ROOT / "configs/overlays/haiku-lmf691.example.yaml"
-CAUSE = "not the primary planner producer"
+CAUSE = "not the planner backend's producer"
 
 LOCAL = ("local", "qwen35-2b")
 HAIKU = ("claude", "claude-haiku-5-5")
@@ -55,21 +55,17 @@ def _entry(identity: tuple[str, str]) -> dict[str, str]:
 
 
 def _profile(shape: str, listed: list[tuple[str, str]]) -> dict[str, Any]:
-    """The 8 GB profile in one chain shape with ``listed`` as the authority list.
+    """The 8 GB profile in one planner-backend shape with ``listed`` as the authority list.
 
-    ``escalation`` is the committed chain (local primary, then the decision-236 escalation),
-    ``local`` the local planner alone, ``haiku`` the labelled 691 overlay (Haiku primary).
+    ``local`` is the committed profile (the local planner backend alone, decision 1011),
+    ``haiku`` the labelled 691 overlay (the Claude Haiku planner backend).
     """
 
     data: dict[str, Any] = yaml.safe_load(PROFILE.read_text(encoding="utf-8"))
     if shape == "haiku":
         _merge(data, yaml.safe_load(HAIKU_OVERLAY.read_text(encoding="utf-8")))
-    elif shape == "local":
-        data["requirement_planner"]["chain"] = [{"member": "local_vlm", "attempts": 2}]
-        data["claude"]["escalation"]["enabled"] = False
-        data["claude"]["enabled"] = False
     else:
-        assert shape == "escalation"
+        assert shape == "local"
     fields = data["requirement_planner"]["language_fields"]
     fields["mode"] = "required"
     fields.update({"mixed_span_repair_max_calls": 0, "mixed_span_repair_timeout_seconds": 30.0})
@@ -84,48 +80,40 @@ def _listed(settings: RuntimeSettings) -> list[tuple[str, str]]:
     return [(item.provider_id, item.model) for item in authority]
 
 
-def test_an_escalation_only_listing_is_refused() -> None:
-    # The committed chain is local first: a ledger holding a Claude attempt also holds the local
-    # one, so the escalation identity alone is never the only producer (the silent-zero hazard).
+def test_a_claude_listing_on_the_local_planner_backend_is_refused() -> None:
+    # The planner backend is local: a ledger never holds a Claude attempt, so the Claude identity
+    # is never the producer of any job (the silent-zero hazard).
     with pytest.raises(ValidationError, match=CAUSE) as caught:
-        RuntimeSettings.model_validate(_profile("escalation", [HAIKU]))
-    assert "primary: local/qwen35-2b" in str(caught.value)
-    assert "claude/claude-haiku-5-5" in str(caught.value)
-
-
-def test_a_primary_listing_on_a_chain_with_escalation_loads() -> None:
-    # An un-escalated job is wholly the primary and admits; an escalated job admits nothing at
-    # run time, which is fail-closed per job (segment_authority is unchanged).
-    settings = RuntimeSettings.model_validate(_profile("escalation", [LOCAL]))
-    assert settings.requirement_planner is not None
-    assert settings.requirement_planner.chain_kinds == ("local_vlm", "claude_escalation")
-    assert _listed(settings) == [LOCAL]
-
-
-def test_a_primary_listing_alone_loads_and_a_non_member_is_refused() -> None:
-    assert _listed(RuntimeSettings.model_validate(_profile("local", [LOCAL]))) == [LOCAL]
-    with pytest.raises(ValidationError, match=CAUSE):
         RuntimeSettings.model_validate(_profile("local", [HAIKU]))
+    assert "planner backend: local/qwen35-2b" in str(caught.value)
 
 
-def test_a_haiku_primary_chain_admits_only_the_haiku_listing() -> None:
+def test_a_backend_listing_alone_loads_and_a_non_member_is_refused() -> None:
+    settings = RuntimeSettings.model_validate(_profile("local", [LOCAL]))
+    assert settings.requirement_planner is not None
+    assert settings.requirement_planner.planner_provider_id == "local"
+    assert _listed(settings) == [LOCAL]
+    with pytest.raises(ValidationError, match=CAUSE):
+        RuntimeSettings.model_validate(_profile("local", [GEMINI]))
+
+
+def test_a_haiku_planner_backend_admits_only_the_haiku_listing() -> None:
     settings = RuntimeSettings.model_validate(_profile("haiku", [HAIKU]))
     assert settings.requirement_planner is not None
-    assert settings.requirement_planner.chain_kinds == ("claude",)
+    assert settings.requirement_planner.planner_provider_id == "claude"
     with pytest.raises(ValidationError, match=CAUSE):
         RuntimeSettings.model_validate(_profile("haiku", [LOCAL]))
 
 
 def test_an_empty_list_is_never_refused_by_the_producer_check() -> None:
-    for shape in ("escalation", "local", "haiku"):
+    for shape in ("local", "haiku"):
         RuntimeSettings.model_validate(_profile(shape, []))
 
 
-def test_a_non_primary_identity_beside_the_primary_is_refused() -> None:
-    # Every entry is checked, none is dropped: the escalation identity is refused beside the
-    # primary one.
+def test_a_non_backend_identity_beside_the_backend_is_refused() -> None:
+    # Every entry is checked, none is dropped: another identity is refused beside the backend's.
     with pytest.raises(ValidationError, match=CAUSE):
-        RuntimeSettings.model_validate(_profile("escalation", [LOCAL, HAIKU]))
+        RuntimeSettings.model_validate(_profile("local", [LOCAL, HAIKU]))
 
 
 def _check(stub: Any) -> Any:
@@ -135,7 +123,7 @@ def _check(stub: Any) -> Any:
 
 
 def _stub(
-    kinds: tuple[str, ...],
+    provider: str,
     listed: list[tuple[str, str]],
     *,
     arm: bool = False,
@@ -156,8 +144,8 @@ def _stub(
     stub = SimpleNamespace(
         requirement_planner=SimpleNamespace(
             language_fields=fields,
-            chain_kinds=kinds,
-            gemini_fallback=SimpleNamespace(model=GEMINI[1]),
+            planner_provider_id=provider,
+            gemini_planner=SimpleNamespace(model=GEMINI[1]),
         ),
         generation_pipeline=None,
         correction=None,
@@ -176,46 +164,42 @@ def _stub(
 
 
 @pytest.mark.parametrize(
-    ("kinds", "arm", "local", "listed", "refused"),
+    ("provider", "arm", "local", "listed", "refused"),
     [
-        (("local_vlm",), False, True, [LOCAL], False),
-        (("claude",), False, True, [HAIKU], False),
-        (("claude", "claude_escalation"), False, True, [HAIKU], False),
-        (("gemini",), False, True, [GEMINI], False),
-        (("local_vlm", "claude_escalation"), False, True, [LOCAL], False),
-        (("local_vlm", "claude_escalation"), False, True, [HAIKU], True),
-        (("local_vlm", "claude_escalation"), False, True, [LOCAL, HAIKU], True),
-        # The Haiku primary VLM arm (decision 412) is a producer, never the chain primary.
-        (("local_vlm",), True, True, [LOCAL], False),
-        (("local_vlm",), True, True, [HAIKU], True),
-        # A primary identity that cannot be derived fails closed (nothing can match it).
-        (("local_vlm",), False, False, [LOCAL], True),
-        (("local_vlm", "claude_escalation"), False, True, [], False),
-        (("local_vlm",), False, True, [GEMINI], True),
+        ("local", False, True, [LOCAL], False),
+        ("claude", False, True, [HAIKU], False),
+        ("gemini", False, True, [GEMINI], False),
+        ("local", False, True, [HAIKU], True),
+        ("local", False, True, [LOCAL, HAIKU], True),
+        # The Haiku primary VLM arm (decision 412) is a producer, never the planner backend.
+        ("local", True, True, [LOCAL], False),
+        ("local", True, True, [HAIKU], True),
+        # A backend identity that cannot be derived fails closed (nothing can match it).
+        ("local", False, False, [LOCAL], True),
+        ("local", False, True, [], False),
+        ("local", False, True, [GEMINI], True),
     ],
     ids=[
         "local_alone",
-        "haiku_primary",
-        "haiku_primary_and_escalation",
+        "haiku_backend",
         "gemini_alone",
-        "primary_with_escalation",
-        "escalation_only",
+        "other_provider_only",
         "both_listed",
-        "arm_beside_local_primary",
+        "arm_beside_local_backend",
         "arm_only",
-        "underivable_primary",
+        "underivable_backend",
         "empty_list",
         "non_member",
     ],
 )
 def test_the_rule_on_a_stand_in_of_every_producer_shape(
-    kinds: tuple[str, ...],
+    provider: str,
     arm: bool,
     local: bool,
     listed: list[tuple[str, str]],
     refused: bool,
 ) -> None:
-    stub = _stub(kinds, listed, arm=arm, local=local)
+    stub = _stub(provider, listed, arm=arm, local=local)
     if refused:
         with pytest.raises(ValueError, match=CAUSE):
             _check(stub)
@@ -223,19 +207,19 @@ def test_the_rule_on_a_stand_in_of_every_producer_shape(
         assert _check(stub) is stub
 
 
-_IDENTITY_OF = {"local_vlm": LOCAL, "claude": HAIKU, "claude_escalation": HAIKU, "gemini": GEMINI}
+_IDENTITY_OF = {"local": LOCAL, "claude": HAIKU, "gemini": GEMINI}
 
 
 @given(
-    kinds=st.lists(st.sampled_from(sorted(_IDENTITY_OF)), min_size=1, max_size=4),
+    provider=st.sampled_from(sorted(_IDENTITY_OF)),
     listed=st.lists(st.sampled_from([LOCAL, HAIKU, GEMINI]), max_size=3, unique=True),
 )
-def test_property_a_list_loads_only_when_every_entry_is_the_primary(
-    kinds: list[str], listed: list[tuple[str, str]]
+def test_property_a_list_loads_only_when_every_entry_is_the_backend(
+    provider: str, listed: list[tuple[str, str]]
 ) -> None:
-    stub = _stub(tuple(kinds), listed)
-    primary = _IDENTITY_OF[kinds[0]]
-    if all(entry == primary for entry in listed):
+    stub = _stub(provider, listed)
+    backend = _IDENTITY_OF[provider]
+    if all(entry == backend for entry in listed):
         assert _check(stub) is stub
     else:
         with pytest.raises(ValueError, match=CAUSE):

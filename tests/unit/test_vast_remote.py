@@ -30,6 +30,7 @@ from hypothesis import strategies as st
 
 import image_correction
 from image_correction import vast_remote as vr
+from image_correction.config import RuntimeSettings, load_profile_yaml
 from image_correction.vast_host import HostProfile, VastHostError, load_host_profile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1105,6 +1106,29 @@ def test_the_rendered_profile_points_both_services_at_the_tunnel_ports() -> None
         assert f"127.0.0.1:{service.remote_proxy_port}" not in text
     # No cloud credential reference is introduced by the render.
     assert "anthropic" not in text.lower().replace("anthropic_escalation", "")
+
+
+def test_remote_renderer_follows_the_valid_backend_alias_and_key_order() -> None:
+    profile = _profile()
+    base, vision = _bases(profile)
+    start = base.index("\nvlm_backends:\n")
+    stop = base.index("\nknowledge:\n", start)
+    changed = (
+        base[start:stop]
+        .replace("local_vlm", "local-vlm.v1")
+        .replace(
+            "    provider: local\n    model_id: qwen35-2b\n    connection: vision\n",
+            "    model_id: qwen35-2b\n    connection: vision\n    provider: local\n",
+        )
+    )
+    renamed = base[:start] + changed + base[stop:]
+    RuntimeSettings.model_validate(load_profile_yaml(renamed))
+    rendered = RuntimeSettings.model_validate(
+        load_profile_yaml(vr.render_local_profile(profile, renamed, vision))
+    )
+    assert rendered.vlm_backends is not None and rendered.vlm_role_backends is not None
+    assert rendered.vlm_backends["local-vlm.v1"].model_id == profile.services["vlm"].model
+    assert rendered.vlm_role_backends.generation_verifier == "local-vlm.v1"
 
 
 def test_the_rendered_profile_follows_non_default_ports_and_timeouts() -> None:

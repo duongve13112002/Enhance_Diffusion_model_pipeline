@@ -16,14 +16,11 @@
 policy:
   allow_cloud: true
 requirement_planner:
-  # The runtime opens the Gemini call ledger when it is composed, even with no Gemini member;
+  # The runtime opens the Gemini call ledger when it is composed, even with no Gemini planner;
   # this arm gets its own file (equal to the lmf691 profile's gemini_call_ledger_path, checked).
   gemini_call_ledger_path: ./.tmp/lmf691-haiku/gemini-call-ledger.sqlite3
-  gemini_fallback:
-    enabled: false
-    trust_env: false
-  chain:
-    - member: claude
+  # Decision 1011: the planner runs on the claude_haiku backend alone (no local attempts).
+  local_attempts: null
   language_fields:
     mode: "required"  # off | required; quote it (YAML reads bare off as false)
     max_quote_characters: 64
@@ -58,6 +55,20 @@ requirement_planner:
       timeout_seconds: 30.0
       max_calls: 1
       max_unbound_rereads: 1
+# Decision 1011: one named Claude backend serving the planner and the second reader (two roles on
+# one backend is allowed and logged once per process); the merge replaces only these two roles.
+vlm_backends:
+  claude_haiku:
+    provider: claude
+    model_id: claude-haiku-5-5
+    connection: null
+    capabilities:
+      image_input: true
+      structured_output: json_schema
+      max_images: 20
+vlm_role_backends:
+  edit_planner: claude_haiku
+  reviewed_second_reader: claude_haiku
 claude:
   enabled: true
   model_id: claude-haiku-5-5
@@ -80,8 +91,6 @@ claude:
       repair_attempts: 1
       # 0: a pre-registered measurement arm; its harness refuses > 0 (decision 941 not applied).
       max_fresh_attempts_after_unusable_reply: 0
-    planner_fallback:
-      enabled: false
     audit:
       enabled: false
     verification:
@@ -91,10 +100,3 @@ claude:
   evidence_directory: ./runs/claude-provider/evidence-lmf691-haiku
   escalation:
     enabled: false
-    roles:
-      planner:
-        enabled: false
-    triggers:
-      per_request:
-        enabled: false
-        repair_attempts: 0

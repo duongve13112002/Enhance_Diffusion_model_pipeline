@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import ipaddress
+import json
 import math
 import os
 import re
@@ -229,11 +230,17 @@ from .verifier_attestation import (
     verifier_provider_rule,
 )
 from .vlm_backends import (
+    CODE_FALLBACK,
+    CODE_ROLE_MISSING,
     BackendName,
     VlmBackendDefinition,
     VlmRoleBackendsSettings,
     bind_settings,
+    bound_backend,
     compile_role_leaves,
+    count_candidate_verifier_role,
+    local_count_member,
+    planner_writer_role,
     warn_shared_backends,
 )
 from .vlm_evidence import (
@@ -269,7 +276,6 @@ from .vlm_runtime import (
     validate_stop_sequences,
 )
 from .vlm_selection import (
-    DERIVED_ROLE_CONNECTION_CONTEXT,
     LEGACY_VERIFIER_ROLE_MESSAGE,
     STAGE_TO_ROLE,
     VlmSelectionSettings,
@@ -676,6 +682,65 @@ class UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[misc]
         return unlimited
 
 
+# Artifact-bound historical input -> (migrated fragment, reviewed digest), decision 1011.
+# These windows were frozen before per-role selection. The raw document is identified
+# before merging: a decision number or a matching filename cannot enable translation.
+_PINNED_ROLE_OVERLAYS: Final[Mapping[str, tuple[str, str]]] = {
+    "907bf7f8cd27904ed5c81969e01f25fcf4df517cb9fb30cc5870b26abfb3d9b3": (
+        "claude-haiku-primary-arm.example.yaml",
+        "cedf81a5a6b037c7f74a48c191d99ad3bf254afb67137acba0a9284fe9cf996e",
+    ),
+    "a5c1988bdf157d06c97a8fa2aa81df0e3b59530d213190888acf5c2ad1f89bb8": (
+        "claude-haiku-primary-verifier.example.yaml",
+        "5d7c34c10519c41d3f9b5b46cbdf8e6594f9d9088ed070f5ca3c7ad88e410bd7",
+    ),
+    "17e3e719ca61433059edffb1385a16d1d9d439ef75806228b9f5c7cc96695b45": (
+        "merged-concepts.example.yaml",
+        "4e8c68acd449f713b7c5962ee6ab4971f034018bb730a5991108e45e86125066",
+    ),
+    "f5d23a6a6c9dcb0e805619f66ef089e65e458853a21f714c2d6b24e751660821": (
+        "c11-haiku-laptop-gen.example.yaml",
+        "4a7cb20d48a94c29603f38492217cfc303b78b1bd420471039bf6fba502e7ef5",
+    ),
+    "d8d71e84ac4ab1f9497e0c0b551e95e8780f71ad749334dde4b246bf2fbf76dc": (
+        "c11-haiku-laptop-edit.example.yaml",
+        "8aa8ee0b663a073bb2e47bb2eefb4ecc20993fc4feb69af8756852591ca2c2fd",
+    ),
+    "4c4bacb872e0368e51fbb39c956982c38a4b99f43f8976e7ccac47793b3df983": (
+        "c11-haiku-laptop-2-gen.example.yaml",
+        "8b8c6e40a0661cd811454ff2255b3f117d56adf5baba9b52997a9290f78543b2",
+    ),
+    "02f4bead4dddcb9c697d9fb3e6bc1812d5d80dc0dbafa16842ce14af6430ec00": (
+        "c11-haiku-laptop-3-gen.example.yaml",
+        "6fc4ba787561156e4e646392ee1bf69b96d31aac854e092af2a6f28c07f15e09",
+    ),
+}
+
+
+def _pinned_role_overlay(text: str) -> str:
+    """Read the approved migration for an exact frozen fragment without changing its bytes."""
+    from .safe_artifact_io import read_bounded_project_file
+
+    pair = _PINNED_ROLE_OVERLAYS.get(hashlib.sha256(text.encode("utf-8")).hexdigest())
+    if pair is None:
+        return text
+    name, expected = pair
+    root = Path(__file__).resolve().parents[2]
+    try:
+        replacement = read_bounded_project_file(
+            root / "configs" / "overlays" / name,
+            project_root=root,
+            max_bytes=MAX_CONFIG_BYTES,
+            expected_sha256=expected,
+            require_single_link=True,
+        )
+        return replacement.decode("utf-8")
+    except (OSError, ValueError) as error:
+        raise yaml.YAMLError(
+            f"vlm_backend_legacy_shape: cannot verify migration for {name}"
+        ) from error
+
+
 def load_profile_yaml(text: str) -> Any:
     """Parse the text of a runtime profile or overlay with the strict profile loader.
 
@@ -686,7 +751,7 @@ def load_profile_yaml(text: str) -> Any:
 
     # Depth is bounded by the loader itself: ``UniqueKeySafeLoader`` refuses nesting (physical or
     # through aliases) beyond MAX_CONFIG_DEPTH and any alias cycle before a constructor runs.
-    return yaml.load(text, Loader=UniqueKeySafeLoader)
+    return yaml.load(_pinned_role_overlay(text), Loader=UniqueKeySafeLoader)
 
 
 # A float that refuses NaN and infinity, for tuple elements that cannot carry ``Field`` directly.
@@ -5023,10 +5088,13 @@ class EditorSettings(FrozenConfigModel):
         return self
 
 
-class GeminiPlannerFallbackSettings(FrozenConfigModel):
-    """Optional, metered cloud fallback after the bounded Qwen attempts."""
+class GeminiPlannerSettings(FrozenConfigModel):
+    """The planner's own settings when its bound backend is a Gemini one (decision 1011).
 
-    enabled: StrictBool = False
+    Never a fallback: ``requirement_planner.gemini_planner`` is present exactly when
+    ``vlm_role_backends.edit_planner`` names a ``gemini`` backend.
+    """
+
     # Valid iff approved AND reviewed as a text model (checked on the runtime settings).
     model: StrictStr
     # Counted retries after a recorded RATE_LIMITED response (decision 319(7)); each is one more
@@ -5053,9 +5121,7 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
             return value
         missing = set(cls.model_fields).difference(value)
         if missing:
-            raise ValueError(
-                "Gemini planner fallback profile must declare every setting explicitly"
-            )
+            raise ValueError("Gemini planner profile must declare every setting explicitly")
         return value
 
     @field_validator("model")
@@ -5065,70 +5131,15 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
             value,
             approved=GEMINI_REVIEWED_MODELS,
             kind=GeminiModelKind.TEXT,
-            what="requirement_planner.gemini_fallback.model",
+            what="requirement_planner.gemini_planner.model",
         )
         return value
 
 
-PlannerChainMemberKind = Literal["local_vlm", "gemini", "claude", "claude_escalation"]
-# Protocol-bound: the planner service runs one primary and at most one fallback.
-PLANNER_CHAIN_MAX_MEMBERS = 2
 # Artifact-bound: the local planner makes one normal call and at most one re-evaluation; the
 # ledger refuses two attempts of one kind per provider (``requirement_ledger.py:458``), so a
 # third local attempt could not be recorded. Also the bound of ``MergedVlmSettings.local_attempts``.
 PLANNER_LOCAL_MAX_ATTEMPTS = 2
-# Allowlist of orderings the planner service can execute; any other order is refused by name.
-PLANNER_CHAIN_COMBINATIONS: frozenset[tuple[PlannerChainMemberKind, ...]] = frozenset(
-    {
-        ("local_vlm",),
-        ("local_vlm", "gemini"),
-        ("local_vlm", "claude"),
-        ("local_vlm", "claude_escalation"),
-        ("claude",),
-        ("claude", "gemini"),
-        ("gemini",),
-        ("gemini", "local_vlm"),
-    }
-)
-CLOUD_PLANNER_MEMBERS: frozenset[str] = frozenset({"gemini", "claude", "claude_escalation"})
-
-
-class PlannerChainMember(FrozenConfigModel):
-    """One member of the ordered requirement-planner chain."""
-
-    member: PlannerChainMemberKind
-    # Provider calls the local planner may make (normal, then one retry); local_vlm only.
-    attempts: StrictInt | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def require_explicit_profile(cls, value: object) -> object:
-        if not isinstance(value, Mapping):
-            return value
-        if value.get("member") == "local_vlm" and "attempts" not in value:
-            raise ValueError("a local_vlm chain member must declare its attempts")
-        return value
-
-    @model_validator(mode="after")
-    def validate_attempts(self) -> PlannerChainMember:
-        if self.member == "local_vlm":
-            if self.attempts is None or not 1 <= self.attempts <= PLANNER_LOCAL_MAX_ATTEMPTS:
-                raise ValueError(f"local_vlm attempts must be in [1, {PLANNER_LOCAL_MAX_ATTEMPTS}]")
-        elif self.attempts is not None:
-            raise ValueError("only a local_vlm chain member declares attempts")
-        return self
-
-    @property
-    def provider_id(self) -> str:
-        """The implemented adapter of this validated member; unknown members refuse."""
-
-        if self.member == "local_vlm":
-            return PROVIDER_LOCAL
-        if self.member == "gemini":
-            return PROVIDER_GEMINI
-        if self.member in {"claude", "claude_escalation"}:
-            return PROVIDER_CLAUDE
-        raise ValueError("unsupported planner chain member")
 
 
 class SqliteSettings(FrozenConfigModel):
@@ -5569,11 +5580,16 @@ class RequirementPlannerSettings(SqliteSettings):
     # (protocol-bound: ``PLANNER_ATTEMPT_PROTOCOL_LIMIT`` is the longest attempt sequence the
     # ledger evidence can carry).
     max_attempts: StrictInt = Field(ge=1, le=PLANNER_ATTEMPT_PROTOCOL_LIMIT)
-    # The only source of planner order (decision 319(4)): one primary, at most one fallback.
-    chain: tuple[PlannerChainMember, ...] = Field(
-        min_length=1, max_length=PLANNER_CHAIN_MAX_MEMBERS
-    )
-    gemini_fallback: GeminiPlannerFallbackSettings
+    # Decision 1011: the one provider family that plans, copied from the backend that
+    # ``vlm_role_backends.edit_planner`` binds (``vlm_backends.compile_role_leaves`` fills it; a
+    # value the profile writes must agree). There is no chain and no fallback: a failing planner
+    # backend ends in a planner error, never in another provider.
+    planner_provider_id: str
+    # Provider calls the local planner may make (normal, then one re-evaluation); an integer
+    # exactly when the planner backend is local, else ``null``.
+    local_attempts: StrictInt | None = Field(ge=1, le=PLANNER_LOCAL_MAX_ATTEMPTS)
+    # The Gemini planner's own settings: a block exactly when the planner backend is Gemini.
+    gemini_planner: GeminiPlannerSettings | None
     # Decision 551: required, ``enabled: false`` in every committed profile.
     schema_failure_capture: PlannerSchemaFailureCaptureSettings
     # Decision 555: the audit stage's provider (``local`` is any OpenAI-compatible deployment),
@@ -5592,6 +5608,11 @@ class RequirementPlannerSettings(SqliteSettings):
     @classmethod
     def require_current_audit_provider_id(cls, value: object) -> str:
         return profile_provider_id(value, field="requirement_planner.audit_provider_id")
+
+    @field_validator("planner_provider_id", mode="before")
+    @classmethod
+    def require_current_planner_provider_id(cls, value: object) -> str:
+        return profile_provider_id(value, field="requirement_planner.planner_provider_id")
 
     @field_validator("audit_not_applicable_kinds")
     @classmethod
@@ -5618,6 +5639,14 @@ class RequirementPlannerSettings(SqliteSettings):
             )
         if not isinstance(value, Mapping):
             return value
+        retired = sorted({"chain", "gemini_fallback"}.intersection(value))
+        if retired:
+            raise ValueError(
+                f"{CODE_FALLBACK}: requirement_planner."
+                + ", requirement_planner.".join(retired)
+                + " is retired (decision 1011): the planner runs on the one backend "
+                "vlm_role_backends.edit_planner names and never falls back to another"
+            )
         obsolete = {
             "max_atomic_excerpt_units",
             "min_blocking_uncovered_run_units",
@@ -5628,34 +5657,37 @@ class RequirementPlannerSettings(SqliteSettings):
                 "obsolete planner measurement settings are refused; use model "
                 "coverage_complete and atomic declarations: " + ", ".join(sorted(obsolete))
             )
+        if "planner_provider_id" not in value:
+            raise ValueError(
+                f"{CODE_ROLE_MISSING}: requirement_planner.planner_provider_id comes from "
+                "vlm_role_backends.edit_planner; declare vlm_backends and vlm_role_backends "
+                "(and bind the edit_planner and audit roles) in the profile"
+            )
         missing = set(cls.model_fields).difference(value)
         if missing:
             raise ValueError("requirement planner profile must declare every setting explicitly")
         return value
 
     @model_validator(mode="after")
-    def validate_chain(self) -> RequirementPlannerSettings:
-        kinds = tuple(member.member for member in self.chain)
-        if len(set(kinds)) != len(kinds):
-            raise ValueError("requirement planner chain repeats a member")
-        if kinds not in PLANNER_CHAIN_COMBINATIONS:
-            raise ValueError(f"chain_combination_unsupported: {', '.join(kinds)}")
-        if self.gemini_fallback.enabled != ("gemini" in kinds):
+    def validate_planner_provider(self) -> RequirementPlannerSettings:
+        provider = self.planner_provider_id
+        if (provider == PROVIDER_LOCAL) != (self.local_attempts is not None):
             raise ValueError(
-                "requirement_planner.gemini_fallback.enabled must match the chain: "
-                "the gemini member is present exactly when it is enabled"
+                "requirement_planner.local_attempts is an integer exactly when the planner "
+                "backend is local, and null otherwise"
             )
-        if self.gemini_fallback.repair_attempts and not self.gemini_fallback.enabled:
-            raise ValueError("Gemini planner repair needs the gemini chain member")
-        if self.gemini_fallback.repair_attempts and kinds[0] != "gemini":
-            raise ValueError("Gemini planner repair is implemented for a Gemini primary only")
-        if self.language_fields.mode == "required" and "gemini" in kinds:
+        if (provider == PROVIDER_GEMINI) != (self.gemini_planner is not None):
+            raise ValueError(
+                "requirement_planner.gemini_planner is a block exactly when the planner "
+                "backend is gemini, and null otherwise"
+            )
+        if self.language_fields.mode == "required" and provider == PROVIDER_GEMINI:
             raise ValueError(
                 "requirement_planner.language_fields.mode required has no Gemini acceptance "
-                "evidence: remove the gemini chain member or set mode off"
+                "evidence: bind edit_planner to another backend or set mode off"
             )
         if self.edit_fold_check.mode == "cross_check":
-            if kinds[0] == "gemini":
+            if provider == PROVIDER_GEMINI:
                 raise ValueError(
                     "requirement_planner.edit_fold_check.mode cross_check needs a local or "
                     "Claude primary planner: the Gemini planner cannot answer the order check"
@@ -5692,20 +5724,6 @@ class RequirementPlannerSettings(SqliteSettings):
                         f"{left_key} must not be equal or nested"
                     )
         return self
-
-    @property
-    def chain_kinds(self) -> tuple[PlannerChainMemberKind, ...]:
-        return tuple(member.member for member in self.chain)
-
-    @property
-    def local_attempts(self) -> int:
-        """Provider calls the local planner may make; zero when it is not in the chain."""
-
-        for member in self.chain:
-            if member.member == "local_vlm":
-                assert member.attempts is not None
-                return member.attempts
-        return 0
 
     @model_validator(mode="after")
     def cleanup_fits_absolute_deadline(self) -> RequirementPlannerSettings:
@@ -5756,7 +5774,7 @@ class VlmDiagnosticSettings(SqliteSettings):
 
     It sends the Qwen stage prompts, images and schemas to a third-party provider
     under a durable paid-call cap. It is diagnostic evidence, never a production
-    fallback: it does not change the Qwen-first rule or the planner fallback.
+    fallback: it does not change the configured production planner backend.
     """
 
     enabled: StrictBool
@@ -8840,7 +8858,7 @@ class CorrectionPreservationSettings(FrozenConfigModel):
 
 class CorrectionCloudBudgetSettings(FrozenConfigModel):
     # Configurable (decisions 314, 322): required profile values with no source cap (decision
-    # 315). Every committed profile sets 1. The planner fallback and the cloud editor routes
+    # 315). Every committed profile sets 1. The separately billed planner and cloud editor routes
     # consume one reserved logical call each, so the runtime and routes refuse a larger
     # count with CloudLogicalCallCapabilityError (capability-bound, not a policy ceiling).
     # Spend is bounded by the per-role ledger limits; counted retries are per role
@@ -8856,7 +8874,7 @@ class CorrectionCloudBudgetSettings(FrozenConfigModel):
         if isinstance(value, Mapping) and "max_safe_transport_attempts" in value:
             raise ValueError(
                 "cloud_budget.max_safe_transport_attempts is retired; state transport_retries "
-                "on editor.gemini, requirement_planner.gemini_fallback or vlm_diagnostic"
+                "on editor.gemini, requirement_planner.gemini_planner or vlm_diagnostic"
             )
         return value
 
@@ -10760,11 +10778,6 @@ CLAUDE_VERIFIER_BESIDE_ARM_CODE = "claude_verifier_beside_primary_arm"
 # Protocol-bound: the cloud verifier providers whose loader validation exists in this build (a row
 # of ``VERIFIER_PROVIDER_RULES`` without a validator below would be accepted unchecked).
 _CLOUD_VERIFIER_ADAPTERS = frozenset({PROVIDER_CLAUDE, PROVIDER_GEMINI})
-GENERATION_VERIFICATION_ESCALATION_PROTOCOL = (
-    "generation_verification_escalation_protocol: claude.escalation.roles.verification "
-    "with an enabled generation_pipeline needs verification.protocol 'observation_first_v1' "
-    "(generation verification is observation-first only, decision 248)"
-)
 
 
 class GenerationEnhancementSettings(FrozenConfigModel):
@@ -10778,19 +10791,14 @@ class GenerationEnhancementSettings(FrozenConfigModel):
     the generation block; ``strict`` keeps R-187 exactly. The call budgets and deadlines
     of the enhancer role stay in ``vlm.enhancement``.
 
-    ``claude_ledger_recheck`` (decision 547) lets the configured Claude escalation client
-    author the candidate ledger once per job when the local enhancer's own candidate ledger
-    came back untrusted (``candidate_ledger_untrusted``). It checks a rewrite; it never writes
-    one: the profile that sets it spends the ``prompt_enhancement`` Claude role on this check
-    only and the decision-236 Claude rewrite escalation stays off there. The call is counted
-    in the run's own Claude ledger and budget; a Claude failure keeps the plain-prompt fallback.
+    The decision-547 ``claude_ledger_recheck`` switch is retired (decision 1011): an untrusted
+    candidate ledger is never re-authored by a second model, so the key is refused.
     """
 
     mode: Literal["off", "caller_supplied", "vlm", "caller_or_vlm"]
     # Verify a caller prompt with one ledger call (needs a mode that admits one).
     verify_caller_supplied: StrictBool
     ledger_check: Literal["strict", "additive"]
-    claude_ledger_recheck: StrictBool
     # One approved template ID per generator family (``GENERATION_ENHANCER_PROMPT_IDS``).
     prompt_ids: dict[str, StrictStr]
     # How many allocated references the enhancer role sees; 0 shows it none. The upper
@@ -10809,6 +10817,12 @@ class GenerationEnhancementSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
+        if "claude_ledger_recheck" in value:
+            raise ValueError(
+                "vlm_backend_fallback_refused: generation_pipeline.enhancement."
+                "claude_ledger_recheck is retired (decision 1011): a second model never "
+                "re-authors an untrusted ledger"
+            )
         if set(cls.model_fields) - set(value):
             raise ValueError("generation enhancement must declare every setting explicitly")
         if type(value["mode"]) is not str:
@@ -10963,7 +10977,7 @@ class GenerationAdmissionSettings(FrozenConfigModel):
     # ``correction.service.max_prompt_characters`` (``RuntimeSettings`` refuses it otherwise).
     max_prompt_characters: StrictInt = Field(ge=1)
     # The cloud permission of a request that does not state one (decision 296d). True only in
-    # the 8 GB profiles, whose Claude escalation then runs without a per-job opt-in; a request
+    # the 8 GB profiles, whose enabled cloud roles then run without a per-job opt-in; a request
     # may still set ``allow_cloud`` false. A hosted generator always needs an explicit true.
     default_allow_cloud: StrictBool
     # R-267 (decision 567): the rewritten prompt text of a job stays in service memory, never on
@@ -11607,12 +11621,6 @@ class GenerationModelMemoryPassSettings(FrozenConfigModel):
             )
             if refusal is not None:
                 raise ValueError(refusal)
-            stages = [item.vlm_stage for item in self.confirmers if item.vlm_stage is not None]
-            if len(set(stages)) != len(stages):
-                raise ValueError(
-                    "model_memory_pass local confirmers need distinct vlm_stage values "
-                    "(one lease cannot be two models)"
-                )
         return self
 
 
@@ -12237,23 +12245,30 @@ class MergedVlmSettings(FrozenConfigModel):
 _GEMINI_EDIT_REWRITE_CHECK_CALLS = 2  # Protocol-bound: extraction and equivalence.
 
 
-def _planner_member_identity(settings: Any, kind: str) -> tuple[str, str] | None:
-    """The ``(provider, model)`` one planner chain member writes into a ledger, else ``None``.
+def _planner_identity(settings: Any) -> tuple[str, str] | None:
+    """The ``(provider, model)`` the bound planner backend writes into a ledger, else ``None``.
 
-    ``local_vlm`` is the local planner descriptor's model, ``claude`` and ``claude_escalation``
-    are ``claude.model_id``, ``gemini`` is the Gemini fallback model. An identity that cannot be
-    derived is ``None``, so nothing can match it (fail closed).
+    The merged path's author is its merged backend. Other profiles use their planner backend.
+    The compatibility fields identify the same family/model when a legacy test or profile
+    is being validated before the bindings are checked.
     """
 
-    if kind == "local_vlm" and settings.vlm is not None:
+    planner = settings.requirement_planner
+    if planner is None:
+        return None
+    backend = bound_backend(settings, planner_writer_role(settings))
+    if backend is not None:
+        return backend.provider, backend.model_id
+    provider = planner.planner_provider_id
+    if provider == PROVIDER_LOCAL and settings.vlm is not None:
         try:
             return (PROVIDER_LOCAL, settings.vlm.descriptor("planner").model_id)
         except ValueError:
             return None
-    if kind in ("claude", "claude_escalation") and settings.claude is not None:
+    if provider == PROVIDER_CLAUDE and settings.claude is not None:
         return (PROVIDER_CLAUDE, settings.claude.model_id)
-    if kind == "gemini":
-        return (PROVIDER_GEMINI, settings.requirement_planner.gemini_fallback.model)
+    if provider == PROVIDER_GEMINI and planner.gemini_planner is not None:
+        return (PROVIDER_GEMINI, planner.gemini_planner.model)
     return None
 
 
@@ -12346,7 +12361,7 @@ class RuntimeSettings(FrozenConfigModel):
         default=None, exclude_if=lambda value: value is None
     )
     claude: ClaudeSettings | None = Field(default=None, exclude_if=lambda value: value is None)
-    # Required whenever the profile declares any Gemini model (editor, planner fallback,
+    # Required whenever the profile declares any Gemini model (editor, planner,
     # diagnostic or generator); absent otherwise, so the dump of such profiles is unchanged.
     gemini: GeminiSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     # R3-VLMN-R3 (decisions 456, 475): the metered Gemini VLM provider. Absent means off (no
@@ -12703,11 +12718,11 @@ class RuntimeSettings(FrozenConfigModel):
         gemini_editor = self.editor.gemini
         if gemini_editor is not None:
             uses.append(("editor.gemini.model", gemini_editor.model, GeminiModelKind.IMAGE))
-        if self.requirement_planner is not None:
+        if self.requirement_planner is not None and self.requirement_planner.gemini_planner:
             uses.append(
                 (
-                    "requirement_planner.gemini_fallback.model",
-                    self.requirement_planner.gemini_fallback.model,
+                    "requirement_planner.gemini_planner.model",
+                    self.requirement_planner.gemini_planner.model,
                     GeminiModelKind.TEXT,
                 )
             )
@@ -12807,7 +12822,11 @@ class RuntimeSettings(FrozenConfigModel):
         ):
             return
         pipeline = self.generation_pipeline
-        if self.correction is None or (pipeline is not None and pipeline.enabled):
+        if self.correction is None or (
+            pipeline is not None
+            and pipeline.enabled
+            and self.generation_verification.provider_id == PROVIDER_GEMINI
+        ):
             raise ValueError(
                 "gemini_vlm edit stages need a correction profile and exclude an enabled "
                 "generation_pipeline"
@@ -12844,22 +12863,15 @@ class RuntimeSettings(FrozenConfigModel):
                         f"gemini_vlm.{field} cannot hold planning, the rewrite check and "
                         f"enabled audit and verifier calls: needs {demand}, allows {cap}"
                     )
-        if claude is not None and (
-            claude.escalation.allows("merged_vlm_primary") or claude.escalation.allows("merged_vlm")
-        ):
+        if claude is not None and claude.escalation.allows("merged_vlm_primary"):
             raise ValueError(
                 "gemini_vlm stage edit_planner excludes the Claude merged_vlm routes "
                 "(one cloud route answers the merged call)"
             )
-        if (
-            planner is None
-            or not planner.enabled
-            or planner.gemini_fallback.enabled
-            or (claude is not None and claude.roles.allows("planner"))
-        ):
+        if planner is None or not planner.enabled or planner.planner_provider_id != PROVIDER_LOCAL:
             raise ValueError(
-                "gemini_vlm stage edit_planner needs the enabled requirement planner without a "
-                "Claude planner role or Gemini planner fallback beside it"
+                "gemini_vlm stage edit_planner needs the enabled requirement planner bound to a "
+                "local backend (the merged cloud step replaces the planner call)"
             )
 
     def _gemini_edit_audit_calls(self, block: GeminiVlmSettings) -> int:
@@ -13351,10 +13363,24 @@ class RuntimeSettings(FrozenConfigModel):
         )
         if block is None or block.mode != "on":
             return self
-        for confirmer in block.confirmers:
+        for index, confirmer in enumerate(block.confirmers):
             if confirmer.provider_id == PROVIDER_LOCAL:
                 if self.vlm is None:
                     raise ValueError("a local model_memory_pass confirmer needs the vlm block")
+                # The prompt stage does not identify the transport: the ordered role binding
+                # selects the specific model and connection for each independent confirmer.
+                backend = bound_backend(self, "model_memory", member_index=index)
+                if backend is not None and backend.provider == PROVIDER_LOCAL:
+                    from .vlm_selection import backend_descriptor
+
+                    assert confirmer.vlm_stage is not None
+                    descriptor = backend_descriptor(
+                        self, confirmer.vlm_stage, "model_memory", member_index=index
+                    )
+                    if descriptor.model_id != confirmer.model_id:
+                        raise ValueError(
+                            "model_memory_pass confirmer model_id differs from its backend"
+                        )
                 continue
             if confirmer.provider_id == PROVIDER_GEMINI:
                 # At most one Gemini confirmer exists (its model id is the window's, and the
@@ -13485,7 +13511,15 @@ class RuntimeSettings(FrozenConfigModel):
         if self.vlm is None or selection.vlm_stage is None:
             raise ValueError(f"{flow} concept_selection with provider local needs vlm")
         try:
-            descriptor = self.vlm.descriptor(selection.vlm_stage)
+            from .vlm_selection import backend_descriptor
+
+            role = "edit_concept_select" if flow == "correction" else "concept_select"
+            backend = bound_backend(self, role)
+            descriptor = (
+                backend_descriptor(self, selection.vlm_stage, role)
+                if backend is not None and backend.provider == PROVIDER_LOCAL
+                else self.vlm.descriptor(selection.vlm_stage)
+            )
         except Exception:
             raise ValueError(
                 f"{flow} concept_selection.vlm_stage {selection.vlm_stage} is not a "
@@ -13531,16 +13565,10 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "claude.roles.audit.enabled requires requirement_planner.audit_provider_id claude"
             )
-        if (
-            planner is not None
-            and claude.roles.planner_fallback.enabled
-            and planner.gemini_fallback.enabled
-        ):
-            raise ValueError("only one configured cloud planner fallback may be enabled")
         escalation = claude.escalation
         if escalation.primary_vlm_arm.standalone and (
             planner is None
-            or planner.chain_kinds != ("claude",)
+            or planner.planner_provider_id != PROVIDER_CLAUDE
             or planner.wire_revision != "v16"
             or planner.count_verdict.route != "reader"
             or planner.language_fields.reviewed_second_reader.mode != "judge"
@@ -13552,41 +13580,6 @@ class RuntimeSettings(FrozenConfigModel):
             or not self.generation_pipeline.enabled
         ):
             raise ValueError("standalone Claude arm requires the v16 generation planner and reader")
-        if escalation.allows("planner"):
-            # Decision 236: the escalation takes the planner's single fallback slot.
-            if planner is None:
-                raise ValueError("Claude planner escalation requires requirement_planner")
-            if claude.roles.allows("planner") or planner.gemini_fallback.enabled:
-                raise ValueError(
-                    "Claude planner escalation excludes the Claude planner roles and "
-                    "the Gemini planner fallback"
-                )
-        if escalation.allows("verification") and self.verification.provider_id != PROVIDER_LOCAL:
-            raise ValueError("Claude verification escalation requires the local verifier")
-        if escalation.allows("verification") and not verifier_may_attest(
-            PROVIDER_CLAUDE, self.verification.attesting_providers
-        ):
-            # Decisions 236, 537: the escalated verdict (edit and generation) is Claude's, so the
-            # profile must list ``claude``; refused here instead of a silent no-op.
-            raise ValueError(
-                "Claude verification escalation needs claude listed in "
-                "verification.attesting_providers"
-            )
-        if escalation.allows("merged_vlm"):
-            # R3-MERGED-VLM M4: the role escalates the merged call, which exists only with the
-            # merged step on; otherwise the switch would be silently ignored.
-            if self.merged_vlm is None or self.merged_vlm.mode != "on":
-                raise ValueError(
-                    "claude.escalation.roles.merged_vlm requires merged_vlm.mode on "
-                    "(the role would otherwise be silently ignored)"
-                )
-            if planner is None or claude.roles.allows("planner") or planner.gemini_fallback.enabled:
-                raise ValueError(
-                    "Claude merged_vlm escalation excludes the Claude planner roles and "
-                    "the Gemini planner fallback"
-                )
-            if self.merged_vlm.candidate_check == "structured_then_vlm":
-                self._validate_merged_claude_capacity(claude, primary=False)
         if escalation.allows("merged_vlm_primary"):
             # Decision 412: the primary Haiku arm answers the merged call, which exists only with
             # the merged step on; it needs the cloud policy and has no Claude or Gemini planner
@@ -13598,10 +13591,10 @@ class RuntimeSettings(FrozenConfigModel):
                 )
             if self.policy.allow_cloud is not True:
                 raise ValueError("the primary Haiku VLM arm requires policy.allow_cloud")
-            if planner is None or claude.roles.allows("planner") or planner.gemini_fallback.enabled:
+            if planner is None or planner.planner_provider_id != PROVIDER_LOCAL:
                 raise ValueError(
-                    "the primary Haiku VLM arm excludes the Claude planner roles and "
-                    "the Gemini planner fallback"
+                    "the primary Haiku VLM arm needs a local edit_planner backend (a cloud "
+                    "planner backend would answer the same call twice)"
                 )
             if self.merged_vlm.candidate_check == "structured_then_vlm":
                 self._validate_merged_claude_capacity(claude, primary=True)
@@ -13620,9 +13613,7 @@ class RuntimeSettings(FrozenConfigModel):
     def _validate_merged_claude_capacity(self, claude: ClaudeSettings, *, primary: bool) -> None:
         escalation = claude.escalation
         arm = escalation.primary_vlm_arm
-        repair = (
-            arm.repair_attempts or 0 if primary else escalation.triggers.per_request.repair_attempts
-        )
+        repair = arm.repair_attempts or 0
         named = claude.ledger.named_escalation_role_limits
         budget = escalation.budget
         # Wire sequence: edit extracts and judges; generation extracts only.
@@ -13713,22 +13704,27 @@ class RuntimeSettings(FrozenConfigModel):
                 )
 
     def _require_local_vlm_identity(
-        self, *, subject: str, model_id: str, timeout_seconds: float, derived: bool
+        self,
+        *,
+        subject: str,
+        model_id: str,
+        timeout_seconds: float,
+        connection_name: str = "vision",
     ) -> None:
         """One local-VLM identity check, shared by ``verification`` and ``count_verification``.
 
         ``subject`` names the block in every refusal. The id must be a registered VLM identity, or
         the exact id the connection's ``served_model`` block pins (never inferred from a filename
-        or alias). A settings object derived for one role call carries that role's connection, not
-        the primary one, and its source profile was validated in full (``role_settings``), so only
-        the underived object checks the id against the registry.
+        or alias). The complete source profile is validated before any role transport is derived.
         """
 
         primary = self.vision
+        if connection_name != "vision":
+            if self.vlm is None or connection_name not in self.vlm.connections:
+                raise ValueError(f"{subject} names an unknown local VLM connection")
+            primary = VisionSettings.model_validate(self.vlm.connections[connection_name])
         expectation = None if primary is None else primary.served_model
-        if derived:
-            pass
-        elif expectation is not None:
+        if expectation is not None:
             if not served_text_matches(expectation.served_model_id, model_id):
                 raise ValueError(
                     f"{IDENTITY_MISMATCH_CODE}: {subject}.model_id must equal "
@@ -13739,11 +13735,10 @@ class RuntimeSettings(FrozenConfigModel):
                 f"{subject}.provider_id local requires {subject}.model_id to be an "
                 f"approved VLM id: {sorted(APPROVED_VLM_GGUF_IDENTITIES)}"
             )
-        vision = self.vision
+        vision = primary
         if vision is None:
             return
-        # The local stage reuses the primary vision connection, so its deadline may not exceed
-        # the connection's own gateway deadline.
+        # The local role's deadline must fit the selected connection's gateway deadline.
         if timeout_seconds > vision.request_timeout_seconds:
             raise ValueError(
                 f"{subject}.timeout_seconds cannot exceed vision.request_timeout_seconds"
@@ -13756,7 +13751,7 @@ class RuntimeSettings(FrozenConfigModel):
             else [
                 descriptor.model_id
                 for descriptor in self.vlm.providers.values()
-                if descriptor.connection == "vision"
+                if descriptor.connection == connection_name
             ]
         )
         if any(model != model_id for model in bound):
@@ -13773,15 +13768,13 @@ class RuntimeSettings(FrozenConfigModel):
         # the primary connection, which the validated source profile already checked in full. A
         # ``served_model`` block replaces the registry identity: the descriptors are then checked
         # against the declared expectation (any weight format).
-        if not derived and expectation is None:
+        if expectation is None:
             require_vision_registry_identity(vision, model_id)
-        if (
-            not derived
-            and self.vlm is not None
-            and (vision.required_weight_format == "gguf" or expectation is not None)
+        if self.vlm is not None and (
+            vision.required_weight_format == "gguf" or expectation is not None
         ):
             for descriptor in self.vlm.providers.values():
-                if descriptor.connection == "vision":
+                if descriptor.connection == connection_name:
                     descriptor.require_supported(vision)
         if vision.model_alias != model_id and not bound:
             raise ValueError(
@@ -13790,7 +13783,7 @@ class RuntimeSettings(FrozenConfigModel):
             )
 
     @model_validator(mode="after")
-    def validate_verification_selection(self, info: ValidationInfo) -> RuntimeSettings:
+    def validate_verification_selection(self) -> RuntimeSettings:
         """Refuse a verifier selection whose provider, model, policy or role disagree."""
 
         selection = self.verification
@@ -13803,11 +13796,19 @@ class RuntimeSettings(FrozenConfigModel):
                     "verification.provider_id local refuses claude.roles.verification.enabled; "
                     "select claude to switch the verifier"
                 )
+            role = (
+                "generation_verifier"
+                if self.correction is None and self.named_generation_verification is None
+                else "edit_verifier"
+            )
+            backend = bound_backend(self, role)
             self._require_local_vlm_identity(
                 subject="verification",
                 model_id=selection.model_id,
                 timeout_seconds=selection.timeout_seconds,
-                derived=(info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is True,
+                connection_name=(backend.connection or "vision")
+                if backend is not None
+                else "vision",
             )
             return self
         rule = configured_verifier_rule(selection.provider_id)
@@ -13886,7 +13887,25 @@ class RuntimeSettings(FrozenConfigModel):
 
     @property
     def generation_verification(self) -> VerificationSettings:
-        return self.named_generation_verification or self.verification
+        named = self.named_generation_verification
+        if named is not None:
+            return named
+        backend = bound_backend(self, "generation_verifier")
+        selection = self.verification
+        if (
+            self.correction is None
+            or backend is None
+            or (backend.provider, backend.model_id)
+            == (
+                selection.provider_id,
+                selection.model_id,
+            )
+        ):
+            return selection
+        return VerificationSettings.model_validate(
+            selection.model_dump(mode="python")
+            | {"provider_id": backend.provider, "model_id": backend.model_id}
+        )
 
     @model_validator(mode="after")
     def validate_managed_generation_binding(self) -> RuntimeSettings:
@@ -13994,9 +14013,9 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("loopback test security excludes cloud providers and diagnostics")
         if (
             self.requirement_planner is not None
-            and self.requirement_planner.gemini_fallback.enabled
+            and self.requirement_planner.planner_provider_id == PROVIDER_GEMINI
         ):
-            raise ValueError("loopback test security excludes Gemini planner fallback")
+            raise ValueError("loopback test security excludes a Gemini planner backend")
         if any(route.backend == "gemini" for route in self.editor.services.values()):
             raise ValueError("loopback test security excludes Gemini editor routes")
         if self.model_setup is not None and (
@@ -14175,24 +14194,23 @@ class RuntimeSettings(FrozenConfigModel):
         # (every requirement is ``identity_unlisted``). Listing is checked, never just non-empty.
         identities = self._configured_planner_identities()
         # C11 producer check (decision 700): authority counts per job only when every planner
-        # attempt of the job's ledger is the one listed identity (``segment_authority``, which
-        # stays unchanged: an escalated, mixed ledger admits nothing). A job's attempts always
-        # start with the chain's primary, so an identity that is not the primary (an escalation,
-        # a fallback, a declared arm or a non-member) can never be the only producer of any job:
-        # it is refused here instead of loading as a silent zero-reference profile.
-        primary = _planner_member_identity(self, planner.chain_kinds[0])
+        # attempt of the job's ledger is the one listed identity (``segment_authority``). The
+        # bound planner backend (decision 1011) is the only producer of a job's ledger, so an
+        # identity that is not that backend (a declared arm or a non-member) can never be the
+        # only producer of any job: it is refused here instead of loading as a silent
+        # zero-reference profile.
+        primary = _planner_identity(self)
         for item in fields.authority:
             entry = (item.provider_id, item.model)
             if entry != primary:
                 members = ", ".join(f"{provider}/{model}" for provider, model in sorted(identities))
                 raise ValueError(
                     "requirement_planner.language_fields.authority lists "
-                    f"{entry[0]}/{entry[1]}, which is not the primary planner producer of the "
-                    "configured chain "
-                    f"(primary: {'/'.join(primary) if primary else 'not derivable'}; "
-                    f"configured producers: {members or 'none'}); a job's ledger starts with the "
-                    "primary, so any other listed identity is never the only producer and would "
-                    "admit nothing"
+                    f"{entry[0]}/{entry[1]}, which is not the planner backend's producer "
+                    f"(planner backend: {'/'.join(primary) if primary else 'not derivable'}; "
+                    f"configured producers: {members or 'none'}); a job's ledger is written by "
+                    "the planner backend, so any other listed identity is never the only "
+                    "producer and would admit nothing"
                 )
         listed = any((item.provider_id, item.model) in identities for item in fields.authority)
         pipeline = self.generation_pipeline
@@ -14300,10 +14318,10 @@ class RuntimeSettings(FrozenConfigModel):
     def _configured_planner_identities(self) -> frozenset[tuple[str, str]]:
         """Every ``(provider, model)`` a configured planner writes into a ledger's sources.
 
-        Chain members: ``local_vlm`` is the local planner descriptor's model, ``claude`` and
-        ``claude_escalation`` are ``claude.model_id``, ``gemini`` is the Gemini fallback model;
-        a declared Haiku primary VLM arm (decision 412) plans as ``claude.model_id``. An identity
-        that cannot be derived is left out, so nothing can match it (fail closed).
+        The planner backend (decision 1011): ``local`` is the local planner descriptor's model,
+        ``claude`` is ``claude.model_id``, ``gemini`` is the Gemini planner model; a declared
+        Haiku primary VLM arm (decision 412) plans as ``claude.model_id``. An identity that
+        cannot be derived is left out, so nothing can match it (fail closed).
         """
 
         planner = self.requirement_planner
@@ -14311,10 +14329,9 @@ class RuntimeSettings(FrozenConfigModel):
             return frozenset()
         claude = self.claude
         found: set[tuple[str, str]] = set()
-        for kind in planner.chain_kinds:
-            member = _planner_member_identity(self, kind)
-            if member is not None:
-                found.add(member)
+        member = _planner_identity(self)
+        if member is not None:
+            found.add(member)
         arm = None if claude is None else claude.escalation.primary_vlm_arm
         if claude is not None and arm is not None and arm.declared:
             found.add((PROVIDER_CLAUDE, claude.model_id))
@@ -14511,11 +14528,6 @@ class RuntimeSettings(FrozenConfigModel):
                 and self.merged_vlm.mode == "on"
             ):
                 raise ValueError("vlm.enhancement.same_intent needs the direct enhancer route")
-            if self.claude is not None and self.claude.escalation.allows("prompt_enhancement"):
-                raise ValueError(
-                    "vlm.enhancement.same_intent requires one configured enhancer, without "
-                    "prompt_enhancement escalation or Claude ledger recheck"
-                )
         needed = ENHANCER_REWRITE_CALLS + (
             check.max_calls_per_job if check.enabled else ENHANCER_LEDGER_CALLS
         )
@@ -14555,19 +14567,9 @@ class RuntimeSettings(FrozenConfigModel):
                     images=enhancement.max_reference_images,
                     job_cap=needed,
                 )
-            if enhancement.claude_ledger_recheck:
-                raise ValueError(
-                    "a gemini prompt enhancement is refused beside "
-                    "generation_pipeline.enhancement.claude_ledger_recheck (one author per check)"
-                )
         if not any(modes):
             raise ValueError(
                 "a gemini prompt enhancement needs an enhancement mode that calls the model"
-            )
-        if self.claude is not None and self.claude.escalation.roles.prompt_enhancement.enabled:
-            raise ValueError(
-                "a gemini prompt enhancement is refused beside the claude.escalation "
-                "prompt_enhancement role (Claude would be a second author of the same rewrite)"
             )
         bound = role.rewrite_max_output_tokens
         if bound is not None and bound > block.max_output_tokens:
@@ -14615,11 +14617,6 @@ class RuntimeSettings(FrozenConfigModel):
                 "claude profile and claude.escalation.named_primary_roles granting "
                 "prompt_enhancement_primary"
             )
-        if claude.escalation.roles.prompt_enhancement.enabled:
-            raise ValueError(
-                "a claude primary rewrite is refused beside the decision-236 prompt_enhancement "
-                "escalation role"
-            )
         pipeline = self.generation_pipeline
         if pipeline is None or not (
             pipeline.enhancement.mode in {"vlm", "caller_or_vlm"}
@@ -14627,11 +14624,6 @@ class RuntimeSettings(FrozenConfigModel):
         ):
             raise ValueError(
                 "a claude primary rewrite needs a generation enhancement mode that calls the model"
-            )
-        if pipeline.enhancement.claude_ledger_recheck:
-            raise ValueError(
-                "a claude primary rewrite is refused beside "
-                "generation_pipeline.enhancement.claude_ledger_recheck"
             )
         assert self.vlm is not None and grant.rewrite_max_calls_per_job is not None
         check = self.vlm.enhancement.same_intent
@@ -14809,9 +14801,15 @@ class RuntimeSettings(FrozenConfigModel):
         planner = self.requirement_planner
         if planner is None or planner.audit_protocol != "observation_first_v1":
             raise ValueError("placement planning requires the observation-first Qwen audit")
+        audit_backend = bound_backend(self, "audit")
+        placement_vision = (
+            self.local_verifier_vision("audit")
+            if audit_backend is not None and audit_backend.provider == PROVIDER_LOCAL
+            else self.vision
+        )
         if (
-            self.vision is not None
-            and placement.request_timeout_seconds > self.vision.request_timeout_seconds
+            placement_vision is not None
+            and placement.request_timeout_seconds > placement_vision.request_timeout_seconds
         ):
             raise ValueError("placement call timeout cannot exceed the vision request timeout")
         correction = self.correction
@@ -14839,9 +14837,9 @@ class RuntimeSettings(FrozenConfigModel):
     def _validate_post_edit_verifiers(self, block: PostEditVerificationSettings) -> None:
         """Decision 502: a listed verifier is never the placement (planner role) model.
 
-        The planner role makes the placement call, so a list entry equal to its model could
-        never attest; naming it is a profile mistake, refused at load. A profile without a
-        configured planner role cannot place and skips the check.
+        The merged author or audit placement backend makes the placement call, so a list entry
+        equal to its model could never attest; naming it is refused at load. A profile without
+        a configured placement backend cannot place and skips the check.
 
         Under a declared primary VLM arm the merged call is the placement call and it goes to the
         arm's model (``claude.model_id``), not to the local planner role the arm switches off, so
@@ -14855,7 +14853,12 @@ class RuntimeSettings(FrozenConfigModel):
             return
         claude = self.claude
         arm = None if claude is None else claude.escalation.primary_vlm_arm
-        if claude is not None and arm is not None and arm.declared and not arm.legacy_window:
+        legacy = arm is not None and arm.declared and arm.legacy_window
+        writer_role = planner_writer_role(self)
+        backend = bound_backend(self, "merged_vlm" if writer_role == "merged_vlm" else "audit")
+        if backend is not None and not legacy:
+            planner_model = backend.model_id
+        elif claude is not None and arm is not None and arm.declared and not legacy:
             planner_model = claude.model_id
         elif self.vlm is None:
             return
@@ -14954,6 +14957,16 @@ class RuntimeSettings(FrozenConfigModel):
             raise ConfigurationError("Qwen vision profile is not configured")
         return self.vision
 
+    def local_verifier_vision(self, role: str) -> VisionSettings:
+        """The connection of the selected local verifier, counter or translator backend."""
+        backend = bound_backend(self, role)
+        connection = None if backend is None else backend.connection
+        if connection in (None, "vision"):
+            return self.require_vision()
+        if self.vlm is None or connection not in self.vlm.connections:
+            raise ConfigurationError("the local verifier backend connection is not configured")
+        return VisionSettings.model_validate(self.vlm.connections[connection])
+
     def require_segmentation(self) -> SegmentationSettings:
         """Return the configured SAM 3 binding or fail before service use."""
 
@@ -14969,7 +14982,7 @@ class RuntimeSettings(FrozenConfigModel):
         return self.model_setup
 
     @model_validator(mode="after")
-    def require_configured_qwen_profile(self, info: ValidationInfo) -> RuntimeSettings:
+    def require_configured_qwen_profile(self) -> RuntimeSettings:
         if self.vision is not None and self.vlm is None:
             raise ValueError("vision requires explicit vlm role descriptors; migrate the profile")
         if self.vlm is not None:
@@ -14977,17 +14990,12 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError("VLM selection requires an explicit vision profile")
             for connection in self.vlm.connections.values():
                 VisionSettings.model_validate(connection)
-            # A role-derived object swaps the primary connection for the role's own, so only the
-            # underived (fully validated) source profile pairs descriptors with connections.
-            if (info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is not True:
-                for descriptor in self.vlm.providers.values():
-                    descriptor.require_hash_table_declared(
-                        self.vision
-                        if descriptor.connection == "vision"
-                        else VisionSettings.model_validate(
-                            self.vlm.connections[descriptor.connection]
-                        )
-                    )
+            for descriptor in self.vlm.providers.values():
+                descriptor.require_hash_table_declared(
+                    self.vision
+                    if descriptor.connection == "vision"
+                    else VisionSettings.model_validate(self.vlm.connections[descriptor.connection])
+                )
             enhancement = self.vlm.enhancement
             if (
                 enhancement.mode == "vlm" or enhancement.verify_caller_supplied
@@ -15008,11 +15016,11 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
-    def validate_source_marks(self, info: ValidationInfo) -> RuntimeSettings:
+    def validate_source_marks(self) -> RuntimeSettings:
         """Decision 840: enforce has both halves, and an enabled inventory is a real VLM role.
 
         ``enforce`` needs a text reader quorum (the text half) beside the enabled inventory. An
-        enabled inventory is the local VLM on the vision connection with its own identity check
+        enabled inventory is the local VLM on its selected connection with its own identity check
         (decision 837), its deadline fits one candidate window, and ``attest`` additionally needs
         its provider in ``verification.attesting_providers`` (decision 537): both grants, fail
         closed.
@@ -15036,11 +15044,12 @@ class RuntimeSettings(FrozenConfigModel):
         if self.vision is None:
             raise ValueError(f"{subject} needs the vision profile (its local VLM connection)")
         assert inventory.model_id is not None and inventory.timeout_seconds is not None
+        backend = bound_backend(self, "mark_inventory")
         self._require_local_vlm_identity(
             subject=subject,
             model_id=inventory.model_id,
             timeout_seconds=inventory.timeout_seconds,
-            derived=(info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is True,
+            connection_name="vision" if backend is None else backend.connection or "vision",
         )
         if inventory.timeout_seconds > correction.service.candidate_timeout_seconds:
             raise ValueError(
@@ -15060,7 +15069,7 @@ class RuntimeSettings(FrozenConfigModel):
     # Defined after require_configured_qwen_profile so a missing vision profile is
     # reported by its general check first; this one names only count-route gaps.
     @model_validator(mode="after")
-    def validate_count_verification(self, info: ValidationInfo) -> RuntimeSettings:
+    def validate_count_verification(self) -> RuntimeSettings:
         """R-256: the count route block is explicit and its counters are configured.
 
         A ``vlm`` counter needs a vision profile and, under ``use: attest``, the local
@@ -15096,7 +15105,8 @@ class RuntimeSettings(FrozenConfigModel):
                 GEMINI_SAM_CONCEPT_STAGE, used=False, subject="the sam concept provider"
             )
             return self
-        counters = {*block.counters()}
+        candidate_counters = block.counters()
+        counters = {*candidate_counters}
         source = block.source_counter()
         if source is not None:
             counters.add(source)
@@ -15105,26 +15115,59 @@ class RuntimeSettings(FrozenConfigModel):
         # Only an attesting vlm counter must be the observation-first verifier here; a
         # qualify_only profile may run another verifier (the runner's route_identity
         # refuses to qualify it, and nothing attests without a bound report).
+        count_verifier_role = count_candidate_verifier_role(self)
+        count_verifier = (
+            self.generation_verification
+            if count_verifier_role == "generation_verifier"
+            else self.verification
+        )
         if (
-            "vlm" in counters
+            "vlm" in candidate_counters
             and block.use == "attest"
             and (
-                self.verification.provider_id != PROVIDER_LOCAL
-                or self.verification.protocol != "observation_first_v1"
+                count_verifier.provider_id != PROVIDER_LOCAL
+                or count_verifier.protocol != "observation_first_v1"
             )
         ):
             raise ValueError(
                 "a vlm count counter is the local observation_first_v1 verifier "
                 "(a Claude verifier is count route claude)"
             )
+        if (
+            "vlm" in candidate_counters
+            and block.use == "attest"
+            and count_verifier_role == "edit_verifier"
+            and self.generation_pipeline is not None
+            and self.generation_pipeline.enabled
+            and self.generation_verification.provider_id == PROVIDER_LOCAL
+        ):
+            generation = self.generation_verification
+            if (
+                generation.model_id != self.verification.model_id
+                or generation.protocol != self.verification.protocol
+                or self.local_verifier_vision("generation_verifier")
+                != self.local_verifier_vision("edit_verifier")
+            ):
+                raise ValueError(
+                    "the generation VLM count attestation must use the qualified "
+                    "verifier connection"
+                )
         local_vlm = block.local_vlm
         if local_vlm is not None:
-            self._require_local_vlm_identity(
-                subject="count_verification.local_vlm",
-                model_id=local_vlm.model_id,
-                timeout_seconds=local_vlm.timeout_seconds,
-                derived=(info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is True,
-            )
+            local_roles = []
+            if source == "vlm":
+                local_roles.append("count_source")
+            if block.sam is not None and block.sam.concept_provider_id == PROVIDER_LOCAL:
+                local_roles.append("sam_concept")
+            for role in local_roles:
+                member = local_count_member(self, role)
+                assert member.model is not None and member.connection is not None
+                self._require_local_vlm_identity(
+                    subject="count_verification.local_vlm",
+                    model_id=member.model,
+                    timeout_seconds=local_vlm.timeout_seconds,
+                    connection_name=member.connection,
+                )
         if "sam" in counters and self.segmentation is None:
             raise ValueError("a sam count counter needs the segmentation block")
         if "sam" in block.counters():
@@ -15341,9 +15384,22 @@ class RuntimeSettings(FrozenConfigModel):
                 "generation_pipeline.retrieval.reference_verification requires the vision profile"
             )
         vision = self.vision
-        if verification.vlm_stage != "verification" and self.vlm is not None:
-            connection = self.vlm.descriptor(verification.vlm_stage).connection
+        if self.vlm is not None:
+            backend = bound_backend(self, "reference_verifier")
+            connection = (
+                backend.connection
+                if backend is not None and backend.provider == PROVIDER_LOCAL
+                else "vision"
+                if verification.vlm_stage == "verification"
+                else self.vlm.descriptor(verification.vlm_stage).connection
+            )
+            assert connection is not None
             if connection != "vision":
+                if connection not in self.vlm.connections:
+                    raise ValueError(
+                        "vlm_backend_family_mismatch: reference verifier connection is "
+                        "not configured"
+                    )
                 vision = VisionSettings.model_validate(self.vlm.connections[connection])
         if verification.max_image_bytes > vision.max_image_bytes or (
             verification.max_references_per_call * verification.max_image_bytes
@@ -15388,14 +15444,23 @@ class RuntimeSettings(FrozenConfigModel):
     def merged_claude_verifier_calls(self) -> tuple[int, int]:
         """Bounded default-flow follow-ups in the primary arm's window."""
         claude = self.claude
-        if claude is None or self.verification.provider_id != PROVIDER_CLAUDE:
+        if claude is None:
             return 0, 0
         pipeline = self.generation_pipeline
         if pipeline is not None and pipeline.enabled:
             # Decision 929: a count prompt may raise an unset n, so demand uses the bound.
-            return 0, pipeline.n.upper_bound()
+            generation = self.generation_verification
+            return 0, (
+                pipeline.n.upper_bound()
+                if generation.provider_id == PROVIDER_CLAUDE
+                and self.named_generation_verification is None
+                else 0
+            )
         arm = claude.escalation.primary_vlm_arm
-        return int(arm.grants_explicitly("verification_primary")), 0
+        return int(
+            self.verification.provider_id == PROVIDER_CLAUDE
+            and arm.grants_explicitly("verification_primary")
+        ), 0
 
     def merged_claude_check_followups(
         self,
@@ -15509,12 +15574,17 @@ class RuntimeSettings(FrozenConfigModel):
         decision 412 (its window counts every call), never a fallback of the Qwen verifier.
         """
 
-        selection = self.verification
+        selection = self.generation_verification
         claude = self.claude
         # policy.allow_cloud and claude.enabled are refused earlier, for every Claude provider, by
         # ``validate_verification_selection`` and the Claude block; this narrows the type only.
-        if claude is None:
+        if claude is None or not claude.enabled or not self.policy.allow_cloud:
             raise ValueError(f"{GENERATION_CLAUDE_VERIFIER_CODE}: needs claude.enabled")
+        if selection.timeout_seconds < claude.request_timeout_seconds:
+            raise ValueError(
+                f"{GENERATION_CLAUDE_VERIFIER_CODE}: verifier timeout cannot be below "
+                "claude.request_timeout_seconds"
+            )
         escalation = claude.escalation
         if not escalation.allows("verification_primary"):
             raise ValueError(
@@ -15567,8 +15637,9 @@ class RuntimeSettings(FrozenConfigModel):
         profile's ``verification.provider_id``: ``local`` (the default) or ``claude``,
         which is accepted only as the primary arm's verification
         (``_validate_generation_claude_verifier``). The decision 248 Claude verification
-        escalation additionally needs the observation-first protocol. A standalone profile other
-        than the correction service cannot host the pipeline.
+        escalation is retired (decision 1011): a Claude verifier is the bound ``edit_verifier`` /
+        ``generation_verifier`` backend, never a fallback. A standalone profile other than the
+        correction service cannot host the pipeline.
         """
 
         pipeline = self.generation_pipeline
@@ -15580,17 +15651,27 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("an enabled generation_pipeline requires the requirement_planner")
         if (
             self.named_generation_verification is None
-            and self.verification.provider_id == PROVIDER_CLAUDE
+            and self.generation_verification.provider_id == PROVIDER_CLAUDE
         ):
             self._validate_generation_claude_verifier()
+        elif self.generation_verification.provider_id == PROVIDER_LOCAL:
+            selection = self.generation_verification
+            backend = bound_backend(self, "generation_verifier")
+            if selection != self.verification or (
+                backend is not None and backend.connection != "vision"
+            ):
+                self._require_local_vlm_identity(
+                    subject="generation_verifier",
+                    model_id=selection.model_id,
+                    timeout_seconds=selection.timeout_seconds,
+                    connection_name=(backend.connection or "vision")
+                    if backend is not None
+                    else "vision",
+                )
+        elif self.named_generation_verification is None:
+            raise ValueError("generation_verifier provider has no generation verifier adapter")
         if self.service_profile not in (None, "correction"):
             raise ValueError("generation_pipeline can only be hosted by the correction service")
-        if (
-            self.claude is not None
-            and self.claude.escalation.allows("verification")
-            and self.verification.protocol != "observation_first_v1"
-        ):
-            raise ValueError(GENERATION_VERIFICATION_ESCALATION_PROTOCOL)
 
     def _validate_named_generation_verification(self) -> None:
         from .generation_verifier_route import named_verifier_refusal
@@ -15683,28 +15764,6 @@ class RuntimeSettings(FrozenConfigModel):
                 "generation_pipeline.enhancement.reference_text_check needs "
                 "text_verification readers"
             )
-        if enhancement.claude_ledger_recheck:
-            # Decision 547: refused rather than silently ignored when no check or no Claude
-            # route could ever run it.
-            if not (
-                enhancement.mode in {"vlm", "caller_or_vlm"} or enhancement.verify_caller_supplied
-            ):
-                raise ValueError(
-                    "generation_pipeline.enhancement.claude_ledger_recheck needs a mode that "
-                    "runs the ledger check"
-                )
-            claude = self.claude
-            if (
-                claude is None
-                or not claude.enabled
-                or self.policy.allow_cloud is not True
-                or not claude.escalation.allows("prompt_enhancement")
-            ):
-                raise ValueError(
-                    "generation_pipeline.enhancement.claude_ledger_recheck needs an enabled "
-                    "claude block, policy.allow_cloud and the claude.escalation "
-                    "prompt_enhancement role"
-                )
         if enhancement.mode == "off":
             return
         selection = self.vlm
@@ -15720,7 +15779,17 @@ class RuntimeSettings(FrozenConfigModel):
             )
         if enhancement.max_reference_images == 0:
             return
-        connection = selection.descriptor("prompt_enhancer").connection
+        backend = bound_backend(self, "prompt_enhancement")
+        connection = (
+            backend.connection
+            if backend is not None and backend.provider == PROVIDER_LOCAL
+            else selection.descriptor("prompt_enhancer").connection
+        )
+        assert connection is not None
+        if connection != "vision" and connection not in selection.connections:
+            raise ValueError(
+                "vlm_backend_family_mismatch: prompt enhancement connection is not configured"
+            )
         vision = (
             self.vision
             if connection == "vision"
@@ -16489,7 +16558,17 @@ class RuntimeSettings(FrozenConfigModel):
                 "vlm.enhancement.deadline_margin_seconds is required when "
                 "generation_pipeline.enhancement uses the VLM"
             )
-        connection = self.vlm.descriptor("prompt_enhancer").connection
+        backend = bound_backend(self, "prompt_enhancement")
+        connection = (
+            backend.connection
+            if backend is not None and backend.provider == PROVIDER_LOCAL
+            else self.vlm.descriptor("prompt_enhancer").connection
+        )
+        assert connection is not None
+        if connection != "vision" and connection not in self.vlm.connections:
+            raise ValueError(
+                "vlm_backend_family_mismatch: prompt enhancement connection is not configured"
+            )
         vision = (
             self.vision
             if connection == "vision"
@@ -16511,18 +16590,11 @@ class RuntimeSettings(FrozenConfigModel):
             )
         planner = self.requirement_planner
         cleanup = 0.0 if planner is None else planner.cleanup_timeout_seconds
-        claude = self.claude
-        claude_window = (
-            settings.timeout_seconds
-            if claude is not None and claude.escalation.allows("prompt_enhancement")
-            else 0.0
-        )
-        total = settings.timeout_seconds + cleanup + claude_window
+        total = settings.timeout_seconds + cleanup
         if total > pipeline.deadlines.enhancement_seconds:
             raise ValueError(
-                "vlm.enhancement.timeout_seconds plus the cleanup reserve (and the Claude "
-                "escalation window) must fit generation_pipeline.deadlines.enhancement_seconds "
-                f"(needs {total:g} seconds)"
+                "vlm.enhancement.timeout_seconds plus the cleanup reserve must fit "
+                f"generation_pipeline.deadlines.enhancement_seconds (needs {total:g} seconds)"
             )
         return self
 
@@ -16584,20 +16656,11 @@ class RuntimeSettings(FrozenConfigModel):
         planner = self.requirement_planner
         if planner is None or not planner.enabled:
             raise ValueError("merged_vlm.mode on needs the enabled requirement planner profile")
-        if planner.chain_kinds != ("local_vlm",):
+        if planner.planner_provider_id != PROVIDER_LOCAL:
             raise ValueError(
-                "merged_vlm.mode on replaces the planner chain: it must be exactly local_vlm "
-                "(the cloud step is the claude.escalation.roles.merged_vlm role, not a chain "
-                "member)"
-            )
-        claude = self.claude
-        if claude is not None and (
-            claude.escalation.allows("planner") or claude.escalation.allows("prompt_enhancement")
-        ):
-            raise ValueError(
-                "merged_vlm.mode on replaces the planner and prompt-enhancement calls: "
-                "claude.escalation.roles.planner and prompt_enhancement must be off "
-                "(merged_vlm is the escalation role of the merged call)"
+                "merged_vlm.mode on replaces the planner call: the edit_planner backend must be "
+                "local (a cloud merged step is the merged_vlm role's own backend, not a "
+                "planner backend)"
             )
         stage = merged.stage_seconds(planner.cleanup_timeout_seconds)
         pipeline = self.generation_pipeline
@@ -17028,59 +17091,45 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
-    def validate_planner_chain(self) -> RuntimeSettings:
-        """Make the chain the one planner order and bound its attempts (decision 319(4))."""
+    def validate_planner_backend(self) -> RuntimeSettings:
+        """The one planner backend, its Claude grant and its attempts (decisions 319(4), 1011)."""
 
         planner = self.requirement_planner
         if planner is None:
             return self
-        kinds = planner.chain_kinds
+        if self.vlm_backends is None or self.vlm_role_backends is None:
+            raise ValueError(
+                f"{CODE_ROLE_MISSING}: requirement_planner needs vlm_backends and "
+                "vlm_role_backends with the edit_planner and audit roles bound (decision 1011)"
+            )
+        provider = planner.planner_provider_id
         claude = getattr(self, "claude", None)
-        claude_active = claude is not None and claude.enabled
         roles = claude.roles if claude is not None and claude.enabled else None
         primary_claude = roles is not None and roles.planner_primary.enabled
-        fallback_claude = roles is not None and roles.planner_fallback.enabled
-        escalation = claude is not None and claude_active and claude.escalation.allows("planner")
-        if kinds[0] == "gemini":
-            if primary_claude or fallback_claude or escalation:
-                raise ValueError(
-                    "a Gemini-first planner chain excludes every Claude planner switch"
-                )
+        if primary_claude != (provider == PROVIDER_CLAUDE):
+            raise ValueError(
+                "claude.roles.planner_primary.enabled must be on exactly when the edit_planner "
+                f"backend is a claude one (planner backend provider: {provider})"
+            )
+        if provider in {PROVIDER_GEMINI, PROVIDER_CLAUDE} and not self.policy.allow_cloud:
+            raise ValueError("a cloud planner backend requires policy.allow_cloud")
+        if provider == PROVIDER_LOCAL:
+            assert planner.local_attempts is not None
+            attempts = planner.local_attempts
+        elif provider == PROVIDER_GEMINI:
+            assert planner.gemini_planner is not None
+            attempts = 1 + planner.gemini_planner.repair_attempts
         else:
-            expected: list[str] = ["claude" if primary_claude else "local_vlm"]
-            if planner.gemini_fallback.enabled:
-                expected.append("gemini")
-            if fallback_claude:
-                expected.append("claude")
-            if escalation:
-                expected.append("claude_escalation")
-            if list(kinds) != expected:
-                raise ValueError(
-                    "requirement_planner.chain disagrees with the Claude planner switches: "
-                    f"configured {list(kinds)}, switches give {expected}"
-                )
-        if any(kind in CLOUD_PLANNER_MEMBERS for kind in kinds) and not self.policy.allow_cloud:
-            raise ValueError("a cloud planner chain member requires policy.allow_cloud")
-        attempts = 0
-        for member in planner.chain:
-            if member.member == "local_vlm":
-                assert member.attempts is not None
-                attempts += member.attempts
-            elif member.member == "gemini":
-                attempts += 1 + planner.gemini_fallback.repair_attempts
-            elif member.member == "claude":
-                assert roles is not None
-                attempts += roles.planner_primary.calls_per_job if primary_claude else 1
-            else:
-                assert claude is not None
-                attempts += 1 + claude.escalation.triggers.per_request.repair_attempts
+            assert roles is not None
+            attempts = roles.planner_primary.calls_per_job
         if attempts > planner.max_attempts:
             raise ValueError(
                 f"requirement_planner.max_attempts {planner.max_attempts} is below the "
-                f"{attempts} attempts the chain can make; a member would be unreachable"
+                f"{attempts} attempts the planner backend can make"
             )
-        if "gemini" in kinds and self.correction is not None:
-            gemini_calls = 1 + planner.gemini_fallback.repair_attempts
+        if provider == PROVIDER_GEMINI and self.correction is not None:
+            assert planner.gemini_planner is not None
+            gemini_calls = 1 + planner.gemini_planner.repair_attempts
             if self.correction.cloud_budget.max_planner_logical_calls < gemini_calls:
                 raise ValueError(
                     "correction.cloud_budget.max_planner_logical_calls is below the "
@@ -17091,14 +17140,11 @@ class RuntimeSettings(FrozenConfigModel):
     @model_validator(mode="after")
     def validate_managed_qwen_topology(self) -> RuntimeSettings:
         planner = self.requirement_planner
-        if planner is not None and planner.gemini_fallback.enabled and not self.policy.allow_cloud:
-            raise ValueError("Gemini planner fallback requires policy.allow_cloud")
-        if (
-            planner is not None
-            and planner.gemini_fallback.enabled
-            and (self.editor.gemini is None or not self.editor.gemini.enabled)
-        ):
-            raise ValueError("Gemini planner fallback requires the shared Gemini credential")
+        gemini_planner = planner is not None and planner.planner_provider_id == PROVIDER_GEMINI
+        if gemini_planner and not self.policy.allow_cloud:
+            raise ValueError("a Gemini planner backend requires policy.allow_cloud")
+        if gemini_planner and (self.editor.gemini is None or not self.editor.gemini.enabled):
+            raise ValueError("a Gemini planner backend requires the shared Gemini credential")
         vision = self.vision
         if vision is None or vision.deployment_mode != "managed_local":
             return self
@@ -17249,6 +17295,22 @@ def correction_store_identity_payload(settings: CorrectionSettings) -> dict[str,
 def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, Any]:
     """Runtime evidence projection, distinct from reconstructable profile data."""
     payload = settings.model_dump(mode="json")
+    if settings.vlm_backends is not None and settings.vlm_role_backends is not None:
+        # Decision 1011 Q5. Aliases label jobs. Evidence binds the full definitions
+        # and each role's selection, including connection, capabilities and member order.
+        definitions = payload["vlm_backends"]
+        ordered = sorted(definitions.values(), key=lambda item: json.dumps(item, sort_keys=True))
+
+        def position(name: str) -> int | None:
+            # Identical aliases share the first position, independent of declaration order.
+            # The unresolved case is defensive for settings constructed without validation.
+            return ordered.index(definitions[name]) if name in definitions else None
+
+        payload["vlm_backends"] = ordered
+        payload["vlm_role_backends"] = {
+            role: [position(name) for name in value] if isinstance(value, list) else position(value)
+            for role, value in payload["vlm_role_backends"].items()
+        }
     if settings.glossary is None:
         # Decision 980: a disabled glossary keeps pre-change runtime identity digests.
         payload.pop("glossary", None)
@@ -17407,7 +17469,12 @@ def project_service_secret_loader(resolved: ResolvedRuntimeSettings) -> SecretLo
     try:
         paths = ProjectPaths(resolved.project_paths.root)
         mode = resolved.settings.loopback_test_security
-        if mode is not None:
+        if resolved.vlm_source_config_json is not None:
+            from .vlm_selection import validated_role_source
+
+            source, _ = validated_role_source(resolved)
+            mode = source.loopback_test_security
+        elif mode is not None:
             mode = _revalidate_runtime_settings(resolved.settings).loopback_test_security
         expected = (
             None
@@ -17568,9 +17635,10 @@ def _verify_attestation_listings(settings: RuntimeSettings) -> None:
     ``model_copy`` and ``model_construct`` skip validators (production uses both), so a settings
     object built that way could attest through an unlisted provider. This repeats each of those
     listing rules from the object itself, one place for the whole class (the validators stay):
-    the reference verifier, both model-memory confirmers, the Claude verification escalation, the
-    Claude and Gemini count counters, a cloud SAM translator under ``use: attest`` and the Gemini
-    edit verifier. The ``local`` model-memory confirmer needs no listing.
+    the reference verifier, both model-memory confirmers (decision 1011 retired the Claude
+    verification escalation with the other fallbacks), the Claude and Gemini count counters, a
+    cloud SAM translator under ``use: attest`` and the Gemini edit verifier. The ``local``
+    model-memory confirmer needs no listing.
     """
 
     listed = settings.verification.attesting_providers
@@ -17606,9 +17674,6 @@ def _verify_attestation_listings(settings: RuntimeSettings) -> None:
                         else PROVIDER_CLAUDE,
                         "a model_memory_pass confirmer",
                     )
-    claude = settings.claude
-    if claude is not None and claude.escalation.allows("verification"):
-        require(PROVIDER_CLAUDE, "Claude verification escalation")
     if settings.verification.provider_id == PROVIDER_GEMINI:
         require(PROVIDER_GEMINI, "verification.provider_id")
     count = settings.count_verification
@@ -17694,8 +17759,14 @@ def _resolve_embedding_snapshot_path(
 def resolve_runtime_settings(
     settings: RuntimeSettings,
     project_root: str | Path,
+    *,
+    role_vision: VisionSettings | None = None,
 ) -> ResolvedRuntimeSettings:
-    """Resolve every managed location against one explicit project root."""
+    """Resolve every managed location against one explicit project root.
+
+    An already validated role connection can replace the transport for path and credential
+    resolution. Source-wide evidence and qualification always use the original profile.
+    """
 
     project_paths = ProjectPaths(Path(project_root))
     if settings.named_edit_verification is not None:
@@ -17792,6 +17863,21 @@ def resolve_runtime_settings(
                     raise ConfigurationError(
                         "loopback test CA bundle location is invalid"
                     ) from None
+    role_source_config_json = None
+    if role_vision is not None:
+        # Source-wide checks above include every connection, credential owner and report. The
+        # selected transport must be one of those validated connections. Do not re-run profile
+        # validators with the primary vision swapped: other roles still use the source primary.
+        allowed = [settings.require_vision()]
+        if settings.vlm is not None:
+            allowed.extend(
+                VisionSettings.model_validate(connection)
+                for connection in settings.vlm.connections.values()
+            )
+        if role_vision not in allowed:
+            raise ConfigurationError("role vision is not a configured source connection")
+        role_source_config_json = json.dumps(runtime_settings_profile_payload(settings))
+        settings = settings.model_copy(update={"vision": role_vision})
     service_paths = project_paths if credential_root is None else ProjectPaths(credential_root)
     managed: dict[str, Path] = {}
     for result_name, (field_name, approved) in _MANAGED_PATHS.items():
@@ -18198,6 +18284,7 @@ def resolve_runtime_settings(
         component_paths=MappingProxyType(components.copy()),
         service_credential_root=credential_root,
         glossary=glossary,
+        vlm_source_config_json=role_source_config_json,
     )
 
 

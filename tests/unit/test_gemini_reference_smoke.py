@@ -168,7 +168,7 @@ def r2_ledger(resolved: ResolvedRuntimeSettings) -> GeminiCallLedger:
         module._canonical_ledger_path(resolved),
         image_edit_limit=gemini.max_calls_per_run,
         planner_limit=planner.gemini_planner_logical_call_limit,
-        allow_inactive_planner_history=not planner.gemini_fallback.enabled,
+        allow_inactive_planner_history=planner.gemini_planner is None,
         busy_timeout_ms=planner.gemini_ledger_busy_timeout_ms,
         sqlite_policy=TEST_SQLITE_POLICY,
     )

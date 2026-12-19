@@ -81,6 +81,7 @@ from image_correction.visual_verifier import VisualVerificationRequest, VisualVe
 from image_correction.vlm_selection import identity_digest
 from scripts import count_verifier_qualification as script
 from tests.support.tracked_configs import copy_tracked_tree
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.claude_fixtures import (
     ROOT,
     USD_CALL,
@@ -125,11 +126,16 @@ def claude_document(count_set: CountVerifierSet, **budget: int) -> dict[str, Any
     block.pop("local_vlm", None)  # decision 659: a claude route makes no local call
     block["relative_count"] = {"method": "unverified"}
     document["verification"]["attesting_providers"] = ["local", "claude"]
+    # Decision 1011: the committed profile ships the Claude block off (the planner escalation was
+    # its only enabled role); this fixture switches the block and the count role on, with no
+    # automatic trigger, and binds the count role to the Claude backend.
+    document["claude"]["enabled"] = True
     escalation = document["claude"]["escalation"]
+    escalation["enabled"] = True
     escalation["roles"]["count"]["enabled"] = True
     escalation["budget"].update(budget)
     escalation["budget"]["usd"] = unrestricted_usd(escalation["budget"]["usd"])
-    return document
+    return bind_used_roles(document)
 
 
 def registered(root: Path, cases: int) -> CountVerifierSet:
@@ -174,10 +180,10 @@ def spend(
     for index in range(calls):
         call_id = f"earlier-{tag}-{index}"
         slot = ledger.reserve_escalation(
-            call_id, f"{len(tag)}{index:063x}", "planner", f"job-{tag}-{index}", budget, USD_CALL
+            call_id, f"{len(tag)}{index:063x}", "count", f"job-{tag}-{index}", budget, USD_CALL
         )
         ledger.dispatch(slot)
-        ledger.settle(slot, state, {"escalation_trigger": "per_request"})  # type: ignore[arg-type]
+        ledger.settle(slot, state, {"escalation_trigger": "primary_count_route"})  # type: ignore[arg-type]
 
 
 class StopBeforeCallsError(Exception):
@@ -260,11 +266,8 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
         or standalone_planner
         or (
             known
-            and (
-                trigger == own[role]
-                if role in own
-                else trigger in {"per_request", "failure_rate_window"}
-            )
+            # Decision 1011: a role outside the table takes no label (no fallback labels).
+            and (trigger == own[role] if role in own else False)
         )
     )
     assert escalation_label_admitted(role, trigger) is expected
@@ -290,57 +293,7 @@ def test_the_client_refuses_a_mispaired_label_before_any_reservation(project_tmp
     )
 
 
-def test_the_controller_refuses_a_mispaired_label_and_never_falls_back_for_count(
-    project_tmp: Path,
-) -> None:
-    configured = ClaudeSettings.model_validate(escalation_raw(roles=("planner", "count")))
-    stage, ledger, _factory = client(project_tmp, configured=configured)
-    controller = ClaudeEscalationController(stage, ledger, allow_cloud=True)
-    with pytest.raises(ClaudeSetupError, match="label does not admit"):
-        asyncio.run(
-            controller.complete(
-                request(role="count", call_id="count-under-fallback"),
-                dict,
-                job_id="job-1",
-                trigger="per_request",
-            )
-        )
-    # The count route is primary: neither decision-236 fallback trigger ever routes it.
-    assert controller.allows(CLAUDE_COUNT_ROLE) and controller.per_request("planner")
-    assert not controller.per_request(CLAUDE_COUNT_ROLE)
-    assert asyncio.run(controller.window_route("job-1", "count")) is None
-
-
-def test_settle_refuses_a_count_call_under_another_label(project_tmp: Path) -> None:
-    store = ledger_at(project_tmp)
-    budget = ClaudeSettings.model_validate(escalation_raw()).escalation.budget
-    for role, wrong, right in (
-        ("count", "per_request", CLAUDE_COUNT_TRIGGER),
-        ("planner", CLAUDE_COUNT_TRIGGER, "per_request"),
-    ):
-        slot = store.reserve_escalation(
-            f"settle-{role}", f"{len(role):064x}", role, f"job-{role}", budget, USD_CALL
-        )
-        store.dispatch(slot)
-        with pytest.raises(ClaudeLedgerError):
-            store.settle(slot, "succeeded", {"escalation_trigger": wrong})
-        store.settle(slot, "succeeded", {"escalation_trigger": right})
-
-
 # --- settings: the count role, the approved model, trigger-free count escalation --------------
-
-
-def test_a_count_only_escalation_needs_no_fallback_trigger() -> None:
-    # The count route is the primary reading, so it needs no decision-236 trigger; any
-    # fallback role still does.
-    configured = ClaudeSettings.model_validate(
-        escalation_raw(roles=("count",), per_request=False, window=False)
-    )
-    assert configured.escalation.allows("count")
-    with pytest.raises(ValidationError, match="explicit trigger"):
-        ClaudeSettings.model_validate(
-            escalation_raw(roles=("count", "planner"), per_request=False, window=False)
-        )
 
 
 def test_the_count_model_must_be_the_approved_client_model(project_tmp: Path) -> None:
@@ -386,6 +339,9 @@ def test_every_claude_route_field_changes_the_route_digest(
     document = claude_document(registered(project_tmp, 1))
     before = identity_digest(route_identity(runtime(document)))
     document["claude"][field] = value
+    if field == "max_images":
+        # Decision 1011: the Claude backend may not declare more images than the client takes.
+        document["vlm_backends"]["claude_haiku"]["capabilities"]["max_images"] = value
     assert identity_digest(route_identity(runtime(document))) != before
 
 
@@ -394,6 +350,9 @@ def test_role_response_format_override_for_count_changes_route_digest_only(
 ) -> None:
     document = claude_document(registered(project_tmp, 1))
     before = identity_digest(route_identity(runtime(document)))
+    # Decision 1011: a backend may not declare a stricter structured output than its weakest
+    # role, so the Claude backend states ``prompt_only`` for both overrides below.
+    document["vlm_backends"]["claude_haiku"]["capabilities"]["structured_output"] = "prompt_only"
     document["claude"]["role_response_format_modes"] = {"reader": "prompt_only"}
     assert identity_digest(route_identity(runtime(document))) == before
     document["claude"]["role_response_format_modes"] = {"count": "prompt_only"}

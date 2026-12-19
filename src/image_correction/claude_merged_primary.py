@@ -25,7 +25,6 @@ class ClaudeMergedPrimary(ClaudeMergedEscalation):
 
     _ROLE: ClaudeCallRole = CLAUDE_PRIMARY_VLM_ROLE
     _PREFIX = _ARM_PREFIX
-    primary = True
 
     def __init__(
         self,
@@ -41,19 +40,6 @@ class ClaudeMergedPrimary(ClaudeMergedEscalation):
             raise ClaudeSetupError("the arm job manifest names another authorizing decision")
         super().__init__(controller, check_followups=check_followups)
         self._manifest = manifest
-
-    @property
-    def per_request(self) -> bool:
-        # The arm has no trigger: nothing local ran, so nothing "failed first".
-        return False
-
-    async def window_route(self, job_id: str) -> bool:
-        # No failure-rate window: it routes jobs away from a local call the arm never makes.
-        return False
-
-    async def record_local(self, job_id: str, *, failed: bool) -> None:
-        # No local outcome exists, so none is recorded (it would feed the fallback's window).
-        return None
 
     def admits(self, *, mode: str, original_sha256: str) -> bool:
         """Whether the job is in the pre-registered manifest."""

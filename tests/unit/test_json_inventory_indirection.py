@@ -186,6 +186,8 @@ REFERENCE_SWEEP_FORMS = {
     "star_json": "from json import *\nloads(data)",
     "star_depth": "from image_correction.json_depth import *\nloads_bounded(data)",
     "yaml_compose": "import yaml\nyaml.compose(data)",
+    "yaml_compose_all": "from yaml import compose_all as compose\ncompose(data)",
+    "yaml_compose_escape": "import yaml\ndef f():\n    return yaml.compose",
     "yaml_parse": "import yaml\nlist(yaml.parse(data))",
     "yaml_loader_arg": "import yaml\nyaml.load(data, Loader=yaml.SafeLoader)",
     "yaml_loader_base": "import yaml\nclass L(yaml.SafeLoader): pass",
@@ -334,7 +336,7 @@ UNKNOWN_MARKER_FORMS = (
     "simplejson",
     "simplejson_from",
     "simplejson_alias",
-    "yaml_compose",
+    "yaml_compose_escape",
     "star_json",
 )
 
@@ -365,6 +367,13 @@ def test_reference_sweep_forms_change_the_closed_inventory(snippet: str, project
 def test_unproven_reference_emits_the_unknown_marker(name: str) -> None:
     rows = swept_rows(REFERENCE_SWEEP_FORMS[name])
     assert any(row["parser"] == UNKNOWN for row in rows), (name, rows)
+
+
+@pytest.mark.parametrize("name", ["yaml_compose", "yaml_compose_all"])
+def test_yaml_composers_are_explicit_unbounded_inventory_rows(name: str) -> None:
+    rows = swept_rows(REFERENCE_SWEEP_FORMS[name])
+    assert [row["parser"] for row in rows] == ["yaml." + name.removeprefix("yaml_")]
+    assert all(not row["bounded"] for row in rows)
 
 
 @pytest.mark.parametrize(

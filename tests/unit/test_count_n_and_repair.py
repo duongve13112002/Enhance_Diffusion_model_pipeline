@@ -186,6 +186,8 @@ async def test_a_resume_that_would_choose_another_n_is_refused(tmp_path: Path) -
 
 def _dev() -> dict[str, Any]:
     raw: dict[str, Any] = yaml.safe_load((ROOT / "configs" / "dev.yaml").read_text("utf-8"))
+    # Decision 1011: a planner block validated alone names its one provider (a profile compiles it).
+    raw["requirement_planner"]["planner_provider_id"] = "local"
     return raw
 
 

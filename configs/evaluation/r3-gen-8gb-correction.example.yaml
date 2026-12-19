@@ -1662,19 +1662,25 @@ requirement_planner:
   gemini_planner_logical_call_limit: 6
   gemini_reference_evidence_logical_call_limit: 6
   max_attempts: 4
-  chain:
-    - member: local_vlm
-      attempts: 2
-    - member: claude_escalation
-  gemini_fallback:
-    enabled: false
-    trust_env: false
-    model: gemini-3.1-flash-lite
-    repair_attempts: 0
-    transport_retries: 0
-    sampling_temperature: null
-    response_format_mode: provider_json_schema
-    max_output_tokens: 8192
+  local_attempts: 2
+  gemini_planner: null
+# Decision 1011: named backends and one backend per used role (no fallback, no default). The
+# decision-236 planner escalation to Claude is retired, so this profile runs the local planner only.
+vlm_backends:
+  local_vlm:
+    provider: local
+    model_id: qwen35-2b
+    connection: vision
+    capabilities:
+      image_input: true
+      structured_output: json_schema
+      max_images: 4
+vlm_role_backends:
+  edit_planner: local_vlm
+  audit: local_vlm
+  edit_verifier: local_vlm
+  count: local_vlm
+  sam_concept: local_vlm
 # C2 (user decisions 123, 124b): Qwen proposes a footprint for an object a
 # requirement adds, and the application validates it before any edit. Development
 # values: human F4 places one object kind (one reply, one attested total), at most 90 s
@@ -2379,7 +2385,6 @@ generation_pipeline:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
     verify_caller_supplied: false  # one ledger call on a caller prompt; needs caller_supplied or caller_or_vlm
     ledger_check: additive  # strict (R-187) | additive (R-226: non-mandatory details allowed)
-    claude_ledger_recheck: false  # decision 547: true = one Claude candidate-ledger call per job when the local one is untrusted; needs claude.escalation.roles.prompt_enhancement
     prompt_ids:  # one approved template per generator family (prompts/vlm/)
       flux2: PROMPT_ENHANCER_GEN_FLUX2_V02
       qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V02
@@ -2861,7 +2866,9 @@ correction:
 
 # Claude production option; enable only with policy.allow_cloud and explicit roles.
 claude:
-  enabled: true
+  # Off: the only Claude role this profile ever enabled was the retired decision-236 planner
+  # escalation (decision 1011); no remaining role is enabled.
+  enabled: false
   model_id: claude-haiku-5-5
   # Decision 316(3): the approved Claude identities; client, escalation and count models
   # must each be one of these and have a USD price row.
@@ -2938,8 +2945,6 @@ claude:
       repair_attempts: 0
       # Fresh normal calls after an unusable first reply that left no ledger (Q114); 0 = none.
       max_fresh_attempts_after_unusable_reply: 0
-    planner_fallback:
-      enabled: false
     audit:
       enabled: false
     verification:
@@ -2953,43 +2958,18 @@ claude:
   # the user's 25 calls per rolling 24 h are per API key, so this 8 GB host carries a
   # share of 15 and linux-h200.yaml the other 10 (sum at most 25).
   escalation:
-    enabled: true
+    enabled: false
     model_id: claude-haiku-5-5
     roles:
-      planner:
-        enabled: true
-      prompt_enhancement:
-        enabled: false
-      verification:
-        enabled: false
       # R-256 primary Claude count route (label primary_count_route); on exactly when
       # count_verification uses claude.
       count:
-        enabled: false
-      # Haiku cards for failed local concept cards (R3-CONCEPT-RETRIEVAL evaluation runner).
-      concept_card:
-        enabled: false
-      # R3-MERGED-VLM M4: Haiku escalation of the merged VLM step; needs merged_vlm.mode "on"
-      # (and then the planner and prompt_enhancement roles off). Off here.
-      merged_vlm:
         enabled: false
       # Decision 412: the primary Haiku VLM arm of the merged step (no local call first);
       # on exactly when primary_vlm_arm below is declared. Off here; see
       # configs/overlays/claude-haiku-primary-arm.example.yaml.
       merged_vlm_primary:
         enabled: false
-      audit:
-        enabled: false
-    triggers:
-      per_request:
-        enabled: true
-        # 0 or 1 strict Claude repair after an untrusted escalated reply (R-246, decision 296b).
-        repair_attempts: 1
-      failure_rate_window:
-        enabled: false
-        window_jobs: 10
-        failure_threshold: 0.5
-        cooldown_jobs: 10
     budget:
       max_calls_per_job: 3
       # Per-key rolling 24 h ceiling (decision 312c); this host share below must not exceed it.

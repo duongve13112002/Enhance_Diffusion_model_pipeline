@@ -90,8 +90,6 @@ class GeminiMergedPrimary:
     """
 
     primary = True
-    # The primary route has no trigger and makes no local call, so nothing "failed first".
-    per_request = False
 
     def __init__(
         self,
@@ -114,12 +112,6 @@ class GeminiMergedPrimary:
     @property
     def repair_attempts(self) -> int:
         return self._repair_attempts
-
-    async def window_route(self, job_id: str) -> bool:
-        return False
-
-    async def record_local(self, job_id: str, *, failed: bool) -> None:
-        return None
 
     def admits(self, *, mode: str, original_sha256: str) -> bool:
         """Whether the job is on the pinned manifest; binds the admitted digest to this task.

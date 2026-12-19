@@ -1,0 +1,112 @@
+# Decision-755 overlay (decisions 412, 706, 752, 753, 755): window `c11-haiku-laptop-2` for the
+# laptop 8 GB GENERATION flow. LABELLED CLOUD ROUTE: Claude Haiku 5.5 stays the primary planner
+# and second reader (decision 706) and also writes the image-aware prompt rewrite and verifies the
+# kept references; it is never Qwen 2B evidence (decision 344) and has no local fallback: a refused
+# or failed rewrite is the plain prompt (decision 186), a refused verification drops the reference.
+#
+# Not a runtime profile and never loaded alone. Compose order: configs/evaluation/r3-gen-8gb.example
+# .yaml, configs/overlays/demo-8gb-generation-flow.yaml, configs/overlays/c11-haiku-laptop-gen
+# .example.yaml (byte-identical, decision 755 answer 4), then this file. Generation only (C10).
+#
+# Window arithmetic (user, 2026-11-27, decision 755): 285 calls in total = planner 105
+# + reader 100 + rewrite 40 + reference verification 40, a partition (role_ceilings_partition true).
+# The predecessor `c11-haiku-laptop` spent 15 calls (planner 6, reader 9, measured read-only); it
+# must carry a `closed` record (scripts/close_claude_window.py, a PM step) before this window opens,
+# and 15 + 285 <= combined_ceiling 300. Day and key-day caps 160 (user, decision 755).
+# Per job: 1 rewrite, 1 same-intent judgement for a changed rewrite (decision 787), and at most
+# 2 reference verification calls. Both enhancer calls draw from the 40-call rewrite partition.
+# SDK retries are 0, so billed equals counted (decision 482).
+# Decision 788: an approved successor may declare generation_pipeline.named_claude_verification
+# as a complete VerificationSettings mapping. Set its provider_id to claude and its model_id
+# to the configured Claude model. List claude in that mapping's attesting_providers. The successor
+# needs claude.roles.verification.enabled, a positive partition share, and a newly pinned
+# named-primary manifest. This historical partition grants zero evaluation verification calls.
+#
+# PM REGISTRATION PENDING: `job_manifest_sha256` below is the all-zero digest, which no manifest
+# can match, so composing the rewrite or the reference verifier fails closed until the PM writes
+# the pre-registered job manifest (claude_arm_manifest.named_primary_manifest_document) and pins
+# its digest here.
+verification:
+  attesting_providers: [local, claude]
+generation_pipeline:
+  retrieval:
+    reference_verification:
+      provider_id: claude
+      max_calls_per_job: 2
+vlm:
+  enhancement:
+    provider_id: claude
+    max_output_tokens: 1024
+    same_intent:
+      enabled: true
+      max_calls_per_job: 1
+      timeout_seconds: 30.0
+      max_output_tokens: 1024
+      max_reason_characters: 240
+      max_rejected_candidate_characters: 1200
+    # The Claude route's rewrite bound is named_primary_roles.rewrite_max_output_tokens below.
+    rewrite_max_output_tokens: null
+# A named reader window needs a Claude store transfer reader (config.py); the values are the r6d
+# profile's, so the r6e render keeps them unchanged.
+knowledge:
+  index:
+    transfer_reader:
+      mode: judge
+      role: audit
+      provider_id: claude
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
+      max_envelope_bytes: 1048576
+claude:
+  sdk_max_retries: 0
+  # Decision 540 row of the rewrite role, bound by the named primary manifest snapshot.
+  role_inference:
+    prompt_enhancement_primary:
+      thinking_mode: adaptive
+      thinking_budget_tokens: null
+      thinking_display: omitted
+      effort: null
+  ledger:
+    path: ./runs/claude-provider/c11-haiku-laptop-2.sqlite3
+    reader_window: c11-haiku-laptop-2
+    max_successful_calls: 285
+    role_limits:
+      planner: 105
+      audit: 0
+      verification: 0
+      reader: 100
+    named_escalation_role_limits:
+      merged_vlm: 0
+      sam_concept: 0
+      prompt_enhancement_primary: 40
+      reference_verify_primary: 40
+      concept_select_primary: 0
+      role_ceilings_partition: true
+    predecessor_window:
+      window: c11-haiku-laptop
+      ledger_path: ./runs/claude-provider/c11-haiku-laptop.sqlite3
+      budget_sha256: aa5f75279ba4374f2b95eaf56d4426c2d2da5bef2c0d21db164dd13f95b84e40
+      spent_at_close: 15
+      combined_ceiling: 300
+  evidence_directory: ./runs/claude-provider/evidence-c11-haiku-laptop-2
+  escalation:
+    enabled: true
+    roles:
+      merged_vlm:
+        enabled: false
+      verification:
+        enabled: false
+      count:
+        enabled: false
+    budget:
+      max_calls_per_job: 10
+      max_calls_per_day: 160
+      max_calls_per_key_per_day: 160
+    named_primary_roles:
+      authorizing_decision: "755"
+      granted_roles: [prompt_enhancement_primary, reference_verify_primary]
+      job_manifest_path: configs/claude-named-primary/c11-haiku-laptop-2-jobs.json
+      job_manifest_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      rewrite_max_calls_per_job: 1
+      rewrite_max_output_tokens: 1024

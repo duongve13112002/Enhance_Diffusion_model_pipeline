@@ -62,6 +62,7 @@ from image_correction.auto_reference_artifacts import (
 from image_correction.auto_reference_audit import (
     JudgeCallable,
     JudgedItem,
+    image_limited_judge,
     run_reference_audit,
 )
 from image_correction.auto_reference_client import (
@@ -217,6 +218,7 @@ from image_correction.reader_judges import (
 from image_correction.reference_judge_providers import GeminiReferenceJudge, bound_judge_session
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.reviewed_placement import PendingPlacementEvidence
+from image_correction.vlm_backends import VlmBackendDefinition
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
 
 # Protocol-bound retrieval-failure codes recorded in evidence (never exception text).
@@ -315,6 +317,7 @@ class AutoReferenceStage:
         planner_settings: RequirementPlannerSettings,
         client_factory: Callable[[], AutoReferenceKnowledgeClient],
         judge: JudgeCallable | None = None,
+        judge_backend: VlmBackendDefinition | None = None,
         project_root: Path,
         max_source_bytes: int,
         placement_limits: PlacementLimits | None = None,
@@ -406,7 +409,7 @@ class AutoReferenceStage:
         )
         self._planner_settings = planner_settings
         self._client_factory = client_factory
-        self._judge = judge
+        self._judge = judge if judge_backend is None else image_limited_judge(judge, judge_backend)
         self._root = project_root
         self._max_source_bytes = max_source_bytes
         self._placement_limits = placement_limits

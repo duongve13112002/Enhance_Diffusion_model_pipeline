@@ -133,6 +133,7 @@ from image_correction.requirement_reconciliation import (
     reconcile_audit_plan,
 )
 from image_correction.safe_artifact_io import publish_no_clobber
+from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal, bound_backend
 from image_correction.vlm_prompts import RenderedVlmPrompt, VlmPromptRenderer
 from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 
@@ -495,6 +496,7 @@ class QwenAuditService:
         configured_model_id: str | None = None,
         failure_capture: AuditReplyCapture | None = None,
         not_applicable_kinds: tuple[str, ...] | None = None,
+        backend: VlmBackendDefinition | None = None,
     ) -> None:
         if provider_id not in AUDIT_EVIDENCE_SOURCES:
             raise ValueError("audit provider is unsupported")
@@ -543,6 +545,7 @@ class QwenAuditService:
         self._editor_placed = editor_placed
         self._count_removal = count_removal
         self._not_applicable_kinds: tuple[str, ...] = not_applicable_kinds or ()
+        self._backend = backend
         self._paths = paths
         self._renderer = renderer
         self._client_context = client_context
@@ -563,19 +566,24 @@ class QwenAuditService:
         """Safety-bound: a cloud audit sends the prompt and images to a third party, so the
         request's policy must allow the cloud before any client, credential or ledger is touched."""
 
-        if self._provider_id == PROVIDER_LOCAL:
-            return
-        # The Gemini window admits a job by its original prompt's digest; the same thread asks.
-        _ORIGINAL_PROMPT_SHA256.set(
-            hashlib.sha256(invocation.request.original_prompt.encode("utf-8")).hexdigest()
-        )
-        # The client re-checks the same value on every call (fail closed: its default refuses).
-        _ALLOW_CLOUD.set(invocation.request.policy.allow_cloud is True)
-        if not invocation.request.policy.allow_cloud:
-            raise AuditExecutionError("audit-cloud-not-allowed")
-        # A cloud audit spends no repair, but an unresolved extra-call policy still refuses here,
-        # before any reservation, exactly as the local audit does.
-        _policy_limit(invocation.request.policy)
+        if self._provider_id != PROVIDER_LOCAL:
+            # The client re-checks the same value on every call (fail closed: its default refuses).
+            _ALLOW_CLOUD.set(invocation.request.policy.allow_cloud is True)
+            if not invocation.request.policy.allow_cloud:
+                raise AuditExecutionError("audit-cloud-not-allowed")
+            # A cloud audit spends no repair, but an unresolved extra-call policy still refuses
+            # before any reservation, exactly as the local audit does.
+            _policy_limit(invocation.request.policy)
+            # The Gemini window admits a job by its original prompt's digest; the same thread asks.
+            _ORIGINAL_PROMPT_SHA256.set(
+                hashlib.sha256(invocation.request.original_prompt.encode("utf-8")).hexdigest()
+            )
+        # Observation, repair and placement calls each send only SOURCE. The full-plan audit
+        # sends SOURCE and all explicit references without truncation.
+        count = 1 if self._protocol == "observation_first_v1" else len(invocation.images)
+        refusal = backend_image_refusal(self._backend, count)
+        if refusal is not None:
+            raise AuditExecutionError(refusal)
 
     def audit(self, invocation: AuditInvocation) -> AuditExecution:
         """Execute one bounded audit and stop its owned service on every path."""
@@ -860,7 +868,6 @@ class QwenAuditService:
         their own ``replan-region-<attempt>`` namespace.
         """
 
-        self._admit(invocation)
         ledger = invocation.trusted_requirement_ledger
         if (
             self._protocol != "observation_first_v1"
@@ -881,6 +888,7 @@ class QwenAuditService:
         violated = violated_indices(verdicts)
         if not violated:
             raise AuditExecutionError("region-replan-unsupported")
+        self._admit(invocation)
         removals = _attested_removals(invocation, ledger)
         request = invocation.request
         context = invocation.validation_context()
@@ -972,7 +980,6 @@ class QwenAuditService:
         admitted call, or a reply that fails any check, leaves ``placement_proposal`` empty.
         """
 
-        self._admit(invocation)
         ledger = invocation.trusted_requirement_ledger
         if (
             self._protocol != "observation_first_v1"
@@ -996,6 +1003,7 @@ class QwenAuditService:
             )
         ):
             raise AuditExecutionError("placement-replan-unsupported")
+        self._admit(invocation)
         request = invocation.request
         ceiling = _change_kind_ceiling(invocation)
         responses: list[OwnedRawResponse] = []
@@ -1091,7 +1099,6 @@ class QwenAuditService:
         timeout and the job deadline. A resume holding every route grant skips it.
         """
 
-        self._admit(invocation)
         ledger = invocation.trusted_requirement_ledger
         limits = self._count_removal
         if (
@@ -1110,6 +1117,7 @@ class QwenAuditService:
             or not math.isfinite(deadline_seconds)
         ):
             raise AuditExecutionError("count-removal-unsupported")
+        self._admit(invocation)
         if deadline_seconds <= 0:
             return CountSelectionOutcome(None, "count_removal_deadline_exceeded"), None
         request = invocation.request
@@ -1832,4 +1840,5 @@ def managed_qwen_audit_service(
         # Sprint 2 audits have no trusted ledger, so only the full-plan protocol applies.
         protocol="full_audit_plan_v06",
         artifact_registry=artifact_registry,
+        backend=bound_backend(resolved.settings, "audit"),
     )

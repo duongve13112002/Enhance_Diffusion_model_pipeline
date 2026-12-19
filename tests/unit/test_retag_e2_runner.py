@@ -190,7 +190,6 @@ def test_e2_uses_only_the_production_repair_slot_with_transport_double(tmp_path:
     )
     planner = RequirementPlannerService(
         primary=replay,
-        fallback_enabled=False,
         max_concurrency=1,
         max_queue_size=0,
         timeout_seconds=profile.request_timeout_seconds,

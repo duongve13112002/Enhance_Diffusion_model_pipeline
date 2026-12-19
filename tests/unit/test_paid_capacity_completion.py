@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import os
 import subprocess
 import sys
@@ -13,8 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
-from threading import Barrier, Event
-from types import SimpleNamespace
+from threading import Event
 from typing import cast
 from unicodedata import normalize
 
@@ -38,22 +36,13 @@ from image_correction.claude_call_ledger import (
 from image_correction.claude_runtime import NamedEditStageClient
 from image_correction.claude_settings import ArmLimits, ClaudeSettings, ClaudeUsdBudget
 from image_correction.claude_usd_budget import ClaudeUsdCall, price_for, worst_case_cost
-from image_correction.contracts import CorrectionPolicy
-from image_correction.gemini_merged_primary import (
-    EDIT_PLANNER_CALL_PREFIX,
-    EDIT_PLANNER_STAGE,
-    GeminiMergedPrimary,
-)
 from image_correction.gemini_vlm_ledger import GeminiVlmLedgerError, GeminiVlmWindowExhaustedError
-from image_correction.merged_vlm_edit import MergedEditPlanner
-from image_correction.merged_vlm_service import MergedCheckContext, MergedVlmService
 from image_correction.named_edit_manifest import sha256
 from image_correction.named_edit_verification import (
     EditCandidateBinding,
     bind_edit_candidate,
 )
 from image_correction.paths import ProjectPathError
-from image_correction.prompts import PromptFormat
 from image_correction.requirement_planner import PlannerEscalationFailureCode, PlannerProviderError
 from image_correction.secrets import SecretLoader
 from image_correction.sqlite_driver import SqliteDriver
@@ -64,30 +53,18 @@ from image_correction.test_ui.paid_gate import (
     WindowReading,
 )
 from image_correction.visual_verifier import VisualVerifierError
-from image_correction.vlm_provider_ids import PRIMARY_VLM_ROUTE_TRIGGER
-from tests.support.model_text import reading_job
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import (
     USD_CALL,
     DummySecretLoader,
     FakeClient,
     FakeFactory,
-    message,
     paths,
 )
 from tests.unit.claude_fixtures import request as claude_request
-from tests.unit.gemini_edit_rig import Responder, edit_digest, make_edit_rig, request_text
+from tests.unit.gemini_edit_rig import edit_digest, make_edit_rig
 from tests.unit.gemini_vlm_fixtures import usd_call as gemini_request_cost
-from tests.unit.merged_vlm_service_doubles import (
-    FAST,
-    LEAK_SPAN,
-    TARGET,
-    fast_planning,
-)
-from tests.unit.merged_vlm_service_doubles import (
-    settings as merged_settings,
-)
-from tests.unit.test_claude_merged_escalation import rows, stack
+from tests.unit.test_claude_merged_escalation import rows
 from tests.unit.test_claude_window_ceiling_raise import (
     apply,
     migrated,
@@ -96,9 +73,7 @@ from tests.unit.test_claude_window_ceiling_raise import (
     window_profiles,
 )
 from tests.unit.test_claude_window_escalation import expanded_raw, reserve
-from tests.unit.test_edit_model_check import PHO, Run, extraction
-from tests.unit.test_gemini_edit_planner import ARM
-from tests.unit.test_gemini_vlm_provider import SpyLoader, response
+from tests.unit.test_edit_model_check import Run
 from tests.unit.test_named_edit_verification import admit, checked_image
 from tests.unit.test_named_edit_verification import owned_edit as owned_edit_fixture
 from tests.unit.test_named_generation_verifier import (
@@ -307,7 +282,7 @@ def test_real_paid_hold_keys_follow_ledger_path_aliases(
 
 
 def test_hardlinked_database_refuses_preview_and_existing_writer(tmp_path: Path) -> None:
-    settings = ClaudeSettings.model_validate(expanded_raw(enabled=("merged_vlm",)))
+    settings = ClaudeSettings.model_validate(expanded_raw(enabled=("sam_concept",)))
     project = paths(tmp_path)
     ledger = ClaudeCallLedger(project, settings.ledger)
     source = project.resolve(settings.ledger.path)
@@ -319,11 +294,11 @@ def test_hardlinked_database_refuses_preview_and_existing_writer(tmp_path: Path)
             with pytest.raises(ClaudeLedgerError):
                 read_capacity_snapshot(project, configured)
         with pytest.raises(ClaudeLedgerError):
-            reserve(settings, ledger, "blocked", "merged_vlm")
+            reserve(settings, ledger, "blocked", "sam_concept")
     finally:
         alias.unlink()
     assert read_capacity_snapshot(project, settings.ledger).used == 0
-    reserve(settings, ledger, "original", "merged_vlm")
+    reserve(settings, ledger, "original", "sam_concept")
     assert read_capacity_snapshot(project, settings.ledger).used == 1
 
 
@@ -359,13 +334,13 @@ def test_gemini_hardlink_refuses_preview_and_existing_writer(tmp_path: Path) -> 
 
 
 def test_directory_link_cannot_open_a_second_ledger_authority(tmp_path: Path) -> None:
-    raw = expanded_raw(enabled=("merged_vlm",))
+    raw = expanded_raw(enabled=("sam_concept",))
     filename = Path(raw["ledger"]["path"]).name
     raw["ledger"]["path"] = f"runs/primary/{filename}"
     settings = ClaudeSettings.model_validate(raw)
     project = paths(tmp_path)
     ledger = ClaudeCallLedger(project, settings.ledger)
-    reserve(settings, ledger, "spent", "merged_vlm")
+    reserve(settings, ledger, "spent", "sam_concept")
     link = tmp_path / "runs" / "alias"
     target = tmp_path / "runs" / "primary"
     if sys.platform == "win32":
@@ -394,7 +369,7 @@ def test_directory_link_cannot_open_a_second_ledger_authority(tmp_path: Path) ->
 def test_hardlink_created_during_open_cannot_book_a_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    settings = ClaudeSettings.model_validate(expanded_raw(enabled=("merged_vlm",)))
+    settings = ClaudeSettings.model_validate(expanded_raw(enabled=("sam_concept",)))
     project = paths(tmp_path)
     ledger = ClaudeCallLedger(project, settings.ledger)
     source = tmp_path / settings.ledger.path
@@ -410,37 +385,10 @@ def test_hardlink_created_during_open_cannot_book_a_call(
         with monkeypatch.context() as patch:
             patch.setattr(SqliteDriver, "connect", connect_then_link)
             with pytest.raises(ClaudeLedgerError):
-                reserve(settings, ledger, "blocked", "merged_vlm")
+                reserve(settings, ledger, "blocked", "sam_concept")
     finally:
         alias.unlink(missing_ok=True)
     assert read_capacity_snapshot(project, settings.ledger).used == 0
-
-
-def test_two_independent_previews_cannot_book_the_same_last_attempt(tmp_path: Path) -> None:
-    raw = expanded_raw(enabled=("merged_vlm",), planner=1)
-    settings = ClaudeSettings.model_validate(raw)
-    project = paths(tmp_path)
-    ledgers = [ClaudeCallLedger(project, settings.ledger) for _ in range(2)]
-    barrier = Barrier(len(ledgers), timeout=10)
-
-    def worker(index: int) -> str:
-        ledger = ledgers[index]
-        budget = settings.escalation.budget
-        assert ledger.rewrite_check_fits(
-            budget, f"job-{index}", None, USD_CALL, 1, count_attempts=0
-        )
-        barrier.wait()
-        try:
-            reserve(settings, ledger, f"attempt-{index}", "merged_vlm", job=f"job-{index}")
-        except ClaudeBudgetExhaustedError:
-            return "refused"
-        return "booked"
-
-    with ThreadPoolExecutor(max_workers=len(ledgers)) as pool:
-        assert sorted(pool.map(worker, range(len(ledgers)))) == ["booked", "refused"]
-    assert read_capacity_snapshot(project, settings.ledger).role_spend == {
-        ("escalation", "merged_vlm"): 1
-    }
 
 
 def test_paid_preview_uses_only_the_applied_raise_chain(tmp_path: Path) -> None:
@@ -550,83 +498,10 @@ async def test_failed_paid_edit_launch_releases_hold_and_preserves_consent(
         assert len(ui.backend.calls) == 1
 
 
-@pytest.mark.parametrize("constraint", ["role", "total", "job", "rolling-day", "usd"])
-@pytest.mark.parametrize("short", [False, True], ids=["exact", "one-short"])
-def test_rewrite_preview_and_booking_agree_at_each_weighted_boundary(
-    tmp_path: Path, constraint: str, short: bool
-) -> None:
-    raw = expanded_raw(enabled=("merged_vlm",), total=30)
-    if constraint == "role":
-        raw["ledger"]["named_escalation_role_limits"]["merged_vlm"] = 3
-    elif constraint == "total":
-        raw["ledger"]["max_successful_calls"] = 4
-        raw["ledger"]["named_escalation_role_limits"]["merged_vlm"] = 4
-    elif constraint == "job":
-        raw["escalation"]["budget"]["max_calls_per_job"] = 3
-    elif constraint == "rolling-day":
-        raw["escalation"]["budget"].update(max_calls_per_job=3, max_calls_per_day=3)
-    settings = ClaudeSettings.model_validate(raw)
-    budget = settings.escalation.budget
-    check = replace(USD_CALL, attempts=2)
-    if constraint == "usd":
-        price = price_for(budget.usd, check.model_id)
-        credit = worst_case_cost(price, check) - Fraction(int(short), 1_000_000)
-        raw["escalation"]["budget"]["usd"]["monthly_credit_usd"] = dict.fromkeys(
-            budget.usd.monthly_credit_usd, float(credit)
-        )
-        settings = ClaudeSettings.model_validate(raw)
-        budget = settings.escalation.budget
-    project = paths(tmp_path)
-    ledger = ClaudeCallLedger(project, settings.ledger)
-    if constraint == "total":
-        ledger.reserve(
-            "prior", "a" * 64, "reader", budget.usd, replace(USD_CALL, attempts=2 + int(short))
-        )
-    elif constraint != "usd":
-        ledger.reserve_escalation(
-            "prior",
-            "a" * 64,
-            "merged_vlm",
-            "this-job" if constraint == "job" else "another-job",
-            budget,
-            replace(USD_CALL, attempts=1 + int(short)),
-        )
-    before = read_capacity_snapshot(project, settings.ledger).used
-    assert (
-        ledger.rewrite_check_fits(budget, "this-job", None, check, 1, count_attempts=0) is not short
-    )
-    assert read_capacity_snapshot(project, settings.ledger).used == before
-    if short:
-        with pytest.raises(ClaudeBudgetExhaustedError):
-            ledger.reserve_escalation("next", "b" * 64, "merged_vlm", "this-job", budget, check)
-    else:
-        ledger.reserve_escalation("next", "b" * 64, "merged_vlm", "this-job", budget, check)
-    assert read_capacity_snapshot(project, settings.ledger).used == before + (0 if short else 2)
-
-
-def test_rewrite_preview_refuses_at_api_error_stop(tmp_path: Path) -> None:
-    raw = expanded_raw(enabled=("merged_vlm",), errors=1)
-    settings = ClaudeSettings.model_validate(raw)
-    budget = settings.escalation.budget
-    ledger = ClaudeCallLedger(paths(tmp_path), settings.ledger)
-    assert ledger.rewrite_check_fits(budget, "next-job", None, USD_CALL, 1, count_attempts=0)
-    failed = ledger.reserve_escalation(
-        "failed", "a" * 64, "merged_vlm", "prior-job", budget, USD_CALL
-    )
-    ledger.dispatch(failed)
-    ledger.settle(failed, "api_error", {"escalation_trigger": "per_request"})
-    before = rows(ledger)
-    assert ledger.escalation_counts()["api_errors_24h"] == budget.max_api_errors == 1
-    assert not ledger.rewrite_check_fits(budget, "next-job", None, USD_CALL, 1, count_attempts=0)
-    with pytest.raises(ClaudeBudgetExhaustedError):
-        ledger.reserve_escalation("next", "b" * 64, "merged_vlm", "next-job", budget, USD_CALL)
-    assert rows(ledger) == before
-
-
 def test_named_rewrite_preview_refuses_count_attempts_without_a_named_partition(
     tmp_path: Path,
 ) -> None:
-    settings = ClaudeSettings.model_validate(expanded_raw(enabled=("merged_vlm",)))
+    settings = ClaudeSettings.model_validate(expanded_raw(enabled=("sam_concept",)))
     ledger = ClaudeCallLedger(paths(tmp_path), settings.ledger)
     budget = settings.escalation.budget
     assert ledger.rewrite_check_fits(budget, "job", None, USD_CALL, 1, count_attempts=0)
@@ -1025,118 +900,3 @@ def test_local_edit_check_mode_uses_no_paid_ledger(
     assert len(run.transport.text_calls) == expected
     assert (evidence.check_calls or 0) == expected
     assert not list(tmp_path.glob("runs/**/*.sqlite3"))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("provider_id", ["claude", "gemini"])
-@pytest.mark.parametrize(
-    ("check_mode", "short"),
-    [
-        ("structured_only", False),
-        ("structured_then_vlm", False),
-        ("structured_then_vlm", True),
-    ],
-    ids=["structured", "exact", "one-short"],
-)
-async def test_paid_edit_check_mode_projects_the_calls_it_books(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    provider_id: str,
-    check_mode: str,
-    short: bool,
-) -> None:
-    run = Run(tmp_path)
-    planning = run.invocation.planning
-    plan = await run.step.plan(planning)
-    ledger = plan.planning.ledger
-
-    def answer(text: str) -> str:
-        payload = json.loads(text)
-        return (
-            run.judge(SimpleNamespace(user_text=text))
-            if "original_requirements" in payload
-            else extraction(PHO)
-        )
-
-    if provider_id == "gemini":
-        rig = make_edit_rig(
-            tmp_path,
-            Responder(lambda request: response(answer(request_text(request)))),
-            digests=(ledger.original_prompt_sha256,),
-            key=None,
-            **{"window.max_window_calls": 2 - int(short)},
-        )
-        dummy = DummySecretLoader()
-        monkeypatch.setattr(SpyLoader, "load", lambda _loader, path: dummy.load(path))
-        provider = rig.provider(EDIT_PLANNER_STAGE, EDIT_PLANNER_CALL_PREFIX)
-        route = GeminiMergedPrimary(provider, repair_attempts=0, max_check_input_bytes=60_000)
-        updates = {**FAST, **ARM}
-        trigger = PRIMARY_VLM_ROUTE_TRIGGER
-
-        def booked() -> tuple[int, int]:
-            return len(rig.rows()), len(rig.calls)
-    else:
-
-        class ScriptedClaude(FakeClient):
-            async def create(self, **kwargs):
-                self.calls.append(kwargs)
-                return message(answer(kwargs["messages"][0]["content"][-1]["text"]))
-
-        raw = expanded_raw(enabled=("merged_vlm",), planner=10)
-        raw["escalation"]["budget"]["max_calls_per_job"] = 2 - int(short)
-        route, _, call_ledger, fake = stack(
-            tmp_path, ScriptedClaude(), configured=ClaudeSettings.model_validate(raw)
-        )
-        updates = FAST
-        trigger = "per_request"
-
-        def booked() -> tuple[int, int]:
-            return len(rows(call_ledger)), len(fake.calls)
-
-    service = MergedVlmService(
-        transport=run.transport,
-        escalation=route,
-        settings=merged_settings(candidate_check=check_mode, **updates),
-        planning=fast_planning(),
-        order_check=None,
-        attesting_providers=(provider_id,),
-    )
-    step = MergedEditPlanner(
-        service=service,
-        target=TARGET,
-        leak_min_span_bytes=LEAK_SPAN,
-        candidate_check=check_mode,
-    )
-    rewrite = step.rewrite(
-        plan,
-        ledger,
-        original_text=planning.original_prompt.raw_content,
-        original_format=PromptFormat.NATURAL_LANGUAGE,
-        policy=CorrectionPolicy(preservation_mode="pixel_exact", max_extra_vlm_calls=0),
-    )
-    if check_mode == "structured_then_vlm":
-        pending = rewrite.pending
-        assert pending is not None
-        context = MergedCheckContext(
-            route.descriptor,
-            "gate-job",
-            "edit-job",
-            "edit",
-            pending.original_prompt_sha256,
-            True,
-            trigger,
-        )
-        rewrite = replace(rewrite, pending=replace(pending, check_context=context))
-    else:
-        assert rewrite.pending is None
-    assert booked() == (0, 0)
-    with reading_job(planning.original_prompt.raw_content, allow_cloud=True):
-        checked = await step.check_rewrite(rewrite, ledger, job_id="gate-job")
-    expected = 0 if short or check_mode == "structured_only" else 2
-    assert (checked.evidence.check_calls or 0) == expected, checked.evidence
-    if short:
-        assert checked.evidence.reason == "candidate_check_budget_exhausted"
-    if expected:
-        assert checked.binding is not None
-    assert booked() == (expected, expected)
-    assert not run.transport.text_calls

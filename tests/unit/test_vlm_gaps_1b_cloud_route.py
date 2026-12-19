@@ -87,13 +87,13 @@ def test_the_production_sam_reader_of_a_cloud_provider_uses_the_cloud_client_and
     assert "provider_id" in sam_translator_identity(settings)
 
 
-def test_the_production_sam_reader_of_the_local_provider_uses_the_verification_vlm(
+def test_the_production_sam_reader_of_the_local_provider_uses_the_bound_translator(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     composed: list[Any] = []
 
-    def local_context(resolved: Any) -> Any:
-        composed.append(resolved)
+    def local_context(resolved: Any, *, role: str) -> Any:
+        composed.append((resolved, role))
         return SENTINEL_CLIENT
 
     def refuse_cloud(_resolved: Any) -> Any:
@@ -108,7 +108,7 @@ def test_the_production_sam_reader_of_the_local_provider_uses_the_verification_v
 
     reader = production_module._member_reader(resolved, "sam")
 
-    assert composed == [resolved] and reader._concept_client is SENTINEL_CLIENT
+    assert composed == [(resolved, "sam_concept")] and reader._concept_client is SENTINEL_CLIENT
 
 
 def test_the_production_sam_reader_refuses_a_missing_concept_provider() -> None:
@@ -145,20 +145,20 @@ def test_the_qualification_cli_composes_the_cloud_client_only_with_a_call_ceilin
     assert seen == [(resolved, 7)]
 
 
-def test_the_qualification_cli_composes_the_local_verification_vlm(
+def test_the_qualification_cli_composes_the_bound_local_sam_translator(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     composed: list[Any] = []
 
-    def local_context(resolved: Any) -> Any:
-        composed.append(resolved)
+    def local_context(resolved: Any, *, role: str) -> Any:
+        composed.append((resolved, role))
         return SENTINEL_CLIENT
 
     monkeypatch.setattr(source_module, "counter_client_context", local_context)
     resolved = resolved_of(load(sam_raw(provider="local")))
 
     assert script._concept_client(resolved) is SENTINEL_CLIENT
-    assert composed == [resolved]
+    assert composed == [(resolved, "sam_concept")]
     with pytest.raises(ValueError, match="cloud concept provider only"):
         script._concept_client(resolved, 3)
 

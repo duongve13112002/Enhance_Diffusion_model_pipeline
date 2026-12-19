@@ -139,6 +139,7 @@ def test_the_pair_scope_follows_the_translator_not_the_other_way() -> None:
 
 
 def source_counter_raw(raw: dict[str, Any]) -> dict[str, Any]:
+    raw["vlm_role_backends"]["count_source"] = "local_vlm"
     raw["count_verification"]["relative_count"] = {
         "method": "cross_check",
         "source_counter": "vlm",

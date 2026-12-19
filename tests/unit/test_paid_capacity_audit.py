@@ -24,22 +24,21 @@ from image_correction import config, correction_http_client, generation_http_cli
 from image_correction.claude_arm_manifest import manifest_document, named_primary_manifest_document
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_capabilities import load_capabilities
-from image_correction.claude_merged_escalation import ClaudeMergedEscalation
 from image_correction.claude_settings import ArmLimits, ClaudeSettings
 from image_correction.claude_usd_budget import ClaudeUsdCall, price_for, worst_case_cost
 from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
 from image_correction.image_generation import MAX_CANDIDATES_PER_JOB, GenerationError
-from image_correction.merged_vlm_service import MergedCheckContext
 from image_correction.test_ui.paid_gate import PaidGate, PaidGateRefusedError, WindowReading
 from image_correction.test_ui.paid_surfaces import runtime_paid_providers
 from image_correction.test_ui.runs import RunManager, RunRefusedError
 from image_correction.test_ui.settings import ProfileSettings
 from image_correction.vast_flow_profile import merge_overlay
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.vlm_backend_profiles import bind_role_to_cloud, bind_used_roles
 from tests.unit.claude_fixtures import paths, unrestricted_usd
 from tests.unit.test_claude_arm_config import arm_block, overlaid, primary_check_profile
 from tests.unit.test_claude_arm_ledger import admission, reserve
-from tests.unit.test_claude_merged_escalation import JOB, rows, stack
+from tests.unit.test_claude_merged_escalation import rows
 from tests.unit.test_claude_window_escalation import _named_sam_manifest, expanded_raw
 from tests.unit.test_demo_overlay_655 import _flow
 from tests.unit.test_generation_count_reseed import RESEED
@@ -58,41 +57,6 @@ ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "configs" / "overlays"
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("named", [False, True], ids=["legacy-control", "named"])
-async def test_aud025_rewrite_preflight_reads_funded_window_without_booking(
-    tmp_path: Path, named: bool
-) -> None:
-    raw = expanded_raw(enabled=("merged_vlm",))
-    raw["escalation"]["budget"]["usd"] = unrestricted_usd(raw["escalation"]["budget"]["usd"])
-    if not named:
-        raw["ledger"].pop("reader_window")
-        raw["ledger"].pop("named_escalation_role_limits")
-    route, _, ledger, fake = stack(tmp_path, configured=ClaudeSettings.model_validate(raw))
-    context = MergedCheckContext(
-        route.descriptor, "job-ui", JOB, "edit", "a" * 64, True, "per_request"
-    )
-    before = rows(ledger)
-    try:
-        assert await route.check_capacity(context, 2) is True
-    finally:
-        assert rows(ledger) == before == []
-        assert fake.calls == []
-
-
-def test_aud025_loader_refuses_fallback_headroom_only_for_planning() -> None:
-    raw = _flow("r3-gen-8gb-correction")
-    for name in ("merged-concepts.example.yaml", "claude-merged-escalation.example.yaml"):
-        merge_overlay(raw, yaml.safe_load((EXAMPLES / name).read_text(encoding="utf-8")))
-    raw["merged_vlm"]["candidate_check"] = "structured_then_vlm"
-    raw["claude"] = expanded_raw(enabled=("merged_vlm",), planner=4)
-    raw["claude"]["escalation"]["triggers"]["per_request"]["repair_attempts"] = 1
-    RuntimeSettings.model_validate(raw)  # one plan, its repair and both edit checks need four calls
-    raw["claude"]["ledger"]["named_escalation_role_limits"]["merged_vlm"] = 2
-    with pytest.raises(ValidationError, match=r"merged_vlm|rewrite"):
-        RuntimeSettings.model_validate(raw)
-
-
 @pytest.fixture
 def named_sam_edit(tmp_path: Path) -> ResolvedRuntimeSettings:
     raw = expanded_raw(total=20, reader=10, planner=0, enabled=("sam_concept",))
@@ -101,7 +65,7 @@ def named_sam_edit(tmp_path: Path) -> ResolvedRuntimeSettings:
     edit["claude"] = claude.model_dump(mode="json")
     edit["count_verification"] = sam_raw()["count_verification"]
     edit["editor"]["gemini"]["enabled"] = False
-    settings = RuntimeSettings.model_validate(edit)
+    settings = RuntimeSettings.model_validate(bind_used_roles(edit))
     ClaudeCallLedger(project, claude.ledger)
     return ResolvedRuntimeSettings(settings, project, {}, {}, {})
 
@@ -531,6 +495,7 @@ def test_aud040_local_enhancer_reference_context_uses_rewrite_completion_bound()
 
 def test_aud040_gemini_reference_checks_use_the_selected_providers_image_limit() -> None:
     raw = enh_raw(generation_pipeline__enhancement__max_reference_images=4)
+    bind_role_to_cloud(raw, "prompt_enhancement", "gemini")
     gemini = raw["gemini_vlm"]
     assert gemini["send_images"] and gemini["images"]["max_images_per_call"] == 4
     RuntimeSettings.model_validate(raw)
@@ -544,30 +509,6 @@ def test_aud040_gemini_enhancement_still_requires_configured_vision() -> None:
     raw["vision"] = None
     with pytest.raises(ValidationError, match="requires an explicit vision profile"):
         RuntimeSettings.model_validate(raw)
-
-
-@pytest.mark.parametrize(
-    ("base", "concepts"),
-    [
-        ("dev.yaml", "merged-concepts.example.yaml"),
-        ("linux-h200.yaml", "merged-concepts.h200.example.yaml"),
-    ],
-)
-def test_published_merged_fallback_admits_only_a_sufficient_job_cap(
-    base: str, concepts: str
-) -> None:
-    raw = yaml.safe_load((ROOT / "configs" / base).read_text(encoding="utf-8"))
-    for name in (concepts, "claude-merged-escalation.example.yaml"):
-        merge_overlay(raw, yaml.safe_load((EXAMPLES / name).read_text(encoding="utf-8")))
-    loaded = RuntimeSettings.model_validate(raw)
-    assert loaded.claude is not None and loaded.claude.escalation.budget.max_calls_per_job == 4
-    raw["claude"]["escalation"]["budget"]["max_calls_per_job"] = 3
-    with pytest.raises(ValidationError) as refused:
-        RuntimeSettings.model_validate(raw)
-    assert refused.value.errors()[0]["msg"] == (
-        "Value error, Claude merged_vlm fallback limits cannot hold planning, "
-        "the rewrite check and configured follow-up calls"
-    )
 
 
 def _laptop_three_document() -> dict[str, Any]:
@@ -710,35 +651,3 @@ async def test_early_task_cancellation_releases_ui_hold_without_dispatch(tmp_pat
         assert ui.manager._gate.reserved_runs == 0
         assert ui.manager.view(run_id)["state"] == "cancelled"
         assert ui.backend.calls == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("role_ceiling", [1, 2, 3])
-async def test_named_rewrite_capacity_matches_role_boundary(
-    tmp_path: Path, role_ceiling: int
-) -> None:
-    raw = expanded_raw(enabled=("merged_vlm",), planner=role_ceiling)
-    raw["escalation"]["budget"]["usd"] = unrestricted_usd(raw["escalation"]["budget"]["usd"])
-    route, _, ledger, fake = stack(tmp_path, configured=ClaudeSettings.model_validate(raw))
-    context = MergedCheckContext(
-        route.descriptor, "job-ui", JOB, "edit", "a" * 64, True, "per_request"
-    )
-    assert await route.check_capacity(context, 2) is (role_ceiling >= 2)
-    assert rows(ledger) == [] and fake.calls == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("sam_ceiling", [1, 2])
-async def test_named_followup_uses_its_own_partition(tmp_path: Path, sam_ceiling: int) -> None:
-    raw = expanded_raw(planner=2, sam=sam_ceiling)
-    claude, _ = _named_sam_manifest(tmp_path, raw=raw)
-    route, _, ledger, fake = stack(tmp_path, configured=claude)
-    # Labelled planning double: SAM is a sibling obligation with no transport.
-    route = ClaudeMergedEscalation(
-        route._controller, role_followups=lambda *_: ({"sam_concept": 2}, 0)
-    )
-    context = MergedCheckContext(
-        route.descriptor, "job-ui", JOB, "edit", "a" * 64, True, "per_request"
-    )
-    assert await route.check_capacity(context, 2) is (sam_ceiling >= 2)
-    assert rows(ledger) == [] and fake.calls == []

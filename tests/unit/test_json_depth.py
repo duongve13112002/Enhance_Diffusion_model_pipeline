@@ -439,6 +439,8 @@ def test_closed_capability_inventory() -> None:
         "response.json()",
         "await request.json()",
         "import yaml; yaml.safe_load(data)",
+        "import yaml; yaml.compose(data)",
+        "from yaml import compose_all as compose_documents; compose_documents(data)",
         "@app.post('/x')\ndef endpoint(body: Model): pass",
         "@app.post('/x')\ndef endpoint(body: Annotated[Model, Body()]): pass",
     ],

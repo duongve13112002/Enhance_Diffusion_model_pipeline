@@ -43,7 +43,7 @@ class GeminiLedgerPlannerProvider:
         timeout_seconds: float | None = None,
     ) -> None:
         if position not in GEMINI_POSITION_ATTEMPTS:
-            raise ValueError("Gemini planner position must be primary or fallback")
+            raise ValueError("Gemini planner position must be primary")
         self._position = position
         if provider.descriptor.provider_kind is not PlannerProviderKind.GEMINI:
             raise ValueError("Gemini planner accounting requires a Flash-Lite provider")
@@ -59,9 +59,7 @@ class GeminiLedgerPlannerProvider:
     def _reservation_key(
         self, invocation: RequirementPlanningInvocation, attempt: PlannerAttemptKind
     ) -> str:
-        # The fallback key is the long-standing one; a primary reserves once per attempt.
-        if self._position == "fallback":
-            return f"{invocation.request_id}:requirement-planner-fallback"
+        # One reservation per attempt of the one planner backend.
         return f"{invocation.request_id}:requirement-planner-primary-{attempt.value}"
 
     async def complete(

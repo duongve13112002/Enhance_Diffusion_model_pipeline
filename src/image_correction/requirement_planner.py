@@ -1,4 +1,4 @@
-"""Provider-neutral Qwen-first requirement planning with one bounded fallback."""
+"""Provider-neutral requirement planning on the one backend the profile binds (decision 1011)."""
 
 from __future__ import annotations
 
@@ -536,29 +536,6 @@ class PlannerProvider(Protocol):
     ) -> PlannerProviderCompletion: ...
 
 
-class PlannerEscalation(Protocol):
-    """Decision 236 hook: one injected, budgeted Claude escalation for this service.
-
-    ``provider`` returns a Claude provider (FALLBACK, plus one REPAIR when
-    ``repair_attempts`` is 1) bound to the trigger label. The hook owns admission (cloud
-    policy, role switch, caps); the service owns when to ask.
-    """
-
-    @property
-    def per_request(self) -> bool: ...
-
-    @property
-    def repair_attempts(self) -> int: ...
-
-    async def window_route(self, job_id: str) -> Literal["failure_rate_window"] | None: ...
-
-    async def record_local(self, job_id: str, *, failed: bool) -> None: ...
-
-    def provider(
-        self, trigger: Literal["per_request", "failure_rate_window"]
-    ) -> PlannerProvider: ...
-
-
 class PlannerServiceDecision(StrEnum):
     COMPLETE = "complete"
     NEEDS_REVIEW = "needs_review"
@@ -610,21 +587,23 @@ class _PlanningAttempts(list[PlannerAttemptEvidence]):
 
 
 class RequirementPlannerService:
-    """Run the configured primary, its bounded retry or repair, then one eligible fallback."""
+    """Run the one planner backend and its bounded retry or repair (decision 1011).
+
+    ``primary`` is the provider of the backend ``vlm_role_backends.edit_planner`` binds. There is
+    no fallback and no escalation: a failing backend ends in a review ledger from the attempts
+    already made, and no second provider is ever called.
+    """
 
     def __init__(
         self,
         *,
         primary: PlannerProvider,
-        fallback: PlannerProvider | None = None,
-        fallback_enabled: bool,
         max_concurrency: int,
         max_queue_size: int,
         timeout_seconds: float,
         cleanup_timeout_seconds: float,
         max_response_bytes: int,
         include_source_image: bool,
-        escalation: PlannerEscalation | None = None,
         primary_repair_attempts: int,
         local_attempts: int,
         max_attempts: int,
@@ -688,41 +667,15 @@ class RequirementPlannerService:
                 raise ValueError(
                     "planner attempt cap is below the normal call, its repair and its fresh calls"
                 )
-        if escalation is not None and (
-            fallback_enabled or fallback is not None or not primary.descriptor.local_runtime
-        ):
-            # Four attempt slots: local normal, local retry, one escalation, one repair.
-            raise ValueError(
-                "cloud escalation needs a primary planner with the local_runtime capability "
-                "and no other fallback"
-            )
         if not (
             primary.descriptor.local_runtime
             or primary.descriptor.deployment_mode is PlannerDeploymentMode.CLOUD_HOSTED
         ):
             raise ValueError(
-                "the primary requirement planner must be a local-runtime or cloud-hosted planner"
+                "the requirement planner must be a local-runtime or cloud-hosted planner"
             )
         if not primary.descriptor.production_eligible:
-            raise ValueError("the primary requirement planner must be production eligible")
-        local_fallback = (
-            fallback is not None
-            and primary.descriptor.cloud_first
-            and fallback.descriptor.local_runtime
-        )
-        if (
-            fallback is not None
-            and not local_fallback
-            and fallback.descriptor.deployment_mode is not PlannerDeploymentMode.CLOUD_HOSTED
-        ):
-            raise ValueError(
-                "the production fallback must be a cloud-hosted planner "
-                "(or a local-runtime planner behind a cloud-first primary)"
-            )
-        if fallback is not None and not fallback.descriptor.production_eligible:
-            raise ValueError("the configured fallback must be production eligible")
-        if fallback_enabled and fallback is None:
-            raise ValueError("enabled fallback requires an injected provider")
+            raise ValueError("the requirement planner must be production eligible")
         if type(max_concurrency) is not int or max_concurrency < 1:
             raise ValueError("planner concurrency must be positive")
         if type(max_queue_size) is not int or max_queue_size < 0:
@@ -752,9 +705,6 @@ class RequirementPlannerService:
         self._primary_repair_attempts = primary_repair_attempts
         self._primary_fresh_attempts = primary_fresh_attempts
         self._max_attempts = max_attempts
-        self._fallback = fallback
-        self._fallback_enabled = fallback_enabled
-        self._escalation = escalation
         self._semaphore = asyncio.Semaphore(max_concurrency)
         self._max_admitted = max_concurrency + max_queue_size
         self._timeout_seconds = float(timeout_seconds)
@@ -810,7 +760,7 @@ class RequirementPlannerService:
         return self._primary
 
     async def plan(self, invocation: RequirementPlanningInvocation) -> RequirementPlanningResult:
-        """Build one ledger without allowing fallback on undeclared failure classes."""
+        """Build one ledger on the one planner backend; a failure never reaches another provider."""
 
         if not isinstance(invocation, RequirementPlanningInvocation):
             raise TypeError("invocation must be a RequirementPlanningInvocation")
@@ -818,8 +768,6 @@ class RequirementPlannerService:
         # show SOURCE never degrades to a text-only plan, and no slot or counter is touched.
         if self._include_source_image and invocation.source_image is None:
             raise PlannerSourceImageMissingError()
-        if self._escalation is not None and invocation.escalation_job_id is None:
-            raise ValueError("Claude escalation needs the job id that every role shares")
         with self._state_lock:
             if self._inflight >= self._max_admitted:
                 self._rejected += 1
@@ -871,10 +819,7 @@ class RequirementPlannerService:
                         message="The permitted repair did not resolve the declared operation.",
                     ),
                     decision=PlannerServiceDecision.NEEDS_REVIEW,
-                    fallback_used=any(
-                        item.provider_id != self._primary.descriptor.provider_id
-                        for item in attempts
-                    ),
+                    fallback_used=False,
                 )
             except TimeoutError:
                 ledger = _review_ledger(
@@ -1061,57 +1006,8 @@ class RequirementPlannerService:
                 work_deadline=work_deadline,
             )
 
-        # Decision 236: escalation only under the request's own cloud policy.
-        escalation = self._escalation if invocation.allow_cloud else None
-        # plan() refuses a missing job id whenever escalation is composed, so the
-        # request id only types the branch where no escalation runs.
-        job_id = invocation.escalation_job_id or invocation.request_id
-        window_trigger = None if escalation is None else await escalation.window_route(job_id)
-        escalated: RequirementLedger | None = None
-        if escalation is not None and window_trigger is not None:
-            provider = escalation.provider(window_trigger)
-            _, escalated, _, _ = await self._attempt(
-                provider=provider,
-                invocation=invocation,
-                attempt=PlannerAttemptKind.FALLBACK,
-                extraction_method=ExtractionMethod(provider.descriptor.provider_kind.value),
-                previous_content=None,
-                feedback=(),
-                attempts=attempts,
-                deadline=deadline,
-                work_deadline=work_deadline,
-                escalation_trigger=window_trigger,
-            )
-            if _trusted(escalated):
-                assert escalated is not None
-                return RequirementPlanningResult(
-                    ledger=escalated,
-                    decision=PlannerServiceDecision.COMPLETE,
-                    fallback_used=True,
-                )
-            if not self._attempt_allowed(attempts):
-                # The attempt cap is spent on the window-routed Claude call alone.
-                return RequirementPlanningResult(
-                    ledger=_review_ledger(
-                        structured if escalated is None else escalated,
-                        attempts=tuple(attempts),
-                        code="trusted_ledger_incomplete",
-                        message="The bounded planner sequence did not establish complete coverage.",
-                    ),
-                    decision=PlannerServiceDecision.NEEDS_REVIEW,
-                    fallback_used=False,
-                )
-            # Claude could not settle a window-routed job: run the normal local path.
-        # Trigger (a) replaces an untrusted complete local ledger, so keep looking.
-        per_request = escalation is not None and window_trigger is None and escalation.per_request
-
         def accept_local(candidate: RequirementLedger | None) -> bool:
-            return (
-                candidate is not None
-                and candidate.status is LedgerStatus.COMPLETE
-                and (_trusted(candidate) or not per_request)
-                and (escalated is None or not escalated.unbound_text_items)
-            )
+            return candidate is not None and candidate.status is LedgerStatus.COMPLETE
 
         outcome, ledger, previous_content, feedback = await self._attempt(
             provider=self._primary,
@@ -1185,8 +1081,6 @@ class RequirementPlannerService:
                 )
         if accept_local(ledger):
             assert ledger is not None
-            if escalation is not None and window_trigger is None:
-                await escalation.record_local(job_id, failed=not _trusted(ledger))
             return RequirementPlanningResult(
                 ledger=ledger,
                 decision=PlannerServiceDecision.COMPLETE,
@@ -1227,8 +1121,6 @@ class RequirementPlannerService:
                     )
             if accept_local(ledger):
                 assert ledger is not None
-                if escalation is not None and window_trigger is None:
-                    await escalation.record_local(job_id, failed=not _trusted(ledger))
                 return RequirementPlanningResult(
                     ledger=ledger,
                     decision=PlannerServiceDecision.COMPLETE,
@@ -1237,137 +1129,9 @@ class RequirementPlannerService:
 
         if (issue := operation_issue_from_attempts(attempts)) is not None:
             raise _OperationPlanningStoppedError(issue)
-        fallback_used = False
-        # The bounded local attempt (one call plus at most one retry) failed. Only an
-        # allowlisted model failure enters the window or escalates; a refusal, a rate
-        # limit or a setup failure records nothing, as in verification (F5).
-        model_failure = outcome in _ESCALATION_TRIGGER_OUTCOMES or ledger is not None
-        if escalation is not None and window_trigger is None and model_failure:
-            await escalation.record_local(job_id, failed=True)
-            if (
-                per_request
-                and asyncio.get_running_loop().time() < work_deadline
-                and self._attempt_allowed(attempts)
-            ):
-                fallback_used = True
-                provider = escalation.provider("per_request")
-                (
-                    escalated_outcome,
-                    escalated,
-                    escalated_content,
-                    escalated_feedback,
-                ) = await self._attempt(
-                    provider=provider,
-                    invocation=invocation,
-                    attempt=PlannerAttemptKind.FALLBACK,
-                    extraction_method=ExtractionMethod(provider.descriptor.provider_kind.value),
-                    previous_content=None,
-                    feedback=(),
-                    attempts=attempts,
-                    deadline=deadline,
-                    work_deadline=work_deadline,
-                    escalation_trigger="per_request",
-                )
-                if _repair_lineage_held(escalated):
-                    return RequirementPlanningResult(
-                        ledger=escalated,
-                        decision=PlannerServiceDecision.NEEDS_REVIEW,
-                        fallback_used=True,
-                    )
-                if (
-                    escalated_content is not None
-                    and (
-                        escalated_outcome in _QWEN_REPAIR_OUTCOMES
-                        or (escalated is not None and not _trusted(escalated))
-                    )
-                    and escalation.repair_attempts >= 1
-                    and asyncio.get_running_loop().time() < work_deadline
-                    and self._attempt_allowed(attempts)
-                ):
-                    # Decision 296b: one strict repair of a readable but untrusted Claude
-                    # reply, a distinct ledger call under the same job and day caps. `_attempt`
-                    # holds it to the first reply (R-246); a refused or unreadable repair
-                    # leaves the first escalated ledger standing.
-                    _, repaired, _, _ = await self._attempt(
-                        provider=provider,
-                        invocation=invocation,
-                        attempt=PlannerAttemptKind.REPAIR,
-                        extraction_method=ExtractionMethod(provider.descriptor.provider_kind.value),
-                        previous_content=escalated_content,
-                        feedback=escalated_feedback,
-                        attempts=attempts,
-                        deadline=deadline,
-                        work_deadline=work_deadline,
-                        escalation_trigger="per_request",
-                    )
-                    if repaired is None and escalated is not None:
-                        escalated = _with_attempts(escalated, tuple(attempts))
-                    elif repaired is not None:
-                        escalated = _select_repair_ledger(escalated, repaired, tuple(attempts))
-                    if _repair_lineage_held(escalated):
-                        return RequirementPlanningResult(
-                            ledger=escalated,
-                            decision=PlannerServiceDecision.NEEDS_REVIEW,
-                            fallback_used=True,
-                        )
-                # The same completeness rule as any local result; consumers still
-                # apply the trusted-coverage test, so schema validity never passes.
-                if escalated is not None and escalated.status is LedgerStatus.COMPLETE:
-                    return RequirementPlanningResult(
-                        ledger=escalated,
-                        decision=PlannerServiceDecision.COMPLETE,
-                        fallback_used=True,
-                    )
-                if ledger is not None and ledger.status is LedgerStatus.COMPLETE:
-                    # Claude failed; the untrusted local ledger stands, as without
-                    # escalation, now bound to every attempt including Claude's.
-                    return RequirementPlanningResult(
-                        ledger=_with_attempts(ledger, tuple(attempts)),
-                        decision=PlannerServiceDecision.COMPLETE,
-                        fallback_used=True,
-                    )
-        if escalated is not None and escalated.unbound_text_items:
-            return RequirementPlanningResult(
-                ledger=_review_ledger(
-                    escalated,
-                    attempts=tuple(attempts),
-                    code="trusted_ledger_incomplete",
-                    message="The bounded planner sequence did not establish complete coverage.",
-                ),
-                decision=PlannerServiceDecision.NEEDS_REVIEW,
-                fallback_used=True,
-            )
-        if ledger is None and escalated is not None:
-            ledger = escalated
-        if (
-            outcome in _FALLBACK_TRIGGER_OUTCOMES
-            and invocation.allow_cloud
-            and self._fallback_enabled
-            and self._fallback is not None
-            and asyncio.get_running_loop().time() < work_deadline
-            and self._attempt_allowed(attempts)
-        ):
-            fallback_used = True
-            _, fallback_ledger, _, _ = await self._attempt(
-                provider=self._fallback,
-                invocation=invocation,
-                attempt=PlannerAttemptKind.FALLBACK,
-                extraction_method=ExtractionMethod(self._fallback.descriptor.provider_kind.value),
-                previous_content=None,
-                feedback=(),
-                attempts=attempts,
-                deadline=deadline,
-                work_deadline=work_deadline,
-            )
-            if fallback_ledger is not None:
-                ledger = fallback_ledger
-            if ledger is not None and ledger.status is LedgerStatus.COMPLETE:
-                return RequirementPlanningResult(
-                    ledger=ledger,
-                    decision=PlannerServiceDecision.COMPLETE,
-                    fallback_used=True,
-                )
-
+        # The one backend's bounded attempts (one call plus at most one retry or repair) failed:
+        # the sequence ends in review from the attempts already made. No other provider is asked
+        # (decision 1011).
         base = structured if ledger is None else ledger
         final = _review_ledger(
             base,
@@ -1378,7 +1142,7 @@ class RequirementPlannerService:
         return RequirementPlanningResult(
             ledger=final,
             decision=PlannerServiceDecision.NEEDS_REVIEW,
-            fallback_used=fallback_used,
+            fallback_used=False,
         )
 
     async def _plan_cloud_first(
@@ -1390,68 +1154,16 @@ class RequirementPlannerService:
         deadline: float,
         work_deadline: float,
     ) -> RequirementPlanningResult:
-        """Run a cloud-first primary (decision 319(4)), then the local planner if one follows.
+        """Run a cloud-first planner backend (decision 319(4)); it is the only provider asked.
 
-        A cloud primary runs only for a request that allows the cloud. Without that
-        permission no cloud attempt is made or recorded: the local member takes over, or the
-        sequence ends in review. After a cloud failure the local member runs only for
-        the same outcomes that send a local primary to a fallback; a refusal or a rate
-        limit never moves the job to another model.
+        A cloud planner runs only for a request that allows the cloud. Without that
+        permission no cloud attempt is made or recorded and the sequence ends in review
+        (decision 1011: there is no local member to take over). After a failure the sequence
+        also ends in review; a refusal or a rate limit never moves the job to another model.
         """
 
-        local = self._fallback if self._fallback_enabled else None
         ledger: RequirementLedger | None = None
-        outcome: PlannerAttemptOutcome | None = None
-        if invocation.allow_cloud:
-            outcome, ledger, content, feedback = await self._attempt(
-                provider=self._primary,
-                invocation=invocation,
-                attempt=PlannerAttemptKind.NORMAL,
-                extraction_method=ExtractionMethod(self._primary.descriptor.provider_kind.value),
-                previous_content=None,
-                feedback=(),
-                attempts=attempts,
-                deadline=deadline,
-                work_deadline=work_deadline,
-            )
-            if _repair_lineage_held(ledger):
-                return RequirementPlanningResult(
-                    ledger=ledger, decision=PlannerServiceDecision.NEEDS_REVIEW, fallback_used=False
-                )
-            if self._primary_repair_due(outcome, ledger, content, attempts):
-                repair_outcome, repaired, _, _ = await self._attempt(
-                    provider=self._primary,
-                    invocation=invocation,
-                    attempt=PlannerAttemptKind.REPAIR,
-                    extraction_method=ExtractionMethod(
-                        self._primary.descriptor.provider_kind.value
-                    ),
-                    previous_content=content,
-                    feedback=feedback,
-                    attempts=attempts,
-                    deadline=deadline,
-                    work_deadline=work_deadline,
-                )
-                if repaired is not None:
-                    outcome = repair_outcome
-                    ledger = _select_repair_ledger(ledger, repaired, tuple(attempts))
-                elif ledger is not None:
-                    ledger = _with_attempts(ledger, tuple(attempts))
-                if _repair_lineage_held(ledger):
-                    return RequirementPlanningResult(
-                        ledger=ledger,
-                        decision=PlannerServiceDecision.NEEDS_REVIEW,
-                        fallback_used=False,
-                    )
-            if ledger is not None and ledger.status is LedgerStatus.COMPLETE:
-                return RequirementPlanningResult(
-                    ledger=ledger,
-                    decision=PlannerServiceDecision.COMPLETE,
-                    fallback_used=False,
-                )
-            if outcome not in _FALLBACK_TRIGGER_OUTCOMES:
-                local = None
-        elif local is None:
+        if not invocation.allow_cloud:
             return RequirementPlanningResult(
                 ledger=_review_ledger(
                     structured,
@@ -1462,46 +1174,49 @@ class RequirementPlannerService:
                 decision=PlannerServiceDecision.NEEDS_REVIEW,
                 fallback_used=False,
             )
-        fallback_used = False
-        if local is not None and asyncio.get_running_loop().time() < work_deadline:
-            fallback_used = invocation.allow_cloud
-            kind = PlannerAttemptKind.NORMAL
-            previous: str | None = None
-            local_feedback: tuple[PlannerIssue, ...] = ()
-            for _call in range(self._local_attempts):
-                if not self._attempt_allowed(attempts):
-                    break
-                local_outcome, local_ledger, previous_content, issues = await self._attempt(
-                    provider=local,
-                    invocation=invocation,
-                    attempt=kind,
-                    extraction_method=ExtractionMethod(local.descriptor.provider_kind.value),
-                    previous_content=previous,
-                    feedback=local_feedback,
-                    attempts=attempts,
-                    deadline=deadline,
-                    work_deadline=work_deadline,
+        outcome, ledger, content, feedback = await self._attempt(
+            provider=self._primary,
+            invocation=invocation,
+            attempt=PlannerAttemptKind.NORMAL,
+            extraction_method=ExtractionMethod(self._primary.descriptor.provider_kind.value),
+            previous_content=None,
+            feedback=(),
+            attempts=attempts,
+            deadline=deadline,
+            work_deadline=work_deadline,
+        )
+        if _repair_lineage_held(ledger):
+            return RequirementPlanningResult(
+                ledger=ledger, decision=PlannerServiceDecision.NEEDS_REVIEW, fallback_used=False
+            )
+        if self._primary_repair_due(outcome, ledger, content, attempts):
+            _, repaired, _, _ = await self._attempt(
+                provider=self._primary,
+                invocation=invocation,
+                attempt=PlannerAttemptKind.REPAIR,
+                extraction_method=ExtractionMethod(self._primary.descriptor.provider_kind.value),
+                previous_content=content,
+                feedback=feedback,
+                attempts=attempts,
+                deadline=deadline,
+                work_deadline=work_deadline,
+            )
+            if repaired is not None:
+                ledger = _select_repair_ledger(ledger, repaired, tuple(attempts))
+            elif ledger is not None:
+                ledger = _with_attempts(ledger, tuple(attempts))
+            if _repair_lineage_held(ledger):
+                return RequirementPlanningResult(
+                    ledger=ledger,
+                    decision=PlannerServiceDecision.NEEDS_REVIEW,
+                    fallback_used=False,
                 )
-                if local_ledger is not None:
-                    ledger = local_ledger
-                    if _repair_lineage_held(ledger):
-                        return RequirementPlanningResult(
-                            ledger=ledger,
-                            decision=PlannerServiceDecision.NEEDS_REVIEW,
-                            fallback_used=fallback_used,
-                        )
-                if ledger is not None and ledger.status is LedgerStatus.COMPLETE:
-                    return RequirementPlanningResult(
-                        ledger=ledger,
-                        decision=PlannerServiceDecision.COMPLETE,
-                        fallback_used=fallback_used,
-                    )
-                if local_outcome not in _QWEN_RETRY_OUTCOMES:
-                    break
-                repairable = previous_content is not None and local_outcome in _QWEN_REPAIR_OUTCOMES
-                kind = PlannerAttemptKind.REPAIR if repairable else PlannerAttemptKind.REEVALUATION
-                previous = previous_content if repairable else None
-                local_feedback = issues if repairable else ()
+        if ledger is not None and ledger.status is LedgerStatus.COMPLETE:
+            return RequirementPlanningResult(
+                ledger=ledger,
+                decision=PlannerServiceDecision.COMPLETE,
+                fallback_used=False,
+            )
         return RequirementPlanningResult(
             ledger=_review_ledger(
                 structured if ledger is None else ledger,
@@ -1510,7 +1225,7 @@ class RequirementPlannerService:
                 message="The bounded planner sequence did not establish complete coverage.",
             ),
             decision=PlannerServiceDecision.NEEDS_REVIEW,
-            fallback_used=fallback_used,
+            fallback_used=False,
         )
 
     async def _order_check(
@@ -1608,7 +1323,7 @@ class RequirementPlannerService:
             skip_reason = negative_scopes.repair_skip_reason
             if skip_reason is not None:
                 record_repair_skip(attempts, skip_reason)
-                raise _RepairSkippedError(skip_reason, fallback_used=provider is not self._primary)
+                raise _RepairSkippedError(skip_reason, fallback_used=False)
         repair_baseline = None if negative_scopes is None else negative_scopes.repair_evidence
         # Every evidence record of an escalated attempt carries its trigger label.
         if asyncio.get_running_loop().time() >= work_deadline:
@@ -2156,12 +1871,12 @@ _QWEN_REPAIR_OUTCOMES = frozenset(
         PlannerAttemptOutcome.INCOMPLETE_COVERAGE,
     }
 )
-_FALLBACK_TRIGGER_OUTCOMES = _QWEN_RETRY_OUTCOMES
 # Review code of a request that may not use the cloud when a cloud planner stands alone.
 PLANNER_CLOUD_NOT_PERMITTED_CODE = "planner_cloud_not_permitted"
 # Decision 236 trigger (a) allowlist: response, schema and coverage failures of the
 # bounded local attempt (an untrusted complete ledger also escalates). A refusal or a
-# rate limit never escalates to another model.
+# rate limit never escalates to another model. The planner no longer escalates (decision
+# 1011); the merged step's escalation (T4) still reads this one allowlist.
 _ESCALATION_TRIGGER_OUTCOMES = frozenset(
     {
         *_QWEN_RETRY_OUTCOMES,

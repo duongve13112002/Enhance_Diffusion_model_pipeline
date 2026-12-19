@@ -1309,10 +1309,7 @@ def _ok_profile() -> SimpleNamespace:
             },
             route_data_boundary=lambda _route_id: "project_operated",
         ),
-        requirement_planner=SimpleNamespace(
-            gemini_fallback=SimpleNamespace(enabled=False),
-            chain=(SimpleNamespace(member="local_vlm"),),
-        ),
+        requirement_planner=SimpleNamespace(planner_provider_id="local"),
         verification=SimpleNamespace(provider_id="local"),
     )
 
@@ -1365,15 +1362,8 @@ BREAKS: dict[str, tuple[str, Any]] = {
     "third-party route": ("editor.route_data_boundary", lambda _id: "third_party"),
     "unknown boundary": ("editor.route_data_boundary", lambda _id: "elsewhere"),
     "unreadable boundary": ("editor.route_data_boundary", _boundary_error),
-    "gemini planner fallback": (
-        "requirement_planner.gemini_fallback",
-        SimpleNamespace(enabled=True),
-    ),
-    "gemini planner member": (
-        "requirement_planner.chain",
-        (SimpleNamespace(member="local_vlm"), SimpleNamespace(member="gemini")),
-    ),
-    "unknown planner member": ("requirement_planner.chain", (SimpleNamespace(member="other"),)),
+    "gemini planner backend": ("requirement_planner.planner_provider_id", "gemini"),
+    "unknown planner backend": ("requirement_planner.planner_provider_id", "other"),
     "foreign verifier": ("verification.provider_id", "gemini"),
     "editor missing": ("editor", KeyError),
     "escalation missing": ("claude.escalation", KeyError),
@@ -1395,10 +1385,6 @@ def test_the_double_profile_passes_and_a_disabled_hosted_surface_is_ignored() ->
         ("editor.gemini", SimpleNamespace(enabled=False)),
         ("vlm_diagnostic", SimpleNamespace(enabled=False)),
         ("editor.route_data_boundary", lambda _id: "self_hosted"),
-        (
-            "requirement_planner.chain",
-            (SimpleNamespace(member="local_vlm"), SimpleNamespace(member="claude_escalation")),
-        ),
         ("requirement_planner", None),
     ):
         assert drv.edit_cloud_permitted(_set(_ok_profile(), path, value)), path

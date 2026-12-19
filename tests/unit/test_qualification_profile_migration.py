@@ -65,7 +65,10 @@ def test_approved_queue_leaves_alone_change_each_bound_profile_and_composition(t
             retired = yaml.safe_load(old)
             concepts = retired["merged_vlm"].pop("concepts")
             assert concepts == COMPOSITION_RESTORE["witness"]["dev"], name
-            assert retired == yaml.safe_load(data), name
+            # Decision 1011 (T3) added the merged_vlm role binding block to the current file.
+            current_doc = yaml.safe_load(data)
+            assert current_doc.pop("vlm_role_backends") == {"merged_vlm": "local_vlm"}, name
+            assert retired == current_doc, name
             assert hashlib.sha256(data).hexdigest() != previous, name
         else:
             historical = data

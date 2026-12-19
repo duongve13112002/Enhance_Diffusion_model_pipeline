@@ -22,9 +22,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def planner_raw() -> dict[str, Any]:
-    return copy.deepcopy(
+    # Decision 1011: the committed block omits ``planner_provider_id`` (it compiles from
+    # ``vlm_role_backends.edit_planner``); a standalone planner block states it.
+    block = copy.deepcopy(
         yaml.safe_load((ROOT / "configs/dev.yaml").read_text("utf-8"))["requirement_planner"]
     )
+    block["planner_provider_id"] = "local"
+    return block
 
 
 def test_every_shipped_profile_commits_the_check_off() -> None:
@@ -95,11 +99,20 @@ def test_cross_check_needs_a_check_timeout_inside_the_planner_deadline() -> None
 def test_cross_check_is_refused_for_a_gemini_primary_planner() -> None:
     raw = planner_raw()
     raw["edit_fold_check"] = {"mode": "cross_check", "timeout_seconds": 5.0}
-    raw["chain"] = [{"member": "gemini"}, {"member": "local_vlm", "attempts": 2}]
-    raw["gemini_fallback"]["enabled"] = True
+    raw["planner_provider_id"] = "gemini"
+    raw["local_attempts"] = None
+    raw["gemini_planner"] = {
+        "model": "gemini-3.1-flash-lite",
+        "transport_retries": 0,
+        "repair_attempts": 0,
+        "sampling_temperature": None,
+        "response_format_mode": "provider_json_schema",
+        "max_output_tokens": 8192,
+        "trust_env": False,
+    }
     with pytest.raises(ValidationError, match="cannot answer the order check"):
         RequirementPlannerSettings.model_validate(raw)
-    # The same chain with the check off is not refused for that reason.
+    # The same backend with the check off is not refused for that reason.
     raw["edit_fold_check"] = {"mode": "off", "timeout_seconds": 5.0}
     try:
         RequirementPlannerSettings.model_validate(raw)

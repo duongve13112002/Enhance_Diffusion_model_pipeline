@@ -31,6 +31,7 @@ from tests.config_factories import (
     generation_deadlines_payload,
     generation_store_payload,
 )
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_claude_escalation import overlaid
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -461,7 +462,8 @@ def _enabled_payload() -> dict[str, Any]:
     payload["generation_pipeline"]["enabled"] = True
     client = payload["generation_pipeline"]["generators"]["flux2-klein"]["client"]
     client["request"]["mode"] = "qualification"
-    return payload
+    # Decision 1011: an enabled pipeline uses the generation_verifier role (test-only binding).
+    return bind_used_roles(payload)
 
 
 def test_enabling_the_pipeline_is_accepted_only_with_the_planner_and_a_qwen_verifier() -> None:
@@ -487,27 +489,18 @@ def _escalated_payload(**roles: bool) -> dict[str, Any]:
     pipeline["generators"]["flux2-klein"]["client"]["request"]["mode"] = "qualification"
     switches = payload["claude"]["escalation"]["roles"]
     for role, enabled in roles.items():
-        switches[role]["enabled"] = enabled
+        # The retired role key itself: decision 1011 refuses it at load.
+        switches[role] = {"enabled": enabled}
     return payload
 
 
-def test_an_enabled_pipeline_loads_with_claude_verification_escalation() -> None:
-    loaded = RuntimeSettings.model_validate(_escalated_payload(verification=True))
-    assert loaded.generation_pipeline is not None and loaded.generation_pipeline.enabled
-    assert loaded.claude is not None and loaded.claude.escalation.allows("verification")
-
-
-def test_generation_escalation_needs_the_observation_first_protocol_precisely() -> None:
-    payload = _escalated_payload(verification=True)
-    payload["verification"]["protocol"] = "full_payload_v06"
-    with pytest.raises(ValidationError, match="generation_verification_escalation_protocol"):
-        RuntimeSettings.model_validate(payload)
-    # The refusal needs the verification role on; without it the protocol is the profile's.
-    payload = _escalated_payload(verification=False)
-    payload["verification"]["protocol"] = "full_payload_v06"
-    assert RuntimeSettings.model_validate(payload).generation_pipeline.enabled
-    # With the pipeline off, correction keeps its own verification escalation.
-    payload = _escalated_payload(verification=True)
-    payload["generation_pipeline"]["enabled"] = False
-    payload["verification"]["protocol"] = "full_payload_v06"
-    assert RuntimeSettings.model_validate(payload).claude.escalation.allows("verification")
+def test_an_enabled_pipeline_refuses_claude_verification_escalation() -> None:
+    # Decision 1011: the decision-248 verification escalation is a retired fallback, whatever the
+    # pipeline or the protocol; a Claude verifier is the bound generation_verifier backend.
+    for protocol in ("observation_first_v1", "full_payload_v06"):
+        for enabled in (True, False):
+            payload = _escalated_payload(verification=True)
+            payload["generation_pipeline"]["enabled"] = enabled
+            payload["verification"]["protocol"] = protocol
+            with pytest.raises(ValidationError, match="vlm_backend_fallback_refused"):
+                RuntimeSettings.model_validate(payload)

@@ -1,4 +1,4 @@
-"""Qwen-first provider ordering, fallback, safety, and concurrency tests."""
+"""Single-backend planner service (decision 1011): ordering, safety, and concurrency tests."""
 
 from __future__ import annotations
 
@@ -86,7 +86,7 @@ def descriptor(kind: PlannerProviderKind) -> PlannerProviderDescriptor:
             local_runtime=True,
         )
     return PlannerProviderDescriptor(
-        provider_id="gemini-fallback",
+        provider_id="gemini-planner",
         provider_kind=kind,
         model_id="gemini-3.1-flash-lite",
         deployment_mode=PlannerDeploymentMode.CLOUD_HOSTED,
@@ -168,10 +168,7 @@ class ScriptedProvider:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("repair", ["incomplete", "schema", "response", "deadline"])
-@pytest.mark.parametrize("fallback_mode", ["disabled", "failed", "incomplete"])
-async def test_incomplete_v5_rebuild_preserves_binding_provenance(
-    repair: str, fallback_mode: str
-) -> None:
+async def test_incomplete_v5_rebuild_preserves_binding_provenance(repair: str) -> None:
     from image_correction.requirement_ledger import RequirementLedger
 
     distant = "A scene with many distant hills and clouds"
@@ -201,14 +198,8 @@ async def test_incomplete_v5_rebuild_preserves_binding_provenance(
     }
     second = retry_outputs[repair]
     qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [reply, second])
-    fallback = ScriptedProvider(
-        PlannerProviderKind.GEMINI,
-        [reply if fallback_mode == "incomplete" else "invalid JSON"],
-    )
     service = make_requirement_planner_service(
         qwen=qwen,
-        fallback=fallback,
-        fallback_enabled=fallback_mode != "disabled",
         include_source_image=False,
         primary_repair_attempts=0,
         max_attempts=4,
@@ -224,8 +215,8 @@ async def test_incomplete_v5_rebuild_preserves_binding_provenance(
     assert attribute.binding_evidence == "explicit_no_inference"
     assert RequirementLedger.model_validate(result.ledger.model_dump(mode="json")) == result.ledger
     assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
-    assert len(fallback.calls) == int(result.fallback_used)
-    assert len(result.ledger.planner_attempts) == 2 + int(result.fallback_used)
+    assert result.fallback_used is False
+    assert len(result.ledger.planner_attempts) == 2
     assert service.snapshot().active == 0
 
 
@@ -268,14 +259,11 @@ def test_review_rebuild_preserves_legacy_upgrade_provenance() -> None:
 
 
 @pytest.mark.asyncio
-async def test_qwen_is_first_and_success_skips_repair_and_fallback() -> None:
+async def test_the_one_backend_succeeds_on_its_first_call_without_repair() -> None:
     qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [valid_payload()])
-    fallback = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
     service = make_requirement_planner_service(
         include_source_image=False,
         qwen=qwen,
-        fallback=fallback,
-        fallback_enabled=True,
         primary_repair_attempts=0,
         max_attempts=4,
     )
@@ -284,8 +272,24 @@ async def test_qwen_is_first_and_success_skips_repair_and_fallback() -> None:
 
     assert result.decision is PlannerServiceDecision.COMPLETE
     assert qwen.calls == [PlannerAttemptKind.NORMAL]
-    assert fallback.calls == []
     assert result.fallback_used is False
+
+
+def test_the_service_has_no_second_provider_parameter() -> None:
+    """Decision 1011: a fallback or escalation argument is not accepted at all."""
+
+    import inspect
+
+    from image_correction.requirement_planner import RequirementPlannerService
+
+    parameters = set(inspect.signature(RequirementPlannerService.__init__).parameters)
+    assert {"fallback", "fallback_enabled", "escalation"}.isdisjoint(parameters)
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [valid_payload()])
+    for retired in ("fallback", "fallback_enabled", "escalation"):
+        with pytest.raises(TypeError):
+            make_requirement_planner_service(
+                include_source_image=False, qwen=qwen, **{retired: None}
+            )
 
 
 @pytest.mark.asyncio
@@ -396,12 +400,9 @@ async def test_classifier_only_parallel_unreadable_replies_write_no_artifact(
     project_tmp: Path,
 ) -> None:
     qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["invalid"] * 4)
-    fallback = ScriptedProvider(PlannerProviderKind.GEMINI, ["invalid"] * 2)
     service = make_requirement_planner_service(
         include_source_image=False,
         qwen=qwen,
-        fallback=fallback,
-        fallback_enabled=True,
         primary_repair_attempts=0,
         max_attempts=4,
     )
@@ -415,15 +416,11 @@ async def test_classifier_only_parallel_unreadable_replies_write_no_artifact(
     assert tuple(project_tmp.iterdir()) == before
     assert qwen.calls.count(PlannerAttemptKind.NORMAL) == 2
     assert qwen.calls.count(PlannerAttemptKind.REPAIR) == 2
-    assert fallback.calls == [PlannerAttemptKind.FALLBACK] * 2
     assert all(result.decision is PlannerServiceDecision.NEEDS_REVIEW for result in results)
     for result in results:
-        first, repair, gemini = result.ledger.planner_attempts
+        first, repair = result.ledger.planner_attempts
         assert first.schema_error_category == repair.schema_error_category == "json_structure"
         assert repair.negative_repair_baseline == "absent"
-        assert gemini.attempt is PlannerAttemptKind.FALLBACK
-        assert gemini.outcome is PlannerAttemptOutcome.SCHEMA_FAILURE
-        assert gemini.schema_error_category is None
         assert all(not item.schema_error_codes for item in result.ledger.planner_attempts)
 
 
@@ -522,95 +519,23 @@ async def test_non_default_response_limit_rejects_oversized_qwen_content() -> No
 
 
 @pytest.mark.asyncio
-async def test_unbound_replies_repair_once_then_use_one_enabled_fallback() -> None:
+async def test_unbound_replies_repair_once_then_end_at_review_on_the_one_backend() -> None:
     qwen = ScriptedProvider(
         PlannerProviderKind.LOCAL,
         [valid_payload(bad_source=True), valid_payload(bad_source=True)],
     )
-    fallback = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
     service = make_requirement_planner_service(
         include_source_image=False,
         qwen=qwen,
-        fallback=fallback,
-        fallback_enabled=True,
         primary_repair_attempts=0,
         max_attempts=4,
     )
 
     result = await service.plan(invocation(allow_cloud=True))
-
-    assert result.decision is PlannerServiceDecision.COMPLETE
-    assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
-    assert fallback.calls == [PlannerAttemptKind.FALLBACK]
-    assert result.fallback_used
-    assert [item.provider_id for item in result.ledger.planner_attempts] == [
-        "qwen-requirement-planner",
-        "qwen-requirement-planner",
-        "gemini-fallback",
-    ]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("extra_location", ["root", "requirement"])
-async def test_fallback_content_with_extra_field_fails_at_local_ledger_boundary(
-    extra_location: str,
-) -> None:
-    qwen = ScriptedProvider(
-        PlannerProviderKind.LOCAL,
-        [valid_payload(bad_source=True), valid_payload(bad_source=True)],
-    )
-    output = json.loads(valid_payload())
-    if extra_location == "root":
-        output["unexpected_provider_field"] = "reject"
-    else:
-        output["requirements"][0]["unexpected_provider_field"] = "reject"
-    fallback = ScriptedProvider(
-        PlannerProviderKind.GEMINI,
-        [json.dumps(output)],
-    )
-    service = make_requirement_planner_service(
-        include_source_image=False,
-        qwen=qwen,
-        fallback=fallback,
-        fallback_enabled=True,
-        primary_repair_attempts=0,
-        max_attempts=4,
-    )
-
-    result = await service.plan(invocation(allow_cloud=True))
-
-    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
-    assert result.fallback_used is True
-    assert fallback.calls == [PlannerAttemptKind.FALLBACK]
-    assert [item.outcome for item in result.ledger.planner_attempts] == [
-        PlannerAttemptOutcome.INCOMPLETE_COVERAGE,
-        PlannerAttemptOutcome.INCOMPLETE_COVERAGE,
-        PlannerAttemptOutcome.SCHEMA_FAILURE,
-    ]
-
-
-@pytest.mark.asyncio
-async def test_request_without_cloud_consent_never_dispatches_enabled_fallback() -> None:
-    qwen = ScriptedProvider(
-        PlannerProviderKind.LOCAL,
-        [valid_payload(bad_source=True), valid_payload(bad_source=True)],
-    )
-    fallback = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
-    service = make_requirement_planner_service(
-        include_source_image=False,
-        qwen=qwen,
-        fallback=fallback,
-        fallback_enabled=True,
-        primary_repair_attempts=0,
-        max_attempts=4,
-    )
-
-    result = await service.plan(invocation(allow_cloud=False))
 
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
     assert result.fallback_used is False
     assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
-    assert fallback.calls == []
     assert [item.provider_id for item in result.ledger.planner_attempts] == [
         "qwen-requirement-planner",
         "qwen-requirement-planner",
@@ -622,10 +547,6 @@ async def test_request_without_cloud_consent_never_dispatches_enabled_fallback()
 async def test_request_consent_controls_durable_gemini_reservation(
     project_tmp: Path, allow_cloud: bool
 ) -> None:
-    qwen = ScriptedProvider(
-        PlannerProviderKind.LOCAL,
-        [valid_payload(bad_source=True), valid_payload(bad_source=True)],
-    )
     provider = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
     ledger = GeminiCallLedger(
         Path(__file__).resolve().parents[2],
@@ -635,38 +556,30 @@ async def test_request_consent_controls_durable_gemini_reservation(
         planner_limit=6,
         busy_timeout_ms=5_000,
     )
-    fallback = GeminiLedgerPlannerProvider(
-        provider=provider, call_ledger=ledger, position="fallback"
-    )
+    gemini = GeminiLedgerPlannerProvider(provider=provider, call_ledger=ledger, position="primary")
     service = make_requirement_planner_service(
         include_source_image=False,
-        qwen=qwen,
-        fallback=fallback,
-        fallback_enabled=True,
+        primary=gemini,
         primary_repair_attempts=0,
         max_attempts=4,
     )
 
     result = await service.plan(invocation("durable-consent", allow_cloud=allow_cloud))
 
-    assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
-    assert result.fallback_used is allow_cloud
-    assert provider.calls == ([PlannerAttemptKind.FALLBACK] if allow_cloud else [])
+    # The Gemini backend is the only planner: without consent nothing is dispatched or reserved,
+    # and no other provider answers instead.
+    assert provider.calls == ([PlannerAttemptKind.NORMAL] if allow_cloud else [])
+    assert result.fallback_used is False
+    assert (result.decision is PlannerServiceDecision.COMPLETE) is allow_cloud
     assert await ledger.used(GeminiCallRole.PLANNER) == int(allow_cloud)
 
 
 @pytest.mark.asyncio
 async def test_concurrent_requests_keep_cloud_consent_isolated() -> None:
-    qwen = ScriptedProvider(
-        PlannerProviderKind.LOCAL,
-        [valid_payload(bad_source=True)] * 4,
-    )
-    fallback = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
+    gemini = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
     service = make_requirement_planner_service(
         include_source_image=False,
-        qwen=qwen,
-        fallback=fallback,
-        fallback_enabled=True,
+        primary=gemini,
         primary_repair_attempts=0,
         max_attempts=4,
     )
@@ -677,15 +590,10 @@ async def test_concurrent_requests_keep_cloud_consent_isolated() -> None:
     )
 
     assert denied.decision is PlannerServiceDecision.NEEDS_REVIEW
-    assert denied.fallback_used is False
     assert allowed.decision is PlannerServiceDecision.COMPLETE
-    assert allowed.fallback_used is True
-    assert qwen.calls.count(PlannerAttemptKind.NORMAL) == 2
-    assert qwen.calls.count(PlannerAttemptKind.REPAIR) == 2
-    assert fallback.calls == [PlannerAttemptKind.FALLBACK]
-    assert all(
-        item.provider_id == "qwen-requirement-planner" for item in denied.ledger.planner_attempts
-    )
+    assert gemini.calls == [PlannerAttemptKind.NORMAL]
+    assert all(item.provider_id == "gemini-planner" for item in allowed.ledger.planner_attempts)
+    assert denied.ledger.planner_attempts == ()
 
 
 def test_planning_invocation_requires_explicit_strict_cloud_consent() -> None:
@@ -699,22 +607,19 @@ def test_planning_invocation_requires_explicit_strict_cloud_consent() -> None:
 
 
 @pytest.mark.asyncio
-async def test_fallback_is_conditional_and_failure_stops_at_review() -> None:
+async def test_a_failing_backend_stops_at_review_with_no_second_provider() -> None:
     deadline_qwen = ScriptedProvider(
         PlannerProviderKind.LOCAL,
         [PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)],
     )
-    unused_fallback = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
     deadline_result = await make_requirement_planner_service(
         include_source_image=False,
         qwen=deadline_qwen,
-        fallback=unused_fallback,
-        fallback_enabled=True,
         primary_repair_attempts=0,
         max_attempts=4,
     ).plan(invocation())
     assert deadline_result.decision is PlannerServiceDecision.NEEDS_REVIEW
-    assert unused_fallback.calls == []
+    assert deadline_qwen.calls == [PlannerAttemptKind.NORMAL]
 
     failed_qwen = ScriptedProvider(
         PlannerProviderKind.LOCAL,
@@ -723,21 +628,28 @@ async def test_fallback_is_conditional_and_failure_stops_at_review() -> None:
             PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE),
         ],
     )
-    failed_fallback = ScriptedProvider(
-        PlannerProviderKind.GEMINI,
-        [PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED)],
-    )
     failed_result = await make_requirement_planner_service(
         include_source_image=False,
         qwen=failed_qwen,
-        fallback=failed_fallback,
-        fallback_enabled=True,
         primary_repair_attempts=0,
         max_attempts=4,
     ).plan(invocation("planner-2", allow_cloud=True))
     assert failed_result.decision is PlannerServiceDecision.NEEDS_REVIEW
     assert failed_qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REEVALUATION]
-    assert failed_fallback.calls == [PlannerAttemptKind.FALLBACK]
+
+    rate_limited = ScriptedProvider(
+        PlannerProviderKind.GEMINI,
+        [PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED)],
+    )
+    limited_result = await make_requirement_planner_service(
+        include_source_image=False,
+        primary=rate_limited,
+        primary_repair_attempts=0,
+        max_attempts=4,
+    ).plan(invocation("planner-3x", allow_cloud=True))
+    assert limited_result.decision is PlannerServiceDecision.NEEDS_REVIEW
+    assert rate_limited.calls == [PlannerAttemptKind.NORMAL]
+    assert limited_result.fallback_used is False
 
 
 @pytest.mark.asyncio
@@ -759,8 +671,6 @@ async def test_a_provider_schema_classification_enters_the_attempt_evidence() ->
     result = await make_requirement_planner_service(
         include_source_image=False,
         qwen=provider,
-        fallback=None,
-        fallback_enabled=False,
         primary_repair_attempts=0,
         max_attempts=4,
     ).plan(invocation("planner-3"))
@@ -1015,7 +925,7 @@ async def test_queue_wait_expires_at_work_cutoff_without_provider_dispatch(
 
 
 @pytest.mark.asyncio
-async def test_work_cutoff_prevents_retry_and_fallback_dispatch() -> None:
+async def test_work_cutoff_prevents_retry_dispatch() -> None:
     class LateFailureProvider(ScriptedProvider):
         async def complete(self, **kwargs: Any) -> PlannerProviderCompletion:
             self.calls.append(kwargs["attempt"])
@@ -1024,12 +934,9 @@ async def test_work_cutoff_prevents_retry_and_fallback_dispatch() -> None:
             raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
 
     qwen = LateFailureProvider(PlannerProviderKind.LOCAL, [])
-    fallback = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
     service = make_requirement_planner_service(
         include_source_image=False,
         qwen=qwen,
-        fallback=fallback,
-        fallback_enabled=True,
         timeout_seconds=0.2,
         cleanup_timeout_seconds=0.1,
         primary_repair_attempts=0,
@@ -1041,7 +948,6 @@ async def test_work_cutoff_prevents_retry_and_fallback_dispatch() -> None:
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
     assert result.fallback_used is False
     assert qwen.calls == [PlannerAttemptKind.NORMAL]
-    assert fallback.calls == []
     assert [item.outcome for item in result.ledger.planner_attempts] == [
         PlannerAttemptOutcome.RESPONSE_FAILURE,
         PlannerAttemptOutcome.DEADLINE_EXCEEDED,

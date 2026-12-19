@@ -129,6 +129,7 @@ from tests.support.profile_identity_history import (
     PRE_N7GEN1_EMBEDDING_LISTENER_RETIREMENT_DIGESTS,
     PRE_T19_EMBEDDING_LISTENER_RETIREMENT_DIGESTS,
     pre_candidate_check_profile_payload,
+    restore_pre_1011_planner_backend,
     restore_pre_n5_source_selector_scope,
     restore_pre_n7gen1_prompt_contract,
     restore_pre_t19_count_reader_and_tie_break,
@@ -884,6 +885,9 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
         # removed (value checked) before the identity is compared with them. The declared kind
         # table of fix1007b is already omitted from the identity projection.
         identity = runtime_settings_identity_payload(resolved.settings)
+        # Decision 1011 (T3): the planner backend blocks are the newest move; reverting them first
+        # reproduces the chain shape every pin below hashed.
+        restore_pre_1011_planner_backend(identity)
         assert identity["verification"].pop("transport_error_retries") == 1
         assert (
             hashlib.sha256(_canonical_json(copy.deepcopy(identity))).hexdigest()

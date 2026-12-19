@@ -23,6 +23,7 @@ from image_correction.gemini_models import (
     require_reviewed_evidence_identity,
     require_reviewed_gemini_model,
 )
+from tests.support.vlm_backend_profiles import with_gemini_planner
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGE_MODEL = "gemini-3.1-flash-lite-image"
@@ -71,8 +72,9 @@ def test_gemini_model_kind_mismatch_refused() -> None:
     payload["editor"]["gemini"]["model"] = TEXT_MODEL
     assert "is a text model, not a image model" in refusal(payload)
 
-    payload = dev_payload()
-    payload["requirement_planner"]["gemini_fallback"]["model"] = IMAGE_MODEL
+    payload = with_gemini_planner(dev_payload())
+    payload["requirement_planner"]["gemini_planner"]["model"] = IMAGE_MODEL
+    payload["vlm_backends"]["gemini_planner"]["model_id"] = IMAGE_MODEL
     assert "is a image model, not a text model" in refusal(payload)
 
     payload = dev_payload()

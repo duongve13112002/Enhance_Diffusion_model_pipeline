@@ -84,7 +84,7 @@ def escalate(store: ClaudeCallLedger, budget: Any, name: str, call: ClaudeUsdCal
     return store.reserve_escalation(
         name,
         digest(name),
-        "planner",
+        "count",
         f"job-{name}",
         budget,
         call,  # type: ignore[arg-type]
@@ -659,7 +659,7 @@ def test_reserved_plus_settled_never_exceeds_the_credit_across_any_interleaving(
             store.settle(
                 slot,
                 "api_error",
-                {"escalation_trigger": "per_request"} if purpose == "escalation" else None,
+                {"escalation_trigger": "primary_count_route"} if purpose == "escalation" else None,
             )
             priced[name] = Fraction(0)
         else:
@@ -670,7 +670,7 @@ def test_reserved_plus_settled_never_exceeds_the_credit_across_any_interleaving(
                 "output_tokens": tokens,
             }
             if purpose == "escalation":
-                receipt["escalation_trigger"] = "per_request"
+                receipt["escalation_trigger"] = "primary_count_route"
             store.settle(slot, "succeeded", receipt)
             priced[name] = Fraction(2 * tokens, 10**6)
             assert priced[name] <= worst
@@ -703,13 +703,18 @@ def test_a_refused_call_makes_no_network_request_whatever_the_purpose(
         for index, purpose in enumerate(purposes):
             sent = len(factory.client.calls)
             before = store.usd_status(configured.escalation.budget).month_spend
-            call = request(call_id=f"call-{index}")
+            # The evaluation role is ``planner``; the escalation role that still exists is
+            # ``prompt_enhancement`` (decision 1011 removed the planner escalation).
+            call = request(
+                call_id=f"call-{index}",
+                role="planner" if purpose == "evaluation" else "count",
+            )
             try:
                 if purpose == "evaluation":
                     await controller.client.complete(call, dict)
                 else:
                     await controller.complete(
-                        call, dict, job_id=f"job-{index}", trigger="per_request"
+                        call, dict, job_id=f"job-{index}", trigger="primary_count_route"
                     )
             except PlannerProviderError as refused:
                 assert refused.escalation_failure_code is CODE
@@ -727,7 +732,6 @@ def test_the_example_profiles_price_the_evaluation_model() -> None:
 
     for name in (
         "configs/claude-vlm.example.yaml",
-        "configs/overlays/claude-escalation.example.yaml",
         "configs/evaluation/r3-gen-8gb.example.yaml",
     ):
         raw = yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))["claude"]

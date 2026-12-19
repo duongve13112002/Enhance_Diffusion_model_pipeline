@@ -31,6 +31,7 @@ from image_correction.generation_entry import install
 from image_correction.generation_jobs_api import ROUTE_PREFIX
 from image_correction.generation_pipeline import StageFailureError
 from image_correction.generation_pipeline_runtime import generation_service_from_runtime
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.generation_pipeline_doubles import ScriptedStages
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,7 +44,8 @@ def enabled_resolved(tmp_path: Path, **store: Any) -> ResolvedRuntimeSettings:
     pipeline["enabled"] = True
     pipeline["generators"]["flux2-klein"]["client"]["request"]["mode"] = "qualification"
     pipeline["store"].update(store)
-    return resolve_runtime_settings(RuntimeSettings.model_validate(payload), tmp_path)
+    validated = RuntimeSettings.model_validate(bind_used_roles(payload))
+    return resolve_runtime_settings(validated, tmp_path)
 
 
 @pytest.fixture

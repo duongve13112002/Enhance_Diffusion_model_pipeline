@@ -1905,10 +1905,10 @@ def sam_translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
     sam = None if settings.count_verification is None else settings.count_verification.sam
     if sam is not None and sam.concept_provider_id not in {None, PROVIDER_LOCAL}:
         return cloud_translator_identity(settings)
-    return _translator_identity(settings)
+    return _translator_identity(settings, role="sam_concept")
 
 
-def _translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
+def _translator_identity(settings: RuntimeSettings, *, role: str | None = None) -> dict[str, Any]:
     """The local VLM that converts the sam route's English concept (316(5), 318): the
     ``count_verification.local_vlm`` provider and model (decision 659), every vision field that
     changes a reading and the verification-stage request parameters (the call leases the
@@ -1917,14 +1917,17 @@ def _translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
     source counter, which never uses a cloud concept provider."""
 
     block = settings.count_verification
-    selection = None if block is None else block.local_vlm
-    if selection is None:
+    if block is None or block.local_vlm is None:
         raise CountQualificationError(
             "the sam route's English concept is converted by count_verification.local_vlm, "
             "which is not configured"
         )
+    from .vlm_backends import local_count_member
+
+    role = role or ("count_source" if block.source_counter() == "vlm" else "sam_concept")
+    member = local_count_member(settings, role)
     try:
-        vision = settings.require_vision()
+        vision = settings.local_verifier_vision(role)
     except ConfigurationError as error:
         raise CountQualificationError(
             "the sam route's translator needs a vision profile"
@@ -1932,7 +1935,7 @@ def _translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
     parameters = asdict(vision.request_parameters("verification"))
     parameters["stop"] = list(parameters["stop"])
     return {
-        "verification": {"provider_id": selection.provider_id, "model_id": selection.model_id},
+        "verification": {"provider_id": member.provider, "model_id": member.model},
         "vision": {name: _json_list(getattr(vision, name)) for name in ROUTE_VISION_FIELDS},
         "request_parameters": parameters,
     }
@@ -2152,7 +2155,12 @@ def vlm_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     verifier (route ``claude``) and the full-payload protocol are refused by name.
     """
 
-    selection = settings.verification
+    from image_correction.vlm_backends import count_candidate_verifier_role
+
+    role = count_candidate_verifier_role(settings)
+    selection = (
+        settings.generation_verification if role == "generation_verifier" else settings.verification
+    )
     if selection.provider_id != PROVIDER_LOCAL:
         raise CountQualificationError(
             f"verification provider {selection.provider_id} cannot be qualified; "
@@ -2164,7 +2172,7 @@ def vlm_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
             "only observation_first_v1 reads typed counts"
         )
     try:
-        vision = settings.require_vision()
+        vision = settings.local_verifier_vision(role)
     except ConfigurationError as error:
         raise CountQualificationError("the local verifier route needs a vision profile") from error
     parameters = asdict(vision.request_parameters("verification"))

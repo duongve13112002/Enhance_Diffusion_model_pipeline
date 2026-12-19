@@ -167,6 +167,8 @@ def test_second_reader_other_reader_provider_loads() -> None:
     data = _compose()
     reader = _fields(data)["reviewed_second_reader"]
     reader["provider_id"] = "local"
+    # Decision 1011: the reader's provider is the one bound backend, so the binding moves too.
+    data["vlm_role_backends"]["reviewed_second_reader"] = "local_vlm"
     data["claude"]["roles"]["reader"]["enabled"] = False
     data["claude"]["ledger"]["role_limits"]["reader"] = 0
     loaded = _load(data)

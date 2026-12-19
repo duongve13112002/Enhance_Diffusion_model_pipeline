@@ -406,6 +406,8 @@ def settings_with(**fields: Any) -> RequirementPlannerSettings:
     if fields.get("mode") == "required":
         fields = {**MIXED_SPAN_TEST_KEYS, **fields}
     raw["language_fields"].update(fields)
+    # Standalone validation skips the role-binding compile that fills the planner backend.
+    raw["planner_provider_id"] = "local"
     return RequirementPlannerSettings.model_validate(raw)
 
 

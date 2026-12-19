@@ -78,7 +78,7 @@ CEILING_FREE_INT_FIELDS: tuple[tuple[str, str, str, bool], ...] = (
     ("config", "GeminiEditorSettings", "max_output_bytes", False),
     ("config", "GeminiEditorSettings", "max_output_pixels", False),
     ("config", "GeminiEditorSettings", "max_total_image_bytes", False),
-    ("config", "GeminiPlannerFallbackSettings", "max_output_tokens", False),
+    ("config", "GeminiPlannerSettings", "max_output_tokens", False),
     ("config", "GenerationAcceptanceSettings", "max_identity_extra_calls", False),
     ("config", "GenerationAcceptanceSettings", "max_identity_references_per_call", False),
     ("config", "GenerationAcceptanceSettings", "selection_deadline_seconds", False),

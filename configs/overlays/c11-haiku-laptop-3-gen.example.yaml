@@ -1,6 +1,8 @@
 # Decision 798. Compose over the rendered configs/evaluation/demo706-gen-r6e.local.yaml
 # or configs/evaluation/r3-test-ui-haiku-gen.local.yaml for the laptop round.
 # Fill the laptop-2 closure budget SHA-256 before loading the composed profile.
+vlm_role_backends:
+  generation_verifier: claude_haiku
 generation_pipeline:
   named_claude_verification_max_n: 2  # decision 823: requested candidates before any reseeds
   named_claude_verification:
@@ -51,11 +53,6 @@ claude:
   evidence_directory: ./runs/claude-provider/evidence-c11-haiku-laptop-3
   escalation:
     enabled: true
-    roles:
-      merged_vlm:
-        enabled: false
-      verification:
-        enabled: false
     budget:
       max_calls_per_job: 10
       max_calls_per_day: 160

@@ -91,8 +91,6 @@ def test_property_a_label_is_admitted_exactly_by_the_closed_pairing_table(
         expected = trigger == "named_primary_route"
     elif role == "reader":
         expected = trigger == CLAUDE_PRIMARY_VLM_TRIGGER
-    elif role == "planner":
-        expected = trigger in FALLBACKS | {CLAUDE_PRIMARY_VLM_TRIGGER}
     elif role in ARM_ROLES:
         expected = (
             trigger == CLAUDE_PRIMARY_VLM_TRIGGER
@@ -103,7 +101,8 @@ def test_property_a_label_is_admitted_exactly_by_the_closed_pairing_table(
             )
         )
     else:
-        expected = trigger in FALLBACKS
+        # Decision 1011: the decision-236 fallback labels are ledger vocabulary; no role takes one.
+        expected = False
     assert escalation_label_admitted(role, trigger) is expected
 
 

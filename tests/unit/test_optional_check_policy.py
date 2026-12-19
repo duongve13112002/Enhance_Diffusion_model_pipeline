@@ -26,16 +26,8 @@ from image_correction.result_gate import (
 )
 from image_correction.verification_contracts import (
     FrozenPreservationGoal,
-    VerificationCheckRef,
 )
 from tests.unit.test_automatic_add_config import payload
-from tests.unit.test_claude_escalation import (
-    MERGE_PRESERVATIONS,
-    MERGE_REQUIREMENTS,
-    gate_technical,
-    merge_payload,
-    merged_report,
-)
 from tests.unit.test_result_gate import PRESERVATIONS, REQUIREMENTS, gate, visual_report
 
 BLOCK = BLOCK_OPTIONAL_CHECKS
@@ -166,39 +158,6 @@ def test_result_gate_advisory_policy_blocks_untrusted_verifier(
     assert decision.status is FinalResultStatus.NEEDS_REVIEW
     assert "visual_evidence_not_trusted" in decision.reason_codes
     assert not decision.trusted_visual_evidence
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-def test_result_gate_advisory_policy_retains_verifier_disagreement(
-    policy: OptionalCheckPolicy,
-) -> None:
-    # A recorded disagreement on the OPTIONAL check r3 still blocks (decision 242).
-    local = merge_payload(
-        "local", ("satisfied", "satisfied", "unverifiable"), ("passed", "passed"), None
-    )
-    claude = merge_payload("claude", ("satisfied",) * 3, ("passed", "passed"), None)
-    _, report = merged_report(local, claude)
-    label = report.provenance.escalation
-    assert label is not None
-    recorded = label.model_copy(
-        update={"disagreements": (VerificationCheckRef(kind="requirement", check_id="r3"),)}
-    )
-    marked = report.model_copy(
-        update={"provenance": report.provenance.model_copy(update={"escalation": recorded})}
-    )
-    decision = apply_result_gate(
-        ResultGateInput(
-            execution_status="ready",
-            requirements=MERGE_REQUIREMENTS,
-            preservation_goals=MERGE_PRESERVATIONS,
-            preservation_mode="semantic",
-            optional_policy=policy,
-            technical_report=gate_technical(),
-            visual_report=marked,
-        )
-    )
-    assert decision.status is FinalResultStatus.NEEDS_REVIEW
-    assert "verifier_disagreement" in decision.reason_codes
 
 
 @pytest.mark.parametrize("policy", POLICIES)

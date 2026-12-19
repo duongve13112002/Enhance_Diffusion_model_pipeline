@@ -8,7 +8,7 @@ error (unclassifiable counts as paid), never an empty set.
 Two kinds of surface. Always-on: an enabled Claude role, a declared primary VLM arm, the primary
 merged-VLM escalation role, a declared decision-755 named primary grant, an enabled
 ``gemini_vlm`` block, an enabled Gemini generator, a
-Gemini planner fallback, a cloud planner chain member, the VLM diagnostic. Request-gated: the
+Gemini or Claude planner backend, the VLM diagnostic. Request-gated: the
 Claude escalation roles and the Gemini editor block, which spend only when the run's plan asks for
 cloud (``allow_cloud``). The provider ids are the project's own (``vlm_provider_ids``).
 """
@@ -17,7 +17,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from image_correction.config import PlannerChainMember
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
 
 
@@ -75,7 +74,6 @@ def _providers(settings: Any, cloud_requested: bool) -> frozenset[str]:
         # The cloud reader (decision 589) is a paid surface of its own, whatever the audit is.
         switches = (
             roles.planner_primary,
-            roles.planner_fallback,
             roles.audit,
             roles.verification,
             roles.reader,
@@ -90,16 +88,7 @@ def _providers(settings: Any, cloud_requested: bool) -> frozenset[str]:
         if escalation.enabled is True:
             if escalation.roles.merged_vlm_primary.enabled is True:
                 found.add(PROVIDER_CLAUDE)
-            gated = (
-                escalation.roles.planner,
-                escalation.roles.prompt_enhancement,
-                escalation.roles.verification,
-                escalation.roles.count,
-                escalation.roles.concept_card,
-                escalation.roles.merged_vlm,
-                escalation.roles.audit,
-            )
-            if cloud_requested and any(item.enabled is True for item in gated):
+            if cloud_requested and escalation.roles.count.enabled is True:
                 found.add(PROVIDER_CLAUDE)
     if _on(settings.gemini_vlm):
         found.add(PROVIDER_GEMINI)
@@ -109,18 +98,12 @@ def _providers(settings: Any, cloud_requested: bool) -> frozenset[str]:
         found.add(PROVIDER_GEMINI)
     planner = settings.requirement_planner
     if planner is not None:
-        if _on(planner.gemini_fallback):
-            found.add(PROVIDER_GEMINI)
-        for entry in planner.chain:
-            if not isinstance(entry, PlannerChainMember):
-                raise ValueError("planner chain entry was not validated")
-            provider = entry.provider_id
-            if entry.member == "claude_escalation":
-                # The escalation member answers only a run that asked for cloud.
-                if cloud_requested:
-                    found.add(provider)
-            elif provider != PROVIDER_LOCAL:
-                found.add(provider)
+        # Decision 1011: the one planner backend; a cloud one is a paid surface of its own.
+        provider = planner.planner_provider_id
+        if provider not in {PROVIDER_LOCAL, PROVIDER_CLAUDE, PROVIDER_GEMINI}:
+            raise ValueError("planner backend provider was not validated")
+        if provider != PROVIDER_LOCAL:
+            found.add(provider)
     # Read the section even for a local request: a malformed runtime is never classified free.
     gemini_editor = settings.editor.gemini
     if cloud_requested and _on(gemini_editor):

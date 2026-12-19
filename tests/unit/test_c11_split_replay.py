@@ -725,6 +725,7 @@ def test_f1_the_authorization_reload_takes_the_profile_split_bound(monkeypatch, 
     )
     from tests.support.generation_polarity import with_edit_judge, with_test_authority
     from tests.support.model_text import enable_fixture_reader
+    from tests.support.vlm_backend_profiles import bind_used_roles
     from tests.unit.auto_reference_placement_fixture import addition_fixture, addition_profile_data
     from tests.unit.test_auto_reference_execution import NOW, Stored, _support
 
@@ -741,9 +742,11 @@ def test_f1_the_authorization_reload_takes_the_profile_split_bound(monkeypatch, 
     # one a REPLACE reference edit may carry (an "absent" verdict allows only ADD).
     stored = Stored(tmp_path / "bound", _support(EditOperationKind.REPLACE), verdict="mismatch")
     root = Path(__file__).resolve().parents[2]
-    data = with_test_authority(
-        with_edit_judge(
-            enable_fixture_reader(addition_profile_data(addition_fixture()[0].proposal, root))
+    data = bind_used_roles(
+        with_test_authority(
+            with_edit_judge(
+                enable_fixture_reader(addition_profile_data(addition_fixture()[0].proposal, root))
+            )
         )
     )
     # Only the split bound differs from the fixture's profile: with the key at 64 this rebuild

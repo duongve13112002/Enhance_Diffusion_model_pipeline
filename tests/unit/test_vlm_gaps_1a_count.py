@@ -82,6 +82,7 @@ def count_raw(*, source: bool = False, **gemini: Any) -> dict[str, Any]:
     window["stage_limits"] = {**window["stage_limits"], GEMINI_COUNT_STAGE: 50}
     window["max_calls_per_job"] = 6
     if source:
+        raw["vlm_role_backends"]["count_source"] = "gemini_vlm"
         raw["count_verification"] = block(
             relative_count={"method": "cross_check", "source_counter": "gemini"},
             gemini=GEMINI | gemini,

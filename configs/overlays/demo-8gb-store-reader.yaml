@@ -13,11 +13,9 @@
 # user's answer. The guard is one block per ledger, so it also covers the base's planner
 # escalation while this overlay is applied. A run that crosses into December needs a '2026-12' key.
 requirement_planner:
-  # Lists are replaced by the merge: the base chain minus its claude_escalation member, which
-  # must agree with the escalation switch turned off below.
-  chain:
-    - member: local_vlm
-      attempts: 2
+  # Decision 1011: the planner stays on the base profile's local backend (two attempts); there is
+  # no Claude escalation member any more.
+  local_attempts: 2
   language_fields:
     mode: required
     # C11 e3: 0 while the second reader is off (a split is admitted only by a re-judge).
@@ -32,7 +30,23 @@ requirement_planner:
       timeout_seconds: 30.0
       max_calls: 1
       max_unbound_rereads: 1
+# Decision 1011: the model-text reader judge runs on one named Claude backend; the merge adds it
+# beside the base profile's backends and binds only that role to it.
+vlm_backends:
+  claude_haiku:
+    provider: claude
+    model_id: claude-haiku-5-5
+    connection: null
+    capabilities:
+      image_input: true
+      structured_output: json_schema
+      max_images: 20
+vlm_role_backends:
+  model_text_reader: claude_haiku
 claude:
+  # The 8 GB profiles ship with the Claude block off (the decision-236 planner escalation was its
+  # only enabled role, retired by decision 1011); the reader role needs the block on.
+  enabled: true
   roles:
     reader:
       enabled: true
@@ -81,13 +95,6 @@ claude:
   # Decision 669 binds the shared escalation ceilings. The reader overlay leaves escalation off.
   escalation:
     enabled: false
-    roles:
-      planner:
-        enabled: false
-    triggers:
-      per_request:
-        enabled: false
-        repair_attempts: 0
     budget:
       usd:
         monthly_credit_usd:

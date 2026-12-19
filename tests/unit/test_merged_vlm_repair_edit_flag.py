@@ -42,7 +42,8 @@ async def arm(route: RouteDouble, text: str) -> MergedStepOutcome:
 
 
 def route_for(runner: Runner, *steps: Any) -> RouteDouble:
-    return RouteDouble(steps=steps, primary=runner is arm)
+    assert runner in {per_request, arm}  # both are the one cloud route (decision 1011)
+    return RouteDouble(steps=steps)
 
 
 RUNNERS = pytest.mark.parametrize("runner", [per_request, arm], ids=["per_request", "arm"])
@@ -205,10 +206,8 @@ def test_f2_a_repair_cannot_narrow_a_declared_typed_exclusion(runner: Runner) ->
 @RUNNERS
 def test_a_flag_in_a_first_reply_is_not_held_against_it(runner: Runner) -> None:
     # No repair is involved: a first reply is judged by the binding alone (flag kept as sent).
-    route = RouteDouble(
-        default=reply(*hat_scope(flag=True)),
-        primary=runner is arm,
-    )
+    route = route_for(runner)
+    route.default = reply(*hat_scope(flag=True))
 
     outcome = run(runner(route, "no hat"))
 

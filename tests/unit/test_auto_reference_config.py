@@ -111,6 +111,9 @@ def _with_references(block: dict[str, Any] | None, *, edit_judge: bool = True) -
             # use the ``vlm`` judge (dev keeps merged_vlm off, so this composition admits for
             # real); ``test_the_ledger_edit_block_is_refused_by_name`` pins the ledger refusal.
             with_test_authority(with_edit_judge(payload))
+    if block is not None and block.get("mode") == "auto":
+        # Decision 1011: the references judge an ``auto`` block turns on is bound to one backend.
+        payload["vlm_role_backends"].setdefault("reference_judge", "local_vlm")
     return payload
 
 

@@ -230,7 +230,7 @@ def _concept_client(
     if _cloud_concept_provider(resolved) is None:
         if call_ceiling is not None:
             raise ValueError("--max-concept-calls applies to a cloud concept provider only")
-        return counter_client_context(resolved)
+        return counter_client_context(resolved, role="sam_concept")
     if call_ceiling is None:
         raise ValueError("a cloud concept provider needs --max-concept-calls (at least 1)")
     from image_correction.concept_provider_clients import cloud_concept_client_factory
@@ -467,6 +467,7 @@ def command_run(args: argparse.Namespace) -> int:
     )
     from image_correction.gpu_preflight import RunBinding, enforce_preflight, runtime_gpu_ids
     from image_correction.visual_composition import qwen_visual_verifier_from_settings
+    from image_correction.vlm_backends import count_candidate_verifier_role
     from image_correction.vlm_providers import ProviderSetupError
 
     if not args.confirm_live:
@@ -550,7 +551,13 @@ def command_run(args: argparse.Namespace) -> int:
                 else _gemini_reader(resolved, qualification.set_sha256)
             )
         elif args.route == "vlm":
-            verifier, transport = qwen_visual_verifier_from_settings(resolved)
+            role = count_candidate_verifier_role(resolved.settings)
+            if role == "generation_verifier":
+                verifier, transport = qwen_visual_verifier_from_settings(
+                    resolved, verifier_role=role
+                )
+            else:
+                verifier, transport = qwen_visual_verifier_from_settings(resolved)
             close = transport.close
         elif args.route != "sam":
             raise CountQualificationError("the run command does not implement this count route")

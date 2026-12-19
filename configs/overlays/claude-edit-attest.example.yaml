@@ -20,9 +20,7 @@
 # last, after claude-haiku-primary-verifier). It leaves their COUNT behaviour as it was: a COUNT
 # row attests only through a bound qualification report (decisions 309, 316), and these stacks
 # keep count_verification.use: qualify_only, so no qualification is bound and the count stays
-# unverifiable. The 412 and 429 arms verify with the local VLM and do not need it. The
-# decision-236 overlays (claude-escalation, claude-merged-escalation) carry the same list
-# themselves. The list replaces the profile's: a stack that also lists `gemini` writes it again.
+# unverifiable. The 412 and 429 arms verify with the local VLM and do not need it. The list replaces the profile's: a stack that also lists `gemini` writes it again.
 qualification:
   vram_return_tolerance_mib: 64
   empty_mask_max_mae: 12.0

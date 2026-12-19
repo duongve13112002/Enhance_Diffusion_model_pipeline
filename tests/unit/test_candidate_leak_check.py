@@ -30,12 +30,9 @@ from image_correction.generation_acceptance import (
     DinoMetric,
     GenerationAcceptanceError,
     GenerationCandidate,
-    GenerationCountGate,
     accept_generation_candidates,
     build_generation_verification_request,
     check_image_candidate_leak,
-    count_repair_counts,
-    count_shortfall_only,
     judge_candidate,
     leak_extra_references_sha256,
     ledger_requirements_sha256,
@@ -851,68 +848,6 @@ async def test_fail_closed_unavailable_incomplete_cloud_timeout_and_auto_ref() -
     assert res_guarded.ranked[0].status is FinalResultStatus.COMPLETED_UNVERIFIED
     assert CANDIDATE_LEAK_CHECK_UNAVAILABLE in res_guarded.ranked[0].reason_codes
     assert r_never_called.calls == []
-
-
-@pytest.mark.asyncio
-async def test_unavailable_or_leaked_blocks_count_shortfall_and_escalation() -> None:
-    prompt, c_ledger = count_ledger(
-        readings={1: CountReading("total", 2, None, "single", False, "horses")},
-        tags=("en",),
-    )
-    cand = generation_candidate(0, "red")
-    ref = reference_item("horse", "blue", [c_ledger.requirements[0].id])
-    failing_reader = ScriptedOcrReader("surya", {cand.expected_sha256: OcrClientError("down")})
-
-    escalation_called = False
-
-    class _Escalation:
-        per_request = True
-
-        async def window_route(self, job_id: str) -> Any:
-            return None
-
-        async def record_local(self, job_id: str, *, failed: bool) -> None:
-            return None
-
-        def local_failed(self, report: Any, error: Any) -> bool | None:
-            return True
-
-        async def verify(self, *args: Any, **kwargs: Any) -> Any:
-            nonlocal escalation_called
-            escalation_called = True
-            raise AssertionError("escalation must not run when leak check already failed/unavail")
-
-    res = await accept_generation_candidates(
-        job_id=JOB_ID,
-        ledger=c_ledger,
-        original_prompt=prompt,
-        candidates=(cand,),
-        references=(ref,),
-        cap_reasons=(),
-        settings=_acceptance_settings(
-            mode="ocr",
-            min_span_bytes=10,
-            check_reference_image_text=True,
-            check_reference_descriptions=False,
-            timeout_seconds=10.0,
-        ),
-        verifier=real_verifier(ScriptedTransport(counts={"r1": {"count": 1}})),
-        judge=ScriptedJudge({"horse": ("match", "consistent")}),
-        dino_client=None,
-        planner_provider_id="local",
-        planner_model_id="qwen",
-        max_identity_references_per_call=4,
-        max_identity_extra_calls=1,
-        allow_cloud=True,
-        escalation=_Escalation(),  # type: ignore[arg-type]
-        count_gate=GenerationCountGate(
-            "qualified_route", "vlm", attesting_providers=("local", "claude")
-        ),
-        leak_readers=(failing_reader,),
-    )
-    assert not escalation_called
-    assert count_shortfall_only(res) is False
-    assert count_repair_counts(res.ranked[0], "count_only") == ()
 
 
 # --- Full service: user references (Q4), verdict_summary (Q5), after_generation (Q3) ---

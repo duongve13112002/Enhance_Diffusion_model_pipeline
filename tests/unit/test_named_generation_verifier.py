@@ -50,9 +50,15 @@ from image_correction.generation_verifier_route import (
     named_verifier_refusal,
 )
 from image_correction.result_gate import FinalResultStatus
-from image_correction.visual_verifier import VerificationReference, VisualVerifierError
+from image_correction.visual_verifier import (
+    VerificationReference,
+    VisualVerifier,
+    VisualVerifierError,
+)
 from image_correction.vlm_selection import connection_payload, identity_digest, role_settings
 from scripts.r3_e2e import preflight_check as preflight
+from tests.support.generation_verifier_doubles import claude_reply
+from tests.support.vlm_backend_profiles import bind_role_to_cloud, bind_used_roles
 from tests.unit.claude_fixtures import (
     ROOT,
     USD_CALL,
@@ -61,11 +67,10 @@ from tests.unit.claude_fixtures import (
     message,
     unrestricted_usd,
 )
-from tests.unit.generation_acceptance_doubles import reference_item
+from tests.unit.generation_acceptance_doubles import ScriptedTransport, reference_item
 from tests.unit.test_claude_escalation import ScriptedClaude
 from tests.unit.test_generation_count_reseed import RESEED
 from tests.unit.test_generation_pipeline_runtime import stages
-from tests.unit.test_generation_verification_escalation import claude_reply
 from tests.unit.test_generation_verifier_select import (
     JOB,
     LEDGER,
@@ -121,6 +126,7 @@ def raw_profile(
         "attesting_providers": ["claude"],
         "timeout_seconds": max(120.0, raw["claude"]["request_timeout_seconds"]),
     }
+    bind_role_to_cloud(raw, "generation_verifier")
     claude = raw["claude"]
     budget = claude["escalation"]["budget"]
     budget["usd"] = unrestricted_usd(budget["usd"])
@@ -176,13 +182,28 @@ def test_profile_refuses_missing_or_disagreeing_grants(path: str, value: object)
 def test_generation_selector_keeps_edit_verifier_identity() -> None:
     from image_correction.visual_composition import visual_verifier_settings_from_runtime
 
-    settings = RuntimeSettings.model_validate(raw_profile())
+    raw = raw_profile()
+    settings = RuntimeSettings.model_validate(raw)
     edit = visual_verifier_settings_from_runtime(settings)
     generation = visual_verifier_settings_from_runtime(
-        settings, selection=settings.generation_verification
+        settings, selection=settings.generation_verification, verifier_role="generation_verifier"
     )
     assert (edit.verifier_provider_id, edit.verifier_model_id) == ("local", "qwen35-2b")
     assert (generation.verifier_provider_id, generation.verifier_model_id) == ("claude", MODEL)
+    for role, built in (("edit_verifier", edit), ("generation_verifier", generation)):
+        backend = raw["vlm_backends"][raw["vlm_role_backends"][role]]
+        assert built.backend_max_images == backend["capabilities"]["max_images"]
+
+
+def test_generation_and_edit_roles_use_their_own_listings() -> None:
+    raw = raw_profile()
+    raw["verification"]["attesting_providers"] = ["local", "claude"]
+    assert RuntimeSettings.model_validate(raw).generation_verification.attesting_providers == (
+        "claude",
+    )
+    raw["vlm_role_backends"]["generation_verifier"] = "local_vlm"
+    with pytest.raises(ValidationError, match="generation_verifier"):
+        RuntimeSettings.model_validate(raw)
 
 
 def test_feasibility_uses_candidate_count() -> None:
@@ -311,10 +332,19 @@ def setup(
     limit: int = 2,
     registered: bool = True,
     overrides: dict[str, object] | None = None,
+    verifier_backend_capacity: int | None = None,
 ) -> tuple[Any, Any, ScriptedClaude, DummySecretLoader, ResolvedRuntimeSettings]:
     raw = raw_profile(limit=limit)
     for key, value in (overrides or {}).items():
         set_leaf(raw, key, value)
+    if verifier_backend_capacity is not None:
+        # Test the named verifier's declaration independently of the other Claude roles.
+        role = "generation_verifier"
+        selected = copy.deepcopy(raw["vlm_backends"][raw["vlm_role_backends"][role]])
+        selected["capabilities"]["max_images"] = verifier_backend_capacity
+        raw["vlm_backends"]["named_verifier"] = selected
+        raw["vlm_role_backends"][role] = "named_verifier"
+    bind_used_roles(raw)
     settings = RuntimeSettings.model_validate(raw)
     assert settings.claude is not None
     grant = settings.claude.escalation.named_primary_roles
@@ -578,11 +608,9 @@ async def test_named_generation_attests_without_second_cloud_or_local_call(
     assert composed._concept_stage is not None
     assert isinstance(composed._verifier_source, NamedClaudeGenerationVerifierSource)
     assert composed._verifier_source._ledger is ledger
-    assert composed._escalation_factory is None
     built, _, _ = stages()
     built._verifier_source = source
     built._count_gate = generation_count_gate(resolved, source=source)
-    built._escalation_factory = lambda: pytest.fail("named verifier cannot escalate")
     result = await accept(built, allow_cloud=True)
     assert result.best is not None and result.best.primary_verifier
     assert result.best.verifier_listed
@@ -614,7 +642,6 @@ async def test_named_generation_failures_cannot_attest_or_fall_back(
     built, _, _ = stages()
     built._verifier_source = source
     built._count_gate = generation_count_gate(resolved, source=source)
-    built._escalation_factory = lambda: pytest.fail("named verifier cannot escalate")
     result = await accept(built, allow_cloud=True)
     assert result.best is not None
     assert result.best.status is FinalResultStatus.COMPLETED_UNVERIFIED
@@ -706,8 +733,9 @@ def test_named_manifest_must_match_pinned_bytes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("backend_limit", [False, True])
 async def test_image_count_refusal_has_no_reservation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend_limit: bool
 ) -> None:
     request = request_of()
     references = tuple(
@@ -720,13 +748,30 @@ async def test_image_count_refusal_has_no_reservation(
         for name in ("first", "second")
     )
     request = request.model_copy(update={"references": references})
-    source, ledger, fake, secret, _ = setup(
-        tmp_path, monkeypatch, overrides={f"generation_pipeline.{SELECTOR}.max_images": 2}
+    source, ledger, fake, secret, resolved = setup(
+        tmp_path,
+        monkeypatch,
+        overrides=None if backend_limit else {f"generation_pipeline.{SELECTOR}.max_images": 2},
+        verifier_backend_capacity=2 if backend_limit else None,
     )
     async with session(source, source.new_record(), request) as verifier:
         with pytest.raises(VisualVerifierError) as raised:
             await verifier.verify_generation_live(request)
     assert raised.value.code == "visual_image_count_exceeded"
+    if backend_limit:
+        assert raised.value.reason == "vlm_backend_capability_missing"
+        from image_correction.visual_composition import visual_verifier_settings_from_runtime
+
+        settings = visual_verifier_settings_from_runtime(
+            resolved.settings,
+            selection=resolved.settings.generation_verification,
+            verifier_role="generation_verifier",
+        )
+        at_limit = request.model_copy(update={"references": references[:1]})
+        call = VisualVerifier(tmp_path, settings, ScriptedTransport()).build_generation_call(
+            at_limit
+        )
+        assert len(call.images) == 2
     assert rows(ledger) == [] and not fake.calls and not secret.calls
 
 

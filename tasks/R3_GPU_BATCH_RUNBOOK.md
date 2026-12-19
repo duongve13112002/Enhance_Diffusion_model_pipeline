@@ -100,7 +100,8 @@ $flipsE = @(
  @("        request:`n          mode: disabled`n          geometry_multiple: 16`n",
    "        request:`n          mode: qualification`n          geometry_multiple: 16`n"),
  @('    mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off',
-   '    mode: vlm  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231)')
+   '    mode: vlm  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231)'),
+ @("  sam_concept: local_vlm`n", "  sam_concept: local_vlm`n  generation_verifier: local_vlm`n  identity_judge: local_vlm`n  prompt_enhancement: local_vlm`n  concept_select: local_vlm`n")
 )
 $flipsB = @(
  @("      reference_generation:`n        enabled: false`n        max_reference_images: 4`n        max_total_pixels: 67108864`n",

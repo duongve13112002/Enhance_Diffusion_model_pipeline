@@ -8,6 +8,14 @@
 # projector as the only VLM; no Qwen-Image, decisions 280, 313). Cloud: no new paid role; the only
 # Haiku call is the 649 reader. A local VLM failure is a failed job: merged_vlm has no escalation
 # route here (claude.escalation stays off in the reader overlay).
+# Decision 1011: the roles this overlay turns on, each on the 8 GB profile's one local backend.
+vlm_role_backends:
+  generation_verifier: local_vlm
+  reference_verifier: local_vlm
+  identity_judge: local_vlm
+  concept_select: local_vlm
+  merged_vlm: local_vlm
+  prompt_enhancement: local_vlm
 generation_pipeline:
   enabled: true
   # Runbook section 4 flip E (tasks/R3_GPU_BATCH_RUNBOOK.md:96-103, tested by

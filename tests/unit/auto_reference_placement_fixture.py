@@ -26,6 +26,7 @@ from image_correction.reviewed_placement import (
 )
 from tests.support.generation_polarity import with_edit_judge, with_test_authority
 from tests.support.model_text import enable_fixture_reader
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.reviewed_placement_fixtures import (
     persist_placement_fixture,
     placement_fixture,
@@ -67,7 +68,7 @@ def addition_fixture():
     # ``ledger`` no authority may reach the edit path (decision 706), so the edit references use
     # the labelled ``vlm`` judge stand-in; ``test_the_ledger_addition_profile_is_refused`` pins
     # the refusal of the ``ledger`` shape.
-    admitted = with_test_authority(with_edit_judge(enable_fixture_reader(data)))
+    admitted = bind_used_roles(with_test_authority(with_edit_judge(enable_fixture_reader(data))))
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(admitted), root)
     service = resolved.settings.correction.service
     child = proposal.child_request.model_copy(update={"request_id": "job-1"})

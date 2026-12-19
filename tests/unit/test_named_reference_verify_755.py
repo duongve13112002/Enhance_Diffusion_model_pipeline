@@ -35,6 +35,7 @@ from image_correction.claude_settings import (
 )
 from image_correction.config import RuntimeSettings
 from image_correction.vast_flow_profile import merge_overlay
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_claude_primary_rewrite_755 import FakeController, FakeManifest, image
 from tests.unit.test_named_primary_window_755 import REWRITE, VERIFY, open_r6e, r6e_raw
 
@@ -66,11 +67,13 @@ def r6e_document() -> dict[str, Any]:
         merge_overlay(document, copy.deepcopy(_yaml(name)))
         if name.endswith("demo-8gb-store-reader.yaml"):
             document["claude"]["ledger"].pop("role_ceiling_raise", None)
-    return document
+    # Decision 1011: the roles this composition turns on are bound to exactly one backend.
+    return bind_used_roles(document)
 
 
 def load(document: dict[str, Any]) -> RuntimeSettings:
-    return RuntimeSettings.model_validate(document)
+    # Decision 1011: the roles this composition turns on are bound to exactly one backend.
+    return RuntimeSettings.model_validate(bind_used_roles(document))
 
 
 def test_r6e_composition_loads_with_the_755_values():
@@ -123,8 +126,6 @@ def test_r6e_claude_attests_only_reference_verification():
     settings = load(r6e_document())
     claude = settings.claude
     assert claude is not None
-    assert claude.escalation.roles.verification.enabled is False
-    assert claude.escalation.roles.count.enabled is False
     assert claude.roles.verification.enabled is False
     assert settings.verification.provider_id == "local"
     assert not claude.escalation.allows("verification")
@@ -162,7 +163,6 @@ def _drop_rewrite_grant(document: dict[str, Any]) -> None:
     [
         "cloud_off",
         "rewrite_not_granted",
-        "decision_236_rewrite_role",
         "ledger_recheck",
         "enhancement_off",
     ],
@@ -171,14 +171,11 @@ def test_enhancement_provider_claude_load_refusals(change):
     # Audit row `vlm.enhancement.provider_id: claude`: every precondition of the primary rewrite
     # is refused by name at load.
     document = r6e_document()
-    claude = document["claude"]
     enhancement = document["generation_pipeline"]["enhancement"]
     if change == "cloud_off":
         document["policy"]["allow_cloud"] = False
     elif change == "rewrite_not_granted":
         _drop_rewrite_grant(document)
-    elif change == "decision_236_rewrite_role":
-        claude["escalation"]["roles"]["prompt_enhancement"]["enabled"] = True
     elif change == "ledger_recheck":
         enhancement["claude_ledger_recheck"] = True
     else:
@@ -192,6 +189,7 @@ def test_enhancement_provider_local_loads_without_the_rewrite_grant():
     # Override: the same window with a local rewrite loads once the rewrite grant is dropped.
     document = r6e_document()
     document["vlm"]["enhancement"]["provider_id"] = "local"
+    document["vlm_role_backends"]["prompt_enhancement"] = "local_vlm"
     # The local route names its own rewrite bound (the overlay's null belongs to the claude route).
     document["vlm"]["enhancement"]["rewrite_max_output_tokens"] = 1024
     _drop_rewrite_grant(document)

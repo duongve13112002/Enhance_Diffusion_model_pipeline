@@ -935,6 +935,7 @@ def test_count_reader_failure_capture_disabled_written_exists_too_large_and_reda
     disabled_settings = RequirementPlannerSettings(
         **{
             **dev_planner,
+            "planner_provider_id": "local",
             "count_reader_failure_capture": {
                 "enabled": False,
                 "directory": "./runs/cr-cap",
@@ -1725,6 +1726,7 @@ def test_attack_a5_support_assembly_count_selection_policy_drift_and_unconfigure
 def _planner_reader_settings(capture_dir: str = "./runs/cr-cap") -> RequirementPlannerSettings:
     dev = yaml.safe_load((WORKTREE_ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw_planner = dict(dev["requirement_planner"])
+    raw_planner["planner_provider_id"] = "local"
     raw_planner["wire_revision"] = "v16"
     raw_planner["count_verdict"] = {"route": "reader"}
     raw_planner["language_fields"] = required_language_fields()

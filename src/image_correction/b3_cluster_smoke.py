@@ -1333,7 +1333,6 @@ def build_overlays(
             if raw["editor"].get("gemini") is not None:
                 raw["editor"]["gemini"]["enabled"] = False
             if raw["requirement_planner"] is not None:
-                raw["requirement_planner"]["gemini_fallback"]["enabled"] = False
                 raw["requirement_planner"]["gemini_call_ledger_path"] = (
                     f"{run_relative}/unused-ledger.sqlite3"
                 )

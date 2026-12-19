@@ -28,6 +28,7 @@ from image_correction.gemini_vlm_settings import (
     GEMINI_SAM_CONCEPT_STAGE,
 )
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_claude_arm_config import overlaid
 from tests.unit.test_gemini_edit_profiles import MODEL, edit_raw, with_path
 from tests.unit.test_model_memory_config import confirmer, memory_block
@@ -51,7 +52,7 @@ QUALIFICATION = {
 
 
 def load(raw: dict[str, Any]) -> RuntimeSettings:
-    return RuntimeSettings.model_validate(copy.deepcopy(raw))
+    return RuntimeSettings.model_validate(bind_used_roles(copy.deepcopy(raw)))
 
 
 def refused(raw: dict[str, Any], text: str) -> None:
@@ -401,13 +402,13 @@ def sam_raw(provider: str = "claude", cap: int | None = 2, **sam: Any) -> dict[s
     # Decision 659: dev's local count VLM belongs to a local concept provider only.
     if provider != "local":
         raw["count_verification"]["local_vlm"] = None
-    return raw
+    return bind_used_roles(raw)
 
 
 def sam_gemini_raw(cap: int | None = 2) -> dict[str, Any]:
     raw = sam_raw("gemini", cap)
     raw["claude"]["escalation"]["primary_vlm_arm"]["granted_roles"].remove(SAM_ROLE)
-    return with_window(raw, GEMINI_SAM_CONCEPT_STAGE, images=False)
+    return bind_used_roles(with_window(raw, GEMINI_SAM_CONCEPT_STAGE, images=False))
 
 
 def sam_of(settings_: RuntimeSettings) -> Any:

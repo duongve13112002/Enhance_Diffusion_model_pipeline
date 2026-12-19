@@ -74,6 +74,11 @@ from image_correction.named_edit_verification import (
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import SecretLoader
 from image_correction.visual_verifier import VisualVerifierError
+from tests.support.vlm_backend_profiles import (
+    bind_role_to_cloud,
+    bind_used_roles,
+    with_claude_planner,
+)
 from tests.unit.claude_fixtures import DummySecretLoader, FakeClient, FakeFactory, paths, request
 from tests.unit.test_gemini_vlm_provider import (
     FakeClient as GeminiFakeClient,
@@ -1098,6 +1103,7 @@ def test_edit_profile_refuses_generation_grant_and_preserves_shared_budget(
     root = resolved.project_paths.root
     raw = json.loads((root / block.generation_profile.path).read_bytes())
     raw["verification"] = raw["generation_pipeline"][SELECTOR]
+    bind_role_to_cloud(raw, "edit_verifier")
     raw["generation_pipeline"] = None
     enhancement = raw["vlm"]["enhancement"]
     enhancement.update(provider_id="local", mode="off")
@@ -1499,6 +1505,10 @@ def _named_edit_audit_settings(
 
     raw = copy.deepcopy(gen_raw)
     raw["verification"] = raw["generation_pipeline"][SELECTOR]
+    raw = with_claude_planner(raw)
+    bind_role_to_cloud(raw, "edit_verifier")
+    if audit_provider_id == "claude":
+        bind_role_to_cloud(raw, "audit")
     raw["generation_pipeline"] = None
     raw["merged_vlm"]["mode"] = "off"
     raw["vlm"]["enhancement"].update(provider_id="local", mode="off")
@@ -1506,7 +1516,6 @@ def _named_edit_audit_settings(
     if raw.get("editor", {}).get("gemini") is not None:
         raw["editor"]["gemini"]["enabled"] = False
     planner = raw["requirement_planner"]
-    planner["chain"] = [{"member": "claude"}]
     planner["audit_provider_id"] = audit_provider_id
     planner["language_fields"]["model_text_reader"]["max_calls"] = 1
     planner["language_fields"]["model_text_reader"]["max_unbound_rereads"] = 0
@@ -2785,6 +2794,8 @@ def _gemini_named_edit_settings(
         b"AIzaDummyKeyForTestsOnly0123456789_abcdefg\n",
     )
     restrict_file_permissions(root / gemini_key.path)
+    bind_role_to_cloud(raw, "edit_verifier", "gemini")
+    bind_used_roles(raw)
     loaded = resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)
     return loaded, raw
 

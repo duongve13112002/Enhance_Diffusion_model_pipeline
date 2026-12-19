@@ -3,7 +3,8 @@
 The validators refuse an unlisted attester at load, but ``model_copy`` and ``model_construct`` skip
 validators (production uses both), so a settings object built that way could attest through an
 unlisted provider. ``_verify_attestation_listings`` repeats each listing rule from the object
-itself and ``resolve_runtime_settings`` calls it. Each of the eight validator-only sites gets a
+itself and ``resolve_runtime_settings`` calls it (decision 1011 retired the Claude verification
+escalation site). Each of the validator-only sites gets a
 ``model_copy`` probe: the listed object passes, the same object copied with the listing removed
 (or another provider listed) is refused by name, and no validator runs in between.
 
@@ -22,7 +23,7 @@ import pytest
 import image_correction.config as config_module
 from image_correction.config import ConfigurationError, RuntimeSettings
 from tests.support.network_guard import no_network  # noqa: F401
-from tests.unit.test_attest_listing_paths import escalation_raw
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_count_routes import claude_route_payload
 from tests.unit.test_gemini_edit_profiles import edit_raw, with_path
 from tests.unit.test_model_memory_config import runtime as memory_runtime
@@ -36,7 +37,7 @@ REFUSAL = "listed in verification.attesting_providers"
 
 
 def load(raw: dict[str, Any]) -> RuntimeSettings:
-    return RuntimeSettings.model_validate(copy.deepcopy(raw))
+    return RuntimeSettings.model_validate(bind_used_roles(copy.deepcopy(raw)))
 
 
 def with_listing(settings: RuntimeSettings, listed: tuple[str, ...]) -> RuntimeSettings:
@@ -47,10 +48,6 @@ def with_listing(settings: RuntimeSettings, listed: tuple[str, ...]) -> RuntimeS
             "verification": settings.verification.model_copy(update={"attesting_providers": listed})
         }
     )
-
-
-def escalation() -> RuntimeSettings:
-    return load(escalation_raw(["local", "claude"]))
 
 
 def reference_claude() -> RuntimeSettings:
@@ -125,7 +122,6 @@ def sam_attest_gemini() -> RuntimeSettings:
 
 # (case id, builder, the provider the site requires listed)
 SITES: tuple[tuple[str, Callable[[], RuntimeSettings], str], ...] = (
-    ("claude-verification-escalation", escalation, "claude"),
     ("reference-verifier-claude", reference_claude, "claude"),
     ("reference-verifier-local", reference_local, "local"),
     ("model-memory-confirmer-claude", memory_claude, "claude"),

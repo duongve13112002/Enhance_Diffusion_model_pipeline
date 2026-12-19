@@ -275,7 +275,14 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
             or origin in BOUNDED_ORIGINS
             or method in BOUNDED
             or method in PARSER_METHODS
-            or origin in {"json.loads", "json.load", "pydantic_core.from_json"}
+            or origin
+            in {
+                "json.loads",
+                "json.load",
+                "pydantic_core.from_json",
+                "yaml.compose",
+                "yaml.compose_all",
+            }
             or (origin.startswith(("orjson.", "ujson.", "yaml.")) and "load" in method)
             or ("JSONDecoder" in origin and method in {"decode", "raw_decode"})
             or any(origin.endswith(suffix) for suffix in SDK_METHODS)

@@ -96,12 +96,12 @@ from .requirement_ledger import (
     decode_planner_reply,
     ledger_from_planner_payload,
 )
+from .vlm_backends import VlmBackendDefinition, backend_image_refusal, bound_backend
 from .vlm_prompts import PromptTemplateProvenance, VlmPromptRenderer
 from .vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, may_attest
 from .vlm_selection import PromptEnhancementSettings, identity_digest
 
 if TYPE_CHECKING:
-    from .claude_escalation import ClaudeEscalationController
     from .config import GenerationEnhancementSettings, GenerationPromptTextRecordSettings
     from .csv_glossary import CompiledGlossary
     from .merged_vlm_service import MergedTextSession
@@ -135,71 +135,16 @@ _BOUND_ADDITIONS: Final = frozenset(
 REWRITE_STAGE = "prompt_enhancement"
 SAME_INTENT_STAGE = "prompt_enhancement_same_intent"
 LEDGER_STAGE = "prompt_enhancement_ledger"
-# Decision 547: the Claude recheck of an untrusted candidate ledger has its own stage name, so
-# its call id and prompt revision never equal those of a Claude rewrite's ledger call.
-LEDGER_RECHECK_STAGE = "prompt_enhancement_ledger_recheck"
 # The closed refusal a local candidate ledger that is incomplete or untrusted ends with.
 LEDGER_UNTRUSTED: Final = "candidate_ledger_untrusted"
 # Protocol-bound closed reason (decision 760): a rewrite carries text read in a kept reference.
 REFERENCE_TEXT_COPIED: Final = "reference_text_copied"
 # The redacted client failure codes that may enter lineage are the one closed export of the client
 # that raises them (``qwen_client.QWEN_CLIENT_FAILURE_CODES``); this module keeps no copy. A code
-# outside it is recorded as ``refused_unknown``. Recognising a code only names the reason: whether
-# it enters the failure window or escalates is decided by the set below.
-# Decision 236 trigger allowlist (F5): reasons that mean the local model answered
-# nothing usable or something the checks rejected. Only these enter the failure window
-# or escalate; setup, identity, evidence-write, image-transfer, image-budget and unknown
-# failures, and an untrusted original ledger record nothing, as in verification. Decision 707:
-# the five model-answer codes (a response that failed validation, an unsupported finish state,
-# an invalid or failed repair) are model failures; whether they then reach Claude is still the
-# profile's route and budget, never this set.
-_LOCAL_MODEL_FAILURE_REASONS = frozenset(
-    {
-        "timeout",
-        "invalid_output",
-        "refused_deadline_exceeded",
-        "refused_invalid_completion",
-        "refused_truncated_response",
-        "refused_response_too_large",
-        "refused_invalid_json_structure",
-        "refused_service_unavailable",
-        "refused_unexpected_reasoning_output",
-        "refused_response_validation_failed",
-        "refused_unsupported_finish_state",
-        "refused_invalid_repair_response",
-        "refused_repair_validation_failed",
-        "refused_unrepairable_response",
-        "generator_token_budget_overflow",
-        "candidate_image_index_unbound",
-        "candidate_image_reference_invalid",
-        "candidate_contains_image_index",
-        "candidate_prompt_invalid",
-        "candidate_verification_invalid_json",
-        "candidate_ledger_invalid",
-        "candidate_ledger_untrusted",
-        "candidate_count_or_negation_differs",
-        "candidate_requirements_differ",
-        "candidate_binding_structure_differs",
-        "candidate_script_differs",
-        "count_changed",
-        "negation_added",
-        "requirement_dropped",
-        "requirement_changed",
-        "identity_added",
-        "requirement_kind_not_addable",
-        "binding_changed",
-        "script_changed",
-        "entity_added_in_negation_scope",
-        "entity_added_beside_count",
-        "addition_binding_not_entity",
-        "addition_bound_to_negated_entity",
-    }
-)
+# outside it is recorded as ``refused_unknown``.
 # Infrastructure deadlines of the local attempt: the managed server did not start, or the GPU
-# lease was not granted, in time, or the client teardown overran. The local model never
-# answered badly, so they are NOT in ``_LOCAL_MODEL_FAILURE_REASONS``: they neither enter the
-# failure-rate window nor trigger a paid Claude call (decision 236: backpressure and setup
-# record nothing). They still cap the job and take the original-prompt fallback.
+# lease was not granted, in time, or the client teardown overran. They cap the job and take the
+# original-prompt fallback (decision 186); no other backend is tried (decision 1011).
 ENHANCER_STARTUP_TIMEOUT: Final = "enhancer_startup_timeout"
 ENHANCER_SHUTDOWN_TIMEOUT: Final = "enhancer_shutdown_timeout"
 # Reasons that mean the enhancement ran out of time (the stage timer, the enhancer's own
@@ -774,56 +719,6 @@ def candidate_ledger_from_reply(
     return extracted, ""
 
 
-# Per-attempt lineage fields; an escalation keeps one attempt's copy beside the other.
-_ATTEMPT_KEYS: Final = (
-    "calls",
-    "verification_calls",
-    "same_intent",
-    "candidate_prompt_sha256",
-    "candidate_ledger_sha256",
-    "verification_prompt",
-    "enhancer_provider_id",
-    "enhancer_model_id",
-    "runtime_revision",
-    "rejection_class",
-    "image_index_tokens",
-    "model_text_reading",
-    "model_text_writer",
-    "model_text_roster",
-    "reference_text_check",
-    "reason_detail",
-    "rewrite_output_bound",
-)
-
-
-def _attempt_snapshot(lineage: dict[str, Any], reason: str) -> dict[str, Any]:
-    snapshot: dict[str, Any] = {key: lineage[key] for key in _ATTEMPT_KEYS if key in lineage}
-    snapshot["reason"] = reason
-    return snapshot
-
-
-def _restore_attempt(lineage: dict[str, Any], snapshot: dict[str, Any]) -> None:
-    for key in _ATTEMPT_KEYS:
-        lineage.pop(key, None)
-    lineage.update({key: value for key, value in snapshot.items() if key != "reason"})
-
-
-def _escalation_label(
-    escalation: ClaudeEscalationController,
-    trigger: str,
-    prompt: str | None,
-    reason: str,
-) -> dict[str, Any]:
-    return {
-        "trigger": trigger,
-        "provider_id": escalation.provider_id,
-        "model_id": escalation.model_id,
-        "runtime_revision": escalation.runtime_revision,
-        "status": "accepted" if prompt is not None else "failed",
-        "reason": reason,
-    }
-
-
 # Protocol-bound call-id prefix of the Gemini enhancer (the provider's ledger row ids).
 GEMINI_ENHANCEMENT_CALL_PREFIX: Final = "gemini-prompt-enhancement"
 
@@ -1046,7 +941,6 @@ class PromptEnhancer:
         limits: LedgerExtractionLimits | None,
         cleanup_timeout_seconds: float,
         generation: GenerationEnhancementSettings | None = None,
-        escalation: ClaudeEscalationController | None = None,
         gemini: GeminiEnhancerRoute | None = None,
         model_text_reader: ModelTextReader | None = None,
         claude_primary: ClaudePrimaryRewriteRoute | None = None,
@@ -1054,46 +948,30 @@ class PromptEnhancer:
         attesting_providers: tuple[str, ...] = (),
         prompt_text_record: GenerationPromptTextRecordSettings | None = None,
         glossary: CompiledGlossary | None = None,
+        backend: VlmBackendDefinition | None = None,
     ) -> None:
         self.settings = PromptEnhancementSettings.model_validate(settings.model_dump())
+        self._backend = backend
         # None (the default) records no rewritten text: the opt-in is the profile's, never implied.
         self._prompt_text_record = prompt_text_record
         self._glossary = glossary
         on_gemini = self.settings.provider_id == PROVIDER_GEMINI
         on_claude = self.settings.provider_id == PROVIDER_CLAUDE
-        if (
-            self.settings.same_intent.enabled
-            and escalation is not None
-            and escalation.allows("prompt_enhancement")
-        ):
-            raise ValueError("same-intent verification requires one configured enhancer")
         if (claude_primary is not None and not on_claude) or (
-            on_claude
-            and (client_context is not None or gemini is not None or escalation is not None)
+            on_claude and (client_context is not None or gemini is not None)
         ):
-            # Decision 755 (C3): the Claude primary rewrite is the one author; no local lease, no
-            # Gemini route and no decision-236 escalation beside it.
+            # Decision 755 (C3): the Claude primary rewrite is the one author; no local lease and
+            # no Gemini route beside it (decision 1011: one backend, no fallback).
             raise ValueError("the enhancer route must be the provider vlm.enhancement names")
         if (gemini is not None and not on_gemini) or (on_gemini and client_context is not None):
             # A route beside a local profile, or a local lease beside a Gemini profile, would run
             # the enhancer on a provider the profile does not name.
             raise ValueError("the enhancer route must be the provider vlm.enhancement names")
-        if on_gemini and (
-            (escalation is not None and escalation.allows("prompt_enhancement"))
-            or (generation is not None and generation.claude_ledger_recheck)
-        ):
-            raise ValueError("a Gemini enhancer has no Claude author")
         self._gemini = gemini
         self._claude_primary = claude_primary
         self._model_text_reader = model_text_reader
         self._reference_text_reader = reference_text_reader
         self._attesting_providers = attesting_providers
-        # Decision 236: admitted only when the controller's role switch is on.
-        self._escalation = (
-            escalation
-            if escalation is not None and escalation.allows("prompt_enhancement")
-            else None
-        )
         self._generation: GenerationEnhancementSettings | None = None
         if generation is not None:
             from .config import GenerationEnhancementSettings
@@ -1165,7 +1043,13 @@ class PromptEnhancer:
             async_managed_qwen_client_pool_from_settings,
             async_qwen_client_from_settings,
         )
-        from .vlm_selection import connection_payload, role_call_identity, role_settings
+        from .vlm_backends import local_backend_override
+        from .vlm_selection import (
+            backend_descriptor,
+            connection_payload,
+            role_call_identity,
+            role_settings,
+        )
 
         selection = resolved.settings.vlm
         if selection is None:
@@ -1202,9 +1086,16 @@ class PromptEnhancer:
         pipeline_settings = resolved.settings.generation_pipeline
         text_record = None if pipeline_settings is None else pipeline_settings.prompt_text_record
         glossary: CompiledGlossary | None = getattr(resolved, "glossary", None)
-        configured = {
-            "configured_descriptor": selection.descriptor("prompt_enhancer").model_dump(mode="json")
-        }
+        backend = bound_backend(resolved.settings, "prompt_enhancement")
+        override = local_backend_override(
+            resolved.settings, "prompt_enhancement", "prompt_enhancer"
+        )
+        configured_descriptor = (
+            selection.descriptor("prompt_enhancer")
+            if override is None
+            else backend_descriptor(resolved.settings, "prompt_enhancer", override)
+        )
+        configured = {"configured_descriptor": configured_descriptor.model_dump(mode="json")}
 
         def unavailable(reason: str, identity: dict[str, Any]) -> PromptEnhancer:
             instance = cls(
@@ -1217,6 +1108,7 @@ class PromptEnhancer:
                 generation=generation,
                 model_text_reader=model_text_reader,
                 glossary=glossary,
+                backend=backend,
             )
             instance._setup_reason = reason
             return instance
@@ -1290,6 +1182,7 @@ class PromptEnhancer:
                 attesting_providers=resolved.settings.verification.attesting_providers,
                 prompt_text_record=text_record,
                 glossary=glossary,
+                backend=backend,
             )
         if enhancement.provider_id == PROVIDER_CLAUDE:
             # Decision 755: the named-window Claude rewrite; no local lease is composed.
@@ -1334,9 +1227,10 @@ class PromptEnhancer:
                     controller, manifest, resolved.settings.policy.allow_cloud is True
                 ),
                 glossary=glossary,
+                backend=backend,
             )
         try:
-            selected = role_settings(resolved, "prompt_enhancer")
+            selected = role_settings(resolved, "prompt_enhancer", backend_role=override)
         except ConfigurationError:
             # A tampered or stale credential context is a refusal, not an unsupported setup.
             return unavailable("enhancer_credential_context_refused", configured)
@@ -1346,13 +1240,16 @@ class PromptEnhancer:
         context: EnhancerClientContext | None = None
         if selected.settings.require_vision().deployment_mode == "managed_local":
             if managed_clients is not None:
-                identity = role_call_identity(resolved, "prompt_enhancer")
+                identity = role_call_identity(resolved, "prompt_enhancer", backend_role=override)
                 if managed_clients.connection_digest != identity_digest(
                     connection_payload(selected.settings.require_vision())
                 ):
                     return unavailable("planner_instance_identity_mismatch", identity)
                 clients = async_managed_qwen_client_pool_from_settings(
-                    selected, pool=managed_clients.pool, stage="prompt_enhancer"
+                    selected,
+                    pool=managed_clients.pool,
+                    stage="prompt_enhancer",
+                    backend_role=override,
                 )
                 if clients.cleanup_reserve_seconds >= cleanup:
                     return unavailable("enhancer_cleanup_budget_insufficient", identity)
@@ -1362,27 +1259,25 @@ class PromptEnhancer:
             @asynccontextmanager
             async def external_context(_shutdown_deadline: float, _work_deadline: float) -> Any:
                 async with async_qwen_client_from_settings(
-                    selected, stage="prompt_enhancer"
+                    selected, stage="prompt_enhancer", backend_role=override
                 ) as client:
                     yield client
 
             context = external_context
-        from .claude_escalation import escalation_controller_from_settings
-
         instance = cls(
             enhancement,
             client_context=context,
-            call_identity=role_call_identity(resolved, "prompt_enhancer"),
+            call_identity=role_call_identity(resolved, "prompt_enhancer", backend_role=override),
             project_root=root,
             limits=limits,
             cleanup_timeout_seconds=cleanup,
             generation=generation,
-            escalation=escalation_controller_from_settings(resolved, "prompt_enhancement"),
             model_text_reader=model_text_reader,
             reference_text_reader=reference_text_reader,
             attesting_providers=resolved.settings.verification.attesting_providers,
             prompt_text_record=text_record,
             glossary=glossary,
+            backend=backend,
         )
         instance._managed_clients = clients
         return instance
@@ -1418,8 +1313,6 @@ class PromptEnhancer:
                 identity = loads_bounded(self._identity_json, max_depth=MAX_STORED_JSON_DEPTH)
                 descriptor = identity.get("descriptor", identity.get("configured_descriptor", {}))
                 allowed = {(descriptor.get("provider_id"), descriptor.get("model_id"))}
-                if self._escalation is not None:
-                    allowed.add((self._escalation.provider_id, self._escalation.model_id))
                 if self._gemini is not None:
                     allowed.add((PROVIDER_GEMINI, self._gemini.provider.model_id))
                 if self._claude_primary is not None:
@@ -1520,9 +1413,8 @@ class PromptEnhancer:
         candidate (required with ``merged_candidate``, refused otherwise): it is machine-checked
         like the rewrite's own list.
 
-        ``escalation_job_id`` names the job whose Claude escalation budget and failure
-        window this call shares with every other role (decision 236). An enhancer with
-        escalation refuses ``None``: a per-call id would split one job's caps and window.
+        ``escalation_job_id`` names the job whose named-window admission the Claude primary
+        rewrite shares with every other role (decision 755); the request id is used when absent.
 
         ``references``, ``generator_family`` and ``compose`` belong to the generation
         pipeline and need ``GenerationEnhancementSettings``. ``references`` are the allocated
@@ -1533,8 +1425,6 @@ class PromptEnhancer:
         """
         mode = self.mode
         generation = self._generation
-        if self._escalation is not None and escalation_job_id is None:
-            raise ValueError("Claude escalation needs the job id that every role shares")
         if generation is None and (references or generator_family is not None or compose):
             raise ValueError("references, generator_family and compose need generation settings")
         supplied_references: tuple[InlineImageAttachment, ...] = ()
@@ -1686,6 +1576,9 @@ class PromptEnhancer:
             if merged:
                 # The merged call showed no reference image: the candidate is checked as text.
                 sent_references = ()
+            capacity = backend_image_refusal(self._backend, len(sent_references))
+            if capacity is not None:
+                return result(capacity)
         # A merged check may use its own session or just the structured ledger.
         has_merged_check = merged and (merged_structured_only or merged_check_session is not None)
         if (
@@ -1742,30 +1635,7 @@ class PromptEnhancer:
             "reference_text_cache": {},
             "glossary_hints": resolved_glossary_hints,
         }
-        # Decision 236. Lineage top level always describes the attempt whose result is
-        # returned (the local one when every attempt failed); ``escalation`` keeps the other.
-        # Decision 547: a profile that sets ``claude_ledger_recheck`` spends the role on the
-        # candidate-ledger check only, so the Claude rewrite never runs under that switch.
-        recheck_enabled = generation is not None and generation.claude_ledger_recheck
-        escalation = None if merged or recheck_enabled else self._escalation
-        # enhance() refused a missing id when escalation is composed; see its docstring.
         job_id = escalation_job_id or request_id
-        recheck_slot: dict[str, Any] | None = None
-        if recheck_enabled:
-            if merged:
-                lineage["claude_ledger_recheck"] = {
-                    "status": "not_applicable",
-                    "reason": "merged_candidate",
-                }
-            elif self._escalation is None:
-                # The loader refuses this profile; a hand-built enhancer fails closed, visibly.
-                lineage["claude_ledger_recheck"] = {
-                    "status": "unavailable",
-                    "reason": "claude_escalation_not_composed",
-                }
-            else:
-                recheck_slot = {}
-                call_kwargs["recheck"] = recheck_slot
         if merged and merged_structured_only:
             return await self._check_merged_structured(call_kwargs, lineage, result)
         if merged and merged_check_session is not None:
@@ -1792,49 +1662,8 @@ class PromptEnhancer:
             # no other provider after a failure: a failure is the recorded plain prompt (186).
             prompt, reason = await self._claude_primary_attempt(call_kwargs, lineage, job_id)
             return result(reason, prompt)
-        if escalation is not None and sent_references:
-            lineage["escalation_unavailable"] = "claude_references_unsupported"
-            escalation = None
-        initial = _attempt_snapshot(lineage, "")
-        window = (
-            None
-            if escalation is None
-            else await escalation.window_route(job_id, "prompt_enhancement")
-        )
-        if escalation is not None and window is not None:
-            prompt, reason = await self._escalated(escalation, window, job_id, call_kwargs, lineage)
-            label = _escalation_label(escalation, window, prompt, reason)
-            if prompt is not None:
-                lineage["escalation"] = label | {"local_attempt": None}
-                return result(reason, prompt)
-            # Claude could not settle a window-routed job: run the normal local path.
-            lineage["escalation"] = label | {"claude_attempt": _attempt_snapshot(lineage, reason)}
-            _restore_attempt(lineage, initial)
+        # Decision 1011: the one local backend; a failure is the recorded plain-prompt fallback.
         outcome = await self._local(call_kwargs, lineage)
-        if (
-            recheck_slot is not None
-            and outcome == (None, LEDGER_UNTRUSTED)
-            and recheck_slot.get("candidate") is not None
-        ):
-            outcome = await self._claude_recheck(
-                recheck_slot["candidate"], call_kwargs, lineage, job_id
-            )
-        model_failure = outcome[0] is None and outcome[1] in _LOCAL_MODEL_FAILURE_REASONS
-        if escalation is not None and window is None and (outcome[0] is not None or model_failure):
-            await escalation.record_local(job_id, "prompt_enhancement", failed=model_failure)
-            if model_failure and escalation.per_request("prompt_enhancement"):
-                local_attempt = _attempt_snapshot(lineage, outcome[1])
-                _restore_attempt(lineage, initial)
-                prompt, reason = await self._escalated(
-                    escalation, "per_request", job_id, call_kwargs, lineage
-                )
-                label = _escalation_label(escalation, "per_request", prompt, reason)
-                if prompt is not None:
-                    lineage["escalation"] = label | {"local_attempt": local_attempt}
-                    return result(reason, prompt)
-                claude_attempt = _attempt_snapshot(lineage, reason)
-                _restore_attempt(lineage, local_attempt)
-                lineage["escalation"] = label | {"claude_attempt": claude_attempt}
         return result(outcome[1], outcome[0])
 
     async def _local(
@@ -1956,48 +1785,6 @@ class PromptEnhancer:
             if sink is not None:
                 sink["timing"] = record
         return outcome
-
-    async def _escalated(
-        self,
-        escalation: ClaudeEscalationController,
-        trigger: Literal["per_request", "failure_rate_window"],
-        job_id: str,
-        call_kwargs: dict[str, Any],
-        lineage: dict[str, Any],
-    ) -> tuple[str | None, str]:
-        """Run the same calls and checks through Claude; nothing is trusted for its source."""
-
-        from .claude_call_ledger import ClaudeLedgerError
-        from .claude_capabilities import ClaudeSetupError
-        from .claude_escalation import ClaudeEnhancementClient
-        from .requirement_planner import PlannerProviderError
-
-        lineage["enhancer_provider_id"] = escalation.provider_id
-        lineage["enhancer_model_id"] = escalation.model_id
-        lineage["runtime_revision"] = escalation.runtime_revision
-        work_deadline = asyncio.get_running_loop().time() + self.settings.timeout_seconds
-        client = ClaudeEnhancementClient(
-            escalation, job_id=job_id, trigger=trigger, deadline=work_deadline
-        )
-        try:
-            async with asyncio.timeout_at(work_deadline):
-                return await self._calls(
-                    client, **call_kwargs, work_deadline=work_deadline, lineage=lineage
-                )
-        except TimeoutError:
-            return None, "timeout"
-        except PlannerProviderError as error:
-            # A budget refusal keeps its closed code instead of the generic outcome label.
-            code = error.escalation_failure_code
-            return None, f"claude_{(code or error.outcome).value}"
-        except ClaudeSetupError:
-            return None, "claude_setup_refused"
-        except ClaudeLedgerError:
-            return None, "claude_ledger_refused"
-        except ValidationError:
-            return None, "invalid_output"
-        except Exception as error:
-            return None, self._failure_reason(error)
 
     async def _claude_primary_attempt(
         self, call_kwargs: dict[str, Any], lineage: dict[str, Any], job_id: str
@@ -2220,7 +2007,6 @@ class PromptEnhancer:
         image_references: tuple[EnhancerImageReference, ...] = (),
         timing: dict[str, Any] | None = None,
         structured_only: bool = False,
-        recheck: dict[str, Any] | None = None,
         merged_check_session: MergedCheckSession | None = None,
         rewrite_max_output_tokens: int | None = None,
         reference_text_cache: dict[str, tuple[str, ...]] | None = None,
@@ -2388,7 +2174,7 @@ class PromptEnhancer:
         )
         if extracted is None:
             return None, reason
-        verdict = self._judge_candidate(
+        return self._judge_candidate(
             candidate,
             ledger,
             extracted,
@@ -2398,10 +2184,6 @@ class PromptEnhancer:
             generator_identity=generator_identity,
             generator_limit=generator_limit,
         )
-        if recheck is not None and verdict == (None, LEDGER_UNTRUSTED):
-            # Decision 547: the caller may ask Claude for this ledger once the lease is released.
-            recheck["candidate"] = candidate
-        return verdict
 
     async def _check_same_intent(
         self,
@@ -2587,98 +2369,6 @@ class PromptEnhancer:
         if generation is not None:
             lineage["added_details"] = added_details
         return candidate, accepted
-
-    async def _claude_recheck(
-        self,
-        candidate: str,
-        call_kwargs: dict[str, Any],
-        lineage: dict[str, Any],
-        job_id: str,
-    ) -> tuple[str | None, str]:
-        """Ask Claude for the candidate ledger the local role could not make trusted (decision 547).
-
-        One call, text only, after the local lease is released and under the label
-        ``per_request`` of the existing ``prompt_enhancement`` role, so the run's own Claude
-        ledger and budget count it. ``lineage["claude_ledger_recheck"]`` marks it as a ledger
-        check, never a rewrite: the rewrite stays the local role's. Any Claude failure keeps the
-        local refusal exactly as it was, so an unverifiable rewrite still falls back.
-        """
-
-        from .claude_call_ledger import ClaudeLedgerError
-        from .claude_capabilities import ClaudeSetupError
-        from .claude_escalation import ClaudeEnhancementClient
-        from .requirement_planner import PlannerProviderError
-
-        escalation = self._escalation
-        assert escalation is not None
-        local_refusal = _attempt_snapshot(lineage, LEDGER_UNTRUSTED)
-        record: dict[str, Any] = {
-            "kind": "candidate_ledger",
-            "trigger": "per_request",
-            "provider_id": escalation.provider_id,
-            "model_id": escalation.model_id,
-            "runtime_revision": escalation.runtime_revision,
-            "local_reason": LEDGER_UNTRUSTED,
-            "local_candidate_ledger_sha256": lineage.get("candidate_ledger_sha256"),
-            "status": "failed",
-            "reason": "",
-        }
-        lineage["claude_ledger_recheck"] = record
-
-        def keep_local_refusal(reason: str) -> tuple[str | None, str]:
-            record["reason"] = reason
-            _restore_attempt(lineage, local_refusal)
-            return None, LEDGER_UNTRUSTED
-
-        work_deadline = asyncio.get_running_loop().time() + self.settings.timeout_seconds
-        client = ClaudeEnhancementClient(
-            escalation, job_id=job_id, trigger="per_request", deadline=work_deadline
-        )
-        try:
-            async with asyncio.timeout_at(work_deadline):
-                extracted, reason = await self._candidate_ledger(
-                    client,
-                    candidate=candidate,
-                    original_format=call_kwargs["original_format"],
-                    request_id=call_kwargs["request_id"],
-                    work_deadline=work_deadline,
-                    lineage=lineage,
-                    stage=LEDGER_RECHECK_STAGE,
-                )
-        except TimeoutError:
-            return keep_local_refusal("timeout")
-        except PlannerProviderError as error:
-            code = error.escalation_failure_code
-            return keep_local_refusal(f"claude_{(code or error.outcome).value}")
-        except ClaudeSetupError:
-            return keep_local_refusal("claude_setup_refused")
-        except ClaudeLedgerError:
-            return keep_local_refusal("claude_ledger_refused")
-        except ValidationError:
-            return keep_local_refusal("invalid_output")
-        except Exception as error:
-            return keep_local_refusal(self._failure_reason(error))
-        if extracted is None:
-            return keep_local_refusal(reason)
-        lineage.pop("rejection_class", None)
-        try:
-            verdict = self._judge_candidate(
-                candidate,
-                call_kwargs["ledger"],
-                extracted,
-                lineage=lineage,
-                compose=call_kwargs["compose"],
-                budget=call_kwargs["budget"],
-                generator_identity=call_kwargs["generator_identity"],
-                generator_limit=call_kwargs["generator_limit"],
-            )
-        except Exception as error:
-            # A composer that raises is a fallback here as in the local attempt.
-            return keep_local_refusal(self._failure_reason(error))
-        record["status"] = "accepted" if verdict[0] is not None else "rejected"
-        record["reason"] = verdict[1]
-        record["candidate_ledger_sha256"] = extracted.sha256
-        return verdict
 
     async def _candidate_ledger(
         self,

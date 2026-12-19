@@ -285,17 +285,14 @@ class RecordingProvider(ScriptedProvider):
 
 
 def test_only_a_repair_is_shown_the_previous_reply() -> None:
-    # Sweep of second-reply paths (F-REMOVAL): the local re-evaluation and the cloud fallback are
-    # independent readings that never receive the earlier reply, so only a REPAIR can amend one,
-    # and every repair goes through the shared flag hold.
+    # Sweep of second-reply paths (F-REMOVAL): the local re-evaluation is an independent reading
+    # that never receives the earlier reply, so only a REPAIR can amend one, and every repair goes
+    # through the shared flag hold. There is no second provider (decision 1011).
     failed = PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
     qwen = RecordingProvider(PlannerProviderKind.LOCAL, [failed, valid_payload(bad_source=True)])
-    fallback = RecordingProvider(PlannerProviderKind.GEMINI, [valid_payload()])
     service = make_requirement_planner_service(
         include_source_image=False,
         qwen=qwen,
-        fallback=fallback,
-        fallback_enabled=True,
         primary_repair_attempts=0,
         max_attempts=4,
     )
@@ -306,7 +303,6 @@ def test_only_a_repair_is_shown_the_previous_reply() -> None:
         (PlannerAttemptKind.NORMAL, False),
         (PlannerAttemptKind.REEVALUATION, False),
     ]
-    assert fallback.shown_previous == [(PlannerAttemptKind.FALLBACK, False)]
     repaired = RecordingProvider(
         PlannerProviderKind.LOCAL, [valid_payload(bad_source=True), valid_payload()]
     )

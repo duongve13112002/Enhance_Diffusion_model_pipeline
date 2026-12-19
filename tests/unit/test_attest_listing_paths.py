@@ -43,7 +43,7 @@ from image_correction.visual_composition import (
 )
 from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.repin_638 import pre_638_stack, stack_row
-from tests.support.vl_binding_history import revert_vl_binding_settings
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit import test_call_limit_null as pins
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.generation_acceptance_doubles import (
@@ -80,37 +80,6 @@ def escalation_raw(attesting: list[str] | None = None) -> dict[str, Any]:
 # --- the loader: the decision-236 verification escalation needs claude listed ---
 
 
-@pytest.mark.parametrize("attesting", [["local"], [], ["gemini"], ["local", "gemini"]])
-def test_the_escalation_role_with_claude_unlisted_is_refused_at_load(attesting: list[str]) -> None:
-    with pytest.raises(ValidationError, match=ESCALATION_REFUSAL):
-        RuntimeSettings.model_validate(escalation_raw(attesting))
-
-
-@pytest.mark.parametrize("attesting", [["local", "claude"], ["claude", "local"], ["claude"]])
-def test_the_escalation_role_loads_with_claude_listed_whichever_list_the_profile_chooses(
-    attesting: list[str],
-) -> None:
-    settings = RuntimeSettings.model_validate(escalation_raw(attesting))
-    assert settings.verification.attesting_providers == tuple(attesting)
-    assert settings.claude is not None and settings.claude.escalation.allows("verification")
-
-
-def test_the_shipped_escalation_overlays_write_claude_into_the_list_explicitly() -> None:
-    # The decision-236 escalation is an approved attester: the overlay keeps its behaviour and
-    # says so (decision 537). The base profile lists local only.
-    for name in ("claude-escalation", "claude-merged-escalation"):
-        assert overlay(name)["verification"] == {"attesting_providers": ["local", "claude"]}
-    base = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
-    assert base["verification"]["attesting_providers"] == ["local"]
-    assert base["claude"]["escalation"]["roles"]["verification"]["enabled"] is False
-
-
-def test_the_escalation_role_off_needs_no_claude_in_the_list() -> None:
-    raw = escalation_raw(["local"])
-    raw["claude"]["escalation"]["roles"]["verification"]["enabled"] = False
-    assert RuntimeSettings.model_validate(raw).verification.attesting_providers == ("local",)
-
-
 # --- the pipeline verifier: an escalation is composed only for a listed claude ---
 
 
@@ -126,23 +95,6 @@ def adapter(*, escalation: Any, attests: bool, escalation_attests: Any = True) -
         escalation_attests=escalation_attests,
         escalation_job_id=None if escalation is None else "job-1",
     )
-
-
-def test_an_escalation_without_the_claude_listing_is_refused_not_dropped() -> None:
-    with pytest.raises(ValueError, match="needs claude listed"):
-        adapter(escalation=object(), attests=True, escalation_attests=False)
-    built = adapter(escalation=object(), attests=True, escalation_attests=True)
-    assert built._escalation is not None
-
-
-@pytest.mark.parametrize("flag", [None, 1, "yes", 0, ""])
-def test_a_non_bool_escalation_verdict_is_refused_at_construction(flag: Any) -> None:
-    with pytest.raises(TypeError, match="escalation_attests"):
-        adapter(escalation=None, attests=True, escalation_attests=flag)
-
-
-def test_no_escalation_needs_no_claude_listing() -> None:
-    assert adapter(escalation=None, attests=True, escalation_attests=False)._escalation is None
 
 
 def factory(
@@ -174,39 +126,6 @@ def factory(
         allow_cloud=True,
         escalation_job_id="job-1",
     )
-
-
-def test_the_factory_refuses_a_composed_escalation_while_claude_is_unlisted(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with pytest.raises(ValueError, match="needs claude listed"):
-        factory(monkeypatch, ("local",))
-
-
-def test_the_factory_keeps_the_escalation_when_claude_is_listed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    built = factory(monkeypatch, ("local", "claude"))
-    assert built._escalation == "sentinel" and built._provider_attests is True
-
-
-def test_the_factory_without_an_enabled_escalation_composes_none_for_any_list(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    built = factory(monkeypatch, ("local",), escalation=None)
-    assert built._escalation is None and built._provider_attests is True
-
-
-@given(listed=st.lists(st.sampled_from([*KNOWN, "gemini_vlm", "openai"]), max_size=5))
-def test_property_an_escalation_exists_only_for_a_listed_claude(listed: list[str]) -> None:
-    with pytest.MonkeyPatch.context() as patch:
-        if "claude" not in listed:
-            with pytest.raises(ValueError, match="needs claude listed"):
-                factory(patch, tuple(listed))
-        else:
-            built = factory(patch, tuple(listed))
-            assert built._escalation == "sentinel"
-            assert built._provider_attests is ("local" in listed)
 
 
 # --- generation ordinary rows: the verdict passes only for a listed provider ---
@@ -310,24 +229,25 @@ def test_the_arm_stacks_list_claude_with_the_tracked_overlay_and_their_count_beh
     # The 439 stack (Haiku plans and verifies, decisions 412, 439, 478, 491) after the attest
     # overlay: its verdicts attest, and its COUNT rows still need a bound qualification.
 
-    settings = RuntimeSettings.model_validate(overlay_payload())
+    settings = RuntimeSettings.model_validate(bind_used_roles(overlay_payload()))
     assert settings.verification.provider_id == "claude"
     assert settings.verification.attesting_providers == ("local", "claude")
     assert settings.count_verification is not None
     assert settings.count_verification.use == "qualify_only"
-    unlisted = overlay_payload()
+    unlisted = bind_used_roles(overlay_payload())
     unlisted["verification"]["attesting_providers"] = ["local"]
-    # An unlisted Claude verifier still loads (the frozen stacks load); its candidates end
-    # unverified at run time (see the generation tests above).
-    assert RuntimeSettings.model_validate(unlisted).verification.attesting_providers == ("local",)
+    # Decision 1011: a role bound to a Claude backend the list omits is refused at load (the
+    # frozen historical stacks replay the unlisted list after loading, see test_call_limit_null).
+    with pytest.raises(ValidationError, match="vlm_backend_attest_unlisted"):
+        RuntimeSettings.model_validate(unlisted)
 
 
 @pytest.mark.parametrize(
     ("attest_stack", "stack"),
-    [("439-attest", "439"), ("451-attest", "451"), ("claude-escalation", None)],
+    [("439-attest", "439"), ("451-attest", "451")],
 )
 def test_writing_claude_into_the_list_moves_a_stack_by_that_one_leaf_only(
-    attest_stack: str, stack: str | None, record_property: Callable[[str, str], None]
+    attest_stack: str, stack: str, record_property: Callable[[str, str], None]
 ) -> None:
     # The three-way proof of the moved and added pins, kept as a test: the attested stack minus
     # its list leaf is the previously pinned stack (decision 537: behaviour kept, evidence moved
@@ -343,27 +263,13 @@ def test_writing_claude_into_the_list_moves_a_stack_by_that_one_leaf_only(
             )
         }
     )
-    # T-VL-EMBED (decision 558): the older claude-escalation pin below predates the required
-    # ``knowledge.image_channel`` key, so only that comparison leaves the key out.
-    exclude = (
-        pins._GRANTED_ROLES
-        if stack is not None
-        else {
-            **pins._GRANTED_ROLES,
-            # A merged ``knowledge`` entry replaces the base one, so it repeats the base
-            # ``index.transfer_reader`` exclusion (overwriting it never reproduced the pin).
-            "knowledge": {"image_channel": True, "index": {"transfer_reader"}},
-        }
-    )
-    if stack is None:
-        # Decision 560: the older pin also predates the VL embedding binding.
-        reverted = revert_vl_binding_settings(reverted)
     # Decision 638: these pins froze the A1 (eba0ce82) dump. The listed moves rebuild it (order
     # kept); the reverted attest dump is its stack's dump, so it takes that stack's row. The
     # archived A1 witness then restores the retired fields, as test_call_limit_null does.
-    row = ("claude-escalation", "attest_root") if stack is None else (stack, "granted")
+    # (The root claude-escalation row of this proof left with its retired overlay, decision 1011.)
+    row = (stack, "granted")
     current = pins.restore_pinned_stack_payload(
-        reverted.model_dump(mode="json", exclude=exclude),
+        reverted.model_dump(mode="json", exclude=pins._GRANTED_ROLES),
         attest_stack,
         stack_row(*row)["new"],
         record_property,
@@ -373,10 +279,4 @@ def test_writing_claude_into_the_list_moves_a_stack_by_that_one_leaf_only(
         ensure_ascii=False,
         separators=(",", ":"),
     )
-    # The root claude-escalation pin before the attest leaf (with the untrusted ledger block);
-    # 7bb6770e... on the T-GEMINI-EDIT branch, before T-RETRIEVAL-UNTRUSTED joined it.
-    # Decision 540 moved it to 58cd75e5... by the per-role inference table and the 16384 cap alone
-    # (the same reversal as test_call_limit_null reproduces 7c077693... exactly).
-    previous = "135178b4a4d5c630f52100cd82c66ae6ae315c3dc9a2439bb04c474db69499ac"
-    expected = previous if stack is None else pins.RESOLVED_STACK_SHA256[stack]
-    assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == expected
+    assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == pins.RESOLVED_STACK_SHA256[stack]

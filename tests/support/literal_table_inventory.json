@@ -56,14 +56,6 @@
       "source_sha256": "93eaadca597e3c468886223c3cc2254dec846c5386461a2c9ba05a242f8d31e2"
     },
     {
-      "key": "image_correction/provider_windows.py::<module>::name-table::claude",
-      "class": "protocol-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "Closed map from a planner chain member kind to the provider behind it (a member not listed is refused); which members a deployment chains is a profile value and no grant or budget is in this table.",
-      "source_sha256": "ad6ed59757ea996bb1aacbbe564aa72f0e66d89df53a8d15d5bf2cadc876c026"
-    },
-    {
       "key": "image_correction/verification_contracts.py::<module>::name-table::qwen,qwen-requirement-planner,anthropic,gemini,gemini-flash-lite-planner,gemini-",
       "class": "protocol-bound",
       "action": "keep",
@@ -180,27 +172,11 @@
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "The (local_vlm, claude) tuple in PLANNER_CHAIN_COMBINATIONS: a local primary planner with a Claude fallback, an ordering the executor implements; the entry grants no budget and a deployment uses it only if its profile chain says so.",
-      "source_sha256": "cc79f121dbb68335f028d887eda9c3e4cbc1b81cfe875d49be3d78b8ab94e855"
-    },
-    {
-      "key": "image_correction/config.py::<module>::name-set::claude#2",
-      "class": "protocol-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "The one-member (claude,) tuple in PLANNER_CHAIN_COMBINATIONS, a Claude-only planner chain the executor implements; it is an allowed shape, not a selection, and the call budget still comes from the profile's claude block.",
-      "source_sha256": "78e55f3e872b4f1d79e542ded651ccf8abd7d8ec013fcf2ee206a1521d17ef01"
-    },
-    {
-      "key": "image_correction/config.py::<module>::name-set::claude#3",
-      "class": "protocol-bound",
-      "action": "keep",
-      "owner": "",
       "reason": "AgreementMemberKind, the Literal of counters an agreement route may pair (vlm, claude, sam); its comment keeps gemini out because a metered cloud counter agreement is a separate qualification, and the profile picks the two members.",
       "source_sha256": "8cfd09b1d00801531c8f41bad6f327d0d014a80afbb69b610e3129cfde93c8a4"
     },
     {
-      "key": "image_correction/config.py::<module>::name-set::claude#4",
+      "key": "image_correction/config.py::<module>::name-set::claude#2",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
@@ -208,23 +184,7 @@
       "source_sha256": "a8ebe08fd628bd06d9ae092e794f72fd6d20c62f49ccb4e250dfdb62e32a63d8"
     },
     {
-      "key": "image_correction/config.py::_planner_member_identity::name-set::claude",
-      "class": "protocol-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "Maps a planner chain member kind (the schema's own member names local_vlm, claude, claude_escalation, gemini) to the (provider, model) pair that member writes into a ledger; the model and the chain membership come from validated configuration, so the table picks no provider and no model (PM ruling, CI 1125 Q1).",
-      "source_sha256": "1cc0732be5d7be3b4cd990a811c7bbbfa859562706902de3370d442bb09f2f99"
-    },
-    {
       "key": "image_correction/config.py::<module>::name-set::claude,gemini",
-      "class": "protocol-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "The (claude, gemini) tuple in PLANNER_CHAIN_COMBINATIONS: a Claude primary with a Gemini fallback, an ordering the executor implements; chain choice and both budgets stay profile values.",
-      "source_sha256": "5eabc63614a341b91bd8d569327cce5d69b29b0d5ccaa5720e74e816b8e9258a"
-    },
-    {
-      "key": "image_correction/config.py::<module>::name-set::claude,gemini#2",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
@@ -232,7 +192,7 @@
       "source_sha256": "ed8b6814378df37b118ff0377c03092a2d09ff045e4bfbd677c88235b33cf6a1"
     },
     {
-      "key": "image_correction/config.py::<module>::name-set::claude,gemini#3",
+      "key": "image_correction/config.py::<module>::name-set::claude,gemini#2",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
@@ -240,7 +200,7 @@
       "source_sha256": "d9764d883c0b402418f5c2dfe18b02280c60d8e9cf6d6cd18b12c94d968e339b"
     },
     {
-      "key": "image_correction/config.py::<module>::name-set::claude,gemini#4",
+      "key": "image_correction/config.py::<module>::name-set::claude,gemini#3",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
@@ -248,7 +208,7 @@
       "source_sha256": "fede232da013316d799cb1909d4b80a48d89e777ebd1c8559879b0f4d3ad75b5"
     },
     {
-      "key": "image_correction/config.py::<module>::name-set::claude,gemini#5",
+      "key": "image_correction/config.py::<module>::name-set::claude,gemini#4",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
@@ -256,7 +216,7 @@
       "source_sha256": "b68b9c0c67b7550d4440801bc5700b468d86cd749be81747ad385b0a571a45b4"
     },
     {
-      "key": "image_correction/config.py::<module>::name-set::claude,gemini#6",
+      "key": "image_correction/config.py::<module>::name-set::claude,gemini#5",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
@@ -284,48 +244,8 @@
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "The (local_vlm, gemini) tuple, one entry of the PLANNER_CHAIN_COMBINATIONS allowlist of member orderings the planner executor implements; it bounds capability and a profile chooses whether to use the ordering.",
-      "source_sha256": "789f91409bee3e438a1f4a58150b7e31de741caccbd16fdbaef06036f8cdbd43"
-    },
-    {
-      "key": "image_correction/config.py::<module>::name-set::gemini#2",
-      "class": "protocol-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "The one-member (gemini,) tuple in PLANNER_CHAIN_COMBINATIONS, a Gemini-only planner chain the executor implements; it permits that shape for a profile that asks for it and selects nothing for any deployment.",
-      "source_sha256": "7fe06508aa6c6ea7f9422333258e31cb8ec4b76924f47071f97f81ec60bd38be"
-    },
-    {
-      "key": "image_correction/config.py::<module>::name-set::gemini#3",
-      "class": "protocol-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "The (gemini, local_vlm) tuple in PLANNER_CHAIN_COMBINATIONS: a Gemini primary with a local fallback; the last entry of the allowlist, and any chain not listed in the set is refused by name at validation.",
-      "source_sha256": "730531b1a7ca8b775b573ab04f1cba2d72ed2f5aea321eb106cca466334e8814"
-    },
-    {
-      "key": "image_correction/config.py::<module>::name-set::gemini#4",
-      "class": "protocol-bound",
-      "action": "keep",
-      "owner": "",
       "reason": "The editor service's optional section names (gemini, qualification) in the per-service standalone-section map; config key vocabulary that lets an editor profile omit the Gemini block, and a present block is still validated.",
       "source_sha256": "f7b1f9465eb7fd56bcfc75af3bee91caf89ffd8ccb4625ada32a36203357e6ed"
-    },
-    {
-      "key": "image_correction/config.py::<module>::name-set::gemini,claude",
-      "class": "protocol-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "PlannerChainMemberKind, the Literal of requirement-planner chain member kinds (local_vlm, gemini, claude, claude_escalation) the planner service can run; a profile chain is a list of these values and a kind outside the Literal fails validation.",
-      "source_sha256": "ace8e3ee6cde273671e0b12fee1f3355824a6f4e5578f7201f8fca6bd9774244"
-    },
-    {
-      "key": "image_correction/config.py::<module>::name-set::gemini,claude#2",
-      "class": "protocol-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "CLOUD_PLANNER_MEMBERS: the chain member kinds (gemini, claude, claude_escalation) that call a metered cloud provider; the chain validator refuses a chain holding any of them when policy.allow_cloud is off, so it guards a policy and chooses no provider.",
-      "source_sha256": "dd770b6f6cfeeb04078944f89883147a8ab0e8dc4d14d059ed7c2d08ad118ba9"
     },
     {
       "key": "image_correction/config.py::CountVerificationSettings.validate_route::name-set::claude,gemini",
@@ -358,14 +278,6 @@
       "owner": "",
       "reason": "The six approved model package ids listed in the Literal of LocalEditorSettings.model_package_id (two FLUX.2 Klein 4B packages, two Qwen-Image-2.1 snapshots and components, and the two GGUF/WeeLLM ones); each is an immutable reviewed artifact set, the profile picks one and an unlisted id fails validation.",
       "source_sha256": "7e49aaea563641bf3a4e9efe911dbd6eaf5ab484c6d5c290828dae0f741c0b4c"
-    },
-    {
-      "key": "image_correction/config.py::PlannerChainMember.provider_id::name-set::claude",
-      "class": "protocol-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "The {claude, claude_escalation} membership test in PlannerChainMember.provider_id that maps both member kinds to PROVIDER_CLAUDE; the two kinds are one provider by definition, and which members a chain holds is a profile value.",
-      "source_sha256": "8732db45a4fa48c91fadd66307d3199e78ac1bf7e44ad9adccd3ef54bbd0f570"
     },
     {
       "key": "image_correction/config.py::RuntimeSettings.key_file_bindings::name-set::claude",
@@ -800,36 +712,12 @@
       "source_sha256": "91167ffcda5f4807a2ef012619ef97e1e126075959fd0c5cbed2b3cf4cc1bba9"
     },
     {
-      "key": "image_correction/named_edit_verification.py::validate_named_edit_profile::name-set::claude",
-      "class": "safety-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "The registered Flux arm uses its named Claude planner slots. Profile admission refuses any chain that could bypass the manifest's planner and reader accounting.",
-      "source_sha256": "792acd3d4f7562789c17aee212a673ee0f658590c17481deb3bb20834a20a008"
-    },
-    {
-      "key": "image_correction/named_edit_verification.py::validate_named_edit_profile::name-set::claude#2",
-      "class": "safety-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "The diagnostic-only arm admits local planning or the same Claude-only chain; a fallback chain could dispatch work outside its registered authority.",
-      "source_sha256": "9a6be89e8ae00b22b6a51d68887e0c7f9cd964fac95ebb85a0b979a6d133b169"
-    },
-    {
       "key": "image_correction/config.py::OcrSettings::name-set::gemini,claude",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
       "reason": "The OCR profile accepts the closed reader discriminators implemented by the OCR service; the profile selects the reader.",
       "source_sha256": "2fa25c35ea2a1e1eda40fb6a413e4a1fc67ba414ae7033a9562e04926bc53af5"
-    },
-    {
-      "key": "image_correction/config.py::RuntimeSettings.validate_claude_boundary::name-set::claude",
-      "class": "safety-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "The standalone Claude arm can reserve its provider-specific ledger window only for the single Claude planner chain, with v16 and separate count-reader admission.",
-      "source_sha256": "47c3f9044dd48e27eb9ef2a8b302b48fcfffa2871d8ab96ecf84dc908c52fea2"
     },
     {
       "key": "image_correction/ocr_contracts.py::<module>::name-set::gemini,claude",
@@ -854,6 +742,22 @@
       "owner": "",
       "reason": "The reader settings validator requires the cloud options block exactly for supported cloud OCR reader discriminators.",
       "source_sha256": "53a252f3b40e7889d7d88763c2ddcbf644562431dd9cb7b784b0aceeb754cdd9"
+    },
+    {
+      "key": "image_correction/config.py::<module>::name-set::claude-haiku-primary-arm.example.yaml",
+      "class": "artifact-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "The frozen role-overlay translation resolves the exact approved historical Haiku primary-arm bytes and checks the migrated overlay hash. It never grants access or chooses a live backend.",
+      "source_sha256": "806eb788577498eeac1e86ab190cb1213d626d75f8e1860ac110bb68d7b8d58e"
+    },
+    {
+      "key": "image_correction/config.py::<module>::name-set::claude-haiku-primary-verifier.example.yaml",
+      "class": "artifact-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "The frozen role-overlay translation resolves the exact approved historical Haiku primary-verifier bytes and checks the migrated overlay hash. It never grants access or chooses a live backend.",
+      "source_sha256": "7e9eca14109c2f2f7156add1f25b5cb3a2ab2160a28c0449bf7d855d804e347d"
     }
   ]
 }

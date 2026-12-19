@@ -30,6 +30,22 @@
 # Every cap is an integer or an explicit `null` (no limit: every call is still counted and the
 # limit in force is stored with it). An empty value or `~` is refused. The prices are PLACEHOLDERS:
 # copy the per-million-token prices you were quoted; a model without a row is refused.
+# Decision 1011: the Gemini window is one named backend; the three roles that run on it name it
+# (the merge adds it beside the base profile's local backend and rebinds only these roles).
+vlm_backends:
+  gemini_vlm:
+    provider: gemini
+    model_id: gemini-3.1-flash-lite  # must equal gemini_vlm.model
+    connection: null
+    capabilities:
+      image_input: true
+      structured_output: json_schema
+      max_images: 4  # at most gemini_vlm.images.max_images_per_call
+vlm_role_backends:
+  merged_vlm: gemini_vlm
+  edit_verifier: gemini_vlm
+  count: gemini_vlm
+  sam_concept: gemini_vlm
 policy:
   allow_cloud: true
 gemini:

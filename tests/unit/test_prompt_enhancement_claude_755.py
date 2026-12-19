@@ -98,6 +98,10 @@ def resolved(tmp_path: Path, request: pytest.FixtureRequest) -> ResolvedRuntimeS
     document["generation_pipeline"]["enhancement"]["mode"] = "vlm"
     if hasattr(request, "param"):
         document["claude"]["response_format_mode"] = request.param
+        # Decision 1011: a backend may not declare stricter structured output than its Claude roles.
+        for backend in document["vlm_backends"].values():
+            if backend["provider"] == "claude" and request.param == "prompt_only":
+                backend["capabilities"]["structured_output"] = "prompt_only"
     ledger = document["claude"]["ledger"]
     ledger["path"] = f"runs/{NEW}.sqlite3"
     # The temp window is fresh and never rebinds an existing operator ledger.

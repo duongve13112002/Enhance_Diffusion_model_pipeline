@@ -53,8 +53,6 @@ from image_correction.requirement_planner import PlannerBusyError
 from tests.support.merged_vlm_double import MergedVlmDouble
 from tests.support.model_text import reading_job
 from tests.support.network_guard import no_network  # noqa: F401
-from tests.unit.claude_fixtures import FakeClient, message
-from tests.unit.edit_model_check_support import planner_reply
 from tests.unit.generation_acceptance_doubles import (
     PROMPT_TAGS,
     ScriptedTransport,
@@ -67,7 +65,6 @@ from tests.unit.generation_pipeline_doubles import (
     make_service,
     pipeline_settings,
 )
-from tests.unit.merged_vlm_escalation_doubles import reply_for_payload
 from tests.unit.merged_vlm_service_doubles import (
     DESCRIPTOR,
     FAST,
@@ -80,7 +77,6 @@ from tests.unit.merged_vlm_service_doubles import (
     oracle,
     service_for,
 )
-from tests.unit.test_claude_merged_escalation import rows, stack
 from tests.unit.test_generation_enhancement import GenHarness
 from tests.unit.test_generation_pipeline_failures import finished
 from tests.unit.test_generation_pipeline_runtime import (
@@ -435,77 +431,6 @@ def test_candidate_rejection_falls_back_to_plain_prompt_with_cap_enhancement_una
 
     assert outcome.enhanced_prompt is None and outcome.generator_prompt == "a red cat"
     assert outcome.cap_reasons == (runtime_module.CAP_ENHANCEMENT_UNAVAILABLE,)
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("no_network")
-@pytest.mark.parametrize("add_detail", [False, True])
-@pytest.mark.parametrize("check_mode", ["structured_only", "structured_then_vlm"])
-async def test_merged_generation_checks_on_the_cloud_author_once_and_compares_spans(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, add_detail: bool, check_mode: str
-) -> None:
-    """A Claude-authored rewrite books the check units projected for its selected mode."""
-    original = "a red cat"
-    candidate = f"{original}, a silver collar" if add_detail else f"{original}."
-
-    class ScriptedClaude(FakeClient):
-        async def create(self, **kwargs: Any) -> Any:
-            self.calls.append(kwargs)
-            payload = json.loads(kwargs["messages"][0]["content"][-1]["text"])
-            if len(self.calls) == 1:
-                return message(reply_for_payload(payload, {}, prompt=candidate))
-            items = [(original, "entity")]
-            if add_detail:
-                items.append(("a silver collar", "entity"))
-            return message(planner_reply(items, text=candidate))
-
-    route, _, ledger, client = stack(project_tmp, ScriptedClaude())
-    previewed: list[int] = []
-    check_capacity = route.check_capacity
-
-    async def record_preview(context: Any, calls: int) -> bool:
-        previewed.append(calls)
-        return await check_capacity(context, calls)
-
-    monkeypatch.setattr(route, "check_capacity", record_preview)
-    local = TransportDouble(default=MergedVlmDouble.outage())
-    service = MergedVlmService(
-        transport=local,
-        settings=MergedVlmSettings.model_validate({**SETTINGS, "candidate_check": check_mode}),
-        planning=fast_planning(),
-        escalation=route,
-        order_check=None,
-        attesting_providers=("claude",),
-    )
-    harness = GenHarness(ledger_check="additive", role_mode="vlm")
-    built, _ = merged_stages(
-        local, service=service, enhancer=harness.enhancer, candidate_check=check_mode
-    )
-    ctx = context(original)
-    ctx = dataclasses.replace(ctx, submission=dataclasses.replace(ctx.submission, allow_cloud=True))
-    plan = await built.plan(ctx)
-    assert plan.merged is not None and plan.merged.descriptor.provider_id == "claude"
-    with reading_job(original, allow_cloud=True):
-        outcome = await built.prepare_prompt(ctx, plan, (), {})
-
-    checks = int(check_mode == "structured_then_vlm")
-    assert previewed == ([1] if checks else [])
-    assert len(client.calls) == len(rows(ledger)) == 1 + checks
-    assert not local.text_calls and not harness.calls and harness.entered == 0
-    if not checks:
-        assert outcome.lineage["verification_calls"] == 0
-        return
-    assert [role for _, role, _ in rows(ledger)] == ["merged_vlm", "merged_vlm"]
-    assert all(part["type"] == "text" for part in client.calls[1]["messages"][0]["content"])
-    assert outcome.lineage["verification_calls"] == 1
-    if add_detail:
-        assert outcome.enhanced_prompt is None
-        assert outcome.generator_prompt == original
-        assert outcome.lineage["reason"] == "candidate_requirements_differ"
-        assert outcome.cap_reasons == (runtime_module.CAP_ENHANCEMENT_UNAVAILABLE,)
-    else:
-        assert outcome.enhanced_prompt == candidate
-        assert outcome.cap_reasons == ()
 
 
 def test_a_failed_merged_call_makes_no_second_vlm_call_and_caps() -> None:

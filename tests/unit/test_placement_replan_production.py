@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from image_correction import correction_production as production
-from image_correction.audit_service import AuditExecutionError, QwenAuditService
+from image_correction.audit_service import AuditExecutionError, AuditProtocol, QwenAuditService
 from image_correction.automatic_placement import (
     PLACEMENT_REPLAN_UNAVAILABLE,
     PLACEMENT_ROUTE_BINDING_MISMATCH,
@@ -27,7 +27,12 @@ from image_correction.automatic_placement import (
 )
 from image_correction.automatic_review import AutomaticRefusal
 from image_correction.correction_jobs import CorrectionArtifactKind
+from image_correction.paths import ProjectPaths
+from image_correction.vlm_backends import VlmBackendCapabilities, VlmBackendDefinition
+from image_correction.vlm_prompts import VlmPromptRenderer
+from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.unit.test_automatic_add_record import CONFIG_SHA, AutomaticJob
+from tests.unit.test_missing_object_placement import LIMITS
 from tests.unit.test_placement_replan import (
     FALLBACK,
     FALLBACK_CAPABILITY,
@@ -214,34 +219,66 @@ def test_malformed_stored_response_paths_are_refused(payload: bytes) -> None:
         production._repairs_spent([payload])
 
 
-_PLACEMENT = object()
+def real_auditor(root: Path, protocol: AuditProtocol, placement_enabled: bool) -> QwenAuditService:
+    def refuse_lease() -> Any:
+        raise AssertionError("an unsupported replan must not lease the backend")
 
-
-def real_auditor(protocol: str = "observation_first_v1", placement: Any = _PLACEMENT) -> Any:
-    auditor = object.__new__(QwenAuditService)
-    auditor._protocol = protocol  # type: ignore[attr-defined]
-    auditor._placement = placement  # type: ignore[attr-defined]
-    auditor._provider_id = "local"  # type: ignore[attr-defined]
-    return auditor
+    # An intentionally text-only backend makes the order of the structural and capability
+    # admissions observable, without reading a source or constructing a transport.
+    backend = VlmBackendDefinition(
+        provider="local",
+        model_id="test-only-text-reader",
+        connection="vision",
+        capabilities=VlmBackendCapabilities(
+            image_input=False, structured_output="json_schema", max_images=0
+        ),
+    )
+    return QwenAuditService(
+        paths=ProjectPaths(root),
+        renderer=VlmPromptRenderer(Path(__file__).resolve().parents[2]),
+        client_context=refuse_lease,
+        protocol=protocol,
+        placement=LIMITS if placement_enabled else None,
+        not_applicable_kinds=(
+            COMMITTED_AUDIT_NA_KINDS if protocol == "observation_first_v1" else None
+        ),
+        backend=backend,
+    )
 
 
 @pytest.mark.parametrize(
-    ("auditor", "changes"),
+    ("auditor", "changes", "expected"),
     [
-        (real_auditor(protocol="legacy"), {}),
-        (real_auditor(placement=None), {}),
-        (real_auditor(), {"route_index": 0}),
-        (real_auditor(), {"route_index": True}),
-        (real_auditor(), {"budget_seconds": 0.0}),
-        (real_auditor(), {"budget_seconds": float("nan")}),
-        (real_auditor(), {"budget_seconds": float("inf")}),
-        (real_auditor(), {"extra_call_budget": -1}),
-        (real_auditor(), {"extra_call_budget": 1.0}),
-        (real_auditor(), {"verdicts": ()}),
+        (("full_audit_plan_v06", False), {}, "placement-replan-unsupported"),
+        (("observation_first_v1", False), {}, "placement-replan-unsupported"),
+        (("observation_first_v1", True), {"route_index": 0}, "placement-replan-unsupported"),
+        (("observation_first_v1", True), {"route_index": True}, "placement-replan-unsupported"),
+        (("observation_first_v1", True), {"budget_seconds": 0.0}, "placement-replan-unsupported"),
+        (
+            ("observation_first_v1", True),
+            {"budget_seconds": float("nan")},
+            "placement-replan-unsupported",
+        ),
+        (
+            ("observation_first_v1", True),
+            {"budget_seconds": float("inf")},
+            "placement-replan-unsupported",
+        ),
+        (("observation_first_v1", True), {"extra_call_budget": -1}, "placement-replan-unsupported"),
+        (
+            ("observation_first_v1", True),
+            {"extra_call_budget": 1.0},
+            "placement-replan-unsupported",
+        ),
+        (("observation_first_v1", True), {"verdicts": ()}, "placement-replan-unsupported"),
+        (("observation_first_v1", True), {}, "vlm_backend_capability_missing"),
     ],
 )
 def test_the_audit_service_refuses_an_unsupported_replan_before_any_call(
-    tmp_path: Path, auditor: Any, changes: dict[str, Any]
+    tmp_path: Path,
+    auditor: tuple[AuditProtocol, bool],
+    changes: dict[str, Any],
+    expected: str,
 ) -> None:
     value = replan_job(tmp_path)
     ledger, evidence, _ = planning_inputs(value.fx.stopped_evidence_bytes)
@@ -254,7 +291,9 @@ def test_the_audit_service_refuses_an_unsupported_replan_before_any_call(
         "extra_call_budget": 1,
     }
     arguments.update(changes)
+    service = real_auditor(tmp_path, *auditor)
+    # A deliberately partial invocation asserts that neither refusal reads request or images.
     invocation = SimpleNamespace(trusted_requirement_ledger=ledger)
     with pytest.raises(AuditExecutionError) as raised:
-        auditor.replan_placement(invocation, **arguments)
-    assert raised.value.code == "placement-replan-unsupported"
+        service.replan_placement(invocation, **arguments)  # type: ignore[arg-type]
+    assert raised.value.code == expected

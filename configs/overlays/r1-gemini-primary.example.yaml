@@ -1,0 +1,22 @@
+# Explicit R1 protocol evaluation only. No consent, budget or fallback is granted here.
+requirement_planner:
+  local_attempts: null
+  gemini_planner:
+    trust_env: false
+    model: gemini-3.1-flash-lite
+    repair_attempts: 0
+    transport_retries: 0
+    sampling_temperature: null
+    response_format_mode: prompt_only
+    max_output_tokens: 8192
+vlm_backends:
+  gemini_planner:
+    provider: gemini
+    model_id: gemini-3.1-flash-lite
+    connection: null
+    capabilities:
+      image_input: true
+      structured_output: prompt_only
+      max_images: 1
+vlm_role_backends:
+  edit_planner: gemini_planner

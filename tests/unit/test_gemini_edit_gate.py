@@ -81,11 +81,7 @@ def test_the_gemini_verifier_needs_its_own_stage_and_the_planner_stage_opens_the
 LEGACY_SURFACES = [
     ("editor.gemini", SimpleNamespace(enabled=True)),
     ("vlm_diagnostic", SimpleNamespace(enabled=True)),
-    ("requirement_planner.gemini_fallback", SimpleNamespace(enabled=True)),
-    (
-        "requirement_planner.chain",
-        (SimpleNamespace(member="local_vlm"), SimpleNamespace(member="gemini")),
-    ),
+    ("requirement_planner.planner_provider_id", "gemini"),
     (
         "editor.services.local",
         SimpleNamespace(enabled=True, protocol="gemini_interactions", backend="x"),
@@ -118,10 +114,7 @@ def test_the_legacy_planner_member_is_named_and_is_not_a_window_provider() -> No
     assert frozenset({"gemini"}) == LEGACY_UNMETERED_PLANNER_MEMBERS
     # The same refusal beside a Claude window: the legacy member is never the window's provider.
     beside_claude = profile(
-        requirement_planner=SimpleNamespace(
-            gemini_fallback=SimpleNamespace(enabled=False),
-            chain=(SimpleNamespace(member="gemini"),),
-        ),
+        requirement_planner=SimpleNamespace(planner_provider_id="gemini"),
         gemini_vlm=gemini_block(stages=EDIT_STAGES),
     )
     assert edit_cloud_refusal(beside_claude) == REASON_PROVIDER_UNSUPPORTED

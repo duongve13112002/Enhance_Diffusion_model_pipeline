@@ -194,7 +194,7 @@ def test_the_named_grant_alone_is_a_paid_surface() -> None:
     roles = claude.roles
     off = {
         name: getattr(roles, name).model_copy(update={"enabled": False})
-        for name in ("planner_primary", "planner_fallback", "audit", "verification", "reader")
+        for name in ("planner_primary", "audit", "verification", "reader")
     }
     # Labelled double: model_copy without validation, so only the named grant can spend.
     quiet = settings.model_copy(

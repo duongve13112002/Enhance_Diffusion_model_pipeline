@@ -1634,6 +1634,8 @@ def qwen_client_config_from_settings(
     stage: VlmStageRole,
     base_url: str | None = None,
     timeout_seconds: float | None = None,
+    backend_role: str | None = None,
+    member_index: int | None = None,
 ) -> QwenClientConfig:
     """Build one stage's transport contract for managed and external deployments.
 
@@ -1647,7 +1649,7 @@ def qwen_client_config_from_settings(
     if timeout_seconds is not None and stage != VERIFICATION_STAGE:
         raise ValueError("an explicit client deadline belongs to the verification stage only")
 
-    resolved = role_settings(resolved, stage)
+    resolved = role_settings(resolved, stage, backend_role=backend_role, member_index=member_index)
     if resolved.settings.loopback_test_security is not None:
         project_service_secret_loader(resolved)
     vision = resolved.settings.require_vision()
@@ -1671,7 +1673,12 @@ def qwen_client_config_from_settings(
         call_identity_json=(
             None
             if stage == VERIFICATION_STAGE
-            else json.dumps(role_call_identity(resolved, stage), sort_keys=True)
+            else json.dumps(
+                role_call_identity(
+                    resolved, stage, backend_role=backend_role, member_index=member_index
+                ),
+                sort_keys=True,
+            )
         ),
         tls_ca_bundle=ca_bundle,
         base_url=vision.endpoints[0].url if base_url is None else base_url,
@@ -1696,7 +1703,11 @@ def qwen_client_config_from_settings(
         # from the shared vision connection (R3-VERIFIER-SELECT).
         timeout_seconds=(
             (
-                resolved.settings.verification.timeout_seconds
+                (
+                    resolved.settings.generation_verification.timeout_seconds
+                    if backend_role == "generation_verifier"
+                    else resolved.settings.verification.timeout_seconds
+                )
                 if timeout_seconds is None
                 else timeout_seconds
             )
@@ -1738,6 +1749,8 @@ def qwen_client_from_settings(
     *,
     stage: VlmStageRole,
     timeout_seconds: float | None = None,
+    backend_role: str | None = None,
+    member_index: int | None = None,
 ) -> QwenClient:
     """Create one client without reading an external credential before SDK use.
 
@@ -1746,7 +1759,7 @@ def qwen_client_from_settings(
 
     from image_correction.config import project_service_secret_loader
 
-    resolved = role_settings(resolved, stage)
+    resolved = role_settings(resolved, stage, backend_role=backend_role, member_index=member_index)
     credential_provider: CredentialProvider | None = None
     vision = resolved.settings.require_vision()
     if vision.deployment_mode == "external":
@@ -1761,7 +1774,11 @@ def qwen_client_from_settings(
     return QwenClient(
         project_root=resolved.project_paths.root,
         config=qwen_client_config_from_settings(
-            resolved, stage=stage, timeout_seconds=timeout_seconds
+            resolved,
+            stage=stage,
+            timeout_seconds=timeout_seconds,
+            backend_role=backend_role,
+            member_index=member_index,
         ),
         credential_provider=credential_provider,
         evidence_sink=vlm_evidence_sink_from_settings(resolved),
@@ -1836,28 +1853,57 @@ class ManagedQwenClientPool:
         )
 
     @contextmanager
-    def session(self, *, stage: VlmStageRole) -> Iterator[ManagedQwenClientSession]:
+    def session(
+        self,
+        *,
+        stage: VlmStageRole,
+        backend_role: str | None = None,
+        member_index: int | None = None,
+    ) -> Iterator[ManagedQwenClientSession]:
         """Yield a stage client whose URL is derived only from its selected replica."""
 
+        from .vlm_selection import connection_payload, identity_digest
+
+        selected = role_settings(
+            self._resolved, stage, backend_role=backend_role, member_index=member_index
+        )
+        if self.connection_digest != identity_digest(
+            connection_payload(selected.settings.require_vision())
+        ):
+            raise ValueError("managed pool serves another VLM backend connection")
         with self._pool.lease() as supervisor:
             config = qwen_client_config_from_settings(
                 self._resolved,
                 stage=stage,
                 base_url=supervisor.base_url,
                 timeout_seconds=self._verification_timeout if stage == VERIFICATION_STAGE else None,
+                backend_role=backend_role,
+                member_index=member_index,
             )
             with self._client_context_builder(config) as client:
                 yield ManagedQwenClientSession(supervisor=supervisor, client=client)
 
     @contextmanager
-    def lease(self, *, stage: VlmStageRole) -> Iterator[QwenClient]:
+    def lease(
+        self,
+        *,
+        stage: VlmStageRole,
+        backend_role: str | None = None,
+        member_index: int | None = None,
+    ) -> Iterator[QwenClient]:
         """Expose the coupled client context expected by Qwen consumers."""
 
-        with self.session(stage=stage) as session:
+        with self.session(
+            stage=stage, backend_role=backend_role, member_index=member_index
+        ) as session:
             yield session.client
 
     def lease_factory(
-        self, stage: VlmStageRole
+        self,
+        stage: VlmStageRole,
+        *,
+        backend_role: str | None = None,
+        member_index: int | None = None,
     ) -> Callable[[], AbstractContextManager[QwenClient]]:
         """Return a zero-argument lease context bound to one stage's request settings."""
 
@@ -1865,7 +1911,7 @@ class ManagedQwenClientPool:
             raise ValueError("stage is not a supported VLM stage")
 
         def factory() -> AbstractContextManager[QwenClient]:
-            return self.lease(stage=stage)
+            return self.lease(stage=stage, backend_role=backend_role, member_index=member_index)
 
         return factory
 
@@ -1885,6 +1931,7 @@ class AsyncManagedQwenClientPool:
         pool: QwenSupervisorPool,
         stage: VlmStageRole,
         client_context_builder: AsyncManagedClientContextBuilder | None = None,
+        backend_role: str | None = None,
     ) -> None:
         vision = resolved.settings.require_vision()
         if vision.deployment_mode != "managed_local":
@@ -1893,7 +1940,7 @@ class AsyncManagedQwenClientPool:
             raise ValueError("stage is not a supported VLM stage")
         # Resolve and validate the immutable stage identity before any deadline or lease starts.
         self._client_config = qwen_client_config_from_settings(
-            resolved, stage=stage, base_url=vision.endpoints[0].url
+            resolved, stage=stage, base_url=vision.endpoints[0].url, backend_role=backend_role
         )
         self._resolved = resolved
         self._pool = pool
@@ -2055,6 +2102,8 @@ def managed_qwen_client_pool_from_settings(
     client_context_builder: ManagedClientContextBuilder | None = None,
     stage: VlmStageRole = "planner",
     verification_timeout_seconds: float | None = None,
+    backend_role: str | None = None,
+    member_index: int | None = None,
 ) -> ManagedQwenClientPool:
     """Build a reusable managed client pool without starting a model process.
 
@@ -2065,7 +2114,7 @@ def managed_qwen_client_pool_from_settings(
 
     if verification_timeout_seconds is not None and stage != VERIFICATION_STAGE:
         raise ValueError("an explicit client deadline belongs to the verification stage only")
-    resolved = role_settings(resolved, stage)
+    resolved = role_settings(resolved, stage, backend_role=backend_role, member_index=member_index)
     return ManagedQwenClientPool(
         resolved,
         pool=pool,
@@ -2080,15 +2129,17 @@ def async_managed_qwen_client_pool_from_settings(
     pool: QwenSupervisorPool,
     stage: VlmStageRole,
     client_context_builder: AsyncManagedClientContextBuilder | None = None,
+    backend_role: str | None = None,
 ) -> AsyncManagedQwenClientPool:
     """Build the cancellation-aware stage view over one shared managed pool."""
 
-    resolved = role_settings(resolved, stage)
+    resolved = role_settings(resolved, stage, backend_role=backend_role)
     return AsyncManagedQwenClientPool(
         resolved,
         pool=pool,
         stage=stage,
         client_context_builder=client_context_builder,
+        backend_role=backend_role,
     )
 
 
@@ -2096,12 +2147,13 @@ def async_qwen_client_from_settings(
     resolved: ResolvedRuntimeSettings,
     *,
     stage: VlmStageRole,
+    backend_role: str | None = None,
 ) -> AsyncQwenClient:
     """Create one async external stage client without eagerly reading its credential."""
 
     from image_correction.config import project_service_secret_loader
 
-    resolved = role_settings(resolved, stage)
+    resolved = role_settings(resolved, stage, backend_role=backend_role)
     credential_provider: CredentialProvider | None = None
     vision = resolved.settings.require_vision()
     if vision.deployment_mode == "external":
@@ -2115,7 +2167,7 @@ def async_qwen_client_from_settings(
         )
     return AsyncQwenClient(
         project_root=resolved.project_paths.root,
-        config=qwen_client_config_from_settings(resolved, stage=stage),
+        config=qwen_client_config_from_settings(resolved, stage=stage, backend_role=backend_role),
         credential_provider=credential_provider,
         evidence_sink=vlm_evidence_sink_from_settings(resolved),
     )

@@ -1,8 +1,15 @@
-"""R3-POLICY-CHOICES (d): the ordered planner chain and the Gemini primary (decision 319(4))."""
+"""Decision 1011 (T3): the planner runs on exactly one backend, never on a chain.
+
+The file keeps its historical name (R3-POLICY-CHOICES (d), decision 319(4)): it used to pin the
+ordered planner chain and its fallbacks. The chain, the Gemini fallback and the decision-236
+escalation are retired; the planner is the one backend ``vlm_role_backends.edit_planner`` names, a
+failing backend ends in a review ledger and no second provider is ever called.
+"""
 
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 from pathlib import Path
 from typing import Any
@@ -13,12 +20,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-from image_correction.config import (
-    PLANNER_CHAIN_COMBINATIONS,
-    PlannerChainMember,
-    RequirementPlannerSettings,
-    RuntimeSettings,
-)
+from image_correction.config import RequirementPlannerSettings, RuntimeSettings
 from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
 from image_correction.gemini_requirement_provider import GeminiLedgerPlannerProvider
 from image_correction.requirement_ledger import (
@@ -31,16 +33,22 @@ from image_correction.requirement_planner import (
     PlannerProviderError,
     PlannerProviderKind,
     PlannerServiceDecision,
+    RequirementPlannerService,
     render_requirement_planner_prompt,
 )
+from image_correction.vlm_backends import role_readings
 from tests.config_factories import make_requirement_planner_service
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.r1_gemini_planner import gemini_primary_example
+from tests.support.tracked_configs import tracked_configs
+from tests.support.vlm_backend_profiles import with_claude_planner, with_gemini_planner
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 
 ROOT = Path(__file__).resolve().parents[2]
 GEMINI = PlannerProviderKind.GEMINI
 QWEN = PlannerProviderKind.LOCAL
 CLAUDE = PlannerProviderKind.CLAUDE
+RETIRED_PLANNER_KEYS = ("chain", "gemini_fallback")
 
 
 def readable_refusal() -> str:
@@ -53,7 +61,6 @@ def readable_refusal() -> str:
 
 def service(
     primary: ScriptedProvider,
-    fallback: ScriptedProvider | None = None,
     *,
     repair: int = 0,
     local_attempts: int = 2,
@@ -61,8 +68,6 @@ def service(
 ):
     return make_requirement_planner_service(
         primary=primary,
-        fallback=fallback,
-        fallback_enabled=fallback is not None,
         include_source_image=False,
         primary_repair_attempts=repair,
         local_attempts=local_attempts,
@@ -94,57 +99,36 @@ async def test_a_lone_gemini_without_the_request_cloud_permission_ends_in_review
 
 
 @pytest.mark.asyncio
-async def test_gemini_then_local_goes_straight_to_local_without_cloud_permission() -> None:
-    gemini = ScriptedProvider(GEMINI, [valid_payload()])
-    local = ScriptedProvider(QWEN, [valid_payload()])
-    result = await service(gemini, local).plan(invocation(allow_cloud=False))
-    assert gemini.calls == []
-    assert local.calls == [PlannerAttemptKind.NORMAL]
-    assert result.decision is PlannerServiceDecision.COMPLETE
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "not json",
+        PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED),
+        PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE),
+    ],
+    ids=["unreadable", "rate_limited", "provider_failure"],
+)
+async def test_a_failing_gemini_ends_in_review_and_no_other_provider_runs(
+    reply: str | PlannerProviderError,
+) -> None:
+    gemini = ScriptedProvider(GEMINI, [reply])
+    result = await service(gemini).plan(invocation(allow_cloud=True))
+    assert gemini.calls == [PlannerAttemptKind.NORMAL]
+    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
+    assert result.fallback_used is False
+    assert {a.provider_id for a in result.ledger.planner_attempts} <= {
+        gemini.descriptor.provider_id
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_failing_local_planner_ends_in_review_and_no_cloud_provider_runs() -> None:
+    local = ScriptedProvider(QWEN, [readable_refusal(), readable_refusal()])
+    result = await service(local).plan(invocation(allow_cloud=True))
+    assert len(local.calls) == 2
+    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
     assert result.fallback_used is False
     assert {a.provider_id for a in result.ledger.planner_attempts} == {local.descriptor.provider_id}
-
-
-@pytest.mark.asyncio
-async def test_gemini_then_local_falls_back_after_an_unreadable_gemini_reply() -> None:
-    gemini = ScriptedProvider(GEMINI, ["not json"])
-    local = ScriptedProvider(QWEN, [valid_payload()])
-    result = await service(gemini, local).plan(invocation(allow_cloud=True))
-    assert gemini.calls == [PlannerAttemptKind.NORMAL]
-    assert local.calls == [PlannerAttemptKind.NORMAL]
-    assert result.decision is PlannerServiceDecision.COMPLETE
-    assert result.fallback_used is True
-    assert [a.provider_id for a in result.ledger.planner_attempts] == [
-        gemini.descriptor.provider_id,
-        local.descriptor.provider_id,
-    ]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "outcome",
-    [PlannerAttemptOutcome.RATE_LIMITED, PlannerAttemptOutcome.PROVIDER_FAILURE],
-)
-async def test_a_refused_or_rate_limited_gemini_never_moves_the_job_to_the_local_planner(
-    outcome: PlannerAttemptOutcome,
-) -> None:
-    gemini = ScriptedProvider(GEMINI, [PlannerProviderError(outcome)])
-    local = ScriptedProvider(QWEN, [valid_payload()])
-    result = await service(gemini, local).plan(invocation(allow_cloud=True))
-    assert local.calls == []
-    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
-
-
-@pytest.mark.asyncio
-async def test_the_local_member_behind_gemini_honours_its_attempts() -> None:
-    for local_attempts, expected in ((1, 1), (2, 2)):
-        gemini = ScriptedProvider(GEMINI, ["not json"])
-        local = ScriptedProvider(QWEN, [readable_refusal(), readable_refusal()])
-        result = await service(gemini, local, local_attempts=local_attempts).plan(
-            invocation(allow_cloud=True)
-        )
-        assert len(local.calls) == expected
-        assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
 
 
 @pytest.mark.asyncio
@@ -176,7 +160,22 @@ async def test_a_local_primary_with_one_attempt_makes_no_retry() -> None:
     assert result.decision is PlannerServiceDecision.COMPLETE
 
 
-def test_the_service_refuses_an_unsupported_chain_shape() -> None:
+def test_the_service_has_one_provider_and_refuses_a_second_by_construction() -> None:
+    parameters = inspect.signature(RequirementPlannerService.__init__).parameters
+    assert "primary" in parameters
+    assert not {"fallback", "fallback_enabled", "escalation"} & set(parameters)
+    with pytest.raises(TypeError):
+        make_requirement_planner_service(
+            primary=ScriptedProvider(QWEN, []),
+            fallback=ScriptedProvider(GEMINI, []),
+            include_source_image=False,
+            primary_repair_attempts=0,
+            local_attempts=2,
+            max_attempts=4,
+        )
+
+
+def test_the_service_refuses_an_unsupported_attempt_shape() -> None:
     local = ScriptedProvider(QWEN, [])
     with pytest.raises(ValueError, match="structured_repair capability"):
         service(local, repair=1)
@@ -184,8 +183,6 @@ def test_the_service_refuses_an_unsupported_chain_shape() -> None:
         service(local, local_attempts=3)
     with pytest.raises(ValueError, match="local attempts"):
         service(local, local_attempts=0)
-    with pytest.raises(ValueError, match="production fallback"):
-        service(ScriptedProvider(CLAUDE, []), ScriptedProvider(QWEN, []))
 
 
 def ledger_for(project_tmp: Path, name: str, planner_limit: int) -> GeminiCallLedger:
@@ -209,35 +206,36 @@ def prompt_for(work: Any, attempt: PlannerAttemptKind) -> Any:
 
 
 @pytest.mark.asyncio
-async def test_a_gemini_position_accepts_exactly_its_own_attempts(project_tmp: Path) -> None:
+async def test_the_gemini_provider_has_only_the_primary_position(project_tmp: Path) -> None:
     ledger = ledger_for(project_tmp, "position", 10)
     work = invocation("positioned")
-    for position, accepted, refused in (
-        ("primary", PlannerAttemptKind.NORMAL, PlannerAttemptKind.FALLBACK),
-        ("fallback", PlannerAttemptKind.FALLBACK, PlannerAttemptKind.NORMAL),
-    ):
-        delegate = ScriptedProvider(GEMINI, [valid_payload()])
-        provider = GeminiLedgerPlannerProvider(
-            provider=delegate,
-            call_ledger=ledger,
-            position=position,  # type: ignore[arg-type]
-        )
-        with pytest.raises(ValueError, match=f"does not accept {refused.value} as {position}"):
-            await provider.complete(
-                invocation=work, prompt=prompt_for(work, refused), attempt=refused
-            )
-        assert delegate.calls == []
+    delegate = ScriptedProvider(GEMINI, [valid_payload()])
+    provider = GeminiLedgerPlannerProvider(
+        provider=delegate, call_ledger=ledger, position="primary"
+    )
+    # A fallback-kind attempt is refused before any delegate call or reservation.
+    with pytest.raises(ValueError, match="does not accept fallback as primary"):
         await provider.complete(
-            invocation=work, prompt=prompt_for(work, accepted), attempt=accepted
+            invocation=work,
+            prompt=prompt_for(work, PlannerAttemptKind.FALLBACK),
+            attempt=PlannerAttemptKind.FALLBACK,
         )
-        assert delegate.calls == [accepted]
-    assert await ledger.used(GeminiCallRole.PLANNER) == 2
-    with pytest.raises(ValueError, match="position"):
-        GeminiLedgerPlannerProvider(
-            provider=ScriptedProvider(GEMINI, []),
-            call_ledger=ledger,
-            position="middle",  # type: ignore[arg-type]
-        )
+    assert delegate.calls == []
+    await provider.complete(
+        invocation=work,
+        prompt=prompt_for(work, PlannerAttemptKind.NORMAL),
+        attempt=PlannerAttemptKind.NORMAL,
+    )
+    assert delegate.calls == [PlannerAttemptKind.NORMAL]
+    assert await ledger.used(GeminiCallRole.PLANNER) == 1
+    # The retired fallback position (and any other) cannot be constructed.
+    for position in ("fallback", "middle"):
+        with pytest.raises(ValueError, match="position"):
+            GeminiLedgerPlannerProvider(
+                provider=ScriptedProvider(GEMINI, []),
+                call_ledger=ledger,
+                position=position,  # type: ignore[arg-type]
+            )
 
 
 @pytest.mark.asyncio
@@ -283,74 +281,141 @@ def refusal(payload: dict[str, Any]) -> str:
     return str(caught.value)
 
 
-def set_chain(payload: dict[str, Any], *members: str, gemini: bool | None = None) -> None:
-    payload["requirement_planner"]["chain"] = [
-        {"member": m, **({"attempts": 2} if m == "local_vlm" else {})} for m in members
+def test_committed_profiles_bind_one_planner_backend_and_carry_no_chain() -> None:
+    r1 = RuntimeSettings.model_validate(profile())
+    assert r1.requirement_planner is not None
+    assert r1.requirement_planner.planner_provider_id == "local"
+    assert r1.requirement_planner.local_attempts == 2
+    assert r1.requirement_planner.gemini_planner is None
+    gemini = RuntimeSettings.model_validate(gemini_primary_example(ROOT))
+    assert gemini.requirement_planner is not None
+    assert gemini.requirement_planner.planner_provider_id == "gemini"
+    assert gemini.requirement_planner.gemini_planner is not None
+    assert gemini.requirement_planner.gemini_planner.response_format_mode == "prompt_only"
+    assert gemini.policy == r1.policy
+    assert gemini.requirement_planner.gemini_planner_logical_call_limit == 12
+    assert gemini.requirement_planner.local_attempts is None
+    local = RuntimeSettings.model_validate(profile("dev.yaml"))
+    assert local.requirement_planner is not None
+    assert local.requirement_planner.planner_provider_id == "local"
+    assert local.requirement_planner.local_attempts == 2
+    assert local.requirement_planner.gemini_planner is None
+    # The planner role reads as one member on one backend.
+    for settings_ in (r1, gemini, local):
+        reading = role_readings(settings_)["edit_planner"]
+        assert len(reading.members) == 1
+
+
+def committed_planner_profiles() -> list[Path]:
+    paths = [
+        *tracked_configs(ROOT, "*.yaml", recursive=False),
+        *tracked_configs(ROOT, "*.yaml", subdir="configs/evaluation", recursive=False),
     ]
-    if gemini is not None:
-        payload["requirement_planner"]["gemini_fallback"]["enabled"] = gemini
+    found = []
+    for path in sorted(set(paths)):
+        loaded = yaml.safe_load(path.read_text("utf-8"))
+        if isinstance(loaded, dict) and loaded.get("requirement_planner"):
+            found.append(path)
+    return found
 
 
-def test_committed_profiles_state_the_chain_they_always_had() -> None:
-    assert [m["member"] for m in profile()["requirement_planner"]["chain"]] == [
-        "local_vlm",
-        "gemini",
-    ]
-    RuntimeSettings.model_validate(profile())
-    assert [m["member"] for m in profile("dev.yaml")["requirement_planner"]["chain"]] == [
-        "local_vlm"
-    ]
-    RuntimeSettings.model_validate(profile("dev.yaml"))
+def test_every_committed_planner_profile_binds_its_planner_and_audit_roles() -> None:
+    paths = committed_planner_profiles()
+    assert paths, "no committed planner profile found"
+    for path in paths:
+        raw = yaml.safe_load(path.read_text("utf-8"))
+        planner = raw["requirement_planner"]
+        assert not set(RETIRED_PLANNER_KEYS) & set(planner), path.name
+        assert "planner_provider_id" not in planner, path.name
+        bindings = raw["vlm_role_backends"]
+        assert bindings["edit_planner"] in raw["vlm_backends"], path.name
+        assert bindings["audit"] in raw["vlm_backends"], path.name
+        assert isinstance(bindings["edit_planner"], str), path.name
+        claude = raw.get("claude") or {}
+        assert "planner_fallback" not in (claude.get("roles") or {}), path.name
+        escalation_roles = (claude.get("escalation") or {}).get("roles") or {}
+        assert "planner" not in escalation_roles, path.name
 
 
-def test_a_gemini_primary_chain_is_accepted_and_orders_the_planner() -> None:
-    payload = profile()
-    set_chain(payload, "gemini", gemini=True)
-    settings_ = RuntimeSettings.model_validate(payload)
-    assert settings_.requirement_planner is not None
-    assert settings_.requirement_planner.chain_kinds == ("gemini",)
-    assert settings_.requirement_planner.local_attempts == 0
-
-    payload = profile()
-    set_chain(payload, "gemini", "local_vlm", gemini=True)
-    assert RuntimeSettings.model_validate(payload).requirement_planner.local_attempts == 2
+@pytest.mark.parametrize("key", RETIRED_PLANNER_KEYS)
+def test_a_retired_planner_chain_key_is_refused(key: str) -> None:
+    payload = profile("dev.yaml")
+    payload["requirement_planner"][key] = (
+        [{"member": "local_vlm", "attempts": 2}] if key == "chain" else {"enabled": False}
+    )
+    assert "vlm_backend_fallback_refused" in refusal(payload)
 
 
-def test_config_refuses_a_missing_chain_and_a_malformed_member() -> None:
-    payload = profile()
-    del payload["requirement_planner"]["chain"]
-    assert "every setting explicitly" in refusal(payload)
+def test_a_retired_claude_planner_fallback_or_escalation_role_is_refused() -> None:
+    payload = profile("evaluation/r3-gen-8gb.example.yaml")
+    RuntimeSettings.model_validate(payload)
+    fallback = copy.deepcopy(payload)
+    fallback["claude"]["roles"]["planner_fallback"] = {"enabled": False}
+    assert refusal(fallback)
+    escalation = copy.deepcopy(payload)
+    escalation["claude"]["escalation"]["roles"]["planner"] = {"enabled": False}
+    assert refusal(escalation)
 
-    payload = profile()
-    payload["requirement_planner"]["chain"] = []
-    assert "at least 1 item" in refusal(payload)
 
-    payload = profile()
-    payload["requirement_planner"]["chain"] = [{"member": "local_vlm"}, {"member": "gemini"}]
-    assert "must declare its attempts" in refusal(payload)
+def test_an_unbound_planner_or_audit_role_is_refused_at_load() -> None:
+    for role in ("edit_planner", "audit"):
+        payload = profile("dev.yaml")
+        del payload["vlm_role_backends"][role]
+        message = refusal(payload)
+        assert "vlm_role_backend_missing" in message and role in message
+    payload = profile("dev.yaml")
+    del payload["vlm_role_backends"]
+    del payload["vlm_backends"]
+    assert "vlm_role_backend_missing" in refusal(payload)
 
-    for attempts in (0, 3, True):
-        payload = profile()
-        payload["requirement_planner"]["chain"][0]["attempts"] = attempts
+
+def test_a_planner_role_naming_an_unknown_or_second_backend_is_refused() -> None:
+    payload = profile("dev.yaml")
+    payload["vlm_role_backends"]["edit_planner"] = "ghost"
+    message = refusal(payload)
+    assert "vlm_backend_unknown" in message or "vlm_role_backend_missing" in message
+    payload = profile("dev.yaml")
+    payload["vlm_role_backends"]["edit_planner"] = ["local_vlm", "local_vlm"]
+    assert "vlm_backend_fallback_refused" in refusal(payload)
+    for retired in ("default", "fallback"):
+        payload = profile("dev.yaml")
+        payload["vlm_role_backends"][retired] = "local_vlm"
         assert refusal(payload)
 
-    payload = profile()
-    payload["requirement_planner"]["chain"][1]["attempts"] = 1
-    assert "only a local_vlm chain member declares attempts" in refusal(payload)
+
+def test_the_planner_provider_fields_follow_the_bound_backend() -> None:
+    payload = profile("dev.yaml")
+    payload["requirement_planner"]["local_attempts"] = None
+    assert refusal(payload)
+    payload = profile("dev.yaml")
+    payload["requirement_planner"]["gemini_planner"] = copy.deepcopy(
+        gemini_primary_example(ROOT)["requirement_planner"]["gemini_planner"]
+    )
+    assert refusal(payload)
+    payload = gemini_primary_example(ROOT)
+    payload["requirement_planner"]["local_attempts"] = 2
+    assert refusal(payload)
+    payload = gemini_primary_example(ROOT)
+    payload["requirement_planner"]["gemini_planner"] = None
+    assert refusal(payload)
 
 
-def test_config_refuses_duplicates_unsupported_orders_and_three_members() -> None:
-    payload = profile()
-    set_chain(payload, "gemini", "gemini", gemini=True)
-    assert "repeats a member" in refusal(payload)
-
-    payload = profile()
-    set_chain(payload, "claude_escalation", "local_vlm", gemini=False)
-    assert "chain_combination_unsupported" in refusal(payload)
-
-    payload = profile()
-    set_chain(payload, "local_vlm", "gemini", "claude")
-    assert "at most 2 items" in refusal(payload)
+def test_local_attempts_override_and_refusals() -> None:
+    payload = profile("dev.yaml")
+    payload["requirement_planner"]["local_attempts"] = 1
+    loaded = RuntimeSettings.model_validate(payload)
+    assert loaded.requirement_planner is not None
+    assert loaded.requirement_planner.local_attempts == 1
+    for bad in (0, 3, True, "2", None):
+        payload = profile("dev.yaml")
+        payload["requirement_planner"]["local_attempts"] = bad
+        assert refusal(payload), bad
+    payload = profile("dev.yaml")
+    del payload["requirement_planner"]["local_attempts"]
+    assert "every setting explicitly" in refusal(payload)
+    payload = profile("dev.yaml")
+    payload["requirement_planner"]["max_attempts"] = 1
+    assert "max_attempts 1 is below the 2 attempts" in refusal(payload)
 
 
 def test_a_planner_block_cannot_declare_itself_disabled() -> None:
@@ -360,104 +425,184 @@ def test_a_planner_block_cannot_declare_itself_disabled() -> None:
     assert "enabled" in refusal(payload)
 
 
-def test_config_refuses_the_legacy_gemini_switch_disagreeing_with_the_chain() -> None:
-    payload = profile()
-    payload["requirement_planner"]["gemini_fallback"]["enabled"] = False
-    assert "must match the chain" in refusal(payload)
-
-    payload = profile()
-    set_chain(payload, "local_vlm", gemini=True)
-    assert "must match the chain" in refusal(payload)
-
-
-def test_config_refuses_cloud_chain_members_without_deployment_allow_cloud() -> None:
-    payload = profile()
+def test_a_gemini_planner_needs_the_deployment_cloud_permission() -> None:
+    payload = gemini_primary_example(ROOT)
     payload["policy"]["allow_cloud"] = False
-    message = refusal(payload)
-    assert "allow_cloud" in message
+    assert "allow_cloud" in refusal(payload)
 
 
-def test_config_refuses_a_chain_that_disagrees_with_the_claude_switches() -> None:
-    payload = profile("evaluation/r3-gen-8gb.example.yaml")
-    RuntimeSettings.model_validate(payload)
-    set_chain(payload, "local_vlm")
-    assert "disagrees with the Claude planner switches" in refusal(payload)
-
-    payload = profile("evaluation/r3-gen-8gb.example.yaml")
-    set_chain(payload, "gemini", gemini=True)
-    # The long-standing Claude/Gemini exclusion fires first; the chain rule backs it.
-    assert "excludes" in refusal(payload)
-
-
-def test_config_validates_chain_attempts_sum_against_max_attempts() -> None:
-    payload = profile()
-    payload["requirement_planner"]["max_attempts"] = 2
-    assert "unreachable" in refusal(payload)
-
-    # Gemini repair counts as an attempt of its member (3 > 2 here).
-    payload = profile()
-    set_chain(payload, "gemini", gemini=True)
-    payload["requirement_planner"]["gemini_fallback"]["repair_attempts"] = 1
+def test_gemini_planner_overrides_load_and_repair_is_budgeted() -> None:
+    payload = with_gemini_planner(profile("dev.yaml"), max_output_tokens=4096)
+    loaded = RuntimeSettings.model_validate(payload)
+    assert loaded.requirement_planner is not None
+    assert loaded.requirement_planner.gemini_planner is not None
+    assert loaded.requirement_planner.gemini_planner.max_output_tokens == 4096
+    for bad in (-1, 2, True):
+        payload = with_gemini_planner(profile("dev.yaml"), repair_attempts=bad)
+        assert refusal(payload), bad
+    # A Gemini repair counts as an attempt of the one backend (2 > max_attempts 1) and as a
+    # reserved logical call of the job budget.
+    payload = with_gemini_planner(profile("dev.yaml"), repair_attempts=1)
     payload["requirement_planner"]["max_attempts"] = 1
-    assert "unreachable" in refusal(payload)
-
-    # An escalation repair is counted too: local 2 + escalation 1 + repair 1 = 4.
-    payload = profile("evaluation/r3-gen-8gb.example.yaml")
-    payload["claude"]["escalation"]["triggers"]["per_request"]["repair_attempts"] = 1
-    payload["requirement_planner"]["max_attempts"] = 3
-    assert "unreachable" in refusal(payload)
-
-
-def test_gemini_repair_is_refused_where_it_is_not_implemented_or_not_budgeted() -> None:
-    payload = profile()
-    payload["requirement_planner"]["gemini_fallback"]["repair_attempts"] = 1
-    assert "Gemini primary only" in refusal(payload)
-
-    payload = profile()
-    set_chain(payload, "gemini", gemini=True)
-    payload["requirement_planner"]["gemini_fallback"]["repair_attempts"] = 1
+    assert "max_attempts 1 is below the 2 attempts" in refusal(payload)
+    payload = with_gemini_planner(profile("dev.yaml"), repair_attempts=1)
+    payload["correction"]["cloud_budget"]["max_planner_logical_calls"] = 1
     assert "max_planner_logical_calls is below the 2 Gemini planner calls" in refusal(payload)
 
+
+def test_a_claude_planner_is_one_backend_and_needs_its_own_switch() -> None:
+    payload = with_claude_planner(profile("dev.yaml"))
+    loaded = RuntimeSettings.model_validate(payload)
+    assert loaded.requirement_planner is not None
+    assert loaded.requirement_planner.planner_provider_id == "claude"
+    assert loaded.requirement_planner.local_attempts is None
+    off = with_claude_planner(profile("dev.yaml"), repair_attempts=0)
+    off["claude"]["roles"]["planner_primary"]["enabled"] = False
+    assert refusal(off)
+    # The Claude switch on while the edit_planner role names the local backend is refused.
+    local_with_switch = with_claude_planner(profile("dev.yaml"), repair_attempts=0)
+    local_with_switch["vlm_role_backends"]["edit_planner"] = "local_vlm"
+    local_with_switch["requirement_planner"]["planner_provider_id"] = "local"
+    local_with_switch["requirement_planner"]["local_attempts"] = 2
+    assert "claude.roles.planner_primary.enabled must be on exactly when" in refusal(
+        local_with_switch
+    )
+
+
+# --- property: one backend per used role, never a second provider -----------------------------
+
+
+_PLANNER_ROLES = ("edit_planner", "audit", "edit_verifier", "count", "sam_concept")
+
+
+def _dev_with_bindings(choice: dict[str, str | None]) -> dict[str, Any]:
     payload = profile("dev.yaml")
-    payload["requirement_planner"]["gemini_fallback"]["repair_attempts"] = 1
-    assert "needs the gemini chain member" in refusal(payload)
+    bindings = payload["vlm_role_backends"]
+    for role, value in choice.items():
+        if value is None:
+            bindings.pop(role, None)
+        else:
+            bindings[role] = value
+    return payload
 
 
-def test_legacy_claude_switch_and_chain_must_agree_for_a_claude_primary() -> None:
-    members = PLANNER_CHAIN_COMBINATIONS
-    assert ("claude", "gemini") in members and ("gemini", "local_vlm") in members
-    assert ("gemini", "claude") not in members and ("local_vlm", "claude_escalation") in members
+@given(
+    st.fixed_dictionaries(
+        {role: st.sampled_from(["local_vlm", None, "ghost"]) for role in _PLANNER_ROLES}
+    )
+)
+@settings(max_examples=60, deadline=None)
+def test_a_profile_loads_exactly_when_every_used_role_names_one_known_backend(
+    choice: dict[str, str | None],
+) -> None:
+    payload = _dev_with_bindings(choice)
+    used = set(role_readings(RuntimeSettings.model_validate(profile("dev.yaml"))))
+    expected_ok = all(choice[role] == "local_vlm" for role in _PLANNER_ROLES if role in used)
+    try:
+        loaded = RuntimeSettings.model_validate(payload)
+    except ValidationError as error:
+        assert not expected_ok, str(error)
+        text = str(error)
+        assert "vlm_role_backend_missing" in text or "vlm_backend_unknown" in text
+        return
+    assert expected_ok
+    planner = loaded.requirement_planner
+    assert planner is not None
+    # One provider family per planner and audit role, equal to the bound backend's provider.
+    assert planner.planner_provider_id == "local"
+    assert planner.audit_provider_id == "local"
+    readings = role_readings(loaded)
+    for role in ("edit_planner", "audit"):
+        assert len(readings[role].members) == 1
+
+
+@given(st.sampled_from(["local", "gemini", "claude"]))
+@settings(max_examples=10, deadline=None)
+def test_the_planner_backend_alone_decides_the_provider_fields(provider: str) -> None:
+    base = profile("dev.yaml")
+    builders = {
+        "local": lambda raw: raw,
+        "gemini": lambda raw: with_gemini_planner(raw),
+        "claude": lambda raw: with_claude_planner(raw),
+    }
+    loaded = RuntimeSettings.model_validate(builders[provider](copy.deepcopy(base)))
+    planner = loaded.requirement_planner
+    assert planner is not None
+    assert planner.planner_provider_id == provider
+    # Exactly one planner path is active: local attempts, a Gemini block or the Claude switch.
+    active = [
+        planner.local_attempts is not None,
+        planner.gemini_planner is not None,
+        loaded.claude is not None
+        and loaded.claude.enabled
+        and loaded.claude.roles.planner_primary.enabled,
+    ]
+    assert sum(active) == 1
+    assert len(role_readings(loaded)["edit_planner"].members) == 1
 
 
 @given(
     st.lists(
-        st.sampled_from(["local_vlm", "gemini", "claude", "claude_escalation"]),
+        st.sampled_from(["chain", "gemini_fallback", "escalation_planner", "planner_fallback"]),
         min_size=1,
-        max_size=2,
+        max_size=4,
+        unique=True,
     )
 )
-@settings(max_examples=60, deadline=None)
-def test_only_the_allowlisted_orders_ever_validate(kinds: list[str]) -> None:
-    payload = profile()["requirement_planner"]
-    payload["chain"] = [
-        {"member": kind, **({"attempts": 2} if kind == "local_vlm" else {})} for kind in kinds
-    ]
-    payload["gemini_fallback"]["enabled"] = "gemini" in kinds
-    try:
-        planner = RequirementPlannerSettings.model_validate(payload)
-    except ValidationError:
-        assert (
-            tuple(kinds) not in PLANNER_CHAIN_COMBINATIONS
-            or len(set(kinds)) != len(kinds)
-            or (payload["gemini_fallback"]["repair_attempts"] != 0)
-        )
-    else:
-        assert planner.chain_kinds == tuple(kinds)
-        assert planner.chain_kinds in PLANNER_CHAIN_COMBINATIONS
-        assert json.loads(planner.model_dump_json())["chain"]
-
-
-def test_a_chain_member_model_stays_frozen() -> None:
-    member = PlannerChainMember(member="local_vlm", attempts=1)
+@settings(max_examples=30, deadline=None)
+def test_any_retired_second_provider_switch_is_refused(keys: list[str]) -> None:
+    payload = profile("evaluation/r3-gen-8gb.example.yaml")
+    planner = payload["requirement_planner"]
+    if "chain" in keys:
+        planner["chain"] = [{"member": "local_vlm", "attempts": 2}, {"member": "gemini"}]
+    if "gemini_fallback" in keys:
+        planner["gemini_fallback"] = {"enabled": True}
+    if "escalation_planner" in keys:
+        payload["claude"]["escalation"]["roles"]["planner"] = {"enabled": True}
+    if "planner_fallback" in keys:
+        payload["claude"]["roles"]["planner_fallback"] = {"enabled": True}
     with pytest.raises(ValidationError):
-        member.attempts = 2  # type: ignore[misc]
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.asyncio
+@given(
+    st.lists(
+        st.sampled_from(["valid", "unreadable", "refused", "rate_limited", "provider_failure"]),
+        min_size=1,
+        max_size=4,
+    ),
+    st.sampled_from([1, 2]),
+    st.sampled_from([QWEN, GEMINI]),
+)
+@settings(max_examples=40, deadline=None)
+async def test_a_run_never_reaches_a_second_provider_whatever_the_backend_does(
+    replies: list[str], local_attempts: int, kind: PlannerProviderKind
+) -> None:
+    scripted: list[str | PlannerProviderError] = []
+    for reply in replies:
+        scripted.append(
+            {
+                "valid": valid_payload(),
+                "unreadable": "not json",
+                "refused": readable_refusal(),
+                "rate_limited": PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED),
+                "provider_failure": PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE),
+            }[reply]
+        )
+    primary = ScriptedProvider(kind, scripted + [valid_payload()] * 4)
+    result = await service(primary, local_attempts=local_attempts).plan(
+        invocation(allow_cloud=True)
+    )
+    # Every attempt belongs to the one provider; the result never reports a fallback.
+    assert {a.provider_id for a in result.ledger.planner_attempts} <= {
+        primary.descriptor.provider_id
+    }
+    assert result.fallback_used is False
+    assert len(primary.calls) <= local_attempts
+
+
+def test_planner_settings_refuse_construction_without_the_provider_id() -> None:
+    raw = profile("dev.yaml")["requirement_planner"]
+    with pytest.raises(ValidationError):
+        RequirementPlannerSettings.model_validate(raw)

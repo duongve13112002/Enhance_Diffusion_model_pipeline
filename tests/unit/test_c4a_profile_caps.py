@@ -100,7 +100,12 @@ def _close_payload(file: str, path: str) -> dict[str, Any]:
     with (ROOT / "configs" / file).open("rb") as stream:
         content = stream.read(MAX_CONFIG_BYTES + 1)
     assert len(content) <= MAX_CONFIG_BYTES
-    return _block(yaml.safe_load(content), path)
+    block = _block(yaml.safe_load(content), path)
+    if path == "requirement_planner":
+        # Decision 1011: the loader compiles ``planner_provider_id`` from the role binding; a
+        # block validated alone states it (the dev profile's planner backend is local).
+        block["planner_provider_id"] = "local"
+    return block
 
 
 @pytest.mark.parametrize("row,module,name,field,file,path", CLOSE_CASES, ids=lambda x: str(x))
@@ -619,7 +624,9 @@ def _ruling_retained_rows() -> list[dict[str, Any]]:
                 "effective_width": True,
             }
         )
-    assert len(rows) == 34
+    # Decision 1011 (T3) retired ``RequirementPlannerSettings.chain`` with its source symbol, so
+    # its ruled row left the census with it (34 -> 33, protocol-bound 23 -> 22).
+    assert len(rows) == 33
     assert all(
         row["class"] in {"protocol-bound", "artifact-bound", "safety-bound"}
         and row["action"] == "keep"
@@ -628,7 +635,7 @@ def _ruling_retained_rows() -> list[dict[str, Any]]:
     assert {
         name: sum(row["class"] == name for row in rows)
         for name in {"protocol-bound", "artifact-bound", "safety-bound"}
-    } == {"protocol-bound": 23, "artifact-bound": 7, "safety-bound": 4}
+    } == {"protocol-bound": 22, "artifact-bound": 7, "safety-bound": 4}
     return rows
 
 
@@ -677,10 +684,7 @@ def test_ruling_external_and_mixed_widths_still_refuse_oversize(row: dict[str, A
     limit = limits[0]
     adapter: TypeAdapter[object] = TypeAdapter(Annotated[field.annotation, *field.metadata])
     if get_origin(field.annotation) is tuple:
-        if row["field"] == "chain":
-            value: Any = [{"member": "local_vlm", "attempts": 1}] * (limit + 1)
-        else:
-            value = ["text/plain"] * (limit + 1)
+        value: Any = ["text/plain"] * (limit + 1)
     else:
         value = "a" * (limit + 1)
     with pytest.raises(ValidationError) as refused:

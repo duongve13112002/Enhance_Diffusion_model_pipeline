@@ -58,6 +58,7 @@ from image_correction.requirement_planner import (
 )
 from tests.config_factories import make_requirement_planner_service
 from tests.support.tracked_configs import tracked_configs
+from tests.support.vlm_backend_profiles import with_gemini_planner
 
 ROOT = Path(__file__).resolve().parents[2]
 PROMPT = "Şapkasız bir köpek ekle, 3 kuş çiz"
@@ -87,9 +88,12 @@ def render(**kwargs: Any) -> Any:
 
 
 def planner_raw() -> dict[str, Any]:
-    return copy.deepcopy(
+    raw = copy.deepcopy(
         yaml.safe_load((ROOT / "configs/dev.yaml").read_text("utf-8"))["requirement_planner"]
     )
+    # Decision 1011: standalone, the planner names its one provider (a profile compiles it).
+    raw["planner_provider_id"] = "local"
+    return raw
 
 
 # A non-default value of every ``reviewed_second_reader`` key.
@@ -476,12 +480,10 @@ def test_a_repeated_authority_identity_is_refused() -> None:
 def test_required_with_a_gemini_chain_member_is_refused_at_load() -> None:
     raw = planner_raw()
     raw["language_fields"] = block(mode="required")
-    assert "gemini" not in [member["member"] for member in raw["chain"]]
-    RequirementPlannerSettings.model_validate(raw)  # a local chain is fine
-    gemini = yaml.safe_load(
-        (ROOT / "configs/r1-gemini-planner-e2e.example.yaml").read_text("utf-8")
-    )
-    raw = copy.deepcopy(gemini["requirement_planner"])
+    assert raw["planner_provider_id"] == "local"
+    RequirementPlannerSettings.model_validate(raw)  # the local planner is fine
+    dev = yaml.safe_load((ROOT / "configs/dev.yaml").read_text("utf-8"))
+    raw = with_gemini_planner(dev)["requirement_planner"]
     raw["language_fields"] = block(mode="required")
     with pytest.raises(ValidationError, match="no Gemini acceptance evidence"):
         RequirementPlannerSettings.model_validate(raw)

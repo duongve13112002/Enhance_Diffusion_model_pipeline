@@ -1,0 +1,98 @@
+# Decision-706 overlay (decisions 412, 689, 691, 693, 697, 700, 706): C11 authority for the laptop
+# 8 GB GENERATION flow, from the Haiku 5.5 arm of the 691 negation measurement.
+# LABELLED, TEMPORARY CLOUD ROUTE: Claude Haiku 5.5 is the primary requirement planner and the
+# second reader of this flow because the local Qwen3.5-2B reader is not trusted for C11 (decision
+# 706: the 2B, not every model). It says nothing about any other model and is never Qwen 2B
+# evidence (decision 344). It is not decision-236 escalation: the chain has no local member and no
+# local fallback. A request with allow_cloud false makes the cloud planner refuse, so the job
+# fails; it never runs local.
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded alone. Compose order:
+# configs/evaluation/r3-gen-8gb.example.yaml, then configs/overlays/demo-8gb-generation-flow.yaml
+# (the knowledge client and the generation flow switches), then this file. The demo-8gb-store-reader
+# overlay is NOT part of this composition: it owns the `store-transfer-649` window with planner 0,
+# and a Haiku planner needs its own window. The committed profiles keep authority `[]`, so every
+# other 8 GB composition is unchanged. Edit stays refused: the edit negation path admits on the
+# planner alone (the planner-alone role admitted 1 of 69 excluded entities in the 691 run), so the
+# load refuses any listed authority beside correction.references.mode auto with negation_judgement
+# ledger (decisions 697, 706); the edit profile loads with this overlay only while its edit
+# references stay off.
+#
+# Evidence bound by the authority entry: the tracked byte-identical copy of the 691 Haiku report
+# (runs/lmf691-haiku/20261124T070033Z/lmf1-report.json, 467028 bytes). verify_authority_entries
+# hashes the stored bytes at composition; one changed byte refuses the profile. The measured
+# combined result (planner plus second reader) is 208/225 entities, 0/69 excluded admitted.
+#
+# Window `c11-haiku-laptop` (decision 706): its own ledger file, whose stem is the window name, at
+# most 300 calls in total for the laptop end-to-end run and the demo. Worst case per job = 2
+# planner calls (1 + 1 repair) + 1 reader call = 3, so the role ceilings are planner 200 and
+# reader 100 (100 jobs); audit and verification stay 0. SDK retries are 0, so billed equals
+# counted. The 691 window `lmf691-haiku` is a measurement window and is never used here.
+policy:
+  allow_cloud: true
+requirement_planner:
+  chain:
+    - member: claude
+  language_fields:
+    mode: "required"  # off | required; quote it (YAML reads bare off as false)
+    max_quote_characters: 64
+    # C11 e3: a Haiku planner has no split route (the route is local only), so no split call.
+    mixed_span_repair_max_calls: 0
+    mixed_span_repair_timeout_seconds: 30.0
+    mixed_span_repair_max_split_items: 64
+    authority:
+      - provider_id: claude
+        model: claude-haiku-5-5
+        report_path: configs/authority/lmf691-haiku-20261124T070033Z.json
+        report_sha256: 405d7c925d18dc446e94d51774deb3b6920b283a1bfadb4cf8584280427e2b40
+    reviewed_second_reader:
+      mode: "judge"
+      role: audit  # names nothing a cloud reader uses (config.py ReviewedSecondReaderSettings)
+      provider_id: claude
+      require_different_model: false
+      timeout_seconds: 30.0
+      # C11 e3: required under judge; one reader call per job (the window's reader ceiling / jobs).
+      max_calls_per_job: 1
+generation_pipeline:
+  retrieval:
+    mode: auto  # C11 admission needs the automatic reference path to have an effect
+# The merged VLM step replaces the planner chain and must be exactly `local_vlm` (config.py), so it
+# cannot coexist with a Haiku primary planner. The demo generation-flow overlay turns it on; this
+# file, composed after it, turns it off again. The load refuses `on` beside this chain by name.
+merged_vlm:
+  mode: "off"
+claude:
+  enabled: true
+  model_id: claude-haiku-5-5
+  approved_model_ids: [claude-haiku-5-5]
+  sdk_max_retries: 0
+  ledger:
+    path: ./runs/claude-provider/c11-haiku-laptop.sqlite3
+    max_successful_calls: 300
+    role_limits:
+      planner: 200
+      audit: 0
+      verification: 0
+      reader: 100
+  roles:
+    planner_primary:
+      enabled: true
+      repair_attempts: 1
+    planner_fallback:
+      enabled: false
+    audit:
+      enabled: false
+    verification:
+      enabled: false
+    reader:
+      enabled: true
+  evidence_directory: ./runs/claude-provider/evidence-c11-haiku-laptop
+  escalation:
+    enabled: false
+    roles:
+      planner:
+        enabled: false
+    triggers:
+      per_request:
+        enabled: false
+        repair_attempts: 0

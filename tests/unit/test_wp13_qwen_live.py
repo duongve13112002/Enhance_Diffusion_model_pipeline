@@ -58,10 +58,10 @@ def test_profile_is_fresh_seeded_and_qwen_only() -> None:
     assert fresh["vision"]["thinking"] is False
     assert fresh["vision"]["reasoning_evidence"]["output_directory"].endswith("/cpu/vlm-evidence")
     assert base["vision"]["sampling_seed"] is None
-    fresh["requirement_planner"]["gemini_fallback"]["enabled"] = True
+    fresh["requirement_planner"]["gemini_planner"] = {"model": "gemini-3.1-flash-lite"}
     with pytest.raises(runner.RunnerError, match="Gemini"):
         runner._no_gemini(fresh)
-    fresh["requirement_planner"]["gemini_fallback"]["enabled"] = False
+    fresh["requirement_planner"]["gemini_planner"] = None
     fresh["vlm_diagnostic"]["enabled"] = True
     with pytest.raises(runner.RunnerError, match="Gemini"):
         runner._no_gemini(fresh)
@@ -269,7 +269,7 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
             {
                 "requirement_planner": {
                     "provider": "qwen-requirement-planner",
-                    "gemini_fallback": {"enabled": False},
+                    "gemini_planner": None,
                 },
                 "vlm": {"roles": {"planner": "qwen-requirement-planner"}},
                 "vlm_diagnostic": {"enabled": False},
@@ -312,7 +312,7 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
         request_parameters=lambda _stage: SimpleNamespace(thinking=False, seed=73),
     )
     planner = SimpleNamespace(
-        gemini_fallback=SimpleNamespace(enabled=False),
+        gemini_planner=None,
         request_timeout_seconds=30,
     )
     settings = SimpleNamespace(

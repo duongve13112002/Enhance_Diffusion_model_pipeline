@@ -231,15 +231,14 @@ def test_a_profile_that_lists_claude_lets_the_claude_verifier_attest_under_the_s
     assert gate.enforcement == "qualified_route"
 
 
-def test_the_historical_primary_claude_arm_stack_attests_nothing() -> None:
-    # Replay the historical local-only list after decision 676 changed the active example.
+def test_the_historical_primary_claude_arm_stack_is_refused_at_load() -> None:
+    # Replay the historical local-only list after decision 676 changed the active example. Since
+    # decision 1011 a bound verifier the profile does not list as an attester is refused at load
+    # (it used to load and attest nothing).
     raw = verifier_payload()
     raw["verification"]["attesting_providers"] = list(LISTED)
-    resolved = resolve_runtime_settings(load(raw), ROOT)
-    gate = generation_count_gate(resolved)
-    assert resolved.settings.verification.provider_id == "claude"
-    assert resolved.settings.verification.attesting_providers == LISTED
-    assert (gate.verifier_may_attest, gate.primary_claude_arm) == (False, True)
+    with pytest.raises(ValueError, match="vlm_backend_attest_unlisted"):
+        load(raw)
 
 
 @pytest.mark.usefixtures("no_merged_step")

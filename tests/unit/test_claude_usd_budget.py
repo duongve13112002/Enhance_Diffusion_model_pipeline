@@ -49,7 +49,7 @@ from image_correction.claude_usd_budget import (
 )
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
-from tests.unit.claude_fixtures import ROOT, message, request
+from tests.unit.claude_fixtures import ROOT, message
 from tests.unit.test_claude_escalation import (
     Clock,
     controller_for,
@@ -57,6 +57,7 @@ from tests.unit.test_claude_escalation import (
     escalation_settings,
     ledger_at,
     read_leaf,
+    request,
     set_leaf,
 )
 from tests.unit.test_r3_e2e_generation_driver import drv
@@ -117,12 +118,12 @@ def reserve_at(
     job: str | None = None,
 ) -> Any:
     return store.reserve_escalation(
-        name, f"{abs(hash(name)):064x}"[:64], "planner", job or f"job-{name}", budget, call
+        name, f"{abs(hash(name)):064x}"[:64], "count", job or f"job-{name}", budget, call
     )
 
 
 def settle_with(store: ClaudeCallLedger, slot: Any, state: str, **usage: int) -> None:
-    fields = {"escalation_trigger": "per_request", **usage}
+    fields = {"escalation_trigger": "primary_count_route", **usage}
     store.settle(slot, state, fields)  # type: ignore[arg-type]
 
 
@@ -253,7 +254,6 @@ def test_committed_profiles_carry_the_documented_haiku_price_table() -> None:
         "configs/evaluation/r3-gen-8gb.example.yaml",
         "configs/evaluation/r3-gen-8gb-correction.example.yaml",
         "configs/claude-vlm.example.yaml",
-        "configs/overlays/claude-escalation.example.yaml",
     ):
         raw = yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))
         usd = raw.get("claude", raw)["escalation"]["budget"]["usd"]
@@ -830,7 +830,7 @@ async def test_a_refused_escalation_ends_with_the_closed_usd_code_and_sends_noth
     )
     with pytest.raises(PlannerProviderError) as raised:
         await controller.complete(
-            request(call_id="refused"), dict, job_id="job-1", trigger="per_request"
+            request(call_id="refused"), dict, job_id="job-1", trigger="primary_count_route"
         )
     assert raised.value.outcome is PlannerAttemptOutcome.RATE_LIMITED
     assert raised.value.escalation_failure_code is PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED
@@ -846,12 +846,12 @@ async def test_the_strict_repair_is_counted_against_the_same_credit(tmp_path: Pa
         tmp_path, usage_free_reply(), message(), configured=priced_settings(5.0)
     )
     first = await controller.complete(
-        request(call_id="plan"), dict, job_id="job-1", trigger="per_request"
+        request(call_id="plan"), dict, job_id="job-1", trigger="primary_count_route"
     )
     assert first.value == {"answer": "ok"}
     with pytest.raises(PlannerProviderError) as raised:
         await controller.complete(
-            request(call_id="plan-repair"), dict, job_id="job-1", trigger="per_request"
+            request(call_id="plan-repair"), dict, job_id="job-1", trigger="primary_count_route"
         )
     assert raised.value.escalation_failure_code is PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED
     assert len(factory.client.calls) == 1
@@ -866,7 +866,7 @@ async def test_reported_usage_settles_below_the_worst_case_so_the_repair_still_f
     )
     for name in ("plan", "plan-repair"):
         await controller.complete(
-            request(call_id=name), dict, job_id="job-1", trigger="per_request"
+            request(call_id=name), dict, job_id="job-1", trigger="primary_count_route"
         )
     assert len(factory.client.calls) == 2
 
@@ -891,13 +891,15 @@ async def test_us_inference_raises_the_worst_case_by_the_configured_multiplier(
     controller, _store, factory = controller_for(
         tmp_path / "global", message(), configured=priced_settings(4.2)
     )
-    await controller.complete(request(call_id="g"), dict, job_id="job-1", trigger="per_request")
+    await controller.complete(
+        request(call_id="g"), dict, job_id="job-1", trigger="primary_count_route"
+    )
     us_controller, _us_store, us_factory = controller_for(
         tmp_path / "us", message(), configured=priced_settings(4.2, geo="us")
     )
     with pytest.raises(PlannerProviderError) as raised:
         await us_controller.complete(
-            request(call_id="u"), dict, job_id="job-1", trigger="per_request"
+            request(call_id="u"), dict, job_id="job-1", trigger="primary_count_route"
         )
     assert raised.value.escalation_failure_code is PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED
     assert len(factory.client.calls) == 1 and us_factory.client.calls == []
@@ -917,7 +919,7 @@ async def test_the_admitted_input_bound_includes_the_images(tmp_path: Path) -> N
             request(call_id=name, images=(image(size=size),)),
             dict,
             job_id=f"job-{name}",
-            trigger="per_request",
+            trigger="primary_count_route",
         )
     with closing(sqlite3.connect(store._path)) as connection:
         bounds = dict(
@@ -1163,35 +1165,3 @@ def test_the_status_script_reports_an_unreadable_config_as_json(
     )
     assert claude_usd_status.main() == 1
     assert json.loads(capsys.readouterr().out)["status"] == "unreadable"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("code", "label"),
-    [
-        (PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED, "claude_usd_budget_exhausted"),
-        (PlannerEscalationFailureCode.BUDGET_EXHAUSTED, "claude_budget_exhausted"),
-        (None, "claude_rate_limited"),
-    ],
-)
-async def test_prompt_enhancement_records_the_closed_budget_code(
-    monkeypatch: pytest.MonkeyPatch, code: PlannerEscalationFailureCode | None, label: str
-) -> None:
-    from image_correction import claude_escalation
-    from image_correction.prompt_enhancement import PromptEnhancer
-
-    async def refused(*_args: Any, **_kwargs: Any) -> Any:
-        raise PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED, escalation_failure_code=code)
-
-    monkeypatch.setattr(claude_escalation, "ClaudeEnhancementClient", lambda *a, **k: object())
-    holder = SimpleNamespace(settings=SimpleNamespace(timeout_seconds=30.0), _calls=refused)
-    escalation = SimpleNamespace(provider_id="claude-api", model_id=MODEL, runtime_revision="r")
-    outcome = await PromptEnhancer._escalated(
-        holder,  # type: ignore[arg-type]
-        escalation,  # type: ignore[arg-type]
-        "per_request",
-        "job-1",
-        {},
-        {},
-    )
-    assert outcome == (None, label)

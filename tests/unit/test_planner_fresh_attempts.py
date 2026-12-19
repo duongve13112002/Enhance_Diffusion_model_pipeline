@@ -455,6 +455,8 @@ def test_turning_the_planner_on_beside_value_one_loads_from_the_committed_profil
     name: str,
 ) -> None:
     claude = yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))["claude"]
+    # Decision 1011: the committed profile keeps Claude off; a Claude role needs claude.enabled.
+    claude["enabled"] = True
     claude["roles"]["planner_primary"].update(enabled=True, **{KEY: 1})
     loaded = ClaudeSettings.model_validate(claude)
     assert loaded.roles.planner_primary.calls_per_job == 2

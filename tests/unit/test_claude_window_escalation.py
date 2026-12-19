@@ -38,9 +38,9 @@ from image_correction.claude_settings import (
     ClaudeSettings,
 )
 from image_correction.sqlite_driver import SqliteDriver, SqliteSetupError
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.claude_fixtures import USD_CALL, legacy_budget_sha, paths
 from tests.unit.test_claude_ledger_window_roles import window_profile
-from tests.unit.test_claude_merged_escalation import complete, stack
 from tests.unit.test_vlm_gaps_1b_config import sam_raw
 
 DIGEST = "8" * 64
@@ -78,8 +78,9 @@ def expanded_raw(
     )
     escalation = raw["escalation"]
     escalation["enabled"] = bool(enabled)
-    escalation["roles"]["merged_vlm"]["enabled"] = "merged_vlm" in enabled
-    escalation["triggers"]["per_request"].update(enabled=True, repair_attempts=0)
+    # OPEN (task b1011t47): the ``merged_vlm`` escalation role this fixture switched on is retired
+    # (decision 1011). Its ledger-window tests need a rewrite onto a role that still exists (the
+    # arm or a named window role); until then ``merged_vlm`` stays off here and they fail.
     if "sam_concept" in enabled:
         escalation["named_sam_concept"] = {
             "authorizing_decision": "664",
@@ -127,7 +128,7 @@ def receipt(role: Role) -> dict[str, object] | None:
         return None
     return {
         "escalation_trigger": (
-            CLAUDE_NAMED_SAM_CONCEPT_TRIGGER if role == "sam_concept" else "per_request"
+            CLAUDE_NAMED_SAM_CONCEPT_TRIGGER if role == "sam_concept" else "primary_vlm_route"
         )
     }
 
@@ -146,11 +147,11 @@ def finish(
 @pytest.mark.parametrize(
     ("config_options", "first_role", "next_role", "next_job", "settle"),
     [
-        ({"planner": 1}, "merged_vlm", "merged_vlm", "other", True),
-        ({"total": 1, "reader": 1, "planner": 1, "sam": 1}, "reader", "merged_vlm", "other", True),
-        ({"job": 1}, "merged_vlm", "sam_concept", "test-job", True),
-        ({"job": 1, "day": 1, "key": 1}, "merged_vlm", "sam_concept", "other", True),
-        ({"errors": 1}, "merged_vlm", "sam_concept", "other", False),
+        ({"sam": 1}, "sam_concept", "sam_concept", "other", True),
+        ({"total": 1, "reader": 1, "planner": 1, "sam": 1}, "reader", "sam_concept", "other", True),
+        ({"job": 1}, "sam_concept", "sam_concept", "test-job", True),
+        ({"job": 1, "day": 1, "key": 1}, "sam_concept", "sam_concept", "other", True),
+        ({"errors": 1}, "sam_concept", "sam_concept", "other", False),
     ],
 )
 def test_escalation_in_named_window_enforces_both_window_role_limit_and_escalation_caps(
@@ -168,16 +169,15 @@ def test_escalation_in_named_window_enforces_both_window_role_limit_and_escalati
 
 
 def test_named_window_escalation_role_limit_reserves_repair_headroom() -> None:
-    raw = expanded_raw(planner=3)
+    raw = expanded_raw(sam=1)
     raw["sdk_max_retries"] = 1
-    raw["escalation"]["triggers"]["per_request"]["repair_attempts"] = 1
-    with pytest.raises(ValidationError, match=r"named_escalation_role_limits\.merged_vlm"):
+    with pytest.raises(ValidationError, match=r"named_escalation_role_limits\.sam_concept"):
         ClaudeSettings.model_validate(raw)
-    raw["ledger"]["named_escalation_role_limits"]["merged_vlm"] = 4
+    raw["ledger"]["named_escalation_role_limits"]["sam_concept"] = 4
     assert ClaudeSettings.model_validate(raw).attempts_per_call == 2
 
 
-@pytest.mark.parametrize("role", ["merged_vlm", "sam_concept"])
+@pytest.mark.parametrize("role", ["sam_concept"])
 def test_named_window_role_limits_weight_sdk_max_retries(tmp_path, role):
     config, ledger = open_ledger(tmp_path, planner=3, sam=3)
     finish(ledger, reserve(config, ledger, "first", role, attempts=2), role)
@@ -189,13 +189,13 @@ def test_named_window_role_limits_weight_sdk_max_retries(tmp_path, role):
 
 @pytest.mark.parametrize("state", ["no_response", "cancelled", "api_error", "ambiguous"])
 def test_no_response_settlement_reconciles_window_role_and_escalation_caps(tmp_path, state):
-    config, ledger = open_ledger(tmp_path, planner=1, job=1, day=1, key=1, errors=1)
-    finish(ledger, reserve(config, ledger, "first", "merged_vlm"), "merged_vlm", state)
+    config, ledger = open_ledger(tmp_path, sam=1, job=1, day=1, key=1, errors=1)
+    finish(ledger, reserve(config, ledger, "first", "sam_concept"), "sam_concept", state)
     if state in {"no_response", "cancelled"}:
-        reserve(config, ledger, "second", "merged_vlm")
+        reserve(config, ledger, "second", "sam_concept")
     else:
         with pytest.raises(ClaudeBudgetExhaustedError):
-            reserve(config, ledger, "second", "merged_vlm")
+            reserve(config, ledger, "second", "sam_concept")
 
 
 def test_shared_named_window_budget_hash_compatibility_across_profiles(tmp_path):
@@ -311,7 +311,7 @@ def test_named_window_requires_finite_escalation_caps(key):
         ClaudeSettings.model_validate(raw)
 
 
-@pytest.mark.parametrize("key", ["merged_vlm", "sam_concept"])
+@pytest.mark.parametrize("key", ["sam_concept"])
 def test_profile_refuses_zero_ceiling_for_enabled_escalation_role(key):
     raw = expanded_raw()
     raw["ledger"]["named_escalation_role_limits"][key] = 0
@@ -411,7 +411,7 @@ def test_649_budget_cutover_preserves_v2_rows_and_bindings(tmp_path):
         require_store_transfer_window(project, new.ledger, attempts=5000)
     with pytest.raises(ClaudeLedgerError):
         reserve(old, old_ledger, "old-writer", "reader")
-    for role in ("merged_vlm", "sam_concept"):
+    for role in ("sam_concept",):
         finish(migrated, reserve(new, migrated, role, role), role)
 
 
@@ -723,7 +723,7 @@ def test_property_649_profile_cannot_authorize_a_foreign_digest(tmp_path, foreig
 
 def test_expanded_v2_window_reopens_with_reader_and_escalation_rows(tmp_path):
     config, store = open_ledger(tmp_path)
-    for role in ("reader", "merged_vlm", "sam_concept"):
+    for role in ("reader", "sam_concept"):
         finish(store, reserve(config, store, role, role), role)
     reopened = ClaudeCallLedger(paths(tmp_path), config.ledger)
     require_store_transfer_window(paths(tmp_path), config.ledger, attempts=1)
@@ -733,7 +733,7 @@ def test_expanded_v2_window_reopens_with_reader_and_escalation_rows(tmp_path):
 
 
 def test_escalation_usd_exhaustion_rolls_back_window_role_reservation(tmp_path):
-    config, store = open_ledger(tmp_path, planner=1)
+    config, store = open_ledger(tmp_path, sam=1)
     budget = config.escalation.budget
     no_credit = budget.model_copy(
         update={
@@ -743,18 +743,17 @@ def test_escalation_usd_exhaustion_rolls_back_window_role_reservation(tmp_path):
         }
     )
     with pytest.raises(ClaudeUsdBudgetExhaustedError):
-        reserve(config, store, "retry", "merged_vlm", budget=no_credit)
+        reserve(config, store, "retry", "sam_concept", budget=no_credit)
     assert store.call_limits("retry") is None
-    reserve(config, store, "retry", "merged_vlm")
+    reserve(config, store, "retry", "sam_concept")
 
 
-@pytest.mark.parametrize("total", [12, 13])
+@pytest.mark.parametrize("total", [6, 7])
 def test_reader_preflight_survives_escalation_calls_within_reader_ceiling(tmp_path, total):
     config, ledger = open_ledger(tmp_path, total=total)
-    finish(ledger, reserve(config, ledger, "planner-1", "merged_vlm", attempts=6), "merged_vlm")
     finish(ledger, reserve(config, ledger, "sam-1", "sam_concept", attempts=4), "sam_concept")
     require_store_transfer_window(paths(tmp_path), config.ledger, attempts=2)
-    if total == 13:
+    if total == 7:
         require_store_transfer_window(paths(tmp_path), config.ledger, attempts=3)
     else:
         with pytest.raises(StoreTransferWindowError, match="store_transfer_window_spent"):
@@ -765,7 +764,7 @@ def test_reader_preflight_survives_escalation_calls_within_reader_ceiling(tmp_pa
 @given(
     st.lists(
         st.tuples(
-            st.sampled_from(("reader", "merged_vlm", "sam_concept")),
+            st.sampled_from(("reader", "sam_concept")),
             st.integers(min_value=1, max_value=3),
             st.sampled_from(
                 ("succeeded", "ambiguous", "cancelled", "no_response", "api_error", "held")
@@ -816,22 +815,6 @@ def test_property_named_window_reserve_and_settle_respects_all_caps(tmp_path, se
         if state != "held":
             finish(ledger, slot, role, state)
         seen.append((role, attempts, state, job))
-
-
-@pytest.mark.asyncio
-async def test_named_window_planner_repair_is_reserved_through_the_real_route(tmp_path):
-    from image_correction.claude_merged_escalation import MergedEscalationError
-
-    raw = expanded_raw(planner=2)
-    raw["escalation"]["triggers"]["per_request"]["repair_attempts"] = 1
-    config = ClaudeSettings.model_validate(raw)
-    route, _, ledger, fake = stack(tmp_path, configured=config)
-    await complete(route)
-    await complete(route, repair=True)
-    with pytest.raises(MergedEscalationError):
-        await complete(route, job_id="second-job")
-    assert len(fake.calls) == 2
-    assert ledger.escalation_counts()["successful_24h"] == 2
 
 
 @pytest.mark.parametrize(
@@ -992,6 +975,7 @@ def test_composed_demo_edit_profile_uses_named_sam_factory(tmp_path):
     raw = _flow("r3-gen-8gb-correction")
     raw["claude"] = config.model_dump(mode="json")
     raw["count_verification"] = sam_raw()["count_verification"]
+    bind_used_roles(raw)
     settings = RuntimeSettings.model_validate(raw)
     resolved = ResolvedRuntimeSettings(settings, project_paths, {}, {}, {})
     fake = FakeClient()

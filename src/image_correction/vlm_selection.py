@@ -49,7 +49,6 @@ STAGE_TO_ROLE: Mapping[str, VlmRole] = {
 }
 VERIFICATION_STAGE = "verification"
 # Validation-context key: the settings were derived from a validated profile for one role call.
-DERIVED_ROLE_CONNECTION_CONTEXT = "derived_role_connection"
 LEGACY_VERIFIER_ROLE_MESSAGE = (
     "legacy vlm.roles.verifier is refused; remove it. The verifier keeps its own "
     "wiring on the primary vision connection until R3-VERIFIER-SELECT adds a "
@@ -469,25 +468,37 @@ def connection_payload(vision: Any) -> dict[str, Any]:
     return payload
 
 
-def role_settings(resolved: Any, stage: str) -> Any:
-    """Resolve the selected transport; no provider lookup fallback exists."""
-    from dataclasses import replace
+def backend_descriptor(
+    settings: Any, stage: str, backend_role: str, *, member_index: int | None = None
+) -> VlmProviderDescriptor:
+    """The local descriptor of a bound backend, independent of the prompt stage."""
+    from .vlm_backends import bound_backend
 
-    from .config import (
-        RuntimeSettings,
-        VisionSettings,
-        project_service_secret_loader,
-        resolve_runtime_settings,
-        runtime_settings_profile_payload,
-    )
+    backend = bound_backend(settings, backend_role, member_index=member_index)
+    selection: VlmSelectionSettings | None = settings.vlm
+    if backend is None or selection is None or backend.provider != PROVIDER_LOCAL:
+        raise UnsupportedVlmSetupError("local_role_backend_not_configured")
+    candidates = [
+        descriptor
+        for descriptor in selection.providers.values()
+        if (descriptor.connection, descriptor.model_id) == (backend.connection, backend.model_id)
+    ]
+    if not candidates:
+        raise UnsupportedVlmSetupError("local_role_backend_descriptor_missing")
+    if stage in STAGE_TO_ROLE and getattr(selection.roles, STAGE_TO_ROLE[stage]) is not None:
+        preferred = selection.descriptor(stage)
+        if preferred in candidates:
+            return preferred
+    return min(candidates, key=lambda descriptor: descriptor.provider_id)
 
-    # Test-mode composition: only the typed, revalidated context may be read below, so a
-    # duck-typed or settings-replaced one is refused before any of its fields are used.
-    if getattr(getattr(resolved, "settings", None), "loopback_test_security", None) is not None:
-        project_service_secret_loader(resolved)
-    source_json = resolved.vlm_source_config_json or json.dumps(
-        runtime_settings_profile_payload(resolved.settings)
-    )
+
+def validated_role_source(resolved: Any) -> tuple[Any, str]:
+    """Revalidate the source and reject changes to any resolved role other than its connection."""
+    from .config import RuntimeSettings, VisionSettings, runtime_settings_profile_payload
+
+    source_json = resolved.vlm_source_config_json
+    if source_json is None:
+        source_json = json.dumps(runtime_settings_profile_payload(resolved.settings))
     source_settings = validate_json_bounded(
         RuntimeSettings, source_json, max_depth=MAX_STORED_JSON_DEPTH
     )
@@ -506,11 +517,45 @@ def role_settings(resolved: Any, stage: str) -> Any:
             )
         if resolved.settings.vision not in allowed:
             raise UnsupportedVlmSetupError("resolved_role_connection_mutation")
+    return source_settings, source_json
+
+
+def role_settings(
+    resolved: Any,
+    stage: str,
+    *,
+    backend_role: str | None = None,
+    member_index: int | None = None,
+) -> Any:
+    """Resolve the selected transport; no provider lookup fallback exists."""
+    from dataclasses import replace
+
+    from .config import (
+        VisionSettings,
+        project_service_secret_loader,
+        resolve_runtime_settings,
+    )
+
+    # Test-mode composition: only the typed, revalidated context may be read below.
+    if getattr(getattr(resolved, "settings", None), "loopback_test_security", None) is not None:
+        project_service_secret_loader(resolved)
+    source_settings, source_json = validated_role_source(resolved)
     selection = source_settings.vlm
     if selection is None:
         raise UnsupportedVlmSetupError("role_selection_not_configured")
     descriptor: VlmProviderDescriptor | None
-    if stage == VERIFICATION_STAGE:
+    if backend_role is not None:
+        descriptor = backend_descriptor(
+            source_settings, stage, backend_role, member_index=member_index
+        )
+        connection_name = descriptor.connection
+        vision = (
+            source_settings.require_vision()
+            if connection_name == "vision"
+            else VisionSettings.model_validate(selection.connections[connection_name])
+        )
+        descriptor.require_supported(vision)
+    elif stage == VERIFICATION_STAGE:
         # No role selection: the verifier keeps the primary connection and its own
         # wiring, so it carries no descriptor and no call identity (VERIFIER-SELECT). The
         # source settings above were revalidated in full, which includes the registry check
@@ -561,12 +606,9 @@ def role_settings(resolved: Any, stage: str) -> Any:
                 raise UnsupportedVlmSetupError("multiple_managed_role_topologies")
     if resolved.settings.vision == vision:
         return replace(resolved, vlm_source_config_json=source_json)
-    settings = RuntimeSettings.model_validate(
-        runtime_settings_profile_payload(source_settings, mode="python")
-        | {"vision": connection_payload(vision)},
-        context={DERIVED_ROLE_CONNECTION_CONTEXT: True},
+    selected = resolve_runtime_settings(
+        source_settings, resolved.project_paths.root, role_vision=vision
     )
-    selected = resolve_runtime_settings(settings, resolved.project_paths.root)
     return replace(
         selected,
         config_path=resolved.config_path,
@@ -575,11 +617,17 @@ def role_settings(resolved: Any, stage: str) -> Any:
     )
 
 
-def role_call_identity(resolved: Any, stage: str) -> dict[str, Any]:
+def role_call_identity(
+    resolved: Any, stage: str, *, backend_role: str | None = None, member_index: int | None = None
+) -> dict[str, Any]:
     if stage == VERIFICATION_STAGE:
         raise UnsupportedVlmSetupError("verifier_identity_not_owned_by_role_selection")
-    selected = role_settings(resolved, stage)
-    descriptor = selected.settings.vlm.descriptor(stage)
+    selected = role_settings(resolved, stage, backend_role=backend_role, member_index=member_index)
+    descriptor = (
+        selected.settings.vlm.descriptor(stage)
+        if backend_role is None
+        else backend_descriptor(selected.settings, stage, backend_role, member_index=member_index)
+    )
     identity: dict[str, Any] = {
         "identity_source": (
             "configured_external_expectation"
@@ -648,17 +696,36 @@ def source_config_digest(resolved: Any) -> str:
     return runtime_config_sha256(replace(resolved, settings=original))
 
 
+def _configured_local_planner(resolved: Any) -> tuple[Any, VlmProviderDescriptor]:
+    from .vlm_backends import bound_backend, local_backend_override, planner_writer_role
+
+    role = planner_writer_role(resolved.settings)
+    backend = bound_backend(resolved.settings, role)
+    # Qwen-only reviewed authorizations retain the local planner identity even when the
+    # merged author is cloud: the cloud receipt cannot match that local identity.
+    if backend is None or backend.provider != PROVIDER_LOCAL:
+        role = "edit_planner"
+    override = local_backend_override(resolved.settings, role, "planner")
+    selected = role_settings(resolved, "planner", backend_role=override)
+    descriptor = (
+        selected.settings.vlm.descriptor("planner")
+        if override is None
+        else backend_descriptor(selected.settings, "planner", override)
+    )
+    return selected, descriptor
+
+
 def configured_planner_identity(resolved: Any) -> tuple[str, str]:
     """Existing provider/model identities; registry keys and wire aliases are not corroboration."""
     from .requirement_ledger import LOCAL_PLANNER_PROVIDER_ID
 
-    selected = role_settings(resolved, "planner")
-    return LOCAL_PLANNER_PROVIDER_ID, selected.settings.vlm.descriptor("planner").model_id
+    _, descriptor = _configured_local_planner(resolved)
+    return LOCAL_PLANNER_PROVIDER_ID, descriptor.model_id
 
 
 def is_configured_planner_model(resolved: Any, model_id: str) -> bool:
-    selected = role_settings(resolved, "planner")
+    selected, descriptor = _configured_local_planner(resolved)
     return model_id in {
-        selected.settings.vlm.descriptor("planner").model_id,
+        descriptor.model_id,
         selected.settings.require_vision().model_alias,
     }

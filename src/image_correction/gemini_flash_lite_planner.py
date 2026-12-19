@@ -126,12 +126,12 @@ class _GeminiClient(Protocol):
     def close(self) -> None: ...
 
 
-# Protocol-bound: the chain has a primary and a fallback position (decision 319(4)).
-GeminiPlannerPosition = Literal["primary", "fallback"]
-# The attempts each position may issue: a fallback is one call; a primary may repair once.
+# Protocol-bound: the Gemini planner is the one backend of its role (decision 1011); the retired
+# fallback position (decision 319(4)) no longer exists.
+GeminiPlannerPosition = Literal["primary"]
+# The attempts the planner may issue: a normal call and, when the profile allows it, one repair.
 GEMINI_POSITION_ATTEMPTS: dict[GeminiPlannerPosition, frozenset[PlannerAttemptKind]] = {
     "primary": frozenset({PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR}),
-    "fallback": frozenset({PlannerAttemptKind.FALLBACK}),
 }
 
 
@@ -157,7 +157,7 @@ class GeminiFlashLitePlannerProvider:
         client_factory: GeminiClientFactory | None = None,
     ) -> None:
         if position not in GEMINI_POSITION_ATTEMPTS:
-            raise ValueError("Gemini planner position must be primary or fallback")
+            raise ValueError("Gemini planner position must be primary")
         if not isinstance(settings, GeminiFlashLitePlannerSettings):
             raise TypeError("settings must be GeminiFlashLitePlannerSettings")
         if not isinstance(descriptor, PlannerProviderDescriptor):

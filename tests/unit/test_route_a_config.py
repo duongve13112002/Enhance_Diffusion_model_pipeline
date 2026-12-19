@@ -29,6 +29,10 @@ from tests.support.cloud_verifier_stack import relative_unverified
 from tests.support.generation_polarity import with_generation_admission
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.tracked_configs import tracked_configs
+from tests.support.vlm_backend_profiles import (
+    bind_used_roles,
+    move_reference_check_off_cloud_stage,
+)
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.route_a_doubles import OVERLAY, overlay_values
 from tests.unit.test_claude_escalation import merged
@@ -73,7 +77,10 @@ def stack(names: tuple[str, ...] = OVERLAYS) -> dict[str, Any]:
         # C11 e1: the byte-frozen route-A overlay selects ``auto`` retrieval and carries no
         # admission settings; this labelled test-only stand-in lets the stack load.
         with_generation_admission(raw)
-    return raw
+    # Decision 1011: the byte-frozen overlays move roles to Claude; each used role binds the one
+    # backend its fields name (test-only fixture step).
+    move_reference_check_off_cloud_stage(raw)
+    return bind_used_roles(raw)
 
 
 def block(raw: dict[str, Any]) -> dict[str, Any]:

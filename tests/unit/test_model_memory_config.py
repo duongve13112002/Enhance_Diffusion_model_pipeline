@@ -286,10 +286,11 @@ def test_the_vlm_stage_belongs_to_local_confirmers_only() -> None:
             parse(confirmers=pair)
 
 
-def test_two_local_confirmers_cannot_share_one_lease() -> None:
+def test_two_local_confirmers_may_share_a_prompt_stage_when_transports_are_distinct() -> None:
     pair = [confirmer("local", "a", "audit"), confirmer("local", "b", "audit")]
-    with pytest.raises(ValidationError, match="distinct vlm_stage"):
-        parse(confirmers=pair)
+    assert parse(confirmers=pair).mode == "on"
+    with pytest.raises(ValidationError, match="model_memory_confirmer_duplicate"):
+        parse(confirmers=[pair[0], pair[0]])
 
 
 # --- the pipeline block: optional, no digest moves ---------------------------------------------

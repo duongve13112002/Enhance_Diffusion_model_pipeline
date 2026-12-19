@@ -108,6 +108,7 @@ from image_correction.verifier_attestation import (
     verifier_provider_rule,
 )
 from image_correction.verifier_failure_capture import FailedVerifierReply, VerifierFailureCapture
+from image_correction.vlm_backends import CODE_CAPABILITY
 from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
@@ -774,6 +775,9 @@ class VisualVerifierSettings(VerificationModel):
     # No original-byte budget lives here: the bytes that count are the fitted transfer bytes,
     # bounded by the provider client after the transfer fit (``image_transfer``).
     max_images: StrictInt = Field(ge=2)
+    # The selected role's declared backend capability is independent of the verifier budget.
+    # Direct verification contracts without a runtime role have no additional declaration.
+    backend_max_images: StrictInt | None = Field(default=None, ge=1)
     # Edf1008: further attempts after an unclassified transport failure (``verification.
     # transport_error_retries``; every profile-driven composition sets it). 0 here is "no retry",
     # the value of a caller that composes no profile row (a count route, a decision 236 escalation).
@@ -1282,6 +1286,15 @@ class VisualVerifier:
             raise VisualVerifierError(
                 "visual_image_count_exceeded",
                 "Visual verification image count exceeds its budget.",
+            )
+        if (
+            self._settings.backend_max_images is not None
+            and len(images) > self._settings.backend_max_images
+        ):
+            raise VisualVerifierError(
+                "visual_image_count_exceeded",
+                "The selected VLM backend does not accept this verification image count.",
+                reason=CODE_CAPABILITY,
             )
         return images
 

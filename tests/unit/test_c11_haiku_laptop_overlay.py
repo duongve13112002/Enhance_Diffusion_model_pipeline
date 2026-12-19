@@ -75,7 +75,7 @@ REPORT_SHA256 = "405d7c925d18dc446e94d51774deb3b6920b283a1bfadb4cf8584280427e2b4
 REPORT_BYTES = 467_028
 HAIKU = ("claude", "claude-haiku-5-5")
 LOCAL = ("local", "qwen35-2b")
-CAUSE = "not the primary planner producer"
+CAUSE = "not the planner backend's producer"
 # Window arithmetic: 100 jobs x (2 planner calls (1 + 1 repair) + 1 reader call) = 300.
 WINDOW = "c11-haiku-laptop"
 WINDOW_TOTAL, PLANNER_LIMIT, READER_LIMIT = 300, 200, 100
@@ -133,7 +133,7 @@ def test_the_overlay_loads_with_the_haiku_authority_and_the_primary_chain() -> N
     assert [(a.provider_id, a.model) for a in planner.language_fields.authority] == [HAIKU]
     entry = planner.language_fields.authority[0]
     assert (entry.report_path, entry.report_sha256) == (REPORT_PATH, REPORT_SHA256)
-    assert planner.chain_kinds == ("claude",)
+    assert planner.planner_provider_id == "claude"
     fields = planner.language_fields
     assert fields.mode == "required"
     assert fields.mixed_span_repair_max_calls == 0
@@ -304,29 +304,32 @@ def test_a_wrong_digest_a_missing_file_and_another_identity_are_refused(tmp_path
         _verify(tmp_path, [_entry(model="claude-other-model")])
 
 
-def test_a_local_planner_first_is_refused_at_load_by_the_producer_check() -> None:
+def test_a_local_planner_backend_is_refused_at_load_by_the_producer_check() -> None:
+    # Rebinding the planner to the local backend leaves the Haiku authority entry naming a
+    # producer that never writes a ledger.
     data = _composed()
-    data["requirement_planner"]["chain"] = [
-        {"member": "local_vlm", "attempts": 2},
-        {"member": "claude"},
-    ]
+    data["vlm_role_backends"]["edit_planner"] = "local_vlm"
+    data["requirement_planner"].update(
+        planner_provider_id="local", local_attempts=2, gemini_planner=None
+    )
+    data["claude"]["roles"]["planner_primary"].update(enabled=False, repair_attempts=0)
     with pytest.raises(ValidationError, match=CAUSE) as caught:
         _load(data)
-    assert f"primary: {LOCAL[0]}/{LOCAL[1]}" in str(caught.value)
+    assert f"planner backend: {LOCAL[0]}/{LOCAL[1]}" in str(caught.value)
 
 
-def test_a_local_planner_first_with_the_escalation_member_is_refused_too() -> None:
+def test_a_planner_chain_or_escalation_switch_is_refused_at_load() -> None:
+    # Decision 1011: the chain, the Gemini fallback and the escalation planner role are retired.
     data = _composed()
     data["requirement_planner"]["chain"] = [
         {"member": "local_vlm", "attempts": 2},
         {"member": "claude_escalation"},
     ]
-    claude = data["claude"]
-    claude["roles"]["planner_primary"].update(enabled=False, repair_attempts=0)
-    claude["escalation"]["enabled"] = True
-    claude["escalation"]["roles"]["planner"]["enabled"] = True
-    claude["escalation"]["triggers"]["per_request"].update(enabled=True, repair_attempts=1)
-    with pytest.raises(ValidationError, match=CAUSE):
+    with pytest.raises(ValidationError, match="vlm_backend_fallback_refused"):
+        _load(data)
+    data = _composed()
+    data["claude"]["escalation"]["roles"]["planner"] = {"enabled": True}
+    with pytest.raises(ValidationError):
         _load(data)
 
 
@@ -536,7 +539,7 @@ REFUSALS: list[tuple[str, Callable[[dict[str, Any]], None], str]] = [
     (
         "merged_vlm_on",
         _set(("merged_vlm", "mode"), "on"),
-        "merged_vlm.mode on replaces the planner chain",
+        "merged_vlm.mode on replaces the planner call",
     ),
     (
         "allow_cloud_false",
@@ -588,8 +591,6 @@ def test_a_request_without_the_cloud_permission_never_reaches_claude_or_the_loca
     provider = ClaudeRequirementPlannerProvider(client)  # type: ignore[arg-type]
     service: RequirementPlannerService = make_requirement_planner_service(
         primary=provider,
-        fallback=None,
-        fallback_enabled=False,
         include_source_image=False,
         primary_repair_attempts=claude.roles.planner_primary.repair_attempts,
         max_attempts=4,
@@ -711,7 +712,7 @@ def _outcome(base: str, overlays: tuple[str, ...]) -> str:
     assert planner is not None, (base, overlays)
     listed = [(a.provider_id, a.model) for a in planner.language_fields.authority]
     assert listed == [HAIKU], (base, overlays, listed)
-    assert planner.chain_kinds == ("claude",), (base, overlays)
+    assert planner.planner_provider_id == "claude", (base, overlays)
     return "loaded"
 
 

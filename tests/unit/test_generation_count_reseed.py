@@ -277,46 +277,6 @@ def count_miss_or_doubt() -> ScriptedTransport:
     return ScriptedTransport(per_call=per_call)
 
 
-class CountingEscalation:
-    """Labelled escalation double: every local result failed; each paid call is counted."""
-
-    per_request = True
-
-    def __init__(self, calls: list[int]) -> None:
-        self.calls = calls
-
-    def local_failed(self, report: Any, error: Any) -> bool | None:
-        return True
-
-    async def window_route(self, job_id: str) -> None:
-        return None
-
-    async def record_local(self, job_id: str, *, failed: bool) -> None:
-        return None
-
-    async def verify(self, *args: Any, candidate_index: int, **kwargs: Any) -> Any:
-        self.calls.append(candidate_index)
-        # A refused call keeps the local (unverified) verdict; nothing is paid here.
-        raise RuntimeError("test-only escalation refusal")
-
-
-@pytest.mark.asyncio
-async def test_reseed_rounds_add_no_escalation_call(tmp_path: Path) -> None:
-    # Finding C (decision 248.1): one Claude call per generation check, however many rounds.
-    settings = reseed_settings({"max_rounds": 2, "deadline_share": 1.0}, deadlines=SHORT)
-    stages = ScriptedStages(settings, transport=count_miss_or_doubt())
-    calls: list[int] = []
-    stages.escalation_factory = lambda: CountingEscalation(calls)
-    job, stages = await run(tmp_path, settings, stages.transport, stages=stages, allow_cloud=True)
-    assert len(_accepted(stages)) == 3  # the first check and both reseed rounds ran
-    assert job.record["count_reseed"]["stopped"] == "max_rounds"
-    # Only the first check's eligible candidate is escalated; rounds 2 and 3 add none.
-    assert calls == [1]
-    # The reseed contexts deny the escalation; the first acceptance context allows it.
-    contexts = stages.calls["accept"]
-    assert [context.may_escalate for context in contexts] == [True, False, False]
-
-
 @pytest.mark.asyncio
 async def test_the_deadline_share_stops_a_round_that_cannot_fit(tmp_path: Path) -> None:
     # 0.75 * 7200 s fits one 3600 + 1800 s round, never a second.

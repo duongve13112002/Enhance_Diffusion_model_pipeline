@@ -8,7 +8,6 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from image_correction.config import PlannerChainMember
 from image_correction.count_source import ConceptBasis
 from image_correction.test_ui.paid_surfaces import (
     PaidSurfaceUnreadableError,
@@ -45,31 +44,21 @@ def test_composed_letter_folding_has_no_script_exceptions_and_is_canonical(text:
     assert fold_composed_letters(unicodedata.normalize("NFD", text)) == result
 
 
-@pytest.mark.parametrize(
-    ("member", "provider"),
-    [("local_vlm", "local"), ("claude", "claude"), ("gemini", "gemini")],
-)
-def test_paid_chain_providers_follow_validated_entries(member: str, provider: str) -> None:
-    entry = PlannerChainMember.model_validate(
-        {"member": member, **({"attempts": 1} if member == "local_vlm" else {})}
-    )
+@pytest.mark.parametrize("provider", ["local", "claude", "gemini"])
+def test_paid_planner_provider_follows_the_validated_backend(provider: str) -> None:
     runtime = fake_runtime()
-    runtime.requirement_planner.chain = (entry,)
+    runtime.requirement_planner.planner_provider_id = provider
     assert runtime_paid_providers(runtime, cloud_requested=False) == (
         frozenset() if provider == "local" else {provider}
     )
 
 
-def test_unknown_and_unvalidated_planner_members_are_never_assumed_claude() -> None:
+def test_unknown_and_unvalidated_planner_backends_are_never_assumed_claude() -> None:
     runtime = fake_runtime()
-    runtime.requirement_planner.chain = (PlannerChainMember.model_construct(member="future"),)
-    with pytest.raises(PaidSurfaceUnreadableError):
-        runtime_paid_providers(runtime, cloud_requested=False)
-    runtime.requirement_planner.chain = (object(),)
-    with pytest.raises(PaidSurfaceUnreadableError):
-        runtime_paid_providers(runtime, cloud_requested=False)
-    with pytest.raises(ValueError):
-        PlannerChainMember.model_validate({"member": "future"})
+    for unknown in ("future", None, object()):
+        runtime.requirement_planner.planner_provider_id = unknown
+        with pytest.raises(PaidSurfaceUnreadableError):
+            runtime_paid_providers(runtime, cloud_requested=False)
 
 
 @pytest.mark.parametrize("section", ["gemini_vlm", "vlm_diagnostic", "requirement_planner"])

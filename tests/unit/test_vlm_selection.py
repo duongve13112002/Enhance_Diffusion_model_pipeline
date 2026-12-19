@@ -49,6 +49,7 @@ from image_correction.vlm_selection import (
 )
 from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.support.model_text import FIXTURE_WRITER, clear_reader, fixture_reading_job
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_image_generation import client_settings, generated
 from tests.unit.test_image_generation import settings as generation_settings
 from tests.unit.test_prompt_enhancement_modes import reply as model_reply
@@ -507,6 +508,60 @@ def test_role_specific_external_connection_and_source_config_are_independent() -
     )
 
 
+def split_verifier_payload() -> dict[str, Any]:
+    raw = payload()
+    remote = yaml.safe_load(
+        (ROOT / "configs/external-qwen.example.yaml").read_text(encoding="utf-8")
+    )["vision"]
+    raw["vlm"]["connections"]["remote"] = remote
+    raw["vlm"]["providers"]["remote-verifier"] = descriptor(
+        provider_id="remote-verifier", endpoint_mode="external", connection="remote"
+    ).model_dump()
+    raw["vlm_backends"]["remote_verifier"] = {
+        **raw["vlm_backends"]["local_vlm"],
+        "connection": "remote",
+    }
+    raw["vlm_role_backends"].update(edit_verifier="remote_verifier", count="remote_verifier")
+    raw["generation_pipeline"]["enabled"] = True
+    raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]["request"]["mode"] = (
+        "qualification"
+    )
+    raw["vlm_role_backends"]["generation_verifier"] = "local_vlm"
+    return raw
+
+
+def test_split_local_verifier_backends_reach_their_distinct_transport_connections() -> None:
+    raw = bind_used_roles(split_verifier_payload())
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
+    edit = qwen_client_config_from_settings(
+        resolved, stage="verification", backend_role="edit_verifier"
+    )
+    generation = qwen_client_config_from_settings(
+        resolved, stage="verification", backend_role="generation_verifier"
+    )
+    assert edit.base_url != generation.base_url
+    assert (
+        role_settings(
+            resolved, "verification", backend_role="edit_verifier"
+        ).settings.vision.deployment_mode
+        == "external"
+    )
+    assert (
+        role_settings(
+            resolved, "verification", backend_role="generation_verifier"
+        ).settings.vision.deployment_mode
+        == "managed_local"
+    )
+    assert edit.expected_model == generation.expected_model
+
+
+def test_split_verifier_refuses_a_count_binding_that_does_not_lease_the_verdict() -> None:
+    raw = split_verifier_payload()
+    raw["vlm_role_backends"]["count"] = "local_vlm"
+    with pytest.raises(ValueError, match="runtime leases"):
+        RuntimeSettings.model_validate(bind_used_roles(raw))
+
+
 @given(st.text(alphabet=st.characters(blacklist_categories=["Cs"]), min_size=0, max_size=40))
 def test_descriptor_property_unknown_family_never_inherits_qwen(text: str) -> None:
     try:
@@ -539,6 +594,7 @@ def test_enhancement_nondefault_transport_budgets_and_missing_or_untrusted_ledge
         call_timeout_seconds=17.0,
         timeout_seconds=40.0,
     )
+    bind_used_roles(raw)
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
     config = qwen_client_config_from_settings(resolved, stage="prompt_enhancer")
     assert config.request.max_output_tokens == 256 and config.timeout_seconds == 17.0

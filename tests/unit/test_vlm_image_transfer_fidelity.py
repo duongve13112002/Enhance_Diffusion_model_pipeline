@@ -60,28 +60,21 @@ from image_correction.qwen_client import (
     QwenClientError,
     _build_inline_messages,
 )
-from image_correction.result_gate import FinalResultStatus
 from image_correction.visual_verifier import VisualVerifier
 from image_correction.vlm_prompts import ImageManifestEntry
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
+from tests.support.generation_verifier_doubles import (
+    automatic_reference,
+)
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import ROOT, client, settings
 from tests.unit.claude_fixtures import paths as claude_paths
 from tests.unit.claude_fixtures import request as claude_request
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
-    ScriptedTransport,
     generation_candidate,
     tags_ledger,
     verifier_settings,
-)
-from tests.unit.test_claude_escalation import outcomes
-from tests.unit.test_generation_verification_escalation import (
-    accept,
-    automatic_reference,
-    claude_reply,
-    escalation_for,
-    request_for,
 )
 from tests.unit.test_qwen_client import FakeTransport
 from tests.unit.test_vlm_image_transfer_pipeline import (
@@ -661,20 +654,6 @@ async def test_the_claude_job_record_carries_the_receipt_transfer_entries(tmp_pa
 
 
 # --- item 11: a local transfer refusal is an input property and never buys a Claude call -------
-
-
-def test_a_local_transfer_refusal_leaves_no_claude_reservation(tmp_path: Path) -> None:
-    candidate = generation_candidate(0, "red")
-    # A Claude reply is scripted, so a wrongly triggered escalation would consume it.
-    escalation, store, claude = escalation_for(tmp_path, claude_reply(request_for(candidate)))
-    refusal = QwenClientError(IMAGE_TRANSFER_UNFITTABLE, "Image cannot be fitted.")
-    result = accept([candidate], ScriptedTransport(error=refusal), escalation)
-    verdict = result.ranked[0]
-    assert verdict.status is not FinalResultStatus.PASSED_AUTOMATED_CHECKS
-    assert not claude.calls
-    assert store.escalation_counts(JOB_ID)["successful_24h"] == 0
-    assert store.counts()["consumed_or_held"] == 0
-    assert outcomes(store) == []
 
 
 def test_every_closed_transfer_code_is_listed() -> None:

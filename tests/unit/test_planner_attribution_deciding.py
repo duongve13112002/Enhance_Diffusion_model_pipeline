@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -37,18 +36,8 @@ from image_correction.requirement_ledger import (
     analyse_planner_reply,
 )
 from image_correction.requirement_planner import PlannerProviderKind, merged_review_ledger
-from tests.unit.claude_fixtures import message
-from tests.unit.test_claude_escalation import (
-    PLAN_JOB,
-    plain,
-    planner_service,
-)
-from tests.unit.test_haiku_escalation import (
-    plan,
-    repair_controller,
-    reserve,
-)
-from tests.unit.test_planner_attribution_precedence import _short_service, _SlowRepairEscalation
+from tests.unit.test_claude_escalation import plain, planner_service
+from tests.unit.test_planner_attribution_precedence import _short_service, _SlowSecondCall
 from tests.unit.test_requirement_planner import ScriptedProvider, valid_payload
 from tests.unit.test_typed_negative_scope import bind, dependent, entity, reply
 
@@ -84,112 +73,39 @@ def record_of(result: Any) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_escalation_is_reported_as_the_escalations_cause(tmp_path: Path) -> None:
-    """The smoke 517 shape: the 2B fails on a catch-all, Haiku fails on another blocking code."""
+async def test_the_last_local_attempt_decides_and_no_second_provider_is_named() -> None:
+    """Two catch-all replies from the one bound backend: its own detail decides the cause."""
 
-    controller, _, _ = repair_controller(tmp_path, message(UNCOVERED), repair_attempts=0)
-    result, _ = await plan(controller, [CATCH_ALL, CATCH_ALL])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [CATCH_ALL, UNCOVERED])
+    result = await planner_service(None, qwen).plan(plain())
     evidence = planner_evidence(result.ledger)
     record = evidence["attribution"]
     assert set(record) == RECORD_KEYS
     assert record["attempt_sequence"] == [
         "local:normal:incomplete_coverage",
         "local:repair:incomplete_coverage",
-        "escalation:fallback:incomplete_coverage",
     ]
-    # The job's cause is the escalation's, from its own detail ...
     assert (record["untrusted_reason"], record["untrusted_cause"]) == (
         "planner_segment_uncovered",
         "model",
     )
-    assert (record["deciding_attempt"], record["deciding_scope"]) == (2, "escalation")
-    assert (
-        record["deciding_provider"]
-        == result.ledger.planner_attempts[2].provider_id
-        != (result.ledger.planner_attempts[0].provider_id)
-    )
-    # ... and the 2B's code is kept, apart, with its own provenance.
-    assert record["standing_ledger"] == {
-        "provider": "local",
-        "reason": "planner_segment_not_atomic",
-        "cause": "model",
+    assert (record["deciding_attempt"], record["deciding_scope"]) == (1, "local")
+    assert record["standing_ledger"] is None
+    assert {item.provider_id for item in result.ledger.planner_attempts} == {
+        result.ledger.planner_attempts[0].provider_id
     }
-    assert [item["label"] for item in evidence["attempts"]] == ["first", "repair", "escalation"]
-    claude = evidence["attempts"][2]["detail"]
-    assert "segment_uncovered" in [item["code"] for item in claude["issues"]]
+    assert [item["label"] for item in evidence["attempts"]] == ["first", "repair"]
     assert not is_trusted_generation_ledger(result.ledger)
 
 
 @pytest.mark.asyncio
-async def test_the_escalation_repair_replaces_the_fallback_reason(tmp_path: Path) -> None:
-    controller, _, _ = repair_controller(tmp_path, message(UNCOVERED), message(CATCH_ALL))
-    result, _ = await plan(controller, [CATCH_ALL, CATCH_ALL])
-    record = record_of(result)
-    attempts = result.ledger.planner_attempts
-    assert [item.attempt for item in attempts][-2:] == [
-        PlannerAttemptKind.FALLBACK,
-        PlannerAttemptKind.REPAIR,
-    ]
-    assert (record["untrusted_reason"], record["deciding_attempt"]) == (
-        "planner_repair_untrusted",
-        3,
-    )
-    assert attempts[-2].detail is not None and attempts[-1].detail is not None
-    assert "segment_uncovered" in {item.code for item in attempts[-2].detail.issues}
-    assert "segment_not_atomic" in {item.code for item in attempts[-1].detail.issues}
-    assert [item["label"] for item in planner_evidence(result.ledger)["attempts"]][-2:] == [
-        "escalation",
-        "escalation_repair",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_an_escalation_with_untrusted_coverage_is_attributed_to_claude(
-    tmp_path: Path,
-) -> None:
-    controller, _, _ = repair_controller(tmp_path, message(UNCOVERED), repair_attempts=0)
-    result, _ = await plan(controller, [CATCH_ALL, CATCH_ALL])
-    record = record_of(result)
-    assert record["planner_provider"] == "local"
-    assert (record["untrusted_reason"], record["untrusted_cause"]) == (
-        "planner_segment_uncovered",
-        "model",
-    )
-    assert (record["deciding_attempt"], record["deciding_scope"]) == (2, "escalation")
-    assert record["standing_ledger"] == {
-        "provider": "local",
-        "reason": "planner_segment_not_atomic",
-        "cause": "model",
-    }
-
-
-@pytest.mark.asyncio
-async def test_a_budget_refusal_keeps_the_standing_local_reason(tmp_path: Path) -> None:
-    controller, store, _ = repair_controller(tmp_path, message(valid_payload()))
-    for index in range(3):
-        reserve(store, f"spent-{index}", job=PLAN_JOB)
-    result, _ = await plan(controller, [UNCOVERED, UNCOVERED])
-    record = record_of(result)
-    assert record["untrusted_reason"] == "escalation_budget_exhausted"
-    assert record["untrusted_cause"] == "prompt_or_system"
-    assert record["standing_ledger"] == {
-        "provider": "local",
-        "reason": "planner_segment_uncovered",
-        "cause": "model",
-    }
-    last = planner_evidence(result.ledger)["attempts"][-1]
-    assert last["outcome"] == "rate_limited" and "detail" not in last
-    assert last["escalation_failure_code"] == "budget_exhausted"
-
-
-@pytest.mark.asyncio
-async def test_a_repair_that_drops_a_requirement_decides_with_its_own_code(tmp_path: Path) -> None:
-    controller, _, _ = repair_controller(tmp_path, message(UNCOVERED), message(REPAIRED_RETYPE))
-    result, _ = await plan(controller)
+async def test_a_repair_that_drops_a_requirement_decides_with_its_own_code() -> None:
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [UNCOVERED, REPAIRED_RETYPE])
+    result = await planner_service(None, qwen).plan(plain())
     record = record_of(result)
     assert record["untrusted_reason"] == "planner_repair_dropped_requirement"
     assert record["untrusted_cause"] == "model"
-    assert (record["deciding_attempt"], record["deciding_scope"]) == (3, "escalation")
+    assert (record["deciding_attempt"], record["deciding_scope"]) == (1, "local")
 
 
 @pytest.mark.asyncio
@@ -283,20 +199,18 @@ def test_the_new_keys_do_not_disturb_the_summary() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_deadline_keeps_every_completed_attempt_with_its_detail(tmp_path: Path) -> None:
-    controller, _, _ = repair_controller(tmp_path, message(CATCH_ALL))
-    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [CATCH_ALL, CATCH_ALL])
-    service = _short_service(qwen, escalation=_SlowRepairEscalation(controller))
-    result = await service.plan(plain())
+async def test_a_deadline_keeps_every_completed_attempt_with_its_detail() -> None:
+    qwen = _SlowSecondCall(PlannerProviderKind.LOCAL, [CATCH_ALL])
+    result = await _short_service(qwen).plan(plain())
     parsed = [a for a in result.ledger.planner_attempts if a.outcome.value == "incomplete_coverage"]
-    assert len(parsed) >= 2 and all(a.detail is not None for a in parsed)
+    assert len(parsed) == 1 and all(a.detail is not None for a in parsed)
     assert planner_evidence(result.ledger)["attribution"]["deciding_attempt"] == (
         len(result.ledger.planner_attempts) - 1
     )
 
 
 @pytest.mark.asyncio
-async def test_concurrent_plans_keep_separate_attempts(tmp_path: Path) -> None:
+async def test_concurrent_plans_keep_separate_attempts() -> None:
 
     async def one(outputs: list[str]) -> Any:
         return await planner_service(

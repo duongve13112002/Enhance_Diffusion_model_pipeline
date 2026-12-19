@@ -38,7 +38,7 @@ def test_wp13_choices_reach_run_boundaries(tmp_path: Path, monkeypatch: pytest.M
     config = tmp_path / "configs/evaluation/wp13-audit.local.yaml"
     config.parent.mkdir(parents=True)
     profile = {
-        "requirement_planner": {"provider": "test-planner", "gemini_fallback": {"enabled": False}},
+        "requirement_planner": {"provider": "test-planner", "gemini_planner": None},
         "vlm": {"roles": {"planner": "test-planner"}},
         "vision": {"deployment_mode": "managed_local", "runtime": "llama_cpp"},
     }
@@ -75,7 +75,7 @@ def test_wp13_choices_reach_run_boundaries(tmp_path: Path, monkeypatch: pytest.M
         request_parameters=lambda _: SimpleNamespace(thinking=False, seed=13),
     )
     planner = SimpleNamespace(
-        gemini_fallback=SimpleNamespace(enabled=False),
+        gemini_planner=None,
         request_timeout_seconds=60.0,
     )
     settings = SimpleNamespace(

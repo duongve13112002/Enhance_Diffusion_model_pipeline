@@ -61,31 +61,14 @@ CLAUDE_ROLES: tuple[ClaudeRole, ...] = ("planner", "audit", "verification", "rea
 # upper limit is the signed 64-bit range, not a policy ceiling (decision 315).
 CLAUDE_ESCALATION_STORAGE_BOUND = CALL_LIMIT_STORAGE_BOUND
 # ``count`` is the primary Claude count route (R-256, decision 316(3)): one labelled reading
-# per COUNT row, never a fallback of a local call. ``concept_card`` is the decision-236
-# escalation of a failed local concept card (R3-CONCEPT-RETRIEVAL, decision 372).
-ClaudeEscalationRole = Literal[
-    "planner",
-    "prompt_enhancement",
-    "verification",
-    "count",
-    "concept_card",
-    "merged_vlm",
-    "merged_vlm_primary",
-    "audit",
-]
-CLAUDE_ESCALATION_ROLES: tuple[ClaudeEscalationRole, ...] = (
-    "planner",
-    "prompt_enhancement",
-    "verification",
-    "count",
-    "concept_card",
-    "merged_vlm",
-    "merged_vlm_primary",
-    "audit",
-)
-# Roles the ledger may record for an escalation call; audit is refused (R-093, 202j).
-# ``merged_vlm`` is the decision-236 escalation of the one merged VLM step (R3-MERGED-VLM M4);
-# it replaces the planner and prompt-enhancement calls, so a profile enables either, not both.
+# per COUNT row, never a fallback of a local call. Decision 1011 retired the decision-236 fallback
+# roles (prompt enhancement, verification, concept card, merged VLM, audit): the two profile
+# switches left are the grants of the two primary routes.
+ClaudeEscalationRole = Literal["count", "merged_vlm_primary"]
+CLAUDE_ESCALATION_ROLES: tuple[ClaudeEscalationRole, ...] = ("count", "merged_vlm_primary")
+# Roles the ledger may record for an escalation call. The list keeps the retired fallback names
+# (``prompt_enhancement``, ``verification``, ``concept_card``, ``merged_vlm``) only so a ledger
+# file written before decision 1011 still reads; ``ClaudeEscalationSettings.allows`` admits none.
 ClaudeCallRole = Literal[
     "planner",
     "audit",
@@ -126,6 +109,9 @@ ClaudeResponseFormatMode = Literal["json_schema", "prompt_only"]
 CLAUDE_RESPONSE_FORMAT_MODES: tuple[ClaudeResponseFormatMode, ...] = get_args(
     ClaudeResponseFormatMode
 )
+# The ledger's label vocabulary. ``per_request`` and ``failure_rate_window`` are the retired
+# decision-236 fallback labels (decision 1011): they stay only so a ledger written before still
+# reads; ``escalation_label_admitted`` admits neither for any role.
 ClaudeEscalationTrigger = Literal[
     "per_request",
     "failure_rate_window",
@@ -134,8 +120,6 @@ ClaudeEscalationTrigger = Literal[
     "named_sam_concept",
     "named_primary_route",
 ]
-# The decision-236 fallback triggers: every escalation label except the count route's.
-ClaudeFallbackTrigger = Literal["per_request", "failure_rate_window"]
 CLAUDE_ESCALATION_TRIGGERS: tuple[ClaudeEscalationTrigger, ...] = (
     "per_request",
     "failure_rate_window",
@@ -360,15 +344,12 @@ def escalation_label_admitted(role: str, trigger: str) -> bool:
         return False
     if role in CLAUDE_ARM_ROLES:
         return trigger == CLAUDE_PRIMARY_VLM_TRIGGER
-    return trigger in {"per_request", "failure_rate_window"}
+    # Decision 1011: the decision-236 fallback labels are ledger vocabulary only; no role takes one.
+    return False
 
 
 # Protocol-bound shapes: a calendar month key and a Claude model id.
 CLAUDE_USD_MONTH = re.compile(r"\d{4}-(?:0[1-9]|1[0-2])")
-CLAUDE_AUDIT_ESCALATION_UNSUPPORTED = (
-    "claude-audit-escalation-unsupported: audit is a role selected by "
-    "requirement_planner.audit_provider_id and is never an escalation (R-093, decision 555)"
-)
 
 
 class ClaudeConfigModel(BaseModel):
@@ -416,23 +397,18 @@ class ClaudePlannerPrimarySwitch(ClaudeRoleSwitch):
 
 
 class ClaudeRoleSettings(ClaudeConfigModel):
+    # Decision 1011: the planner role is bound to one backend; there is no fallback position, so
+    # the switch is the Claude grant of a planner bound to a ``claude`` backend.
     planner_primary: ClaudePlannerPrimarySwitch
-    planner_fallback: ClaudeRoleSwitch
     audit: ClaudeRoleSwitch
     verification: ClaudeRoleSwitch
     # The cloud reader of ``language_fields`` (decision 589): on exactly when a configured reader
     # names ``claude``; independent of the audit provider.
     reader: ClaudeRoleSwitch
 
-    @model_validator(mode="after")
-    def one_planner_position(self) -> Self:
-        if self.planner_primary.enabled and self.planner_fallback.enabled:
-            raise ValueError("Claude planner cannot be both primary and fallback")
-        return self
-
     def allows(self, role: ClaudeRole) -> bool:
         if role == "planner":
-            return self.planner_primary.enabled or self.planner_fallback.enabled
+            return self.planner_primary.enabled
         if role not in CLAUDE_ROLES:
             raise ValueError("unknown Claude role")
         return bool(getattr(self, role).enabled)
@@ -861,55 +837,48 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
         )
 
 
+# Decision 1011: the decision-236 fallback switches are retired. A role never falls back from one
+# backend to another; ``count`` and ``merged_vlm_primary`` stay as the grants of the two primary
+# routes a ``claude`` backend serves (count verification, the merged VLM step). The ledger's role
+# and trigger vocabularies (``CLAUDE_ESCALATION_CALL_ROLES``, ``CLAUDE_ESCALATION_TRIGGERS``) keep
+# the retired names only so an existing ledger file still reads; no profile switch admits them.
+CLAUDE_RETIRED_ESCALATION_KEYS: Final = frozenset(
+    {
+        "triggers",
+        "planner",
+        "prompt_enhancement",
+        "verification",
+        "concept_card",
+        "merged_vlm",
+        "audit",
+    }
+)
+CODE_FALLBACK_REFUSED: Final = "vlm_backend_fallback_refused"
+
+
+def _refuse_retired_escalation_keys(value: object, where: str) -> None:
+    if isinstance(value, Mapping):
+        retired = sorted(CLAUDE_RETIRED_ESCALATION_KEYS.intersection(value))
+        if retired:
+            raise ValueError(
+                f"{CODE_FALLBACK_REFUSED}: {where}.{', '.join(retired)} is retired (decision "
+                "1011): a role runs on the one backend vlm_role_backends names and never falls "
+                "back to Claude"
+            )
+
+
 class ClaudeEscalationRoles(ClaudeConfigModel):
-    planner: ClaudeRoleSwitch
-    prompt_enhancement: ClaudeRoleSwitch
-    verification: ClaudeRoleSwitch
     # The primary Claude count route (R-256); on exactly when count_verification uses claude.
     count: ClaudeRoleSwitch
-    # Haiku concept cards for concepts whose local card failed (evaluation runner only).
-    concept_card: ClaudeRoleSwitch
-    # R3-MERGED-VLM M4: the merged VLM step's escalation (needs merged_vlm.mode on).
-    merged_vlm: ClaudeRoleSwitch
     # Decision 412: the primary Haiku VLM arm of the merged step (no local call first); on exactly
-    # when ``claude.escalation.primary_vlm_arm`` is declared, and never beside the fallback role.
+    # when ``claude.escalation.primary_vlm_arm`` is declared.
     merged_vlm_primary: ClaudeRoleSwitch
-    audit: ClaudeRoleSwitch
 
-    @model_validator(mode="after")
-    def audit_refused(self) -> Self:
-        if self.audit.enabled:
-            raise ValueError(CLAUDE_AUDIT_ESCALATION_UNSUPPORTED)
-        return self
-
-
-class ClaudeEscalationWindow(ClaudeConfigModel):
-    """Trigger (b): route new jobs to Claude after a high local failure rate."""
-
-    enabled: StrictBool
-    # The user's values are 10 jobs, 0.5 and 10 jobs; a rate needs at least two jobs (semantic
-    # lower bound), the upper bound is only the SQLite storage range.
-    window_jobs: StrictInt = Field(ge=2, le=CLAUDE_ESCALATION_STORAGE_BOUND)
-    failure_threshold: StrictFloat = Field(gt=0.0, le=1.0)
-    cooldown_jobs: StrictInt = Field(ge=1, le=CLAUDE_ESCALATION_STORAGE_BOUND)
-
-
-class ClaudeEscalationPerRequestSwitch(ClaudeRoleSwitch):
-    # Strict Claude repairs after an untrusted escalation reply (0 = none, 1 = one,
-    # decision 296b). Each is an escalation call under the per-job and per-day budgets.
-    # Capability-bound: the escalation provider implements at most one repair.
-    repair_attempts: Annotated[StrictInt, Field(ge=0, le=1)]
-
-    @model_validator(mode="after")
-    def repair_needs_enabled_trigger(self) -> Self:
-        if self.repair_attempts and not self.enabled:
-            raise ValueError("Claude escalation repair needs the per-request trigger enabled")
-        return self
-
-
-class ClaudeEscalationTriggers(ClaudeConfigModel):
-    per_request: ClaudeEscalationPerRequestSwitch
-    failure_rate_window: ClaudeEscalationWindow
+    @model_validator(mode="before")
+    @classmethod
+    def no_retired_switch(cls, value: object) -> object:
+        _refuse_retired_escalation_keys(value, "claude.escalation.roles")
+        return value
 
 
 def _usd_amount(value: object) -> float:
@@ -1237,15 +1206,14 @@ class ClaudeNamedPrimaryRoles(ClaudeConfigModel):
 
 
 class ClaudeEscalationSettings(ClaudeConfigModel):
-    """Explicit, labelled Claude calls: escalation when the local VLM fails (decision 236), the
-    primary count route (R-256) and the primary Haiku VLM arm (decision 412), under one ledger
-    budget."""
+    """Explicit, labelled Claude calls of the roles a ``claude`` backend serves: the primary count
+    route (R-256), the primary Haiku VLM arm (decision 412) and the named windows, under one ledger
+    budget. The decision-236 fallback (local first, then Claude) is retired (decision 1011)."""
 
     enabled: StrictBool
     # One of ``claude.approved_model_ids`` with a price row (checked by ClaudeSettings).
     model_id: str = Field(pattern=r"^claude-[a-z0-9.-]{3,64}$")
     roles: ClaudeEscalationRoles
-    triggers: ClaudeEscalationTriggers
     budget: ClaudeEscalationBudget
     # Decision 412: the arm window; declared exactly when ``roles.merged_vlm_primary`` is on.
     primary_vlm_arm: ClaudePrimaryVlmArm
@@ -1263,6 +1231,7 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
     @classmethod
     def explicit_profile(cls, value: object) -> object:
         if isinstance(value, Mapping):
+            _refuse_retired_escalation_keys(value, "claude.escalation")
             optional = {"named_sam_concept", "named_primary_roles"}
             if (set(cls.model_fields) - optional) - set(value):
                 raise ValueError("Claude profile must declare every setting explicitly")
@@ -1294,47 +1263,23 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
                 "claude.escalation.roles.merged_vlm_primary is on exactly when "
                 "claude.escalation.primary_vlm_arm is declared"
             )
-        if primary or standalone:
-            if not self.enabled:
-                raise ValueError(
-                    "the primary VLM arm requires claude.escalation.enabled (it would "
-                    "otherwise be silently ignored)"
-                )
-            if any(
-                getattr(self.roles, role).enabled
-                for role in ("merged_vlm", "planner", "prompt_enhancement")
-            ):
-                raise ValueError(
-                    "the primary VLM arm has no local fallback: the merged_vlm, planner and "
-                    "prompt_enhancement escalation roles must be off"
-                )
+        if (primary or standalone) and not self.enabled:
+            raise ValueError(
+                "the primary VLM arm requires claude.escalation.enabled (it would "
+                "otherwise be silently ignored)"
+            )
         if standalone and any(
             getattr(self.roles, role).enabled for role in CLAUDE_ESCALATION_ROLES
         ):
             raise ValueError("the standalone arm excludes independent Claude escalation roles")
-        if self.enabled:
-            if (
-                self.named_sam_concept is None
-                and self.named_primary_roles is None
-                and not standalone
-                and not any(
-                    getattr(self.roles, role).enabled
-                    for role in CLAUDE_ESCALATION_ROLES
-                    if role != "audit"
-                )
-            ):
-                raise ValueError("enabled Claude escalation requires an explicit role")
-            # The count role carries its own label (primary_count_route); every other role
-            # needs an explicit trigger.
-            fallback_roles = any(
-                getattr(self.roles, role).enabled
-                for role in CLAUDE_ESCALATION_ROLES
-                if role not in {"audit", CLAUDE_COUNT_ROLE, CLAUDE_PRIMARY_VLM_ROLE}
-            )
-            if fallback_roles and not (
-                self.triggers.per_request.enabled or self.triggers.failure_rate_window.enabled
-            ):
-                raise ValueError("enabled Claude escalation requires an explicit trigger")
+        if (
+            self.enabled
+            and self.named_sam_concept is None
+            and self.named_primary_roles is None
+            and not standalone
+            and not any(getattr(self.roles, role).enabled for role in CLAUDE_ESCALATION_ROLES)
+        ):
+            raise ValueError("enabled Claude escalation requires an explicit role")
         return self
 
     def allows(self, role: str) -> bool:
@@ -1363,7 +1308,11 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
                 )
                 and self.primary_vlm_arm.grants(role)
             )
-        return self.enabled and bool(getattr(self.roles, role).enabled)
+        if role not in CLAUDE_ESCALATION_ROLES:
+            # Decision 1011: ``planner`` stays a ledger call role (a primary planner books it) but
+            # is never an escalation; no profile switch admits it.
+            return False
+        return role == "count" and self.enabled and self.roles.count.enabled
 
 
 @dataclass(frozen=True, slots=True)
@@ -1656,9 +1605,7 @@ class ClaudeSettings(ClaudeConfigModel):
                 raise ValueError(
                     "standalone Claude arm requires its pinned model, budget and roles"
                 )
-        if (
-            self.roles.verification.enabled or escalation.allows("verification")
-        ) and self.max_images < 2:
+        if self.roles.verification.enabled and self.max_images < 2:
             raise ValueError("Claude verification requires room for SOURCE and CANDIDATE")
         if self.model_id not in self.approved_model_ids:
             raise ValueError("claude.model_id is not in claude.approved_model_ids")
@@ -1674,20 +1621,6 @@ class ClaudeSettings(ClaudeConfigModel):
             raise ValueError(
                 "claude.escalation.budget.max_calls_per_job cannot hold one call with its "
                 "sdk_max_retries"
-            )
-        repairs = escalation.triggers.per_request.repair_attempts
-        if (
-            escalation.allows("merged_vlm")
-            and repairs
-            and not admits(
-                (1 + repairs) * self.attempts_per_call, escalation.budget.max_calls_per_job
-            )
-        ):
-            # The merged call and its repair are two ledger calls of one job; a smaller per-job
-            # cap could never admit the repair (R3-MERGED-VLM M4).
-            raise ValueError(
-                "claude.escalation.budget.max_calls_per_job cannot hold the merged_vlm call and "
-                "its repair with sdk_max_retries"
             )
         arm = escalation.primary_vlm_arm
         if (
@@ -1758,7 +1691,7 @@ class ClaudeSettings(ClaudeConfigModel):
             for role in CLAUDE_ESCALATION_CALL_ROLES:
                 if escalation.allows(role):
                     ceiling = named_limits.ceiling(role)
-                    needed = self.attempts_per_call * (1 + repairs if role == "merged_vlm" else 1)
+                    needed = self.attempts_per_call
                     if ceiling is None or ceiling < needed:
                         raise ValueError(
                             f"claude.ledger.named_escalation_role_limits.{role} cannot hold "

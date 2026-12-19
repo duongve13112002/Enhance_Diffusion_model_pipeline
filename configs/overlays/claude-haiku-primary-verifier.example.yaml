@@ -80,11 +80,6 @@ verification:
   max_images: 66
 claude:
   escalation:
-    # The Qwen-first verification escalation (decision 248) stays off: a second cloud route for
-    # the same call is refused at load.
-    roles:
-      verification:
-        enabled: false
     budget:
       max_calls_per_job: 5  # plan, repair, candidate extraction and two default verifications
     primary_vlm_arm:

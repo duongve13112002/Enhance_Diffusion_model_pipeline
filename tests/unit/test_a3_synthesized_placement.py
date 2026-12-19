@@ -68,6 +68,7 @@ from tests.support.model_text import (
     enable_fixture_reader,
     reading_job,
 )
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.auto_reference_doubles import Ref, ScriptedJudge, ScriptedPlacement, build_bundle
 from tests.unit.reviewed_placement_fixtures import placement_fixture, valid_attestation
 from tests.unit.test_auto_reference_client import Service
@@ -128,7 +129,7 @@ async def inherited(tmp_path, project_root, monkeypatch, request):
         # Decision 706: no authority under ``ledger``, so the ``vlm`` judge decides (dev keeps
         # merged_vlm off, so this composition admits for real).
         RuntimeSettings.model_validate(
-            with_test_authority(with_edit_judge(enable_fixture_reader(data)))
+            bind_used_roles(with_test_authority(with_edit_judge(enable_fixture_reader(data))))
         ),
         project_root,
     )

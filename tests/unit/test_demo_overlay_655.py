@@ -42,6 +42,7 @@ from tests.support.profile_identity_history import (
     pre_945_second_look_profile_bytes,
     pre_973_mask_dilation_scope_profile_bytes,
     pre_1007_1008_base_profile_bytes,
+    pre_1011_base_profile_bytes,
     pre_aud009_base_profile_bytes,
     pre_b1fix_base_profile_bytes,
     pre_b1reader_base_profile_bytes,
@@ -58,6 +59,7 @@ from tests.support.profile_identity_history import (
     restore_pre_v1g8_source_marks,
 )
 from tests.support.tracked_profiles import is_partial_overlay
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.claude_fixtures import legacy_budget_sha
 from tests.unit.test_claude_window_escalation import ESCALATION_LIMITS, NAMED_755_ZERO, SOURCE
 
@@ -136,7 +138,10 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
                             pre_plretry_fresh_profile_bytes(
                                 pre_n7gen1_base_profile_bytes(
                                     # fix1007b and edf1008 are newer still: reversed before n7gen1.
-                                    pre_1007_1008_base_profile_bytes(path.read_bytes())
+                                    pre_1007_1008_base_profile_bytes(
+                                        # Decision 1011 (T3) is the newest of all.
+                                        pre_1011_base_profile_bytes(path.read_bytes())
+                                    )
                                 )
                             )
                         )
@@ -230,7 +235,15 @@ def test_the_overlay_is_a_labelled_fragment_that_adds_only_the_reader() -> None:
     text = OVERLAY.read_text(encoding="utf-8")
 
     assert "schema_version" not in raw and "profile" not in raw
-    assert set(raw) == {"requirement_planner", "claude", "knowledge"}
+    # Decision 1011: the fragment also names the one Claude backend its reader role is bound to.
+    assert set(raw) == {
+        "requirement_planner",
+        "claude",
+        "knowledge",
+        "vlm_backends",
+        "vlm_role_backends",
+    }
+    assert raw["vlm_role_backends"] == {"model_text_reader": "claude_haiku"}
     assert "decision 655" in text and "decision 649" in text
     assert is_partial_overlay("configs/overlays/demo-8gb-store-reader.yaml")
     # The USD figure is the user's: the committed value refuses every call until it is given.
@@ -257,8 +270,7 @@ def test_the_overlay_composes_on_each_8gb_profile_with_the_649_window(name: str)
     index = settings.knowledge.index.transfer_reader
     assert (index.mode, index.provider_id) == ("judge", "claude")
     assert claude.escalation.budget.usd.monthly_credit_usd["2026-11"] == 0.0
-    # No second paid role: only the reader is on.
-    assert not claude.escalation.roles.planner.enabled
+    # No second paid role: only the reader is on (the planner escalation is retired, 1011).
     assert not any(role.enabled for role in (claude.roles.audit, claude.roles.verification))
 
 
@@ -379,7 +391,8 @@ def _admitting(document: dict[str, Any]) -> dict[str, Any]:
     admitted = with_generation_admission(document)
     if edit_ledger_composition(admitted):
         with_renderer_reuse_stand_in(admitted)
-    return admitted
+    # Decision 1011: the stand-in's second reader is one more used role; bind it (test-only).
+    return bind_used_roles(admitted)
 
 
 @pytest.mark.parametrize("name", sorted(FLOWS))
@@ -502,15 +515,18 @@ def test_a_flow_without_the_service_key_files_is_refused(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", sorted(FLOWS))
-def test_the_flow_without_the_reader_overlay_is_refused(name: str) -> None:
-    # The merged VLM replaces the planner chain, which must be exactly local_vlm: only the reader
-    # overlay's chain (the base minus its claude_escalation member) satisfies it, so the companion
-    # alone over a base profile is refused.
+def test_the_flow_without_the_reader_overlay_names_the_missing_store_reader(name: str) -> None:
+    # Decision 1011: the planner has one backend (no chain with a Claude member), so the merged
+    # VLM no longer needs the reader overlay to rewrite a chain. What the companion alone still
+    # lacks is the store transfer reader: its references stay without one, which the predicate
+    # reports (the reader overlay is what clears it).
     document = _base(name)
     merge_overlay(document, copy.deepcopy(_load(FLOWS[name])))
 
-    with pytest.raises(ValueError, match="replaces the planner chain"):
-        RuntimeSettings.model_validate(_admitting(document))
+    settings = RuntimeSettings.model_validate(_admitting(document))
+
+    assert settings.merged_vlm is not None and settings.merged_vlm.mode == "on"
+    assert references_without_store_reader(settings) is True
 
 
 @pytest.mark.parametrize("name", sorted(FLOWS))

@@ -160,12 +160,9 @@ def test_claude_and_local_profiles_without_a_listing_still_load_and_attest_nothi
 ):
     from tests.unit.test_edit_window_profiles import edit_window_raw
 
-    claude = load(edit_window_raw(attesting=["local"]))
-    assert (claude.verification.provider_id, claude.verification.attesting_providers) == (
-        "claude",
-        ("local",),
-    )
-    assert verifier_may_attest("claude", claude.verification.attesting_providers) is False
+    # Decision 1011: a verifier role bound to a Claude backend the profile does not list is refused.
+    with pytest.raises(Exception, match="vlm_backend_attest_unlisted"):
+        load(edit_window_raw(attesting=["local"]))
     explicit = load(edit_window_raw())
     assert explicit.verification.attesting_providers == ("local", "claude")
     assert verifier_may_attest("claude", explicit.verification.attesting_providers) is True
@@ -186,14 +183,14 @@ def test_the_claude_edit_attest_overlay_changes_only_the_list_and_makes_the_appr
         "verification": {"attesting_providers": ["local", "claude"]},
         "qualification": raw["qualification"],
     }
-    before = load(raw)
+    with pytest.raises(Exception, match="vlm_backend_attest_unlisted"):
+        load(raw)
     raw["verification"].update(overlay["verification"])
-    after = load(raw)
-    assert verifier_may_attest("claude", before.verification.attesting_providers) is False
+    from tests.support.vlm_backend_profiles import bind_used_roles
+
+    after = load(bind_used_roles(raw))
     assert verifier_may_attest("claude", after.verification.attesting_providers) is True
-    assert before.verification.model_dump() | {"attesting_providers": ("local", "claude")} == (
-        after.verification.model_dump()
-    )
+    assert after.verification.attesting_providers == ("local", "claude")
 
 
 @pytest.mark.parametrize(
@@ -205,6 +202,10 @@ def test_a_claude_count_counter_needs_claude_listed(attesting: list[str], listed
     payload = load_runtime_settings(CLAUDE_PROFILE, ROOT).settings.model_dump(mode="python")
     payload["count_verification"] = block(route="claude", claude=CLAUDE)
     count_role_on(payload)
+    # Decision 1011: the count role binds the Claude backend the count block names.
+    from tests.support.vlm_backend_profiles import bind_role_to_cloud
+
+    bind_role_to_cloud(payload, "count", "claude")
     payload["verification"]["attesting_providers"] = attesting
     if listed:
         assert RuntimeSettings.model_validate(payload).count_verification is not None

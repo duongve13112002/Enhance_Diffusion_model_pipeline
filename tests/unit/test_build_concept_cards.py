@@ -12,7 +12,6 @@ import datetime as dt
 import hashlib
 import io
 import json
-import random
 import sqlite3
 import time
 from pathlib import Path
@@ -24,14 +23,12 @@ import pytest
 import yaml
 from PIL import Image
 
-from image_correction.claude_client import ClaudeStageClient
 from image_correction.claude_settings import ClaudeSettings
 from image_correction.concept_cards import (
     FAIL_NO_VALID_RESPONSE,
     REJECT_FOLDED_COLLISION,
     REJECT_SELF_RETRIEVAL,
     ConceptCardSettings,
-    card_input_sha256,
     card_response_schema,
     card_user_text,
     load_card_record,
@@ -665,357 +662,29 @@ def test_plan_refuses_a_profile_without_a_permitted_cloud_route(
 
 
 def card_claude() -> ClaudeSettings:
-    """The test Claude profile with only the concept_card escalation on (per-request trigger)."""
+    """The test Claude profile with every role and escalation switch off (decision 1011)."""
 
     raw = claude_fixtures.profile()
     for switch in raw["roles"].values():
         switch["enabled"] = False
     block = raw["escalation"]
-    block["enabled"] = True
-    for name, switch in block["roles"].items():
-        switch["enabled"] = name == "concept_card"
-    block["triggers"]["per_request"]["enabled"] = True
-    block["triggers"]["failure_rate_window"]["enabled"] = False
+    block["enabled"] = False
+    for switch in block["roles"].values():
+        switch["enabled"] = False
+    raw["enabled"] = False
     return ClaudeSettings.model_validate(raw)
-
-
-def card_message(settings: ConceptCardSettings, *, stop: str = "end_turn") -> Any:
-    return claude_fixtures.message(valid_answer(settings, 1), stop=stop)
-
-
-class ScriptedMessages(claude_fixtures.FakeClient):
-    """Labelled Claude Messages double: replies or raises in order, never opens HTTP."""
-
-    def __init__(self, steps: list[Any]) -> None:
-        super().__init__()
-        self.steps = list(steps)
-
-    async def create(self, **kwargs: Any) -> Any:
-        self.calls.append(kwargs)
-        step = self.steps.pop(0)
-        if isinstance(step, BaseException):
-            raise step
-        return step
-
-
-class EscalationRun:
-    """Labelled setup of one paid-run plan: the real ClaudeStageClient and ledger under
-    tmp_path with a scripted Messages double (claude_fixtures) in place of the HTTP client."""
-
-    def __init__(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        steps: list[Any],
-        settings: ConceptCardSettings | None = None,
-        claude: ClaudeSettings | None = None,
-        images: dict[str, bytes] | None = None,
-    ) -> None:
-        self.root = tmp_path
-        self.settings = settings or card_settings(max_captions_per_concept=1)
-        self.claude = claude or card_claude()
-        base = [concept("r1", "Phở bò"), concept("m1", "Mock one", "generic")]
-        base.append(concept("m2", "Mock two", "vn_cultural"))
-        self.rows: list[dict[str, Any]] = []
-        calls = []
-        for item in base:
-            folder = tmp_path / "data" / item.concept_id
-            folder.mkdir(parents=True)
-            data = (images or {}).get(item.concept_id) or image_bytes((56, 30), "JPEG")
-            (folder / "1.jpg").write_bytes(data)
-            sha = hashlib.sha256((folder / "1.jpg").read_bytes()).hexdigest()
-            row = card_row(self.settings, item.concept_id, None)
-            row["input_sha256"] = card_input_sha256(
-                concept_id=item.concept_id,
-                keyword=item.keyword,
-                description=item.description,
-                image_sha256=[sha],
-                settings=self.settings,
-            )
-            self.rows.append(row)
-            if item.concept_id != "m2":
-                calls.append(
-                    {
-                        "concept_id": item.concept_id,
-                        "input_sha256": row["input_sha256"],
-                        "images": [{"file": "1.jpg", "source_sha256": sha}],
-                    }
-                )
-        self.plan: dict[str, Any] = {
-            "status": cards.PLAN_STATUS,
-            "claude_call_role": "concept_card",
-            "settings_sha256": self.settings.digest(),
-            "accepted_sha256": "d" * 64,
-            "prompt_sha256": self.settings.prompt_sha256,
-            "model_id": self.claude.escalation.model_id,
-            "attempts_per_call": self.claude.attempts_per_call,
-            "calls": calls,
-        }
-        directory = tmp_path / "runs" / "cards" / "set1"
-        self.plan_path = directory / "accepted/acc/plans/p1" / cards.PLAN_NAME
-        self.write_plan()
-        self.fake = ScriptedMessages(steps)
-        project_paths = claude_fixtures.paths(tmp_path)
-        runtime = SimpleNamespace(
-            settings=SimpleNamespace(claude=self.claude), project_paths=project_paths
-        )
-
-        def stage_client(resolved: Any, *, ledger: Any) -> ClaudeStageClient:
-            return ClaudeStageClient(
-                project_paths,
-                self.claude,
-                ledger,
-                claude_fixtures.DummySecretLoader(),  # type: ignore[arg-type]
-                allow_cloud=True,
-                client_factory=claude_fixtures.FakeFactory(self.fake),
-            )
-
-        manifest = {"sha256": "c" * 64, "route": "local_vlm"}
-        monkeypatch.setattr(cards, "load_card_settings", lambda root, profile: self.settings)
-        monkeypatch.setattr(
-            cards, "_load_responses", lambda root, s, card_set: (self.rows, manifest, directory)
-        )
-        monkeypatch.setattr(cards, "read_bound", lambda path, name: ([], {"sha256": "d" * 64}))
-        monkeypatch.setattr(cards, "_base", lambda arguments, root: tuple(base))
-        monkeypatch.setattr("image_correction.config.load_runtime_settings", lambda p, r: runtime)
-        monkeypatch.setattr(
-            "image_correction.claude_runtime.claude_stage_client_from_settings", stage_client
-        )
-
-    def write_plan(self) -> None:
-        self.plan_path.parent.mkdir(parents=True, exist_ok=True)
-        self.plan_path.write_text(json.dumps(self.plan), encoding="utf-8")
-
-    def arguments(self) -> argparse.Namespace:
-        return arguments(
-            self.root,
-            accepted_id="acc",
-            plan_id="p1",
-            runtime_profile=Path("configs/dev.yaml"),
-            merged_set_id="merged1",
-            user_permission="decision-372",
-        )
-
-    def merged(self) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        return read_bound(
-            self.root / self.settings.card_store_path / "merged1", cards.RESPONSES_NAME
-        )
-
-
-def strings(value: Any) -> list[str]:
-    """Every string leaf of a request fragment."""
-
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        return [text for item in value.values() for text in strings(item)]
-    if isinstance(value, (list, tuple)):
-        return [text for item in value for text in strings(item)]
-    return []
-
-
-def test_run_escalation_settles_each_planned_card_and_merges_the_rest(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    settings = card_settings(max_captions_per_concept=1)
-    steps = [card_message(settings), card_message(settings, stop="refusal")]
-    run = EscalationRun(tmp_path, monkeypatch, steps, settings=settings)
-    with pytest.raises(cards.CardRunError) as error:
-        cards.command_run_escalation(run.arguments())
-    assert isinstance(error.value.__cause__, cards.CardRunError)
-    assert str(error.value.__cause__) == "settled_cost_missing"
-    records, manifest = run.merged()
-    assert [record["concept_id"] for record in records] == ["r1", "m1", "m2"]
-    r1, m1, m2 = records
-    assert r1["route"] == m1["route"] == "haiku_escalation" and m2["route"] == "local_vlm"
-    assert r1["status"] == "parsed" and r1["names"]["vi"] == ["name vi"]
-    assert r1["model_id"] == run.claude.model_id
-    assert r1["model_revision"] == f"capability-snapshot:{run.claude.capability_snapshot_sha256}"
-    (attempt,) = r1["attempts"]
-    assert attempt["call_id"] == "concept-card.merged1.r1"
-    assert attempt["usage"] == {
-        "input_tokens": 12,
-        "output_tokens": 4,
-        "cache_creation_input_tokens": 0,
-        "cache_read_input_tokens": 0,
-    }
-    assert attempt["message_id"] == "msg_test" and attempt["stop_reason"] == "end_turn"
-    assert m1["status"] == "failed" and m1["failure_reason"] == FAIL_NO_VALID_RESPONSE
-    assert m1["names"] == {} and "settled_usd" not in m1["attempts"][0]
-    assert m2 == run.rows[2] | {"route": "local_vlm"}
-    assert manifest["route"] == "merged" and manifest["aborted"] == "CardRunError"
-    assert manifest["planned_calls"] == 2 and manifest["settled_calls"] == 1
-    assert manifest["settled_usd"] is None
-    assert manifest["user_permission"] == "decision-372"
-    assert manifest["plan_sha256"] == hashlib.sha256(run.plan_path.read_bytes()).hexdigest()
-    assert manifest["claude_call_role"] == "concept_card"
-    # The sent request: the card prompt and one labelled reference image.
-    first = run.fake.calls[0]
-    assert first["model"] == run.claude.model_id
-    assert settings.prompt_text in strings(first["system"])
-    assert any("REFERENCE:image_1" in text for text in strings(first["messages"]))
-    # Both calls are in the ledger, so the calendar-day count of the next plan sees them.
-    ledger = tmp_path / run.claude.ledger.path
-    zone = settings.calendar_day_zone
-    assert cards.calendar_day_calls(ledger, zone, time.time(), run.claude.ledger) == 2
-    with pytest.raises(cards.CardRunError, match="written once"):
-        cards.command_run_escalation(run.arguments())
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"status": "draft"},
-        {"claude_call_role": "audit"},
-        {"settings_sha256": "0" * 64},
-        {"accepted_sha256": "0" * 64},
-        {"prompt_sha256": "0" * 64},
-        {"model_id": "claude-other"},
-        {"attempts_per_call": 2},
-    ],
-)
-def test_run_escalation_refuses_a_plan_that_does_not_match(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
-) -> None:
-    run = EscalationRun(tmp_path, monkeypatch, [])
-    run.plan |= change
-    run.write_plan()
-    with pytest.raises(cards.CardRunError, match="does not match"):
-        cards.command_run_escalation(run.arguments())
-    assert run.fake.calls == []
-    assert not (tmp_path / run.settings.card_store_path / "merged1").exists()
-
-
-def test_run_escalation_refuses_a_plan_over_the_run_cap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    settings = card_settings(max_captions_per_concept=1, max_cloud_calls_per_run=1)
-    run = EscalationRun(tmp_path, monkeypatch, [], settings=settings)
-    with pytest.raises(cards.CardRunError, match="max_cloud_calls_per_run"):
-        cards.command_run_escalation(run.arguments())
-    assert run.fake.calls == []
-
-
-def test_run_escalation_counts_todays_ledger_calls_against_the_day_cap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    settings = card_settings(
-        max_captions_per_concept=1, max_cloud_calls_per_run=3, max_cloud_calls_per_calendar_day=3
-    )
-    run = EscalationRun(tmp_path, monkeypatch, [], settings=settings)
-    make_ledger(tmp_path / run.claude.ledger.path, [("earlier", "committed", time.time(), 2)])
-    with pytest.raises(cards.CardRunError, match="2 calls today plus 2"):
-        cards.command_run_escalation(run.arguments())
-    assert run.fake.calls == []
-
-
-def test_run_escalation_refuses_twice_named_or_unknown_concepts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    run = EscalationRun(tmp_path, monkeypatch, [])
-    first = run.plan["calls"][0]
-    for calls in ([first, first], [first | {"concept_id": "zz"}]):
-        run.plan["calls"] = calls
-        run.write_plan()
-        with pytest.raises(cards.CardRunError, match="twice or outside"):
-            cards.command_run_escalation(run.arguments())
-    assert run.fake.calls == []
 
 
 def test_run_escalation_needs_the_concept_card_role_enabled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    raw = card_claude().model_dump(mode="json")
-    raw["escalation"]["roles"]["concept_card"]["enabled"] = False
-    raw["escalation"]["roles"]["verification"]["enabled"] = True
-    run = EscalationRun(tmp_path, monkeypatch, [], claude=ClaudeSettings.model_validate(raw))
+    def unexpected(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the retired card command must not read profiles, plans or ledgers")
+
+    monkeypatch.setattr(cards, "load_card_settings", unexpected)
+    monkeypatch.setattr(cards, "_load_responses", unexpected)
+    monkeypatch.setattr("image_correction.config.load_runtime_settings", unexpected)
+    monkeypatch.setattr("image_correction.claude_call_ledger.ClaudeCallLedger", unexpected)
+    assert not card_claude().escalation.allows("concept_card")
     with pytest.raises(cards.CardRunError, match="concept_card"):
-        cards.command_run_escalation(run.arguments())
-
-
-def test_run_escalation_checks_every_planned_image_before_the_first_call(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    settings = card_settings(max_captions_per_concept=1)
-    run = EscalationRun(tmp_path, monkeypatch, [card_message(settings)], settings=settings)
-    # The second planned card's image changed: nothing is sent, not even the first card.
-    (tmp_path / "data/m1/1.jpg").write_bytes(image_bytes((56, 31), "JPEG"))
-    with pytest.raises(cards.CardRunError, match="0 of 2 calls") as caught:
-        cards.command_run_escalation(run.arguments())
-    assert "image changed since the plan" in str(caught.value.__cause__)
-    assert run.fake.calls == []
-    assert run.merged()[1]["settled_calls"] == 0
-
-
-def test_run_escalation_keeps_settled_calls_when_a_later_call_aborts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    settings = card_settings(max_captions_per_concept=1)
-    run = EscalationRun(tmp_path, monkeypatch, [card_message(settings)], settings=settings)
-    complete = ClaudeStageClient.complete
-    seen: list[str] = []
-
-    async def abort_second(self: ClaudeStageClient, request: Any, *args: Any, **kw: Any) -> Any:
-        seen.append(request.call_id)
-        if len(seen) == 2:
-            raise RuntimeError("transport lost")
-        return await complete(self, request, *args, **kw)
-
-    monkeypatch.setattr(ClaudeStageClient, "complete", abort_second)
-    with pytest.raises(cards.CardRunError, match="1 of 2 calls"):
-        cards.command_run_escalation(run.arguments())
-    records, manifest = run.merged()
-    assert manifest["aborted"] == "RuntimeError" and manifest["settled_calls"] == 1
-    assert [record["route"] for record in records] == ["haiku_escalation", "local_vlm", "local_vlm"]
-    assert records[0]["status"] == "parsed" and len(run.fake.calls) == 1
-
-
-def noise_jpeg(size: tuple[int, int]) -> bytes:
-    """A JPEG whose lossless PNG transfer copy is large (seeded noise, deterministic)."""
-
-    buffer = io.BytesIO()
-    noise = random.Random(7).randbytes(size[0] * size[1] * 3)
-    Image.frombytes("RGB", size, noise).save(buffer, format="JPEG", quality=95)
-    return buffer.getvalue()
-
-
-def test_run_escalation_writes_a_card_the_client_refuses_without_a_call(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    settings = card_settings(max_captions_per_concept=1)
-    raw = card_claude().model_dump(mode="json")
-    raw["max_total_image_bytes"] = 20_000
-    claude = ClaudeSettings.model_validate(raw)
-    # r1 (planned first) carries an image over the transfer budget; m1 fits.
-    big = {"r1": noise_jpeg((300, 300))}
-    run = EscalationRun(
-        tmp_path, monkeypatch, [card_message(settings)], settings, claude, images=big
-    )
-    summary = cards.command_run_escalation(run.arguments())
-    assert summary["calls"] == 1 and summary["refused_before_call"] == ["r1"]
-    assert summary["failed"] == {"r1": cards.CLIENT_REFUSED_ERROR}
-    records, manifest = run.merged()
-    r1, m1, _ = records
-    assert r1["route"] == "haiku_escalation" and r1["status"] == "failed"
-    (attempt,) = r1["attempts"]
-    assert attempt["error"] == cards.CLIENT_REFUSED_ERROR
-    # r1 fits its own per-image bound; the 20 kB total is the cause, and the detail says so.
-    assert "exceed the total transfer bound" in attempt["detail"] and "usage" not in attempt
-    assert m1["status"] == "parsed"
-    assert manifest["settled_calls"] == 1 and manifest["refused_before_call"] == ["r1"]
-    # Only m1 was sent and reserved.
-    assert len(run.fake.calls) == 1
-    ledger = tmp_path / run.claude.ledger.path
-    zone = settings.calendar_day_zone
-    assert cards.calendar_day_calls(ledger, zone, time.time(), run.claude.ledger) == 1
-
-
-def test_run_escalation_refuses_a_card_input_that_changed_since_the_plan(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    run = EscalationRun(tmp_path, monkeypatch, [])
-    run.rows[0]["input_sha256"] = "0" * 64
-    with pytest.raises(cards.CardRunError, match="0 of 2 calls"):
-        cards.command_run_escalation(run.arguments())
-    assert run.fake.calls == []
-    assert run.merged()[1]["aborted"] == "CardRunError"
+        cards.command_run_escalation(arguments(tmp_path))

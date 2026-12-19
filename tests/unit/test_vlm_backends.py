@@ -47,7 +47,7 @@ from image_correction.vlm_backends import (
     VlmRoleBackendsSettings,
     validate_role_bindings,
 )
-from tests.support.vlm_backend_profiles import backend_blocks, with_blocks
+from tests.support.vlm_backend_profiles import backend_blocks, with_gemini_planner
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -154,7 +154,7 @@ SINGLE_ROLES = [role for role in VLM_ROLES if role not in vb.LIST_ROLES]
 
 def test_role_block_keys_are_exactly_the_role_vocabulary() -> None:
     assert set(VlmRoleBackendsSettings.model_fields) == set(VLM_ROLES)
-    assert len(set(VLM_ROLES)) == len(VLM_ROLES) == 17
+    assert len(set(VLM_ROLES)) == len(VLM_ROLES) == 19
     assert vb.CLAUDE_ROLE_GRANTS.keys() == vb.GEMINI_ROLE_STAGES.keys() == set(VLM_ROLES)
 
 
@@ -226,6 +226,7 @@ def test_an_unknown_backend_name_is_refused(role: str) -> None:
 def test_an_unused_role_needs_no_entry_and_may_be_absent(role: str) -> None:
     check({}, {})
     check({role: "qwen"}, {})
+    assert refusal_code(lambda: check({role: "ghost"}, {})) == CODE_UNKNOWN
 
 
 @pytest.mark.parametrize("role", SINGLE_ROLES)
@@ -371,7 +372,28 @@ def test_a_cloud_backend_needs_the_family_grant_of_the_role(role: str) -> None:
             == CODE_BUDGET
         )
     stage = vb.GEMINI_ROLE_STAGES[role]
-    if stage is None:
+    if role == "edit_planner":
+        # The Gemini planner is granted by its own ``gemini_planner`` block, not a vlm stage.
+        assert (
+            refusal_code(
+                lambda: check(
+                    {role: "gem"},
+                    gem_need,
+                    gemini_planner_model=None,
+                    attesting_providers=("gemini",),
+                )
+            )
+            == CODE_BUDGET
+        )
+        check(
+            {role: "gem"},
+            gem_need,
+            backends={"gem": backend("gemini", "gemini-3-flash", images=1)},
+            gemini_planner_model="gemini-3-flash",
+            gemini_planner_structured="json_schema",
+            attesting_providers=("gemini",),
+        )
+    elif stage is None:
         assert refusal_code(lambda: check({role: "gem"}, gem_need)) == CODE_BUDGET
     else:
         assert (
@@ -512,24 +534,115 @@ def dev_settings() -> RuntimeSettings:
     return RuntimeSettings.model_validate(dev_raw())
 
 
-def test_a_legacy_profile_keeps_its_dump_and_declares_no_blocks() -> None:
-    settings = dev_settings()
-    dump = settings.model_dump(mode="json")
-    assert "vlm_backends" not in dump and "vlm_role_backends" not in dump
-    assert settings.vlm_backend_sharing() == ()
-
-
-def test_the_derived_blocks_load_and_bind_every_used_role() -> None:
+@pytest.mark.parametrize("role", ["reviewed_second_reader", "image_reader", "model_text_reader"])
+def test_active_language_reader_accepts_a_text_only_backend(role: str) -> None:
     raw = dev_raw()
-    settings = RuntimeSettings.model_validate(raw)
-    new = RuntimeSettings.model_validate(with_blocks(raw, settings))
-    backends, bindings = backend_blocks(settings)
-    assert set(bindings) == set(vb.role_readings(settings))
-    assert new.vlm_role_backends is not None and new.vlm_backends is not None
-    assert set(new.vlm_backends) == set(backends)
-    assert runtime_config_sha256(SimpleNamespace(settings=new)) != runtime_config_sha256(
-        SimpleNamespace(settings=settings)
+    fields = raw["requirement_planner"]["language_fields"]
+    fields.update(
+        mode="required",
+        mixed_span_repair_max_calls=0,
+        mixed_span_repair_timeout_seconds=30.0,
+        mixed_span_repair_max_split_items=64,
     )
+    fields[role]["mode"] = "judge"
+    if role == "reviewed_second_reader":
+        fields[role]["max_calls_per_job"] = 2
+    if role == "model_text_reader":
+        raw["knowledge"]["index"]["transfer_reader"]["mode"] = "judge"
+    raw["vlm_backends"]["reader"] = copy.deepcopy(raw["vlm_backends"]["local_vlm"])
+    raw["vlm_role_backends"][role] = "reader"
+    RuntimeSettings.model_validate(raw)
+    raw["vlm_backends"]["reader"]["capabilities"].update(image_input=False, max_images=0)
+    selected = RuntimeSettings.model_validate(raw)
+    assert vb.role_readings(selected)[role].min_images == 0
+    bound = vb.bound_backend(selected, role)
+    assert bound is not None and bound.capabilities.max_images == 0
+    raw["vlm_role_backends"]["audit"] = "reader"
+    with pytest.raises(ValidationError, match=CODE_CAPABILITY):
+        RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    ("mode", "structured"),
+    [("prompt_only", "prompt_only"), ("provider_json_schema", "json_schema")],
+)
+def test_direct_gemini_planner_declaration_matches_request_format(
+    mode: str, structured: str
+) -> None:
+    raw = with_gemini_planner(dev_raw(), response_format_mode=mode)
+    settings = RuntimeSettings.model_validate(raw)
+    bound = vb.bound_backend(settings, "edit_planner")
+    assert bound is not None and bound.capabilities.structured_output == structured
+
+    name = raw["vlm_role_backends"]["edit_planner"]
+    caps = raw["vlm_backends"][name]["capabilities"]
+    caps["structured_output"] = "prompt_only"
+    RuntimeSettings.model_validate(raw)
+    if mode == "prompt_only":
+        for overdeclared in ("json_object", "json_schema"):
+            caps["structured_output"] = overdeclared
+            with pytest.raises(ValidationError, match=CODE_OVERDECLARED):
+                RuntimeSettings.model_validate(raw)
+    caps["structured_output"] = structured
+    caps["max_images"] = 2
+    with pytest.raises(ValidationError, match=CODE_OVERDECLARED):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_same_gemini_model_different_adapters_keep_their_own_capabilities() -> None:
+    need = {role: reading(role, "gemini") for role in ("edit_planner", "audit")}
+    direct = backend("gemini", "gemini-3-flash", images=1, structured="prompt_only")
+    metered = backend("gemini", "gemini-3-flash", images=8, structured="json_schema")
+    facts_ = {"gemini_planner_model": "gemini-3-flash", "gemini_planner_structured": "prompt_only"}
+    check(
+        {"edit_planner": "direct", "audit": "metered"},
+        need,
+        backends={"direct": direct, "metered": metered},
+        **facts_,
+    )
+    check(
+        {"edit_planner": "direct", "audit": "direct"}, need, backends={"direct": direct}, **facts_
+    )
+    for overdeclared in (
+        backend("gemini", "gemini-3-flash", images=1, structured="json_schema"),
+        backend("gemini", "gemini-3-flash", images=8, structured="prompt_only"),
+    ):
+        assert (
+            refusal_code(
+                lambda candidate=overdeclared: check(
+                    {"edit_planner": "shared", "audit": "shared"},
+                    need,
+                    backends={"shared": candidate},
+                    **facts_,
+                )
+            )
+            == CODE_OVERDECLARED
+        )
+
+
+def without_blocks(raw: dict[str, Any]) -> dict[str, Any]:
+    result = copy.deepcopy(raw)
+    result.pop("vlm_backends")
+    result.pop("vlm_role_backends")
+    return result
+
+
+def test_a_profile_with_a_planner_and_no_blocks_is_refused() -> None:
+    # T3: the planner is one bound backend, so the legacy shape without blocks no longer loads.
+    with pytest.raises(ValidationError) as raised:
+        RuntimeSettings.model_validate(without_blocks(dev_raw()))
+    assert CODE_ROLE_MISSING in str(raised.value)
+
+
+def test_the_committed_blocks_bind_every_used_role() -> None:
+    settings = dev_settings()
+    _, bindings = backend_blocks(settings)
+    assert settings.vlm_role_backends is not None and settings.vlm_backends is not None
+    assert set(bindings) == set(vb.role_readings(settings))
+    assert set(settings.vlm_backends) == {"local_vlm"}
+    assert settings.requirement_planner is not None
+    assert settings.requirement_planner.planner_provider_id == "local"
+    assert runtime_config_sha256(SimpleNamespace(settings=settings))
 
 
 def strip_filled_leaves(raw: dict[str, Any]) -> dict[str, Any]:
@@ -537,43 +650,43 @@ def strip_filled_leaves(raw: dict[str, Any]) -> dict[str, Any]:
     result["verification"].pop("provider_id")
     result["verification"].pop("model_id")
     result["requirement_planner"].pop("audit_provider_id")
+    result["requirement_planner"].pop("planner_provider_id", None)
     return result
 
 
 def test_compile_fills_the_legacy_leaves_a_binding_determines() -> None:
     raw = dev_raw()
     settings = RuntimeSettings.model_validate(raw)
-    full = with_blocks(raw, settings)
-    compiled = RuntimeSettings.model_validate(strip_filled_leaves(full))
-    assert compiled.model_dump(mode="json") == RuntimeSettings.model_validate(full).model_dump(
-        mode="json"
-    )
+    compiled = RuntimeSettings.model_validate(strip_filled_leaves(raw))
+    assert compiled.model_dump(mode="json") == settings.model_dump(mode="json")
     assert compiled.verification.provider_id == settings.verification.provider_id
     assert compiled.verification.model_id == settings.verification.model_id
     assert compiled.requirement_planner.audit_provider_id == "local"  # type: ignore[union-attr]
+    assert compiled.requirement_planner.planner_provider_id == "local"  # type: ignore[union-attr]
 
 
 def test_compile_never_overrides_a_leaf_the_profile_wrote() -> None:
-    raw = dev_raw()
-    full = with_blocks(raw, RuntimeSettings.model_validate(raw))
+    full = dev_raw()
     full["verification"]["model_id"] = "someother-model"
     with pytest.raises(ValidationError) as raised:
         RuntimeSettings.model_validate(full)
     assert "model_id" in str(raised.value)
+    full = dev_raw()
+    full["requirement_planner"]["planner_provider_id"] = "claude"
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate(full)
 
 
 def test_a_binding_that_disagrees_with_the_written_provider_is_refused() -> None:
-    raw = dev_raw()
-    full = with_blocks(raw, RuntimeSettings.model_validate(raw))
-    full["vlm_backends"]["b0"]["provider"] = "claude"
-    full["vlm_backends"]["b0"]["connection"] = None
+    full = dev_raw()
+    full["vlm_backends"]["local_vlm"]["provider"] = "claude"
+    full["vlm_backends"]["local_vlm"]["connection"] = None
     with pytest.raises(ValidationError):
         RuntimeSettings.model_validate(full)
 
 
 def test_the_two_blocks_are_declared_together() -> None:
-    raw = dev_raw()
-    full = with_blocks(raw, RuntimeSettings.model_validate(raw))
+    full = dev_raw()
     for drop in ("vlm_backends", "vlm_role_backends"):
         partial = copy.deepcopy(full)
         partial.pop(drop)
@@ -583,8 +696,7 @@ def test_the_two_blocks_are_declared_together() -> None:
 
 
 def test_a_missing_role_entry_in_a_real_profile_names_the_role() -> None:
-    raw = dev_raw()
-    full = with_blocks(raw, RuntimeSettings.model_validate(raw))
+    full = dev_raw()
     full["vlm_role_backends"].pop("audit")
     with pytest.raises(ValidationError) as raised:
         RuntimeSettings.model_validate(full)
@@ -592,18 +704,29 @@ def test_a_missing_role_entry_in_a_real_profile_names_the_role() -> None:
 
 
 def test_a_backend_with_a_missing_field_is_refused() -> None:
-    raw = dev_raw()
-    full = with_blocks(raw, RuntimeSettings.model_validate(raw))
+    full = dev_raw()
     for field in ("provider", "model_id", "connection", "capabilities"):
         broken = copy.deepcopy(full)
-        broken["vlm_backends"]["b0"].pop(field)
+        broken["vlm_backends"]["local_vlm"].pop(field)
         with pytest.raises(ValidationError):
             RuntimeSettings.model_validate(broken)
     for field in ("image_input", "structured_output", "max_images"):
         broken = copy.deepcopy(full)
-        broken["vlm_backends"]["b0"]["capabilities"].pop(field)
+        broken["vlm_backends"]["local_vlm"]["capabilities"].pop(field)
         with pytest.raises(ValidationError):
             RuntimeSettings.model_validate(broken)
+
+
+def test_a_local_backend_may_not_declare_more_images_than_its_connection_serves() -> None:
+    # P3-3: a connection that declares a limit serves at most that many images per call.
+    need = {"audit": reading("audit")}
+    assert (
+        refusal_code(lambda: check({"audit": "qwen"}, need, local_max_images={"vision": 3}))
+        == CODE_OVERDECLARED
+    )
+    check({"audit": "qwen"}, need, local_max_images={"vision": 4})
+    check({"audit": "qwen"}, need, local_max_images={"side": 1})
+    check({"audit": "qwen"}, need)
 
 
 @pytest.mark.parametrize(
@@ -653,8 +776,7 @@ def test_invalid_capabilities_are_refused(caps: dict[str, Any]) -> None:
 
 
 def derived_profile_bytes(*, drop: str | None = None) -> bytes:
-    raw = dev_raw()
-    full = with_blocks(raw, RuntimeSettings.model_validate(raw))
+    full = dev_raw()
     if drop is not None:
         full.pop(drop)
     return yaml.safe_dump(full).encode("utf-8")
@@ -685,7 +807,7 @@ def test_the_profile_load_logs_the_sharing_warning_once_per_process(
     messages = [record.getMessage() for record in caplog.records]
     assert len(messages) == 1
     assert messages[0].startswith(
-        'vlm_backend_shared: backend "b0" (local/qwen35-2b) serves roles '
+        'vlm_backend_shared: backend "local_vlm" (local/qwen35-2b) serves roles '
     )
 
 
@@ -749,11 +871,9 @@ def test_two_names_of_one_identity_are_one_backend_for_the_warning() -> None:
 
 
 def test_the_sharing_list_is_on_the_settings_for_the_run_record() -> None:
-    raw = dev_raw()
-    settings = RuntimeSettings.model_validate(raw)
-    new = RuntimeSettings.model_validate(with_blocks(raw, settings))
-    listed = new.vlm_backend_sharing()
-    assert listed and listed[0]["backend"] == "b0" and "audit" in listed[0]["roles"]
+    settings = dev_settings()
+    listed = settings.vlm_backend_sharing()
+    assert listed and listed[0]["backend"] == "local_vlm" and "audit" in listed[0]["roles"]
     assert set(listed[0]["roles"]) == set(vb.role_readings(settings))
 
 
@@ -847,8 +967,12 @@ def test_property_the_binding_verdict_follows_the_rules_and_not_the_names(
 
 @given(st.lists(st.sampled_from(["a", "b", "c"]), min_size=2, max_size=4))
 def test_property_a_list_role_accepts_only_distinct_backends(names: list[str]) -> None:
-    backends = {name: backend() for name in "abc"}
-    members = tuple(LegacyMember("local", None) for _ in names)
+    backends = {
+        "a": backend(),
+        "b": backend("claude", "claude-haiku-5-5", images=8),
+        "c": backend("gemini", "gemini-3-flash", images=8),
+    }
+    members = tuple(LegacyMember(backends[name].provider, None) for name in names)
     reading_value = RoleReading("model_memory", members, 1, shared=False)
     bindings = VlmRoleBackendsSettings.model_validate({"model_memory": names})
     if len(set(names)) == len(names):
@@ -857,3 +981,20 @@ def test_property_a_list_role_accepts_only_distinct_backends(names: list[str]) -
         with pytest.raises(VlmBackendError) as raised:
             validate_role_bindings(backends, bindings, {"model_memory": reading_value}, facts())
         assert raised.value.code == CODE_DUPLICATE
+
+
+def test_two_names_of_one_backend_cannot_satisfy_model_memory_independence() -> None:
+    backends = {name: backend() for name in ("first", "second")}
+    reading_value = RoleReading(
+        "model_memory", (LegacyMember("local"), LegacyMember("local")), 1, shared=False
+    )
+    assert (
+        refusal_code(
+            lambda: check(
+                {"model_memory": ["first", "second"]},
+                {"model_memory": reading_value},
+                backends=backends,
+            )
+        )
+        == CODE_DUPLICATE
+    )

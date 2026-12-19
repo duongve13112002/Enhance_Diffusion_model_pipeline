@@ -356,18 +356,22 @@ requirement_planner:
   gemini_planner_logical_call_limit: 6
   gemini_reference_evidence_logical_call_limit: 6
   max_attempts: 4
-  chain:
-    - member: local_vlm
-      attempts: 2
-  gemini_fallback:
-    enabled: false
-    trust_env: false
-    model: gemini-3.1-flash-lite
-    repair_attempts: 0
-    transport_retries: 0
-    sampling_temperature: null
-    response_format_mode: provider_json_schema
-    max_output_tokens: 8192
+  local_attempts: 2
+  gemini_planner: null
+# Decision 1011: named backends and one backend per used role (no fallback, no default).
+vlm_backends:
+  local_vlm:
+    provider: local
+    model_id: qwen35-2b
+    connection: vision
+    capabilities:
+      image_input: true
+      structured_output: json_schema
+      max_images: 4
+vlm_role_backends:
+  edit_planner: local_vlm
+  audit: local_vlm
+  count: local_vlm
 editor:
   openai_images: null
   # R2 WP12-A2: per-route Images Edit bindings (none in this profile).
@@ -965,7 +969,6 @@ generation_pipeline:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
     verify_caller_supplied: false  # one ledger call on a caller prompt; needs caller_supplied or caller_or_vlm
     ledger_check: additive  # strict (R-187) | additive (R-226: non-mandatory details allowed)
-    claude_ledger_recheck: false  # decision 547: true = one Claude candidate-ledger call per job when the local one is untrusted; needs claude.escalation.roles.prompt_enhancement
     prompt_ids:  # one approved template per generator family (prompts/vlm/)
       flux2: PROMPT_ENHANCER_GEN_FLUX2_V02
       qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V02

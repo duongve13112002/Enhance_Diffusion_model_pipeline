@@ -1,55 +1,48 @@
-# Per-role VLM/LLM backends (decision 1011, tasks T1 and T2)
+# Per-role VLM/LLM backends (decision 1011)
 
-Plan: `.tmp/plan1011/PLAN.md` (approved as decision 1015). Requirements R-261, R-267. Status: T1 measured and T2 built with CPU tests only; no GPU, paid or live call. The planner-chain removal (T3), the executor change and the profile migration (T6) are not built yet.
+Requirements R-090, R-250, R-254, R-256, R-261 and R-267. The approved plan covers T1–T7. Decision 1011 permits sharing and requires one independently configured backend per role. Cloud spend remains governed by the existing provider windows and permission checks.
 
-User words (decision 1011): "cho chọn BE VLM/LLM khác chứ ko lấy từ n model combine lại nha ... cho phép trùng nha (có warmning khi chạy)"; "mỗi con có thể config riêng BE ý hoặc có thể xài 1 con á chứ ko phải All for one"; no automatic fallback.
+## Configuration
 
-## T1 baseline (measured before any change, `baseline_before.json`)
+- `vlm_backends` declares exact provider and model identity, local connection or cloud `null`, and image and structured-output capabilities. `vlm_role_backends` binds every active model role to a named definition. The pair is mandatory for profiles with active roles. A model role's existing timeout, request and authority policies remain explicit.
+- Backend names are case-sensitive. A local backend must name a matching model descriptor and connection. Source-wide report, authority and credential checks use the complete configured profile; the transport then derives the selected connection and its normalized paths. The current runtime admits one selected managed-local topology, with independent external local connections supported by the corresponding adapter. Distinct async lease views on the managed connection are all drained before supervisor shutdown. Claude uses the configured approved model, its grant and shared family ledger. The direct Gemini planner's declaration must fit its configured response format and one-source-image adapter; metered Gemini stages retain their own schema and image-limit guarantee. A shared declaration must fit every bound role. Capability and grant mismatches refuse before dispatch. A dynamic image roster exceeding the selected backend's declared `max_images` also refuses before any provider call. Independent operation and provider budget limits remain in force. Fixed paired-image mark comparison and candidate COUNT qualification require two inputs.
+- Many roles can share one backend. The warning `vlm_backend_shared` is emitted once per process and sharing group, including aliases of the same resolved provider/model/connection. Jobs carry the active `vlm_backend_sharing` list. Disabled roles need no binding, and any supplied name still must resolve. Backend name and declaration order do not enter the evidence digest (Q5). The projection includes the complete backend definitions, role selections and member ordering. Reconstructable profile dumps retain the original names.
+- The model-memory unanimity gate and count agreement retain their distinct members (decisions 347, 316, 318). Two aliases of one backend cannot satisfy member independence. A backend name grants no authority or budget by itself.
 
-| Fact | Measured |
+## Active role inventory
+
+| Role | Backend selection and authority |
 |---|---|
-| Tracked YAML | 59 loadable runtime profiles, 16 refused standalone (host and evaluation fragments), 99 not runtime profiles |
-| Overlays on `configs/dev.yaml` | 39 load, 27 refuse alone; 8 pinned compositions |
-| Planner chains | 18 profiles `[local_vlm]`, 2 `[local_vlm, claude_escalation]`, 1 `[local_vlm, gemini]`, 38 without a planner; compositions all `[local_vlm]`; overlays 32 local, 6 claude, 1 local plus claude_escalation |
-| `runtime_config_sha256` consumers | 39 places in 11 modules: cli, correction_http_client, correction_review_operator, generation_run, method_comparison, reviewed_authorizations, reviewed_placement, vlm_selection, wp8_evaluation, wp8_live, wp8_live_process; 53 test files mention it; `config_sha256` is also stored by about 46 modules (job tables) |
-| Digest after T2 | all 59 profiles and 39 overlays-on-dev equal the baseline digest: both new blocks are `exclude_if None`, so an absent block keeps every digest and every pin |
+| `edit_planner` | Local descriptor, Gemini planner or Claude primary planner; one bound route and bounded attempts. The local transport follows this binding independently of the legacy planner-stage template. |
+| `audit` | Its own local, Claude audit or Gemini audit backend. Audit receipts and placement independence bind the actual selected reader and model. |
+| `edit_verifier` | Local, Claude verification or Gemini edit verifier. Effective family listing and independence policy apply. |
+| `generation_verifier` | Local or eligible Claude arm/named-window verifier; independent of edit. The named-window selection carries its own complete verifier policy and listing. |
+| `reference_verifier`, `identity_judge` | Independent local or admitted metered reference verification routes; existing reference gate and aggregate provider limits apply. The latter is required for every enabled generation pipeline, including when the optional DINO metric is off. |
+| `merged_vlm` | Local merged backend, eligible Claude primary arm, or Gemini edit-planner grant. It authors the merged prompt and configured checks. |
+| `prompt_enhancement` | Local, eligible named Claude rewrite or Gemini enhancement, including generation-only direct rewrites/checks. |
+| `concept_select`, `edit_concept_select` | Generation and edit catalogue selections are different roles. Edit catalogue uses the supported local or Gemini edit stage. |
+| `reference_judge` | Separate local judge or Gemini reference judge, including authorized negation checks. |
+| `reviewed_second_reader`, `image_reader`, `model_text_reader` | Three independently bound text-only reader surfaces, including text-only backends. `require_different_model` still judges the reader against the actual writer model identity. A combined store-index/consumer profile stamps and checks transfer evidence with the actual selected `model_text_reader` backend. |
+| `count` | Bound candidate count route; agreement members use distinct backends. A `vlm` candidate count reads inside the verdict call and binds the same reader. |
+| `count_source` | Method B's independent source-count VLM, Claude or Gemini route. |
+| `sam_concept` | The configured local, Claude or Gemini translator when the SAM route needs it. Local source counting and translation may select different models and connections. |
+| `mark_inventory` | Local mark reader with its explicit authority policy. |
+| `model_memory` | The ordered confirmer backends, all of which must agree under the existing caps. Local members may use the same prompt stage with distinct model identities and transports. |
 
-## Roles
+The supported providers and capabilities vary by role. Dedicated OCR services and diagnostic-only evaluations retain their own explicit service and stage configuration. A local fold order cross-check leases the same bound writer context as its merged request. Cloud merged routes retain their explicit unsupported check outcome. Separately deployed store readers keep their explicit policy and mismatched transfer evidence requires a fresh stamp under the intended policy. Post-edit placement verifier entries are an attestation allowlist over actual configured verdicts. LMF-1 authority reports bind the actual writer's local weight pins or the configured cloud identity and client pin. The Vast renderer retargets registry entries on the primary `vision` connection, preserves independent endpoints and definitions, and refuses incompatible model mirrors.
 
-17 roles, each bound to exactly one backend by name (`model_memory` and `count` take a list of distinct backends, one per confirmer or agreement member): `edit_planner`, `audit`, `edit_verifier`, `generation_verifier`, `reference_verifier`, `identity_judge`, `count`, `merged_vlm`, `prompt_enhancement`, `concept_select`, `reference_judge`, `reviewed_second_reader`, `image_reader`, `model_text_reader`, `mark_inventory`, `sam_concept`, `model_memory`.
+## Verification and legacy profiles
 
-Deviation from the plan: its single `language_reader` role is three roles, because the `haiku-lmf691` overlay mixes a Claude second reader with a local image reader.
+The runtime applies the actual verifier's provider listing and `independence_scope` to its provider/model relation with the planner. `trust_all` admits a same-model verdict with that relation recorded. `model` and `provider` require the respective independence. A qualified COUNT route binds reader identity and configuration, including the actual local verdict connection. The generation-only local verifier can qualify its own connection. A combined edit and generation profile using one VLM count qualification requires the same local verdict identity on both flows. A local source counter and SAM translator are independent of the candidate verdict provider.
 
-| Role | Images per call (min) | Cloud grant it needs | Attests |
-|---|---|---|---|
-| edit_planner, audit | 1 (planner 0 without source image) | claude `planner`/`audit`; gemini stage of the same name | no |
-| edit_verifier | 2 | claude `verification`; gemini `edit_verifier` | yes (listing, 537) |
-| generation_verifier | 1 | claude `verification`; gemini: none | yes |
-| reference_verifier, identity_judge | 1 | claude/gemini `reference_verify` | yes |
-| count | 1 | claude `count`; gemini `count` | agreement only |
-| merged_vlm, mark_inventory | 1 (merged 0 without edits) | claude `merged_vlm_primary`; mark_inventory: none | no |
-| prompt_enhancement, concept_select, sam_concept | 0 | claude `*_primary` / `sam_concept` | no |
-| readers (3), reference_judge, model_memory | 1 | claude `reader`; reference_judge and mark_inventory: local only | no |
+The compiler fills compatibility leaves where the binding determines them. Decision 1025 explicitly retains matching written `provider_id` and `model_id` compatibility values and refuses conflicts. In a combined count profile, `count_verification.local_vlm.model_id` projects the local source model if a local source counter is active, otherwise the local SAM translator model. Its explicit timeout bounds the local count calls and is validated against each selected connection. Per-role limits and transport parameters stay in their validated configuration blocks. Known historical pinned overlays retain their checked migration identities. Arbitrary retired planner chains, Gemini planner fallback, decision-236 triggers/roles, generation verdict escalation and enhancement ledger recheck are refused with `vlm_backend_fallback_refused`. A failed call keeps its role failure. The approved plain-prompt behavior on a failed enhancement remains part of generation.
 
-Family, budget and attestation checks keep their strictness: the family decides the ledger window and the grant, `verification.attesting_providers` lists families (a backend name never attests), and a backend never opens a budget.
+Refusal codes include `vlm_backend_unknown`, `vlm_role_backend_missing`, `vlm_role_backend_unknown_role`, `vlm_backend_capability_missing`, `vlm_backend_capability_overdeclared`, `vlm_backend_family_mismatch`, `vlm_backend_budget_missing`, `vlm_backend_attest_unlisted`, `vlm_backend_duplicate_in_agreement`, `vlm_backend_local_topology`, `vlm_backend_binding_mismatch` and `vlm_backend_blocks_must_pair`.
 
-## T2 behaviour
+## Evidence
 
-- `vlm_backends`: named definitions (`provider`, `model_id`, `connection` required for local and null for cloud, `capabilities.image_input|structured_output|max_images`). `vlm_role_backends`: one name per used role, no default, no fallback key. Both blocks or neither.
-- Compile: the binding fills legacy leaves the profile omitted and is checked for agreement with leaves it wrote; it never overrides one (`vlm_backend_binding_mismatch`).
-- Sharing is allowed. `load_runtime_settings` logs one WARNING per process and group (`vlm_backend_shared: backend "<name>" (<provider>/<model_id>) serves roles ...`); `RuntimeSettings.vlm_backend_sharing()` returns the same groups as JSON for a job record.
-- Refusal codes: `vlm_backend_unknown`, `vlm_role_backend_missing`, `vlm_role_backend_unknown_role`, `vlm_backend_capability_missing`, `vlm_backend_capability_overdeclared`, `vlm_backend_family_mismatch`, `vlm_backend_budget_missing`, `vlm_backend_attest_unlisted`, `vlm_backend_fallback_refused`, `vlm_backend_duplicate_in_agreement`, `vlm_backend_local_topology`, `vlm_backend_binding_mismatch`, `vlm_backend_blocks_must_pair`.
-- Fallback switches (planner chain beyond one member, escalation, Gemini fallback, merged escalation) refuse the profile only once it adopts the blocks; 5 tracked compositions do (r3-gen-8gb, r3-gen-8gb-correction, r1-gemini-planner-e2e, two Claude escalation overlays) and need T3/T6.
+The T1 baseline measured 59 loadable and 16 refused standalone runtime profiles, and 39 loadable additional overlays on dev. PM's T6 dry-load census (2026-12-19) retained 104 loadable cases with zero newly refused cases. Runtime identities changed in 67 cases (22 standalone, 37 retained dev overlays and 8 compositions); 37 standalone identities stayed the same. The two retired automatic escalation overlays were removed from the current profile set. The consolidated QA fixes changed only the R1 example's identity relative to the first 1011 implementation, restoring its original local first model and two attempts. The explicit optional `r1-gemini-primary` overlay selects the Gemini prompt-only planner on that base. All 104 cases and six ignored live-profile migration dry-runs remained valid. Historical evidence digests were preserved.
 
-## Limits (not done)
+T2 CPU tests checked vocabulary, binding, capabilities, grants, attestation, warnings and backend-name invariance. T3 removed planner fallback paths, and subsequent CPU tests exercise independent verifier and reader transports, preserved provider grants, retired-key refusals and profile migration. No GPU, cloud or live quality result for decision 1011 exists. Evidence from affected profiles and implementation scopes needs requalification before a live run.
 
-Job-record embedding of the sharing list (needs a job-table schema change), the no-fallback executor behaviour (T3), `vlm_backend_legacy_shape` and the pinned-window translator (T6). `min_structured` is `prompt_only` for every role (`ROLE_MIN_STRUCTURED`), so no role refuses a weaker backend yet; the ordering is unit-tested through a patched table. Identity of the local model is not checked for `reference_judge` (unresolvable in the existing settings). Live behaviour of a split-backend profile is unmeasured.
-
-## Deferred to T3-T5
-
-- A local backend's `max_images` is not checked against the vision adapter (`image_limit_per_prompt`); T3 adds the over-declaration check.
-- `ROLE_MIN_STRUCTURED` is inert (`prompt_only` everywhere); T3 sets real minimums per role.
-- Roles outside the per-role binding: post-edit placement verifiers (`automatic_add.post_edit_verification.verifiers`), the count source counter (`relative_count.source_counter`) and the diagnostic arm still use the legacy validators; bind them in T3-T5.
-- `vlm_backends` is on `EXTRA_TOOL_MODULES` (`tests/support/config_effect_allowlist.py`) because its reads are validation-only; drop that entry when T3 makes the binding the runtime source.
-
-Tests: `tests/unit/test_vlm_backends.py` (unit and Hypothesis properties of the binding invariant and the closed role-key set); `tests/support/vlm_backend_profiles.py` derives the blocks from a legacy profile and seeds T6.
+Examples and key descriptions: [configs/README.md](../../configs/README.md). Tests: `tests/unit/test_vlm_backends.py`, `test_vlm_role_dispatch.py`, `test_vlm_selection.py`, `test_named_generation_verifier.py` and the provider-specific contract tests.

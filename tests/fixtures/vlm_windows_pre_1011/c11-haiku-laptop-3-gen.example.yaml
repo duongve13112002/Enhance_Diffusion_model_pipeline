@@ -1,0 +1,74 @@
+# Decision 798. Compose over the rendered configs/evaluation/demo706-gen-r6e.local.yaml
+# or configs/evaluation/r3-test-ui-haiku-gen.local.yaml for the laptop round.
+# Fill the laptop-2 closure budget SHA-256 before loading the composed profile.
+generation_pipeline:
+  named_claude_verification_max_n: 2  # decision 823: requested candidates before any reseeds
+  named_claude_verification:
+    provider_id: claude
+    attesting_providers:
+    - local
+    - claude
+    model_id: claude-haiku-5-5
+    protocol: observation_first_v1
+    timeout_seconds: 120.0
+    independence_scope: trust_all
+    max_response_bytes: 1048576
+    max_prompt_bytes: 294912
+    max_images: 66
+    # Edf1008: further attempts after an unclassified transport failure.
+    transport_error_retries: 1
+    output_failure_capture: {enabled: false, directory: ./runs/verifier-output-failures, max_bytes: 262144}
+claude:
+  sdk_max_retries: 0
+  role_inference:
+    prompt_enhancement_primary:
+      thinking_mode: adaptive
+      thinking_budget_tokens: null
+      thinking_display: omitted
+      effort: null
+  ledger:
+    path: ./runs/claude-provider/c11-haiku-laptop-3.sqlite3
+    reader_window: c11-haiku-laptop-3
+    max_successful_calls: 262
+    role_limits:
+      planner: 60
+      audit: 0
+      verification: 50
+      reader: 81
+    named_escalation_role_limits:
+      merged_vlm: 0
+      sam_concept: 0
+      prompt_enhancement_primary: 36
+      reference_verify_primary: 35
+      concept_select_primary: 0
+      role_ceilings_partition: true
+    predecessor_window:
+      window: c11-haiku-laptop-2
+      ledger_path: ./runs/claude-provider/c11-haiku-laptop-2.sqlite3
+      budget_sha256: 7578140b06c7437499eba785442207860163fee0c14e0eee8b89b61b2079a6f4
+      spent_at_close: 23
+      combined_ceiling: 285
+  evidence_directory: ./runs/claude-provider/evidence-c11-haiku-laptop-3
+  escalation:
+    enabled: true
+    roles:
+      merged_vlm:
+        enabled: false
+      verification:
+        enabled: false
+    budget:
+      max_calls_per_job: 10
+      max_calls_per_day: 160
+      max_calls_per_key_per_day: 160
+    named_primary_roles:
+      authorizing_decision: '798'
+      granted_roles:
+      - prompt_enhancement_primary
+      - reference_verify_primary
+      job_manifest_path: configs/claude-named-primary/c11-haiku-laptop-3-jobs.json
+      job_manifest_sha256: a12184af3f04df388bafe6bece5d34403b147465ef36ed02d5d30bce237ae253
+      rewrite_max_calls_per_job: 1
+      rewrite_max_output_tokens: 1024
+  roles:
+    verification:
+      enabled: true

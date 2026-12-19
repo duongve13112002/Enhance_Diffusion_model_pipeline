@@ -467,11 +467,11 @@ def test_generation_auto_with_a_listed_identity_and_a_judge_reader_passes_e1() -
             )
         }
     )
-    with pytest.raises(ValueError, match="not the primary planner producer"):
+    with pytest.raises(ValueError, match="not the planner backend's producer"):
         cast(Any, foreign).validate_reference_admission()
 
 
-def _identities(kinds: tuple[str, ...], *, arm: bool = False, local: bool = True) -> Any:
+def _identities(provider: str, *, arm: bool = False, local: bool = True) -> Any:
     """``_configured_planner_identities`` on a labelled stand-in of the settings it reads."""
 
     def descriptor(stage: str) -> Any:
@@ -485,7 +485,8 @@ def _identities(kinds: tuple[str, ...], *, arm: bool = False, local: bool = True
     )
     settings = SimpleNamespace(
         requirement_planner=SimpleNamespace(
-            chain_kinds=kinds, gemini_fallback=SimpleNamespace(model="gemini-text-model")
+            planner_provider_id=provider,
+            gemini_planner=SimpleNamespace(model="gemini-text-model"),
         ),
         claude=claude,
         vlm=SimpleNamespace(descriptor=descriptor),
@@ -494,40 +495,35 @@ def _identities(kinds: tuple[str, ...], *, arm: bool = False, local: bool = True
 
 
 @pytest.mark.parametrize(
-    ("kinds", "arm", "local", "expected"),
+    ("provider", "arm", "local", "expected"),
     [
-        (("local_vlm",), False, True, {("local", "qwen35-2b")}),
-        (("claude",), False, True, {("claude", "claude-haiku-5-5")}),
-        (("gemini",), False, True, {("gemini", "gemini-text-model")}),
-        (
-            ("local_vlm", "claude_escalation"),
-            False,
-            True,
-            {("local", "qwen35-2b"), ("claude", "claude-haiku-5-5")},
-        ),
+        ("local", False, True, {("local", "qwen35-2b")}),
+        ("claude", False, True, {("claude", "claude-haiku-5-5")}),
+        ("gemini", False, True, {("gemini", "gemini-text-model")}),
         # The Haiku primary VLM arm (decision 412) plans as claude.model_id.
-        (("local_vlm",), True, True, {("local", "qwen35-2b"), ("claude", "claude-haiku-5-5")}),
+        ("local", True, True, {("local", "qwen35-2b"), ("claude", "claude-haiku-5-5")}),
         # A local planner role that is not configured derives nothing (fail closed).
-        (("local_vlm",), False, False, set()),
+        ("local", False, False, set()),
     ],
-    ids=["local", "claude", "gemini", "local_then_escalation", "haiku_arm", "local_unset"],
+    ids=["local", "claude", "gemini", "haiku_arm", "local_unset"],
 )
 def test_configured_planner_identities_cover_every_planner_kind(
-    kinds: tuple[str, ...], arm: bool, local: bool, expected: set[tuple[str, str]]
+    provider: str, arm: bool, local: bool, expected: set[tuple[str, str]]
 ) -> None:
-    """Fix D sibling sweep: local, Claude, Gemini, escalation and merged-arm planners."""
+    """Fix D sibling sweep: local, Claude, Gemini and merged-arm planners (one backend each)."""
 
-    assert _identities(kinds, arm=arm, local=local) == frozenset(expected)
+    assert _identities(provider, arm=arm, local=local) == frozenset(expected)
 
 
-def test_the_8gb_profile_derives_its_local_and_escalation_identities() -> None:
+def test_the_8gb_profile_derives_only_its_local_identity() -> None:
     base = RuntimeSettings.model_validate(
         yaml.safe_load(
             (ROOT / "configs/evaluation/r3-gen-8gb.example.yaml").read_text(encoding="utf-8")
         )
     )
     found = cast(Any, base)._configured_planner_identities()
-    assert found == frozenset({("local", "qwen35-2b"), ("claude", "claude-haiku-5-5")})
+    # Decision 1011 retired the decision-236 planner escalation: no Claude identity is added.
+    assert found == frozenset({("local", "qwen35-2b")})
 
 
 def _correction_profile(*, authority: bool, judgement: str) -> dict[str, Any]:
@@ -558,7 +554,7 @@ def test_correction_auto_with_a_ledger_judgement_and_a_foreign_identity_is_refus
     # Fix D (failing before): a listed identity no configured planner writes admits nothing.
     data = _correction_profile(authority=True, judgement="ledger")
     data["requirement_planner"]["language_fields"]["authority"][0]["model"] = "another-model"
-    with pytest.raises(ValidationError, match="not the primary planner producer"):
+    with pytest.raises(ValidationError, match="not the planner backend's producer"):
         RuntimeSettings.model_validate(data)
 
 

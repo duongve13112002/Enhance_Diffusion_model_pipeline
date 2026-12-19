@@ -22,6 +22,7 @@ from pydantic import ValidationError
 
 from image_correction.config import RuntimeSettings
 from image_correction.vast_flow_profile import merge_overlay
+from tests.support.vlm_backend_profiles import bind_used_roles
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = "configs/evaluation/r3-gen-8gb-correction.example.yaml"
@@ -42,7 +43,8 @@ def _composed() -> dict[str, Any]:
     document = _yaml(BASE)
     for name in (GEN_FLOW, C11, REFERENCES, C11_REFERENCES):
         merge_overlay(document, copy.deepcopy(_yaml(name)))
-    return document
+    # Decision 1011: the references judge this composition turns on is bound to one backend.
+    return bind_used_roles(document)
 
 
 def _references(data: dict[str, Any]) -> dict[str, Any]:

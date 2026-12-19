@@ -99,7 +99,8 @@ def text_b(text_e: str) -> str:
 
 
 def test_runbook_flip_arrays_have_the_expected_shape() -> None:
-    assert len(runbook_flips("flipsE")) == 4
+    # Four value flips plus the decision-1011 role bindings of the roles they turn on.
+    assert len(runbook_flips("flipsE")) == 5
     assert len(runbook_flips("flipsB")) == 3
     for old, new in runbook_flips("flipsE") + runbook_flips("flipsB"):
         assert old != new

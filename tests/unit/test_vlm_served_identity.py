@@ -87,6 +87,9 @@ def _bind_served(raw: dict[str, Any], model: str = SERVED) -> None:
     raw["vision"]["artifact_repository"] = REPOSITORY
     raw["vision"]["artifact_revision"] = REVISION
     raw["verification"]["model_id"] = model
+    for backend in (raw.get("vlm_backends") or {}).values():
+        if backend["provider"] == "local" and backend["connection"] == "vision":
+            backend["model_id"] = model
     for descriptor in raw["vlm"]["providers"].values():
         if descriptor["connection"] == "vision":
             descriptor.update(

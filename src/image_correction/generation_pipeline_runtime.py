@@ -40,7 +40,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from pydantic import ValidationError
 
@@ -84,7 +84,6 @@ from image_correction.generation_acceptance import (
     GenerationAcceptanceResult,
     GenerationCandidate,
     GenerationCountGate,
-    GenerationEscalation,
     GenerationReferenceItem,
     accept_generation_candidates,
     build_generation_verification_request,
@@ -189,7 +188,6 @@ from image_correction.generation_untrusted_keywords import (
     judgement_record,
 )
 from image_correction.generation_verifier_route import (
-    CLAUDE_GENERATION_ROUTES,
     GenerationVerifier,
     GenerationVerifierSource,
     LocalGenerationVerifierSource,
@@ -288,6 +286,7 @@ from image_correction.resources import run_non_abandonable_thread
 from image_correction.route_a_evidence import RouteAPick
 from image_correction.verifier_attestation import configured_verifier_rule, verifier_may_attest
 from image_correction.visual_verifier import GenerationVerificationRequest, VisualVerifier
+from image_correction.vlm_backends import VlmBackendDefinition, bound_backend
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
 from image_correction.wait_limits import bounded_offset, bounded_wait
 
@@ -511,9 +510,9 @@ class ProductionGenerationStages:
         dino_factory: Callable[[], DinoIdentityClient | None],
         prompt_budgets: Callable[[str], PromptBudget],
         gemini: Callable[[str], GeminiGenerator] | None = None,
-        escalation: Callable[[], GenerationEscalation | None] | None = None,
         resume_job: Callable[[str], Awaitable[None]] | None = None,
         reference_verifier: ReferenceVerifyCallable | None = None,
+        reference_backend: VlmBackendDefinition | None = None,
         reference_admission: Callable[..., str | None] | None = None,
         count_gate: GenerationCountGate | None = None,
         merged: MergedGenerationStep | None = None,
@@ -531,6 +530,7 @@ class ProductionGenerationStages:
         glossary: CompiledGlossary | None = None,
         leak_readers: Callable[[], Sequence[BoundOcrReader]] | None = None,
         cloud_authorized: bool = False,
+        verifier_close: Callable[[], None] | None = None,
     ) -> None:
         self._settings = settings
         self._glossary = glossary
@@ -566,6 +566,7 @@ class ProductionGenerationStages:
         # R3-REF-VERIFY: without a configured verifier every check fails closed (the job is
         # text-only and capped), never skipped.
         self._reference_verifier = reference_verifier or _unconfigured_reference_verifier
+        self._reference_backend = reference_backend
         # The verifier provider's answer for a job it may not serve at all (the Claude verifier
         # refuses a job that forbids cloud use or is not in the arm manifest); None: no rule.
         self._reference_admission = reference_admission
@@ -575,6 +576,7 @@ class ProductionGenerationStages:
         self._clients_factory = clients
         self._retrieval_client_factory = retrieval_client_factory
         self._verifier = verifier
+        self._verifier_close = verifier_close
         # R3-GEN-VERIFIER-SELECT: the route that serves each job's verification and what it
         # recorded (memory only, dropped in ``release``). Without a source the single ``verifier``
         # serves every job and no verifier record exists.
@@ -583,8 +585,6 @@ class ProductionGenerationStages:
         # Decision 945: the second look's per-job budget (calls and timer) outlives every accept
         # pass of the job, count_reseed rounds included; dropped in ``release``.
         self._second_look_budgets: dict[str, SecondLookBudget] = {}
-        # Decision 248: the profile's Claude verification escalation, composed per job.
-        self._escalation_factory = escalation
         self._judge = judge
         self._dino_factory = dino_factory
         self._prompt_budget_factory = prompt_budgets
@@ -939,8 +939,8 @@ class ProductionGenerationStages:
         """The split route of this job's planner identity; ``None`` where none exists.
 
         Only a local planner route splits (a cloud split would spend outside its counted
-        window); the merged route uses its own text transport, the planner chain its primary
-        provider. A route the code cannot call is ``split_route_unsupported``, never a guess.
+        window); the merged route uses its own text transport and the standalone planner uses
+        its bound provider. A route the code cannot call is ``split_route_unsupported``.
         """
 
         if self._merged is not None:
@@ -1605,6 +1605,7 @@ class ProductionGenerationStages:
         )
         return verify_generation_references(
             self._reference_verifier,
+            backend=self._reference_backend,
             bundle=bundle,
             images=images,
             request_text=context.submission.prompt,
@@ -2204,13 +2205,6 @@ class ProductionGenerationStages:
             if source is None
             else self._verifier_records.setdefault(context.job_id, source.new_record())
         )
-        # The primary Claude arm has no local verdict to escalate from (decision 412): its call
-        # is the verification, and nothing here may add a second cloud call to the job.
-        escalating = (
-            self._escalation_factory is not None
-            and context.may_escalate
-            and not (record is not None and record.route in CLAUDE_GENERATION_ROUTES)
-        )
         requests: dict[str, GenerationVerificationRequest] | None = None
         session: AbstractAsyncContextManager[GenerationVerifier]
         if isinstance(source, NamedClaudeGenerationVerifierSource) and record is not None:
@@ -2275,11 +2269,6 @@ class ProductionGenerationStages:
                 extra_reference_images=context.extra_reference_images,
                 reference_concepts=() if plan.merged is None else plan.merged.concepts,
                 reference_ocr_cache=context.reference_ocr_cache,
-                escalation=(
-                    self._escalation_factory()
-                    if self._escalation_factory is not None and escalating
-                    else None
-                ),
             )
 
     def _identity_judge(self, context: Any, plan: Any) -> JudgeCallable | None:
@@ -2309,6 +2298,7 @@ class ProductionGenerationStages:
             self._reference_verifier,
             self._reference_admission,
             budgets=self._second_look_budgets,
+            backend=self._reference_backend,
             wall_end=time.monotonic() + self._settings.verification_stage_seconds,
         )
 
@@ -2347,13 +2337,17 @@ class ProductionGenerationStages:
             await self._concept_stage.close()
 
     async def aclose(self) -> None:
-        for clients in self._clients.values():
-            await clients.aclose()
-        self._clients.clear()
-        if self._enhancer is not None:
-            await self._enhancer.close()
-        if self._concept_stage is not None:
-            await self._concept_stage.close()
+        try:
+            for clients in self._clients.values():
+                await clients.aclose()
+            self._clients.clear()
+            if self._enhancer is not None:
+                await self._enhancer.close()
+            if self._concept_stage is not None:
+                await self._concept_stage.close()
+        finally:
+            if self._verifier_close is not None:
+                await run_non_abandonable_thread(self._verifier_close)
 
 
 def merged_generation_step(
@@ -2405,16 +2399,18 @@ def build_production_stages(
         project_service_secret_loader,
     )
     from image_correction.dino_identity_client import dino_identity_client_from_settings
-    from image_correction.generation_verification_escalation import (
-        generation_escalation_from_settings,
-    )
     from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
     from image_correction.outbound_tls import resolve_ca_bundle
-    from image_correction.qwen_client import qwen_client_from_settings
+    from image_correction.qwen_client import (
+        managed_qwen_client_pool_from_settings,
+        qwen_client_from_settings,
+    )
     from image_correction.visual_composition import (
         QwenVisualVerifierTransport,
         visual_verifier_settings_from_runtime,
     )
+    from image_correction.vlm_backends import local_backend_override
+    from image_correction.vlm_selection import connection_payload, identity_digest, role_settings
 
     settings = resolved.settings
     pipeline = settings.generation_pipeline
@@ -2443,18 +2439,36 @@ def build_production_stages(
     if provider_rule is None:
         raise StageFailureError("verifier_provider_unsupported")
     cloud_verifier = provider_rule.cloud
-    if vision.deployment_mode == "managed_local":
-        if managed is None:
-            raise StageFailureError("managed_pool_missing")
-        verification_context = managed.lease_factory("verification")
-        audit_context = managed.lease_factory("audit")
-    else:
 
-        def verification_context() -> Any:
-            return qwen_client_from_settings(resolved, stage="verification")
+    def local_context(
+        stage: Literal["verification", "audit"],
+        role: str | None = None,
+        *,
+        member_index: int | None = None,
+    ) -> Callable[[], Any]:
+        def context() -> Any:
+            override = (
+                None
+                if role is None
+                else local_backend_override(settings, role, stage, member_index=member_index)
+            )
+            role_kwargs: dict[str, Any] = {} if override is None else {"backend_role": override}
+            if override is not None and member_index is not None:
+                role_kwargs["member_index"] = member_index
+            active_vision = (
+                vision
+                if stage == "verification" and override is None
+                else role_settings(resolved, stage, **role_kwargs).settings.require_vision()
+            )
+            if active_vision.deployment_mode == "managed_local":
+                if managed is None:
+                    raise StageFailureError("managed_pool_missing")
+                return managed.lease_factory(stage, **role_kwargs)()
+            return qwen_client_from_settings(resolved, stage=stage, **role_kwargs)
 
-        def audit_context() -> Any:
-            return qwen_client_from_settings(resolved, stage="audit")
+        return context
+
+    verification_context = local_context("verification")
 
     verifier: GenerationVerifier
     verifier_source: GenerationVerifierSource
@@ -2474,16 +2488,46 @@ def build_production_stages(
             resolved, ledger=getattr(requirement_runtime, "claude_call_ledger", None)
         )
     else:
-        qwen_settings = visual_verifier_settings_from_runtime(settings)
+        qwen_settings = visual_verifier_settings_from_runtime(
+            settings, selection=selection, verifier_role="generation_verifier"
+        )
+        generation_context = verification_context
+        owned_clients = None
+        backend = bound_backend(settings, "generation_verifier")
+        if backend is not None and backend.connection != "vision":
+            selected = role_settings(resolved, "verification", backend_role="generation_verifier")
+            generation_vision = selected.settings.require_vision()
+            if generation_vision.deployment_mode == "managed_local":
+                pool = managed
+                if pool is None or pool.connection_digest != identity_digest(
+                    connection_payload(generation_vision)
+                ):
+                    owned_clients = managed_qwen_client_pool_from_settings(
+                        resolved, stage="verification", backend_role="generation_verifier"
+                    )
+                    pool = owned_clients
+                generation_context = pool.lease_factory(
+                    "verification", backend_role="generation_verifier"
+                )
+            else:
+
+                def external_generation_context() -> Any:
+                    return qwen_client_from_settings(
+                        resolved, stage="verification", backend_role="generation_verifier"
+                    )
+
+                generation_context = external_generation_context
         transport = QwenVisualVerifierTransport(
-            client_context=verification_context, expected_model_id=qwen_settings.verifier_model_id
+            client_context=generation_context,
+            expected_model_id=qwen_settings.verifier_model_id,
+            owned_clients=owned_clients,
         )
         verifier = VisualVerifier(resolved.project_paths.root, qwen_settings, transport)
         verifier_source = LocalGenerationVerifierSource(
             verifier,
             provider_id=qwen_settings.verifier_provider_id,
             model_id=qwen_settings.verifier_model_id,
-            attesting_providers=settings.verification.attesting_providers,
+            attesting_providers=selection.attesting_providers,
             transfers=transport.image_transfers,
         )
     retrieval = pipeline.retrieval
@@ -2536,10 +2580,8 @@ def build_production_stages(
 
     reference_verifier, reference_admission = reference_verifier_from_settings(
         resolved,
-        local_context=(
-            verification_context
-            if retrieval.reference_verification.vlm_stage == "verification"
-            else audit_context
+        local_context=local_context(
+            retrieval.reference_verification.vlm_stage, "reference_verifier"
         ),
         ledger=getattr(requirement_runtime, "claude_call_ledger", None),
     )
@@ -2547,7 +2589,10 @@ def build_production_stages(
 
     identity_route = identity_judge_route_from_settings(
         resolved,
-        stage_contexts={"verification": verification_context, "audit": audit_context},
+        stage_contexts={
+            "verification": local_context("verification", "identity_judge"),
+            "audit": local_context("audit", "identity_judge"),
+        },
         ledger=getattr(requirement_runtime, "claude_call_ledger", None),
     )
     return ProductionGenerationStages(
@@ -2569,16 +2614,10 @@ def build_production_stages(
         gemini=lambda generator_id: GeminiGenerator.from_resolved(
             resolved, generator_id=generator_id
         ),
-        # The Qwen-first escalation (decision 248) exists only on the local route; the arm's
-        # Claude verification is primary and has no second cloud call.
-        escalation=(
-            None
-            if transport is None
-            else lambda: generation_escalation_from_settings(resolved, transport.evidence_store)
-        ),
         verifier_source=verifier_source,
         resume_job=_claude_resume_hook(resolved),
         reference_verifier=reference_verifier,
+        reference_backend=bound_backend(settings, "reference_verifier"),
         reference_admission=reference_admission,
         count_gate=generation_count_gate(resolved, source=verifier_source),
         concept_stage=concept_stage,
@@ -2590,7 +2629,12 @@ def build_production_stages(
         glossary=getattr(resolved, "glossary", None),
         model_memory=model_memory_stage_from_settings(
             resolved,
-            stage_contexts={"verification": verification_context, "audit": audit_context},
+            stage_contexts={},
+            member_contexts={
+                index: local_context(confirmer.vlm_stage, "model_memory", member_index=index)
+                for index, confirmer in enumerate(pipeline.model_memory_pass.confirmers)
+                if confirmer.provider_id == PROVIDER_LOCAL and confirmer.vlm_stage is not None
+            },
             ledger=getattr(requirement_runtime, "claude_call_ledger", None),
         ),
         leak_readers=(
@@ -2599,6 +2643,7 @@ def build_production_stages(
             else None
         ),
         cloud_authorized=settings.policy.allow_cloud,
+        verifier_close=None if transport is None else transport.close,
     )
 
 
@@ -2607,6 +2652,7 @@ def model_memory_stage_from_settings(
     *,
     stage_contexts: Mapping[str, Callable[[], Any]],
     ledger: ClaudeCallLedger | None,
+    member_contexts: Mapping[int, Callable[[], Any]] | None = None,
 ) -> ModelMemoryStage | None:
     """The confirmers of a profile whose ``model_memory_pass.mode`` is ``on`` (decision 514).
 
@@ -2630,9 +2676,13 @@ def model_memory_stage_from_settings(
     if block is None or block.mode != "on":
         return None
     handles: list[ConfirmerHandle] = []
-    for confirmer in block.confirmers:
+    for index, confirmer in enumerate(block.confirmers):
         if confirmer.provider_id == PROVIDER_LOCAL:
-            context = stage_contexts.get(confirmer.vlm_stage or "")
+            context = (
+                stage_contexts.get(confirmer.vlm_stage or "")
+                if member_contexts is None
+                else member_contexts.get(index)
+            )
             if context is None:
                 raise ClaudeSetupError(
                     f"vlm_provider_unavailable: no local VLM stage {confirmer.vlm_stage!r}"
@@ -2796,6 +2846,9 @@ def identity_judge_route_from_settings(
     if pipeline is None:
         raise ClaudeSetupError("the identity judge needs the generation pipeline profile")
     settings = pipeline.acceptance.identity_judge
+    backend = bound_backend(resolved.settings, "identity_judge")
+    if getattr(pipeline, "enabled", False) and backend is None:
+        raise ClaudeSetupError("vlm_role_backend_missing: identity_judge")
     provider = settings.provider_id
     if provider == PROVIDER_LOCAL:
         context = stage_contexts.get(settings.vlm_stage or "")
@@ -2804,7 +2857,9 @@ def identity_judge_route_from_settings(
                 f"vlm_provider_unavailable: no local VLM stage {settings.vlm_stage!r}"
             )
         return IdentityJudgeRoute(
-            settings, local_identity_call(context, stage=settings.vlm_stage or "audit")
+            settings,
+            local_identity_call(context, stage=settings.vlm_stage or "audit"),
+            backend=backend,
         )
     if provider in (PROVIDER_CLAUDE, PROVIDER_GEMINI) and not verifier_may_attest(
         provider, resolved.settings.verification.attesting_providers
@@ -2817,7 +2872,7 @@ def identity_judge_route_from_settings(
         verifier = claude_reference_verifier_from_settings(resolved, ledger=ledger)
         if verifier.model_id != settings.model_id:
             raise ClaudeSetupError("identity_judge.model_id is not the Claude escalation model")
-        return IdentityJudgeRoute(settings, verifier, verifier.admission_refusal)
+        return IdentityJudgeRoute(settings, verifier, verifier.admission_refusal, backend=backend)
     if provider == PROVIDER_GEMINI:
         # Lazy: the Gemini provider imports the SDK, so only a gemini profile pays for it.
         from image_correction.gemini_generation_verifiers import (
@@ -2830,7 +2885,7 @@ def identity_judge_route_from_settings(
             stage=GEMINI_REFERENCE_VERIFY_STAGE,
             role_cap=pipeline.reference_role_calls(PROVIDER_GEMINI),
         )
-        return IdentityJudgeRoute(settings, gemini, gemini.admission_refusal)
+        return IdentityJudgeRoute(settings, gemini, gemini.admission_refusal, backend=backend)
     raise ClaudeSetupError(
         f"vlm_provider_unavailable: identity_judge.provider_id {provider!r} has no adapter "
         "in this build"
@@ -3006,6 +3061,7 @@ def generation_service_from_runtime(
             max_resumes_bound=configured.max_resumes_bound,
         ),
         configured.sqlite_policy,
+        vlm_backend_sharing=resolved.settings.vlm_backend_sharing(),
     )
     stages = build_production_stages(resolved, requirement_runtime=requirement_runtime)
     leak_readers: Sequence[BoundOcrReader] | Callable[[], Sequence[BoundOcrReader]] | None = (

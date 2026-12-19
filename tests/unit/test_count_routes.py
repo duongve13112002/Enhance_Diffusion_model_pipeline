@@ -72,6 +72,7 @@ from image_correction.result_gate import FinalResultStatus
 from image_correction.vlm_selection import identity_digest
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import copy_tracked_tree
+from tests.support.vlm_backend_profiles import bind_role_to_cloud, bind_used_roles
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
     count_ledger,
@@ -391,9 +392,11 @@ def test_an_attesting_vlm_route_refuses_a_claude_verifier() -> None:
     payload["count_verification"] = block(**ATTEST)
     payload["verification"].update(provider_id="claude", model_id=payload["claude"]["model_id"])
     payload["policy"]["allow_cloud"] = True
+    payload["claude"]["enabled"] = True
     payload["claude"]["roles"]["verification"]["enabled"] = True
+    payload["verification"]["attesting_providers"] = ["local", "claude"]
     with pytest.raises(ValidationError, match="local observation_first_v1"):
-        RuntimeSettings.model_validate(payload)
+        RuntimeSettings.model_validate(bind_used_roles(payload))
 
 
 def test_a_qualify_only_vlm_route_loads_with_another_verifier_protocol() -> None:
@@ -411,7 +414,12 @@ def count_role_on(payload: dict[str, Any]) -> dict[str, Any]:
     """Enable the labelled ``primary_count_route`` budget role a claude counter needs and list
     ``claude`` as an attester (decision 537)."""
 
-    payload["claude"]["escalation"]["roles"]["count"]["enabled"] = True
+    payload["claude"]["enabled"] = True
+    escalation = payload["claude"]["escalation"]
+    # The count route is a primary Claude route (decision 1011 keeps it); it needs the ledger
+    # budget of the escalation block, with both automatic fallback triggers off.
+    escalation["enabled"] = True
+    escalation["roles"]["count"]["enabled"] = True
     payload["verification"]["attesting_providers"] = ["local", "claude"]
     return payload
 
@@ -419,7 +427,7 @@ def count_role_on(payload: dict[str, Any]) -> dict[str, Any]:
 def claude_route_payload() -> dict[str, Any]:
     payload = load_runtime_settings(CLAUDE_PROFILE, ROOT).settings.model_dump(mode="python")
     payload["count_verification"] = block(route="claude", claude=CLAUDE)
-    return count_role_on(payload)
+    return bind_used_roles(count_role_on(payload))
 
 
 def test_a_claude_counter_needs_the_labelled_count_budget() -> None:
@@ -429,6 +437,9 @@ def test_a_claude_counter_needs_the_labelled_count_budget() -> None:
     loaded = RuntimeSettings.model_validate(payload)
     assert loaded.claude is not None and loaded.claude.escalation.allows("count")
     payload["claude"]["escalation"]["roles"]["count"]["enabled"] = False
+    # Claude stays enabled through another role, so the missing count budget is what refuses.
+    payload["claude"]["escalation"]["enabled"] = False
+    payload["claude"]["roles"]["planner_primary"]["enabled"] = True
     with pytest.raises(ValidationError, match=NO_COUNT_BUDGET):
         RuntimeSettings.model_validate(payload)
     # Escalation off (an evaluation role keeps Claude itself enabled): the role cannot spend.
@@ -474,9 +485,18 @@ def test_every_claude_counter_spends_the_count_budget(changes: dict[str, Any]) -
     # An agreement member or a source counter is a claude counter too: same role, same cap.
     payload = load_runtime_settings(CLAUDE_PROFILE, ROOT).settings.model_dump(mode="python")
     payload["count_verification"] = block(**changes)
+    # Claude is enabled through another role, so the missing count budget is what refuses.
+    payload["claude"]["enabled"] = True
+    payload["claude"]["roles"]["planner_primary"]["enabled"] = True
     with pytest.raises(ValidationError, match=NO_COUNT_BUDGET):
         RuntimeSettings.model_validate(payload)
-    assert RuntimeSettings.model_validate(count_role_on(payload)).count_verification is not None
+    payload["claude"]["roles"]["planner_primary"]["enabled"] = False
+    if "agreement" in changes:
+        # One backend per member, in member order (decision 1011).
+        bind_role_to_cloud(payload, "count")
+        payload["vlm_role_backends"]["count"] = ["local_vlm", "claude_haiku"]
+    counted = RuntimeSettings.model_validate(bind_used_roles(count_role_on(payload)))
+    assert counted.count_verification is not None
 
 
 def test_a_claude_route_needs_a_price_row() -> None:

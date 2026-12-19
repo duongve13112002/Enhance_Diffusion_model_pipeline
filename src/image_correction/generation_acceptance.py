@@ -40,7 +40,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from enum import IntEnum
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from image_correction.admitted_threads import run_admitted_thread
 from image_correction.audit_plan import RequirementKind, RequirementStatus
@@ -89,7 +89,6 @@ from image_correction.qwen_client import InlineImageAttachment
 from image_correction.requirement_ledger import (
     ExtractionMethod,
     LedgerRequirement,
-    PlannerEscalationFailureCode,
     RequirementLedger,
     negative_requirement_label,
 )
@@ -1365,31 +1364,6 @@ def _code(value: str | None) -> str:
     return value if value is not None and _REASON_CODE.fullmatch(value) else "unknown"
 
 
-_BUDGET_REFUSAL_CODES: Final = frozenset(
-    {
-        PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
-        PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
-    }
-)
-_CAUSE_CHAIN_LIMIT: Final = 8
-
-
-def _budget_refusal(error: BaseException) -> str | None:
-    """The closed Claude budget label (call cap or USD) in ``error``'s cause chain, else
-    ``None``. The visual verifier wraps every transport error in a generic
-    ``visual_verifier_unavailable``; the budget refusal under it keeps its own reason."""
-
-    current: BaseException | None = error
-    for _depth in range(_CAUSE_CHAIN_LIMIT):
-        if current is None:
-            return None
-        code = getattr(current, "escalation_failure_code", None)
-        if code in _BUDGET_REFUSAL_CODES:
-            return str(code.value)
-        current = current.__cause__ or current.__context__
-    return None
-
-
 def _ocr_failure_code(error: BaseException) -> str:
     if isinstance(error, OcrClientError):
         return _code(error.code)
@@ -1628,7 +1602,6 @@ def judge_candidate(
     identity_failure: str | None = None,
     cap_reasons: Collection[str] = (),
     dino: DinoMetric | None = None,
-    escalation_failure: str | None = None,
     count_gate: GenerationCountGate | None = None,
     second_look: Mapping[str, SecondLookReading] | None = None,
     leak_check: CandidateLeakEvidence | None = None,
@@ -1668,8 +1641,7 @@ def judge_candidate(
     obtained, such as an unavailable verifier, or a clean candidate under a cap). A binding
     violation (changed bytes, a foreign or rewritten report, foreign identity evidence, Claude
     evidence without its escalation label) raises ``GenerationAcceptanceError`` instead of
-    producing any verdict. ``escalation_failure`` names a Claude escalation that was blocked
-    or failed (decision 248.4); it only adds a reason, so the local verdict stays unverified.
+    producing any verdict.
 
     ``second_look`` (decision 945) is ``None`` when the profile has no second look, else the
     readings obtained so far by requirement id. With a second look on and no violated row, every
@@ -1860,8 +1832,6 @@ def judge_candidate(
         verifier_listed = _providers_listed(provenance, gate.attesting_providers)
         if not verifier_listed:
             absent.append(VERIFIER_NOT_LISTED_REASON)
-    if escalation_failure is not None:
-        absent.append(f"claude_escalation_{_code(escalation_failure)}")
 
     matches = 0
     if refs:
@@ -2338,35 +2308,6 @@ def _count_only_miss(verdict: CandidateVerdict) -> bool:
 # --- driver ------------------------------------------------------------------------------
 
 
-class GenerationEscalation(Protocol):
-    """The decision 236 Claude escalation of a generation verification (decision 248)."""
-
-    @property
-    def per_request(self) -> bool: ...
-
-    async def window_route(
-        self, job_id: str
-    ) -> Literal["per_request", "failure_rate_window"] | None: ...
-
-    async def record_local(self, job_id: str, *, failed: bool) -> None: ...
-
-    def local_failed(
-        self, report: GenerationVerificationReport | None, error: VisualVerifierError | None
-    ) -> bool | None: ...
-
-    async def verify(
-        self,
-        request: GenerationVerificationRequest,
-        *,
-        job_id: str,
-        candidate_index: int,
-        trigger: Literal["per_request", "failure_rate_window"],
-        local_report: GenerationVerificationReport | None,
-        local_error: VisualVerifierError | None,
-        deadline_monotonic: float | None = None,
-    ) -> GenerationVerificationReport: ...
-
-
 @dataclass(slots=True)
 class _LocalResult:
     """What the local pass learned about one candidate, before any escalation."""
@@ -2379,7 +2320,6 @@ class _LocalResult:
     identity: IdentityEvidence | None = None
     identity_failure: str | None = None
     dino: DinoMetric | None = None
-    escalation_failure: str | None = None
     # Decision 945: the second-look readings by requirement id (``None``: no second look is on).
     second_look: dict[str, SecondLookReading] | None = None
     # Audit 953 C3: bound post-generation OCR leak-check evidence.
@@ -2474,7 +2414,6 @@ def _judge(
         identity_failure=local.identity_failure,
         cap_reasons=cap_reasons,
         dino=local.dino,
-        escalation_failure=local.escalation_failure,
         count_gate=count_gate,
         second_look=local.second_look,
         leak_check=local.leak_check,
@@ -2557,114 +2496,6 @@ async def _second_look(
         )
 
 
-def _fill_can_lift(verdict: CandidateVerdict, local: _LocalResult) -> bool:
-    """Whether a Claude verification could still change this candidate towards a pass.
-
-    Claude judges requirements only. A violated requirement, a job cap or a settled
-    reference-identity shortfall keeps the candidate unpassed whatever Claude says, so a
-    paid call there would be wasted (decision 248.1: the candidate that needs it).
-    """
-
-    return not (
-        verdict.status is FinalResultStatus.NOT_COMPLETED
-        or verdict.cap_reasons
-        or local.identity_failure is not None
-        or (
-            local.leak_check is not None
-            and local.leak_check.status in {"leak_detected", "unavailable"}
-        )
-        or (verdict.identity is not None and verdict.identity_matches != verdict.identity_total)
-    )
-
-
-async def _escalate(
-    escalation: GenerationEscalation,
-    locals_: dict[int, _LocalResult],
-    verdicts: Sequence[CandidateVerdict],
-    *,
-    job_id: str,
-    refs: tuple[GenerationReferenceItem, ...],
-    mode: Literal["off", "report"],
-    deadline_monotonic: float | None,
-) -> _LocalResult | None:
-    """Decision 248.1: at most one Claude call, for the top-ranked candidate that needs it.
-
-    Returns the candidate whose local result gained a Claude report, else ``None``. A
-    blocked, refused or failed escalation leaves the local verdict (unverified) and records
-    why; it is never a pass.
-    """
-
-    failed = {
-        index: escalation.local_failed(local.report, local.error)
-        for index, local in locals_.items()
-    }
-    attempted = [flag for flag in failed.values() if flag is not None]
-    if not attempted:
-        return None
-    if any(item.passed for item in verdicts):
-        # A local pass already decides the selection: no candidate needs Claude, so the job
-        # spends no call, is never routed to the window, and counts as a healthy local job.
-        await escalation.record_local(job_id, failed=False)
-        return None
-    # Only a candidate a fill could still lift needs Claude, in the local ranking order.
-    ranked = _ordered(tuple(verdicts), mode)
-    target = next(
-        (
-            locals_[item.candidate_index]
-            for item in ranked
-            if failed[item.candidate_index] is True
-            and _fill_can_lift(item, locals_[item.candidate_index])
-        ),
-        None,
-    )
-    blocked = any(isinstance(item.image, AutomaticReferenceImage) for item in refs)
-    if target is None or target.request is None or blocked:
-        # No call can follow, so the job is not routed to the window; its local result counts.
-        await escalation.record_local(job_id, failed=any(attempted))
-        if target is not None and blocked:
-            # Decision 248.4: a guarded automatic reference has no cloud release.
-            target.escalation_failure = "blocked_automatic_reference"
-        return None
-    # A window-routed job is the window's: it records no local outcome and adds no
-    # per-request call (decision 236 F3). One outcome per job, whatever the candidate count.
-    if await escalation.window_route(job_id) is not None:
-        trigger: Literal["per_request", "failure_rate_window"] = "failure_rate_window"
-    else:
-        await escalation.record_local(job_id, failed=True)
-        if not escalation.per_request:
-            return None
-        trigger = "per_request"
-    try:
-        target.report = await escalation.verify(
-            target.request,
-            job_id=job_id,
-            candidate_index=target.candidate.index,
-            trigger=trigger,
-            local_report=target.report,
-            local_error=target.error,
-            deadline_monotonic=deadline_monotonic,
-        )
-    except VisualVerifierError as error:
-        cause = error.__cause__
-        if cause is not None and is_release_refusal(cause):
-            raise cause from None
-        refusal = _budget_refusal(error)
-        target.escalation_failure = f"failed_{_code(error.code if refusal is None else refusal)}"
-        return None
-    except Exception as error:
-        if is_release_refusal(error):
-            raise
-        # A Claude budget refusal (call cap or USD) keeps its closed code.
-        code = getattr(error, "escalation_failure_code", None)
-        target.escalation_failure = (
-            "failed_escalation_error" if code is None else f"failed_{_code(str(code.value))}"
-        )
-        return None
-    target.error = None
-    target.failure = None
-    return target
-
-
 async def accept_generation_candidates(
     *,
     job_id: str,
@@ -2683,7 +2514,6 @@ async def accept_generation_candidates(
     max_identity_extra_calls: int,
     allow_cloud: bool = False,
     deadline_monotonic: float | None = None,
-    escalation: GenerationEscalation | None = None,
     count_gate: GenerationCountGate | None = None,
     verification_requests: Mapping[str, GenerationVerificationRequest] | None = None,
     second_look: SecondLookStage | None = None,
@@ -2700,11 +2530,9 @@ async def accept_generation_candidates(
     verdict records the cause and is never a pass. Cancellation and lost reference
     authority propagate. The caller owns the verifier's, judge's and client's lifecycle.
 
-    Decision 248: every candidate is verified locally first. Only with ``allow_cloud`` and
-    an ``escalation`` does the top-ranked candidate whose local verification failed or left
-    a check unverifiable get one Claude verification (merged per check, the stricter
-    verdict winning); the candidate is then judged again and the job is re-ranked. Claude
-    judges requirements only: reference identity and DINO stay local.
+    Decision 1011: every candidate is verified by the one backend the generation verifier role
+    binds; a candidate whose verification failed or left a check unverifiable stays unverified
+    and is never sent to another model. Reference identity and DINO are measured separately.
 
     ``count_gate`` is the configured count route (R-256); absent is ``CLOSED_COUNT_GATE``,
     so no COUNT row passes without a route's attestation.
@@ -2796,39 +2624,6 @@ async def accept_generation_candidates(
                 extra_references=extra_refs,
             )
         )
-    if escalation is not None and allow_cloud is True and trusted:
-        escalated = await _escalate(
-            escalation,
-            locals_,
-            verdicts,
-            job_id=job_id,
-            refs=refs,
-            mode=mode,
-            deadline_monotonic=deadline_monotonic,
-        )
-        # A blocked or failed escalation changed a reason; a Claude report changed the evidence.
-        for position, candidate in enumerate(items):
-            local = locals_[candidate.index]
-            if local is escalated and local.identity is None and local.identity_failure is None:
-                await _judge_identity(
-                    local,
-                    job_id=job_id,
-                    refs=refs,
-                    judge=judge,
-                    max_identity_references_per_call=max_identity_references_per_call,
-                    max_identity_extra_calls=max_identity_extra_calls,
-                    deadline_monotonic=deadline_monotonic,
-                )
-            if local is escalated or local.escalation_failure is not None:
-                verdicts[position] = _judge(
-                    local,
-                    job_id=job_id,
-                    ledger=ledger,
-                    refs=refs,
-                    cap_reasons=cap_reasons,
-                    count_gate=count_gate,
-                    extra_references=extra_refs,
-                )
     if second_look is not None and trusted:
         await _second_look(
             locals_,
@@ -2873,7 +2668,6 @@ __all__ = [
     "GenerationAcceptanceResult",
     "GenerationCandidate",
     "GenerationCountGate",
-    "GenerationEscalation",
     "GenerationReferenceItem",
     "GenerationSelection",
     "IdentityEvidence",

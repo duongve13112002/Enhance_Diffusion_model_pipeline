@@ -947,10 +947,6 @@ class StageContext:
     # finished candidates of such a call (kept only on an overrun or the job deadline).
     cloud_record: Callable[[dict[str, Any]], None] | None = None
     salvage: Callable[[GeneratedChunk], None] | None = None
-    # False in a count-reseed round (decision 295 F3): decision 248.1 allows one Claude
-    # escalation call per generation check, which the job's first acceptance has spent or
-    # declined, so a reseeded candidate passes on local verdicts only.
-    escalation: bool = True
     # R3-GEN-SIZE-REF: the geometry decided from the first sent reference (None keeps the
     # admitted ``submission`` geometry); generation reads it instead of ``submission``.
     output_geometry: OutputGeometry | None = None
@@ -958,12 +954,6 @@ class StageContext:
     # reference OCR cache shared across candidates & reseed rounds.
     extra_reference_images: tuple[ImagePayload, ...] = ()
     reference_ocr_cache: dict[str, tuple[str, ...]] | None = None
-
-    @property
-    def may_escalate(self) -> bool:
-        """Whether acceptance may compose the cloud escalation (also needs ``allow_cloud``)."""
-
-        return self.escalation and self.submission.allow_cloud is True
 
 
 @dataclass(frozen=True, slots=True)
@@ -5334,10 +5324,9 @@ class GenerationPipelineService:
                 )
                 for item in fresh
             )
-            # Local verdicts only: the job's one escalation call belongs to its first check.
             verify = partial(
                 stages.accept,
-                replace(run.context(), escalation=False),
+                run.context(),
                 plan,
                 candidates=candidates,
                 references=items,

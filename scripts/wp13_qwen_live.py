@@ -157,8 +157,8 @@ def _no_gemini(payload: dict[str, Any]) -> None:
         or planner.get("provider") != roles.get("planner")
     ):
         raise RunnerError("Qwen planner must use the configured vlm.roles.planner")
-    if planner.get("gemini_fallback", {}).get("enabled") is not False:
-        raise RunnerError("Gemini planner fallback must be disabled")
+    if planner.get("gemini_planner") is not None:
+        raise RunnerError("the Gemini planner backend must be unconfigured")
     if isinstance(diagnostic, dict) and diagnostic.get("enabled"):
         raise RunnerError("Gemini diagnostic route must be disabled")
     if payload.get("vision", {}).get("deployment_mode") != "managed_local":
@@ -519,7 +519,7 @@ def command_run(args: argparse.Namespace) -> int:
         or vision.runtime != "llama_cpp"
     ):
         raise RunnerError("managed Qwen planner profile required")
-    if planner.gemini_fallback.enabled or (
+    if planner.gemini_planner is not None or (
         settings.vlm_diagnostic and settings.vlm_diagnostic.enabled
     ):
         raise RunnerError("Gemini route must be disabled")

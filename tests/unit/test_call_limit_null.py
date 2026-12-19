@@ -96,6 +96,11 @@ from tests.support.profile_identity_history import (
 from tests.support.repin_638 import pre_638_stack, stack_row
 from tests.support.tracked_configs import tracked_configs
 from tests.support.vl_binding_history import revert_vl_binding_settings
+from tests.support.vlm_backend_profiles import (
+    bind_used_roles,
+    move_reference_check_off_cloud_stage,
+    restore_reference_check_stage,
+)
 from tests.unit.claude_fixtures import USD_CALL, escalation_budget, reserve_evaluation
 from tests.unit.route_a_doubles import overlay_values
 from tests.unit.test_claude_arm_config import arm_raw
@@ -896,13 +901,22 @@ def test_the_committed_arm_overlays_and_manifests_are_byte_identical(name: str) 
     data = (ROOT / name).read_bytes()
     actual = hashlib.sha256(data).hexdigest()
     if name == "configs/overlays/merged-concepts.example.yaml":
-        assert actual == "17e3e719ca61433059edffb1385a16d1d9d439ef75806228b9f5c7cc96695b45"
+        # Decision 1011 (T3): the overlay now also binds the merged_vlm role to the local backend;
+        # 17e3e719... was the sha before that binding block (the only change).
+        assert actual == "4e8c68acd449f713b7c5962ee6ab4971f034018bb730a5991108e45e86125066"
         assert actual != PINNED_FILES[name]
-        assert yaml.safe_load(data) == {"merged_vlm": {"mode": "on"}}
+        assert yaml.safe_load(data) == {
+            "merged_vlm": {"mode": "on"},
+            "vlm_role_backends": {"merged_vlm": "local_vlm"},
+        }
     elif name == "configs/overlays/claude-haiku-primary-arm.example.yaml":
         # 5365e754 added one comment line (decision 452 measurement note, required by
         # test_reply_excerpt_profiles); without that line the sha is bb906421... (CI 1125 probe).
-        assert actual == "907bf7f8cd27904ed5c81969e01f25fcf4df517cb9fb30cc5870b26abfb3d9b3"
+        # Decision 1011 (T3) added the merged_vlm role binding and dropped the retired
+        # escalation.roles.planner key; 907bf7f8... was the sha before (pre_1011 reverses both).
+        # Decision 1011 (T4) then dropped the retired escalation roles and triggers: d3f14458...
+        # was the sha before that (pre_1011_t4 reverses it).
+        assert actual == "cedf81a5a6b037c7f74a48c191d99ad3bf254afb67137acba0a9284fe9cf996e"
         assert yaml.safe_load(data)["verification"] == {"attesting_providers": ["local", "claude"]}
         assert hashlib.sha256(pre_672_676_arm_overlay_bytes(data)).hexdigest() == PINNED_FILES[name]
     elif name == "configs/overlays/claude-haiku-primary-verifier.example.yaml":
@@ -1063,13 +1077,13 @@ CAP_ROWS: dict[str, CapRow] = {
         lambda: dev_raw()["editor"]["gemini"], GeminiEditorSettings, "max_calls_per_run", 7
     ),
     "requirement_planner.gemini_planner_logical_call_limit": CapRow(
-        lambda: dev_raw()["requirement_planner"],
+        lambda: {**dev_raw()["requirement_planner"], "planner_provider_id": "local"},
         RequirementPlannerSettings,
         "gemini_planner_logical_call_limit",
         7,
     ),
     "requirement_planner.gemini_reference_evidence_logical_call_limit": CapRow(
-        lambda: dev_raw()["requirement_planner"],
+        lambda: {**dev_raw()["requirement_planner"], "planner_provider_id": "local"},
         RequirementPlannerSettings,
         "gemini_reference_evidence_logical_call_limit",
         7,
@@ -1332,8 +1346,6 @@ def resolved_stack(
             (ROOT / f"configs/overlays/{name}.example.yaml").read_text(encoding="utf-8")
         )
         raw = merged(raw, overlay)
-    if historical_unlisted:
-        restore_pre_676_attesters(raw)
     if "claude-haiku-primary-verifier" in names:
         # The byte-pinned 439 overlay cannot grant sam_concept: the stack runs method B off (G2k).
         raw = relative_unverified(raw)
@@ -1341,11 +1353,13 @@ def resolved_stack(
         raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]["request"]["mode"] = (
             "qualification"
         )
+        # The byte-frozen overlay moves the verifier to Claude; the bindings follow it (1011).
+        raw = bind_used_roles(raw)
     if decision is not None:
         raw = copy.deepcopy(raw)
         raw["claude"]["escalation"]["primary_vlm_arm"]["authorizing_decision"] = decision
     if not (admission or "route-a-measurement" in names):
-        return RuntimeSettings.model_validate(raw)
+        return _unlisted(RuntimeSettings.model_validate(raw), historical_unlisted)
     # C11 e1: the byte-frozen route-A overlays select ``auto`` retrieval and carry no admission
     # settings, so the loader refuses them today. Labelled test-only reconstruction of the frozen
     # composition: load with the admission stand-in, then put the stack's own (off) language
@@ -1355,12 +1369,46 @@ def resolved_stack(
     )
     standin = copy.deepcopy(raw)
     with_generation_admission(standin)
+    # The frozen overlay reads the reference check through the ``verification`` stage while it moves
+    # that stage's verdict model to Claude: a local provider on a Claude-model stage, which the
+    # role binding refuses (1011). The stand-in loads it on the ``audit`` stage and the frozen stage
+    # name goes back unvalidated, like the language fields.
+    frozen_stage = move_reference_check_off_cloud_stage(standin)
+    bind_used_roles(standin)
     loaded = RuntimeSettings.model_validate(standin)
     planner = loaded.requirement_planner
     assert planner is not None
-    return loaded.model_copy(
+    return _unlisted(
+        restore_reference_check_stage(
+            loaded.model_copy(
+                update={
+                    "requirement_planner": planner.model_copy(
+                        update={"language_fields": frozen_fields}
+                    )
+                }
+            ),
+            frozen_stage,
+        ),
+        historical_unlisted,
+    )
+
+
+def _unlisted(settings: Any, historical_unlisted: bool) -> Any:
+    """Replay the pre-676 attester list on a loaded stack (decision 1011 refuses it at load).
+
+    The load refuses a Claude verifier the attester list omits (``vlm_backend_attest_unlisted``),
+    so the historical stack loads with the approved attester and the list goes back afterwards,
+    unvalidated, exactly as the old profile carried it. Test-only reconstruction.
+    """
+
+    if not historical_unlisted:
+        return settings
+    assert list(settings.verification.attesting_providers) == ["local", "claude"]
+    return settings.model_copy(
         update={
-            "requirement_planner": planner.model_copy(update={"language_fields": frozen_fields})
+            "verification": settings.verification.model_copy(
+                update={"attesting_providers": ("local",)}
+            )
         }
     )
 
@@ -1375,7 +1423,6 @@ STACKS: dict[str, Callable[[], Any]] = {
         historical_unlisted=True,
         admission=True,
     ),
-    "claude-escalation": lambda: resolved_stack("dev", ("claude-escalation",)),
     # Decision 537 (T-GEMINI-EDIT-FIX2): the same two Claude-verifier stacks with the tracked
     # attest overlay applied last, which writes the approved attester explicitly. New entries, so
     # the pins of 439 and 451 above did not move.
@@ -1662,13 +1709,8 @@ RESOLVED_STACK_SHA256: dict[str, str] = {
     "429": "57977e53b28800b76fd1add0232963348033d2ab3551bcea443039c900f1f8d8",
     "439": "bafeeeab6e75d23cd838b9e8b0c92275e986b36ca8459a04af7404c32dba9f6e",
     "451": "c53bd40559317268766bf920ac87005c83087b3796d3735e72cd57b2f8bd65c9",
-    # Decision 537 (T-GEMINI-EDIT-FIX2) moved this one pin: the decision-236 overlay now writes
-    # ``verification.attesting_providers: [local, claude]`` itself (the escalated verdict is
-    # Claude's, so a profile that enables the role without listing it is refused at load). Old pin
-    # 7bb6770e... before the untrusted ledger, 7c077693... after it; one leaf. Three-way proof:
-    # replacing that leaf by ["local"] in the new dump reproduces the old pin exactly
-    # (PYTHONHASHSEED unset; .tmp/gemini-edit-vlm/pins.py).
-    "claude-escalation": "180b1637f7af29e496991cb70d861996f153859ce52601be575f77d08deff208",
+    # Decision 1011 retired the "claude-escalation" stack (the decision-236 overlay is refused at
+    # load), so its pin is gone with it.
     # New pins, nothing moved: 439 and 451 with the tracked claude-edit-attest overlay applied
     # last. Reverting the one leaf reproduces the 439 and 451 pins above.
     "439-attest": "33d50c181bcca896110c4cf1df6ed450ead0a9aa06c1464f8079c630bbd9203c",
@@ -1691,7 +1733,6 @@ PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
     "429": "b506ca21352f5f58936aac987e72c12b3c79dbaa0ab284a97499e436f453fc87",
     "439": "e7de7e76f5e73134df731e7e2a37510239b381c84034ca08501b61eee6dd7d97",
     "451": "ef0c6425b3f7c736e439fd7c5ba8885ea571c0073a5c016ba76156291d596bf0",
-    "claude-escalation": "1a884f0910ed0bb3a14e75a4182259166b184c0a18cd289924b4d289a23baa21",
     "439-attest": "f756e537d6f94727a5f1a2f876e9cf45e1191c5e5101e8def19bb52838b64ad5",
     "451-attest": "0cb2d0a3c8a558585e4291187bc57779663040ba09aad66127a3e2efae2a2bc1",
     "dev": "6fc92a1250d14c7032598f2dceb14a65413698218f29bf852253f47b69f618bd",

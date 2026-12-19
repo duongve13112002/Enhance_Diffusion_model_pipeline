@@ -29,7 +29,7 @@ thresholds:
 # Worst case 74 rows x (2 planner attempts + 1 reader call) = 222; a row that could cross the cap
 # is not started.
 max_calls: 222
-planner_attempts: 2  # must equal requirement_planner.chain local_vlm attempts
+planner_attempts: 2  # must equal requirement_planner.local_attempts
 planner_timeout_seconds: 180.0  # must equal requirement_planner.request_timeout_seconds
 reader_timeout_seconds: 30.0  # must equal reviewed_second_reader.timeout_seconds
 max_quote_characters: 64  # must equal language_fields.max_quote_characters

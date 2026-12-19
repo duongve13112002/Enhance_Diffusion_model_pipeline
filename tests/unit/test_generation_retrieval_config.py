@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from image_correction.config import (
@@ -27,6 +28,7 @@ from image_correction.config import (
 )
 from tests.support.generation_polarity import with_edit_judge, with_generation_admission
 from tests.support.tracked_configs import tracked_configs
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_auto_reference_config import _client, _references
 from tests.unit.test_generation_retrieval import (
     KNOWLEDGE,
@@ -421,6 +423,31 @@ def _payload(profile: str) -> dict[str, Any]:
     return load_runtime_settings(profile, ROOT).settings.model_dump(mode="python")
 
 
+def _with_bindings(payload: dict[str, Any]) -> dict[str, Any]:
+    """Decision 1011: bind the roles the stand-ins turn on, derived on a copy whose keys are valid.
+
+    Several tests here set a deliberately refused key file, which would stop ``bind_used_roles``
+    at that refusal; the bindings come from a copy with the key files made distinct and valid.
+    """
+
+    sibling = copy.deepcopy(payload)
+    knowledge = sibling.get("knowledge") or {}
+    principals = (knowledge.get("auto_bundle") or {}).get("principals") or {}
+    for name, entry in principals.items():
+        entry["api_key_file"] = f".secrets/{name}-bind.key" if entry["api_key_file"] else None
+    retrieval = (sibling.get("generation_pipeline") or {}).get("retrieval") or {}
+    client = retrieval.get("knowledge")
+    if client is not None:
+        client["api_key_file"] = ".secrets/generation-retrieval-bind.key"
+    references = ((sibling.get("correction") or {}).get("references") or {}).get("knowledge")
+    if references is not None:
+        references["api_key_file"] = ".secrets/correction-retrieval-bind.key"
+    bind_used_roles(sibling)
+    payload["vlm_backends"] = sibling["vlm_backends"]
+    payload["vlm_role_backends"] = sibling["vlm_role_backends"]
+    return payload
+
+
 def _off_enhancement() -> dict[str, Any]:
     """Every committed dev section except ``retrieval``: the off ``enhancement`` section
     (ENHANCE-WIRING) and the generator registry (GEN-CONFIG); every section is required."""
@@ -496,7 +523,7 @@ def _combined_payload(*, generation_key: str | None, enabled: bool = True) -> di
         | {"knowledge": client}
     } | _off_enhancement()
     # C11 e1: ``auto`` retrieval must be able to admit a keyword; labelled test-only stand-in.
-    return with_generation_admission(payload)
+    return _with_bindings(with_generation_admission(payload))
 
 
 def test_a_combined_profile_needs_the_generation_principal_key_on_its_own_service() -> None:
@@ -548,7 +575,7 @@ def _two_clients_payload(
     # C11 e1: ``auto`` retrieval must be able to admit a keyword; labelled test-only stand-in.
     # Decision 706: the edit references list no authority under ``ledger``, so they use the
     # ``vlm`` judge (dev keeps merged_vlm off) while generation keeps its listed stand-in.
-    return with_generation_admission(with_edit_judge(payload))
+    return _with_bindings(with_generation_admission(with_edit_judge(payload)))
 
 
 _SEPARATE_LISTENERS = [
@@ -765,19 +792,32 @@ def test_reference_verification_must_fit_its_vlm_connection(
     assert RuntimeSettings.model_validate(off).generation_pipeline is not None
 
 
-def test_the_verification_stage_checks_the_primary_connection_and_audit_its_role() -> None:
-    """``verification`` has no role and always calls the primary connection
-    (``vlm_selection.role_settings``); ``audit`` follows the planner role's connection."""
+def test_reference_limits_follow_the_bound_backend_independently_of_prompt_stage() -> None:
+    """A configured role's capacity follows its transport, even on the audit prompt stage."""
 
     payload = _dev_with_verification(vlm_stage="verification")
     limit = payload["generation_pipeline"]["retrieval"]["reference_verification"]["max_image_bytes"]
-    side = copy.deepcopy(payload["vision"])
+    side = yaml.safe_load(
+        (ROOT / "configs/external-qwen.example.yaml").read_text(encoding="utf-8")
+    )["vision"]
     side["max_image_bytes"] = limit - 1
     side["image_transfer"]["max_transfer_bytes"] = limit - 1  # the bound cannot exceed the budget
     payload["vlm"]["connections"] = {"side": side}
-    payload["vlm"]["providers"]["qwen-requirement-planner"]["connection"] = "side"
+    payload["vlm"]["providers"]["side"] = {
+        **payload["vlm"]["providers"]["qwen-requirement-planner"],
+        "provider_id": "side",
+        "connection": "side",
+        "endpoint_mode": "external",
+    }
+    payload["vlm_backends"]["small_reference"] = {
+        **payload["vlm_backends"]["local_vlm"],
+        "connection": "side",
+    }
+    payload["vlm_role_backends"]["reference_verifier"] = "local_vlm"
     RuntimeSettings.model_validate(copy.deepcopy(payload))
     payload["generation_pipeline"]["retrieval"]["reference_verification"]["vlm_stage"] = "audit"
+    RuntimeSettings.model_validate(copy.deepcopy(payload))
+    payload["vlm_role_backends"]["reference_verifier"] = "small_reference"
     with pytest.raises(ValidationError, match="image bytes exceed"):
         RuntimeSettings.model_validate(payload)
 

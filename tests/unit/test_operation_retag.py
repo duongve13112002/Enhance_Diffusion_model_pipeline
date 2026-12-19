@@ -105,32 +105,29 @@ def _canonical_reply(repaired: dict[str, Any]) -> Callable[[RouteCall], str]:
 
 def _providers(
     first: dict[str, Any], later: dict[str, Any], *, cap: int = 4
-) -> tuple[Any, ScriptedProvider, ScriptedProvider]:
+) -> tuple[Any, ScriptedProvider]:
     # Extra clean replies would turn the test into an unexpected success if a third call slipped in.
+    # Decision 1011: one backend; no second provider exists to take over after a refusal.
     accepted = json.dumps(_jacket("attribute"))
     qwen = ScriptedProvider(
         PlannerProviderKind.LOCAL, [json.dumps(first), json.dumps(later), accepted]
     )
-    fallback = ScriptedProvider(PlannerProviderKind.GEMINI, [accepted])
     planner = make_requirement_planner_service(
         qwen=qwen,
-        fallback=fallback,
-        fallback_enabled=True,
         include_source_image=False,
         primary_repair_attempts=0,
         max_attempts=cap,
     )
-    return planner, qwen, fallback
+    return planner, qwen
 
 
 def _standalone(raw: str, first: dict[str, Any], later: dict[str, Any], *, cap: int = 4):
-    planner, qwen, fallback = _providers(first, later, cap=cap)
+    planner, qwen = _providers(first, later, cap=cap)
     result = run(
         planner.plan(
             invocation(raw=raw, allow_cloud=True).model_copy(update={"edit_instruction": True})
         )
     )
-    assert fallback.calls == []
     return result.ledger, qwen.calls
 
 
@@ -544,11 +541,10 @@ def test_generation_and_local_merged_reevaluation_have_no_retag() -> None:
     assert outcome.ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
     local_plan = {key: value for key, value in _jacket().items() if key != "contract_version"}
     transport = TransportDouble(default=oracle({}, plan=local_plan))
-    hosted = RouteDouble(default=_canonical_reply(_jacket("attribute")))
     outcome = run(
         execute(
             transport,
-            hosted,
+            None,
             ATTR_02,
             mode="edit",
             edit_instruction=True,
@@ -557,7 +553,7 @@ def test_generation_and_local_merged_reevaluation_have_no_retag() -> None:
         )
     )
     assert transport.attempts == [PlannerAttemptKind.NORMAL]
-    assert hosted.calls == [] and outcome.failure == "operation_missing_destination"
+    assert outcome.failure == "operation_missing_destination"
 
 
 def test_generation_cannot_apply_even_a_valid_edit_retag_proof() -> None:
@@ -601,22 +597,12 @@ def test_retag_uses_existing_budget_and_fails_closed_on_window_refusal() -> None
 
 def test_existing_window_route_cannot_fall_back_after_an_operation_refusal() -> None:
     transport = outage()
-    route = RouteDouble(default=_canonical_reply(_jacket()), window=True)
+    route = RouteDouble(default=_canonical_reply(_jacket()))
     outcome = run(
         execute(transport, route, ATTR_02, mode="edit", edit_instruction=True, concepts=())
     )
-    assert len(route.calls) == 1 and not transport.attempts
+    assert not route.calls[0].repair and not transport.attempts
     assert outcome.failure == "operation_missing_destination"
-
-
-def test_first_hosted_fallback_does_not_replace_the_earlier_local_attempt() -> None:
-    local = outage()
-    route = RouteDouble(steps=(_canonical_reply(_jacket()), _canonical_reply(_jacket("attribute"))))
-    result = run(execute(local, route, ATTR_02, mode="edit", edit_instruction=True, concepts=()))
-    assert local.attempts == [PlannerAttemptKind.NORMAL]
-    assert len(route.calls) == 1 and not route.calls[0].repair
-    assert result.failure == "operation_missing_destination"
-    assert result.ledger.operation_retag is None
 
 
 def test_untrusted_repair_cannot_replace_its_own_baseline() -> None:
@@ -635,7 +621,7 @@ def test_untrusted_repair_cannot_replace_its_own_baseline() -> None:
 async def test_retag_never_dispatches_to_different_provider_or_model(mismatch: str) -> None:
     first = _jacket()
     after = _jacket("attribute")
-    planner, first_provider, _ = _providers(first, after)
+    planner, first_provider = _providers(first, after)
     ledger, analysis = _replay(ATTR_02, first)
     content = json.dumps(first)
     descriptor = first_provider.descriptor
@@ -860,7 +846,7 @@ async def test_retag_preserves_both_request_and_profile_permission(
         ),
         audit=replace(gate_input.audit, request=request, change_kind_ceiling=grants(ceiling_kinds)),
     )
-    planner, provider, _ = _providers(first, after)
+    planner, provider = _providers(first, after)
     auditor = ProposalDouble(mode="fail")
     outcome = await RequirementAuditCoordinator(planner=planner, auditor=auditor).run(gate_input)
     assert provider.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]

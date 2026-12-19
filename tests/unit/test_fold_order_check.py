@@ -1075,16 +1075,12 @@ async def test_an_invalid_check_timeout_is_refused_at_construction(bad: Any) -> 
 
 
 @pytest.mark.asyncio
-async def test_a_fallback_without_the_method_records_provider_unsupported() -> None:
-    # The primary fails its first reply (garbage), the fallback answers; the fallback cannot check.
-    primary = CheckingPlanner(["not-json"], Checker([ORDER_TEXT]))
-    fallback = ScriptedProvider(PlannerProviderKind.GEMINI, [HAT_REPLY])
-    result = await service(
-        primary, fallback=fallback, fallback_enabled=True, local_attempts=1
-    ).plan(edit_job().model_copy(update={"allow_cloud": True}))
-    last = result.ledger.planner_attempts[-1]
-    assert last.order_check is not None and last.order_check.outcome == "provider_unsupported"
-    assert has_event(result) and result.ledger.folded_fragments == ()
+async def test_a_planner_backend_without_the_method_is_refused_at_construction() -> None:
+    # Decision 1011: the one planner backend (Gemini here) cannot run the order check.
+    # The service refuses to be built on a backend that cannot run the check.
+    primary = ScriptedProvider(PlannerProviderKind.GEMINI, [HAT_REPLY])
+    with pytest.raises(ValueError, match="needs a primary planner that implements it"):
+        service(primary, local_attempts=1)
 
 
 # v4 regression graphs. The fixture states the target and its carrier by row index.

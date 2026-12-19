@@ -18,7 +18,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import hashlib
-import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -28,7 +27,6 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 import image_correction
-from image_correction.claude_requirement_provider import ClaudePlannerEscalation
 from image_correction.generation_planning import planner_evidence
 from image_correction.planner_attribution import (
     CONTEXT_DIAGNOSTICS,
@@ -61,9 +59,8 @@ from image_correction.requirement_planner import (
     RequirementPlannerService,
 )
 from tests.config_factories import make_requirement_planner_service
-from tests.unit.claude_fixtures import message
 from tests.unit.test_claude_escalation import plain, planner_service
-from tests.unit.test_haiku_escalation import MISSING_COUNT, attempt, repair_controller
+from tests.unit.test_haiku_escalation import attempt
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 
 
@@ -85,12 +82,10 @@ async def test_two_local_schema_failures_without_escalation_are_a_model_failure(
 
 
 @pytest.mark.asyncio
-async def test_opt_out_of_the_cloud_keeps_the_local_cause(tmp_path: Path) -> None:
-    controller, _, factory = repair_controller(tmp_path)
+async def test_opt_out_of_the_cloud_keeps_the_local_cause() -> None:
     qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
-    result = await planner_service(controller, qwen).plan(plain(allow_cloud=False))
+    result = await planner_service(None, qwen).plan(plain(allow_cloud=False))
     record = attribution_of(result)
-    assert factory.calls == []
     assert (record["untrusted_reason"], record["untrusted_cause"]) == (
         "local_schema_failure",
         "model",
@@ -199,13 +194,10 @@ class _SlowSecondCall(ScriptedProvider):
         return await super().complete(**kwargs)
 
 
-def _short_service(
-    qwen: ScriptedProvider, *, escalation: ClaudePlannerEscalation | None = None
-) -> RequirementPlannerService:
+def _short_service(qwen: ScriptedProvider) -> RequirementPlannerService:
     return make_requirement_planner_service(
         include_source_image=False,
         qwen=qwen,
-        escalation=escalation,
         timeout_seconds=0.5,
         cleanup_timeout_seconds=0.2,
         primary_repair_attempts=0,
@@ -232,73 +224,6 @@ async def test_a_deadline_after_a_local_attempt_keeps_that_attempts_cause(
     record = attribution_of(result)
     assert record["attempt_sequence"] == [f"local:normal:{outcome}"], record
     assert (record["untrusted_reason"], record["untrusted_cause"]) == (reason, "model"), record
-
-
-class _SlowRepair:
-    """Labelled seam double: the real Claude provider answers; its repair outlives the deadline."""
-
-    def __init__(self, real: Any) -> None:
-        self._real = real
-        self.descriptor = real.descriptor
-
-    async def complete(self, **kwargs: Any) -> PlannerProviderCompletion:
-        if kwargs["attempt"] is PlannerAttemptKind.REPAIR:
-            await asyncio.sleep(30)
-            raise AssertionError("the planner deadline must cancel this call")
-        completion: PlannerProviderCompletion = await self._real.complete(**kwargs)
-        return completion
-
-
-class _SlowRepairEscalation(ClaudePlannerEscalation):
-    def provider(self, trigger: Any) -> Any:
-        return _SlowRepair(super().provider(trigger))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("reply", "outcome", "reason", "cause"),
-    [
-        (
-            valid_payload(complete=False),
-            "incomplete_coverage",
-            # The escalation's own first blocking issue, from its attempt detail.
-            "planner_segment_not_atomic",
-            "model",
-        ),
-        # A non-atomic attribute stays the cause through the repair deadline. Keep the
-        # negative and its target atomic so the scope is safe to carry into that repair.
-        (
-            json.dumps(
-                {
-                    **json.loads(MISSING_COUNT),
-                    "requirements": [
-                        {**item, "atomic": False} if item["kind"] == "attribute" else item
-                        for item in json.loads(MISSING_COUNT)["requirements"]
-                    ],
-                }
-            ),
-            "incomplete_coverage",
-            "planner_segment_not_atomic",
-            "model",
-        ),
-    ],
-)
-async def test_a_deadline_after_an_escalation_attempt_keeps_that_attempts_cause(
-    tmp_path: Path, reply: str, outcome: str, reason: str | None, cause: str
-) -> None:
-    controller, _, factory = repair_controller(tmp_path, message(reply))
-    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
-    service = _short_service(qwen, escalation=_SlowRepairEscalation(controller))
-    result = await service.plan(plain())
-    assert len(factory.client.calls) == 1
-    assert DEADLINE_DIAGNOSTIC in {item.code for item in result.ledger.diagnostics}
-    record = attribution_of(result)
-    assert record["attempt_sequence"] == [
-        "local:normal:schema_failure",
-        "local:repair:schema_failure",
-        f"escalation:fallback:{outcome}",
-    ], record
-    assert (record["untrusted_reason"], record["untrusted_cause"]) == (reason, cause), record
 
 
 # Sweep: every attempt outcome beside the deadline and every other wrapper diagnostic.

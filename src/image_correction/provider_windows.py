@@ -62,20 +62,14 @@ EDIT_ADAPTER_ROLES: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType(
     }
 )
 
-# Protocol-bound: the provider behind each planner chain member (``PlannerChainMemberKind``). A
-# member that is not listed is refused; ``local_vlm`` is the local-family OpenAI-compatible server.
-PLANNER_MEMBER_PROVIDERS: Final[Mapping[str, str]] = MappingProxyType(
-    {
-        "local_vlm": PROVIDER_LOCAL,
-        "claude": PROVIDER_CLAUDE,
-        "claude_escalation": PROVIDER_CLAUDE,
-    }
-)
+# Protocol-bound: the planner backend providers this gate understands (decision 1011). A provider
+# that is not listed is refused; ``local`` is the local-family OpenAI-compatible server.
+PLANNER_BACKEND_PROVIDERS: Final = frozenset({PROVIDER_LOCAL, PROVIDER_CLAUDE})
 
-# Safety-bound: planner chain members that call a metered provider outside every call window (the
-# legacy Gemini Flash-Lite planner has its own ledger, no window and no pinned job list). They are
-# refused BY SURFACE, whatever a ``gemini_vlm`` window grants: the ``gemini`` provider id of that
-# window is a different surface (decision 526, pre-mortem P0-1).
+# Safety-bound: planner backend providers (the members of the name) that call a metered provider
+# outside every call window (the legacy Gemini Flash-Lite planner has its own ledger, no window and
+# no pinned job list). They are refused BY SURFACE, whatever a ``gemini_vlm`` window grants: the
+# ``gemini`` provider id of that window is a different surface (decision 526, pre-mortem P0-1).
 LEGACY_UNMETERED_PLANNER_MEMBERS: Final = frozenset({"gemini"})
 
 # Protocol-bound data boundaries of an editor route that never reach a third-party hosted service.
@@ -211,18 +205,16 @@ def _surface_reason(settings: Any) -> str | None:
             return REASON_SURFACE
     planner = getattr(settings, "requirement_planner", None)
     if planner is not None:
-        if _enabled(planner.gemini_fallback):
+        # Decision 1011: the one planner backend; there is no chain and no fallback member.
+        provider_id = planner.planner_provider_id
+        if provider_id in LEGACY_UNMETERED_PLANNER_MEMBERS:
             return REASON_PROVIDER_UNSUPPORTED
-        for entry in planner.chain:
-            if entry.member in LEGACY_UNMETERED_PLANNER_MEMBERS:
-                return REASON_PROVIDER_UNSUPPORTED
-            provider_id = PLANNER_MEMBER_PROVIDERS.get(entry.member)
-            if provider_id is None:
-                return REASON_SURFACE
-            if provider_id != PROVIDER_LOCAL:
-                reason = _hosted_provider_reason(settings, provider_id, EDIT_ROLE_PLANNER)
-                if reason is not None:
-                    return reason
+        if provider_id not in PLANNER_BACKEND_PROVIDERS:
+            return REASON_SURFACE
+        if provider_id != PROVIDER_LOCAL:
+            reason = _hosted_provider_reason(settings, provider_id, EDIT_ROLE_PLANNER)
+            if reason is not None:
+                return reason
     # The verifier is the local deployment or a provider with a verifier rule whose window grants
     # the edit verifier (decision 429 for the Claude arm); no other id.
     verifier_id = settings.verification.provider_id
@@ -266,7 +258,7 @@ __all__ = [
     "EDIT_ROLE_VERIFIER",
     "EDIT_ROUTE_BOUNDARIES",
     "LEGACY_UNMETERED_PLANNER_MEMBERS",
-    "PLANNER_MEMBER_PROVIDERS",
+    "PLANNER_BACKEND_PROVIDERS",
     "REASON_MERGED_STEP_OFF",
     "REASON_NO_WINDOW",
     "REASON_POLICY_OFF",

@@ -108,6 +108,25 @@ JUDGE_READER_FORK_LEAVES: dict[tuple[str, ...], Any] = {
 }
 
 
+def bind_judge_readers(payload: dict[str, Any]) -> dict[str, Any]:
+    """Bind every judge reader of ``language_fields`` to the profile's local backend (in place).
+
+    Decision 1011: a role that is used must name one backend, so a test that turns a reader to
+    ``judge`` on a dumped profile also binds that role. The committed profiles bind none because
+    they keep every reader ``off``; the readers here are local ones (``provider_id: local``).
+    """
+
+    fields = payload["requirement_planner"]["language_fields"]
+    bindings = payload["vlm_role_backends"]
+    for role in ("reviewed_second_reader", "image_reader", "model_text_reader"):
+        reader = fields.get(role)
+        if isinstance(reader, dict) and reader.get("mode") == "judge":
+            bindings[role] = "local_vlm"
+        else:
+            bindings.pop(role, None)
+    return payload
+
+
 def _leaves(value: Any, path: tuple[str, ...] = ()) -> dict[tuple[str, ...], Any]:
     if isinstance(value, dict):
         out: dict[tuple[str, ...], Any] = {}
@@ -140,10 +159,15 @@ def judge_reader_fork_variant_test_only(resolved: Any, project_root: Any) -> Any
         if path[-1] not in node and not path[-1].startswith("mixed_span_repair_"):
             raise KeyError("test-only fork variant: missing leaf " + ".".join(path))
         node[path[-1]] = value
+    bind_judge_readers(payload)
     varied = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
     old, new = _leaves(before), _leaves(varied.settings.model_dump(mode="python"))
     changed = {path for path in old.keys() | new.keys() if old.get(path) != new.get(path)}
-    if not changed or not changed <= set(JUDGE_READER_FORK_LEAVES):
+    # The role binding of the judged reader is the one other leaf (decision 1011).
+    allowed = set(JUDGE_READER_FORK_LEAVES) | {
+        path for path in changed if path[0] == "vlm_role_backends"
+    }
+    if not changed or not changed <= allowed:
         raise ValueError(f"test-only fork variant changed other leaves: {sorted(changed)}")
     expected = fixture_store_policy()
     for index in (False, True):

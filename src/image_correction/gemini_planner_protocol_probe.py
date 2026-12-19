@@ -58,9 +58,9 @@ def _validate_profile(
     if (
         settings.profile != "r1_gemini_planner_e2e"
         or planner is None
-        or not planner.gemini_fallback.enabled
+        or planner.gemini_planner is None
         or planner.gemini_planner_logical_call_limit != 9
-        or planner.gemini_fallback.transport_retries != 0
+        or planner.gemini_planner.transport_retries != 0
         or not settings.policy.allow_cloud
         or editor is None
         or not editor.enabled
@@ -74,7 +74,7 @@ def _validate_profile(
     # The model is the profile's value, accepted only if the profile approves it and the project
     # reviewed it as a text model (a refusal names the model, never a hard-wired id).
     require_reviewed_gemini_model(
-        planner.gemini_fallback.model,
+        planner.gemini_planner.model,
         approved=settings.gemini.approved_models if settings.gemini is not None else (),
         kind=GeminiModelKind.TEXT,
         what="minimal Gemini probe model",
@@ -82,8 +82,8 @@ def _validate_profile(
     return (
         editor.api_key_file,
         planner.request_timeout_seconds,
-        planner.gemini_fallback.trust_env,
-        planner.gemini_fallback.model,
+        planner.gemini_planner.trust_env,
+        planner.gemini_planner.model,
     )
 
 

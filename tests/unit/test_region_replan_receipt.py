@@ -1,44 +1,43 @@
 """Receipt authorization of a re-planned bundle with the real ``QwenAuditService`` receipts.
 
 The receipts and their reply artifacts are written by the real service (the labelled scripted
-transport of ``test_observation_audit`` stands in for the model only). The resolved settings are
-a labelled minimal double: the checks read the response-size bound, the project paths and the
-configured planner model. An accepted re-plan's receipt lives in ``vlm/replan-region-NN`` and is
+transport of ``test_observation_audit`` stands in for the model only). The real dev profile is
+resolved against the test project so the audit identity and response-size bound are checked.
+An accepted re-plan's receipt lives in ``vlm/replan-region-NN`` and is
 accepted only for a bundle whose evidence ends in an ``in_region`` attempt NN.
 """
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from image_correction import vlm_selection
 from image_correction.audit_service import QwenAuditExecutionReceipt
+from image_correction.config import (
+    ResolvedRuntimeSettings,
+    RuntimeSettings,
+    resolve_runtime_settings,
+)
 from image_correction.correction_review_operator import (
     OperatorReviewError,
     _verify_planner_receipt,
     _verify_qwen_live_receipt,
 )
-from image_correction.paths import ProjectPaths
 from image_correction.region_replan import RegionReplanAttempt, RegionReplanEvidence
+from tests.unit.claude_fixtures import ROOT, paths
 from tests.unit.region_replan_fixtures import MASK_SHA, digest
 from tests.unit.test_region_replan_audit import _audited, _edit, _hint
+from tests.unit.test_vlm_selection import payload
 
-MODEL = "qwen35-2b"
 
-
-def _resolved(root: Path) -> Any:
-    vision = SimpleNamespace(max_response_bytes=1_000_000)
-    return SimpleNamespace(
-        settings=SimpleNamespace(
-            require_vision=lambda: vision,
-            requirement_planner=SimpleNamespace(audit_provider_id="local"),
-        ),
-        project_paths=ProjectPaths(root),
-    )
+def _resolved(root: Path) -> ResolvedRuntimeSettings:
+    paths(root)
+    shutil.copytree(ROOT / "prompts", root / "prompts")
+    return resolve_runtime_settings(RuntimeSettings.model_validate(payload()), root)
 
 
 def _evidence(*outcomes: str) -> RegionReplanEvidence:
@@ -65,7 +64,7 @@ def _evidence(*outcomes: str) -> RegionReplanEvidence:
 
 
 class _Receipts:
-    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, root: Path) -> None:
         service, invocation, first, _ = _audited(root, [_edit("meadow"), _edit("pond")])
         self.first = first.qwen_live_receipt
         self.replans = {
@@ -81,10 +80,6 @@ class _Receipts:
         assert self.first is not None and all(item is not None for item in self.replans.values())
         self.resolved = _resolved(root)
         self.output_dir = invocation.request.output_dir
-        # The audit stage reads the configured local identity through ``vlm_selection``.
-        monkeypatch.setattr(
-            vlm_selection, "configured_planner_identity", lambda _r: ("planner", MODEL)
-        )
 
     def verify(self, receipt: QwenAuditExecutionReceipt | None, evidence: Any) -> None:
         bundle = SimpleNamespace(
@@ -94,8 +89,8 @@ class _Receipts:
 
 
 @pytest.fixture
-def receipts(project_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> _Receipts:
-    return _Receipts(project_tmp, monkeypatch)
+def receipts(project_tmp: Path) -> _Receipts:
+    return _Receipts(project_tmp)
 
 
 def test_the_replan_receipts_live_in_their_own_directories(receipts: _Receipts) -> None:

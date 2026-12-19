@@ -60,6 +60,7 @@ from image_correction.generation_reference_verification import (
 from image_correction.qwen_client import InlineImageAttachment
 from tests.config_factories import generation_acceptance_payload, generation_identity_judge_payload
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
     generation_candidate,
@@ -189,7 +190,8 @@ def runtime_raw(
 
 
 def load(raw: dict[str, Any]) -> RuntimeSettings:
-    return RuntimeSettings.model_validate(raw)
+    # Decision 1011: each used role binds the one backend its fields name.
+    return RuntimeSettings.model_validate(bind_used_roles(raw))
 
 
 def test_the_committed_overlay_loads_with_a_local_identity_judge() -> None:

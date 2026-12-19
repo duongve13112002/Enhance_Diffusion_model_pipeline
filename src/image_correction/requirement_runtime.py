@@ -48,12 +48,8 @@ from image_correction.claude_call_ledger import (
 )
 from image_correction.claude_client import ClaudeClientFactory, ClaudeStageClient
 from image_correction.claude_escalation import ClaudeEscalationController
-from image_correction.claude_merged_escalation import ClaudeMergedEscalation
 from image_correction.claude_merged_primary import ClaudeMergedPrimary
-from image_correction.claude_requirement_provider import (
-    ClaudePlannerEscalation,
-    ClaudeRequirementPlannerProvider,
-)
+from image_correction.claude_requirement_provider import ClaudeRequirementPlannerProvider
 from image_correction.claude_runtime import NamedEditStageClient, claude_stage_client_from_settings
 from image_correction.claude_settings import ArmLimits
 from image_correction.config import (
@@ -141,6 +137,12 @@ from image_correction.requirement_planner import (
 )
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import SecretLoader
+from image_correction.vlm_backends import (
+    bound_backend,
+    local_backend_override,
+    planner_writer_role,
+    role_readings,
+)
 from image_correction.vlm_prompts import VlmPromptRenderer
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
 from image_correction.vlm_runtime import VlmStageRole
@@ -173,12 +175,15 @@ class RequirementAuditRuntime:
     image_reader: NegationJudgeCallable | None = field(repr=False, default=None)
     model_text_reader: ModelTextReader | None = field(repr=False, default=None)
     # The evidence of each reader (``reader_judges.reader_identity_record``: provider, model, the
-    # relation to the planner chain, ``same_model``); None while that reader is off.
+    # relation to the intent ledger's author, ``same_model``); None while that reader is off.
     second_reader_identity: dict[str, Any] | None = field(repr=False, default=None)
     image_reader_identity: dict[str, Any] | None = field(repr=False, default=None)
     count_reader_capture: CountReaderFailureCapture | None = field(repr=False, default=None)
     _managed_clients: ManagedQwenClientPool | None = field(repr=False, default=None)
     _async_managed_clients: AsyncManagedQwenClientPool | None = field(repr=False, default=None)
+    _async_merged_managed_clients: AsyncManagedQwenClientPool | None = field(
+        repr=False, default=None
+    )
     _closed: bool = field(init=False, repr=False, default=False)
     _close_lock: Lock = field(init=False, repr=False, default_factory=Lock)
 
@@ -216,6 +221,8 @@ class RequirementAuditRuntime:
 
         if self._async_managed_clients is not None:
             await self._async_managed_clients.drain_cleanup()
+        if self._async_merged_managed_clients is not None:
+            await self._async_merged_managed_clients.drain_cleanup()
         await run_non_abandonable_thread(self.close)
 
     def cancel(self, request_id: str) -> None:
@@ -249,7 +256,7 @@ def gemini_call_ledger_from_runtime(resolved: ResolvedRuntimeSettings) -> Gemini
         sqlite_policy=planner.sqlite_policy,
         image_edit_limit=image_edit_limit,
         planner_limit=ledger_ceiling(planner.gemini_planner_logical_call_limit),
-        allow_inactive_planner_history=not planner.gemini_fallback.enabled,
+        allow_inactive_planner_history=planner.planner_provider_id != PROVIDER_GEMINI,
         busy_timeout_ms=planner.gemini_ledger_busy_timeout_ms,
     )
 
@@ -290,7 +297,7 @@ def requirement_audit_runtime_from_settings(
 
     if not isinstance(resolved, ResolvedRuntimeSettings):
         raise TypeError("resolved settings are invalid")
-    from image_correction.vlm_selection import role_settings
+    from image_correction.vlm_selection import connection_payload, identity_digest, role_settings
 
     settings = resolved.settings
     planner_settings = settings.requirement_planner
@@ -300,32 +307,35 @@ def requirement_audit_runtime_from_settings(
         raise ValueError("requirement planning is disabled")
     merged_on = settings.merged_vlm is not None and settings.merged_vlm.mode == "on"
     if merged_on:
-        require_merged_inputs(planner_settings.chain_kinds, merged_target, "edit")
-    # Decision 322: the planner fallback executes one reserved logical call, so a larger
+        require_merged_inputs(planner_settings.planner_provider_id, merged_target, "edit")
+    # Decision 322: a cloud planner backend executes one reserved logical call, so a larger
     # configured count is refused before any effect (one-shot runs skip the correction service).
     if settings.correction is not None:
         require_supported_cloud_logical_calls(
             "fallback planner", settings.correction.cloud_budget.max_planner_logical_calls
         )
-    resolved = role_settings(resolved, "planner")
+    source_resolved = resolved
+    planner_override = local_backend_override(settings, "edit_planner", "planner")
+    planner_role_kwargs: dict[str, Any] = (
+        {} if planner_override is None else {"backend_role": planner_override}
+    )
+    resolved = role_settings(resolved, "planner", **planner_role_kwargs)
     settings = resolved.settings
     vision = settings.require_vision()
 
     managed_clients: ManagedQwenClientPool | None = None
     async_managed_clients: AsyncManagedQwenClientPool | None = None
+    async_merged_managed_clients: AsyncManagedQwenClientPool | None = None
     client_context: ClientContextFactory
     planner_client_context: AsyncClientContextFactory
-    if qwen_client_context is not None:
-        client_context = qwen_client_context
-    elif vision.deployment_mode == "managed_local":
+    client_context = qwen_client_context or _external_qwen_client_context_factory(source_resolved)
+    if qwen_client_context is None and vision.deployment_mode == "managed_local":
         managed_clients = managed_qwen_client_pool_from_settings(
             resolved,
             pool=managed_pool,
             client_context_builder=managed_client_context_builder,
+            **planner_role_kwargs,
         )
-        client_context = managed_clients.lease_factory("audit")
-    else:
-        client_context = _external_qwen_client_context_factory(resolved)
 
     if qwen_planner_client_context is not None:
         planner_client_context = qwen_planner_client_context
@@ -336,12 +346,14 @@ def requirement_audit_runtime_from_settings(
                 resolved,
                 pool=managed_pool,
                 client_context_builder=managed_client_context_builder,
+                **planner_role_kwargs,
             )
         async_managed_clients = async_managed_qwen_client_pool_from_settings(
             resolved,
             pool=managed_clients.pool,
             stage="planner",
             client_context_builder=async_managed_client_context_builder,
+            **planner_role_kwargs,
         )
         planner_client_context = async_managed_clients.lease
         if (
@@ -351,66 +363,106 @@ def requirement_audit_runtime_from_settings(
             raise ValueError("planner cleanup timeout cannot cover managed Qwen teardown")
         cleanup_reserve_seconds = planner_settings.cleanup_timeout_seconds
     else:
-        planner_client_context = _external_async_qwen_client_context_factory(resolved)
+        planner_client_context = _external_async_qwen_client_context_factory(
+            resolved, **planner_role_kwargs
+        )
         cleanup_reserve_seconds = planner_settings.cleanup_timeout_seconds
 
+    if managed_clients is None and qwen_client_context is None:
+        # The planner may be external while a different role selects the one managed backend.
+        # Build one inert shared pool for that connection, never one per request or per role.
+        source = source_resolved.settings
+        targets = (
+            (role, index if not reading.shared else None)
+            for role, reading in role_readings(source).items()
+            for index in range(1 if reading.shared else len(reading.members))
+        )
+        for role, index in targets:
+            backend = bound_backend(source, role, member_index=index)
+            if backend is None or backend.provider != PROVIDER_LOCAL:
+                continue
+            connection = backend.connection
+            if connection == "vision":
+                managed_role = source.require_vision().deployment_mode == "managed_local"
+            else:
+                assert connection is not None and source.vlm is not None
+                managed_role = (
+                    source.vlm.connections[connection]["deployment_mode"] == "managed_local"
+                )
+            if managed_role:
+                managed_clients = managed_qwen_client_pool_from_settings(
+                    source_resolved,
+                    pool=managed_pool,
+                    client_context_builder=managed_client_context_builder,
+                    backend_role=role,
+                    member_index=index,
+                )
+                break
+
+    if qwen_client_context is None:
+
+        def legacy_audit_context() -> AbstractContextManager[QwenClient]:
+            audit_stage = role_settings(source_resolved, "audit").settings.require_vision()
+            if audit_stage.deployment_mode == "managed_local":
+                if managed_clients is None or managed_clients.connection_digest != identity_digest(
+                    connection_payload(audit_stage)
+                ):
+                    raise ValueError("managed audit stage needs its configured backend pool")
+                return managed_clients.lease_factory("audit")()
+            return _external_qwen_client_context_factory(source_resolved)()
+
+        client_context = legacy_audit_context
+
     qwen = QwenRequirementPlannerProvider(
-        descriptor=_qwen_descriptor(resolved),
+        descriptor=_qwen_descriptor(resolved, backend_role=planner_override),
         client_context=planner_client_context,
         request_timeout_seconds=vision.request_timeout_seconds,
         cleanup_reserve_seconds=cleanup_reserve_seconds,
     )
     named_edit = getattr(settings, "named_edit_verification", None) is not None
     ledger = None if named_edit else gemini_call_ledger_from_runtime(resolved)
-    fallback: PlannerProvider | None = None
-    chain = planner_settings.chain_kinds
-    gemini_position: GeminiPlannerPosition = "primary" if chain[0] == "gemini" else "fallback"
-    gemini_provider: PlannerProvider | None = None
-    if "gemini" in chain:
+    # Decision 1011: exactly one planner backend is composed (the profile's binding); the others are
+    # never instantiated, so no model loads and no client is built, and a failure of this one ends
+    # in a planner error, never in another provider.
+    planner_provider = planner_settings.planner_provider_id
+    primary: PlannerProvider = qwen
+    primary_repair_attempts = 0
+    primary_fresh_attempts = 0
+    if planner_provider == PROVIDER_GEMINI:
+        gemini_planner = planner_settings.gemini_planner
         if ledger is None:
             raise ValueError("named edit does not grant a Gemini planner")
         gemini_settings = settings.editor.gemini
         if gemini_settings is None:
-            raise ValueError("Gemini fallback requires configured editor credentials")
-        gemini_provider = GeminiLedgerPlannerProvider(
+            raise ValueError("a Gemini planner backend requires configured editor credentials")
+        assert gemini_planner is not None
+        gemini_position: GeminiPlannerPosition = "primary"
+        primary = GeminiLedgerPlannerProvider(
             position=gemini_position,
             provider=GeminiFlashLitePlannerProvider(
                 GeminiFlashLitePlannerSettings(
-                    model_id=planner_settings.gemini_fallback.model,
+                    model_id=gemini_planner.model,
                     secret_path=_secret_path(gemini_settings.api_key_file),
                     timeout_seconds=planner_settings.request_timeout_seconds,
                     max_response_bytes=planner_settings.max_response_bytes,
-                    sampling_temperature=planner_settings.gemini_fallback.sampling_temperature,
-                    response_format_mode=planner_settings.gemini_fallback.response_format_mode,
-                    max_output_tokens=planner_settings.gemini_fallback.max_output_tokens,
-                    trust_env=planner_settings.gemini_fallback.trust_env,
+                    sampling_temperature=gemini_planner.sampling_temperature,
+                    response_format_mode=gemini_planner.response_format_mode,
+                    max_output_tokens=gemini_planner.max_output_tokens,
+                    trust_env=gemini_planner.trust_env,
                 ),
                 secret_loader or SecretLoader(resolved.project_paths),
-                _gemini_descriptor(planner_settings.gemini_fallback.model),
+                _gemini_descriptor(gemini_planner.model),
                 position=gemini_position,
                 client_factory=gemini_client_factory,
             ),
             call_ledger=ledger,
-            max_safe_transport_attempts=1 + planner_settings.gemini_fallback.transport_retries,
+            max_safe_transport_attempts=1 + gemini_planner.transport_retries,
             timeout_seconds=planner_settings.request_timeout_seconds,
         )
+        primary_repair_attempts = gemini_planner.repair_attempts
     claude_settings = getattr(settings, "claude", None)
     claude_ledger = None
     claude_client: ClaudeStageClient | None = None
-    primary: PlannerProvider = qwen
-    primary_fresh_attempts = 0
-    planner_escalation: ClaudePlannerEscalation | None = None
-    # The chain is the only order source; the profile validator keeps it equal to the
-    # Claude switches, so the branches below only build what the chain names.
-    if chain[0] == "gemini":
-        assert gemini_provider is not None
-        primary = gemini_provider
-        primary_repair_attempts = planner_settings.gemini_fallback.repair_attempts
-        fallback = qwen if "local_vlm" in chain else None
-    else:
-        primary_repair_attempts = 0
-        fallback = gemini_provider
-    fallback_enabled = fallback is not None
     transfer_window_check = None if named_edit else store_transfer_window_check(resolved)
     if claude_settings is not None and claude_settings.enabled:
         if transfer_window_check is not None:
@@ -430,32 +482,33 @@ def requirement_audit_runtime_from_settings(
                 client_factory=claude_client_factory,
                 secret_loader=secret_loader,
             )
-        if claude_settings.roles.planner_primary.enabled:
+        if planner_provider == PROVIDER_CLAUDE:
             primary = ClaudeRequirementPlannerProvider(claude_client)
             primary_repair_attempts = claude_settings.roles.planner_primary.repair_attempts
             primary_fresh_attempts = (
                 claude_settings.roles.planner_primary.max_fresh_attempts_after_unusable_reply
             )
-        elif claude_settings.roles.planner_fallback.enabled:
-            fallback = ClaudeRequirementPlannerProvider(claude_client)
-            fallback_enabled = True
-        if claude_settings.escalation.allows("planner"):
-            # Decision 236; the profile validator already refused any other fallback.
-            if claude_ledger is None:
-                raise ValueError("named edit does not grant planner escalation")
-            planner_escalation = ClaudePlannerEscalation(
-                ClaudeEscalationController(
-                    claude_client, claude_ledger, allow_cloud=settings.policy.allow_cloud
-                )
-            )
+    if planner_provider == PROVIDER_CLAUDE and not isinstance(
+        primary, ClaudeRequirementPlannerProvider
+    ):
+        raise ValueError("a Claude planner backend requires the enabled claude block")
     # T-FOLD-RISKS (decision 562): ``off`` composes no second key at all (flag-only fold).
     fold_check = planner_settings.edit_fold_check
     language_fields = planner_settings.language_fields
     # T-LANG-MODEL-FIRST: a listed identity is proven by its pinned report before anything starts;
     # a stale or substituted report refuses the profile. The stage and the reviewed fork read the
-    # same list from the settings they already hold. A local report must name the weights the
-    # active vision runtime pins, and a Gemini report the client pin this runtime enforces.
+    # same list from the settings they already hold. A local report must name the weights of
+    # the actual ledger writer, including an independently bound merged backend. A Gemini
+    # report must name the client pin this runtime enforces.
+    author_role = planner_writer_role(source_resolved.settings)
+    author = bound_backend(source_resolved.settings, author_role)
     active = resolved.settings.vision
+    if author is not None:
+        active = (
+            source_resolved.settings.local_verifier_vision(author_role)
+            if author.provider == PROVIDER_LOCAL
+            else None
+        )
     verify_authority_entries(
         [
             (item.provider_id, item.model, item.report_path, item.report_sha256)
@@ -468,19 +521,17 @@ def requirement_audit_runtime_from_settings(
     order_check_timeout = fold_check.timeout_seconds if fold_check.mode == "cross_check" else None
     planner = RequirementPlannerService(
         primary=primary,
-        fallback=fallback,
-        fallback_enabled=fallback_enabled,
         max_concurrency=planner_settings.max_concurrent_requests,
         max_queue_size=planner_settings.max_queue_depth,
         timeout_seconds=planner_settings.request_timeout_seconds,
         cleanup_timeout_seconds=planner_settings.cleanup_timeout_seconds,
         max_response_bytes=planner_settings.max_response_bytes,
         include_source_image=planner_settings.include_source_image,
-        escalation=planner_escalation,
         primary_repair_attempts=primary_repair_attempts,
         primary_fresh_attempts=primary_fresh_attempts,
-        # Protocol-bound floor: without a local member the value is never read.
-        local_attempts=max(1, planner_settings.local_attempts),
+        # Protocol-bound floor: a cloud planner backend has no local attempts; the value is never
+        # read there.
+        local_attempts=planner_settings.local_attempts or 1,
         max_attempts=planner_settings.max_attempts,
         failure_capture=planner_failure_capture_from_settings(
             resolved.project_paths, planner_settings, resolved.settings.capture_neighbours()
@@ -498,11 +549,50 @@ def requirement_audit_runtime_from_settings(
     if merged_on:
         assert settings.merged_vlm is not None
         assert merged_target is not None
+        merged_override = local_backend_override(settings, "merged_vlm", "planner")
+        merged_binding = bound_backend(settings, "merged_vlm")
+        merged_local = merged_binding is not None and merged_binding.provider == PROVIDER_LOCAL
+        merged_resolved = role_settings(source_resolved, "planner", backend_role=merged_override)
+        merged_vision = merged_resolved.settings.require_vision()
+        merged_context = planner_client_context
+        if (merged_override is not None or planner_override is not None) and (
+            merged_transport is None or (merged_local and order_check_timeout is not None)
+        ):
+            if merged_vision.deployment_mode == "managed_local":
+                if managed_clients is None:
+                    raise ValueError("managed merged VLM needs its configured backend pool")
+                if managed_clients.connection_digest != identity_digest(
+                    connection_payload(merged_vision)
+                ):
+                    raise ValueError("managed merged VLM needs its configured backend pool")
+                async_merged_managed_clients = async_managed_qwen_client_pool_from_settings(
+                    merged_resolved,
+                    pool=managed_clients.pool,
+                    stage="planner",
+                    client_context_builder=async_managed_client_context_builder,
+                    backend_role=merged_override,
+                )
+                if async_merged_managed_clients.cleanup_reserve_seconds >= cleanup_reserve_seconds:
+                    raise ValueError("merged cleanup timeout cannot cover managed Qwen teardown")
+                merged_context = async_merged_managed_clients.lease
+            else:
+                merged_context = _external_async_qwen_client_context_factory(
+                    source_resolved, backend_role=merged_override
+                )
+        merged_descriptor = _qwen_descriptor(source_resolved, backend_role=merged_override)
+        fold_provider = qwen
+        if merged_local and order_check_timeout is not None:
+            fold_provider = QwenRequirementPlannerProvider(
+                descriptor=merged_descriptor,
+                client_context=merged_context,
+                request_timeout_seconds=merged_vision.request_timeout_seconds,
+                cleanup_reserve_seconds=cleanup_reserve_seconds,
+            )
         merged_service = MergedVlmService(
             transport=merged_transport
             or QwenMergedTransport(
-                descriptor=_qwen_descriptor(resolved),
-                client_context=planner_client_context,
+                descriptor=merged_descriptor,
+                client_context=merged_context,
                 request_timeout_seconds=settings.merged_vlm.local_timeout_seconds,
             ),
             settings=settings.merged_vlm,
@@ -512,8 +602,7 @@ def requirement_audit_runtime_from_settings(
             failure_capture=planner_failure_capture_from_settings(
                 resolved.project_paths, planner_settings, resolved.settings.capture_neighbours()
             ),
-            # Decision 236 for the merged role; the profile validator requires the key, the cloud
-            # policy and mode "on", and refuses the planner roles beside it.
+            # These are the merged role's own metered primary grants (decision 1011).
             escalation=_merged_claude_route(
                 resolved, claude_client=claude_client, claude_ledger=claude_ledger
             )
@@ -521,7 +610,7 @@ def requirement_audit_runtime_from_settings(
             order_check=(
                 None
                 if order_check_timeout is None
-                else MergedOrderCheck(provider=qwen, timeout_seconds=order_check_timeout)
+                else MergedOrderCheck(provider=fold_provider, timeout_seconds=order_check_timeout)
             ),
         )
         merged_step = MergedEditPlanner(
@@ -536,6 +625,7 @@ def requirement_audit_runtime_from_settings(
     audit_provider = planner_settings.audit_provider_id
     audit_client_context: Callable[[], AbstractContextManager[Any]] = client_context
     audit_model_id: str | None = None
+    audit_override: str | None = None
     if audit_provider == PROVIDER_CLAUDE:
         if claude_settings is None or (not named_edit and claude_ledger is None):
             raise ValueError("the Claude audit requires the enabled claude block")
@@ -556,12 +646,27 @@ def requirement_audit_runtime_from_settings(
         audit_model_id = gemini_block.model
     elif audit_provider != PROVIDER_LOCAL:
         raise ValueError("the audit provider is unsupported")
+    else:
+        audit_override = local_backend_override(settings, "audit", "audit")
+        if audit_override is not None:
+            audit_selected = role_settings(resolved, "audit", backend_role=audit_override)
+            if audit_selected.settings.require_vision().deployment_mode == "managed_local":
+                if managed_clients is None:
+                    raise ValueError("managed audit needs its configured backend pool")
+                audit_client_context = managed_clients.lease_factory(
+                    "audit", backend_role=audit_override
+                )
+            else:
+                audit_client_context = _external_stage_context_factory(
+                    resolved, "audit", backend_role=audit_override
+                )
     auditor = QwenAuditService(
         paths=resolved.project_paths,
         renderer=VlmPromptRenderer(resolved.project_paths.root),
         client_context=audit_client_context,
         provider_id=audit_provider,
         configured_model_id=audit_model_id,
+        backend=bound_backend(source_resolved.settings, "audit"),
         failure_capture=audit_reply_capture_from_settings(
             resolved.project_paths, planner_settings, resolved.settings.capture_neighbours()
         ),
@@ -599,9 +704,10 @@ def requirement_audit_runtime_from_settings(
         or language_fields_block.image_reader.mode == "judge"
         or language_fields_block.model_text_reader.mode == "judge"
     ):
-        # Decision 589: the readers' models come from the profile. The planner's identities come
-        # from the same configured chain, so the relation is derived, never assumed.
-        local_identity = ReaderIdentity(PROVIDER_LOCAL, _qwen_descriptor(resolved).model_id)
+        # Decision 589: compare each reader against the selected standalone or merged writer.
+        local_identity = ReaderIdentity(
+            PROVIDER_LOCAL, _qwen_descriptor(resolved, backend_role=planner_override).model_id
+        )
         claude_identity = (
             ReaderIdentity(PROVIDER_CLAUDE, claude_settings.model_id)
             if claude_settings is not None and claude_settings.enabled
@@ -613,18 +719,27 @@ def requirement_audit_runtime_from_settings(
             if gemini_block_settings is not None and gemini_block_settings.enabled
             else None
         )
-        planners = planner_identities(
-            chain, local=local_identity, claude=claude_identity, gemini=gemini_identity
+        writer = bound_backend(settings, planner_writer_role(settings))
+        planners = (
+            (ReaderIdentity(writer.provider, writer.model_id),)
+            if writer is not None
+            else planner_identities(
+                planner_provider,
+                local=local_identity,
+                claude=claude_identity,
+                gemini=gemini_identity,
+            )
         )
         reader_stages = reader_stage_clients(
-            resolved,
+            source_resolved,
             planner_context=client_context,
             managed_clients=managed_clients,
             context_injected=qwen_client_context is not None,
         )
-        if audit_provider == PROVIDER_LOCAL:
+        if audit_provider == PROVIDER_LOCAL and audit_override is None:
+            assert settings.vlm is not None
             reader_stages["audit"] = ReaderStageClient(
-                PROVIDER_LOCAL, local_identity.model_id, audit_client_context
+                PROVIDER_LOCAL, settings.vlm.descriptor("audit").model_id, audit_client_context
             )
         # A cloud reader is chosen by its own ``provider_id`` (not by the audit provider) and reads
         # through a client of that provider's ``reader`` role or stage (its own ledger window,
@@ -687,7 +802,13 @@ def requirement_audit_runtime_from_settings(
         second_reader, second_reader_identity = reader_from_settings(
             "reviewed_second_reader",
             language_fields_block.reviewed_second_reader,
-            stage_clients=reader_stages,
+            stage_clients=role_reader_stages(
+                resolved,
+                language_fields_block.reviewed_second_reader,
+                "reviewed_second_reader",
+                reader_stages,
+                managed_clients,
+            ),
             cloud_clients=reader_clients("reviewed_second_reader"),
             planners=planners,
             profile_allow_cloud=settings.policy.allow_cloud is True,
@@ -695,14 +816,26 @@ def requirement_audit_runtime_from_settings(
         image_reader, image_reader_identity = reader_from_settings(
             "image_reader",
             language_fields_block.image_reader,
-            stage_clients=reader_stages,
+            stage_clients=role_reader_stages(
+                resolved,
+                language_fields_block.image_reader,
+                "image_reader",
+                reader_stages,
+                managed_clients,
+            ),
             cloud_clients=reader_clients("image_reader"),
             planners=planners,
             profile_allow_cloud=settings.policy.allow_cloud is True,
         )
         model_text_reader = model_text_reader_from_clients(
             language_fields_block.model_text_reader,
-            stage_clients=reader_stages,
+            stage_clients=role_reader_stages(
+                resolved,
+                language_fields_block.model_text_reader,
+                "model_text_reader",
+                reader_stages,
+                managed_clients,
+            ),
             cloud_clients=reader_clients("model_text_reader"),
             profile_allow_cloud=settings.policy.allow_cloud is True,
             max_envelope_bytes=planner_settings.max_response_bytes,
@@ -719,7 +852,7 @@ def requirement_audit_runtime_from_settings(
             region_replan=region_replan,
             rewrite_fit_check=rewrite_fit_check,
             auto_references=auto_reference_stage_from_settings(
-                resolved,
+                source_resolved,
                 planner_settings=planner_settings,
                 client_context=client_context,
                 client_factory=auto_reference_client_factory,
@@ -732,7 +865,7 @@ def requirement_audit_runtime_from_settings(
                 second_reader_identity=second_reader_identity,
                 selector_managed_clients=managed_clients,
                 span_splitter=edit_span_splitter(
-                    resolved,
+                    source_resolved,
                     planner_settings,
                     planner_context=client_context,
                     managed_clients=managed_clients,
@@ -764,6 +897,7 @@ def requirement_audit_runtime_from_settings(
         count_reader_capture=count_reader_capture,
         _managed_clients=managed_clients,
         _async_managed_clients=async_managed_clients,
+        _async_merged_managed_clients=async_merged_managed_clients,
     )
 
 
@@ -796,6 +930,22 @@ def edit_span_splitter(
     fields = planner_settings.language_fields
     if fields.mode != "required" or not fields.mixed_span_repair_max_calls:
         return None
+    role = planner_writer_role(resolved.settings)
+    backend = bound_backend(resolved.settings, role)
+    if backend is not None and backend.provider != PROVIDER_LOCAL:
+        return None
+    override = local_backend_override(resolved.settings, role, "planner")
+    if backend is not None and override is not None:
+        from image_correction.vlm_selection import role_settings
+
+        selected = role_settings(resolved, "planner", backend_role=override)
+        if selected.settings.require_vision().deployment_mode == "managed_local":
+            if managed_clients is None:
+                return None
+            context = managed_clients.lease_factory("planner", backend_role=override)
+        else:
+            context = _external_stage_context_factory(resolved, "planner", backend_role=override)
+        return QwenStageSplitter(context, PROVIDER_LOCAL, backend.model_id)
     stage = reader_stage_clients(
         resolved,
         planner_context=planner_context,
@@ -827,21 +977,36 @@ def reader_stage_clients(
     if selected is None:
         return {}
     stages: dict[str, ReaderStageClient] = {}
-    planner_connection = selected.descriptor("planner").connection
-    shared_connection = managed_clients is not None or context_injected
+    backend = bound_backend(resolved.settings, "edit_planner")
+    planner_connection = (
+        backend.connection
+        if backend is not None and backend.provider == PROVIDER_LOCAL
+        else selected.descriptor("planner").connection
+    )
     for stage, role in STAGE_TO_ROLE.items():
         provider = getattr(selected.roles, role)
         if provider is None:
             continue
         descriptor = selected.providers[provider]
-        if shared_connection:
+        if context_injected:
             if descriptor.connection != planner_connection:
                 continue
-            context = (
-                managed_clients.lease_factory(cast(VlmStageRole, stage))
-                if managed_clients is not None
-                else planner_context
+            context = planner_context
+        elif descriptor.endpoint_mode == "managed_local":
+            if managed_clients is None:
+                continue
+            from image_correction.vlm_selection import (
+                connection_payload,
+                identity_digest,
+                role_settings,
             )
+
+            role_vision = role_settings(resolved, stage).settings.require_vision()
+            if managed_clients.connection_digest != identity_digest(
+                connection_payload(role_vision)
+            ):
+                continue
+            context = managed_clients.lease_factory(cast(VlmStageRole, stage))
         else:
             context = _external_stage_context_factory(resolved, cast(VlmStageRole, stage))
         stages[stage] = ReaderStageClient(PROVIDER_LOCAL, descriptor.model_id, context)
@@ -849,14 +1014,43 @@ def reader_stage_clients(
 
 
 def _external_stage_context_factory(
-    resolved: ResolvedRuntimeSettings, stage: VlmStageRole
+    resolved: ResolvedRuntimeSettings, stage: VlmStageRole, *, backend_role: str | None = None
 ) -> ClientContextFactory:
     @contextmanager
     def context() -> Iterator[QwenClient]:
-        with qwen_client_from_settings(resolved, stage=stage) as client:
+        kwargs: dict[str, Any] = {} if backend_role is None else {"backend_role": backend_role}
+        with qwen_client_from_settings(resolved, stage=stage, **kwargs) as client:
             yield client
 
     return context
+
+
+def role_reader_stages(
+    resolved: ResolvedRuntimeSettings,
+    reader: ReviewedSecondReaderSettings | ImageReaderSettings,
+    role: str,
+    stages: Mapping[str, ReaderStageClient],
+    managed: ManagedQwenClientPool | None,
+) -> Mapping[str, ReaderStageClient]:
+    """A reader with its own backend keeps its prompt stage and its own client identity."""
+    if reader.mode != "judge" or reader.provider_id != PROVIDER_LOCAL:
+        return stages
+    override = local_backend_override(resolved.settings, role, reader.role)
+    if override is None:
+        return stages
+    from image_correction.vlm_selection import role_settings
+
+    backend = bound_backend(resolved.settings, role)
+    assert backend is not None
+    stage = cast(VlmStageRole, reader.role)
+    selected = role_settings(resolved, stage, backend_role=override)
+    if selected.settings.require_vision().deployment_mode == "managed_local":
+        if managed is None:
+            raise ValueError(f"managed {role} needs its configured backend pool")
+        context = managed.lease_factory(stage, backend_role=override)
+    else:
+        context = _external_stage_context_factory(resolved, stage, backend_role=override)
+    return {stage: ReaderStageClient(PROVIDER_LOCAL, backend.model_id, context)}
 
 
 def reader_from_settings(
@@ -874,7 +1068,7 @@ def reader_from_settings(
     and leased client); a cloud provider reads on its entry of ``cloud_clients`` (the ``reader``
     role or stage client of that provider, its own ledger window) whatever ``role`` says. A provider
     or role with no wired client is refused here rather than substituted, so a profile never
-    silently reads on another model. The reader's relation to the planner chain is derived from the
+    silently reads on another model. The reader's relation to the ledger author is derived from the
     configured identities (decision 528): ``require_different_model`` refuses a ``same_model``
     reader, else the record states it (``same_model`` is always visible in the evidence).
     """
@@ -960,6 +1154,7 @@ def configured_model_text_reader(
         claude_client_factory=claude_client_factory,
         gemini_client_factory=gemini_client_factory,
         secret_loader=secret_loader,
+        backend_role="model_text_reader",
     )
 
 
@@ -972,6 +1167,18 @@ def _store_reader_settings(block: StoreTransferReaderSettings) -> ImageReaderSet
     return ImageReaderSettings.model_validate(
         {**block.model_dump(exclude={"max_envelope_bytes"}), "max_unbound_rereads": 0}
     )
+
+
+def _store_transfer_backend_role(resolved: ResolvedRuntimeSettings) -> str | None:
+    """A combined profile stamps with its consumer's reader, a store-only profile its own."""
+    planner = resolved.settings.requirement_planner
+    if (
+        planner is not None
+        and planner.language_fields.mode == "required"
+        and planner.language_fields.model_text_reader.mode == "judge"
+    ):
+        return "model_text_reader"
+    return None
 
 
 def configured_store_transfer_policy(
@@ -995,7 +1202,11 @@ def configured_store_transfer_policy(
         envelope = planner.max_response_bytes
     if settings.mode != "judge":
         return None
-    identity = configured_reader_identity(resolved, settings)
+    identity = configured_reader_identity(
+        resolved,
+        settings,
+        backend_role=_store_transfer_backend_role(resolved) if index else "model_text_reader",
+    )
     return ModelTextReader(settings, identity, None, envelope).store_policy(
         allow_cloud=resolved.settings.policy.allow_cloud is True
     )
@@ -1007,29 +1218,36 @@ def configured_store_transfer_reader(resolved: ResolvedRuntimeSettings) -> Model
         raise ValueError("store_transfer_reader_missing")
     block = knowledge.index.transfer_reader
     settings = _store_reader_settings(block)
+    backend_role = _store_transfer_backend_role(resolved)
     if settings.mode == "judge" and settings.provider_id == PROVIDER_LOCAL:
         from image_correction.reader_judges import configured_reader_identity
         from image_correction.vlm_selection import role_settings
 
         stage = cast(VlmStageRole, settings.role)
+        override = (
+            local_backend_override(resolved.settings, backend_role, stage)
+            if backend_role is not None
+            else None
+        )
+        role_kwargs: dict[str, Any] = {} if override is None else {"backend_role": override}
 
         @contextmanager
         def store_client() -> Iterator[QwenClient]:
-            selected = role_settings(resolved, stage)
+            selected = role_settings(resolved, stage, **role_kwargs)
             if selected.settings.require_vision().deployment_mode == "managed_local":
-                pool = managed_qwen_client_pool_from_settings(resolved, stage=stage)
+                pool = managed_qwen_client_pool_from_settings(resolved, stage=stage, **role_kwargs)
                 try:
-                    with pool.lease_factory(stage)() as client:
+                    with pool.lease_factory(stage, **role_kwargs)() as client:
                         yield client
                 finally:
                     pool.stop()
             else:
-                with qwen_client_from_settings(resolved, stage=stage) as client:
+                with qwen_client_from_settings(resolved, stage=stage, **role_kwargs) as client:
                     yield client
 
         return ModelTextReader(
             settings,
-            configured_reader_identity(resolved, settings),
+            configured_reader_identity(resolved, settings, backend_role=backend_role),
             reader_judge(
                 settings.provider_id,
                 store_client,
@@ -1043,6 +1261,7 @@ def configured_store_transfer_reader(resolved: ResolvedRuntimeSettings) -> Model
         max_envelope_bytes=block.max_envelope_bytes,
         managed_clients=None,
         initialize_transfer_window=True,
+        backend_role=backend_role,
     )
     if reader is None:
         raise ValueError("store_transfer_reader_off")
@@ -1059,15 +1278,18 @@ def _configured_text_reader(
     gemini_client_factory: Any = None,
     secret_loader: SecretLoader | None = None,
     initialize_transfer_window: bool = False,
+    backend_role: str | None = None,
 ) -> ModelTextReader | None:
     if settings.mode == "off":
         return None
-    stages = reader_stage_clients(
+    stages: Mapping[str, ReaderStageClient] = reader_stage_clients(
         resolved,
         planner_context=_external_stage_context_factory(resolved, "planner"),
         managed_clients=managed_clients,
         context_injected=False,
     )
+    if backend_role is not None:
+        stages = role_reader_stages(resolved, settings, backend_role, stages, managed_clients)
     cloud: dict[str, ReaderStageClient] = {}
     if settings.provider_id == PROVIDER_CLAUDE:
         if resolved.settings.named_edit_verification is not None:
@@ -1116,25 +1338,26 @@ def _configured_text_reader(
 
 
 def require_merged_inputs(
-    chain: tuple[str, ...],
+    planner_provider_id: str,
     target: MergedTarget | None,
     path: str,
 ) -> None:
     """Refuse a ``merged_vlm.mode: on`` assembly that lacks what the merged call needs.
 
-    The merged call replaces the planner chain, so any other chain member would be a setting that
-    is silently ignored; the cloud step is the ``merged_vlm`` escalation role, not a chain
-    member. Reference retrieval follows the configured model's intent reading.
+    The merged call replaces the planner call, so a cloud planner backend would be a setting that
+    is silently ignored; the merged step's own backend is the ``merged_vlm`` role binding, not a
+    planner backend. Reference retrieval follows the configured model's intent reading.
     """
 
     if target is None:
         raise ValueError(
             f"merged_vlm.mode on needs the {path} prompt target (family and prompt token budget)"
         )
-    if tuple(chain) != ("local_vlm",):
+    if planner_provider_id != PROVIDER_LOCAL:
         raise ValueError(
-            "merged_vlm.mode on replaces the planner chain: it must be exactly local_vlm "
-            "(the cloud step is the claude.escalation.roles.merged_vlm role, not a chain member)"
+            "merged_vlm.mode on replaces the planner call: the edit_planner backend must be "
+            "local (the merged step's backend is the vlm_role_backends.merged_vlm role, not a "
+            "planner backend)"
         )
 
 
@@ -1213,6 +1436,7 @@ def auto_reference_stage_from_settings(
 
     judge_provider = references.judge_provider_id
     cloud_judge = None
+    max_source_bytes = resolved.settings.require_vision().max_image_bytes
     if judge_provider == PROVIDER_GEMINI:
         cloud_judge = gemini_reference_judge_from_settings(
             resolved,
@@ -1222,6 +1446,24 @@ def auto_reference_stage_from_settings(
         )
     elif judge_provider != PROVIDER_LOCAL:
         raise ValueError("the reference judge provider is unsupported")
+    else:
+        override = local_backend_override(resolved.settings, "reference_judge", "audit")
+        from image_correction.vlm_selection import role_settings
+
+        selected_judge = role_settings(resolved, "audit", backend_role=override)
+        judge_vision = selected_judge.settings.require_vision()
+        max_source_bytes = judge_vision.max_image_bytes
+        if override is not None:
+            if judge_vision.deployment_mode == "managed_local":
+                if selector_managed_clients is None:
+                    raise ValueError("managed reference judge needs its configured backend pool")
+                client_context = selector_managed_clients.lease_factory(
+                    "audit", backend_role=override
+                )
+            else:
+                client_context = _external_stage_context_factory(
+                    resolved, "audit", backend_role=override
+                )
     selector_factory: Callable[[], Any] | None = None
     if references.catalogue is not None:
         from image_correction.concept_pool_client import configured_concept_pool_client
@@ -1251,6 +1493,7 @@ def auto_reference_stage_from_settings(
         client_factory=client_factory or configured_client,
         concept_selector_factory=selector_factory,
         judge=qwen_inline_judge(client_context, stage="audit") if cloud_judge is None else None,
+        judge_backend=bound_backend(resolved.settings, "reference_judge"),
         # Option 4: the negation judge leases the same audit-stage client.
         negation_judge=(
             qwen_negation_judge(client_context)
@@ -1271,7 +1514,7 @@ def auto_reference_stage_from_settings(
         span_splitter=span_splitter,
         project_root=resolved.project_paths.root,
         placement_writer_provider_id=placement_provider_id,
-        max_source_bytes=resolved.settings.require_vision().max_image_bytes,
+        max_source_bytes=max_source_bytes,
         placement_limits=placement_limits,
         placement_transport=(
             None
@@ -1397,46 +1640,37 @@ def _merged_claude_route(
     claude = settings.claude
     if claude is None or not claude.enabled or claude_client is None or claude_ledger is None:
         return None
-    primary = claude.escalation.allows("merged_vlm_primary")
-    if not primary and not claude.escalation.allows("merged_vlm"):
+    if not claude.escalation.allows("merged_vlm_primary"):
         return None
     controller = ClaudeEscalationController(
         claude_client, claude_ledger, allow_cloud=settings.policy.allow_cloud
     )
-    if primary:
-        manifest = load_arm_job_manifest(
-            resolved.project_paths,
-            claude.escalation.primary_vlm_arm,
-            ArmLimits.of(claude),
-        )
-        merged = settings.merged_vlm
-        arm = claude.escalation.primary_vlm_arm
-        ceiling = arm.max_window_calls
-        if (
-            ceiling is not None
-            and merged is not None
-            and merged.candidate_check == "structured_then_vlm"
-        ):
-            plan_calls = 1 + (arm.repair_attempts or 0)
-            required = 0
-            for mode, _ in manifest.jobs:
-                followup, _ = settings.merged_claude_check_followups(mode)
-                if followup is None:
-                    raise ValueError(
-                        "the Haiku job manifest exceeds the rewrite-check window capacity"
-                    )
-                required += plan_calls + (2 if mode == "edit" else 1) + followup
-            if required > ceiling:
+    manifest = load_arm_job_manifest(
+        resolved.project_paths,
+        claude.escalation.primary_vlm_arm,
+        ArmLimits.of(claude),
+    )
+    merged = settings.merged_vlm
+    arm = claude.escalation.primary_vlm_arm
+    ceiling = arm.max_window_calls
+    if (
+        ceiling is not None
+        and merged is not None
+        and merged.candidate_check == "structured_then_vlm"
+    ):
+        plan_calls = 1 + (arm.repair_attempts or 0)
+        required = 0
+        for mode, _ in manifest.jobs:
+            followup, _ = settings.merged_claude_check_followups(mode)
+            if followup is None:
                 raise ValueError("the Haiku job manifest exceeds the rewrite-check window capacity")
-        return ClaudeMergedPrimary(
-            controller,
-            manifest,
-            check_followups=settings.merged_claude_check_followups,
-        )
-    return ClaudeMergedEscalation(
+            required += plan_calls + (2 if mode == "edit" else 1) + followup
+        if required > ceiling:
+            raise ValueError("the Haiku job manifest exceeds the rewrite-check window capacity")
+    return ClaudeMergedPrimary(
         controller,
+        manifest,
         check_followups=settings.merged_claude_check_followups,
-        role_followups=settings.merged_claude_followup_roles,
     )
 
 
@@ -1477,14 +1711,20 @@ def _merged_gemini_route(
     )
 
 
-def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescriptor:
-    from image_correction.vlm_selection import role_settings
+def _qwen_descriptor(
+    resolved: ResolvedRuntimeSettings, *, backend_role: str | None = None
+) -> PlannerProviderDescriptor:
+    from image_correction.vlm_selection import backend_descriptor, role_settings
 
-    resolved = role_settings(resolved, "planner")
+    resolved = role_settings(resolved, "planner", backend_role=backend_role)
     vision = resolved.settings.require_vision()
     selected = resolved.settings.vlm
     assert selected is not None
-    descriptor = selected.descriptor("planner")
+    descriptor = (
+        selected.descriptor("planner")
+        if backend_role is None
+        else backend_descriptor(resolved.settings, "planner", backend_role)
+    )
     if vision.deployment_mode == "managed_local":
         return PlannerProviderDescriptor(
             provider_id=LOCAL_PLANNER_PROVIDER_ID,
@@ -1547,13 +1787,16 @@ def _external_qwen_client_context_factory(
 
 def _external_async_qwen_client_context_factory(
     resolved: ResolvedRuntimeSettings,
+    *,
+    backend_role: str | None = None,
 ) -> AsyncClientContextFactory:
     @asynccontextmanager
     async def context(
         deadline: float,
         _work_deadline: float,
     ) -> AsyncIterator[AsyncQwenClient]:
-        client = async_qwen_client_from_settings(resolved, stage="planner")
+        kwargs: dict[str, Any] = {} if backend_role is None else {"backend_role": backend_role}
+        client = async_qwen_client_from_settings(resolved, stage="planner", **kwargs)
         try:
             yield client
         finally:

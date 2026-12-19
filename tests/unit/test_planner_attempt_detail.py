@@ -408,7 +408,6 @@ async def run_service(
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
         include_source_image=False,
-        escalation=None,
         primary_repair_attempts=0,
         max_attempts=4,
     )

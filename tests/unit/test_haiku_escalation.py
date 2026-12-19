@@ -1,35 +1,28 @@
-"""R3-HAIKU-ESCALATION (decisions 293, 294, 296): repair, budgets, attribution and profiles.
+"""R3-HAIKU-ESCALATION (decisions 293, 294, 296): budgets, attribution and profiles.
 
-Fail-closed invariant: an escalated planner ledger is trusted only if it is COMPLETE with
-trusted coverage and, when it came from a repair, it keeps every obligation of the reply it
-repaired. Every Claude call is admitted through the controller (request ``allow_cloud``,
-profile switches, per-job cap, per-key day budget); every other path ends untrusted with a
-closed reason code and never raises out of the stage. An unknown reason code is
-``unclassified``, never ``model``.
+The decision-236 planner escalation (a Claude fallback after the local attempts) is retired by
+decision 1011: the planner runs on its one bound backend and a failure ends in review. What stays
+here is the planner reason table, the attribution summary, the per-job and per-day budget
+properties of the ledger and the profile configuration of the Claude escalation block.
 
-CPU only. Every Claude client is a labelled in-process double (``ScriptedClaude``) and every
-local planner is a scripted double; no network, credential or provider call happens.
+CPU only. Every local planner is a scripted double; no network, credential or provider call
+happens.
 """
 
 from __future__ import annotations
 
 import copy
 import json
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-import anthropic
-import httpx2
 import pytest
 import yaml
 from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-from image_correction.claude_call_ledger import ClaudeBudgetExhaustedError, ClaudeCallLedger
-from image_correction.claude_escalation import ClaudeEscalationController
+from image_correction.claude_call_ledger import ClaudeBudgetExhaustedError
 from image_correction.claude_settings import ClaudeSettings
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.generation_jobs import GenerationJobState
@@ -38,7 +31,6 @@ from image_correction.generation_pipeline import (
     GenerationSubmission,
     PlanOutcome,
 )
-from image_correction.generation_planning import is_trusted_generation_ledger, planner_evidence
 from image_correction.planner_attribution import (
     COVERAGE_NOT_TRUSTED_CODE,
     LEDGER_CAUSE_TABLE,
@@ -59,93 +51,18 @@ from image_correction.requirement_ledger import (
     escalation_failure_code_matches_outcome,
 )
 from image_correction.requirement_planner import (
-    REPAIR_CHANGED_NEGATIVE_SCOPE_CODE,
     REPAIR_DROPPED_REQUIREMENT_CODE,
     PlannerProviderKind,
-    PlannerServiceDecision,
 )
-from tests.unit.claude_fixtures import ROOT, USD_CALL, escalation_budget, message
+from tests.unit.claude_fixtures import ROOT, USD_CALL, escalation_budget
 from tests.unit.generation_acceptance_doubles import tags_ledger
 from tests.unit.generation_pipeline_doubles import make_service, pipeline_settings
-from tests.unit.test_claude_escalation import (
-    PLAN_JOB,
-    REQUEST,
-    controller_for,
-    dropped_negation_payload,
-    escalation_raw,
-    ledger_at,
-    outcomes,
-    plain,
-    planner_service,
-    reserve,
-)
+from tests.unit.test_claude_escalation import escalation_raw, ledger_at, plain, planner_service
 from tests.unit.test_generation_pipeline_failures import PAIR, dated, finished, retrieval_setup
-from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
+from tests.unit.test_requirement_planner import ScriptedProvider, valid_payload
 
 GEN_8GB = ("evaluation/r3-gen-8gb.example", "evaluation/r3-gen-8gb-correction.example")
 LOCAL_PROVIDER = "qwen-requirement-planner"
-
-
-@pytest.mark.asyncio
-async def test_per_request_repair_preserves_text_lineage_refusal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from tests.unit.edit_model_check_support import ledger_for
-    from tests.unit.test_text_binding import (
-        DOOR,
-        HEAD,
-        NO_ENTITY,
-        SIGN,
-        TEXT,
-        entry,
-        reply_json,
-        stray,
-    )
-
-    first = reply_json(
-        [*HEAD, stray("ĐANG MỞ", "identity", TEXT, depends_on=NO_ENTITY)], complete=False
-    )
-    repair = reply_json([*HEAD, entry("OPEN NOW", "identity", TEXT, depends_on=NO_ENTITY), DOOR])
-    controller, _, factory = repair_controller(
-        tmp_path, message(json.dumps(first)), message(json.dumps(repair))
-    )
-    provider = ScriptedProvider(PlannerProviderKind.LOCAL, [])
-    service = planner_service(controller, provider)
-    original_attempt = service._attempt
-    local = ledger_for("fox", [("fox", "entity")]).model_copy(
-        update={"coverage_verdict": CoverageVerdict.NEEDS_REVIEW}
-    )
-
-    async def attempt(**kwargs: Any) -> Any:
-        # Only the standing local result is doubled. Claude repair uses the real hold path.
-        if kwargs["provider"] is provider:
-            return PlannerAttemptOutcome.SUCCEEDED, local, None, ()
-        return await original_attempt(**kwargs)
-
-    monkeypatch.setattr(service, "_attempt", attempt)
-    work = invocation(raw=SIGN, allow_cloud=True).model_copy(
-        update={"enhanced_prompt": None, "escalation_job_id": PLAN_JOB}
-    )
-    result = await service.plan(work)
-    assert len(factory.client.calls) == 2
-    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
-    assert result.fallback_used
-    assert result.ledger.unbound_text_items == 1
-    assert "planner_repair_changed_text" in {item.code for item in result.ledger.diagnostics}
-
-
-def repair_settings(*, repair_attempts: int = 1, **budget: int) -> ClaudeSettings:
-    """The test Claude profile with the planner escalation and the strict repair on."""
-
-    raw = escalation_raw(roles=("planner",), window=False, **budget)
-    raw["escalation"]["triggers"]["per_request"]["repair_attempts"] = repair_attempts
-    return ClaudeSettings.model_validate(raw)
-
-
-def repair_controller(root: Path, *steps: Any, repair_attempts: int = 1, **budget: int):
-    return controller_for(
-        root, *steps, configured=repair_settings(repair_attempts=repair_attempts, **budget)
-    )
 
 
 def payload_with(*items: tuple[str, str], coverage_complete: bool) -> str:
@@ -198,263 +115,6 @@ RETYPED_NEGATIVE = payload_with(
 RETYPED_COUNT = payload_with(
     FOX, RED_FOX, ("attribute", "exactly two tails"), NO_HAT, coverage_complete=True
 )
-
-
-def reservations(store: ClaudeCallLedger) -> list[tuple[str, str]]:
-    with closing(sqlite3.connect(store._path)) as connection:
-        return connection.execute(
-            "SELECT call_id, state FROM claude_call_reservations ORDER BY rowid"
-        ).fetchall()
-
-
-async def plan(controller: ClaudeEscalationController, local: list[Any] | None = None):
-    untrusted = dropped_negation_payload()
-    qwen = ScriptedProvider(
-        PlannerProviderKind.LOCAL, [untrusted, untrusted] if local is None else local
-    )
-    return await planner_service(controller, qwen).plan(plain()), qwen
-
-
-# Strict repair (decision 296b, R-246).
-
-
-@pytest.mark.asyncio
-async def test_untrusted_claude_reply_gets_one_strict_repair_with_a_distinct_call(
-    tmp_path: Path,
-) -> None:
-    controller, store, factory = repair_controller(
-        tmp_path, message(MISSING_COUNT), message(valid_payload())
-    )
-    result, _ = await plan(controller)
-    assert result.decision is PlannerServiceDecision.COMPLETE and result.fallback_used
-    assert is_trusted_generation_ledger(result.ledger)
-    attempts = result.ledger.planner_attempts
-    assert [(item.attempt, item.provider_id == LOCAL_PROVIDER) for item in attempts] == [
-        (PlannerAttemptKind.NORMAL, True),
-        (PlannerAttemptKind.REPAIR, True),
-        (PlannerAttemptKind.FALLBACK, False),
-        (PlannerAttemptKind.REPAIR, False),
-    ]
-    assert [item.escalation_trigger for item in attempts] == [None, None] + ["per_request"] * 2
-    # Two distinct ledger calls, both spent under the one job, both counted (R-094).
-    ids = [call_id for call_id, _ in reservations(store)]
-    assert len(ids) == len(set(ids)) == 2 and len(factory.client.calls) == 2
-    assert store.escalation_counts(PLAN_JOB)["job_consumed_or_held"] == 2
-    assert {item.source.extraction_method.value for item in result.ledger.requirements} == {
-        "claude"
-    }
-
-
-@pytest.mark.asyncio
-async def test_fallback_call_id_is_unchanged_by_the_repair(tmp_path: Path) -> None:
-    only_fallback, store_a, _ = repair_controller(
-        tmp_path / "a", message(valid_payload()), repair_attempts=0
-    )
-    await plan(only_fallback)
-    with_repair, store_b, _ = repair_controller(
-        tmp_path / "b", message(dropped_negation_payload()), message(valid_payload())
-    )
-    await plan(with_repair)
-    (fallback_id,) = (call_id for call_id, _ in reservations(store_a))
-    assert reservations(store_b)[0][0] == fallback_id
-
-
-@pytest.mark.asyncio
-async def test_repair_disabled_spends_one_call_and_stays_untrusted(tmp_path: Path) -> None:
-    controller, store, factory = repair_controller(
-        tmp_path, message(dropped_negation_payload()), repair_attempts=0
-    )
-    result, _ = await plan(controller)
-    assert not is_trusted_generation_ledger(result.ledger)
-    assert len(factory.client.calls) == 1 and len(reservations(store)) == 1
-    assert result.ledger.planner_attempts[-1].attempt is PlannerAttemptKind.FALLBACK
-
-
-@pytest.mark.asyncio
-async def test_trusted_claude_reply_is_not_repaired(tmp_path: Path) -> None:
-    controller, _, factory = repair_controller(tmp_path, message(valid_payload()))
-    result, _ = await plan(controller)
-    assert is_trusted_generation_ledger(result.ledger) and len(factory.client.calls) == 1
-
-
-@pytest.mark.asyncio
-async def test_repair_that_retypes_the_negative_is_never_trusted(tmp_path: Path) -> None:
-    controller, _, _ = repair_controller(
-        tmp_path, message(MISSING_COUNT), message(RETYPED_NEGATIVE)
-    )
-    result, _ = await plan(controller)
-    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
-    assert not is_trusted_generation_ledger(result.ledger)
-    assert REPAIR_CHANGED_NEGATIVE_SCOPE_CODE in {item.code for item in result.ledger.diagnostics}
-    record = planner_evidence(result.ledger)["attribution"]
-    assert record["untrusted_reason"] == REPAIR_CHANGED_NEGATIVE_SCOPE_CODE
-    assert record["untrusted_cause"] == "model"
-
-
-@pytest.mark.asyncio
-async def test_repair_that_retypes_the_count_is_never_trusted(tmp_path: Path) -> None:
-    untrusted = payload_with(FOX, RED_FOX, TWO_TAILS, NO_HAT, coverage_complete=False)
-    controller, _, _ = repair_controller(tmp_path, message(untrusted), message(RETYPED_COUNT))
-    result, _ = await plan(controller)
-    assert not is_trusted_generation_ledger(result.ledger)
-    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
-    assert REPAIR_DROPPED_REQUIREMENT_CODE in {item.code for item in result.ledger.diagnostics}
-
-
-@pytest.mark.asyncio
-async def test_repair_that_is_unreadable_leaves_the_first_reply_untrusted(tmp_path: Path) -> None:
-    controller, store, _ = repair_controller(
-        tmp_path, message(dropped_negation_payload()), message("{")
-    )
-    result, _ = await plan(controller)
-    assert not is_trusted_generation_ledger(result.ledger)
-    assert result.ledger.planner_attempts[-1].attempt is PlannerAttemptKind.REPAIR
-    assert len(reservations(store)) == 2  # The failed repair is still a counted call.
-
-
-@pytest.mark.asyncio
-async def test_repair_counts_toward_the_job_cap(tmp_path: Path) -> None:
-    # Two calls already spent under the job leave one: the fallback runs, the repair is refused.
-    controller, store, factory = repair_controller(
-        tmp_path, message(dropped_negation_payload()), message(valid_payload())
-    )
-    reserve(store, "other-1", job=PLAN_JOB)
-    reserve(store, "other-2", job=PLAN_JOB)
-    result, _ = await plan(controller)
-    assert not is_trusted_generation_ledger(result.ledger)
-    assert len(factory.client.calls) == 1
-    last = result.ledger.planner_attempts[-1]
-    assert last.attempt is PlannerAttemptKind.REPAIR
-    assert last.escalation_failure_code is PlannerEscalationFailureCode.BUDGET_EXHAUSTED
-    assert store.escalation_counts(PLAN_JOB)["job_consumed_or_held"] == 3
-
-
-@pytest.mark.asyncio
-async def test_no_cloud_permission_suppresses_the_whole_sequence(tmp_path: Path) -> None:
-    controller, store, factory = repair_controller(tmp_path, message(valid_payload()))
-    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [dropped_negation_payload()] * 2)
-    result = await planner_service(controller, qwen).plan(plain(allow_cloud=False))
-    assert not is_trusted_generation_ledger(result.ledger)
-    assert factory.calls == [] and reservations(store) == []
-    assert all(item.escalation_trigger is None for item in result.ledger.planner_attempts)
-
-
-# Failure modes: every one ends untrusted with a closed reason, none raises (pre-mortem 4.x).
-
-
-def _rate_limit() -> anthropic.RateLimitError:
-    response = httpx2.Response(429, request=REQUEST)
-    return anthropic.RateLimitError("redacted", response=response, body={})
-
-
-FAILURE_MODES = [
-    pytest.param(
-        message(valid_payload(), stop="max_tokens"), "escalation_output_truncated", id="truncated"
-    ),
-    pytest.param(
-        message(valid_payload(), stop="refusal"), "escalation_safety_blocked", id="refusal"
-    ),
-    pytest.param(message("{"), "escalation_response_failure", id="malformed"),
-    pytest.param(
-        anthropic.APITimeoutError(request=REQUEST), "escalation_deadline_exceeded", id="timeout"
-    ),
-    pytest.param(
-        anthropic.APIConnectionError(request=REQUEST),
-        "escalation_provider_failure",
-        id="connection",
-    ),
-    pytest.param(_rate_limit(), "escalation_rate_limited", id="rate-limit"),
-]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("step,reason", FAILURE_MODES)
-async def test_every_escalation_failure_mode_ends_untrusted_with_a_closed_reason(
-    tmp_path: Path, step: Any, reason: str
-) -> None:
-    controller, store, factory = repair_controller(tmp_path, step)
-    result, _ = await plan(controller)
-    assert not is_trusted_generation_ledger(result.ledger)
-    assert len(factory.client.calls) == 1  # No repair follows a reply without a ledger.
-    record = planner_evidence(result.ledger)["attribution"]
-    assert record["untrusted_reason"] == reason, record
-    assert record["untrusted_cause"] == classify_ledger_failure_cause(reason)
-    assert record["untrusted_cause"] != "unclassified"
-    assert len(reservations(store)) <= 1
-
-
-@pytest.mark.asyncio
-async def test_truncated_reply_is_labelled_and_never_repaired(tmp_path: Path) -> None:
-    controller, _, factory = repair_controller(
-        tmp_path, message(valid_payload(), stop="max_tokens")
-    )
-    result, _ = await plan(controller)
-    claude = result.ledger.planner_attempts[-1]
-    assert claude.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
-    assert claude.escalation_failure_code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED
-    assert len(factory.client.calls) == 1
-    assert planner_evidence(result.ledger)["attempts"][-1]["escalation_failure_code"] == (
-        "output_truncated"
-    )
-
-
-@pytest.mark.asyncio
-async def test_exhausted_budget_after_an_untrusted_local_ledger_fails_closed(
-    tmp_path: Path,
-) -> None:
-    controller, store, factory = repair_controller(tmp_path, message(valid_payload()))
-    for index in range(3):
-        reserve(store, f"spent-{index}", job=PLAN_JOB)
-    # The local model declares incomplete coverage; an exhausted budget cannot make it complete.
-    result, _ = await plan(controller, [dropped_negation_payload(), dropped_negation_payload()])
-    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
-    assert not is_trusted_generation_ledger(result.ledger)
-    assert factory.calls == [] or factory.client.calls == []
-    record = planner_evidence(result.ledger)["attribution"]
-    assert record["planner_provider"] == "local"
-    assert record["untrusted_reason"] == "escalation_budget_exhausted"
-    assert record["untrusted_cause"] == "prompt_or_system"
-
-
-@pytest.mark.asyncio
-async def test_day_budget_exhausted_by_other_jobs_fails_closed(tmp_path: Path) -> None:
-    controller, store, factory = repair_controller(
-        tmp_path, message(valid_payload()), max_calls_per_day=2, max_calls_per_job=2
-    )
-    reserve(store, "j1", job="other-1")
-    reserve(store, "j2", job="other-2")
-    result, _ = await plan(controller)
-    assert not is_trusted_generation_ledger(result.ledger) and factory.client.calls == []
-    last = result.ledger.planner_attempts[-1]
-    assert last.escalation_failure_code is PlannerEscalationFailureCode.BUDGET_EXHAUSTED
-
-
-@pytest.mark.asyncio
-async def test_four_attempt_sequence_is_evidenced_in_order(tmp_path: Path) -> None:
-    controller, _, _ = repair_controller(tmp_path, message(MISSING_COUNT), message(valid_payload()))
-    result, _ = await plan(controller)
-    record = planner_evidence(result.ledger)
-    assert [item["attempt"] for item in record["attempts"]] == [
-        "normal",
-        "repair",
-        "fallback",
-        "repair",
-    ]
-    attribution = record["attribution"]
-    assert attribution["planner_provider"] == "claude_haiku"
-    assert attribution["untrusted_reason"] is None and attribution["untrusted_cause"] is None
-    assert len(attribution["attempt_sequence"]) == 4
-    assert attribution["attempt_sequence"][2].startswith("escalation:fallback")
-    assert attribution["attempt_sequence"][3].startswith("escalation:repair")
-
-
-@pytest.mark.asyncio
-async def test_local_success_is_attributed_to_the_local_planner(tmp_path: Path) -> None:
-    controller, store, factory = repair_controller(tmp_path)
-    result, _ = await plan(controller, [valid_payload()])
-    record = planner_evidence(result.ledger)["attribution"]
-    assert record["planner_provider"] == "local" and record["untrusted_cause"] is None
-    assert factory.calls == [] and outcomes(store) == [(PLAN_JOB, "planner", 0)]
 
 
 # Attribution table.
@@ -611,9 +271,9 @@ def test_property_summary_totals_always_reconcile(records: list[dict[str, Any] |
 
 
 @pytest.mark.asyncio
-async def test_trusted_ledger_has_no_untrusted_cause(tmp_path: Path) -> None:
-    controller, _, _ = repair_controller(tmp_path)
-    result, _ = await plan(controller, [valid_payload()])
+async def test_trusted_ledger_has_no_untrusted_cause() -> None:
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [valid_payload()])
+    result = await planner_service(None, qwen).plan(plain())
     attribution = attribute_ledger(result.ledger, trusted=True)
     assert attribution.cause is None and attribution.reason_code is None
 
@@ -644,7 +304,7 @@ def test_property_reservations_never_exceed_the_job_or_day_cap(
                     store.reserve_escalation(
                         f"c-{index}-{repeat}",
                         _sha(f"c-{index}-{repeat}"),
-                        "planner",
+                        "prompt_enhancement",
                         job,
                         budget,
                         USD_CALL,
@@ -669,31 +329,6 @@ def _scratch() -> str:
     return str(path)
 
 
-@pytest.mark.asyncio
-@given(spent=st.integers(min_value=0, max_value=3), repair=st.sampled_from([0, 1]))
-async def test_property_planner_sequence_never_spends_more_than_the_job_cap(
-    spent: int, repair: int
-) -> None:
-    import tempfile
-
-    with tempfile.TemporaryDirectory(dir=_scratch()) as root:
-        controller, store, factory = repair_controller(
-            Path(root),
-            message(dropped_negation_payload()),
-            message(valid_payload()),
-            repair_attempts=repair,
-        )
-        for index in range(spent):
-            reserve(store, f"pre-{index}", job=PLAN_JOB)
-        result, _ = await plan(controller)
-        used = store.escalation_counts(PLAN_JOB)["job_consumed_or_held"]
-        assert used <= 3
-        assert len(factory.client.calls) <= min(1 + repair, 3 - spent)
-        trusted = is_trusted_generation_ledger(result.ledger)
-        # A trusted escalated ledger needs the repair (the first reply is untrusted).
-        assert not trusted or (repair == 1 and len(factory.client.calls) == 2)
-
-
 # Configuration: profiles, refusals, overrides.
 
 
@@ -706,15 +341,17 @@ def raw_profile(name: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("name", GEN_8GB)
-def test_8gb_generation_profiles_default_to_automatic_escalation(name: str) -> None:
+def test_8gb_generation_profiles_run_the_local_planner_with_cloud_default_on(name: str) -> None:
     settings = load(name)
     claude = settings.claude
     assert settings.policy.allow_cloud is True
     assert settings.generation_pipeline.admission.default_allow_cloud is True
-    assert claude.enabled and claude.escalation.enabled
-    assert claude.escalation.roles.planner.enabled
-    assert claude.escalation.triggers.per_request.enabled
-    assert claude.escalation.triggers.per_request.repair_attempts == 1
+    # Decision 1011: the planner escalation role is retired; the planner is the one local backend
+    # and no Claude role is enabled, so the retired switch does not exist any more.
+    assert settings.requirement_planner.planner_provider_id == "local"
+    assert settings.vlm_role_backends.edit_planner == "local_vlm"
+    assert not claude.enabled and not claude.escalation.enabled
+    assert "planner" not in type(claude.escalation.roles).model_fields
     assert claude.escalation.budget.max_calls_per_day == 15
     assert claude.escalation.budget.max_calls_per_job == 3
     assert claude.max_output_tokens == 16384  # decision 540 (8192 before)
@@ -734,7 +371,6 @@ def test_per_key_day_shares_fit_the_user_limit_and_h200_is_unchanged() -> None:
     assert sum(shares.values()) <= 25
     h200 = load("linux-h200")
     assert not h200.claude.enabled and not h200.claude.escalation.enabled
-    assert h200.claude.escalation.triggers.per_request.repair_attempts == 0
     assert h200.generation_pipeline.admission.default_allow_cloud is False
 
 
@@ -747,10 +383,7 @@ def test_non_8gb_profiles_keep_the_cloud_default_off(name: str) -> None:
 
 def test_fail_closed_model_defaults_are_refused_not_assumed() -> None:
     raw = raw_profile("evaluation/r3-gen-8gb.example")
-    for path in (
-        ("generation_pipeline", "admission", "default_allow_cloud"),
-        ("claude", "escalation", "triggers", "per_request", "repair_attempts"),
-    ):
+    for path in (("generation_pipeline", "admission", "default_allow_cloud"),):
         broken = copy.deepcopy(raw)
         node = broken
         for part in path[:-1]:
@@ -760,24 +393,9 @@ def test_fail_closed_model_defaults_are_refused_not_assumed() -> None:
             RuntimeSettings.model_validate(broken)
 
 
-@pytest.mark.parametrize("value", [2, -1, True, "1", 1.0])
-def test_repair_attempts_refusals(value: Any) -> None:
-    raw = escalation_raw(roles=("planner",), window=False)
-    raw["escalation"]["triggers"]["per_request"]["repair_attempts"] = value
-    with pytest.raises(ValidationError):
-        ClaudeSettings.model_validate(raw)
-
-
-def test_repair_needs_an_enabled_per_request_trigger() -> None:
-    raw = escalation_raw(roles=("planner",), window=False, per_request=False)
-    raw["escalation"]["triggers"]["per_request"]["repair_attempts"] = 1
-    with pytest.raises(ValidationError):
-        ClaudeSettings.model_validate(raw)
-
-
 @pytest.mark.parametrize("value", [26, 0, True, "25", 25.0])
 def test_day_budget_refusals(value: Any) -> None:
-    raw = escalation_raw(roles=("planner",), window=False)
+    raw = escalation_raw(roles=("count",))
     raw["escalation"]["budget"]["max_calls_per_day"] = value
     with pytest.raises(ValidationError):
         ClaudeSettings.model_validate(raw)
@@ -786,12 +404,12 @@ def test_day_budget_refusals(value: Any) -> None:
 def test_day_budget_accepts_the_ceiling_and_the_job_cap_is_configured() -> None:
     assert (
         ClaudeSettings.model_validate(
-            escalation_raw(roles=("planner",), window=False, max_calls_per_day=25)
+            escalation_raw(roles=("count",), max_calls_per_day=25)
         ).escalation.budget.max_calls_per_day
         == 25
     )
     # Decision 314(1): the per-job cap has no source ceiling; only the per-day share bounds it.
-    raw = escalation_raw(roles=("planner",), window=False)
+    raw = escalation_raw(roles=("count",))
     raw["escalation"]["budget"]["max_calls_per_job"] = 4
     assert ClaudeSettings.model_validate(raw).escalation.budget.max_calls_per_job == 4
     raw["escalation"]["budget"]["max_calls_per_job"] = 16

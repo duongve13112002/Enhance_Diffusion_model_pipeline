@@ -12,7 +12,7 @@ transport is the caller's required ``trust_env`` argument, never a default (deci
 keeps the environment out and pins the certifi CA bundle; true lets httpx read the variables (a
 proxy and a custom CA can then see the traffic). The origin pin and the redirect refusal apply
 either way. The value is a profile field of every Gemini block (``gemini_vlm.transport``,
-``editor.gemini``, ``requirement_planner.gemini_fallback``, ``vlm_diagnostic``, a ``gemini``
+``editor.gemini``, ``requirement_planner.gemini_planner``, ``vlm_diagnostic``, a ``gemini``
 generator entry); the sites other than the VLM provider write it into ``client_args`` and
 ``async_client_args`` of their ``HttpOptions`` and ``pinned_gemini_client_from_options`` reads it
 back, refusing a missing, non-boolean or disagreeing declaration.

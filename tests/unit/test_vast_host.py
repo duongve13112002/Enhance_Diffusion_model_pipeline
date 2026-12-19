@@ -30,7 +30,7 @@ from hypothesis import strategies as st
 
 import image_correction
 from image_correction import vast_host
-from image_correction.config import load_runtime_settings
+from image_correction.config import RuntimeSettings, load_profile_yaml, load_runtime_settings
 from image_correction.model_artifacts import (
     APPROVED_QWEN_MODEL_ID,
     APPROVED_VLM_GGUF_IDENTITIES,
@@ -608,6 +608,95 @@ def test_vast_profile_loads_with_the_27b_identity_and_a_linux_source_build(
         2,
         99,
     )
+
+
+@pytest.mark.parametrize("alias", ["local-vlm.v1", "Local.vlm-2"])
+def test_vast_renderer_accepts_backend_alias_and_reordered_keys(alias: str) -> None:
+    base = _base_text()
+    start = base.index("\nvlm_backends:\n")
+    stop = base.index("\n# C2 (user decisions", start)
+    block = base[start:stop].replace("local_vlm", alias)
+    block = block.replace(
+        "    provider: local\n    model_id: qwen35-2b\n    connection: vision\n",
+        "    connection: vision\n    model_id: qwen35-2b\n    provider: local\n",
+    )
+    renamed = base[:start] + block + base[stop:]
+    original = RuntimeSettings.model_validate(load_profile_yaml(renamed))
+    assert (
+        original.vlm_role_backends is not None and original.vlm_role_backends.edit_planner == alias
+    )
+    rendered = RuntimeSettings.model_validate(
+        load_profile_yaml(render_vast_profile(renamed, _profile()))
+    )
+    assert rendered.vlm_backends is not None and rendered.vlm_role_backends is not None
+    assert rendered.vlm_backends[alias].model_id == "qwen38-27b"
+    assert rendered.vlm_role_backends.edit_planner == alias
+
+
+def independent_vlm_base(*, verifier_remote: bool = False) -> str:
+    base = _base_text()
+    original = load_profile_yaml(base)
+    remote = load_profile_yaml(
+        (ROOT / "configs/vlm-vllm-served-model.example.yaml").read_text(encoding="utf-8")
+    )
+    original["vlm"]["connections"]["remote"] = remote["vision"]
+    original["vlm"]["providers"]["remote-reader"] = {
+        **remote["vlm"]["providers"]["qwen-requirement-planner"],
+        "provider_id": "remote-reader",
+        "connection": "remote",
+    }
+    original["vlm_backends"]["external-reader.v1"] = {
+        **remote["vlm_backends"]["local_vlm"],
+        "connection": "remote",
+    }
+    if verifier_remote:
+        original["vlm_role_backends"]["edit_verifier"] = "external-reader.v1"
+        original["vlm_role_backends"]["count"] = "external-reader.v1"
+        original["verification"]["model_id"] = remote["vision"]["model_alias"]
+    start = base.index("\nvlm:\n")
+    stop = base.index("\ngemini:\n", start)
+    base = (
+        base[:start]
+        + "\n"
+        + yaml.safe_dump({"vlm": original["vlm"]}, sort_keys=False).rstrip("\n")
+        + base[stop:]
+    )
+    start = base.index("\nvlm_backends:\n")
+    stop = base.index("\n# C2 (user decisions", start)
+    records = {key: original[key] for key in ("vlm_backends", "vlm_role_backends")}
+    base = base[:start] + "\n" + yaml.safe_dump(records, sort_keys=False).rstrip("\n") + base[stop:]
+    if verifier_remote:
+        start = base.index("\nverification:\n")
+        stop = base.index("\nservice_profile:", start)
+        base = (
+            base[:start]
+            + "\n"
+            + yaml.safe_dump({"verification": original["verification"]}, sort_keys=False).rstrip(
+                "\n"
+            )
+            + base[stop:]
+        )
+    RuntimeSettings.model_validate(load_profile_yaml(base))
+    return base
+
+
+def test_vast_renderer_preserves_an_independent_remote_vlm_definition() -> None:
+    base = independent_vlm_base()
+    original = load_profile_yaml(base)
+    new = load_profile_yaml(render_vast_profile(base, _profile()))
+    assert new["vlm_backends"]["local_vlm"]["model_id"] == "qwen38-27b"
+    assert (
+        new["vlm_backends"]["external-reader.v1"] == original["vlm_backends"]["external-reader.v1"]
+    )
+    assert new["vlm"]["providers"]["remote-reader"] == original["vlm"]["providers"]["remote-reader"]
+    assert new["vlm"]["connections"]["remote"] == original["vlm"]["connections"]["remote"]
+    RuntimeSettings.model_validate(new)
+
+
+def test_vast_renderer_refuses_a_remote_verifier_mirror_it_cannot_retarget() -> None:
+    base = independent_vlm_base(verifier_remote=True)
+    with pytest.raises(VastHostError, match="derived VLM profile is unsupported"):
+        render_vast_profile(base, _profile())
 
 
 def _load_vast_text(tmp_path: Path, text: str) -> Any:

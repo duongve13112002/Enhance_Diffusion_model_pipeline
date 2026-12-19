@@ -50,8 +50,6 @@ def test_the_committed_claude_blocks_are_the_expected_set() -> None:
         "configs/claude-vlm.example.yaml",
         "configs/evaluation/r3-gen-8gb.example.yaml",
         "configs/evaluation/r3-gen-8gb-correction.example.yaml",
-        "configs/overlays/claude-escalation.example.yaml",
-        "configs/overlays/claude-merged-escalation.example.yaml",
         "configs/overlays/planner-effort-ab.example.yaml",
     } <= names
     assert ARM_OVERLAY in names

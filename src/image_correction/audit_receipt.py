@@ -272,7 +272,8 @@ def parse_audit_receipt(raw: object) -> QwenAuditExecutionReceipt | AuditExecuti
 def configured_audit_identity(resolved: Any) -> ConfiguredAuditIdentity:
     """The audit stage's identity in a resolved profile (no fallback to another provider)."""
 
-    from image_correction.vlm_selection import configured_planner_identity
+    from image_correction.vlm_backends import local_backend_override
+    from image_correction.vlm_selection import backend_descriptor, role_settings
 
     settings = resolved.settings
     planner = settings.requirement_planner
@@ -280,11 +281,18 @@ def configured_audit_identity(resolved: Any) -> ConfiguredAuditIdentity:
         raise AuditReceiptError("the profile has no requirement planner, so no audit stage")
     provider = planner.audit_provider_id
     if provider == PROVIDER_LOCAL:
+        override = local_backend_override(settings, "audit", "audit")
+        selected = role_settings(resolved, "audit", backend_role=override)
+        descriptor = (
+            selected.settings.vlm.descriptor("audit")
+            if override is None
+            else backend_descriptor(selected.settings, "audit", override)
+        )
         return ConfiguredAuditIdentity(
             provider,
             "local_live",
-            configured_planner_identity(resolved)[1],
-            settings.require_vision().max_response_bytes,
+            descriptor.model_id,
+            selected.settings.require_vision().max_response_bytes,
         )
     if provider == PROVIDER_CLAUDE:
         claude = settings.claude

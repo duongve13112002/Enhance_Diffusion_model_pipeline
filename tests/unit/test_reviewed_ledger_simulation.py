@@ -90,9 +90,7 @@ SIMULATION_FIELDS = required_language_fields(authority=[SIMULATION_IDENTITY])
 # name. So a listing of the simulation is refused at load, and the reachable profile lists no
 # authority; under it a simulated child ledger earns no non-removal operation.
 UNLISTED_FIELDS = required_language_fields()
-SIMULATION_LISTING_CAUSE = (
-    "lists local/gpt-6.1-sol, which is not the primary planner producer of the configured chain"
-)
+SIMULATION_LISTING_CAUSE = "lists local/gpt-6.1-sol, which is not the planner backend's producer"
 UNEARNED_AUTHORITY_CAUSE = "ledger_negative_operation_not_allowed"
 
 

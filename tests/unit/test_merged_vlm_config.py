@@ -32,6 +32,7 @@ from image_correction.merged_vlm_contract import (
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from tests.support.generation_polarity import with_renderer_reuse_stand_in
+from tests.support.r1_gemini_planner import gemini_primary_example
 from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_auto_reference_config import _references as reference_block
 from tests.unit.test_auto_reference_config import _with_references
@@ -266,6 +267,8 @@ VLM_JUDGE = {"mode": "vlm", "timeout_seconds": 30}
 
 def _on(payload: dict[str, Any], **updates: Any) -> dict[str, Any]:
     payload["merged_vlm"] = {**BASE, "mode": "on", **updates}
+    # Decision 1011: the merged VLM step is a used role, bound to the one local backend.
+    payload["vlm_role_backends"]["merged_vlm"] = "local_vlm"
     return payload
 
 
@@ -312,13 +315,9 @@ def test_a_runtime_profile_refuses_mode_on_next_to_the_vlm_negation_judge() -> N
 
 
 def test_a_runtime_profile_refuses_mode_on_with_a_cloud_planner_chain() -> None:
-    payload = _on(
-        yaml.safe_load(
-            (ROOT / "configs" / "r1-gemini-planner-e2e.example.yaml").read_text(encoding="utf-8")
-        )
-    )
+    payload = _on(gemini_primary_example(ROOT))
 
-    with pytest.raises(ValueError, match="must be exactly local_vlm"):
+    with pytest.raises(ValueError, match="edit_planner backend must be local"):
         RuntimeSettings.model_validate(payload)
 
 

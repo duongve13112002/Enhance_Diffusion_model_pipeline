@@ -4,6 +4,11 @@
 # runtime profile; merged by image_correction.vast_flow_profile over the rendered Vast profile.
 # The knowledge service is the host's own loopback service (port 8092); the auto-bundle lifetimes
 # cover the longest correction job (knowledge.auto_bundle.deadline_margin_seconds on top).
+# Decision 1011: the reference judge this flow turns on names the local backend of the profile.
+vlm_role_backends:
+  reference_judge: local_vlm
+  model_text_reader: local_vlm
+  edit_concept_select: local_vlm
 correction:
   source_marks:
     mode: "off"

@@ -478,7 +478,7 @@ def test_the_vision_transport_refuses_another_wire(
 ) -> None:
     # Test double: role_settings revalidates the profile, which already refuses another
     # single-value marker; bypassing it proves the transport's own fail-closed guard.
-    monkeypatch.setattr(qwen_client, "role_settings", lambda resolved, stage: resolved)
+    monkeypatch.setattr(qwen_client, "role_settings", lambda resolved, stage, **_: resolved)
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     vision = resolved.settings.require_vision()
     assert (vision.provider, vision.protocol) == qwen_client.VISION_WIRE

@@ -1,20 +1,17 @@
 """R3-TOKEN-CONFIG: ``requirement_planner.max_attempts`` caps the planner attempt sequence.
 
-The cap is enforced before every non-first provider call. A blocked call records nothing, so the
+The cap is enforced before every non-first provider call of the planner's one bound backend
+(decision 1011: there is no second provider to reach). A blocked call records nothing, so the
 ledger holds only attempts that really ran and the sequence ends in the existing
 ``trusted_ledger_incomplete`` review ledger (never a success, never a new outcome).
 """
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import pytest
 
-from image_correction.claude_escalation import ClaudeEscalationController
-from image_correction.claude_requirement_provider import ClaudePlannerEscalation
-from image_correction.claude_settings import ClaudeSettings
 from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT
 from image_correction.generation_planning import is_trusted_generation_ledger
 from image_correction.requirement_planner import (
@@ -24,39 +21,19 @@ from image_correction.requirement_planner import (
     RequirementPlannerService,
 )
 from tests.config_factories import make_requirement_planner_service
-from tests.unit.claude_fixtures import message
-from tests.unit.test_claude_escalation import (
-    PLAN_JOB,
-    controller_for,
-    escalation_raw,
-    outcomes,
-    plain,
-    record_window,
-)
-from tests.unit.test_generation_planner_identity import incomplete_model_payload
+from tests.unit.test_claude_escalation import plain
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 
 
-def capped_service(
-    controller: ClaudeEscalationController | None,
-    qwen: ScriptedProvider,
-    max_attempts: int,
-) -> RequirementPlannerService:
+def capped_service(qwen: ScriptedProvider, max_attempts: int) -> RequirementPlannerService:
     return make_requirement_planner_service(
         qwen=qwen,
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
         include_source_image=False,
-        escalation=None if controller is None else ClaudePlannerEscalation(controller),
         primary_repair_attempts=0,
         max_attempts=max_attempts,
     )
-
-
-def repair_settings() -> ClaudeSettings:
-    raw = escalation_raw()
-    raw["escalation"]["triggers"]["per_request"]["repair_attempts"] = 1
-    return ClaudeSettings.model_validate(raw)
 
 
 def assert_review_without_success(result: Any, expected_attempts: int) -> None:
@@ -66,116 +43,31 @@ def assert_review_without_success(result: Any, expected_attempts: int) -> None:
 
 
 @pytest.mark.asyncio
-async def test_cap_of_one_allows_only_the_first_local_attempt(tmp_path: Path) -> None:
-    controller, store, factory = controller_for(tmp_path, message(valid_payload()))
-    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
-    result = await capped_service(controller, qwen, 1).plan(plain())
+async def test_cap_of_one_allows_only_the_first_local_attempt() -> None:
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", valid_payload()])
+    result = await capped_service(qwen, 1).plan(plain())
     assert qwen.calls == [PlannerAttemptKind.NORMAL]
-    # The real local failure is still counted; no Claude call was made.
-    assert factory.calls == [] and outcomes(store) == [(PLAN_JOB, "planner", 1)]
     assert_review_without_success(result, 1)
 
 
 @pytest.mark.asyncio
-async def test_cap_of_two_skips_the_escalation_after_the_local_retry(tmp_path: Path) -> None:
-    controller, _, factory = controller_for(tmp_path, message(valid_payload()))
+async def test_cap_of_two_allows_the_local_retry_and_nothing_after_it() -> None:
     qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
-    result = await capped_service(controller, qwen, 2).plan(plain())
+    result = await capped_service(qwen, 2).plan(plain())
     assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
-    assert factory.calls == [] and not result.fallback_used
+    # No second provider exists: the failed sequence ends in review, never in another backend.
+    assert not result.fallback_used
     assert_review_without_success(result, 2)
 
 
 @pytest.mark.asyncio
-async def test_cap_of_three_runs_the_escalation_but_not_its_repair(tmp_path: Path) -> None:
-    controller, _, factory = controller_for(
-        tmp_path,
-        message(incomplete_model_payload()),
-        message(valid_payload()),
-        configured=repair_settings(),
-    )
+@pytest.mark.parametrize("cap", [3, PLANNER_ATTEMPT_PROTOCOL_LIMIT])
+async def test_a_higher_cap_never_adds_an_attempt_after_the_local_retry(cap: int) -> None:
     qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
-    result = await capped_service(controller, qwen, 3).plan(plain())
-    assert len(factory.client.calls) == 1 and result.fallback_used
-    # A readable but incomplete Claude plan stays untrusted; the cap skips its one repair.
-    assert not is_trusted_generation_ledger(result.ledger)
-    assert len(result.ledger.planner_attempts) == 3
-
-
-@pytest.mark.asyncio
-async def test_cap_of_four_runs_the_escalation_and_its_repair(tmp_path: Path) -> None:
-    controller, _, factory = controller_for(
-        tmp_path,
-        message(incomplete_model_payload()),
-        message(valid_payload()),
-        configured=repair_settings(),
-    )
-    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
-    result = await capped_service(controller, qwen, PLANNER_ATTEMPT_PROTOCOL_LIMIT).plan(plain())
-    assert len(factory.client.calls) == 2
-    assert result.decision is PlannerServiceDecision.COMPLETE
-    assert is_trusted_generation_ledger(result.ledger)
-    assert len(result.ledger.planner_attempts) == 4
-
-
-@pytest.mark.asyncio
-async def test_cap_of_one_ends_a_window_routed_claude_call_in_review(tmp_path: Path) -> None:
-    controller, store, factory = controller_for(tmp_path, message("{"))
-    record_window(store, failed=5)
-    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [valid_payload()])
-    result = await capped_service(controller, qwen, 1).plan(plain())
-    # The one allowed attempt was Claude's; the local path never runs past the cap.
-    assert qwen.calls == []
-    assert len(factory.client.calls) == 1
-    assert_review_without_success(result, 1)
-
-
-@pytest.mark.asyncio
-async def test_cap_of_two_still_lets_the_local_path_follow_a_window_failure(
-    tmp_path: Path,
-) -> None:
-    controller, store, _ = controller_for(tmp_path, message("{"))
-    record_window(store, failed=5)
-    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [valid_payload()])
-    result = await capped_service(controller, qwen, 2).plan(plain())
-    assert qwen.calls == [PlannerAttemptKind.NORMAL]
-    assert is_trusted_generation_ledger(result.ledger)
-    assert len(result.ledger.planner_attempts) == 2
-
-
-def fallback_service(
-    qwen: ScriptedProvider, fallback: ScriptedProvider, max_attempts: int
-) -> RequirementPlannerService:
-    return make_requirement_planner_service(
-        qwen=qwen,
-        fallback=fallback,
-        fallback_enabled=True,
-        timeout_seconds=180.0,
-        cleanup_timeout_seconds=25.0,
-        include_source_image=False,
-        primary_repair_attempts=0,
-        max_attempts=max_attempts,
-    )
-
-
-@pytest.mark.asyncio
-async def test_cap_of_two_blocks_the_gemini_fallback_after_the_local_retry() -> None:
-    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
-    gemini = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
-    result = await fallback_service(qwen, gemini, 2).plan(invocation(allow_cloud=True))
+    result = await capped_service(qwen, cap).plan(plain())
     assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
-    # A paid cloud call over the cap never happens, and none is recorded.
-    assert gemini.calls == [] and not result.fallback_used
+    assert not result.fallback_used
     assert_review_without_success(result, 2)
-
-
-@pytest.mark.asyncio
-async def test_cap_of_three_runs_the_gemini_fallback_once() -> None:
-    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
-    gemini = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
-    result = await fallback_service(qwen, gemini, 3).plan(invocation(allow_cloud=True))
-    assert gemini.calls == [PlannerAttemptKind.FALLBACK] and result.fallback_used
-    assert len(result.ledger.planner_attempts) == 3
 
 
 @pytest.mark.asyncio
@@ -202,7 +94,7 @@ async def test_cap_gates_the_claude_primary_repair(cap: int, repairs: int) -> No
 @pytest.mark.parametrize("bad", [0, -1, PLANNER_ATTEMPT_PROTOCOL_LIMIT + 1, True, 4.0, "4", None])
 def test_service_refuses_an_unbounded_or_mistyped_cap(bad: Any) -> None:
     with pytest.raises(ValueError, match="attempt cap"):
-        capped_service(None, ScriptedProvider(PlannerProviderKind.LOCAL, []), bad)
+        capped_service(ScriptedProvider(PlannerProviderKind.LOCAL, []), bad)
 
 
 def test_service_requires_the_cap_keyword() -> None:

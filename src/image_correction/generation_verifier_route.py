@@ -392,7 +392,7 @@ class _BoundNamedVerifier:
                 if client.settings.model_id != selected.model_id:
                     raise ClaudeSetupError("named Claude verifier model differs from its client")
                 verifier_settings = visual_verifier_settings_from_runtime(
-                    settings, selection=selected
+                    settings, selection=selected, verifier_role="generation_verifier"
                 )
             except ClaudeSetupError:
                 raise VisualVerifierError(
@@ -627,9 +627,10 @@ def claude_arm_verifier_source_from_settings(
         raise ClaudeSetupError("the primary VLM arm is not declared")
     # The outer deadline is the profile's ``verification.timeout_seconds`` (validated not below the
     # Claude client's own deadline), not the client's.
-    verifier = claude_verifier_settings_from_runtime(resolved, controller).model_copy(
-        update={"timeout_seconds": settings.verification.timeout_seconds}
-    )
+    selection = settings.generation_verification
+    verifier = claude_verifier_settings_from_runtime(
+        resolved, controller, selection=selection, verifier_role="generation_verifier"
+    ).model_copy(update={"timeout_seconds": selection.timeout_seconds})
     return ClaudeArmGenerationVerifierSource(
         controller,
         load_arm_job_manifest(resolved.project_paths, arm, ArmLimits.of(claude)),
@@ -637,7 +638,7 @@ def claude_arm_verifier_source_from_settings(
             verifier=verifier,
             arm_id=arm.arm_id,
             authorizing_decision=arm.authorizing_decision,
-            attesting_providers=settings.verification.attesting_providers,
+            attesting_providers=selection.attesting_providers,
             project_root=resolved.project_paths.root,
         ),
     )

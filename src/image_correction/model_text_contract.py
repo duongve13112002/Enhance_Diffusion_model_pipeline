@@ -376,7 +376,9 @@ def plan_reading_matches_profile(
     if planner is None:
         return False
     try:
-        expected = configured_reader_identity(resolved, planner.language_fields.model_text_reader)
+        expected = configured_reader_identity(
+            resolved, planner.language_fields.model_text_reader, backend_role="model_text_reader"
+        )
         return (
             proof.settings == planner.language_fields.model_text_reader
             and proof.max_envelope_bytes == planner.max_response_bytes

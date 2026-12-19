@@ -173,8 +173,6 @@ class ScriptedStages:
         # fails closed like the production stage (no frozen grant); a test sets None to grant.
         self.canvas_cloud_reason: str | None = "cloud_rights_unproven"
         self.accept_override: Callable[..., GenerationAcceptanceResult] | None = None
-        # Composes a labelled escalation double behind the runtime's gate (``may_escalate``).
-        self.escalation_factory: Callable[[], Any] | None = None
         # R-256: the acceptance count gate. The default is the profile these doubles stand for,
         # which lists the local verifier and Claude (decision 537) and binds no count route; a
         # test sets None for the closed gate (nobody listed, nothing attests).
@@ -517,11 +515,6 @@ class ScriptedStages:
             max_identity_extra_calls=acceptance.max_identity_extra_calls,
             deadline_monotonic=context.deadline_monotonic,
             allow_cloud=context.submission.allow_cloud,
-            escalation=(
-                self.escalation_factory()
-                if self.escalation_factory is not None and context.may_escalate
-                else None
-            ),
             count_gate=self.count_gate,
         )
 

@@ -155,7 +155,7 @@ def source_counter_identity(settings: RuntimeSettings) -> SourceCounterIdentity 
         return None
     kind = block.source_counter()
     if kind == "vlm":
-        reader = _translator_identity(settings)
+        reader = _translator_identity(settings, role="count_source")
     elif kind == "claude":
         reader = claude_route_identity(settings)
     elif kind == "gemini":
@@ -903,7 +903,7 @@ def run_counter_sources(
 
 
 def counter_client_context(
-    resolved: ResolvedRuntimeSettings,
+    resolved: ResolvedRuntimeSettings, *, role: str | None = None
 ) -> Callable[[], AbstractContextManager[QwenClient]]:
     """The count block's local VLM as an owned context (sam concepts, the vlm source counter).
 
@@ -918,27 +918,42 @@ def counter_client_context(
         managed_qwen_client_pool_from_settings,
         qwen_client_from_settings,
     )
+    from image_correction.vlm_backends import local_backend_override
+    from image_correction.vlm_selection import role_settings
 
     block = resolved.settings.count_verification
     local_vlm = None if block is None else block.local_vlm
-    if local_vlm is None:
+    if block is None or local_vlm is None:
         raise ValueError("count_verification.local_vlm is required for a local count VLM call")
     timeout = float(local_vlm.timeout_seconds)
+    role = role or ("count_source" if block.source_counter() == "vlm" else "sam_concept")
+    override = local_backend_override(resolved.settings, role, "verification")
+    active_vision = (
+        resolved.settings.require_vision()
+        if override is None
+        else role_settings(
+            resolved, "verification", backend_role=override
+        ).settings.require_vision()
+    )
+    role_kwargs: dict[str, Any] = {} if override is None else {"backend_role": override}
 
     @contextmanager
     def owned() -> Iterator[QwenClient]:
-        if resolved.settings.require_vision().deployment_mode == "managed_local":
+        if active_vision.deployment_mode == "managed_local":
             pool = managed_qwen_client_pool_from_settings(
-                resolved, stage="verification", verification_timeout_seconds=timeout
+                resolved,
+                stage="verification",
+                verification_timeout_seconds=timeout,
+                **role_kwargs,
             )
             try:
-                with pool.lease(stage="verification") as client:
+                with pool.lease(stage="verification", **role_kwargs) as client:
                     yield client
             finally:
                 pool.stop()
         else:
             with qwen_client_from_settings(
-                resolved, stage="verification", timeout_seconds=timeout
+                resolved, stage="verification", timeout_seconds=timeout, **role_kwargs
             ) as client:
                 yield client
 
@@ -963,7 +978,7 @@ def sam_concept_client(
     if sam is None or sam.concept_provider_id is None:
         raise ValueError("count_verification.sam with concept_provider_id is required")
     if sam.concept_provider_id == PROVIDER_LOCAL:
-        return counter_client_context(resolved)
+        return counter_client_context(resolved, role="sam_concept")
     from image_correction.concept_provider_clients import cloud_concept_client_factory
 
     return cloud_concept_client_factory(resolved)
@@ -984,7 +999,7 @@ def source_counter_from_settings(resolved: ResolvedRuntimeSettings) -> SourceCou
     if identity is None:
         return None
     if identity.kind == "vlm":
-        return VlmSourceCounter(identity, counter_client_context(resolved))
+        return VlmSourceCounter(identity, counter_client_context(resolved, role="count_source"))
     if identity.kind == "gemini":
         # Lazy: the Gemini provider imports the SDK, so only a gemini counter pays for it.
         from image_correction.gemini_count_route import (

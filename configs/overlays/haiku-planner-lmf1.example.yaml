@@ -17,8 +17,8 @@
 policy:
   allow_cloud: true
 requirement_planner:
-  chain:
-    - member: claude
+  # Decision 1011: the planner runs on the claude_haiku backend alone (no local attempts).
+  local_attempts: null
   # Decision 551: keep a reply the schema refused (model text about the LMF-1 prompt) under runs/,
   # so a failed unit has its reply and reason on record. Evidence only; it changes no call.
   schema_failure_capture:
@@ -54,6 +54,19 @@ requirement_planner:
       timeout_seconds: 30.0
       max_calls: 1
       max_unbound_rereads: 1
+# Decision 1011: one named Claude backend, and the edit_planner role bound to it (the merge adds
+# it beside the base profile's backends and replaces only that one role).
+vlm_backends:
+  claude_haiku:
+    provider: claude
+    model_id: claude-haiku-5-5
+    connection: null
+    capabilities:
+      image_input: true
+      structured_output: json_schema
+      max_images: 20
+vlm_role_backends:
+  edit_planner: claude_haiku
 claude:
   enabled: true
   model_id: claude-haiku-5-5
@@ -83,8 +96,6 @@ claude:
       repair_attempts: 1
       # 0: a pre-registered measurement arm; its harness refuses > 0 (decision 941 not applied).
       max_fresh_attempts_after_unusable_reply: 0
-    planner_fallback:
-      enabled: false
     audit:
       enabled: false
     verification:

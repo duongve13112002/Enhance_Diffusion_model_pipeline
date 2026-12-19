@@ -19,7 +19,7 @@ import yaml
 from hypothesis import given
 from hypothesis import strategies as st
 
-from image_correction.config import ConfigurationError, PlannerChainMember, load_runtime_settings
+from image_correction.config import ConfigurationError, load_runtime_settings
 from image_correction.judging_report import (
     UI_USER_VERDICTS_SCHEMA,
     report_digest,
@@ -500,7 +500,6 @@ def fake_runtime(**changes: Any) -> SimpleNamespace:
 
     roles = SimpleNamespace(
         planner_primary=_switch(False),
-        planner_fallback=_switch(False),
         audit=_switch(False),
         verification=_switch(False),
         reader=_switch(False),
@@ -510,7 +509,6 @@ def fake_runtime(**changes: Any) -> SimpleNamespace:
             name: _switch(False)
             for name in (
                 "merged_vlm_primary",
-                "planner",
                 "prompt_enhancement",
                 "verification",
                 "count",
@@ -530,7 +528,7 @@ def fake_runtime(**changes: Any) -> SimpleNamespace:
         "claude": SimpleNamespace(enabled=True, roles=roles, escalation=escalation),
         "gemini_vlm": None,
         "vlm_diagnostic": None,
-        "requirement_planner": SimpleNamespace(gemini_fallback=None, chain=[]),
+        "requirement_planner": SimpleNamespace(planner_provider_id="local"),
         "editor": SimpleNamespace(gemini=None),
         "enabled_gemini_generators": lambda: (),
     }
@@ -542,7 +540,8 @@ def test_the_shipped_local_profile_can_spend_nothing_unless_cloud_is_requested()
         ROOT / "configs/evaluation/r3-gen-8gb-correction.example.yaml", ROOT
     )
     assert runtime_paid_providers(resolved.settings, cloud_requested=False) == frozenset()
-    assert runtime_paid_providers(resolved.settings, cloud_requested=True) == {"claude", "gemini"}
+    # Decision 1011: the profile ships Claude off (its only escalation planner role is retired).
+    assert runtime_paid_providers(resolved.settings, cloud_requested=True) == {"gemini"}
 
 
 def test_a_profile_with_every_surface_off_derives_nothing() -> None:
@@ -571,20 +570,17 @@ def test_each_always_on_surface_is_derived_without_a_cloud_request() -> None:
     assert runtime_paid_providers(
         fake_runtime(enabled_gemini_generators=lambda: ("g",)), cloud_requested=False
     ) == {"gemini"}
-    fallback = SimpleNamespace(gemini_fallback=_switch(True), chain=[])
-    assert runtime_paid_providers(
-        fake_runtime(requirement_planner=fallback), cloud_requested=False
-    ) == {"gemini"}
-    chain = SimpleNamespace(
-        gemini_fallback=None,
-        chain=[
-            PlannerChainMember.model_validate({"member": "claude"}),
-            PlannerChainMember.model_validate({"member": "gemini"}),
-        ],
-    )
-    assert runtime_paid_providers(
-        fake_runtime(requirement_planner=chain), cloud_requested=False
-    ) == {"claude", "gemini"}
+    # Decision 1011: the one planner backend is a paid surface when it is a cloud provider.
+    for provider, expected in (
+        ("local", frozenset()),
+        ("claude", {"claude"}),
+        ("gemini", {"gemini"}),
+    ):
+        backend = SimpleNamespace(planner_provider_id=provider)
+        assert (
+            runtime_paid_providers(fake_runtime(requirement_planner=backend), cloud_requested=False)
+            == expected
+        )
 
 
 def test_the_request_gated_surfaces_are_derived_only_when_cloud_is_requested() -> None:
@@ -596,11 +592,6 @@ def test_the_request_gated_surfaces_are_derived_only_when_cloud_is_requested() -
     editor = fake_runtime(editor=SimpleNamespace(gemini=_switch(True)))
     assert runtime_paid_providers(editor, cloud_requested=False) == frozenset()
     assert runtime_paid_providers(editor, cloud_requested=True) == {"gemini"}
-    chain = [PlannerChainMember.model_validate({"member": "claude_escalation"})]
-    member = SimpleNamespace(gemini_fallback=None, chain=chain)
-    gated = fake_runtime(requirement_planner=member)
-    assert runtime_paid_providers(gated, cloud_requested=False) == frozenset()
-    assert runtime_paid_providers(gated, cloud_requested=True) == {"claude"}
 
 
 def test_a_profile_whose_surfaces_cannot_be_read_is_an_error_never_an_empty_set() -> None:

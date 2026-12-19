@@ -9,6 +9,7 @@ from image_correction.auto_reference_synthesis import plan_reference_edits, veri
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.model_text_contract import plan_reading_matches_profile
 from image_correction.reader_judges import configured_reader_identity
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit import test_auto_reference_synthesis as fixture
 from tests.unit.test_model_text_reader import WRITER, ScriptedReader, job, reader
 
@@ -135,7 +136,7 @@ def test_durable_policy_must_match_the_current_profile_without_calls(change):
         **{k: v for k, v in block["model_text_reader"].items() if k != "max_unbound_rereads"},
         "max_envelope_bytes": raw["requirement_planner"]["max_response_bytes"],
     }
-    resolved = replace(resolved, settings=RuntimeSettings.model_validate(raw))
+    resolved = replace(resolved, settings=RuntimeSettings.model_validate(bind_used_roles(raw)))
     planner = resolved.settings.requirement_planner
     configured = reader(ScriptedReader())
     identity = configured_reader_identity(resolved, planner.language_fields.model_text_reader)

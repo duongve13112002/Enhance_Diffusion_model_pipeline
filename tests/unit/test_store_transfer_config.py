@@ -18,6 +18,7 @@ from image_correction.requirement_runtime import (
 )
 from image_correction.vast_flow_profile import merge_overlay
 from tests.support.generation_polarity import with_test_authority
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.claude_fixtures import legacy_budget_sha, reserve_evaluation
 from tests.unit.test_store_transfer_stamp import StoreReaderDouble, source, stamp
 
@@ -68,7 +69,7 @@ def active_settings():
         **{k: v for k, v in reader.items() if k != "max_unbound_rereads"},
         "max_envelope_bytes": payload["requirement_planner"]["max_response_bytes"],
     }
-    return resolved, payload
+    return resolved, bind_used_roles(payload)
 
 
 def test_missing_block_is_refused_and_every_profile_mirrors_its_consumer():

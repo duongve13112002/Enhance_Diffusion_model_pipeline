@@ -20,7 +20,8 @@ from image_correction.visual_verifier import VisualVerifier, VisualVerifierSetti
 from tests.config_factories import make_requirement_planner_service
 from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.support.partial_off import without_partial_results
-from tests.unit.claude_fixtures import ROOT, FakeClient, client, image, message, profile, settings
+from tests.support.vlm_backend_profiles import with_claude_planner
+from tests.unit.claude_fixtures import ROOT, FakeClient, client, image, message, profile
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 from tests.unit.test_visual_verifier import valid_output
 from tests.unit.test_visual_verifier import verification_request as _verification_request
@@ -30,11 +31,9 @@ def verification_request():
     return _verification_request().model_copy(update={"allow_cloud": True})
 
 
-def service(primary, fallback=None, *, fallback_enabled=False):
+def service(primary):
     return make_requirement_planner_service(
         qwen=primary,
-        fallback=fallback,
-        fallback_enabled=fallback_enabled,
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
         include_source_image=False,
@@ -69,23 +68,15 @@ async def test_claude_primary_gets_no_speculative_repair(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
-async def test_claude_fallback_after_bounded_qwen_attempts(tmp_path: Path) -> None:
-    raw = profile()
-    raw["roles"]["planner_primary"]["enabled"] = False
-    raw["roles"]["planner_fallback"]["enabled"] = True
-    transport, ledger, _ = client(
-        tmp_path, configured=settings(**raw), fake=FakeClient(message(valid_payload()))
-    )
+async def test_a_failing_local_planner_never_reaches_claude(tmp_path: Path) -> None:
+    # Decision 1011: a local planner that fails ends at review; Claude is never called for it.
+    transport, ledger, factory = client(tmp_path, fake=FakeClient(message(valid_payload())))
     qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
-    result = await service(
-        qwen, ClaudeRequirementPlannerProvider(transport), fallback_enabled=True
-    ).plan(invocation(allow_cloud=True))
-    assert result.decision == "complete" and result.fallback_used
+    result = await service(qwen).plan(invocation(allow_cloud=True))
+    assert result.decision == "needs_review" and not result.fallback_used
     assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
-    assert (
-        result.ledger.planner_attempts[-1].provider_id == "claude"
-        and ledger.counts()["successful"] == 1
-    )
+    assert not factory.calls and ledger.counts()["consumed_or_held"] == 0
+    assert transport is not None
 
 
 @pytest.mark.asyncio
@@ -451,9 +442,8 @@ def test_inline_visual_close_cancels_owned_call_and_closes_client(tmp_path: Path
     assert fake.closed and budget.counts()["ambiguous"] == 1
 
 
-@pytest.mark.parametrize("position", ["primary", "fallback"])
 def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_qwen(
-    tmp_path: Path, position: str
+    tmp_path: Path,
 ) -> None:
     import shutil
 
@@ -474,14 +464,8 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
     raw["claude"]["roles"]["audit"]["enabled"] = False
     # The planner is Claude; the verifier stays the Qwen self-check (selection qwen).
     raw["claude"]["roles"]["verification"]["enabled"] = False
-    raw["claude"]["roles"]["planner_primary"]["enabled"] = position == "primary"
-    raw["claude"]["roles"]["planner_fallback"]["enabled"] = position == "fallback"
-    # The chain is the only order source; it names the Claude member where the switches do.
-    raw["requirement_planner"]["chain"] = (
-        [{"member": "claude"}]
-        if position == "primary"
-        else [{"member": "local_vlm", "attempts": 2}, {"member": "claude"}]
-    )
+    # The planner role is bound to the Claude backend alone (decision 1011).
+    raw = with_claude_planner(raw)
     loader = DummySecretLoader()
     factory = FakeFactory(FakeClient())
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
@@ -495,8 +479,9 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
     try:
         # Only the profile's audit provider (local) is composed, whatever else Claude does.
         assert runtime.auditor.provider_id == "local"
-        provider = runtime.planner._primary if position == "primary" else runtime.planner._fallback
+        provider = runtime.planner._primary
         assert isinstance(provider, ClaudeRequirementPlannerProvider)
+        assert not hasattr(runtime.planner, "_fallback")
         assert provider._client._ledger is runtime.claude_call_ledger
         assert loader.calls == 0 and not factory.calls
         assert runtime.claude_call_ledger.counts()["consumed_or_held"] == 0
@@ -523,6 +508,13 @@ def test_the_runtime_composes_the_claude_audit_without_reading_the_key(tmp_path:
     raw["claude"]["enabled"] = True
     raw["claude"]["roles"]["audit"]["enabled"] = True
     raw["requirement_planner"]["audit_provider_id"] = "claude"
+    raw["vlm_backends"]["claude_audit"] = {
+        "provider": "claude",
+        "model_id": raw["claude"]["model_id"],
+        "connection": None,
+        "capabilities": {"image_input": True, "structured_output": "json_schema", "max_images": 20},
+    }
+    raw["vlm_role_backends"]["audit"] = "claude_audit"
     loader = DummySecretLoader()
     factory = FakeFactory(FakeClient())
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)

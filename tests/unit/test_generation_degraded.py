@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,7 +22,6 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from image_correction import generation_acceptance as acceptance_module
 from image_correction import generation_pipeline as pipeline_module
 from image_correction.deliverable_label import (
     HEADER_REASON_CODES,
@@ -35,7 +33,6 @@ from image_correction.deliverable_label import (
     failed_generation_record,
     generation_label_for,
 )
-from image_correction.generation_acceptance import GenerationCountGate
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_jobs_api import ROUTE_PREFIX
 from image_correction.generation_pipeline import (
@@ -47,46 +44,18 @@ from image_correction.generation_pipeline import (
     StageFailureError,
     _Decision,
 )
-from image_correction.generation_planning import is_trusted_generation_ledger, planner_evidence
 from image_correction.image_generation import GenerationError
-from image_correction.language_fields import CountReading
 from image_correction.prompt_enhancement import (
-    _LOCAL_MODEL_FAILURE_REASONS,
     ENHANCEMENT_OVERRUN_REASONS,
     ENHANCEMENT_SKIPPED_REASONS,
-    REWRITE_STAGE,
     EnhancementResult,
 )
-from image_correction.qwen_client import QwenClientError
-from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
-from image_correction.requirement_planner import PlannerProviderError
-from image_correction.visual_verifier import VisualVerifierError
-from tests.support.field_readings import fielded_ledger
 from tests.unit.auto_reference_doubles import NOW
-from tests.unit.claude_fixtures import message
 from tests.unit.generation_acceptance_doubles import (
     PROMPT_TAGS,
-    UNCLEAR,
-    ScriptedTransport,
-    count_ledger,
     png_bytes,
 )
 from tests.unit.generation_pipeline_doubles import ScriptedStages, build_store, make_service
-from tests.unit.test_claude_escalation import (
-    LocalEnhancerDouble,
-    controller_for,
-    enhance,
-    escalation_settings,
-    reserve,
-    settle,
-)
-from tests.unit.test_generation_count_reseed import SHORT as RESEED_SHORT
-from tests.unit.test_generation_count_reseed import _accepted as reseed_accepted
-from tests.unit.test_generation_count_reseed import (
-    count_miss_or_doubt,
-    reseed_settings,
-)
-from tests.unit.test_generation_count_reseed import run as reseed_run
 from tests.unit.test_generation_deliverable import never, tamper
 from tests.unit.test_generation_jobs import DIGEST, OTHER, create
 from tests.unit.test_generation_jobs_api import build_app, client_for
@@ -110,10 +79,6 @@ from tests.unit.test_generation_pipeline_runtime import (
     stages,
     tags_plan,
 )
-from tests.unit.test_generation_verification_escalation import escalation_for
-from tests.unit.test_haiku_escalation import plan as plan_with
-from tests.unit.test_haiku_escalation import repair_controller
-from tests.unit.test_requirement_planner import valid_payload
 
 State = GenerationJobState
 ACTOR_HEADER = {"x-test-actor": ACTOR}
@@ -310,6 +275,50 @@ async def test_e3_enhancement_capped_unavailable_delivers_the_plain_image_unveri
     await service.aclose()
 
 
+# Decision 1011 removed the failure-window vocabulary from src; these are the enhancer's own
+# model-answer and candidate-check reasons, kept here as labelled fixtures (test-only).
+_LOCAL_MODEL_FAILURE_REASONS = frozenset(
+    {
+        "timeout",
+        "invalid_output",
+        "refused_deadline_exceeded",
+        "refused_invalid_completion",
+        "refused_truncated_response",
+        "refused_response_too_large",
+        "refused_invalid_json_structure",
+        "refused_service_unavailable",
+        "refused_unexpected_reasoning_output",
+        "refused_response_validation_failed",
+        "refused_unsupported_finish_state",
+        "refused_invalid_repair_response",
+        "refused_repair_validation_failed",
+        "refused_unrepairable_response",
+        "generator_token_budget_overflow",
+        "candidate_image_index_unbound",
+        "candidate_image_reference_invalid",
+        "candidate_contains_image_index",
+        "candidate_prompt_invalid",
+        "candidate_verification_invalid_json",
+        "candidate_ledger_invalid",
+        "candidate_ledger_untrusted",
+        "candidate_count_or_negation_differs",
+        "candidate_requirements_differ",
+        "candidate_binding_structure_differs",
+        "candidate_script_differs",
+        "count_changed",
+        "negation_added",
+        "requirement_dropped",
+        "requirement_changed",
+        "identity_added",
+        "requirement_kind_not_addable",
+        "binding_changed",
+        "script_changed",
+        "entity_added_in_negation_scope",
+        "entity_added_beside_count",
+        "addition_binding_not_entity",
+        "addition_bound_to_negated_entity",
+    }
+)
 # Every fallback reason the enhancer can end with and this suite knows by name: the local model's
 # own vocabulary (the 30 B2-review reasons such as ``refused_truncated_response`` and
 # ``invalid_output`` among them), the infrastructure and setup refusals, the pre-call refusals
@@ -460,225 +469,6 @@ async def test_e3_knowledge_down_generates_text_only_and_delivers_unverified(
 
 
 # --- E4: a spent cloud budget makes no cloud call -------------------------------------------
-
-
-def spent_escalation(root: Path) -> tuple[Any, Any]:
-    """A real Claude verification escalation whose day share other jobs already spent."""
-
-    escalation, store, claude = escalation_for(root, max_calls_per_job=1, max_calls_per_day=2)
-    for number in range(2):
-        settle(
-            store,
-            reserve(store, f"other-call-{number}", f"other-job-{number}", "verification"),
-            "succeeded",
-        )
-    return escalation, claude
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("count_route", [None, "claude"])
-async def test_e4_a_spent_budget_makes_no_cloud_call_and_delivers_unverified(
-    tmp_path: Path, count_route: str | None
-) -> None:
-    """Generation reads no count through Claude, so the ``claude`` count gate only names the
-    route that must attest: with the budget spent it stays unattested. Either way the spy sees
-    no call and the image is delivered ``unverified``."""
-
-    escalation, claude = spent_escalation(tmp_path / "claude")
-    service, scripted, _ = make_service(tmp_path / "jobs", sleep=no_sleep)
-    scripted.transport = ScriptedTransport(answers={"r0": UNCLEAR})
-    scripted.escalation_factory = lambda: escalation
-    if count_route is not None:
-        scripted.count_gate = GenerationCountGate(
-            enforcement="qualified_route", route=count_route, attesting_providers=("local",)
-        )
-    job = await finished(service, allow_cloud=True)
-    assert job.state is State.NEEDS_REVIEW, job.record
-    # The REAL ledger refuses the reservation before any dispatch (B2 fix round 1, F4): the
-    # verifier wraps the refusal as ``visual_verifier_unavailable``, and the acceptance step
-    # reads the closed budget code under it, so the recorded reason is the precise one.
-    precise = "claude_escalation_failed_budget_exhausted"
-    declared = await assert_unverified_image(service, job, precise)
-    assert "claude_escalation_failed_visual_verifier_unavailable" not in declared["reason_codes"]
-    assert claude.calls == []  # the cloud transport spy: the budget refused before dispatch
-    assert len(scripted.calls["accept"]) == 1  # the local work went on, once
-    await service.aclose()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("code", "reason"),
-    [
-        (
-            PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
-            "claude_escalation_failed_budget_exhausted",
-        ),
-        (
-            PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
-            "claude_escalation_failed_usd_budget_exhausted",
-        ),
-    ],
-)
-async def test_e4_a_budget_refusal_names_its_closed_reason_and_the_cloud_is_not_called(
-    tmp_path: Path, code: PlannerEscalationFailureCode, reason: str
-) -> None:
-    """A call-cap or USD refusal of the escalation controller: the exact closed reason, label
-    ``unverified``, and the spy transport sees nothing."""
-
-    escalation, claude = spent_escalation(tmp_path / "claude")
-
-    async def refused(*_args: Any, **_kwargs: Any) -> Any:
-        raise PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED, escalation_failure_code=code)
-
-    escalation.verify = refused
-    service, scripted, _ = make_service(tmp_path / "jobs", sleep=no_sleep)
-    scripted.transport = ScriptedTransport(answers={"r0": UNCLEAR})
-    scripted.escalation_factory = lambda: escalation
-    job = await finished(service, allow_cloud=True)
-    assert job.state is State.NEEDS_REVIEW, job.record
-    declared = await assert_unverified_image(service, job, reason)
-    assert declared["label"] != LABEL_PASSED and claude.calls == []
-    await service.aclose()
-
-
-@pytest.mark.asyncio
-async def test_e4_without_cloud_permission_the_escalation_is_never_composed(
-    tmp_path: Path,
-) -> None:
-    escalation, claude = spent_escalation(tmp_path / "claude")
-    composed: list[int] = []
-    service, scripted, _ = make_service(tmp_path / "jobs", sleep=no_sleep)
-    scripted.transport = ScriptedTransport(answers={"r0": UNCLEAR})
-
-    def factory() -> Any:
-        composed.append(1)
-        return escalation
-
-    scripted.escalation_factory = factory
-    job = await finished(service, allow_cloud=False)
-    assert job.state is not State.COMPLETED
-    await assert_unverified_image(service, job)
-    assert composed == [] and claude.calls == []
-    await service.aclose()
-
-
-def test_e4_the_budget_code_under_the_verifier_wrapper_is_read_and_nothing_else() -> None:
-    """The verifier wraps every transport error as ``visual_verifier_unavailable``; only a
-    closed budget code (call cap or USD) in the cause chain gives a precise reason, and a
-    cyclic or deep chain is bounded."""
-
-    def wrapped(inner: BaseException) -> VisualVerifierError:
-        wrapper = VisualVerifierError("visual_verifier_unavailable", "unavailable")
-        wrapper.__cause__ = inner
-        return wrapper
-
-    for code in (
-        PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
-        PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
-    ):
-        refused = PlannerProviderError(
-            PlannerAttemptOutcome.RATE_LIMITED, escalation_failure_code=code
-        )
-        assert acceptance_module._budget_refusal(wrapped(refused)) == code.value
-    truncated = PlannerProviderError(
-        PlannerAttemptOutcome.RESPONSE_FAILURE,
-        escalation_failure_code=PlannerEscalationFailureCode.OUTPUT_TRUNCATED,
-    )
-    assert acceptance_module._budget_refusal(wrapped(truncated)) is None
-    assert acceptance_module._budget_refusal(wrapped(RuntimeError("down"))) is None
-    assert acceptance_module._budget_refusal(VisualVerifierError("x", "y")) is None
-    loop = RuntimeError("loop")
-    loop.__cause__ = loop
-    assert acceptance_module._budget_refusal(wrapped(loop)) is None
-
-
-@pytest.mark.asyncio
-async def test_e4_the_planner_role_over_a_real_spent_budget_makes_no_cloud_call(
-    tmp_path: Path,
-) -> None:
-    """The planner reads a Claude budget only as an escalation: with the day share spent by
-    other jobs the REAL ledger refuses before dispatch, the transport spy sees nothing, and the
-    ledger records the closed budget code. The local ledger then stands, untrusted."""
-
-    controller, store, factory = repair_controller(
-        tmp_path, message(valid_payload()), max_calls_per_day=2, max_calls_per_job=2
-    )
-    reserve(store, "other-1", job="other-job-1", role="planner")
-    reserve(store, "other-2", job="other-job-2", role="planner")
-    result, _qwen = await plan_with(controller)
-    assert factory.client.calls == [] and not is_trusted_generation_ledger(result.ledger)
-    last = result.ledger.planner_attempts[-1]
-    assert last.escalation_failure_code is PlannerEscalationFailureCode.BUDGET_EXHAUSTED
-    attribution = planner_evidence(result.ledger)["attribution"]
-    assert attribution["untrusted_reason"] == "escalation_budget_exhausted"
-
-
-@pytest.mark.asyncio
-async def test_e4_the_enhancer_role_over_a_real_spent_budget_makes_no_cloud_call(
-    tmp_path: Path,
-) -> None:
-    """The enhancer escalates only after a local model failure. With the day share spent the
-    real ledger refuses before dispatch: zero transport calls, Claude's attempt names the
-    closed budget code, and the runtime then caps the plain-prompt fallback."""
-
-    controller, store, factory = controller_for(
-        tmp_path,
-        message(),
-        configured=escalation_settings(max_calls_per_day=2, max_calls_per_job=2),
-    )
-    reserve(store, "other-1", job="other-job-1", role="prompt_enhancement")
-    reserve(store, "other-2", job="other-job-2", role="prompt_enhancement")
-    local = LocalEnhancerDouble({REWRITE_STAGE: [QwenClientError("service_unavailable", "down")]})
-    result = await enhance(controller, local)
-    assert result.enhanced_prompt is None and factory.client.calls == []
-    assert result.lineage["reason"] == "refused_service_unavailable"
-    assert result.lineage["escalation"]["status"] == "failed"
-    assert result.lineage["escalation"]["claude_attempt"]["reason"] == "claude_budget_exhausted"
-    built, _, _ = stages(enhancer=FakeEnhancer(result=result))
-    outcome = await built.prepare_prompt(context(), tags_plan(), (), {})
-    assert outcome.enhanced_prompt is None and outcome.generator_prompt == RUNTIME_PROMPT
-    assert CAP_ENHANCEMENT_UNAVAILABLE in outcome.cap_reasons
-
-
-@pytest.mark.asyncio
-async def test_e4_a_count_reseed_job_over_a_real_spent_budget_makes_no_cloud_call(
-    tmp_path: Path,
-) -> None:
-    """The reseed rounds deny the escalation by construction (decision 295 F3) and the first
-    check's one eligible call meets the REAL spent ledger: zero transport calls across all
-    three acceptance rounds, the precise budget reason on the delivered image."""
-
-    escalation, claude = spent_escalation(tmp_path / "claude")
-    profile = reseed_settings({"max_rounds": 2, "deadline_share": 1.0}, deadlines=RESEED_SHORT)
-    scripted = ScriptedStages(profile, transport=count_miss_or_doubt())
-    scripted.escalation_factory = lambda: escalation
-    prompt, ledger = count_ledger(readings=None, tags=("en",))
-    count = next(item for item in ledger.requirements if item.kind.value == "count")
-    ledger = fielded_ledger(
-        ledger,
-        ("en",),
-        readings={count.id: CountReading("total", 2, None, "single", False, "horses")},
-        max_quote_characters=64,
-    )
-    job, scripted = await reseed_run(
-        tmp_path / "jobs",
-        profile,
-        scripted.transport,
-        stages=scripted,
-        allow_cloud=True,
-        source=(prompt, ledger),
-    )
-    assert len(reseed_accepted(scripted)) == 3, (
-        job.record.get("count_reseed"),
-        job.record.get("ranking"),
-    )  # the first check and both reseed rounds ran
-    contexts = scripted.calls["accept"]
-    assert [item.may_escalate for item in contexts] == [True, False, False]
-    assert claude.calls == []
-    assert job.record["result"]["passed"] is False and "pass_proof" not in job.record
-    assert job.state is not State.COMPLETED
-    ranked = json.dumps(job.record["ranking"])
-    assert "claude_escalation_failed_budget_exhausted" in ranked
 
 
 # --- Q2: a failed job with a store-verified candidate delivers it, labelled unverified -------

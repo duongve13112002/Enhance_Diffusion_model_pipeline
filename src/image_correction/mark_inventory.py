@@ -627,7 +627,7 @@ def _local_client_context(
     """The inventory's local VLM as an owned context (started and stopped around one call).
 
     Decision 837: the local VLM is this role's own (``mark_inventory.model_id`` is checked against
-    the vision connection at load); a managed-local VLM is started in a pool this context owns
+    its selected connection at load); a managed-local VLM is started in a pool this context owns
     and stopped on exit, so it never stays resident beside an editor.
     """
 
@@ -635,21 +635,36 @@ def _local_client_context(
         managed_qwen_client_pool_from_settings,
         qwen_client_from_settings,
     )
+    from image_correction.vlm_backends import local_backend_override
+    from image_correction.vlm_selection import role_settings
+
+    override = local_backend_override(resolved.settings, "mark_inventory", "verification")
+    active_vision = (
+        resolved.settings.require_vision()
+        if override is None
+        else role_settings(
+            resolved, "verification", backend_role=override
+        ).settings.require_vision()
+    )
+    role_kwargs: dict[str, Any] = {} if override is None else {"backend_role": override}
 
     @contextmanager
     def owned() -> Iterator[QwenClient]:
-        if resolved.settings.require_vision().deployment_mode == "managed_local":
+        if active_vision.deployment_mode == "managed_local":
             pool = managed_qwen_client_pool_from_settings(
-                resolved, stage="verification", verification_timeout_seconds=timeout
+                resolved,
+                stage="verification",
+                verification_timeout_seconds=timeout,
+                **role_kwargs,
             )
             try:
-                with pool.lease(stage="verification") as client:
+                with pool.lease(stage="verification", **role_kwargs) as client:
                     yield client
             finally:
                 pool.stop()
         else:
             with qwen_client_from_settings(
-                resolved, stage="verification", timeout_seconds=timeout
+                resolved, stage="verification", timeout_seconds=timeout, **role_kwargs
             ) as client:
                 yield client
 

@@ -114,8 +114,6 @@ def r6e_raw(
     )
     escalation = raw["escalation"]
     escalation["enabled"] = True
-    escalation["roles"]["merged_vlm"]["enabled"] = False
-    escalation["triggers"]["per_request"].update(enabled=False, repair_attempts=0)
     escalation.pop("named_sam_concept", None)
     escalation["named_primary_roles"] = {
         "authorizing_decision": "755",
@@ -806,11 +804,10 @@ def test_rewrite_role_has_no_route_without_the_named_grant() -> None:
     del raw["escalation"]["named_primary_roles"]
     raw["ledger"]["named_escalation_role_limits"].update({REWRITE: 0, VERIFY: 0})
     raw["ledger"]["named_escalation_role_limits"]["role_ceilings_partition"] = False
-    raw["escalation"]["roles"]["merged_vlm"]["enabled"] = True
-    raw["escalation"]["triggers"]["per_request"]["enabled"] = True
-    raw["ledger"]["named_escalation_role_limits"]["merged_vlm"] = 6
-    config = ClaudeSettings.model_validate(raw)
-    assert not config.escalation.allows(REWRITE) and not config.escalation.allows(VERIFY)
+    # Decision 1011: with the grant gone no role is left, and an enabled escalation without an
+    # explicit role is refused instead of loading with no route.
+    with pytest.raises(ValidationError, match="requires an explicit role"):
+        ClaudeSettings.model_validate(raw)
 
 
 def test_named_primary_labels_are_a_closed_pairing() -> None:
@@ -845,11 +842,18 @@ def test_rewrite_role_refused_outside_a_named_window(tmp_path: Path) -> None:
 
 
 def test_old_c11_files_byte_identical() -> None:
-    """The old overlay stays byte-identical (sha256 measured before decision 755's build)."""
+    """The old overlay stays byte-identical to its decision-1011 re-pin.
+
+    Decision 1011 (T3) removed the retired planner chain and escalation roles from the fragment and
+    added its role bindings; its pre-1011 sha256 (measured before decision 755's build) was
+    f5d23a6a6c9dcb0e805619f66ef089e65e458853a21f714c2d6b24e751660821 and its T3 re-pin was
+    5fe06b9890e1816c2d17a1afb7ebe39e32f8d9dc6ed3cbca6f7ec39939db75c6. T4 then removed the retired
+    ``triggers`` block of the fragment (the re-pin below).
+    """
 
     data = (ROOT / "configs/overlays/c11-haiku-laptop-gen.example.yaml").read_bytes()
     assert hashlib.sha256(data).hexdigest() == (
-        "f5d23a6a6c9dcb0e805619f66ef089e65e458853a21f714c2d6b24e751660821"
+        "4a7cb20d48a94c29603f38492217cfc303b78b1bd420471039bf6fba502e7ef5"
     )
 
 

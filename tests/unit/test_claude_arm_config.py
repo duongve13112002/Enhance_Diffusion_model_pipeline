@@ -50,6 +50,7 @@ from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import C11_THIRD_WINDOW_OVERLAY, DEMO_STORE_READER_OVERLAY
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.claude_fixtures import (
     ROOT,
     DummySecretLoader,
@@ -123,8 +124,7 @@ def arm_block(raw: dict[str, Any]) -> dict[str, Any]:
 def arm_raw(**arm: Any) -> dict[str, Any]:
     """A Claude-only profile with the arm on (the settings layer; no runtime cross-checks)."""
 
-    raw = escalation_raw(roles=(ARM_ROLE,), per_request=False, window=False)
-    raw["escalation"]["triggers"]["per_request"]["repair_attempts"] = 0
+    raw = escalation_raw(roles=(ARM_ROLE,))
     decision = arm.get("authorizing_decision", "412")
     # A legacy decision has fixed grants and refuses an explicit list that differs (fix round 2).
     roles = (
@@ -155,9 +155,7 @@ def test_the_overlay_applies_to_each_committed_profile(name: str) -> None:
     claude = settings.claude
     assert claude is not None and claude.enabled and settings.policy.allow_cloud
     esc = claude.escalation
-    assert esc.allows(ARM_ROLE) and not esc.allows("merged_vlm")
-    assert not any(esc.allows(role) for role in ("planner", "prompt_enhancement", "verification"))
-    assert not esc.triggers.per_request.enabled and not esc.triggers.failure_rate_window.enabled
+    assert esc.allows(ARM_ROLE) and not esc.allows("count")
     arm = esc.primary_vlm_arm
     assert (arm.authorizing_decision, arm.max_window_calls, arm.repair_attempts) == ("412", 60, 1)
     merged_vlm = settings.merged_vlm
@@ -170,7 +168,15 @@ def test_the_overlay_is_a_fragment_not_a_profile_and_names_its_decision() -> Non
     raw = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
 
     assert "schema_version" not in raw and "profile" not in raw
-    assert set(raw) == {"policy", "verification", "merged_vlm", "claude"}
+    # Decision 1011: the overlay carries the backend that runs the merged call and its binding.
+    assert set(raw) == {
+        "policy",
+        "verification",
+        "merged_vlm",
+        "claude",
+        "vlm_backends",
+        "vlm_role_backends",
+    }
     assert raw["claude"]["escalation"]["primary_vlm_arm"]["authorizing_decision"] == "412"
     assert "decision 412" in OVERLAY.read_text(encoding="utf-8")
 
@@ -196,6 +202,13 @@ def test_the_arm_is_labelled_by_its_profile() -> None:
     assert off.authorizing_decision is None and off.window_ceiling is None
     providers = {role: provider for role, provider, _ in on.roles}
     assert providers["merged_vlm"] == "claude" and providers["verification"] != "claude"
+
+
+def test_the_claude_merged_grant_cannot_be_bound_to_the_local_backend() -> None:
+    raw = overlaid()
+    raw["vlm_role_backends"]["merged_vlm"] = "local_vlm"
+    with pytest.raises(ValueError, match="vlm_backend_binding_mismatch: role merged_vlm"):
+        RuntimeSettings.model_validate(raw)
 
 
 # Every VLM role of the pipeline a profile can serve; the table must name each (F6c), so "only the
@@ -295,6 +308,10 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
         if path == OVERLAY:
             assert block["escalation"]["roles"][ARM_ROLE] == {"enabled": True}
             continue
+        if "roles" not in block["escalation"]:
+            # A fragment that declares no role switch never turns the arm on (decision 1011).
+            assert ARM_ROLE not in block["escalation"]
+            continue
         if path == VERIFIER_OVERLAY:
             # A fragment applied after OVERLAY (R3-GEN-VERIFIER-SELECT): it names decision 439's
             # window and never touches the arm switch.
@@ -318,10 +335,10 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
             continue
         if path.name == DEMO_STORE_READER_OVERLAY and path.parent.name == "overlays":
             # The laptop demo fragment (decisions 655, 658; added by 1e137c43): it turns the
-            # escalation off and names only the planner role, so the arm role is neither on nor
-            # inherited as on from it.
+            # escalation off and names no role (decision 1011 retired the planner role), so the
+            # arm role is neither on nor inherited as on from it.
             assert block["escalation"]["enabled"] is False
-            assert block["escalation"]["roles"] == {"planner": {"enabled": False}}
+            assert "roles" not in block["escalation"]
             continue
         if path in {PLANNER_AB_OVERLAY, FOLD_CHECK_OVERLAY, *LMF_OVERLAYS}:
             # The planner effort A/B overlay (decision 540), the fold-check Haiku-planner overlay
@@ -330,22 +347,17 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
             assert block["escalation"] == {"enabled": False}
             continue
         if path in LMF691_OVERLAYS:
-            # The 691 measurement overlays (decision 693) switch the escalation off and name only
-            # the planner role: no arm role (on or off) and no arm window.
+            # The 691 measurement overlays (decision 693) switch the escalation off and name no
+            # role (the planner role left with decision 1011): no arm role and no arm window.
             assert block["escalation"]["enabled"] is False
-            assert set(block["escalation"]["roles"]) == {"planner"}
-            assert block["escalation"]["roles"]["planner"] == {"enabled": False}
+            assert "roles" not in block["escalation"]
             assert "primary_vlm_arm" not in block["escalation"]
             continue
         if path in {C11_LAPTOP_OVERLAY, C11_EDIT_OVERLAY}:
             # Decision 706 (97bf3787) and its edit twin, decision 712: the C11 Haiku laptop
             # fragments keep the whole escalation off: no arm role (on or off), no arm window; the
             # exact block is the row.
-            assert block["escalation"] == {
-                "enabled": False,
-                "roles": {"planner": {"enabled": False}},
-                "triggers": {"per_request": {"enabled": False, "repair_attempts": 0}},
-            }
+            assert block["escalation"] == {"enabled": False}
             continue
         if path == C11_LAPTOP2_OVERLAY:
             # Decision 755 (6a3907dc): the named primary window of the C11 laptop run. It names
@@ -358,8 +370,7 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
             continue
         if path == OVERLAY.with_name(C11_THIRD_WINDOW_OVERLAY):
             escalation = block["escalation"]
-            assert escalation["roles"].get(ARM_ROLE, {"enabled": False}) == {"enabled": False}
-            assert "primary_vlm_arm" not in escalation
+            assert "roles" not in escalation and "primary_vlm_arm" not in escalation
             assert escalation["named_primary_roles"]["authorizing_decision"] == "798"
             continue
         assert block["escalation"]["roles"][ARM_ROLE] == {"enabled": False}, path.name
@@ -553,7 +564,7 @@ def test_an_absent_window_limit_is_refused_not_read_as_unlimited() -> None:
 def test_an_undeclared_arm_with_a_window_limit_is_a_half_declared_arm() -> None:
     raw = arm_raw()
     raw["escalation"]["roles"][ARM_ROLE]["enabled"] = False
-    raw["escalation"]["roles"]["verification"]["enabled"] = True
+    raw["escalation"]["roles"]["count"]["enabled"] = True
     raw["escalation"]["primary_vlm_arm"] = {**NULL_ARM, "max_window_calls": 5}
 
     with pytest.raises(ValidationError, match="every field or none"):
@@ -629,7 +640,7 @@ def test_a_half_declared_window_is_refused(missing: str) -> None:
 def test_the_window_block_without_the_role_and_the_role_without_the_block_are_refused() -> None:
     raw = arm_raw()
     raw["escalation"]["roles"][ARM_ROLE]["enabled"] = False
-    raw["escalation"]["roles"]["verification"]["enabled"] = True
+    raw["escalation"]["roles"]["count"]["enabled"] = True
     with pytest.raises(ValidationError, match="exactly when"):
         ClaudeSettings.model_validate(raw)
     raw = arm_raw()
@@ -643,16 +654,6 @@ def test_the_arm_needs_enabled_escalation() -> None:
     raw["escalation"]["enabled"] = False
 
     with pytest.raises(ValidationError, match="silently ignored"):
-        ClaudeSettings.model_validate(raw)
-
-
-@pytest.mark.parametrize("role", ["merged_vlm", "planner", "prompt_enhancement"])
-def test_the_arm_refuses_a_local_fallback_role_beside_it(role: str) -> None:
-    raw = arm_raw()
-    raw["escalation"]["roles"][role]["enabled"] = True
-    raw["escalation"]["triggers"]["per_request"]["enabled"] = True
-
-    with pytest.raises(ValidationError, match="no local fallback"):
         ClaudeSettings.model_validate(raw)
 
 
@@ -708,25 +709,6 @@ def test_the_arm_needs_the_merged_step_on() -> None:
 def test_the_arm_refuses_local_attempt_settings(attempts: Any, timeout: Any) -> None:
     # A setting that cannot take effect is a gate failure, not a silently ignored value.
     raw = overlaid()
-    raw["merged_vlm"]["local_attempts"] = attempts
-    raw["merged_vlm"]["local_timeout_seconds"] = timeout
-
-    with pytest.raises(ValidationError):
-        RuntimeSettings.model_validate(raw)
-
-
-@pytest.mark.parametrize(
-    ("attempts", "timeout"),
-    [(None, None), (None, 6.0), (1, None)],
-)
-def test_a_profile_without_the_arm_refuses_null_local_attempt_settings(
-    attempts: Any, timeout: Any
-) -> None:
-    raw = overlaid()
-    escalation(raw)["roles"][ARM_ROLE]["enabled"] = False
-    escalation(raw)["primary_vlm_arm"] = dict(NULL_ARM)
-    escalation(raw)["roles"]["merged_vlm"]["enabled"] = True
-    escalation(raw)["triggers"]["per_request"]["enabled"] = True
     raw["merged_vlm"]["local_attempts"] = attempts
     raw["merged_vlm"]["local_timeout_seconds"] = timeout
 
@@ -824,7 +806,8 @@ def primary_check_profile(role: str, cap: int = 2) -> dict[str, Any]:
         )
         count.pop("sam", None)
         count.pop("local_vlm", None)
-    return raw
+    # Decision 1011: every role this stack uses is bound to exactly one backend.
+    return bind_used_roles(raw)
 
 
 @pytest.mark.parametrize(
@@ -997,7 +980,7 @@ def test_the_arm_composes_a_primary_route_over_the_pinned_manifest(project_tmp: 
     try:
         route = runtime.merged_service.escalation
         assert isinstance(route, ClaudeMergedPrimary) and route.primary
-        assert route.per_request is False and route.repair_attempts == 1
+        assert route.repair_attempts == 1
         example = hashlib.sha256(
             b"example job: replace this manifest with the PM's registered jobs"
         ).hexdigest()

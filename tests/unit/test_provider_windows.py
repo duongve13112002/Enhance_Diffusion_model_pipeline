@@ -20,7 +20,7 @@ from image_correction.provider_windows import (
     EDIT_ADAPTER_ROLES,
     EDIT_ROLE_PLANNER,
     EDIT_ROLE_VERIFIER,
-    PLANNER_MEMBER_PROVIDERS,
+    PLANNER_BACKEND_PROVIDERS,
     REASON_MERGED_STEP_OFF,
     REASON_NO_WINDOW,
     REASON_POLICY_OFF,
@@ -77,10 +77,7 @@ def profile(**over: Any) -> SimpleNamespace:
             },
             route_data_boundary=lambda _route_id: "project_operated",
         ),
-        "requirement_planner": SimpleNamespace(
-            gemini_fallback=SimpleNamespace(enabled=False),
-            chain=(SimpleNamespace(member="local_vlm"),),
-        ),
+        "requirement_planner": SimpleNamespace(planner_provider_id="local"),
         "verification": SimpleNamespace(provider_id="local"),
     }
     return SimpleNamespace(**{**base, **over})
@@ -106,11 +103,7 @@ def test_the_adapter_table_names_claude_roles_and_the_gemini_edit_stages() -> No
         EDIT_ROLE_PLANNER: "edit_planner",
         EDIT_ROLE_VERIFIER: "edit_verifier",
     }
-    assert dict(PLANNER_MEMBER_PROVIDERS) == {
-        "local_vlm": "local",
-        "claude": "claude",
-        "claude_escalation": "claude",
-    }
+    assert frozenset({"local", "claude"}) == PLANNER_BACKEND_PROVIDERS
 
 
 def test_the_stored_role_literals_are_the_haiku_arm_ones() -> None:
@@ -239,11 +232,7 @@ def test_a_route_a_only_gemini_profile_is_refused_as_no_window() -> None:
     [
         ("editor.gemini", SimpleNamespace(enabled=True)),
         ("vlm_diagnostic", SimpleNamespace(enabled=True)),
-        ("requirement_planner.gemini_fallback", SimpleNamespace(enabled=True)),
-        (
-            "requirement_planner.chain",
-            (SimpleNamespace(member="local_vlm"), SimpleNamespace(member="gemini")),
-        ),
+        ("requirement_planner.planner_provider_id", "gemini"),
         (
             "editor.services.local",
             SimpleNamespace(enabled=True, protocol="gemini_interactions", backend="x"),
@@ -275,10 +264,7 @@ def test_a_declared_gemini_window_does_not_borrow_the_claude_window_or_the_other
     claude_member = profile(
         claude=None,
         gemini_vlm=gemini_block(),
-        requirement_planner=SimpleNamespace(
-            gemini_fallback=SimpleNamespace(enabled=False),
-            chain=(SimpleNamespace(member="claude"),),
-        ),
+        requirement_planner=SimpleNamespace(planner_provider_id="claude"),
     )
     assert edit_cloud_refusal(claude_member) == REASON_NO_WINDOW
     no_claude_window = profile(claude=claude_block(allowed=frozenset()))
@@ -286,12 +272,7 @@ def test_a_declared_gemini_window_does_not_borrow_the_claude_window_or_the_other
 
 
 def test_an_unknown_planner_member_or_third_party_route_is_a_surface_refusal() -> None:
-    other = profile(
-        requirement_planner=SimpleNamespace(
-            gemini_fallback=SimpleNamespace(enabled=False),
-            chain=(SimpleNamespace(member="openai"),),
-        )
-    )
+    other = profile(requirement_planner=SimpleNamespace(planner_provider_id="openai"))
     assert edit_cloud_refusal(other) == REASON_SURFACE
     third = profile()
     third.editor.route_data_boundary = lambda _id: "third_party"

@@ -38,7 +38,7 @@ from tests.unit.claude_fixtures import DUMMY_KEY, FakeClient, client, message
 from tests.unit.test_claude_arm_config import MANIFEST, arm_raw
 from tests.unit.test_claude_arm_ledger import window_arm_id, window_used
 from tests.unit.test_claude_escalation import ScriptedClaude, outcomes
-from tests.unit.test_claude_merged_escalation import JOB, complete, merged_settings, rows
+from tests.unit.test_claude_merged_escalation import complete, rows
 
 pytestmark = pytest.mark.usefixtures("no_network")
 
@@ -80,15 +80,21 @@ def window_rows(store: ClaudeCallLedger) -> list[tuple[str, str]]:
 def test_the_route_reads_its_switches_from_the_arm_profile(project_tmp: Path) -> None:
     route, controller, _, _ = stack(project_tmp)
 
-    assert route.primary and not route.per_request and route.repair_attempts == 1
+    assert route.primary and route.repair_attempts == 1
     assert route.descriptor.model_id == controller.model_id == "claude-haiku-5-5"
     off, *_ = stack(project_tmp / "off", configured=arm_settings(repair_attempts=0))
     assert off.repair_attempts == 0
 
 
 def test_the_route_needs_the_arm_role_in_the_profile(project_tmp: Path) -> None:
-    # The M4 profile has the fallback role only: the arm has no window there.
-    transport, store, _ = client(project_tmp, configured=merged_settings(), fake=FakeClient())
+    # A profile without the arm role has no window for it (decision 1011: no fallback role).
+    raw = arm_raw()
+    raw["escalation"]["roles"]["merged_vlm_primary"]["enabled"] = False
+    raw["escalation"]["roles"]["count"]["enabled"] = True
+    raw["escalation"]["primary_vlm_arm"] = dict.fromkeys(raw["escalation"]["primary_vlm_arm"])
+    transport, store, _ = client(
+        project_tmp, configured=ClaudeSettings.model_validate(raw), fake=FakeClient()
+    )
     controller = ClaudeEscalationController(transport, store, allow_cloud=True)
     manifest = manifest_for(arm_settings())
 
@@ -113,19 +119,6 @@ def test_the_route_needs_a_real_manifest(project_tmp: Path, manifest: Any) -> No
 
     with pytest.raises(ClaudeSetupError):
         ClaudeMergedPrimary(controller, manifest)
-
-
-def test_the_route_has_no_local_outcome_and_no_failure_window(project_tmp: Path) -> None:
-    import asyncio
-
-    route, _, store, _ = stack(project_tmp)
-
-    async def exercise() -> bool:
-        await route.record_local(JOB, failed=True)
-        return await route.window_route(JOB)
-
-    assert asyncio.run(exercise()) is False
-    assert outcomes(store) == []
 
 
 # ----------------------------------------------------------------------------- the call

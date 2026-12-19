@@ -25,10 +25,6 @@ import pytest
 
 from image_correction.generation_pipeline import StageContext
 from image_correction.generation_pipeline_runtime import _planner_identity
-from image_correction.merged_vlm_service import (
-    CLAUDE_PROVIDER_FAILURE,
-    MergedEscalationError,
-)
 from image_correction.requirement_ledger import PlannerAttemptKind, PlannerAttemptOutcome
 from image_correction.verification_contracts import verification_relation, verification_trust
 from tests.support.merged_vlm_double import MergedVlmDouble
@@ -110,47 +106,6 @@ def test_a_claude_accepted_generation_plan_names_the_claude_route() -> None:
     )
 
 
-def test_a_local_generation_plan_still_names_the_local_service() -> None:
-    # The honest side of the same rule: a Qwen-authored plan IS independent of a Claude verifier.
-    transport = TransportDouble(default=oracle(GOLD, prompt="a red cat on a mat"))
-    route = RouteDouble(default=answering(GOLD))
-    built, _step = merged_stages(transport, escalation=route)
-
-    outcome = run(built.plan(cloud_context()))
-
-    assert outcome.merged is not None and outcome.merged.call.route == "local"
-    assert (outcome.planner_provider_id, outcome.planner_model_id) == (
-        DESCRIPTOR.provider_id,
-        DESCRIPTOR.model_id,
-    )
-    assert route.calls == []
-    relation = verification_relation(
-        outcome.planner_provider_id, outcome.planner_model_id, "claude-api", CLAUDE_MODEL
-    )
-    assert relation == "different_provider"
-
-
-def test_a_local_plan_after_a_failed_window_call_names_the_local_service() -> None:
-    # The window route asked Claude first and it failed; the accepted reply is the local one, so
-    # the label records the Claude failure but the author is Qwen.
-    error = MergedEscalationError(
-        CLAUDE_PROVIDER_FAILURE, PlannerAttemptOutcome.PROVIDER_FAILURE, sent=True
-    )
-    route = RouteDouble(window=True, default=error)
-    built, _step = merged_stages(TransportDouble(default=oracle(GOLD)), escalation=route)
-
-    outcome = run(built.plan(cloud_context()))
-
-    call = outcome.merged.call if outcome.merged is not None else None
-    assert call is not None and call.route == "local"
-    assert call.escalation is not None and call.escalation.claude_failure == CLAUDE_PROVIDER_FAILURE
-    assert (outcome.planner_provider_id, outcome.planner_model_id) == (
-        DESCRIPTOR.provider_id,
-        DESCRIPTOR.model_id,
-    )
-    assert _planner_identity(outcome.ledger) == (DESCRIPTOR.provider_id, DESCRIPTOR.model_id)
-
-
 def test_a_repaired_claude_generation_plan_names_the_claude_route() -> None:
     route = RouteDouble(steps=(answering(GOLD, bad_plan=True), answering(GOLD)))
     built, _step = merged_stages(outage(), escalation=route)
@@ -230,10 +185,7 @@ def test_a_claude_accepted_edit_plan_carries_the_claude_identity(tmp_path: Path)
     assert [(item.provider_id, item.model_id) for item in accepted] == [
         (CLAUDE_DESCRIPTOR.provider_id, CLAUDE_MODEL)
     ]
-    assert [item.attempt for item in ledger.planner_attempts] == [
-        PlannerAttemptKind.NORMAL,
-        PlannerAttemptKind.FALLBACK,
-    ]
+    assert [item.attempt for item in ledger.planner_attempts] == [PlannerAttemptKind.NORMAL]
     identity = _planner_identity(ledger)
     assert identity == (CLAUDE_DESCRIPTOR.provider_id, CLAUDE_MODEL)
     never_independent_of_claude(*identity)
@@ -242,23 +194,3 @@ def test_a_claude_accepted_edit_plan_carries_the_claude_identity(tmp_path: Path)
     assert plan.outcome.call.route == "claude"
     descriptor = step.service.authoring_descriptor(plan.outcome.call)
     assert (descriptor.provider_id, descriptor.model_id) == identity
-
-
-def test_a_local_edit_plan_after_a_failed_window_call_carries_the_local_identity(
-    tmp_path: Path,
-) -> None:
-    error = MergedEscalationError(
-        CLAUDE_PROVIDER_FAILURE, PlannerAttemptOutcome.PROVIDER_FAILURE, sent=True
-    )
-    route = RouteDouble(window=True, default=error)
-    auditor = ScriptedAuditor(mode="no_op")
-    gate, _step, _source = merged_gate(
-        auditor, TransportDouble(default=oracle(GOLD)), concepts=(CAT, HAT), escalation=route
-    )
-
-    outcome = run(gate.run(cloud_invocation(tmp_path)))
-
-    assert outcome.ledger is not None
-    identity = _planner_identity(outcome.ledger)
-    assert identity == (DESCRIPTOR.provider_id, DESCRIPTOR.model_id)
-    assert verification_relation(*identity, "claude-api", CLAUDE_MODEL) == "different_provider"

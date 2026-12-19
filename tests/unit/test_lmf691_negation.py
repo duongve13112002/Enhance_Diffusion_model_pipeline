@@ -1098,7 +1098,7 @@ def test_the_overlay_composes_a_local_only_runtime_that_matches_the_profile() ->
     settings_ = composed(test_profile)
     m.check_runtime(settings_, test_profile, row_count=ROWS)
     assert settings_.requirement_planner is not None
-    assert settings_.requirement_planner.chain_kinds == ("local_vlm",)
+    assert settings_.requirement_planner.planner_provider_id == "local"
     assert settings_.policy.allow_cloud is False
     found = m.artifact_hashes(ROOT, settings_, test_profile, measure=False)
     assert found["gguf_sha256_pinned"] and found["mmproj_sha256_pinned"]
@@ -1427,7 +1427,7 @@ def test_resolve_settings_loads_the_real_example_profile(tmp_path: Path) -> None
     assert not (tmp_path / real.runtime_profile_path).exists()
     assert not (ROOT / real.runtime_profile_path).exists()
     planner = resolved.settings.requirement_planner
-    assert tuple(planner.chain_kinds) == ("local_vlm",)
+    assert planner.planner_provider_id == "local"
     assert os.path.normpath(planner.gemini_call_ledger_path) == os.path.normpath(
         real.gemini_call_ledger_path
     )

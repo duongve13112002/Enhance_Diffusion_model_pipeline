@@ -36,6 +36,7 @@ from tests.support.generation_polarity import (
     with_renderer_reuse_stand_in,
 )
 from tests.support.tracked_configs import copy_tracked_tree
+from tests.support.vlm_backend_profiles import bind_used_roles
 
 EDIT_OVERLAY = "configs/overlays/vast-edit.yaml"
 # PM ruling R1 known limit: a flow that merges the generation AND the edit overlay needs a listed
@@ -163,7 +164,7 @@ def project(tmp_path: Path) -> Path:
     # authority yet, so the committed flow documents are refused at load. This fixture tests the
     # renderer, so its scratch copy of the rendered base lists the test-only stand-in authority and
     # a judge second reader; the committed overlays and the real refusal are tested elsewhere.
-    admitted = with_generation_admission(yaml.safe_load(rendered))
+    admitted = bind_used_roles(with_generation_admission(yaml.safe_load(rendered)))
     (root / BASE_CONFIG).write_text(
         yaml.safe_dump(admitted, sort_keys=False, allow_unicode=True), encoding="utf-8"
     )

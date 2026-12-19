@@ -19,6 +19,7 @@ from image_correction.requirement_runtime import (
     requirement_audit_runtime_from_settings,
 )
 from tests.support.partial_off import without_partial_results
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.claude_fixtures import ROOT, DummySecretLoader, FakeClient, FakeFactory, paths
 from tests.unit.test_requirement_runtime import _unused_async_qwen_context, _unused_qwen_context
 
@@ -61,7 +62,7 @@ def runtime_for(
     loader = DummySecretLoader()
     factory = FakeFactory(FakeClient())
     runtime = requirement_audit_runtime_from_settings(
-        resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path),
+        resolve_runtime_settings(RuntimeSettings.model_validate(bind_used_roles(raw)), tmp_path),
         qwen_client_context=_unused_qwen_context,
         qwen_planner_client_context=_unused_async_qwen_context,
         claude_client_factory=factory,

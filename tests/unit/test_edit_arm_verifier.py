@@ -51,11 +51,11 @@ from image_correction.visual_verifier import (
     VisualVerifierError,
     VisualVerifierSettings,
 )
+from tests.support.generation_verifier_doubles import claude_reply, claude_settings
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import ROOT, USD_CALL
 from tests.unit.test_claude_arm_config import arm_raw
 from tests.unit.test_claude_escalation import ScriptedClaude, controller_for
-from tests.unit.test_generation_verification_escalation import claude_reply, claude_settings
 from tests.unit.test_generation_verifier_select import request_of, rows
 
 pytestmark = pytest.mark.usefixtures("no_network")
@@ -595,8 +595,10 @@ BASE_LEDGER_STACK: Final = {
     # Decisions 869/870 add the run-439 standalone binding on each admission and reservation.
     # Decision 958 adds the named edit "audit" role for FLUX receipts while keeping existing
     # tables and row rules unchanged.
+    # Decision 1011 (T4) removes the decision-236 failure-window routing code (93 lines deleted,
+    # none added); f2918eab... is the sha before it. No table or reservation rule changed.
     "src/image_correction/claude_call_ledger.py": (
-        "f2918eab6af693812fda238471d453f63c7379e0a807e2b153b71d12276419b6"
+        "75f660b59b713fb5fd58292f4f9636f97ff300ac6b9feea509e82377646d21f0"
     ),
     "src/image_correction/arm_window_store.py": (
         "460ef741404625f7aabf298179dabc0a965a396b08b370544a389ef1c0643be0"

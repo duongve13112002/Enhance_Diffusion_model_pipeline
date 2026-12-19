@@ -9,7 +9,6 @@ is live evidence of what a model does with a prompt.
 from __future__ import annotations
 
 import argparse
-import asyncio
 import dataclasses
 import json
 from collections.abc import Sequence
@@ -21,11 +20,9 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from scripts.retrieval_eval import concept_route as route
-from scripts.retrieval_eval import concept_route_claude as arm
 from scripts.retrieval_eval import concept_route_cli as cli
 from scripts.retrieval_eval import concept_route_prompts as prompts
 from scripts.retrieval_eval.store import StoreError, store_root
-from tests.unit.claude_fixtures import client
 from tests.unit.test_retrieval_eval_concept_route import (
     DATA,
     V1_GATE_CLASSES,
@@ -35,11 +32,6 @@ from tests.unit.test_retrieval_eval_concept_route import (
     _Project,
     _select_arguments,
     _sha,
-)
-from tests.unit.test_retrieval_eval_concept_route_claude import (
-    JOB,
-    ScriptedClient,
-    _configured,
 )
 
 IDS = ["C1", "C2", "C3"]
@@ -583,53 +575,6 @@ def test_the_local_call_derives_picks_from_a_relation_reply_and_fails_a_pick_fie
     assert only_same["picks"] == []
     bad = _call(json.dumps({"picks": ["C1"], "reason": "r"}), PC, ("same",))
     assert bad["status"] == "failed" and bad["picks"] == [] and bad["relations"] == {}
-
-
-# --- Haiku arm with a relation prompt -----------------------------------------------------------
-
-
-def _arm_run(root: Path, replies: list[Any], relations: Sequence[str]) -> tuple[Any, Any]:
-    configured = _configured()
-    fake = ScriptedClient(replies)
-    transport, _ledger, _ = client(root, configured=configured, fake=fake)
-    from image_correction.claude_usd_budget import price_for
-
-    rows, _run = asyncio.run(
-        arm.run_arm(
-            transport,
-            [("q0", "query 0", ["C1", "C2"])],
-            job_id=JOB,
-            prompt=PC,
-            pick_relations=relations,
-            max_reason=160,
-            max_calls=10,
-            repair_attempts=1,
-            max_consecutive_failures=3,
-            timeout=5.0,
-            price=price_for(configured.escalation.budget.usd, configured.model_id),
-            us_inference=False,
-        )
-    )
-    return rows["q0"], fake
-
-
-def test_the_haiku_arm_sends_the_registered_prompt_and_keeps_the_relations(tmp_path: Path) -> None:
-    good = json.dumps({"reading": "a generic word", "relations": {"C1": "broader", "C2": "same"}})
-    row, fake = _arm_run(tmp_path, [good], ("same",))
-    assert row["status"] == "parsed" and row["picks"] == ["C2"]
-    assert row["relations"] == {"C1": "broader", "C2": "same"}
-    sent = json.dumps(fake.calls[0], ensure_ascii=False)
-    assert PC.system in sent and '"reading"' in sent
-
-
-def test_the_haiku_arm_repairs_a_reply_that_carries_its_own_picks(tmp_path: Path) -> None:
-    own_picks = json.dumps(
-        {"reading": "r", "relations": {"C1": "same", "C2": "same"}, "picks": ["C1"]}
-    )
-    good = json.dumps({"reading": "r", "relations": {"C1": "broader", "C2": "broader"}})
-    row, fake = _arm_run(tmp_path, [own_picks, good], ("same", "narrower"))
-    assert len(fake.calls) == 2 and len(row["attempts"]) == 2
-    assert row["status"] == "parsed" and row["picks"] == []
 
 
 @dataclasses.dataclass(frozen=True)

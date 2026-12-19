@@ -672,8 +672,12 @@ def test_retry_profile_override_reaches_store_factory(monkeypatch):
     configured = replace(resolved, settings=RuntimeSettings.model_validate(payload))
 
     def capture_limits(
-        *args, max_placement_proposal_bytes: int, max_stopped_placement_evidence_bytes: int
+        *args,
+        max_placement_proposal_bytes: int,
+        max_stopped_placement_evidence_bytes: int,
+        vlm_backend_sharing,
     ):
+        assert vlm_backend_sharing == configured.settings.vlm_backend_sharing()
         assert max_placement_proposal_bytes == service["max_placement_proposal_bytes"]
         assert (
             max_stopped_placement_evidence_bytes == service["max_stopped_placement_evidence_bytes"]

@@ -25,6 +25,7 @@ from image_correction.config import (
     load_runtime_settings,
 )
 from tests.support.tracked_configs import tracked_configs
+from tests.support.vlm_backend_profiles import bind_role_to_cloud
 from tests.unit.test_gemini_edit_profiles import composed, edit_raw
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,9 +37,12 @@ def dev() -> dict[str, Any]:
 
 
 def planner_raw() -> dict[str, Any]:
-    return copy.deepcopy(
+    raw = copy.deepcopy(
         yaml.safe_load((ROOT / "configs/dev.yaml").read_text("utf-8"))["requirement_planner"]
     )
+    # Decision 1011: the planner provider is compiled from vlm_role_backends.edit_planner.
+    raw["planner_provider_id"] = "local"
+    return raw
 
 
 def refused(payload: dict[str, Any], match: str) -> None:
@@ -52,7 +56,12 @@ def claude_audit(payload: dict[str, Any], *, limit: int | None = 6) -> dict[str,
     payload["claude"]["roles"]["audit"]["enabled"] = True
     payload["claude"]["ledger"]["role_limits"]["audit"] = limit
     payload["requirement_planner"]["audit_provider_id"] = "claude"
-    return payload
+    # The audit now places with Haiku's actual identity. Its independent placement
+    # verifier fixture must use another model.
+    payload["correction"]["review"]["automatic_add"]["post_edit_verification"]["verifiers"] = [
+        {"provider_id": "local", "model_id": payload["verification"]["model_id"]}
+    ]
+    return bind_role_to_cloud(payload, "audit", "claude")
 
 
 def gemini_audit(limit: int | None = 6, **block: Any) -> dict[str, Any]:
@@ -63,7 +72,7 @@ def gemini_audit(limit: int | None = 6, **block: Any) -> dict[str, Any]:
     gemini["stage_limits"]["audit"] = limit
     gemini["max_calls_per_job"] = 8
     gemini.update(block)
-    return raw
+    return bind_role_to_cloud(raw, "audit", "gemini")
 
 
 def gemini_audit_only() -> dict[str, Any]:
@@ -71,6 +80,8 @@ def gemini_audit_only() -> dict[str, Any]:
     base = dev()
     raw["merged_vlm"] = base["merged_vlm"]
     raw["verification"] = base["verification"]
+    # The other roles use dev's local verification and merged settings; only the audit is Gemini.
+    raw["vlm_role_backends"] = base["vlm_role_backends"] | {"audit": "gemini_vlm"}
     gemini = raw["gemini_vlm"]
     gemini.update(stages=["audit"], stage_limits={"audit": 6}, edit_planner=None)
     return raw

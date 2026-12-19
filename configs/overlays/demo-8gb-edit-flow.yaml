@@ -8,6 +8,11 @@
 # Models stay the 8 GB profile's own (FLUX.2 Klein images-edit, SAM 3, managed Qwen3.5-2B GGUF with
 # projector; no Qwen-Image, decisions 280, 313). No new paid role: the only Haiku call is the 649
 # reader. A local VLM failure is a failed or unverified job, never a cloud fallback.
+# Decision 1011: the roles this overlay turns on, each on the 8 GB profile's one local backend.
+vlm_role_backends:
+  reference_judge: local_vlm
+  merged_vlm: local_vlm
+  edit_concept_select: local_vlm
 correction:
   source_marks:
     mode: "off"

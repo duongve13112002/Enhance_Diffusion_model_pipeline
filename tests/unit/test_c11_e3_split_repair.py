@@ -828,30 +828,38 @@ def test_evidence_without_a_dispute_keeps_its_bytes() -> None:
 
 def test_edit_composition_splits_only_on_a_local_planner_stage(monkeypatch) -> None:
     import image_correction.requirement_runtime as runtime
+    from image_correction.config import load_runtime_settings
     from image_correction.mixed_span_repair import QwenStageSplitter
+    from tests.unit.claude_fixtures import ROOT
 
     def lease() -> Any:
         raise AssertionError("composition is inert")
 
+    resolved = load_runtime_settings("configs/dev.yaml", ROOT)
+    planner_settings = resolved.settings.requirement_planner
+    assert planner_settings is not None and resolved.settings.vlm is not None
+    model_id = resolved.settings.vlm.descriptor("planner").model_id
     stages: dict[str, Any] = {}
     # Labelled double of the stage-client table the real assembly builds.
     monkeypatch.setattr(runtime, "reader_stage_clients", lambda *a, **k: stages)
 
     def build(mode: str = "required", budget: int = 1) -> Any:
-        fields = SimpleNamespace(mode=mode, mixed_span_repair_max_calls=budget)
+        fields = planner_settings.language_fields.model_copy(
+            update={"mode": mode, "mixed_span_repair_max_calls": budget}
+        )
         return runtime.edit_span_splitter(
-            SimpleNamespace(),  # type: ignore[arg-type]
-            SimpleNamespace(language_fields=fields, max_stated_items=64),  # type: ignore[arg-type]
+            resolved,
+            planner_settings.model_copy(update={"language_fields": fields}),
             planner_context=lease,
             managed_clients=None,
             context_injected=False,
         )
 
     assert build() is None  # no planner stage: split_route_unsupported
-    stages["planner"] = runtime.ReaderStageClient("local", "qwen3.5-2b", lease)
+    stages["planner"] = runtime.ReaderStageClient("local", model_id, lease)
     splitter = build()
     assert isinstance(splitter, QwenStageSplitter)
-    assert splitter.identity == ("local", "qwen3.5-2b")
+    assert splitter.identity == ("local", model_id)
     assert build(mode="off") is None and build(budget=0) is None
     stages["planner"] = runtime.ReaderStageClient("claude", "claude-haiku-5-5", lease)
     assert build() is None  # never a cloud split

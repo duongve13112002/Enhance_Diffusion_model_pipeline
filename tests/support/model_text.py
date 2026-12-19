@@ -101,6 +101,11 @@ def enable_fixture_reader(data):
             **{k: v for k, v in fields["model_text_reader"].items() if k != "max_unbound_rereads"},
             "max_envelope_bytes": data["requirement_planner"]["max_response_bytes"],
         }
+    if "vlm_role_backends" in data:
+        # Decision 1011: the reader roles this fixture turns on are bound to a backend.
+        from tests.support.vlm_backend_profiles import bind_used_roles
+
+        bind_used_roles(data)
     return data
 
 

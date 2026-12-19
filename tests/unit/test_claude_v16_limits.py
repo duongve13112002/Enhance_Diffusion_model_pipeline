@@ -197,16 +197,14 @@ def test_v16_planner_wire_budget_and_retained_fields(
     )
 
 
-@pytest.mark.parametrize("attempt", [PlannerAttemptKind.FALLBACK, PlannerAttemptKind.REPAIR])
-def test_v16_escalation_uses_the_same_small_grammar(
+@pytest.mark.parametrize("attempt", [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR])
+def test_v16_primary_planner_attempts_use_the_same_small_grammar(
     tmp_path: Path, attempt: PlannerAttemptKind
 ) -> None:
-    configured = profile()
-    configured["escalation"]["enabled"] = True
-    configured["escalation"]["roles"]["planner"]["enabled"] = True
-    configured["escalation"]["triggers"]["per_request"] = {"enabled": True, "repair_attempts": 1}
-    transport, _, _ = client(tmp_path, configured=settings(**configured))
-    kwargs, _ = transport.prepare(_planner_request(attempt, language_fields=True), escalation=True)
+    # Decision 1011: the planner escalation is retired; a Claude planner is a primary route and
+    # its repair attempt carries the same bounded grammar as the first attempt.
+    transport, _, _ = client(tmp_path)
+    kwargs, _ = transport.prepare(_planner_request(attempt, language_fields=True))
     wire = kwargs["output_config"]["format"]["schema"]
     _assert_supported(wire)
     _assert_limits(wire)

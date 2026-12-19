@@ -606,7 +606,6 @@ HTTP_IMPLEMENTATION_FILES = (
     "user_supplied_references.py",
     "variant_selection.py",
     "verification_contracts.py",
-    "verification_merge.py",
     "visual_composition.py",
     "visual_verifier.py",
     "verifier_attestation.py",

@@ -33,8 +33,6 @@ from image_correction.claude_client import (
     ClaudeStageRequest,
 )
 from image_correction.claude_settings import (
-    CLAUDE_ARM_ROLES,
-    CLAUDE_COUNT_ROLE,
     CLAUDE_ESCALATION_CALL_ROLES,
     CLAUDE_NAMED_PRIMARY_TRIGGER,
     CLAUDE_PRIMARY_REWRITE_ROLE,
@@ -44,7 +42,6 @@ from image_correction.claude_settings import (
     CLAUDE_RUNTIME_REVISION,
     ClaudeCallRole,
     ClaudeEscalationTrigger,
-    ClaudeFallbackTrigger,
     escalation_label_admitted,
 )
 
@@ -104,30 +101,18 @@ class ClaudeEscalationController:
 
         return self._settings.allows(role)
 
-    def per_request(self, role: str) -> bool:
-        """Trigger (a) applies to this role (never to a primary role: count or the VLM arm)."""
-
-        return (
-            role != CLAUDE_COUNT_ROLE
-            and role not in CLAUDE_ARM_ROLES
-            and self.allows(role)
-            and self._settings.triggers.per_request.enabled
-        )
-
     def repair_attempts(self, role: str) -> int:
         """Strict Claude repairs the profile allows for this role (0 or 1).
 
-        The fallback roles take the per-request trigger's value; the primary VLM arm has no
-        trigger and carries its own (``primary_vlm_arm.repair_attempts``).
+        Only the primary VLM arm repairs; it carries its own value
+        (``primary_vlm_arm.repair_attempts``).
         """
 
         if role == CLAUDE_PRIMARY_VLM_ROLE:
             repairs = self._settings.primary_vlm_arm.repair_attempts
             return repairs if self.allows(role) and repairs is not None else 0
-        if role in CLAUDE_ARM_ROLES:
-            # The arm's verification has no repair path (R3-GEN-VERIFIER-SELECT, Q3).
-            return 0
-        return self._settings.triggers.per_request.repair_attempts if self.per_request(role) else 0
+        # The arm's verification has no repair path (R3-GEN-VERIFIER-SELECT, Q3).
+        return 0
 
     def arm_admission(self) -> ClaudeArmAdmission:
         """The window of the primary VLM arm, from the validated profile (decision 412)."""
@@ -146,27 +131,6 @@ class ClaudeEscalationController:
         except ClaudeLedgerError:
             raise ClaudeSetupError("the primary VLM arm window is not authorized") from None
 
-    async def window_route(self, job_id: str, role: ClaudeCallRole) -> ClaudeFallbackTrigger | None:
-        """Trigger (b): ``failure_rate_window`` when the persisted window routes this job.
-
-        A ledger refusal keeps the job local (no cloud call) and is logged without content.
-        """
-
-        window = self._settings.triggers.failure_rate_window
-        if (
-            role == CLAUDE_COUNT_ROLE
-            or role in CLAUDE_ARM_ROLES
-            or not self.allows(role)
-            or not window.enabled
-        ):
-            return None
-        try:
-            routed = await self._ledger.aroute_escalation_job(job_id, window)
-        except ClaudeLedgerError:
-            _LOG.warning("Claude escalation window routing refused; the job stays local")
-            return None
-        return "failure_rate_window" if routed else None
-
     async def resumed_call_id(self, call_id: str) -> str:
         """``call_id``, or its deterministic replacement when a resume exempted the original.
 
@@ -177,17 +141,6 @@ class ClaudeEscalationController:
             return await self._ledger.aresumed_escalation_call_id(call_id)
         except ClaudeLedgerError:
             return call_id
-
-    async def record_local(self, job_id: str, role: ClaudeCallRole, *, failed: bool) -> None:
-        """Record one bounded local outcome; a refusal only weakens trigger (b)."""
-
-        if not self.allows(role) or role in CLAUDE_ARM_ROLES:
-            # An arm call has no local attempt before it, so no local outcome exists to record.
-            return
-        try:
-            await self._ledger.arecord_local_outcome(job_id, role, failed)
-        except ClaudeLedgerError:
-            _LOG.warning("Claude escalation could not record a local outcome")
 
     async def complete(
         self,
@@ -255,70 +208,6 @@ class EscalatedRawResponse:
     content: str
     sha256: str
     model_identity: str | None = None
-
-
-class ClaudeEnhancementClient:
-    """Inline-completion adapter so the enhancer runs its own checks on Claude output.
-
-    Text-only: reference images are refused (their free-form labels have no qualified
-    Claude mapping), so a generation request with references stays on the plain prompt.
-    """
-
-    def __init__(
-        self,
-        controller: ClaudeEscalationController,
-        *,
-        job_id: str,
-        trigger: ClaudeFallbackTrigger,
-        deadline: float | None = None,
-    ) -> None:
-        self._controller = controller
-        self._job_id = job_id
-        self._trigger = trigger
-        self._deadline = deadline
-
-    @property
-    def planner_identity(self) -> tuple[str, str, str]:
-        """Provider, model and runtime revision that author a candidate ledger."""
-
-        return (
-            self._controller.provider_id,
-            self._controller.model_id,
-            self._controller.runtime_revision,
-        )
-
-    async def request_inline_completion(
-        self,
-        *,
-        system_text: str,
-        user_text: str,
-        images: Sequence[Any],
-        owner_run_id: str,
-        stage: str,
-        response_schema: Mapping[str, Any],
-        timeout_seconds: float | None = None,
-    ) -> EscalatedRawResponse:
-        if images:
-            raise ClaudeSetupError("Claude enhancement escalation refuses reference images")
-        request = ClaudeStageRequest(
-            role="prompt_enhancement",
-            call_id=escalation_call_id(
-                "claude-escalation-enhance", self._job_id, owner_run_id, stage
-            ),
-            prompt_revision=stage,
-            system_text=system_text,
-            user_text=user_text,
-            schema=response_schema,
-        )
-        deadline = self._deadline
-        if timeout_seconds is not None:
-            local_deadline = asyncio.get_running_loop().time() + timeout_seconds
-            deadline = local_deadline if deadline is None else min(deadline, local_deadline)
-        completed = await self._controller.complete(
-            request, dict, job_id=self._job_id, trigger=self._trigger, deadline=deadline
-        )
-        # ClaudeClient refuses a response whose canonical model differs from this identity.
-        return EscalatedRawResponse(completed.content, completed.sha256, self._controller.model_id)
 
 
 # Protocol-bound call-id prefix of the decision-755 primary rewrite.

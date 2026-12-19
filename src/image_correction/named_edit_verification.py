@@ -29,7 +29,7 @@ from image_correction.named_edit_manifest import (
 )
 from image_correction.provider_windows import EDIT_ROUTE_BOUNDARIES
 from image_correction.verifier_attestation import verifier_may_attest
-from image_correction.vlm_provider_ids import PROVIDER_GEMINI
+from image_correction.vlm_provider_ids import PROVIDER_GEMINI, PROVIDER_LOCAL
 
 if TYPE_CHECKING:
     from image_correction.claude_client import ClaudeStageRequest
@@ -148,10 +148,9 @@ def validate_named_edit_profile(settings: RuntimeSettings) -> None:
         or editor.protocol != "openai_images_edit"
         or images is None
         or images.prompt_contract is None
-        or planner.gemini_fallback.enabled
+        or planner.planner_provider_id == PROVIDER_GEMINI
         or planner.audit_provider_id not in {"local", CLAUDE_PROVIDER_ID}
         or claude.roles.audit.enabled != (planner.audit_provider_id == CLAUDE_PROVIDER_ID)
-        or claude.roles.planner_fallback.enabled
         or planner.edit_fold_check.mode != "off"
     ):
         raise ValueError("named edit profile has an unsupported planning or editor route")
@@ -180,7 +179,7 @@ def validate_named_edit_profile(settings: RuntimeSettings) -> None:
             if reader.mode == "judge" and reader.provider_id == CLAUDE_PROVIDER_ID
         }
         if (
-            planner.chain_kinds != ("claude",)
+            planner.planner_provider_id != CLAUDE_PROVIDER_ID
             or not claude.roles.planner_primary.enabled
             or flux.planner != claude.roles.planner_primary.calls_per_job
             # A named-edit slot has no name for a further normal call.
@@ -189,7 +188,7 @@ def validate_named_edit_profile(settings: RuntimeSettings) -> None:
             or (flux.audit > 0) != claude_audit
         ):
             raise ValueError("named edit slots do not cover the configured planner and readers")
-    elif claude_audit or planner.chain_kinds not in {("local_vlm",), ("claude",)}:
+    elif claude_audit or planner.planner_provider_id not in {PROVIDER_LOCAL, CLAUDE_PROVIDER_ID}:
         raise ValueError("named edit profile contains an unsupported planner")
 
 

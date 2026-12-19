@@ -28,6 +28,9 @@
 # its digest here.
 verification:
   attesting_providers: [local, claude]
+vlm_role_backends:
+  prompt_enhancement: claude_haiku
+  reference_verifier: claude_haiku
 generation_pipeline:
   retrieval:
     reference_verification:
@@ -93,10 +96,6 @@ claude:
   escalation:
     enabled: true
     roles:
-      merged_vlm:
-        enabled: false
-      verification:
-        enabled: false
       count:
         enabled: false
     budget:

@@ -628,10 +628,10 @@
     "function": "load_profile_yaml",
     "parser": "yaml.load",
     "ordinal": 1,
-    "call": "yaml.load(text, Loader=UniqueKeySafeLoader)",
+    "call": "yaml.load(_pinned_role_overlay(text), Loader=UniqueKeySafeLoader)",
     "bounded": false,
     "class": "YAML-separate",
-    "reason": "PyYAML 6.0.3 SafeConstructor only; UniqueKeySafeLoader rejects duplicates, refuses container nesting (physical and through aliases) beyond MAX_CONFIG_DEPTH (64, safety-bound) and alias cycles before any constructor runs (tests/unit/test_residual_yaml.py, including through load_profile_yaml). The text is bounded by the caller: load_runtime_settings reads at most MAX_CONFIG_BYTES + 1; the other readers parse operator-owned profile files. Passive node and event types are enumerated in SAFE_MEMBERS."
+    "reason": "PyYAML 6.0.3 SafeConstructor only; UniqueKeySafeLoader rejects duplicates, refuses container nesting (physical and through aliases) beyond MAX_CONFIG_DEPTH (64, safety-bound) and alias cycles before any constructor runs (tests/unit/test_residual_yaml.py, including through load_profile_yaml). load_runtime_settings bounds input to MAX_CONFIG_BYTES; the other readers parse operator-owned files. Decision 1018 permits only exact pinned overlay replacements with the same byte bound and an independently checked digest. Passive node and event types are enumerated in SAFE_MEMBERS."
   },
   {
     "file": "correction_api.py",
@@ -722,6 +722,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_jobs.py",
+    "function": "_job_from_row",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(_StoredSharing, str(row[16]), max_depth=MAX_STORED_JSON_DEPTH, strict=True)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The immutable role-sharing creation record is parsed strictly under the stored-evidence depth bound before a correction job is returned."
   },
   {
     "file": "correction_jobs.py",
@@ -3590,6 +3600,16 @@
   },
   {
     "file": "vast_host.py",
+    "function": "_retarget_primary_vlm_registry",
+    "parser": "yaml.compose",
+    "ordinal": 1,
+    "call": "yaml.compose(text, Loader=UniqueKeySafeLoader)",
+    "bounded": false,
+    "class": "YAML-separate",
+    "reason": "PyYAML 6.0.3 compose invokes the strict loader's get_single_node and disposes the loader. The same text is first checked by load_profile_yaml for schema-safe construction, duplicate keys, physical and alias depth and recursive aliases. The composer supplies scalar source marks for byte-preserving retargeting; it never constructs objects."
+  },
+  {
+    "file": "vast_host.py",
     "function": "parse_json_reply",
     "parser": "json.JSONDecoder.raw_decode",
     "ordinal": 1,
@@ -3704,7 +3724,7 @@
   },
   {
     "file": "vlm_selection.py",
-    "function": "role_settings",
+    "function": "validated_role_source",
     "parser": "validate_json_bounded",
     "ordinal": 1,
     "call": "validate_json_bounded(RuntimeSettings, source_json, max_depth=MAX_STORED_JSON_DEPTH)",

@@ -86,6 +86,7 @@ def _durable(
         cancel_requested=False,
         request_sha256="a" * 64,
         candidate_review_mode=mode,
+        vlm_backend_sharing=None,
     )
 
 

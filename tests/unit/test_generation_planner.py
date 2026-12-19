@@ -22,7 +22,7 @@ provider below is a labelled CPU double; none of these tests is live inference.
 - PROT-01: the qwen, gemini, claude and diagnostic text-only tests
 - PROT-02: test_service_refuses_include_source_image_without_image
 - PROT-03: test_crlf_prompt_bytes_are_bound_unchanged (envelope bytes stay unchanged)
-- FAIL-01: test_gemini_fallback_requires_allow_cloud
+- FAIL-01: test_gemini_planner_requires_allow_cloud
 - FAIL-02: test_review_ledger_is_returned_unchanged
 """
 
@@ -659,19 +659,13 @@ def test_qwen_text_only_request_has_no_image_and_context_closes() -> None:
     assert events == ["enter", "exit"]
 
 
-def gemini_fallback_scenario(allow_cloud: bool) -> tuple[Any, Any]:
+def gemini_planner_scenario(allow_cloud: bool) -> tuple[Any, Any]:
+    # Decision 1011: Gemini is the one planner backend; no local attempt precedes it.
     models = FakeModels(gemini_response(valid_payload()))
     raw, factory, loader = gemini_provider(models)
-    qwen = ScriptedProvider(
-        PlannerProviderKind.LOCAL,
-        [
-            PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE),
-            PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE),
-        ],
-    )
     ledger = run(
         plan_generation_prompt(
-            make_service(qwen, fallback=raw),
+            make_service(raw),
             request_id="gen-1",
             original_prompt=PROSE,
             allow_cloud=allow_cloud,
@@ -682,15 +676,15 @@ def gemini_fallback_scenario(allow_cloud: bool) -> tuple[Any, Any]:
 
 
 def test_gemini_text_only_request_has_single_text_part() -> None:
-    ledger, models = gemini_fallback_scenario(True)
+    ledger, models = gemini_planner_scenario(True)
     assert ledger.status is LedgerStatus.COMPLETE
-    assert ledger.planner_attempts[-1].attempt is PlannerAttemptKind.FALLBACK
+    assert ledger.planner_attempts[-1].attempt is PlannerAttemptKind.NORMAL
     parts = models.calls[0]["contents"].parts
     assert len(parts) == 1 and "source_image" not in json.loads(parts[0].text)
 
 
-def test_gemini_fallback_requires_allow_cloud() -> None:
-    ledger, models = gemini_fallback_scenario(False)
+def test_gemini_planner_requires_allow_cloud() -> None:
+    ledger, models = gemini_planner_scenario(False)
     assert models.calls == []
     assert ledger.status is LedgerStatus.NEEDS_REVIEW
     assert PlannerAttemptKind.FALLBACK not in {item.attempt for item in ledger.planner_attempts}
@@ -749,9 +743,7 @@ def test_providers_refuse_include_without_image(tmp_path: Path) -> None:
     raw, factory, loader = gemini_provider(models)
     with pytest.raises(PlannerSourceImageMissingError):
         run(
-            raw.complete(
-                invocation=bare, prompt=fallback_prompt, attempt=PlannerAttemptKind.FALLBACK
-            )
+            raw.complete(invocation=bare, prompt=fallback_prompt, attempt=PlannerAttemptKind.NORMAL)
         )
     assert loader.calls == 0 and models.calls == [] and factory.clients == []
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from functools import partial
-from typing import Any, Literal
+from typing import Any
 
 from image_correction.claude_call_ledger import ClaudeLedgerError, ClaudeNamedEditSlotReservedError
 from image_correction.claude_capabilities import (
@@ -14,11 +14,9 @@ from image_correction.claude_capabilities import (
     ClaudeSetupError,
 )
 from image_correction.claude_client import ClaudeImage, ClaudeStageClient, ClaudeStageRequest
-from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
 from image_correction.claude_settings import (
     CLAUDE_PROVIDER_ID,
     CLAUDE_RUNTIME_REVISION,
-    ClaudeFallbackTrigger,
 )
 from image_correction.fold_order_check import ORDER_CHECK_STAGE, RenderedOrderCheck
 from image_correction.requirement_ledger import (
@@ -117,7 +115,7 @@ class ClaudeRequirementPlannerProvider:
                 ),
             }
             if switch.enabled
-            else {PlannerAttemptKind.FALLBACK}
+            else set()
         )
         if not invocation.allow_cloud or attempt not in permitted:
             raise PlannerProviderError(
@@ -245,100 +243,3 @@ def _source_images(
             source.data,
         ),
     )
-
-
-class ClaudeEscalationPlannerProvider:
-    """FALLBACK Claude planner (plus one REPAIR when allowed) bound to one trigger label."""
-
-    def __init__(
-        self, controller: ClaudeEscalationController, trigger: ClaudeFallbackTrigger
-    ) -> None:
-        self._controller = controller
-        self._trigger = trigger
-        self.descriptor = claude_planner_descriptor(controller.model_id)
-
-    async def complete(
-        self,
-        *,
-        invocation: RequirementPlanningInvocation,
-        prompt: RenderedPlannerPrompt,
-        attempt: PlannerAttemptKind,
-        deadline: float | None = None,
-        work_deadline: float | None = None,
-    ) -> PlannerProviderCompletion:
-        job_id = invocation.escalation_job_id
-        repair = attempt is PlannerAttemptKind.REPAIR
-        if (
-            not invocation.allow_cloud
-            or job_id is None
-            or not (
-                attempt is PlannerAttemptKind.FALLBACK
-                or (repair and self._controller.repair_attempts("planner") >= 1)
-            )
-        ):
-            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
-        # The job's caps cover every planner request in it (F4): the call id names the
-        # request, the reservation names the shared job. A repair is its own ledger call;
-        # the fallback id keeps its historical shape.
-        parts = (job_id, invocation.request_id, self._trigger)
-        request = ClaudeStageRequest(
-            role="planner",
-            call_id=await self._controller.resumed_call_id(
-                escalation_call_id(
-                    "claude-escalation-planner", *parts, *((attempt.value,) if repair else ())
-                )
-            ),
-            prompt_revision=prompt.prompt_revision,
-            system_text=prompt.system_text,
-            user_text=prompt.user_text,
-            schema=prompt.response_schema,
-            images=_source_images(invocation, prompt),
-            attempt="repair" if repair else "first",
-            planner_payload_version=planner_payload_version(prompt.wire_revision),
-        )
-        try:
-            completion = await self._controller.complete(
-                request,
-                partial(decode_planner_reply, wire_revision=prompt.wire_revision),
-                job_id=job_id,
-                trigger=self._trigger,
-                deadline=work_deadline or deadline,
-            )
-        except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError) as error:
-            raise PlannerProviderError(
-                PlannerAttemptOutcome.PROVIDER_FAILURE,
-                provider_detail=provider_failure_detail(error),
-            ) from None
-        return PlannerProviderCompletion(
-            provider_id=self.descriptor.provider_id,
-            model_id=self.descriptor.model_id,
-            content=completion.content,
-            sha256=completion.sha256,
-        )
-
-
-class ClaudePlannerEscalation:
-    """The planner's ``PlannerEscalation`` hook over the shared controller."""
-
-    def __init__(self, controller: ClaudeEscalationController) -> None:
-        if not controller.allows("planner"):
-            raise ClaudeSetupError("Claude planner escalation is not enabled by the profile")
-        self._controller = controller
-
-    @property
-    def per_request(self) -> bool:
-        return self._controller.per_request("planner")
-
-    @property
-    def repair_attempts(self) -> int:
-        return self._controller.repair_attempts("planner")
-
-    async def window_route(self, job_id: str) -> Literal["failure_rate_window"] | None:
-        trigger = await self._controller.window_route(job_id, "planner")
-        return "failure_rate_window" if trigger == "failure_rate_window" else None
-
-    async def record_local(self, job_id: str, *, failed: bool) -> None:
-        await self._controller.record_local(job_id, "planner", failed=failed)
-
-    def provider(self, trigger: ClaudeFallbackTrigger) -> ClaudeEscalationPlannerProvider:
-        return ClaudeEscalationPlannerProvider(self._controller, trigger)

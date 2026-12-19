@@ -57,6 +57,7 @@ from tests.config_factories import (
 from tests.support.cloud_verifier_stack import relative_unverified
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
+from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.claude_fixtures import ROOT, profile
 from tests.unit.test_visual_composition import _editor_inputs, _review_bundle
 
@@ -71,16 +72,28 @@ def dev_raw() -> dict[str, Any]:
 
 
 def agree_planner_chain(raw: dict[str, Any]) -> None:
-    """The enabled Claude planner roles decide the planner chain; the chain must agree."""
+    """Decision 1011: an enabled Claude planner role binds the planner to the Claude backend alone.
 
-    roles = raw["claude"]["roles"]
-    members = ["claude" if roles["planner_primary"]["enabled"] else "local_vlm"]
-    if roles["planner_fallback"]["enabled"]:
-        members.append("claude")
-    raw["requirement_planner"]["chain"] = [
-        {"member": "local_vlm", "attempts": 2} if kind == "local_vlm" else {"member": kind}
-        for kind in members
-    ]
+    The planner role names exactly one backend; the other used roles follow the verifier switch
+    (``bind_used_roles`` rebinds a role whose fields say Claude).
+    """
+
+    if raw["claude"]["roles"]["planner_primary"]["enabled"]:
+        planner = raw["requirement_planner"]
+        planner["planner_provider_id"] = "claude"
+        planner["local_attempts"] = None
+        planner["gemini_planner"] = None
+        raw["vlm_backends"]["claude_haiku"] = {
+            "provider": "claude",
+            "model_id": raw["claude"]["model_id"],
+            "connection": None,
+            "capabilities": {
+                "image_input": True,
+                "structured_output": "json_schema",
+                "max_images": 20,
+            },
+        }
+        raw["vlm_role_backends"]["edit_planner"] = "claude_haiku"
 
 
 def claude_api_raw() -> dict[str, Any]:
@@ -98,7 +111,7 @@ def claude_api_raw() -> dict[str, Any]:
         timeout_seconds=raw["claude"]["request_timeout_seconds"],
     )
     raw["verification"]["attesting_providers"] = ["local", "claude"]
-    return raw
+    return bind_used_roles(raw)
 
 
 def claude_timeout() -> float:
@@ -168,8 +181,8 @@ def _legacy_protocol(raw: dict[str, Any]) -> None:
 ATTACKS: list[tuple[str, str, Mutation, str]] = [
     # (attack id, base profile, mutation, expected message fragment)
     # Identity and binding: no silent inheritance from vision.* or claude.*.
-    ("omit_model_id", "qwen", _drop("model_id"), "model_id"),
-    ("omit_provider_id", "qwen", _drop("provider_id"), "provider_id"),
+    # Decision 1011: ``verification.provider_id`` and ``model_id`` are compiled from the
+    # ``edit_verifier`` binding when omitted (see the compile test below), so no row omits them.
     ("omit_protocol", "qwen", _drop("protocol"), "protocol"),
     ("omit_timeout", "qwen", _drop("timeout_seconds"), "timeout_seconds"),
     ("omit_scope", "qwen", _drop("independence_scope"), "independence_scope"),
@@ -299,6 +312,19 @@ def test_premortem_attack_is_refused_at_load(base: str, mutate: Mutation, messag
     RuntimeSettings.model_validate(copy.deepcopy(raw))
     mutate(raw)
     with pytest.raises(ValueError, match=message):
+        RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize("key", ["provider_id", "model_id"])
+def test_an_omitted_verifier_identity_is_compiled_from_the_edit_verifier_binding(key: str) -> None:
+    raw = dev_raw()
+    expected = raw["verification"][key]
+    del raw["verification"][key]
+    loaded = RuntimeSettings.model_validate(raw).verification
+    assert getattr(loaded, key) == expected
+    # A written value that disagrees with the binding is still refused, never replaced.
+    raw["verification"][key] = "claude" if key == "provider_id" else "claude-haiku-5-5"
+    with pytest.raises(ValueError):
         RuntimeSettings.model_validate(raw)
 
 
@@ -439,6 +465,8 @@ def test_claude_api_selection_ignores_the_qwen_wire_alias() -> None:
     raw = claude_api_raw()
     raw["vision"]["model_alias"] = "transport-a"
     raw["vlm"]["providers"]["qwen-requirement-planner"]["model_id"] = "other-model"
+    # The local backend names the same served model as its descriptor (decision 1011).
+    raw["vlm_backends"]["local_vlm"]["model_id"] = "other-model"
     RuntimeSettings.model_validate(raw)
 
 
@@ -544,6 +572,11 @@ def test_property_no_accepted_profile_selects_a_disagreeing_provider(
         model_id=model,
         timeout_seconds=claude_timeout() + timeout_delta,
     )
+    if claude_present and provider == "claude":
+        # Decision 1011: the verifier role binds the backend of the provider the selection names,
+        # and a cloud backend on an attesting role must be listed as an attesting provider.
+        raw["verification"]["attesting_providers"] = ["local", "claude"]
+        bind_used_roles(raw)
     accepted = _accepts(raw)
     assert accepted == _oracle(
         provider,
@@ -837,6 +870,20 @@ def test_claude_builder_runs_for_a_profile_without_vision() -> None:
     raw["requirement_planner"] = None
     raw["placement_planning"] = None
     raw["claude"]["roles"]["planner_primary"]["enabled"] = False
+    # Decision 1011: no local model is served here, so the one used role binds the Claude backend.
+    raw["vlm_backends"] = {
+        "claude_haiku": {
+            "provider": "claude",
+            "model_id": raw["claude"]["model_id"],
+            "connection": None,
+            "capabilities": {
+                "image_input": True,
+                "structured_output": "json_schema",
+                "max_images": 20,
+            },
+        }
+    }
+    raw["vlm_role_backends"] = {"edit_verifier": "claude_haiku"}
     # R-256: without vision there is no vlm count reader, so this profile counts with none.
     raw["count_verification"] = {
         "route": "none",

@@ -42,7 +42,6 @@ from tests.unit.merged_vlm_escalation_doubles import (
     answering,
 )
 from tests.unit.merged_vlm_service_doubles import (
-    FAST,
     GEN_PROMPT,
     TransportDouble,
     fast_planning,
@@ -125,7 +124,6 @@ def test_the_arm_answers_from_claude_alone_and_the_reply_is_labelled() -> None:
     assert (label.claude_calls, label.repaired, label.claude_failure) == (1, False, None)
     assert label.local_failure is None
     assert local.attempts == [] and local.open_calls == 0
-    assert route.locals_ == [] and route.window_asks == []
     (sent,) = route.calls
     assert (sent.trigger, sent.job_id, sent.repair) == ("primary_vlm_route", JOB, False)
     assert [(item.attempt, item.escalation_trigger) for item in outcome.attempts] == [
@@ -222,7 +220,6 @@ def test_a_claude_failure_ends_the_job_and_never_falls_back_to_the_local_vlm(
     assert outcome.failure == error.code and not outcome.ledger_trusted
     assert outcome.reply is None and outcome.call.route is None
     assert local.attempts == [] and local.open_calls == 0
-    assert route.locals_ == [] and route.window_asks == []
     assert not outcome.planning.fallback_used
     assert outcome.call.calls == (1 if error.sent else 0)
 
@@ -265,7 +262,7 @@ def test_no_number_of_failed_jobs_ever_reaches_the_local_vlm(failures: int) -> N
     outcomes = run(many())
 
     assert all(item.failure == CLAUDE_PROVIDER_FAILURE for item in outcomes)
-    assert local.attempts == [] and route.locals_ == [] and route.window_asks == []
+    assert local.attempts == []
 
 
 # ----------------------------------------------------------------------------- repair
@@ -310,14 +307,10 @@ def test_the_repair_is_the_last_call_even_if_it_is_refused_too() -> None:
 # ----------------------------------------------------------------------------- construction
 
 
-def test_a_primary_route_needs_null_local_attempt_settings() -> None:
+def test_a_non_primary_route_is_refused() -> None:
+    # Decision 1011: a cloud route is always the step's one backend; a local-first route is gone.
     with pytest.raises(ValueError, match="primary"):
-        service_for(untouched(), escalation=primary(), **FAST)
-
-
-def test_a_non_primary_route_needs_the_local_attempt_settings() -> None:
-    with pytest.raises(ValueError):
-        service_for(untouched(), escalation=RouteDouble(default=answering(GOLD)), **{**FAST, **ARM})
+        service_for(untouched(), escalation=RouteDouble(default=answering(GOLD), primary=False))
 
 
 def test_null_local_settings_without_any_route_are_refused() -> None:

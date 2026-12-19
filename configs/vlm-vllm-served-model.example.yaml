@@ -363,18 +363,21 @@ requirement_planner:
   gemini_planner_logical_call_limit: 6
   gemini_reference_evidence_logical_call_limit: 6
   max_attempts: 4
-  chain:
-    - member: local_vlm
-      attempts: 2
-  gemini_fallback:
-    enabled: false
-    trust_env: false
-    model: gemini-3.1-flash-lite
-    repair_attempts: 0
-    transport_retries: 0
-    sampling_temperature: null
-    response_format_mode: provider_json_schema
-    max_output_tokens: 8192
+  local_attempts: 2
+  gemini_planner: null
+# Decision 1011: named backends and one backend per used role (no fallback, no default).
+vlm_backends:
+  local_vlm:
+    provider: local
+    model_id: qwen3-vl-8b-instruct
+    connection: vision
+    capabilities:
+      image_input: true
+      structured_output: json_schema
+      max_images: 4
+vlm_role_backends:
+  edit_planner: local_vlm
+  audit: local_vlm
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
 # C2: added-object placement is not configured here; null routes every object a

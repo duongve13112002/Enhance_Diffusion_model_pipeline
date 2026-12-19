@@ -341,11 +341,10 @@ async def test_standalone_operation_refusal_preserves_lineage_and_cap(
         return await complete(**kwargs)
 
     monkeypatch.setattr(provider, "complete", record)
-    fallback = ScriptedProvider(PlannerProviderKind.GEMINI, [json.dumps(_jacket("attribute"))])
+    # Decision 1011: the service has one backend, so no other provider can answer after the
+    # refusal; the refusal ends in review on that backend's own reply.
     service = make_requirement_planner_service(
         qwen=provider,
-        fallback=fallback,
-        fallback_enabled=True,
         include_source_image=False,
         primary_repair_attempts=0,
         max_attempts=repair_cap,
@@ -356,7 +355,6 @@ async def test_standalone_operation_refusal_preserves_lineage_and_cap(
     assert result.ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
     assert untrusted_reason_code(result.ledger) == "planner_operation_missing_destination"
     assert provider.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR][:repair_cap]
-    assert not fallback.calls
     if repair_cap >= 2:
         assert OPERATION_REPAIR_CHANGED in _diagnostics(result.ledger)
         assert result.ledger.planner_attempts[-1].outcome is PlannerAttemptOutcome.DOMAIN_FAILURE

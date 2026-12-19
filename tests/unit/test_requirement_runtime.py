@@ -35,6 +35,7 @@ from tests.config_factories import (
     managed_segmentation_settings,
     verification_settings,
 )
+from tests.support.vlm_backend_profiles import with_gemini_planner
 
 
 @contextmanager
@@ -105,20 +106,15 @@ def _resolved(
     payload = load_runtime_settings("configs/dev.yaml", repository_root).settings.model_dump(
         mode="python"
     )
-    payload["requirement_planner"]["gemini_fallback"]["enabled"] = fallback
     if fallback:
-        payload["requirement_planner"]["chain"] = [
-            {"member": "local_vlm", "attempts": 2},
-            {"member": "gemini"},
-        ]
+        # Decision 1011: the Gemini planner is the one planner backend (no local member behind it).
+        payload = with_gemini_planner(payload)
     if planner_response_bytes is not None:
         payload["requirement_planner"]["max_response_bytes"] = planner_response_bytes
     if gemini_image_calls is not None:
         payload["editor"]["gemini"]["max_calls_per_run"] = gemini_image_calls
     if gemini_planner_calls is not None:
         payload["requirement_planner"]["gemini_planner_logical_call_limit"] = gemini_planner_calls
-    if fallback:
-        payload["policy"]["allow_cloud"] = True
     payload["requirement_planner"]["gemini_call_ledger_path"] = (
         f"./{project_tmp.relative_to(repository_root).as_posix()}/gemini-call-ledger.sqlite3"
     )
@@ -176,15 +172,16 @@ def test_non_default_planner_attempt_cap_reaches_runtime(project_tmp: Path) -> N
     runtime.close()
 
 
-def test_non_default_gemini_fallback_output_limit_reaches_the_provider(project_tmp: Path) -> None:
+def test_non_default_gemini_planner_output_limit_reaches_the_provider(project_tmp: Path) -> None:
     resolved = _resolved(project_tmp, fallback=True)
     planner = resolved.settings.requirement_planner
-    assert planner is not None and planner.gemini_fallback.max_output_tokens == 8_192
-    fallback = planner.gemini_fallback.model_copy(update={"max_output_tokens": 3_072})
+    assert planner is not None
+    assert planner.gemini_planner is not None and planner.gemini_planner.max_output_tokens == 8_192
+    gemini = planner.gemini_planner.model_copy(update={"max_output_tokens": 3_072})
     resolved = replace(
         resolved,
         settings=resolved.settings.model_copy(
-            update={"requirement_planner": planner.model_copy(update={"gemini_fallback": fallback})}
+            update={"requirement_planner": planner.model_copy(update={"gemini_planner": gemini})}
         ),
     )
 
@@ -194,22 +191,24 @@ def test_non_default_gemini_fallback_output_limit_reaches_the_provider(project_t
         qwen_planner_client_context=_unused_async_qwen_context,
     )
 
-    ledgered = runtime.planner._fallback
-    assert ledgered is not None
+    # The one planner backend is the Gemini provider; no second provider is composed behind it.
+    ledgered = runtime.planner._primary
     assert ledgered._provider._settings.max_output_tokens == 3_072  # type: ignore[attr-defined]
+    assert not hasattr(runtime.planner, "_fallback")
     runtime.close()
 
 
 @pytest.mark.parametrize("value", [False, True])
-def test_the_gemini_fallback_trust_env_reaches_the_provider(project_tmp: Path, value: bool) -> None:
+def test_the_gemini_planner_trust_env_reaches_the_provider(project_tmp: Path, value: bool) -> None:
     resolved = _resolved(project_tmp, fallback=True)
     planner = resolved.settings.requirement_planner
-    assert planner is not None and planner.gemini_fallback.trust_env is False
-    fallback = planner.gemini_fallback.model_copy(update={"trust_env": value})
+    assert planner is not None
+    assert planner.gemini_planner is not None and planner.gemini_planner.trust_env is False
+    gemini = planner.gemini_planner.model_copy(update={"trust_env": value})
     resolved = replace(
         resolved,
         settings=resolved.settings.model_copy(
-            update={"requirement_planner": planner.model_copy(update={"gemini_fallback": fallback})}
+            update={"requirement_planner": planner.model_copy(update={"gemini_planner": gemini})}
         ),
     )
 
@@ -219,8 +218,7 @@ def test_the_gemini_fallback_trust_env_reaches_the_provider(project_tmp: Path, v
         qwen_planner_client_context=_unused_async_qwen_context,
     )
 
-    ledgered = runtime.planner._fallback
-    assert ledgered is not None
+    ledgered = runtime.planner._primary
     assert ledgered._provider._settings.trust_env is value  # type: ignore[attr-defined]
     runtime.close()
 
@@ -362,7 +360,7 @@ def test_managed_runtime_close_retries_after_a_failed_cleanup(
     assert managed_clients.stop_calls == 2
 
 
-def test_fallback_construction_does_not_read_the_shared_gemini_credential(
+def test_gemini_planner_construction_does_not_read_the_shared_gemini_credential(
     project_tmp: Path,
 ) -> None:
     loader = _NoReadSecretLoader()
@@ -385,7 +383,11 @@ def test_validated_gemini_response_format_mode_reaches_runtime_provider(
 ) -> None:
     resolved = _resolved(project_tmp, fallback=True)
     payload = resolved.settings.model_dump(mode="python")
-    payload["requirement_planner"]["gemini_fallback"]["response_format_mode"] = response_format_mode
+    payload["requirement_planner"]["gemini_planner"]["response_format_mode"] = response_format_mode
+    name = payload["vlm_role_backends"]["edit_planner"]
+    payload["vlm_backends"][name]["capabilities"]["structured_output"] = (
+        "json_schema" if response_format_mode == "provider_json_schema" else "prompt_only"
+    )
     validated = replace(resolved, settings=RuntimeSettings.model_validate(payload))
     runtime = requirement_audit_runtime_from_settings(
         validated,
@@ -394,9 +396,8 @@ def test_validated_gemini_response_format_mode_reaches_runtime_provider(
         secret_loader=cast(SecretLoader, _NoReadSecretLoader()),
     )
     try:
-        fallback = runtime.planner._fallback
-        assert fallback is not None
-        assert fallback._provider._settings.response_format_mode == response_format_mode
+        provider = runtime.planner._primary
+        assert provider._provider._settings.response_format_mode == response_format_mode
     finally:
         runtime.close()
 
@@ -493,7 +494,7 @@ def test_runtime_factories_reject_an_unconfigured_planner(project_tmp: Path) -> 
         )
 
 
-def test_runtime_rejects_disabled_planner_and_missing_fallback_credentials(
+def test_runtime_rejects_disabled_planner_and_missing_gemini_planner_credentials(
     project_tmp: Path,
 ) -> None:
     resolved = _resolved(project_tmp)

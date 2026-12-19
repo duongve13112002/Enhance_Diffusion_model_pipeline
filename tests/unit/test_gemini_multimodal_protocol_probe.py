@@ -20,7 +20,7 @@ from google import genai
 from google.genai import types
 from PIL import Image
 
-from image_correction.config import ResolvedRuntimeSettings, load_runtime_settings
+from image_correction.config import ResolvedRuntimeSettings
 from image_correction.contracts import CloudLogicalCallCapabilityError
 from image_correction.gemini_call_ledger import (
     GeminiCallLedger,
@@ -31,6 +31,7 @@ from image_correction.gemini_multimodal_protocol_probe import run_probe
 from image_correction.paths import resolve_project_path
 from image_correction.secrets import LoadedSecret
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.r1_gemini_planner import resolved_gemini_example
 
 _DUMMY_KEY = "unit-test-secret-must-not-appear"
 
@@ -48,7 +49,7 @@ def _fixture(
     project_root: Path,
     project_tmp: Path,
 ) -> tuple[ResolvedRuntimeSettings, GeminiCallLedger, _FakeSecretLoader]:
-    resolved = load_runtime_settings("configs/r1-gemini-planner-e2e.example.yaml", project_root)
+    resolved = resolved_gemini_example(project_root)
     # The one-time slot-ten diagnostic used the historical eleven-call profile.
     planner = resolved.settings.requirement_planner
     assert planner is not None
@@ -278,12 +279,12 @@ async def test_multimodal_probe_uses_the_fallback_blocks_trust_env(
 ) -> None:
     resolved, ledger, loader = _fixture(project_root, project_tmp)
     planner = resolved.settings.requirement_planner
-    assert planner is not None and planner.gemini_fallback.trust_env is False
-    fallback = planner.gemini_fallback.model_copy(update={"trust_env": True})
+    assert planner is not None and planner.gemini_planner.trust_env is False
+    fallback = planner.gemini_planner.model_copy(update={"trust_env": True})
     resolved = replace(
         resolved,
         settings=resolved.settings.model_copy(
-            update={"requirement_planner": planner.model_copy(update={"gemini_fallback": fallback})}
+            update={"requirement_planner": planner.model_copy(update={"gemini_planner": fallback})}
         ),
     )
     await _seed_history(ledger)
@@ -408,17 +409,11 @@ async def test_wrong_history_or_profile_stops_before_secret_and_transport(
             (
                 resolved.settings.model_copy(
                     update={
-                        "requirement_planner": planner.model_copy(
-                            update={
-                                "gemini_fallback": planner.gemini_fallback.model_copy(
-                                    update={"enabled": False}
-                                )
-                            }
-                        )
+                        "requirement_planner": planner.model_copy(update={"gemini_planner": None})
                     }
                 ),
                 "eleven-call R1 profile",
-                "fallback-disabled",
+                "planner-not-gemini",
             ),
         ):
             no_cloud = replace(resolved, settings=changed_settings)

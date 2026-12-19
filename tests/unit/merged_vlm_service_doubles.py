@@ -257,6 +257,9 @@ def service_for(
     escalation: MergedEscalationRoute | None = None,
     **updates: Any,
 ) -> MergedVlmService:
+    if escalation is not None:
+        # Decision 1011: a cloud route is the step's one backend, so the local keys are null.
+        updates = {**updates, "local_attempts": None, "local_timeout_seconds": None}
     return MergedVlmService(
         transport=transport,
         settings=settings(**updates),

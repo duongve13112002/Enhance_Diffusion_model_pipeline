@@ -184,10 +184,7 @@ def configured_claude(
             "repair_attempts": 1,
             "max_fresh_attempts_after_unusable_reply": 0,
         },
-        **{
-            role: {"enabled": False}
-            for role in ("planner_fallback", "audit", "verification", "reader")
-        },
+        **{role: {"enabled": False} for role in ("audit", "verification", "reader")},
     }
     if base.escalation.enabled:
         raise ToolError("e2_base_profile_must_disable_escalation")
@@ -477,7 +474,6 @@ async def run_experiment(
             replay = ReplayProvider(profile.model_id, case, indexes[case.id], provider)
             planner = RequirementPlannerService(
                 primary=replay,
-                fallback_enabled=False,
                 max_concurrency=1,
                 max_queue_size=0,
                 timeout_seconds=profile.request_timeout_seconds,

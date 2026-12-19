@@ -97,6 +97,11 @@ from tests.support.qualification_migration import (
 from tests.support.repin_638 import FIXTURE as REPIN_638_FIXTURE
 from tests.support.repin_638 import pre_638, repin_row
 from tests.support.vl_binding_history import revert_vl_binding_payload
+from tests.support.vlm_backend_profiles import (
+    bind_used_roles,
+    move_reference_check_off_cloud_stage,
+    restore_reference_check_stage,
+)
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_claude_escalation import merged
 
@@ -335,8 +340,10 @@ def with_verification(**updates: Any) -> dict[str, Any]:
 
 
 def test_attesting_providers_override_to_nobody_and_to_a_wider_list_load() -> None:
-    nobody = RuntimeSettings.model_validate(with_verification(attesting_providers=[]))
-    assert nobody.verification.attesting_providers == ()
+    # Decision 1011: the bound edit verifier is local, so a list that omits ``local`` is refused
+    # at load (``vlm_backend_attest_unlisted``) instead of loading and never attesting.
+    with pytest.raises(ValidationError, match="vlm_backend_attest_unlisted"):
+        RuntimeSettings.model_validate(with_verification(attesting_providers=[]))
     # Listing a provider with no verifier adapter in this build is refused (an unknown provider
     # must never look like a configured attester); listing both known ones is fine.
     both = RuntimeSettings.model_validate(
@@ -477,10 +484,14 @@ def test_a_pinned_overlay_file_is_byte_identical_to_the_one_the_run_used(name: s
     assert b"\r" not in data
     if name == "merged-concepts":
         # Approved retirement of the pre-intent client; the archived run pin stays unchanged.
+        # Decision 1011 (T3): the overlay also binds the merged_vlm role to the local backend.
         assert hashlib.sha256(data).hexdigest() == (
-            "17e3e719ca61433059edffb1385a16d1d9d439ef75806228b9f5c7cc96695b45"
+            "4e8c68acd449f713b7c5962ee6ab4971f034018bb730a5991108e45e86125066"
         )
-        assert yaml.safe_load(data) == {"merged_vlm": {"mode": "on"}}
+        assert yaml.safe_load(data) == {
+            "merged_vlm": {"mode": "on"},
+            "vlm_role_backends": {"merged_vlm": "local_vlm"},
+        }
         assert hashlib.sha256(data).hexdigest() != PINNED_OVERLAY_SHA256[name]
     else:
         if name == "claude-haiku-primary-arm":
@@ -551,6 +562,9 @@ def stack_439(names: tuple[str, ...] | None = None, *, window: str | None = None
         # C11 e1: the byte-frozen route-A overlay selects ``auto`` retrieval and carries no
         # admission settings; labelled test-only stand-in so the stack loads (no digest is read).
         with_generation_admission(raw)
+    # Decision 1011: the bindings follow the roles the byte-frozen overlays move to Claude.
+    move_reference_check_off_cloud_stage(raw)
+    bind_used_roles(raw)
     return raw
 
 
@@ -948,19 +962,29 @@ def _historical_planner_fields(raw: dict[str, Any]) -> RuntimeSettings:
     reaches_admission = (
         pipeline.get("enabled") and pipeline["retrieval"]["mode"] == "auto"
     ) or references.get("mode") == "auto"
+    # Decision 1011: the byte-frozen overlays move roles to Claude and turn references on; the
+    # role bindings follow the fields they now read (test-only, no overlay byte changes), and the
+    # reference check loads on the audit stage while the frozen stage name is put back after.
     if not reaches_admission:
-        return RuntimeSettings.model_validate(raw)
+        frozen_stage = move_reference_check_off_cloud_stage(raw)
+        bind_used_roles(raw)
+        return restore_reference_check_stage(RuntimeSettings.model_validate(raw), frozen_stage)  # type: ignore[no-any-return]
     own = copy.deepcopy(raw["requirement_planner"]["language_fields"])
     with_generation_admission(raw)
+    frozen_stage = move_reference_check_off_cloud_stage(raw)
+    bind_used_roles(raw)
     settings = RuntimeSettings.model_validate(raw)
     planner = settings.requirement_planner
     assert planner is not None
-    return settings.model_copy(
-        update={
-            "requirement_planner": planner.model_copy(
-                update={"language_fields": LanguageFieldsSettings.model_validate(own)}
-            )
-        }
+    return restore_reference_check_stage(  # type: ignore[no-any-return]
+        settings.model_copy(
+            update={
+                "requirement_planner": planner.model_copy(
+                    update={"language_fields": LanguageFieldsSettings.model_validate(own)}
+                )
+            }
+        ),
+        frozen_stage,
     )
 
 

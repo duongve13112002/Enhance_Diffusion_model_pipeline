@@ -3,7 +3,7 @@
 The arm answers one question: does a stronger hosted model follow the same stage
 prompt, images and schema that Qwen receives? Every call is labelled third-party
 evaluation evidence and is never a production fallback. The Qwen-first rule and
-the planner ``gemini_fallback`` are untouched; nothing in the production service
+the planner backend binding (decision 1011) are untouched; nothing in the production service
 composition imports this module.
 
 Budget. Each logical call reserves one slot of the durable ``diagnostic`` role in

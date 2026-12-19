@@ -230,10 +230,10 @@ def build_profile_payload(
     if not isinstance(vision, dict) or vision.get("deployment_mode") != "managed_local":
         raise DiagnosticDriverError("the base profile must declare a managed_local vision")
     planner = payload.get("requirement_planner")
-    if not isinstance(planner, dict) or not isinstance(planner.get("gemini_fallback"), dict):
-        raise DiagnosticDriverError("the base profile must declare requirement_planner settings")
-    # The planner's own Gemini fallback never runs next to the diagnostic arm.
-    planner["gemini_fallback"]["enabled"] = False
+    if not isinstance(planner, dict) or planner.get("gemini_planner") is not None:
+        raise DiagnosticDriverError(
+            "the base profile must declare requirement_planner settings with no Gemini planner"
+        )
     diagnostic["enabled"] = True
     if response_format is not None:
         if response_format not in RESPONSE_FORMATS:

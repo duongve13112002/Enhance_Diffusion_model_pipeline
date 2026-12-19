@@ -61,7 +61,7 @@ def test_the_composed_profile_loads_with_a_haiku_primary_planner_and_the_check_o
     assert planner is not None
     assert planner.edit_fold_check.mode == "cross_check"
     assert planner.edit_fold_check.timeout_seconds == 60.0
-    assert planner.chain_kinds == ("claude",)
+    assert planner.planner_provider_id == "claude"
     assert parsed.policy.allow_cloud is True
     claude = parsed.claude
     assert claude is not None and claude.enabled

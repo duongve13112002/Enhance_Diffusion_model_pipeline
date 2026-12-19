@@ -48,6 +48,7 @@ from image_correction.vlm_selection import (
     role_settings,
 )
 from tests.config_factories import generator_client
+from tests.support.vlm_backend_profiles import bind_used_roles
 
 ROOT = Path(__file__).resolve().parents[2]
 EXTERNAL = "configs/external-qwen.example.yaml"
@@ -347,7 +348,7 @@ def test_enhancer_cleanup_reserve_must_fit_the_planner_cleanup_budget(
     raw = profile_payload()
     raw["vlm"]["enhancement"]["mode"] = "vlm"
     raw["requirement_planner"]["cleanup_timeout_seconds"] = planner_cleanup
-    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(bind_used_roles(raw)), ROOT)
     managed = ManagedClientsDouble(resolved, ManagedPoolDouble(stop_allowance))
     enhancer = PromptEnhancer.from_resolved(resolved, managed_clients=managed)
     ready = enhancer._context is not None
@@ -378,7 +379,7 @@ def test_enhancer_separates_a_credential_context_refusal_from_unsupported_setup(
 
     raw = profile_payload()
     raw["vlm"]["enhancement"]["mode"] = "vlm"
-    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(bind_used_roles(raw)), ROOT)
     monkeypatch.setattr("image_correction.vlm_selection.role_settings", refuse)
     enhancer = PromptEnhancer.from_resolved(resolved)
     assert enhancer._context is None
@@ -481,7 +482,7 @@ def test_enhancement_mode_requires_enhanced_prompt_in_the_qualification(
 ) -> None:
     root, raw = generation_root(tmp_path, ["prompt", "seed"])
     raw["vlm"]["enhancement"]["mode"] = mode
-    settings = RuntimeSettings.model_validate(raw)
+    settings = RuntimeSettings.model_validate(bind_used_roles(raw))
     with pytest.raises(ConfigurationError, match="enhanced_prompt"):
         resolve_runtime_settings(settings, root)
     raw["vlm"]["enhancement"]["mode"] = "off"
@@ -494,7 +495,7 @@ def test_enhancement_mode_is_accepted_when_the_qualification_lists_it(
 ) -> None:
     root, raw = generation_root(tmp_path, ["prompt", "enhanced_prompt"])
     raw["vlm"]["enhancement"]["mode"] = mode
-    resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)
+    resolve_runtime_settings(RuntimeSettings.model_validate(bind_used_roles(raw)), root)
 
 
 def test_generation_gate_refuses_changed_unreadable_or_unqualified_evidence(
@@ -502,6 +503,7 @@ def test_generation_gate_refuses_changed_unreadable_or_unqualified_evidence(
 ) -> None:
     root, raw = generation_root(tmp_path, ["enhanced_prompt"])
     raw["vlm"]["enhancement"]["mode"] = "vlm"
+    bind_used_roles(raw)
     changed = copy.deepcopy(raw)
     generator_client(changed)["request"]["evidence_sha256"] = "0" * 64
     with pytest.raises(ConfigurationError, match="enhanced_prompt"):
@@ -512,7 +514,7 @@ def test_generation_gate_refuses_changed_unreadable_or_unqualified_evidence(
     # A committed profile keeps generation disabled, so an enabled mode has no listener to gate.
     disabled = loaded_payload("configs/qwen-image-2-1.example.yaml")
     disabled["vlm"]["enhancement"].update(mode="vlm", rewrite_max_output_tokens=1024)
-    resolve_runtime_settings(RuntimeSettings.model_validate(disabled), ROOT)
+    resolve_runtime_settings(RuntimeSettings.model_validate(bind_used_roles(disabled)), ROOT)
 
 
 # Mutant B: a response from another model never carries the configured model identity.

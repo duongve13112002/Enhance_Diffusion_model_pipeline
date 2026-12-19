@@ -1389,6 +1389,11 @@ def edit_job_document(job: EditJob, record: Mapping[str, str]) -> dict[str, Any]
         "cancel_requested": job.cancel_requested,
         "request_sha256": job.request_sha256,
         "candidate_review_mode": job.candidate_review_mode,
+        **(
+            {"vlm_backend_sharing": list(job.vlm_backend_sharing)}
+            if job.vlm_backend_sharing is not None
+            else {}
+        ),
         "record": dict(record),
     }
 
