@@ -223,7 +223,8 @@ def test_an_omitted_identity_is_compiled_from_the_role_binding(key: str) -> None
     # Decision 1011: the identity of the role is the one bound backend, never a default.
     raw = _enforce_raw()
     del _inventory(raw)[key]
-    inventory = RuntimeSettings.model_validate(raw).correction.source_marks.mark_inventory  # type: ignore[union-attr]
+    correction = RuntimeSettings.model_validate(raw).correction
+    inventory = correction.source_marks.mark_inventory  # type: ignore[union-attr]
     assert (inventory.provider_id, inventory.model_id) == ("local", "qwen35-2b")
 
 

@@ -2010,7 +2010,8 @@ def test_a_local_planner_declares_its_attempts_and_a_cloud_planner_does_not() ->
             RuntimeSettings.model_validate(payload)
     payload = _profile_payload("configs/dev.yaml")
     payload["requirement_planner"]["local_attempts"] = 1
-    assert RuntimeSettings.model_validate(payload).requirement_planner.local_attempts == 1  # type: ignore[union-attr]
+    planner = RuntimeSettings.model_validate(payload).requirement_planner
+    assert planner.local_attempts == 1  # type: ignore[union-attr]
     payload = _gemini_planner_payload()
     payload["requirement_planner"]["local_attempts"] = 2
     with pytest.raises(ValueError, match="local_attempts"):

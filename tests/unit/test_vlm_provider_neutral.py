@@ -968,7 +968,8 @@ def _historical_planner_fields(raw: dict[str, Any]) -> RuntimeSettings:
     if not reaches_admission:
         frozen_stage = move_reference_check_off_cloud_stage(raw)
         bind_used_roles(raw)
-        return restore_reference_check_stage(RuntimeSettings.model_validate(raw), frozen_stage)  # type: ignore[no-any-return]
+        settings = RuntimeSettings.model_validate(raw)
+        return restore_reference_check_stage(settings, frozen_stage)  # type: ignore[no-any-return]
     own = copy.deepcopy(raw["requirement_planner"]["language_fields"])
     with_generation_admission(raw)
     frozen_stage = move_reference_check_off_cloud_stage(raw)

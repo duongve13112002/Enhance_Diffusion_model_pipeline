@@ -314,7 +314,8 @@ def test_a_missing_route_identity_is_compiled_from_the_role_binding(field: str) 
     raw = gemini_stack()
     del raw["generation_pipeline"]["retrieval"]["concept_selection"][field]
 
-    selection = RuntimeSettings.model_validate(raw).generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
+    pipeline = RuntimeSettings.model_validate(raw).generation_pipeline
+    selection = pipeline.retrieval.concept_selection  # type: ignore[union-attr]
     assert selection is not None
     assert (selection.provider_id, selection.model_id) == ("gemini", MODEL)
 

@@ -183,7 +183,8 @@ def spend(
             call_id, f"{len(tag)}{index:063x}", "count", f"job-{tag}-{index}", budget, USD_CALL
         )
         ledger.dispatch(slot)
-        ledger.settle(slot, state, {"escalation_trigger": "primary_count_route"})  # type: ignore[arg-type]
+        evidence = {"escalation_trigger": "primary_count_route"}
+        ledger.settle(slot, state, evidence)  # type: ignore[arg-type]
 
 
 class StopBeforeCallsError(Exception):
