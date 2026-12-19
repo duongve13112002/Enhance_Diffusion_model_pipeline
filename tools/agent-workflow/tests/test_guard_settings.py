@@ -140,6 +140,11 @@ def test_build_command_passes_the_worker_cwd(monkeypatch: pytest.MonkeyPatch) ->
 
 @pytest.fixture
 def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # Test double for binary discovery only. Hook registration must work on a host without a CLI.
+    def offline_identity(cli: dict[str, Any], cwd: Path) -> dict[str, str]:
+        return {"path": str(tmp_path / "fake-cli"), "version": "1.0.0", "sha256": "0" * 64}
+
+    monkeypatch.setattr(cw, "claude_identify", offline_identity)
     monkeypatch.setattr(cw, "REGISTRY", tmp_path / "cli-workers.json")
     monkeypatch.setattr(cw, "LOCK", tmp_path / "cli-workers.lock")
     monkeypatch.setattr(cw, "venv_python", lambda: "py")

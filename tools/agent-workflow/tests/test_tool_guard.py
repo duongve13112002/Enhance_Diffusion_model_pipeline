@@ -1116,7 +1116,21 @@ FR1_CASES = [
     # F14 dynamic targets resolved from literal bindings, `$PWD`, globs in an allowed directory, mkdir of it
     ("F14-1", "worker", "PowerShell", "$name='a'; Set-Content \".tmp/scratch/$name.txt\" x", "A"),
     ("F14-2", "worker", "Bash", 'echo x > "$PWD/.tmp/scratch/x"', "A"),
-    ("F14-3", "worker", "PowerShell", '$p=".tmp\\scratch\\x"; Remove-Item -Recurse -Force $p', "A"),
+    # A backslash in a bound literal is a filename character on POSIX, outside .tmp/.
+    (
+        "F14-3",
+        "worker",
+        "PowerShell",
+        '$p=".tmp\\scratch\\x"; Remove-Item -Recurse -Force $p',
+        "A" if os.name == "nt" else "B",
+    ),
+    (
+        "F14-3-forward",
+        "worker",
+        "PowerShell",
+        '$p=".tmp/scratch/x"; Remove-Item -Recurse -Force $p',
+        "A",
+    ),
     ("F14-4", "worker", "Bash", "rm .tmp/*.log", "A"),
     ("F14-5", "worker", "PowerShell", "Remove-Item .tmp\\*.log", "A"),
     ("F14-6", "worker", "Bash", "rm -rf .tmp/scratch/*", "A"),
