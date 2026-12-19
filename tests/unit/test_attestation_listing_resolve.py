@@ -59,6 +59,8 @@ def reference_claude() -> RuntimeSettings:
 def reference_local() -> RuntimeSettings:
     raw = reference_payload("local")
     raw["verification"].update(provider_id="local", model_id="qwen35-2b")
+    raw["vlm_role_backends"]["edit_verifier"] = "local_vlm"
+    raw["vlm_role_backends"]["generation_verifier"] = "local_vlm"
     raw["verification"]["attesting_providers"] = ["local", "claude"]
     return load(raw)
 

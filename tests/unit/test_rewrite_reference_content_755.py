@@ -307,6 +307,8 @@ OVERLAY_ONLY = frozenset(
         "/knowledge/index/transfer_reader/mode",
         "/knowledge/index/transfer_reader/provider_id",
         "/vlm/enhancement/rewrite_max_output_tokens",
+        "/vlm_role_backends/prompt_enhancement",
+        "/vlm_role_backends/reference_verifier",
     }
 )
 NOT_FROM_THE_OVERLAY = frozenset(
@@ -354,6 +356,8 @@ def test_new_overlay_changes_exactly_the_approved_keys() -> None:
         merge_overlay(document, copy.deepcopy(_yaml(f"configs/overlays/{name}")))
     after = copy.deepcopy(document)
     merge_overlay(after, _yaml("configs/overlays/c11-haiku-laptop-2-gen.example.yaml"))
+    for role in ("prompt_enhancement", "reference_verifier"):
+        assert after["vlm_role_backends"][role] == "claude_haiku"
     same_intent = {
         "/vlm/enhancement/same_intent/enabled",
         "/vlm/enhancement/same_intent/max_output_tokens",

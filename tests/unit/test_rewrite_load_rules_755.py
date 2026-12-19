@@ -18,6 +18,7 @@ def _local(raw: dict[str, Any]) -> dict[str, Any]:
     """The same profile with the local enhancer (the Gemini stage withdrawn with it)."""
 
     raw["vlm"]["enhancement"]["provider_id"] = "local"
+    raw["vlm_role_backends"]["prompt_enhancement"] = "local_vlm"
     window = raw["gemini_vlm"]
     window["stages"] = [stage for stage in window["stages"] if stage != GEMINI_ENHANCEMENT_STAGE]
     del window["stage_limits"][GEMINI_ENHANCEMENT_STAGE]

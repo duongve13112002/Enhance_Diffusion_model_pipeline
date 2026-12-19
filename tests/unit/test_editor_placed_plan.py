@@ -45,6 +45,7 @@ from image_correction.placement_authority import (
     plan_sha256_of,
 )
 from image_correction.support_assembly import policy_sha256
+from tests.support.vlm_backend_profiles import bind_role_to_cloud
 from tests.unit.test_missing_object_placement import (
     ABSENT,
     CAT_PROMPT,
@@ -226,10 +227,21 @@ def test_the_claude_audit_provider_loads_with_editor_placed_add() -> None:
     payload["claude"]["enabled"] = True
     payload["claude"]["roles"]["audit"]["enabled"] = True
     payload["requirement_planner"]["audit_provider_id"] = "claude"
+    bind_role_to_cloud(payload, "audit")
+    # The inherited boxes authority names Haiku, which now performs the placement audit itself.
+    _refuse(
+        payload, r"post_edit_verification lists the placement \(planner\) model claude-haiku-5-5"
+    )
+    automatic_add(payload)["post_edit_verification"].update(pass_policy="unverified", verifiers=[])
     settings = RuntimeSettings.model_validate(payload)
     assert settings.requirement_planner is not None
     assert settings.requirement_planner.audit_provider_id == "claude"
     assert settings.correction is not None and settings.correction.editor_placed_mode
+    add = settings.correction.review.automatic_add
+    assert add is not None and add.editor_placed is not None
+    assert add.editor_placed.pass_policy == "unverified"
+    assert add.post_edit_verification.pass_policy == "unverified"
+    assert not add.post_edit_verification.verifiers
 
 
 def test_the_claude_role_without_the_provider_is_refused_in_editor_placed_mode() -> None:

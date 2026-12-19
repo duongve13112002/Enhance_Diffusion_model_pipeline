@@ -248,6 +248,7 @@ def test_a_margin_below_the_dispatch_safety_margin_is_refused() -> None:
     payload["correction"]["references"] = _references(
         expiry_safety_margin_seconds=30.0, knowledge=client
     )
+    payload["vlm_role_backends"]["reference_judge"] = "local_vlm"
     # Decisions 697, 706: the swapped-in ``ledger`` references may list no authority, so the edit
     # path uses the labelled ``vlm`` judge stand-in (the generation stand-in above stays listed).
     with_edit_judge(payload)

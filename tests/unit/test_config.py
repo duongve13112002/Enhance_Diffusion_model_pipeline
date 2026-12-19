@@ -1142,13 +1142,16 @@ def test_direct_settings_cannot_materialize_hidden_qwen_inference_defaults() -> 
     assert no_qwen.vision is None
     with pytest.raises(ConfigurationError, match="not configured"):
         no_qwen.require_vision()
-    for profile in (
-        "configs/dev.yaml",
-        "configs/r1-c06-three-route-evaluation.example.yaml",
+    for profile, cause in (
+        ("configs/dev.yaml", "Qwen vision profile is not configured"),
+        (
+            "configs/r1-c06-three-route-evaluation.example.yaml",
+            "requires an explicit vision profile",
+        ),
     ):
         payload = _profile_payload(profile)
         del payload["vision"]
-        with pytest.raises(ValueError, match="requires an explicit vision profile"):
+        with pytest.raises(ValueError, match=cause):
             RuntimeSettings.model_validate(payload)
 
 

@@ -506,8 +506,10 @@ def test_aud040_gemini_reference_checks_use_the_selected_providers_image_limit()
 
 def test_aud040_gemini_enhancement_still_requires_configured_vision() -> None:
     raw = enh_raw()
+    RuntimeSettings.model_validate(raw)
     raw["vision"] = None
-    with pytest.raises(ValidationError, match="requires an explicit vision profile"):
+    # The local audit used for placement needs its selected vision connection at validation.
+    with pytest.raises(ValidationError, match="Qwen vision profile is not configured"):
         RuntimeSettings.model_validate(raw)
 
 

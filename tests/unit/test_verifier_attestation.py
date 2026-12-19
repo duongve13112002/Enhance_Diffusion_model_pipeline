@@ -20,7 +20,11 @@ from hypothesis import strategies as st
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.claude_settings import CLAUDE_PROVIDER_ID
-from image_correction.config import ResolvedRuntimeSettings, resolve_runtime_settings
+from image_correction.config import (
+    ResolvedRuntimeSettings,
+    RuntimeSettings,
+    resolve_runtime_settings,
+)
 from image_correction.generation_acceptance import (
     GenerationAcceptanceError,
     GenerationCountGate,
@@ -41,6 +45,7 @@ from image_correction.verifier_attestation import (
     verifier_provider_rule,
 )
 from image_correction.visual_verifier import VisualVerifier, VisualVerifierError
+from image_correction.vlm_backends import bound_backend
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_count_routes import _generation_route
@@ -194,13 +199,31 @@ def test_property_only_the_exact_spellings_have_a_rule_and_only_a_listed_one_att
 def _with_provider(
     resolved: ResolvedRuntimeSettings, provider: str, attesting: tuple[str, ...] = LISTED
 ) -> ResolvedRuntimeSettings:
-    """A labelled double of drifted settings: ``model_copy`` skips the load-time validation that
-    would refuse the value, which is exactly the state the run-time allowlist must also refuse."""
+    """Drift the actual generation selector and its legacy projection, after validation.
 
-    verification = resolved.settings.verification.model_copy(
+    Updating only the edit-side legacy field would leave the generation backend unchanged in
+    a combined profile. Give the drifted role a separate backend so other roles stay intact.
+    """
+
+    original = resolved.settings
+    backend = bound_backend(original, "generation_verifier")
+    assert backend is not None and original.vlm_backends is not None
+    assert original.vlm_role_backends is not None
+    assert original.named_generation_verification is None
+    verification = original.generation_verification.model_copy(
         update={"provider_id": provider, "attesting_providers": attesting}
     )
-    settings = resolved.settings.model_copy(update={"verification": verification})
+    settings = original.model_copy(
+        update={
+            "verification": verification,
+            "vlm_backends": original.vlm_backends
+            | {"drifted_verifier": backend.model_copy(update={"provider": provider})},
+            "vlm_role_backends": original.vlm_role_backends.model_copy(
+                update={"generation_verifier": "drifted_verifier"}
+            ),
+        }
+    )
+    assert settings.generation_verification.provider_id == provider
     return dataclasses.replace(resolved, settings=settings)
 
 
@@ -215,16 +238,22 @@ def test_the_production_gate_attests_nothing_for_any_provider_but_a_listed_one(
 
 
 def test_the_production_gate_still_attests_for_the_listed_local_provider() -> None:
-    resolved = resolve_runtime_settings(load(verifier_payload()), ROOT)
-    gate = generation_count_gate(_with_provider(resolved, "local"))
+    raw = overlay_payload(claude_verifier=False)
+    raw["verification"]["attesting_providers"] = list(LISTED)
+    resolved = resolve_runtime_settings(load(raw), ROOT)
+    assert resolved.settings.generation_verification.provider_id == "local"
+    gate = generation_count_gate(resolved)
     assert gate.verifier_may_attest is True
     assert gate.primary_claude_arm is False
     assert gate.attesting_providers == LISTED
 
 
 def test_a_profile_that_lists_claude_lets_the_claude_verifier_attest_under_the_same_rules() -> None:
-    resolved = resolve_runtime_settings(load(verifier_payload()), ROOT)
-    gate = generation_count_gate(_with_provider(resolved, "claude", ("local", "claude")))
+    raw = verifier_payload()
+    raw["verification"]["attesting_providers"] = ["local", "claude"]
+    resolved = resolve_runtime_settings(load(raw), ROOT)
+    assert resolved.settings.generation_verification.provider_id == "claude"
+    gate = generation_count_gate(resolved)
     assert gate.verifier_may_attest is True
     # It is still the profile-selected primary Claude arm: an unescalated report may be bound.
     assert gate.primary_claude_arm is True
@@ -264,6 +293,17 @@ def test_the_load_time_validator_refuses_an_unnamed_or_retired_provider(provider
     raw["verification"]["provider_id"] = provider
     with pytest.raises(ValueError):
         load(raw)
+
+
+@pytest.mark.parametrize(
+    "provider", ["Gemini", "gemini_vlm", "Qwen", "qwen", "claude-api", "vlm-role", "Local", ""]
+)
+def test_the_loader_refuses_an_unnamed_generation_backend(provider: str) -> None:
+    raw = verifier_payload()
+    name = raw["vlm_role_backends"]["generation_verifier"]
+    raw["vlm_backends"][name]["provider"] = provider
+    with pytest.raises(ValueError, match=r"vlm_backends\.provider"):
+        RuntimeSettings.model_validate(raw)
 
 
 # --- acceptance: a report of an unnamed provider is never bound and never attests ----------------

@@ -52,6 +52,8 @@ from tests.unit.test_mark_inventory import _enforce_raw, _inventory
 from tests.unit.test_model_memory_config import confirmer, memory_block
 from tests.unit.test_observation_audit import _invocation
 from tests.unit.test_requirement_runtime import _unused_async_qwen_context, _unused_qwen_context
+from tests.unit.test_store_transfer_stamp import StoreReaderDouble, stamp
+from tests.unit.test_store_transfer_stamp import source as store_source
 from tests.unit.test_visual_verifier import RecordingTransport, valid_output, verification_request
 from tests.unit.test_vlm_selection import descriptor, payload
 
@@ -424,7 +426,6 @@ def test_combined_store_and_consumer_use_the_same_bound_reader(
         require_store_reader_policy,
     )
     from image_correction.vast_flow_profile import merge_overlay
-    from tests.unit.test_store_transfer_stamp import StoreReaderDouble, source, stamp
 
     raw = payload()
     add_distinct_remote(raw)
@@ -486,7 +487,7 @@ def test_combined_store_and_consumer_use_the_same_bound_reader(
     monkeypatch.setattr(assembly, "reader_judge", judge_factory)
     index_reader = assembly.configured_store_transfer_reader(resolved)
     assert leases == [] and index_reader.reader.model_id == expected
-    assert stamp(index_reader, [(source(), "material")])
+    assert stamp(index_reader, [(store_source(), "material")])
     assert leases == [(expected, raw["vlm"]["connections"]["remote"]["endpoints"][0]["url"])]
 
 

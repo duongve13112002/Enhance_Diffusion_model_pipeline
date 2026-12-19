@@ -372,6 +372,8 @@ def test_an_enabled_pipeline_may_register_an_enabled_gemini_generator() -> None:
     # and the entry's own ledger are checked by the cloud boundary validator).
     raw = overlaid()
     raw["generation_pipeline"].update(enabled=True, default_generator="gemini")
+    raw["vlm_role_backends"]["generation_verifier"] = "local_vlm"
+    raw["vlm_role_backends"]["identity_judge"] = "local_vlm"
     settings = RuntimeSettings.model_validate(raw)
     assert settings.generation_pipeline is not None and settings.generation_pipeline.enabled
     assert settings.enabled_gemini_generators()

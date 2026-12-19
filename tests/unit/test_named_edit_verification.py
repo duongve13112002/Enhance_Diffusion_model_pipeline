@@ -74,9 +74,9 @@ from image_correction.named_edit_verification import (
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import SecretLoader
 from image_correction.visual_verifier import VisualVerifierError
+from image_correction.vlm_backends import bound_backend
 from tests.support.vlm_backend_profiles import (
     bind_role_to_cloud,
-    bind_used_roles,
     with_claude_planner,
 )
 from tests.unit.claude_fixtures import DummySecretLoader, FakeClient, FakeFactory, paths, request
@@ -253,10 +253,20 @@ def _make_owned_edit(
     edit_claude = copy.deepcopy(raw["claude"])
     edit_claude["escalation"].pop("named_primary_roles")
     edit_claude["escalation"]["enabled"] = False
+    # The booking double moves the already validated named verifier to edit. Its candidate
+    # counter runs inside that verdict call, so both roles use the same real backend identity.
+    bindings = generated.vlm_role_backends
+    assert bindings is not None and bindings.generation_verifier is not None
     edit = generated.model_copy(
         update={
             "verification": generated.generation_verification,
             "generation_pipeline": None,
+            "vlm_role_backends": bindings.model_copy(
+                update={
+                    "edit_verifier": bindings.generation_verifier,
+                    "count": bindings.generation_verifier,
+                }
+            ),
             "named_edit_verification": block,
             "correction": correction,
             "claude": ClaudeSettings.model_validate(
@@ -1104,6 +1114,7 @@ def test_edit_profile_refuses_generation_grant_and_preserves_shared_budget(
     raw = json.loads((root / block.generation_profile.path).read_bytes())
     raw["verification"] = raw["generation_pipeline"][SELECTOR]
     bind_role_to_cloud(raw, "edit_verifier")
+    bind_role_to_cloud(raw, "count")
     raw["generation_pipeline"] = None
     enhancement = raw["vlm"]["enhancement"]
     enhancement.update(provider_id="local", mode="off")
@@ -1507,8 +1518,14 @@ def _named_edit_audit_settings(
     raw["verification"] = raw["generation_pipeline"][SELECTOR]
     raw = with_claude_planner(raw)
     bind_role_to_cloud(raw, "edit_verifier")
+    bind_role_to_cloud(raw, "count")
     if audit_provider_id == "claude":
         bind_role_to_cloud(raw, "audit")
+        # Claude audit also makes placement decisions. Its own verification cannot independently
+        # attest them; these named booking fixtures require a placement to stay unverified.
+        raw["correction"]["review"]["automatic_add"]["post_edit_verification"].update(
+            pass_policy="unverified", verifiers=[]
+        )
     raw["generation_pipeline"] = None
     raw["merged_vlm"]["mode"] = "off"
     raw["vlm"]["enhancement"].update(provider_id="local", mode="off")
@@ -1568,7 +1585,7 @@ def test_named_edit_profile_audit_validation_and_refusals(
     validate_named_edit_profile(local_settings)
     validate_edit_capacity(resolved.project_paths, local_settings)
 
-    claude_settings, _ = _named_edit_audit_settings(
+    claude_settings, claude_raw = _named_edit_audit_settings(
         resolved,
         audit_slots=2,
         audit_provider_id="claude",
@@ -1578,6 +1595,24 @@ def test_named_edit_profile_audit_validation_and_refusals(
     )
     validate_named_edit_profile(claude_settings)
     validate_edit_capacity(resolved.project_paths, claude_settings)
+    audit_backend = bound_backend(claude_settings, "audit")
+    assert audit_backend is not None and audit_backend.provider == "claude"
+    assert audit_backend == bound_backend(claude_settings, "edit_verifier")
+    assert audit_backend == bound_backend(claude_settings, "count")
+    # Placing with Claude must not authorize that same model as an independent attester.
+    same_model = copy.deepcopy(claude_raw)
+    same_model["correction"]["review"]["automatic_add"]["post_edit_verification"].update(
+        pass_policy="independent",
+        verifiers=[{"provider_id": audit_backend.provider, "model_id": audit_backend.model_id}],
+    )
+    with pytest.raises(ValueError, match="a verifier must differ from the model that placed"):
+        RuntimeSettings.model_validate(same_model)
+    # An active backend contradictory to the legacy count or audit route must refuse at load.
+    for role in ("count", "audit"):
+        contradiction = copy.deepcopy(claude_raw)
+        contradiction["vlm_role_backends"][role] = "local_vlm"
+        with pytest.raises(ValueError, match=f"vlm_backend_binding_mismatch: role {role}"):
+            RuntimeSettings.model_validate(contradiction)
 
     # Audit claude without a declared slot must be refused.
     no_slot, _ = _named_edit_audit_settings(
@@ -2795,7 +2830,7 @@ def _gemini_named_edit_settings(
     )
     restrict_file_permissions(root / gemini_key.path)
     bind_role_to_cloud(raw, "edit_verifier", "gemini")
-    bind_used_roles(raw)
+    bind_role_to_cloud(raw, "count", "gemini")
     loaded = resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)
     return loaded, raw
 

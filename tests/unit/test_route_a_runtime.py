@@ -45,6 +45,7 @@ from tests.support.generation_polarity import JudgeDouble
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.partial_off import without_partial_results
 from tests.support.store_transfer import fixture_store_policy
+from tests.support.vlm_backend_profiles import bind_role_to_cloud
 from tests.unit.claude_fixtures import ROOT, paths
 from tests.unit.generation_acceptance_doubles import tags_ledger
 from tests.unit.generation_pipeline_doubles import (
@@ -90,6 +91,8 @@ def resolved_at(root: Path, raw: dict[str, Any]) -> Any:
     target.mkdir(parents=True, exist_ok=True)
     (target / MANIFEST.name).write_bytes(MANIFEST.read_bytes())
     raw["correction"] = None
+    # The generation-only fixture uses the 439 stack's Claude verifier.
+    bind_role_to_cloud(raw, "generation_verifier")
     without_partial_results(raw)
     return resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)
 

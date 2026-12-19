@@ -37,7 +37,7 @@ from image_correction.claude_call_ledger import (
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_merged_primary import ClaudeMergedPrimary
 from image_correction.claude_settings import LEGACY_ARM_GRANTS, ArmLimits, ClaudeSettings
-from image_correction.config import RuntimeSettings, resolve_runtime_settings
+from image_correction.config import _PINNED_ROLE_OVERLAYS, RuntimeSettings, resolve_runtime_settings
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.requirement_runtime import (
     _merged_claude_route,
@@ -389,6 +389,14 @@ def test_no_tracked_non_example_profile_enables_the_arm() -> None:
             continue
         roles = raw["claude"].get("escalation", {}).get("roles", {})
         if roles.get(ARM_ROLE) == {"enabled": True}:
+            # The pre-1011 example is evidence only if both historical and active bytes match.
+            if path == ROOT / "tests/fixtures/vlm_windows_pre_1011" / OVERLAY.name:
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                assert _PINNED_ROLE_OVERLAYS[digest] == (
+                    OVERLAY.name,
+                    hashlib.sha256(OVERLAY.read_bytes()).hexdigest(),
+                )
+                continue
             assert path.name.endswith(".example.yaml") and "overlays" in path.parts, path
 
 

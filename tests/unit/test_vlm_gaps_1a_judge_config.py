@@ -25,12 +25,12 @@ from image_correction.gemini_vlm_settings import GEMINI_REFERENCE_JUDGE_STAGE
 from image_correction.vlm_provider_ids import PROVIDER_IDS, ProviderIdError, profile_provider_id
 from tests.support.generation_polarity import (
     EDIT_LEDGER_AUTHORITY_CAUSE,
-    configured_local_planner,
     with_renderer_reuse_stand_in,
     with_test_authority,
 )
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_partial_overlay
+from tests.support.vlm_backend_profiles import bind_role_to_cloud
 from tests.unit.test_auto_reference_config import _references
 from tests.unit.test_gemini_edit_profiles import edit_raw, load, refused
 
@@ -50,6 +50,7 @@ def judge_raw(**updates: Any) -> dict[str, Any]:
     window["stage_limits"] = {**window["stage_limits"], GEMINI_REFERENCE_JUDGE_STAGE: 50}
     window["max_calls_per_job"] = 8
     raw["correction"]["references"] = _references(judge_provider_id="gemini")
+    bind_role_to_cloud(raw, "reference_judge", "gemini")
     # C11 e1: an ``auto`` block that can never admit a keyword is refused at load; the judge
     # rules below are about the judge. Decision 706: under ``ledger`` the stand-in lists no
     # authority, and this profile's Gemini edit planner refuses ``vlm``, so the judge rules load
@@ -139,6 +140,7 @@ def test_the_off_mode_block_accepts_only_the_local_judge() -> None:
 def test_the_stage_is_listed_exactly_when_the_provider_is_gemini() -> None:
     local = judge_raw()
     local["correction"]["references"]["judge_provider_id"] = "local"
+    local["vlm_role_backends"]["reference_judge"] = "local_vlm"
     refused(local, "lists reference_judge exactly when")
     unlisted = judge_raw()
     unlisted["gemini_vlm"]["stages"].remove(GEMINI_REFERENCE_JUDGE_STAGE)
@@ -177,16 +179,19 @@ def test_the_gemini_judge_needs_room_for_the_source_and_one_reference(
     # A-F2: the audit call sends the source and at least one reference image in one call.
     raw = judge_raw()
     raw["gemini_vlm"]["images"]["max_images_per_call"] = images
+    if images > 0:
+        raw["vlm_backends"]["gemini_vlm"]["capabilities"]["max_images"] = images
     if accepted:
         assert load(raw).gemini_vlm is not None
     else:
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match=r"max_images_per_call|room for the source"):
             load(raw)
 
 
 def test_a_one_image_window_is_named_for_the_judge_not_only_by_the_edit_stage() -> None:
     raw = judge_raw()
     raw["gemini_vlm"]["images"]["max_images_per_call"] = 1
+    raw["vlm_backends"]["gemini_vlm"]["capabilities"]["max_images"] = 1
     with pytest.raises(ValidationError, match=r"max_images_per_call|room for the source"):
         load(raw)
 
@@ -295,6 +300,7 @@ def judge_only_raw(negation_mode: str, stage_limit: int) -> dict[str, Any]:
         {*base["gemini"]["approved_models"], window["model"]}
     )
     base["gemini_vlm"] = window
+    bind_role_to_cloud(base, "reference_judge", "gemini")
     negation = {
         "mode": negation_mode,
         "timeout_seconds": 120 if negation_mode == "vlm" else None,
@@ -313,19 +319,20 @@ def judge_only_raw(negation_mode: str, stage_limit: int) -> dict[str, Any]:
 
 def test_the_judge_profile_with_its_ledger_judgement_is_refused_by_name() -> None:
     # Without the reuse stand-in: no listing (the shared stand-in under ``ledger``) is refused by
-    # e1, and a listed local identity by decision 706.
+    # e1, and the actual merged writer identity by decision 706.
     raw = edit_raw()
     raw["correction"]["references"] = _references(judge_provider_id="gemini")
+    bind_role_to_cloud(raw, "reference_judge", "gemini")
     unlisted = with_test_authority(copy.deepcopy(raw))
     assert unlisted["requirement_planner"]["language_fields"]["authority"] == []
     refused(unlisted, "can never admit a keyword")
     listed = copy.deepcopy(unlisted)
-    local = configured_local_planner(listed)
-    assert local is not None
+    writer = listed["vlm_backends"][listed["vlm_role_backends"]["merged_vlm"]]
+    assert writer["provider"] == "gemini"
     listed["requirement_planner"]["language_fields"]["authority"] = [
         {
-            "provider_id": local[0],
-            "model": local[1],
+            "provider_id": writer["provider"],
+            "model": writer["model_id"],
             "report_path": "runs/double.json",
             "report_sha256": "0" * 64,
         }

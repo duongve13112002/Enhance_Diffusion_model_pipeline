@@ -2,6 +2,7 @@
   "schema": "config-default-registry-v1",
   "about": "Reviewed class and reason for every hidden-default shape found by tests/support/config_default_scan.py across application, operator, tooling and test inputs. The approved scope requires explicit profile values for deployment choices. Existing zero-defect allowances are enforced by the ratchet.",
   "reasons": {
+    "planner-facts-double": "Only the FamilyFacts test double omits the Gemini planner format. Runtime family_facts always passes the adapter guarantee derived from the configured response format.",
     "wire-reserve-zero": "Zero reserve capacity is omitted from the protocol request or frozen threshold record to preserve legacy bytes and identities.",
     "fail-closed-deny": "the value denies a capability (network, download, cloud, secret use); omission can only make the service refuse more, never spend or send more (CLAUDE.md sections 6 and 10)",
     "schema-version": "schema version literal of the profile format; a different value is a different format",
@@ -599,6 +600,12 @@
       "class": "protocol-bound",
       "reason": "verifier-watermark-prompt-mode",
       "default": "'off'"
+    },
+    {
+      "key": "field-default::image_correction/vlm_backends.py::FamilyFacts::gemini_planner_structured",
+      "class": "test-only",
+      "reason": "planner-facts-double",
+      "default": "'prompt_only'"
     },
     {
       "key": "field-default::image_correction/vlm_prompts.py::PromptBudget::max_system_bytes",

@@ -62,7 +62,7 @@ from image_correction.requirement_ledger import (
     PlannerAttemptOutcome,
     RequirementLedger,
 )
-from tests.support.generation_polarity import stated_ledger
+from tests.support.generation_polarity import stated_ledger, with_test_authority
 from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.unit.auto_reference_doubles import NOW, plan_double
 from tests.unit.claude_fixtures import paths as claude_paths
@@ -80,6 +80,7 @@ from tests.unit.test_c11_e3_split_repair import IDENTITY, _reply, _SyncSplitter
 from tests.unit.test_c11_haiku_laptop_overlay import (
     EDIT_BASE,
     EDIT_FLOW,
+    MERGED_WRITER_AUTHORITY_CAUSE,
     _composed,
     _drop,
     _fields,
@@ -188,7 +189,7 @@ REFUSALS: list[tuple[str, Callable[[dict[str, Any]], None], str]] = [
         _set(("requirement_planner", "language_fields", "mixed_span_repair_max_calls"), 1),
         "mixed_span_repair_max_calls must be 0",
     ),
-    ("merged_vlm_on", _set(("merged_vlm", "mode"), "on"), "merged_vlm.mode on replaces"),
+    ("merged_vlm_on", _set(("merged_vlm", "mode"), "on"), MERGED_WRITER_AUTHORITY_CAUSE),
     (
         "reader_off",
         lambda data: _fields(data)["reviewed_second_reader"].update(
@@ -269,6 +270,19 @@ def test_second_reader_refusals_name_their_cause(
     data = _compose()
     edit(data)
     with pytest.raises(ValidationError, match=match):
+        _load(data)
+
+
+def test_merged_vlm_still_refuses_second_reader_with_matching_writer_authority() -> None:
+    data = _compose()
+    data["merged_vlm"]["mode"] = "on"
+    # The matching test-only authority isolates the merged/second-reader incompatibility.
+    with_test_authority(data)
+    with pytest.raises(
+        ValidationError,
+        match=r"merged_vlm\.mode on replaces the negation judge: it is refused beside "
+        r"correction\.references\.negation_judgement\.mode second_reader",
+    ):
         _load(data)
 
 

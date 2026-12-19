@@ -53,6 +53,7 @@ from image_correction.requirement_planner import (
 )
 from image_correction.vast_flow_profile import merge_overlay
 from tests.config_factories import make_requirement_planner_service
+from tests.support.generation_polarity import with_test_authority
 from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_generation_polarity_per_item import _ledger
 from tests.unit.test_generation_retrieval import retrieval_settings
@@ -76,6 +77,10 @@ REPORT_BYTES = 467_028
 HAIKU = ("claude", "claude-haiku-5-5")
 LOCAL = ("local", "qwen35-2b")
 CAUSE = "not the planner backend's producer"
+MERGED_WRITER_AUTHORITY_CAUSE = (
+    r"authority lists claude/claude-haiku-5-5, which is not the planner backend's producer "
+    r"\(planner backend: local/qwen35-2b;"
+)
 # Window arithmetic: 100 jobs x (2 planner calls (1 + 1 repair) + 1 reader call) = 300.
 WINDOW = "c11-haiku-laptop"
 WINDOW_TOTAL, PLANNER_LIMIT, READER_LIMIT = 300, 200, 100
@@ -539,7 +544,7 @@ REFUSALS: list[tuple[str, Callable[[dict[str, Any]], None], str]] = [
     (
         "merged_vlm_on",
         _set(("merged_vlm", "mode"), "on"),
-        "merged_vlm.mode on replaces the planner call",
+        MERGED_WRITER_AUTHORITY_CAUSE,
     ),
     (
         "allow_cloud_false",
@@ -558,6 +563,16 @@ def test_a_missing_or_invalid_value_is_refused_with_its_cause(
     data = _composed()
     edit(data)
     with pytest.raises(ValidationError, match=match):
+        _load(data)
+
+
+def test_merged_vlm_still_refuses_a_cloud_planner_with_matching_writer_authority() -> None:
+    data = _composed()
+    data["merged_vlm"]["mode"] = "on"
+    # Even with the actual merged writer listed (a test-only authority), the cloud planner
+    # remains incompatible with the merged mode.
+    with_test_authority(data)
+    with pytest.raises(ValidationError, match=r"merged_vlm\.mode on replaces the planner call"):
         _load(data)
 
 
