@@ -13,7 +13,7 @@ S08 | GPU tests: stop after 3–5 jobs. Inspect original input, references and a
 S09 | Build every approved feature before the GPU round; requalify once | 298d (archive) | remembered only
 S10 | Round: laptop gen 10 + edit 10 (list shown first); Vast ONE L40S <= 480 min, all GGUF, is the R-261 gate | dec. 504-509 | remembered only
 S11 | L40S VLM Qwen3.8-27B GGUF UD-Q2_K_XL + mmproj-F16; laptop 2B = VRAM stopgap (2B not OK = Haiku) | dec. 218, 408, 222, 236 | remembered only
-S12 | Push to `r3-batch-20261011`; repo public only during Actions, no push during a run; main per batch after green CI; "merge" = into the batch | dec. 259, 260, 270, 277, 652 | `push_guard`, `ci_wait_private.ps1`
+S12 | Merge into `r3-batch-20261011`. Fix and retry CI unasked. Public only during Actions. No push during a run. Main after green CI | 259, 260, 270, 277, 652, 1028 | `push_guard`, `ci_wait_private.ps1`
 S13 | Every user decision enters DECISIONS_INDEX the same session, `applied:` marker | mem. stay-on-flow | `decisions_applied.py check`
 S14 | Currently native Codex only. Retain CLI and cross-agent support. ≤4 busy/project, follow `.agents/ORCHESTRATION.md` | 818, 1022, 1026 | PM
 S15 | Reuse warm agents; LARGE build = fresh worker if warm > ~200K; retire > ~250K or area change | 10-28/29, 716 (archive) | remembered only

@@ -65,8 +65,8 @@ Read the Rules digest before every task (section 9). Each line is a prevention r
 
 ## Recent entries
 
-Archived: 2026-10-16 entries in [entries-20261016](archive/LESSONS_LEARNED-entries-20261016.md); CI-FIX16, CI-FIX17 and CI-FIX18 (full text) in [entries-20261017](archive/LESSONS_LEARNED-entries-20261017.md); D7D8 hash scopes and agy ACL in [entries-20261018](archive/LESSONS_LEARNED-entries-20261018.md). 2026-11-08 AST migration and Detached child entries in [archive-20261123](archive/LESSONS_LEARNED-archive-20261123.md).
+- **CI 50502337872 (C25)** Three stale digests followed edits to helpers used by test tables. After changing table inputs, regenerate the manifest with `tests.support.ratchet_witnesses`, inspect changed expressions and run the witness tests on the final fixtures.
 
 - **Paid-run preflight and current evidence:** assert one job's references, enhanced prompt and verifier route; read facts from the store, show outcome-deciding defaults and grep user rules. [Archived incident](archive/LESSONS_LEARNED-hardcode-20261108.md).
 
-2026-10-18 entry: [entries-20261108](archive/LESSONS_LEARNED-entries-20261108.md).
+[Earlier entries and archive links](archive/LESSONS_LEARNED-links-20261219.md).

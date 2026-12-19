@@ -36,7 +36,7 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies; update and validate
 - **Before touching worktrees, builds, CI, temp cleanup or GPU services/scaling/training, read [tasks/PLATFORM_GPU_RULES.md](tasks/PLATFORM_GPU_RULES.md)** (binding detail for sections 4, 6, 7, 8).
 - Keep CPU and GPU dependency profiles separate; record tested versions and driver details; never fabricate a lockfile or infer compatibility from model names ([docs/dependencies-and-environments.md](docs/dependencies-and-environments.md)).
 - **Windows and Linux are supported.** Keep contracts/protocols platform-neutral; adapt venv executables, native binaries, process termination, paths, permissions and accelerator discovery. Shared logic embeds no OS-specific separators, shell syntax, suffixes, signals or temp behaviour. Native artifacts/locks vary by OS, architecture and accelerator: manifests name the platform and reject incompatible sets.
-- **CI:** Ubuntu on every code push/PR (decisions 159, 261); Windows plus Ubuntu by manual dispatch at feature completion and before release (decision 118); OS- or hardware-specific live tests are reported separately, `not_run` where unavailable.
+- **CI (1028)** PM owns Actions, fixes bugs and reruns CI to green without asking. Promote only green commits and verify private visibility after CI. Ubuntu on code pushes/PRs (159, 261), Windows + Ubuntu at feature completion and release (118). Report live tests separately, `not_run` where unavailable.
 
 ## 5. Complete, configurable behaviour
 
