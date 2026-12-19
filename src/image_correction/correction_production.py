@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -43,7 +44,11 @@ from image_correction.contracts import (
 from image_correction.correction_composition import (
     technical_profiles_from_runtime,
 )
-from image_correction.correction_gate import CorrectionGateInvocation, PromptPreflightEvidence
+from image_correction.correction_gate import (
+    CorrectionGateInvocation,
+    PriorGenerationMaterial,
+    PromptPreflightEvidence,
+)
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionAuthorizationRecord
 from image_correction.correction_jobs_api import (
     PlanReviewAuthorization,
@@ -584,11 +589,7 @@ def correction_production_from_settings(
     app = correction_jobs_app_from_runtime(
         resolved=resolved,
         runtime=runtime,
-        planning_factory=lambda submission, source: _planning_invocation(
-            runtime,
-            submission,
-            source,
-        ),
+        planning_factory=partial(_planning_invocation, runtime),
         review_resolver=resolve_review,
         review_importer=import_review,
         trusted_gateway_authorizer=trusted_gateway_authorizer,
@@ -1509,6 +1510,8 @@ def _planning_invocation(
     runtime: DurableCorrectionRuntime,
     submission: CorrectionSubmission,
     source: bytes,
+    *,
+    prior: PriorGenerationMaterial | None = None,
 ) -> CorrectionGateInvocation:
     request = submission.planning_request
     artifacts = runtime.store.artifacts_for_job(request.request_id)
@@ -1603,6 +1606,7 @@ def _planning_invocation(
             change_kind_ceiling=runtime.change_kind_ceiling,
         ),
         curator_reference_bundle=curator_bundle,
+        prior=prior,
     )
 
 

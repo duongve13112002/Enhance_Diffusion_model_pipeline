@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,6 +38,7 @@ from image_correction.paths import ProjectPaths
 from image_correction.prompt_budget import PromptBudgetRoute
 from image_correction.qwen_prompt_contract import qwen_prompt_contract
 from image_correction.qwen_prompt_tokens import QwenPromptCounter
+from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_SHA256, EditReferencePlan
 from image_correction.wait_limits import WAIT_PLATFORM_MAX_SECONDS
 from tests.support.signal_doubles import signal_settings
 
@@ -772,6 +774,7 @@ async def test_planning_invocation_uses_durable_source_and_enhanced_prompt(
     assert invocation.planning.enhanced_prompt is not None
     assert invocation.planning.enhanced_prompt.declared_format.value == "natural_language"
     assert invocation.planning.source_image.data == source
+    assert invocation.prior is None
     assert invocation.audit.source_image.path == runtime.store.artifact_path(
         next(
             item.artifact_id
@@ -780,6 +783,58 @@ async def test_planning_invocation_uses_durable_source_and_enhanced_prompt(
         )
     )
     await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["missing_prior", "wrong_digest", "wrong_source", "stripped"])
+async def test_production_gate_refuses_unbound_edit_reference_plans(
+    project_tmp: Path, case: str
+) -> None:
+    from test_correction_runtime import composed_runtime, png_bytes, request
+
+    from image_correction.correction_gate import PriorGenerationMaterial
+    from tests.unit.test_correction_gate_prior import NO_BUNDLE, generation_ledger
+
+    runtime = composed_runtime(project_tmp)
+    source = png_bytes()
+    base = request(source)
+    ledger = generation_ledger()
+    plan = EditReferencePlan(
+        source_sha256="0" * 64 if case == "wrong_source" else base.source_sha256,
+        ledger_sha256=ledger.sha256,
+        bundle_sha256=None,
+        canvas_sha256=None,
+        route_id=base.provider_profile_id,
+        references=(),
+    )
+    metadata = {**base.upstream_metadata, EDIT_REFERENCE_PLAN_SHA256: plan.sha256}
+    if case == "stripped":
+        del metadata[EDIT_REFERENCE_PLAN_SHA256]
+    prior = PriorGenerationMaterial(
+        ledger=ledger,
+        ledger_sha256=ledger.sha256,
+        frozen_bundle=NO_BUNDLE,
+        edit_reference_plan=plan,
+    )
+    if case == "wrong_digest":
+        prior = replace(prior, edit_reference_plan=plan.model_copy(update={"route_id": "other"}))
+    correction_request = base.model_copy(update={"upstream_metadata": metadata})
+    try:
+        submission = runtime.submit(
+            correction_request,
+            actor_id="actor-1",
+            source_bytes=source,
+            source_media_type="image/png",
+            reference_bundle=None,
+            idempotency_key="production-plan-binding-refusal",
+            evaluated_at=datetime.now(UTC),
+        )
+        with pytest.raises(ValueError, match="gate edit reference plan does not match"):
+            _planning_invocation(
+                runtime, submission, source, prior=None if case == "missing_prior" else prior
+            )
+    finally:
+        await runtime.close()
 
 
 @pytest.mark.asyncio

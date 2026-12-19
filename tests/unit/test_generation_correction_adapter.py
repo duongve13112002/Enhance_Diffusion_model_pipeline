@@ -12,7 +12,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,11 +23,13 @@ import pytest
 from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation
 from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.automatic_review import AUTOMATIC_DISPOSITION_SCHEMA
+from image_correction.candidate_coordinator import CandidateReviewMode
 from image_correction.config import GenerationCorrectionSettings
 from image_correction.contracts import CorrectionRequest
 from image_correction.correction_gate import (
     CorrectionGateInvocation,
     PreEditorStatus,
+    PriorGenerationMaterial,
     RequirementAuditCoordinator,
 )
 from image_correction.correction_jobs import (
@@ -38,6 +41,7 @@ from image_correction.correction_jobs_api import (
     IN_PROCESS_JOB_ID,
     DurableCorrectionDispatcher,
 )
+from image_correction.correction_production import _planning_invocation
 from image_correction.deliverable_label import DeliverableLabel
 from image_correction.generation_correction import (
     GenerationCorrectionError,
@@ -48,6 +52,11 @@ from image_correction.generation_pipeline import CorrectionHandoff, StageFailure
 from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import LocalImageAttachment
+from image_correction.reference_dispatch import (
+    EDIT_REFERENCE_PLAN_SHA256,
+    EditReferencePlan,
+    PlannedEditReference,
+)
 from image_correction.requirement_planner import (
     PlannerImage,
     RequirementPlanningInvocation,
@@ -66,6 +75,7 @@ from tests.config_factories import (
     make_requirement_planner_service,
 )
 from tests.support.generation_polarity import stated_ledger
+from tests.support.generation_reference_send import encode, gradient
 from tests.unit.auto_reference_doubles import NOW, Ref, ScriptedJudge, build_bundle
 from tests.unit.test_auto_reference_client import Service
 from tests.unit.test_auto_reference_client import _client as knowledge_client
@@ -253,6 +263,95 @@ def handoff(**updates: Any) -> CorrectionHandoff:
     }
     values.update(updates)
     return CorrectionHandoff(**values)
+
+
+@pytest.mark.asyncio
+async def test_edit_reference_plan_reaches_production_gate_at_construction(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_correction_runtime import composed_runtime
+
+    ledger = generation_ledger()
+    references = tuple(
+        UserSuppliedReference(
+            sha256=hashlib.sha256(data).hexdigest(),
+            media_type="image/png",
+            subject=f"test reference {index}",
+            data=data,
+        )
+        for index, data in enumerate((encode(gradient(8, 8)), encode(gradient(8, 16))), start=1)
+    )
+    rows = tuple(
+        PlannedEditReference(
+            reference_id=reference.reference_id,
+            automatic=False,
+            original_sha256=reference.sha256,
+            requirement_ids=(),
+            sent_sha256=reference.sha256,
+            sent_width=8,
+            sent_height=height,
+            sent_byte_count=len(reference.data),
+        )
+        for reference, height in zip(references, (8, 16), strict=True)
+    )
+    plan = EditReferencePlan(
+        source_sha256=SOURCE_SHA,
+        ledger_sha256=ledger.sha256,
+        bundle_sha256=None,
+        canvas_sha256=None,
+        route_id="profile-1",
+        references=rows,
+    )
+    correction_settings = settings(max_reference_images=2)
+    auditor = ScriptedAuditor(mode="no_op")
+    runtime = composed_runtime(
+        project_tmp,
+        auditor=auditor,
+        change_kind_ceiling=correction_settings.permissions.change_kind_ceiling,
+    )
+    runtime._candidates._settings = replace(
+        runtime._candidates._settings, review_mode=CandidateReviewMode.AUTOMATIC
+    )
+
+    async def forbid_planner(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("the generation ledger must reach the gate without a second planner")
+
+    monkeypatch.setattr(runtime._requirements.planner, "plan", forbid_planner)
+    dispatcher = DurableCorrectionDispatcher(
+        runtime=runtime,
+        planning_factory=partial(_planning_invocation, runtime),
+        max_concurrent_jobs=2,
+        max_queue_jobs=2,
+        shutdown_timeout_seconds=5.0,
+    )
+    corrector = InProcessGenerationCorrector(
+        dispatcher=dispatcher,
+        store=runtime.store,
+        settings=correction_settings,
+        output_root="runs/generation",
+        poll_seconds=0.01,
+    )
+    job_id = correction_job_id(GEN_JOB)
+    try:
+        outcome = await asyncio.wait_for(
+            corrector.correct(
+                handoff(ledger=ledger, user_references=references, edit_reference_plan=plan)
+            ),
+            timeout=30,
+        )
+        assert outcome.state == CorrectionJobState.COMPLETED.value
+        assert outcome.reason_code == "planning_no_op"
+        assert auditor.bound_ledgers == [ledger]
+        assets = runtime.load_request_assets(job_id, cloud_editor=False, evaluated_at=NOW)
+        assert assets.user_references == references
+        assert assets.request.upstream_metadata[EDIT_REFERENCE_PLAN_SHA256] == plan.sha256
+        assert outcome.source_sha256 == SOURCE_SHA and outcome.ledger_sha256 == ledger.sha256
+        assert not outcome.passed
+        assert await dispatcher.wait_job_idle(job_id)
+        assert dispatcher._priors == {}
+    finally:
+        await corrector.aclose()
+        await dispatcher.close()
 
 
 def adapter(dispatcher: Any, store: FakeStore, **config: Any) -> InProcessGenerationCorrector:
@@ -845,7 +944,13 @@ class GateRuntime:
         raise AssertionError("no background failure expected")
 
 
-def invocation_for(root: Path, submission: Any, source: bytes) -> CorrectionGateInvocation:
+def invocation_for(
+    root: Path,
+    submission: Any,
+    source: bytes,
+    *,
+    prior: PriorGenerationMaterial | None = None,
+) -> CorrectionGateInvocation:
     request = submission.planning_request
     folder = root / "runs" / "e2e"
     folder.mkdir(parents=True, exist_ok=True)
@@ -887,6 +992,7 @@ def invocation_for(root: Path, submission: Any, source: bytes) -> CorrectionGate
         audit=AuditInvocation(
             request=request, source_image=attachment, change_kind_ceiling=UNGATED_CHANGE_KINDS
         ),
+        prior=prior,
     )
 
 
@@ -929,7 +1035,7 @@ def end_to_end(
     runtime = GateRuntime(store, coordinator, root)
     dispatcher = DurableCorrectionDispatcher(
         runtime=runtime,  # type: ignore[arg-type]
-        planning_factory=lambda submission, source: invocation_for(root, submission, source),
+        planning_factory=partial(invocation_for, root),
         max_concurrent_jobs=2,
         max_queue_jobs=2,
         shutdown_timeout_seconds=5.0,

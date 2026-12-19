@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +25,7 @@ from image_correction.correction_jobs_api import (
     DurableCorrectionDispatcher,
 )
 from image_correction.correction_runtime import CorrectionRuntimeError
+from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_SHA256, EditReferencePlan
 from image_correction.user_supplied_references import (
     USER_REFERENCE_DIGESTS_KEY,
     UserSuppliedReference,
@@ -67,9 +69,11 @@ def make(tmp_path: Path) -> tuple[DurableCorrectionDispatcher, StubRuntime, list
     runtime = StubRuntime()
     factory_calls: list[int] = []
 
-    def factory(_submission: Any, _source: bytes) -> CorrectionGateInvocation:
+    def factory(
+        _submission: Any, _source: bytes, *, prior: PriorGenerationMaterial | None = None
+    ) -> CorrectionGateInvocation:
         factory_calls.append(1)
-        return _gate_invocation(tmp_path)
+        return replace(_gate_invocation(tmp_path), prior=prior)
 
     dispatcher = DurableCorrectionDispatcher(
         runtime=runtime,  # type: ignore[arg-type]
@@ -145,9 +149,54 @@ async def test_the_http_submit_refuses_the_reserved_namespace(tmp_path: Path) ->
 @pytest.mark.asyncio
 async def test_a_standalone_job_plans_without_a_prior(tmp_path: Path) -> None:
     dispatcher, runtime, _ = make(tmp_path)
+    dispatcher._planning_factory = lambda _submission, _source: _gate_invocation(tmp_path)
     await dispatcher.submit(envelope("plain-job"), b"12345678", "actor-1")
     await settle(dispatcher)
     assert runtime.planned and runtime.planned[0].prior is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["missing_prior_plan", "wrong_digest", "wrong_source", "stripped"])
+async def test_edit_plan_binding_mismatch_is_refused_before_storage(
+    tmp_path: Path, case: str
+) -> None:
+    dispatcher, runtime, factory_calls = make(tmp_path)
+    material = prior()
+    base = envelope()
+    plan = EditReferencePlan(
+        source_sha256=base.request.source_sha256,
+        ledger_sha256=material.ledger_sha256,
+        bundle_sha256=None,
+        canvas_sha256=None,
+        route_id=base.request.provider_profile_id,
+        references=(),
+    )
+    metadata = {**base.request.upstream_metadata, EDIT_REFERENCE_PLAN_SHA256: plan.sha256}
+    if case == "wrong_digest":
+        metadata[EDIT_REFERENCE_PLAN_SHA256] = "0" * 64
+    if case == "wrong_source":
+        plan = plan.model_copy(update={"source_sha256": "0" * 64})
+        metadata[EDIT_REFERENCE_PLAN_SHA256] = plan.sha256
+    if case == "stripped":
+        del metadata[EDIT_REFERENCE_PLAN_SHA256]
+    if case != "missing_prior_plan":
+        material = replace(material, edit_reference_plan=plan)
+    item = envelope(request=base.request.model_copy(update={"upstream_metadata": metadata}))
+    with pytest.raises(ValueError, match="edit reference plan does not match"):
+        await dispatcher.submit_in_process(item, b"12345678", "actor-1", prior=material)
+    assert runtime.submitted == [] and runtime.stored_references == []
+    assert factory_calls == [] and runtime.planned == []
+
+
+@pytest.mark.asyncio
+async def test_the_http_submit_refuses_an_edit_reference_plan(tmp_path: Path) -> None:
+    dispatcher, runtime, _ = make(tmp_path)
+    request = envelope("plain-job").request.model_copy(
+        update={"upstream_metadata": {EDIT_REFERENCE_PLAN_SHA256: "0" * 64}}
+    )
+    with pytest.raises(ValueError, match="in-process submissions"):
+        await dispatcher.submit(envelope(request=request), b"12345678", "actor-1")
+    assert runtime.submitted == []
 
 
 @pytest.mark.asyncio
@@ -293,7 +342,9 @@ async def test_a_reserved_job_without_its_prior_fails_closed_after_a_restart(
 async def test_a_failing_planning_factory_releases_the_in_memory_prior(tmp_path: Path) -> None:
     runtime = StubRuntime()
 
-    def broken(_submission: Any, _source: bytes) -> CorrectionGateInvocation:
+    def broken(
+        _submission: Any, _source: bytes, *, prior: PriorGenerationMaterial | None = None
+    ) -> CorrectionGateInvocation:
         raise RuntimeError("test-owned factory failure")
 
     dispatcher = DurableCorrectionDispatcher(
@@ -307,6 +358,29 @@ async def test_a_failing_planning_factory_releases_the_in_memory_prior(tmp_path:
         await dispatcher.submit_in_process(envelope(), b"12345678", "actor-1", prior=prior())
     assert dispatcher._priors == {}
     assert runtime.failures == [JOB_ID]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("substitute_prior", [False, True])
+async def test_factory_cannot_discard_or_replace_the_prior(
+    tmp_path: Path, substitute_prior: bool
+) -> None:
+    dispatcher, runtime, _ = make(tmp_path)
+    material = prior()
+
+    def wrong(
+        _submission: Any, _source: bytes, *, prior: PriorGenerationMaterial | None = None
+    ) -> CorrectionGateInvocation:
+        assert prior is material
+        return replace(
+            _gate_invocation(tmp_path), prior=replace(material) if substitute_prior else None
+        )
+
+    dispatcher._planning_factory = wrong
+    with pytest.raises(CorrectionRuntimeError, match="lost prior generation material"):
+        await dispatcher.submit_in_process(envelope(), b"12345678", "actor-1", prior=material)
+    assert runtime.failures == [JOB_ID] and runtime.planned == []
+    assert dispatcher._priors == {}
 
 
 @pytest.mark.asyncio

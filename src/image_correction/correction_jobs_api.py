@@ -11,7 +11,7 @@ import math
 import re
 from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
@@ -315,6 +315,9 @@ class PlanningInvocationFactory(Protocol):
         self,
         submission: CorrectionSubmission,
         source_bytes: bytes,
+        /,
+        *,
+        prior: PriorGenerationMaterial | None = None,
     ) -> CorrectionGateInvocation: ...
 
 
@@ -889,13 +892,19 @@ class DurableCorrectionDispatcher:
             # restart lost; planning or retrieving again would break the binding.
             raise CorrectionRuntimeError("in-process prior generation material is unavailable")
         try:
-            invocation = await run_non_abandonable_thread(
-                self._planning_factory,
-                submission,
-                source,
-            )
-            if prior is not None:
-                invocation = replace(invocation, prior=prior)
+            if prior is None:
+                invocation = await run_non_abandonable_thread(
+                    self._planning_factory, submission, source
+                )
+            else:
+                # The gate validates the edit reference plan during construction.
+                invocation = await run_non_abandonable_thread(
+                    self._planning_factory, submission, source, prior=prior
+                )
+                if invocation.prior is not prior:
+                    raise CorrectionRuntimeError(
+                        "planning invocation lost prior generation material"
+                    )
         except Exception:
             await run_non_abandonable_thread(
                 self._runtime.record_background_failure,
