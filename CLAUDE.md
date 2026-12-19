@@ -20,7 +20,7 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies; update and validate
 - Analyse behaviour, inputs/outputs, constraints, acceptance criteria, risks and gaps first; give a short analysis and actionable plan with reasons and evidence.
 - Ask before implementing ambiguity-dependent behaviour; never silently guess product semantics, edit permissions, model identity, API behaviour or deployment settings; meanwhile do only independent, clear work.
 - **Step 0 (decisions 336, 878):** only a large task (new feature, architecture or contract change) stops after the [template](tasks/AGENT_TASK_TEMPLATE.md)'s Step 0 until its plan is read ([who reads it](tasks/PM_WORKFLOW_RULES.md)); every other task writes a short plan with a checkable finish line in its task file and continues in the same turn.
-- **User away: never block on a question** (no blocking ask tool). Take the conservative reversible choice, log it in `tasks/STATUS.md` as "PM decision pending user review", ask in plain chat text, continue. The one exception (decision 336): a plan the user must read; only that task waits.
+- **User away (1027)** Choose a safe, reversible option and verify quality. Log unresolved choices in `tasks/STATUS.md` as "PM decision pending user review". Batch routine questions for the user’s return. Interrupt only for important decisions the user must make. Continue independent work. Plans requiring user review still wait (336).
 - Research official docs, model cards, library source, papers; distinguish documented behaviour, code inspection, experiment, assumption. Record findings in [docs/note/](docs/note/README.md), updating its index (purpose, usage, verification status) on every change.
 
 ## 3. Inspect, then plan
@@ -108,7 +108,7 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies; update and validate
 
 ## 13. Project management and multi-agent policy
 
-Dispatch details are in [tasks/PM_POLICY.md](tasks/PM_POLICY.md); follow its tier/attempt budgets and review rules (one fresh Claude Sonnet reviewer per task (decision 1008); Opus only when truly needed). Result first (decision 878): reports lead with images run and passed; no new rule, gate or hook unless the user asks; every side track has a fixed timebox, then stop and report. End every brief with [tasks/AGENT_BRIEF_FOOTER.md](tasks/AGENT_BRIEF_FOOTER.md) (decision 183).
+Use [tasks/PM_POLICY.md](tasks/PM_POLICY.md) for Codex model, effort and attempt budgets. One fresh Codex reviewer per task (1022). Result first (decision 878): reports lead with images run and passed; no new rule, gate or hook unless the user asks; every side track has a fixed timebox, then stop and report. End every brief with [tasks/AGENT_BRIEF_FOOTER.md](tasks/AGENT_BRIEF_FOOTER.md) (decision 183).
 
 ### Role and state
 
@@ -131,11 +131,11 @@ Bind every implementer, reviewer and the PM.
 <!-- ORCHESTRATION:START -->
 ### Agent orchestration (orchestrator only; if you are an assigned agent, skip this block)
 - CURRENT MODE: DELEGATE
-  - DELEGATE (default): delegate to Claude/Antigravity agents following `.agents/ORCHESTRATION.md`.
+  - DELEGATE (default): delegate only to Codex agents following `.agents/ORCHESTRATION.md`.
   - SOLO: the orchestrator does everything itself, creates no agent and delegates nothing.
   - Only the user changes the mode. On a permanent change request, update the "CURRENT MODE" line in both CLAUDE.md and AGENTS.md.
 - In DELEGATE mode: before assigning work, read `.agents/ORCHESTRATION.md` and follow it. After a compaction, or when unsure of a rule, read it again.
-- WORKER LAUNCH (decision 907): workers are interactive CLI sessions in their own consoles per [docs/note/R3-interactive-cli-workers.md](docs/note/R3-interactive-cli-workers.md) (Antigravity and Claude Code; Codex only with a user go). The old print-mode route (`cli_worker.py`, `claude -p`, `agy -p`, `codex exec`) returns only when the user asks.
+- WORKER LAUNCH (1022, 1026) — CLI and cross-agent workflows remain supported. The current user selection is native Codex only in the app. Match model and effort to the task. Use `gpt-6.3-astra` for Astra escalation. Keep the selected workflow even on quota exhaustion.
 - Agent state: `.tmp/pm-state/task-tracker.md` and the continuation note.
 <!-- ORCHESTRATION:END -->
 

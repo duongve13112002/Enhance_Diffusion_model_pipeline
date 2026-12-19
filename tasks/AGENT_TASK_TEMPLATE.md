@@ -29,7 +29,7 @@ Use this compact template for every delegated task. Remove irrelevant rows only 
 
 - **Task name:**
 - **Responsible role:**
-- **Task difficulty and assigned model:** (host, model and `.claude/agents/*.md` definition on Claude Code)
+- **Task difficulty and assigned model:** (native Codex model ID, role and availability per PM_POLICY.md)
 - **Reasoning effort and reason:**
 - **Preloaded skills:**
 - **Current status:**

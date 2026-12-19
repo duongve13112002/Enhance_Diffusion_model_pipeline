@@ -3,27 +3,27 @@
 Decisions: `tasks/DECISIONS_INDEX.md` (+ archive). User rules, `Sxx | rule | source | check`; `remembered only` = no gate; dates are 2026; `(archive)` = originals in `tasks/archive/USER_STANDING_RULES-*.md`. CLAUDE.md rules not repeated.
 
 S01 | Never assume; unclear = ask, only the user's: product meaning, overriding a decision, paid calls beyond budget | 10-22 (archive) | remembered only
-S02 | Do every decidable next step yourself; no user chasing | 10-11 (archive) | remembered only
+S02 | Handle decidable work safely. Batch questions until return unless a key user decision is needed | 10-11, 1027 | remembered only
 S03 | Never re-ask a settled point: memory, DECISIONS_INDEX + archive, `recall.py search` first | dec. 299e, 503 | `question_guard.py` G4
 S04 | Outcome-deciding defaults (route, verifier, deadline, fail-closed): user + example BEFORE an expensive run; smoke one job, read its record | 10-18 (archive) | `run_approval_gate.py`, `preflight_check.py`
 S05 | Paid run = per-run go; ceilings: Haiku 439 gen rerun 500 total, Gemini check after 439 max 10, no Vast spend without go | dec. 365, 478, 491, 480, 417 | run-profile ledger
 S06 | Questions: board + Vietnamese `cau-hoi-cho-ban.md` with recommendation, example, end "Việc bạn cần làm:"; read board every wake | 10-11, decision 503 | `question_guard.py` G4
-S07 | GPU: `nvidia-smi` first, peer notices "starting GPU job"/"GPU free", busy = recheck in 30 min, never kill, one heavy model | `docs/shared/AGENT_PEER_RULES.md` | `gpu_preflight.py`
-S08 | Each GPU test: 3-5 jobs per run, STOP, PM verdict per image after opening the ORIGINAL input | dec. 439, 898 | G2 `previous_job_gate.py` + `pm_verdict.py`
+S07 | GPU: `nvidia-smi`, notify both Codex peer PMs before and after use if reachable, busy = recheck in 30 min, never kill, one heavy model | 1021, `docs/shared/AGENT_PEER_RULES.md` | `gpu_preflight.py`
+S08 | GPU tests: stop after 3–5 jobs. Inspect original input, references and actual output for each verdict. Codex image generation may provide a matched diagnostic (R-261) | 439, 668, 898, 1023 | G2 `previous_job_gate.py` + `pm_verdict.py`
 S09 | Build every approved feature before the GPU round; requalify once | 298d (archive) | remembered only
 S10 | Round: laptop gen 10 + edit 10 (list shown first); Vast ONE L40S <= 480 min, all GGUF, is the R-261 gate | dec. 504-509 | remembered only
 S11 | L40S VLM Qwen3.8-27B GGUF UD-Q2_K_XL + mmproj-F16; laptop 2B = VRAM stopgap (2B not OK = Haiku) | dec. 218, 408, 222, 236 | remembered only
 S12 | Push to `r3-batch-20261011`; repo public only during Actions, no push during a run; main per batch after green CI; "merge" = into the batch | dec. 259, 260, 270, 277, 652 | `push_guard`, `ci_wait_private.ps1`
 S13 | Every user decision enters DECISIONS_INDEX the same session, `applied:` marker | mem. stay-on-flow | `decisions_applied.py check`
-S14 | Follow `.agents/ORCHESTRATION.md`; 5 busy/project; workers = interactive consoles (`docs/note/R3-interactive-cli-workers.md`) | 613, 907 | remembered only
+S14 | Currently native Codex only. Retain CLI and cross-agent support. ≤4 busy/project, follow `.agents/ORCHESTRATION.md` | 818, 1022, 1026 | PM
 S15 | Reuse warm agents; LARGE build = fresh worker if warm > ~200K; retire > ~250K or area change | 10-28/29, 716 (archive) | remembered only
 S16 | Every brief: Step 0 STOP only if large (878), footer, `Kind:`, R-IDs (feature), class test sets (code), "`ANTHROPIC_BASE_URL` unset" | dec. 183, 336 | `brief_lint.py`
-S17 | Effort: high for builds, P2+, high-risk reviews; medium for lint, merge, pins, P3 | dec. 513 | remembered only
-S18 | Reviews: one fresh Claude Sonnet reviewer per task (decision 1008); Opus only when truly needed; no pre-mortem agent; result first, no new rules/gates, timeboxed side tracks | dec. 1008, 130, 878 | remembered only
+S17 | Model and effort by task per `PM_POLICY.md`. High for builds, P2+ and high-risk review | 513, 1022 | PM
+S18 | One fresh Codex reviewer per task, no pre-mortem agent, result first, no new gates, timebox side work | 1008, 130, 878, 1022 | PM
 S19 | Relay every worker finding in full, decision conflicts first; check a cited decision verbatim before relaying a question | mem. relay-all-findings | remembered only
 S20 | Each own mistake: one line + prevention rule or gate | 10-17 (archive) | mem. pm-mistake-log
 S21 | Scout audit for forgotten plan items once per wave and before a long away | 10-28/30 (archive) | `audit_brief.md`
-S22 | Audit: Haiku 5.5 high `scout`, one-shot read-only; daily while active + before GPU rounds; met/not met/cannot tell + evidence; PM verifies "not met" | 2026-10-29 (verbatim: archive) | `audit_brief.md`, `audit_extract.py`
+S22 | Audit: Codex high, one-shot read-only; daily while active + before GPU rounds; met/not met/cannot tell + evidence; PM verifies "not met" | 2026-10-29, 1022 | `audit_brief.md`, `audit_extract.py`
 S23 | Config everything: no source constant for a limit, window, provider or model; absent key refused | dec. 315, 457 | config sweeps; G3 `test_src_no_literal_tables.py`
 S24 | Live files within their char budgets; repo text English, user replies Vietnamese | dec. 165, 263 | `doc_budgets.json` via `session_context.py`
 S25 | Facts from the store or run record, never memory; references 0 = pipeline bug | 10-18 (archive) | G1 `preflight_check.py` `references_zero`
@@ -37,4 +37,4 @@ S32 | MANDATORY disk economy: data, models, worktrees in place; scratch = change
 S33 | Numbers, not assumptions: each claim cites a measured value + source; unmeasured = "unmeasured" + planned measurement | 11-22 (archive) | footer item 3
 S34 | Classify each defect: accepted limit (measured impact) or must-fix (blocks goal/core req.); fix only must-fix; never defer hard tasks, report blockers with numbers | 11-29 (archive) | remembered only
 S35 | Check before acting, never assume; every repeated failure gets a gate | 11-30 (archive) | `.tmp/pm-scripts/dispatch_check.py` before each worker start/send, agy cell
-S36 | One next-tasks list (task, owner, deadline from `Get-Date`, done time), updated every wake and task change, told to the user and both peer PMs | 11-30 (archive) | `.tmp/pm-state/next-tasks.md`
+S36 | Codex leads. Keep one list (task, owner, deadline from `Get-Date`, done time), status and resume point current at each wake and task change. Report to the user and coordinate shared GPU use per S07 | 1021, 1024 | `.tmp/pm-state/next-tasks.md`

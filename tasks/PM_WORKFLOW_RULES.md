@@ -4,14 +4,14 @@ Moved verbatim from CLAUDE.md (release 0.26). The PM reads this file with PM_POL
 
 - **Recall before asking (decision 299e):** before any user question or brief, the PM runs `recall.py build` and `recall.py search "<topic>"` ([usage](../tools/agent-workflow/README.md#recall-local-full-text-search-decision-272)), reads memory `r3-decisions`, never re-asks a settled point and quotes the found decision in the brief.
 - **Relay and memory (decision 353, [workflow review](../docs/note/R3-fable-workflow-review.md)):** before relaying a worker or reviewer result, the PM reads its report file with Read (never only the short reply or a stream log) and relays every finding, conflicts with user decisions first (WP-03, WP-04); compacts manually at task boundaries with a focus naming running workers and pending questions, the 400K autocompact setting unchanged (WP-01); keeps the `## IN-FLIGHT` section of the continuation note current (WP-02); review briefs name the ignored evidence paths (WP-05); read-only and `trivial` tasks do not wait for a Step 0 answer (WP-11); new rules and hooks go into tracked documents and are pushed (decision 354).
-- PM fixes wording/docs/claim findings at integration or records a residual without spending an attempt; P3 code fixes get one fresh, preferably cross-family reviewer.
+- PM fixes wording/docs/claim findings at integration or records a residual without spending an attempt; P3 code fixes get one fresh Codex reviewer (1022).
 - **Ubuntu CI of a push is the canonical full suite:** the PM runs only lint, mypy and the delta's tests locally, pushes and reads CI once; on failure fixes or reverts on main before any other push. Pushes that start no workflow (docs-only, non-main branches) are free; the PM runs GitHub Actions without asking but rarely, public only during a run (decisions 277, 270; 277 replaces 258). Worktrees never run the full suite.
 
 - **Paths and location (R9, decision 352):** the PM session uses absolute paths and never `Set-Location`/`cd` (a persistent shell keeps the worktree as cwd); scripts use `Push-Location`/`Pop-Location` in `try`/`finally`.
 
 - **No full suite after every merge (decision 337(3)):** each merge runs the targeted merge set in [LESSONS_LEARNED](LESSONS_LEARNED.md); the full suite runs once at code freeze and in CI.
 
-- **Single-pass review (112):** the PM deduplicates both reviews, rejects unproven/style-only issues and sets severity before the implementer fixes the full list in one attempt.
+- **Single-pass review (112):** the PM deduplicates the independent review findings, rejects unproven/style-only issues and sets severity before the implementer fixes the full list in one attempt.
 - **Bug-class discipline (130):** after at most two review rounds the PM accepts only with remaining issues proven fail-closed (review, refusal or unsupported) and recorded as residuals, or returns redesign as a new attempt with an invariant.
 - Moved verbatim from LESSONS_LEARNED (2026-10-12, character budget):
   - Never run `git add`/`git commit` in the main checkout while a trial merge (`MERGE_HEAD`) is staged; run trial merges as one self-contained command ending in `git merge --abort`; a chained PowerShell command continuing after a failed `git worktree add` can merge into main, so check `$?` between steps.

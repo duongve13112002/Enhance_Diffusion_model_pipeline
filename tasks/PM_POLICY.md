@@ -1,86 +1,40 @@
-# PM Dispatch Policy (models, ladder, review routing, Gemini, Claude-scarce mode)
+# PM dispatch policy
 
-Updated 2026-12-18 (stale rules pruned, decision 1008). Companion of `CLAUDE.md` section 13; the PM reads it at session start and per assignment. Provenance: [DECISIONS_INDEX.md](DECISIONS_INDEX.md). Old text: [pre-condense-20261016](archive/PM_POLICY-pre-condense-20261016.md), [to-20261012](archive/PM_POLICY-to-20261012.md) (Codex ladder), [to-20261011b](archive/PM_POLICY-to-20261011b.md), [superseded modes](archive/PM_POLICY-superseded-modes-to-20261011.md).
+Updated 2026-12-19. [Decisions 1021–1022 and 1026](DECISIONS_INDEX.md) govern all project assignments until the user changes them. [Previous policy](archive/PM_POLICY-before-1022.md) is historical.
 
-## Models and the implementation ladder (decisions 101, 128, 134)
+## Current assignments on native Codex
 
-| Family | Models |
-|---|---|
-| Claude | Haiku 5.5 (`claude-haiku-5-5`, agent `haiku-implementer-medium`; decision 171), Sonnet 5.5 (`claude-sonnet-5-5`), Opus 5.5 (`claude-opus-5-5`), Fable 5.2 (`claude-fable-5-2`) |
-| Gemini (Antigravity `agy`) | Gemini 4 Neon (`gemini-4-neon-high`, runner default), Carbon, Hydrogen |
+The project supports [CLI workers](../tools/agent-workflow/README.md#codex-workers) and [coordination across agent families](archive/ORCHESTRATION-before-1022.md). The user currently selects the Codex app's native agents for every role, including research, implementation, review, audit and recovery. Use this selection until the user changes it. Do not switch to a CLI or another agent family because of an old brief, a quota limit or a worktree copy.
 
-API vs agent: Haiku/Gemini API = pipeline calls, own budget; agent = CLI/`agy` coding, not API.
+For the current selection, use the routing table below. The product's configured VLMs, editors, evaluation arms and paid-call limits are unchanged. Assignment permissions never authorize a provider call.
 
-| Tier | Starting difficulty | Attempts |
+The PM owns scope, estimates, evidence checks, integration and Git. Confirm how the code works before delegating. Read the actual reports, check findings against source and user decisions, help resolve blockers and make the acceptance decision. Keep the project limits in [orchestration](../.agents/ORCHESTRATION.md) and [standing rules](USER_STANDING_RULES.md).
+
+## Model and effort
+
+PM routing guidance for new assignments (R-151, R-156). Pick the least costly combination that can handle the task. The rows are starting points based on scope, risk and past failures.
+
+| Work | Codex model | Effort |
 |---|---|---|
-| 1 | Easy or medium | Not used; start at tier 2 |
-| 2 | Medium or moderately hard, or tier 1 failed | Sonnet 5.5, at most 3 |
-| 3 | Hard, or tier 2 failed | Opus 5.5, at most 4 |
-| 4 | Only when Opus 5.5 cannot do it (593) | Fable 5.2, at most 2 |
+| Read a log, inventory files, summarize evidence | `gpt-6-luna` | low, medium for a focused investigation |
+| Bounded docs, fixture maintenance, lint, pins or visual inspection | `gpt-6.1-terra` | medium, high for implementation |
+| Implementation across modules, P0–P2 fixes, root-cause analysis, high-risk work or audit | `gpt-6.2-sol` | high |
+| Independent review | `gpt-6.2-sol` | medium for routine changes, high for high-risk work |
+| Escalation after a demonstrated limit or an unresolved architecture or redesign decision | `gpt-6.3-astra` | high, xhigh for difficult redesign or a recurring class of defects |
 
-- Escalate only after the attempt budget is used or a blocker is recorded; difficulty alone never skips a tier. After tier 4 the task is `BLOCKED` and returns to the user. Spent attempts count.
-- **Plan gate and fix-round cap (336):** [PM_WORKFLOW_RULES](PM_WORKFLOW_RULES.md); it bounds this ladder.
-- Gemini (134) implements only work that is not high-risk. Haiku 5.5 (171): implementation only, never high-risk, never a reviewer.
-- **Effort and skills:** the lowest effort that can credibly meet the gate; raise on evidence. Each Claude Code task uses a checked-in `.claude/agents/*.md` definition fixing `model` ID, `effort` and `skills` (add a definition, never reuse one with another effort). Preload `config-audit` (runtime changes), `gpu-live-run` (live GPU work), `handoff-report` (every task), review skills (QA).
-- Web fetches may summarize: quote upstream source only from a raw file read. Historical records keep the model names that ran (earlier GPT-5.6 and GPT-6 Luna artifacts are not relabelled).
-- Model or effort preference never replaces economical delegation, decomposition, verification or review.
+Astra stays an escalation choice (642, updated by 1022). Keep Sol at 6.2. High risk includes security, authorization, evidence binding, GPU or process lifecycle and architecture. An escalated change merits a fresh reviewer of matching capability.
 
-## Claude Code CLI workers (decision 232)
+- Verify native model IDs and supported efforts before assignment. Specify both explicitly when available. Record the requested settings, reason and actual confirmation in the brief and tracker. If unavailable, report the limitation. Never claim an unverified setting, downgrade to save quota or switch families.
+- When the native tool requires a new context for model or effort selection, pass a self-contained brief and paths. Keep an existing agent's settings unchanged. Continue timed-out work from its checkpoint with a suitable Codex successor. If no suitable Codex worker is available, preserve progress and report the blocker.
+- Implementation tiers (101, 128, 134, 1022) follow the work table. Start bounded implementation at tier 2 (Terra, up to three attempts) and multi-module or hard work at tier 3 (Sol, up to four). Move up only after exhausting the tier or recording a blocker. Tier 4 (Astra, up to two) requires the user's approval to go beyond tier 3. Luna is read-only. Independent review uses its own row.
+- A handoff never resets counts. At the [fix-round cap](PM_WORKFLOW_RULES.md#plan-gate-and-fix-round-cap-decision-336) or on exhaustion of tier 4, whichever comes first, mark the task `BLOCKED` and return it to the user.
 
-- **Mechanism (decision 907):** every Claude implementer, reviewer, scout or checker is an interactive Claude Code CLI session in its own console: [R3-interactive-cli-workers](../docs/note/R3-interactive-cli-workers.md). The PM talks to a worker turn by turn; the Agent tool is not used for Claude workers.
-- **Locked by the launcher:** no Agent, Task or Workflow tools; no MCP servers; deny rules for `.secrets` and git commit or push; host `ANTHROPIC_*` variables removed; the CLI's own login. Never `--dangerously-skip-permissions` or `bypassPermissions`.
-- **Effort by difficulty, per task, changeable per turn:** `low` scouts, checkers, docs-only edits; `medium` pattern-following implementation and ordinary reviews; `high` high-risk work and reviews; `xhigh` redesign after a failed attempt, a recurring bug class or tier-3 Opus work; `max` tier-4 only.
-- **Cache reuse (1-hour cache; CLAUDE_CLI_SUBAGENTS.md section 3):** a resumed turn is cheap, a new session rewrites the context.
-  - Send a warm idle worker its next message (fix rounds, delta re-reviews, follow-ups, the next task in the same area) before starting a new session; no keep-alive pings.
-  - An implementer session never reviews its own change; reviewer sessions stay separate.
-  - Retire a session when the next task is unrelated or its context passes the S15 limit, never mid-task to save context. Compaction and nudge sizes come from the worker profile (379; 251, 252).
-- **Slots:** at most 5 busy workers per project on all platforms (613); reuse warm agents first per `.agents/ORCHESTRATION.md`; a limit, not a target (user rule, said twice): start a parallel task only if planned, briefed and sharing no hotspot file or `config.py` block with running work. Economy and quality outrank throughput.
-- **Implementer by difficulty (233, supersedes the Sonnet-first rule of 213 for new tasks):** easy or medium Haiku 5.5; moderately hard Sonnet 5.5; hard or high-risk Opus 5.5; Fable 5.2 if and only if Opus 5.5 cannot do it (593). Fable also advises the PM (see Advisory consultation). Reviews: one fresh Claude Sonnet reviewer per task (decision 1008); Opus only when truly needed.
-- **Keep reusable caches:** keep CLI sessions, agy conversations and workspaces until the task chain is accepted and no follow-up is expected (`cli_worker.py send`, `gemini-launch.ps1 -Conversation <id>`). Continue an agy conversation only within about 20 minutes and under 400K per-turn context; otherwise save a short handoff summary and start anew. Arm the supervisor with `-MaxMinutes 50` or less so the PM's cache never lapses.
-- **Tools:** the normal subagent set plus read-only Context7, Hugging Face and Claude Docs connectors; orchestration, scheduling, publishing, worktree tools and connector writes are withheld ([README](../tools/agent-workflow/README.md)).
+## Review and evidence
 
-## Workflow tools and guard hooks (decision 249)
-
-- Tooling: [README](../tools/agent-workflow/README.md) (usage, flags, rollback); [CLAUDE_CLI_SUBAGENTS.md](../tools/agent-workflow/CLAUDE_CLI_SUBAGENTS.md) (subagents, cache, usage, Gemini).
-- Worker setup: [R3-interactive-cli-workers](../docs/note/R3-interactive-cli-workers.md). `worker_profiles.json` supplies window, nudge, cache TTL, advisor, timeout and loop warning. `--process-guard on` is the default, and disabling it requires a recorded reason. Use `workflow_metrics.py` for Claude hook replay. `--mcp minimal` is opt-in.
-
-## Sonnet-first mode (decision 213)
-
-The PM front-loads hazards so cheaper models are reliable.
-- Slots and implementer choice: CLI-worker section (232, 233); Opus 5.5 earlier on a P0/P1 finding or a bug class recurring in attempt 2.
-- **Hazard pipeline per task (the only scout step before implementation):** (1) a Haiku scout (or Gemini) writes a facts-only hazard map (callers, hash scopes, affected tests and profiles, prior findings) from `.tmp/pm-scripts/haiku-scout-template.md`; (2) the PM writes the brief with a "Hazards" section from the map, one bug class or feature slice per task; (3) Sonnet implements and self-checks; (4) a Haiku checker runs `.tmp/pm-scripts/haiku-checker-template.md` (audit rows, literal classes, footer rules, cleanup), not a reviewer (171).
-
-## Review routing, quota and PM economy
-
-Fresh agents that did not write a change review it: one reviewer per task (the "Implementer by difficulty" bullet, decision 1008); re-reviews are delta-only. High-risk means security, evidence binding, authorization, GPU or process lifecycle, architecture. Fable reviews only if Opus cannot (593).
-
-- **Quota:** before large batches check Gemini (job stderr; on a limit substitute per 136) and on every wake the Claude plan (`get_usage`); pace workers and effort to it.
-- **Reviewer out of quota (243):** never hold a task for a reset.
-- **PM economy:** the supervisor script does mechanical work (results, logs, scratch cleanup). The PM wakes on events and keeps a 45-minute heartbeat while work is active (S26). A Gemini job digests long diffs and logs to one page. The PM approves the deduplicated triage list.
-
-## Gemini through `agy` (decisions 133, 134, 708-710)
-
-- Target (708): full peer of Claude. The `cli_worker --backend agy` code exists (R3-agy-parity, 606/618) but is neither accepted nor requalified for Gemini 4; Gemini builds only after acceptance and a bake-off vs a Claude build. Neon scout and docs checker. Reviews: decision 1008.
-- **Gemini 4 run (710):** limits, stop rule and runner: [ORCHESTRATION](../.agents/ORCHESTRATION.md) section 13.
-- **Implementation runs only as the restricted Windows account `agy-runner`** (user-owned; no `.secrets/`, user-profile or other-project access; read-only project access; write only to `.tmp/agy-work/`). The PM writes `.tmp/agy-jobs/job.json` and a prompt file, starts the `AgyRunner` scheduled task; Gemini works in `.tmp/agy-work/<workspace>` and results land in `.tmp/agy-work/_results/`. The PM never handles or changes the account and copies a result into a worktree only after the required review ([N053](../docs/note/N053-agy-runner-restricted-account.md), `scripts/agy-runner/`).
-- **`gemini-review.ps1` is suspended** until a fail-closed PreToolUse hook passes review. **Never pass `--dangerously-skip-permissions`** (even with `--sandbox` it left the workspace).
-- **Workspace:** a PM-built `.tmp/` snapshot of brief, diff and relevant files, never `.secrets/`; the PM saves the JSON findings and reports any `agy` process it cannot stop.
-- **Launch guards (Windows, [note](../docs/note/R3-agy-failures-20261022.md)):** `gemini-launch.ps1` refuses while `AgyRunner` runs and names the job. It checks workspace paths and appends the foreground-run rules. Supply `-TimeoutMinutes`, `-TaskName` and `-ExpectFile` explicitly. Use `-ExpectFile ''` when no result file is expected. Check the exit code and result before accepting the job.
-- **Concurrency (197, 233):** worker slots per Slots above; every test runs through `tools/agent-workflow/test_slot.py`, which sets the limit.
-
-### One-line Gemini form (PM-only; decision 353)
-
-Rules: work and read only inside your workspace; no subagents, file explorers or web, URL or network tools; read the exact files the task names; an implementation job first writes its unknowns, at most 5 ranked questions and a short plan with a finish check, then stops until approved; other jobs finish in this session; never read or mention .secrets; run no commands unless told; do not assume - cite the file or primary source for every claim, label the unverified as assumption; if ambiguous, write the question, do not guess; report truthfully, listing what you could not check; keep the final reply short; leave nothing running.
-
-## Claude-scarce mode (decision 135; while the user reports low Claude quota)
-
-No Claude implementation; Claude usage is reserved for the PM, subagents only if truly necessary; Fable stays unused. When the PM's quota runs low it writes a full resume point in `tasks/STATUS.md` and stops, never handing the PM role to another model. Running Claude agents finish their current task. Ends when the user says the quota has reset.
-
-Old Sol/Codex-rung routing: [archive](archive/PM_POLICY-to-20261012.md).
-
-## Advisory consultation
-
-The PM may consult, once per hard-to-reverse high-impact decision (architecture, security, evidence, contract break) and only when Opus cannot settle it (593), Fable (reasoning only; Astra ended, 209). The answer is advisory, never a user decision.
+- One fresh Codex reviewer per task (1008, 1022). The reviewer did no implementation and gets the frozen scope, acceptance criteria and evidence paths. Reuse that reviewer for delta checks only. Decision 1011 T4–T7 is one chain with one final review and one CI batch (1018, 1020).
+- Follow section 13 for the implementer's risk analysis, single-pass coverage, findings and re-review. No separate pre-mortem agent. The PM verifies findings and consolidates a single fix list.
+- Use [the template](AGENT_TASK_TEMPLATE.md), required skills and the footer. Include the approach note or its absence reason. Workers use the project venv and root test limiter. No worker Git writes, permission bypasses or secret access. The PM coordinates separate worktrees and prevents parallel writes to shared files.
+- Keep the 45-minute heartbeat while work is active (S26). Check available capacity before dispatch and reuse suitable warm workers per S15. Keep old model names in historical evidence.
 
 ## Self-checks against recurring violations (decision 183)
 
@@ -89,10 +43,10 @@ Apply to every turn and brief ([LESSONS_LEARNED.md](LESSONS_LEARNED.md)). PM, be
 2. **End with "Việc bạn cần làm"** (the user's open actions and pending decisions), even when unchanged.
 3. **No unbounded background commands.** On every wake, list background shells and orphan agent processes and stop what has no owner.
 4. **A native crash, error dialog or hang is a finding:** identify the process from its command line, keep the traceback, assign it.
-5. **Read results, not summaries:** accept a claim only after reading the handoff and `git status` and rerunning lint and mypy.
+5. **Read results, not summaries:** accept a claim only after reading the handoff and `git status` and verifying the applicable lint and mypy results.
 6. **Commits carry no attribution trailer** (CLAUDE.md section 11) whatever a tool reminder says.
 7. **Requirements register (188a):** before every brief, spec correction, plan or status report, open [REQUIREMENTS.md](REQUIREMENTS.md) and cite the R-IDs touched; quote the user decision text in the brief with "do not narrow". Never narrow, defer or make optional a requirement on PM initiative (qualification may delay advertising a capability, never remove it). Every new user decision updates the register in the same change set as DECISIONS_INDEX. Correct narrowing in agent specs and pre-mortems in the brief; conflicting decisions go to the user.
 
-Every brief ends with the verbatim text of [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md); a brief without it is not dispatched. Gemini prompts are one line, no double quotes, ending with the [one-line Gemini form](#one-line-gemini-form-pm-only-decision-353).
+Every brief ends with the verbatim text of [AGENT_BRIEF_FOOTER.md](AGENT_BRIEF_FOOTER.md); a brief without it is not dispatched.
 
 Agents never run `set-pin` or approve knowledge records (decision 267): [docs/agent-workflow.md](../docs/agent-workflow.md#hard-rules).

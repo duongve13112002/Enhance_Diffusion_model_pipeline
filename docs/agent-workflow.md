@@ -3,14 +3,14 @@
 For a new developer or agent; facts live in their owner files, this page maps and links (decision 165).
 Rules: [CLAUDE.md section 13](../CLAUDE.md#13-project-management-and-multi-agent-policy). Dispatch: [PM_POLICY](../tasks/PM_POLICY.md). Integration: [PM_WORKFLOW_RULES](../tasks/PM_WORKFLOW_RULES.md).
 
-## Roles
+## Current roles
+
+Decision 1026 retains [CLI and cross-agent support](../tasks/PM_POLICY.md). The user selected native Codex for the current work.
 
 | Role | Who | Owner file |
 |---|---|---|
 | PM | The primary agent: plans, briefs, dispatches, integrates, commits | [PM_POLICY](../tasks/PM_POLICY.md) |
-| Claude CLI workers | Haiku, Sonnet, Opus 5.5 and Fable 5.1 as persistent `claude -p` sessions | [CLAUDE_CLI_SUBAGENTS](../tools/agent-workflow/CLAUDE_CLI_SUBAGENTS.md) |
-| Codex workers | `cli_worker.py --backend codex`, roles `codex-*` (596, 612) | [CODEX_JOBS](../tools/agent-workflow/CODEX_JOBS.md) |
-| Gemini via agy | [Windows worker candidate](note/R3-agy-parity.md); Linux unsupported | PM_POLICY |
+| Native Codex workers | Model and effort chosen by task, separate fresh reviewer | [Codex jobs](../tools/agent-workflow/CODEX_JOBS.md) |
 
 **Find past decisions first:** `recall.py build`, then `recall.py search "<words>"` ([usage](../tools/agent-workflow/README.md#recall-local-full-text-search-decision-272)); settled points are never re-asked (decision 299e).
 
@@ -30,27 +30,23 @@ flowchart LR
 | Step | What happens | Rule source |
 |---|---|---|
 | 1. Brief | Goal, done check, scope, run limit, `trivial` flag; footer appended | [template header](../tasks/AGENT_TASK_TEMPLATE.md), [footer](../tasks/AGENT_BRIEF_FOOTER.md), CLAUDE.md sections 3, 5, 13 |
-| 2. Step 0 | Unknowns (at most 5 ranked questions), plan with finish checks; file-changing tasks stop, read-only roles continue | [template Step 0](../tasks/AGENT_TASK_TEMPLATE.md) |
+| 2. Step 0 | Unknowns (at most 5 ranked questions), plan with finish checks; large changes stop, other tasks continue (878) | [template Step 0](../tasks/AGENT_TASK_TEMPLATE.md) |
 | 3. Plan read | PM reads every plan; the user reads plans touching product semantics, edit permissions or spend | [PM_WORKFLOW_RULES](../tasks/PM_WORKFLOW_RULES.md) |
-| 4. Build | One step at a time in scope, two-line summary each; pre-mortem first if high-risk (decision 130) | template, CLAUDE.md section 13 |
+| 4. Build | One step at a time in scope, two-line summary each; implementer lists risks first for high-risk tasks (130) | template, CLAUDE.md section 13 |
 | 5. Verify | A fresh agent that never saw the build: single-pass review, then delta re-reviews (decision 112) | CLAUDE.md section 13, [PM_POLICY](../tasks/PM_POLICY.md) |
 | 6. Fix rounds | Capped; then the PM asks the user one question | PM_WORKFLOW_RULES (definition and count) |
 | 7. Delivery | Output, plan, verifier report, `not_run`; PM merges, CI runs, `.tmp` and worktrees are cleaned (decision 109) | CLAUDE.md sections 6, 13 |
 
 ## Tools
 
-All tools, flags, rollback: [tools README](../tools/agent-workflow/README.md#tools). Also `scripts/agy-runner/` (Gemini runner), `.claude/agents/`, `.claude/skills/` (`config-audit`, `gpu-live-run`, `handoff-report`) and `doc_budgets.json`.
+See [tools README](../tools/agent-workflow/README.md#tools) for command references. Native Codex assignments use the project skills in `.agents/skills/`.
 
-## Orchestration flow (decisions 500-510)
+## Orchestration flow (1021–1022)
 
-Full rules: [ORCHESTRATION](../.agents/ORCHESTRATION.md). Mode `DELEGATE`: state in `.agents/registry.json`, log `.agents/log.md`.
-
-- **Reuse:** a warm agent inside its cache TTL (dev 1 h, QA 5 min) gets the next task first; at most 5 busy per project (613); retire with `cli_worker.py retire --name <w> --purge-transcript`.
-- **Worker limits:** `worker_profiles.json` (`--profile`), `--mcp minimal`, `TOOLS` / `DENIED_TOOLS` in `cli_worker.py`; no per-turn cost or time cap (510).
-- **Review:** freeze a commit; Gemini first through a review workspace (`gemini-ws.ps1`, `-Sanitize` for path-lint-safe notes), otherwise Sonnet; high-risk work gets a pre-mortem and 2 reviewers; re-reviews cover the delta only.
-- **Push:** the PM push guard needs a clean `prepush_lint` marker for the HEAD ([`prepush_mark.py`](../tools/agent-workflow/README.md#tools)).
-- **After a reboot:** (1) CI visibility, (2) the supervisor, (3) `cli_worker.py status`, then `send` (a recorded PID counts only with the same creation time; `--pid-checked` after a manual check), (4) relaunch Gemini jobs.
-- **GPU peers:** other Claude sessions on this machine share the GPU. Run `nvidia-smi`, post a start and a free message, never kill another session's job ([PLATFORM_GPU_RULES](../tasks/PLATFORM_GPU_RULES.md)).
+- [Orchestration](../.agents/ORCHESTRATION.md) covers native Codex, reuse and cleanup. The PM tracks work in `.tmp/pm-state/task-tracker.md` and the continuation note.
+- The PM selects model and effort by task, inspects evidence and assigns a fresh independent Codex reviewer. Follow [PM_POLICY](../tasks/PM_POLICY.md) for escalation and quotas.
+- The PM push guard needs a clean `prepush_lint` marker for HEAD ([prepush_mark.py](../tools/agent-workflow/README.md#tools)).
+- Shared laptop GPU work follows [S07](../tasks/USER_STANDING_RULES.md). Check availability and notify the two peer PMs when starting and releasing the GPU.
 
 - **Memory gates:** [rules, lint, gate, audit](../tools/agent-workflow/README.md#memory-gates-t-mem-2026-10-29).
 - **Run gate (S08, S25):** a GPU driver refuses to start while an earlier job lacks its `pm_verdict.py` record or sent 0 references with no allowed reason and no `pm-resolution.json` (728) ([gate](../scripts/r3_e2e/README.md#pre-run-verdict-gate-previous_job_gatepy-pm_verdictpy-t-audit-gates-g2-r-261-r-028)). **Question guard** (S03, S06): [README](../tools/agent-workflow/README.md#question-guard-t-audit-gates-g4).

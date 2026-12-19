@@ -1,5 +1,9 @@
 # Implementation Roadmap and Planning Contract
 
+## Current delivery order (2026-12-19, decisions 1017–1024)
+
+The Codex PM owns integration and the S36 schedule. R-090, R-250, R-254, R-256, R-261 and R-267 take precedence in this batch. Finish 1011 T4 through T7 in order, verify one independent review, requalify the affected FLUX scopes, repin, push and run one CI batch. Preserve the latest call accounting. No per-image laptop fixes. Then implement the approved FLUX.2 masked reference trial, EN/VI labels, L40S readiness and the final audit. The user rents the L40S last. Earlier schedules below are historical where they differ. See [status](STATUS.md).
+
 Live plan (updated 2026-10-30). The approved Sprint 1-6 specifications, the R1 and R2 plans are archived verbatim in [archive/IMPLEMENTATION_PLAN_THROUGH_R2.md](archive/IMPLEMENTATION_PLAN_THROUGH_R2.md); the plan as it stood on 2026-10-09 (open-items table, delivery order) is in [archive/IMPLEMENTATION_PLAN-to-20261023.md](archive/IMPLEMENTATION_PLAN-to-20261023.md). Per-task plans live in the task files under `tasks/`. Status: [STATUS.md](STATUS.md); decisions: [DECISIONS_INDEX.md](DECISIONS_INDEX.md); requirements: [REQUIREMENTS.md](REQUIREMENTS.md). Rules for this file: CLAUDE.md section 3.
 
 ## Delivered (summary)
