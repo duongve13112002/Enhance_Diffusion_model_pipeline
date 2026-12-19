@@ -6,7 +6,6 @@ import unicodedata
 from collections.abc import Sequence
 
 import agy_guard as guard
-import agy_turn_check as turn
 import nested_agent as inspector
 import pytest
 import shell_targets as targets
@@ -14,6 +13,8 @@ from hypothesis import given
 from hypothesis import strategies as st
 from process_guard import InvalidEncodedCommandError
 from test_agy_guard_nested import encoded
+
+import agy_turn_check as turn
 
 PS = "PowerShell"
 BASH = "Bash"

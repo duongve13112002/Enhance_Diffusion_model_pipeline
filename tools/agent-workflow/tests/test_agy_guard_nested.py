@@ -13,9 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import agy_backend as agy
 import agy_guard as guard
-import agy_turn_check as tc
 import pytest
 import shell_targets
 from hypothesis import HealthCheck, given, settings
@@ -23,6 +21,9 @@ from hypothesis import strategies as st
 from nested_agent_cases import MARKER, catalogue, fix_catalogue
 from test_cli_worker_agy import TOOLS
 from test_cli_worker_agy import agy_world as _agy_world
+
+import agy_backend as agy
+import agy_turn_check as tc
 
 Denial = tc.Denial
 agy_world = _agy_world

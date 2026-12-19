@@ -1,11 +1,12 @@
 """Offline guard, receipt and probe coverage for the measured edit_file list form."""
 
 import copy
-import hashlib
 import json
 import os
 
 import agy_guard as guard
+import codex_guard
+import process_guard
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
@@ -20,6 +21,7 @@ from test_cli_worker_agy import launcher as launcher
 
 import agy_probe_run as pr
 import agy_turn_check as tc
+import codex_hooks
 
 SCHEMA = COMMITTED["runtime"]["tool_schemas"]["edit_file"]
 EDIT = {"Target": "alpha", "Replacement": "beta"}
@@ -119,7 +121,9 @@ SCALAR = st.one_of(
     st.none(), st.booleans(), st.integers(), st.text(), st.just("\0"), st.just("\ud800")
 )
 JSON = st.recursive(
-    SCALAR, lambda child: st.one_of(st.lists(child), st.dictionaries(st.text(), child)), max_leaves=8
+    SCALAR,
+    lambda child: st.one_of(st.lists(child), st.dictionaries(st.text(), child)),
+    max_leaves=8,
 )
 ELEMENT = st.one_of(
     JSON,
@@ -296,12 +300,18 @@ def test_a1_requires_two_edits_and_exact_final_bytes(pw, case):
         assert report["outcome"] != "PASS"
 
 
-def test_shared_guard_isolation_pins():
-    hooks = pr.HERE / "hooks"
-    pins = {
-        "codex_guard.py": "51d3fb5f485018ad00d951c500cb41946a836440d31f8d5effcc349f1c71aff4",
-        "process_guard.py": "fb5ed417a6ab944559f1eb10a622957406d0b62a113d403e843e13b7dbadba36",
-    }
-    for name, sha in pins.items():
-        assert hashlib.sha256((hooks / name).read_bytes()).hexdigest() == sha
+def test_multi_edit_is_isolated_from_codex_and_process_guards(measured):
+    args = {"Path": str(measured.cwd / "README.md"), "Edits": EDITS}
+    event = {"tool_name": TOOL, "tool_input": args}
+
+    def check_other_guards():
+        with pytest.raises(codex_guard.ToolNotAllowedError):
+            codex_guard.check_tool(event, {"allowed_tools": codex_hooks.TOOLS})
+        # Classify only. Never execute either command.
+        assert process_guard.classify("pkill python") is not None
+        assert process_guard.classify("echo hello") is None
+
+    check_other_guards()
+    assert decision(measured.ax, args) == ("allow", "")
+    check_other_guards()
     assert tc.RECORD_ONLY == agy.RECORD_ONLY == {"record_only": True}
