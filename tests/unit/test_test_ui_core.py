@@ -20,6 +20,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from image_correction.config import ConfigurationError, load_runtime_settings
+from image_correction.generation_reference_send import REFERENCE_SEND_SCHEMA, _digest
 from image_correction.judging_report import (
     UI_USER_VERDICTS_SCHEMA,
     report_digest,
@@ -647,6 +648,213 @@ def test_the_dropped_reference_codes_of_the_row_are_shown_only_when_there_are_so
     for row in ({"reference_trim": {"sent": []}, "reference_drop_codes": []}, {"status": "x"}):
         quiet = generation_details(job, None, row)
         assert quiet is None or "drop_codes" not in (quiet["references"] or {})
+
+
+def _edit_send_plan(*, route_id: str = "flux2-klein-images-edit") -> dict[str, Any]:
+    rows = []
+    for index, digest in enumerate(("a" * 64, "b" * 64), start=1):
+        rows.append(
+            {
+                "source_roster_index": index,
+                "roster_index": index,
+                "reference_asset_id": f"user-ref-{digest[:16]}",
+                "original_sha256": digest,
+                "original_width": 512,
+                "original_height": 512,
+                "original_byte_count": 1000,
+                "sent_sha256": digest,
+                "sent_width": 512,
+                "sent_height": 512,
+                "sent_byte_count": 1000,
+                "downscaled": False,
+            }
+        )
+    body = {
+        "schema": REFERENCE_SEND_SCHEMA,
+        "family": "flux2",
+        "size_policy": "keep_first_size",
+        "max_pixels": 1048576,
+        "size_multiple": 16,
+        "max_decode_pixels": 16777216,
+        "max_aspect_error": 0.02,
+        "judged_against": "original",
+        "sent": rows,
+        "dropped": [],
+    }
+    return {"route_id": route_id, **body, "sha256": _digest(body)}
+
+
+def test_failed_input_image_edit_shows_the_plan_and_unavailable_dispatch() -> None:
+    plan = _edit_send_plan()
+    job = job_document(
+        edit_reference_send=plan,
+        correction={"status": "failed", "reason": "correction_failed"},
+        # The parent job's counters refer to generation, even for an input-image edit.
+        reference_payload={"sent": 0, "user_sent": 2, "wire_sent": 2, "dispatches": 1},
+    )
+    details = generation_details(job, None, None)
+    assert details is not None
+    refs = details["references"]
+    assert refs["sent"] is None
+    assert refs["edit_plan"] == {
+        "route_id": "flux2-klein-images-edit",
+        "sha256": plan["sha256"],
+        "planned": [
+            {
+                "reference_asset_id": row["reference_asset_id"],
+                "roster_index": row["roster_index"],
+                "original_sha256": row["original_sha256"],
+                "planned_sha256": row["sent_sha256"],
+                "planned_width": 512,
+                "planned_height": 512,
+                "downscaled": False,
+            }
+            for row in plan["sent"]
+        ],
+    }
+    assert refs["edit_dispatch"] == {
+        "available": False,
+        "correction_status": "failed",
+        "correction_reason": "correction_failed",
+    }
+
+
+@pytest.mark.parametrize(
+    ("automatic", "user", "dispatches"), [(0, 2, 1), (1, 1, 2), (0, 0, 1), (0, 0, 0)]
+)
+def test_edit_dispatch_counts_come_from_the_child_receipt(
+    automatic: int, user: int, dispatches: int
+) -> None:
+    job = job_document(
+        edit_reference_send=_edit_send_plan(),
+        correction={
+            "status": "not_corrected",
+            "reason": "candidate_not_completed",
+            "reference_payload": {
+                "sent": automatic,
+                "user_sent": user,
+                "wire_sent": automatic + user,
+                "dispatches": dispatches,
+                "unexpected_metadata": "private unprojected data",
+            },
+        },
+    )
+    details = generation_details(job, None, None)
+    assert details is not None
+    assert details["references"]["edit_dispatch"] == {
+        "available": True,
+        "correction_status": "not_corrected",
+        "correction_reason": "candidate_not_completed",
+        "automatic_sent": automatic,
+        "user_sent": user,
+        "wire_sent": automatic + user,
+        "dispatches": dispatches,
+    }
+    assert "private unprojected data" not in json.dumps(details)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"dispatches": None},
+        {"dispatches": 0},
+        {"dispatches": True},
+        {"sent": -1, "user_sent": 3},
+        {"user_sent": "2"},
+        {"user_sent": False, "wire_sent": 0},
+        {"wire_sent": 3},
+        {"dispatch_evidence": "legacy_unavailable"},
+        {"dispatch_evidence": "unknown"},
+        {"legacy_dispatches": 1},
+    ],
+)
+def test_edit_dispatch_never_confirms_incomplete_or_contradictory_counts(
+    change: dict[str, object],
+) -> None:
+    payload = {"sent": 0, "user_sent": 2, "wire_sent": 2, "dispatches": 1} | change
+    job = job_document(
+        edit_reference_send=_edit_send_plan(),
+        correction={
+            "status": "failed",
+            "reason": "provider private text",
+            "reference_payload": payload,
+        },
+    )
+    details = generation_details(job, None, None)
+    assert details is not None
+    assert details["references"]["edit_dispatch"] == {
+        "available": False,
+        "correction_status": "failed",
+        "correction_reason": None,
+    }
+    assert "provider private text" not in json.dumps(details)
+
+
+def test_generation_reference_panel_keeps_its_existing_shape() -> None:
+    send = {"sent": 2}
+    parent_payload = {"sent": 2, "user_sent": 0, "wire_sent": 2, "dispatches": 1}
+    job = job_document(reference_send=send, reference_payload=parent_payload)
+    details = generation_details(job, None, {"reference_trim": {"sent": []}})
+    assert details is not None
+    assert details["references"] == {"sent": send, "trim": {"sent": []}}
+    only_parent = generation_details(job_document(reference_payload=parent_payload), None, None)
+    assert only_parent is not None and only_parent["references"] is None
+
+
+def test_confirmed_correction_dispatch_can_be_shown_without_an_edit_source_plan() -> None:
+    send = {"sent": 1}
+    job = job_document(
+        reference_send=send,
+        correction={
+            "status": "corrected",
+            "reference_payload": {"sent": 1, "user_sent": 0, "wire_sent": 1, "dispatches": 1},
+        },
+    )
+    details = generation_details(job, None, None)
+    assert details is not None
+    assert details["references"]["sent"] == send
+    assert details["references"]["edit_plan"] is None
+    assert details["references"]["edit_dispatch"]["wire_sent"] == 1
+
+
+@pytest.mark.parametrize("problem", ["digest", "duplicate", "row", "route", "extra", "transmitted"])
+def test_malformed_edit_plan_rows_never_enter_the_panel(problem: str) -> None:
+    plan = _edit_send_plan()
+    if problem == "digest":
+        plan["sha256"] = "c" * 64
+    elif problem == "duplicate":
+        plan["sent"][1]["reference_asset_id"] = plan["sent"][0]["reference_asset_id"]
+    elif problem == "row":
+        plan["sent"][0]["roster_index"] = True
+    elif problem == "route":
+        plan["route_id"] = "private/path text"
+    elif problem == "extra":
+        plan["sent"][0]["metadata"] = "private raw data"
+    else:
+        plan["transmitted"] = True
+    if problem != "digest":
+        plan["sha256"] = _digest(
+            {
+                key: value
+                for key, value in plan.items()
+                if key not in {"sha256", "route_id", "transmitted"}
+            }
+        )
+    details = generation_details(job_document(edit_reference_send=plan), None, None)
+    assert details is not None
+    assert details["references"]["edit_plan"] is None
+    assert details["references"]["edit_dispatch"]["available"] is False
+    assert "private" not in json.dumps(details)
+
+
+def test_oversized_edit_plan_keeps_the_bounded_marker_and_dispatch_availability() -> None:
+    plan = {**_edit_send_plan(), "metadata": "x" * 70_000}
+    details = generation_details(job_document(edit_reference_send=plan), None, None)
+    assert details is not None
+    refs = details["references"]
+    assert refs["edit_plan"]["truncated"] is True
+    assert refs["edit_plan"]["bytes"] > 65_536
+    assert refs["edit_dispatch"]["available"] is False
 
 
 def test_a_job_without_a_result_has_no_verdict_and_an_oversized_slot_is_replaced() -> None:

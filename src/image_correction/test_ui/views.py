@@ -9,12 +9,18 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from typing import Any, Final
+from typing import Any, Final, cast
 
+from pydantic import TypeAdapter, ValidationError
+
+from image_correction.contracts import RegistryId
 from image_correction.generation_jobs import requirement_verdict_candidate
+from image_correction.generation_reference_send import reference_send_problem
+from image_correction.test_ui.outcome import clean_token
 
 # Safety-bound: how much of any one slot is passed to the page.
 _MAX_SLOT_BYTES: Final = 65_536
+_REGISTRY_ID: Final = TypeAdapter(RegistryId)
 _ROW_FIELDS: Final = ("verdict", "verifier_status", "reason", "reason_truncated", "reason_codes")
 _VERDICT_STATUS: Final = {
     "satisfied": ("met", "unknown"),
@@ -185,6 +191,98 @@ def _requirements(
     }
 
 
+def _edit_reference_plan(value: object) -> Any:
+    """Display the input-image edit's admitted roster, which is only a send plan."""
+
+    plan = _mapping(value)
+    if plan is None:
+        return None
+    bounded = _bounded(plan)
+    if bounded is not plan:
+        return bounded
+    rows = plan.get("sent")
+    # The edit pipeline refuses any dropped row before recording this plan. It does not
+    # write a transmission flag here, even when the editor later receives the images.
+    if (
+        not isinstance(rows, list)
+        or not rows
+        or plan.get("dropped") != []
+        or "transmitted" in plan
+        or any(
+            not isinstance(row, Mapping)
+            or type(row.get("roster_index")) is not int
+            or type(row.get("downscaled")) is not bool
+            for row in rows
+        )
+    ):
+        return None
+    try:
+        route_id = _REGISTRY_ID.validate_python(plan.get("route_id"), strict=True)
+        asset_ids = [
+            _REGISTRY_ID.validate_python(row.get("reference_asset_id"), strict=True) for row in rows
+        ]
+    except ValidationError:
+        return None
+    if len(set(asset_ids)) != len(asset_ids):
+        return None
+    # Reuse the send-record structure/digest check. The route is separate from that digest
+    # and the checker excludes the transmission flag, which is false for this check only.
+    document = dict(plan)
+    del document["route_id"]
+    document["transmitted"] = False
+    if reference_send_problem(document, asset_ids) is not None:
+        return None
+    return {
+        "route_id": route_id,
+        "sha256": document["sha256"],
+        "planned": [
+            {
+                "reference_asset_id": asset_id,
+                "roster_index": row["roster_index"],
+                "original_sha256": row["original_sha256"],
+                "planned_sha256": row["sent_sha256"],
+                "planned_width": row["sent_width"],
+                "planned_height": row["sent_height"],
+                "downscaled": row["downscaled"],
+            }
+            for asset_id, row in zip(asset_ids, rows, strict=True)
+        ],
+    }
+
+
+def _edit_reference_dispatch(correction: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Only the correction child's receipt supplies observed editor dispatch counts."""
+
+    correction = correction or {}
+    details = {
+        "available": False,
+        "correction_status": clean_token(correction.get("status")),
+        "correction_reason": clean_token(correction.get("reason")),
+    }
+    payload = _mapping(correction.get("reference_payload"))
+    if payload is None or "dispatch_evidence" in payload or "legacy_dispatches" in payload:
+        return details
+    counts = (
+        payload.get("sent"),
+        payload.get("user_sent"),
+        payload.get("wire_sent"),
+        payload.get("dispatches"),
+    )
+    if any(type(count) is not int or count < 0 for count in counts):
+        return details
+    automatic, user, wire, dispatches = cast(tuple[int, int, int, int], counts)
+    if wire != automatic + user or (wire > 0 and dispatches == 0):
+        return details
+    return {
+        **details,
+        "available": True,
+        "automatic_sent": automatic,
+        "user_sent": user,
+        "wire_sent": wire,
+        "dispatches": dispatches,
+    }
+
+
 def generation_details(
     job: object, timing: object, terminal: object, prompt_text: Mapping[str, Any] | None = None
 ) -> dict[str, Any] | None:
@@ -209,6 +307,12 @@ def generation_details(
     retrieval = _mapping(record.get("retrieval"))
     if retrieval is not None and (stages := _mapping(retrieval.get("stages"))) is not None:
         references["stages"] = stages
+    correction = _mapping(record.get("correction"))
+    if "edit_reference_send" in record or (
+        correction is not None and "reference_payload" in correction
+    ):
+        references["edit_plan"] = _edit_reference_plan(record.get("edit_reference_send"))
+        references["edit_dispatch"] = _edit_reference_dispatch(correction)
     return {
         "source": "job_record",
         "status": _bounded(
