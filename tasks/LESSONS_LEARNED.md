@@ -65,10 +65,8 @@ Read the Rules digest before every task (section 9). Each line is a prevention r
 
 ## Recent entries
 
-- **1019** A queued job failed because its prior arrived after validation. Test the real factory with the plan digest bound at construction.
+- **1038** A fixture was missing from C25 because the initial scan covered runtime files only. Check changed test tables and helper dependencies too. A text-only verdict also masked absent sample roles. Trace the same ordered media and labels from admission through the actual correction handoff, including the negative case without comparison rights.
 
-- **CI 50502337872 (C25)** Three stale digests followed edits to helpers used by test tables. After changing table inputs, regenerate the manifest with `tests.support.ratchet_witnesses`, inspect changed expressions and run the witness tests on the final fixtures.
-
-- **Paid-run preflight and current evidence:** assert one job's references, enhanced prompt and verifier route; read facts from the store, show outcome-deciding defaults and grep user rules. [Archived incident](archive/LESSONS_LEARNED-hardcode-20261108.md).
+[Previous incidents](archive/LESSONS_LEARNED-1038.md).
 
 [Earlier entries and archive links](archive/LESSONS_LEARNED-links-20261219.md).

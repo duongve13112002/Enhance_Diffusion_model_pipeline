@@ -1,5 +1,11 @@
 # Implementation Notes
 
+## Reference-aware editing and test timing (1038, R-206, R-242, R-247, R-256, R-260, R-261, R-267)
+
+[Study and evidence](docs/note/R3-flux-ref-laptop.md#comparing-edits-across-the-same-requests-1038). Bind comparison authority to the selected verifier and the ordered sample identities, checked labels and target rows. Retain source-only diagnostics without forcing edits from them. Keep user references separate from retrieved identity obligations. A mask or placement requirement can still stop an edit. No plan-free or global substitute is authorized. The earlier gap spanned planning, prior dispatch and verification, so case-specific language rules would leave it open.
+
+[CPU timing](tests/CPU_GPU_TEST_PLAN.md#measuring-cpu-ci-1038-r-267). Seven matched local tests took 676.69 s before and 139.34 s after reusing immutable analysis. Partial slow-test history is biased, so retain the current shard assignment and collect per-file evidence separately on both platforms. The full-workflow comparison requires the scheduled CI.
+
 ## Two-reference masked edits (1019, R-003, R-029, R-235, R-261, R-267)
 
 [Trial and setup](docs/note/R3-flux-ref-laptop.md). Retain the legacy projection in base profiles because they load and historical evidence binds their existing settings. The fragment selects v2 and increases the worker frame to admit the configured request envelope. Pass the retained prior into the gate constructor so the existing digest check always runs on complete inputs. Keep standalone factories callable with two arguments. Display the planned edit roster separately from observed child dispatch. No new grants or catalog retrieval. The user granted one additional local job in 1029. It reached planning but the audit required review.

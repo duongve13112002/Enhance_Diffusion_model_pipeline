@@ -1,5 +1,13 @@
 # FLUX.2 Klein masked edits with two references
 
+## Comparing edits across the same requests (1038)
+
+The original laptop study at `a75d4cb6` produced 18 generation images with 18 matched controls. None of 19 submitted edits reached the editor. Seventeen returned the source, two exceeded its size limit and one further edit had no generated source. Across 93 successful calls the planner received no images and the auditor received only the source. No receipt included a sample digest. This evidence isolates a missing input and leaves the effect on editor quality unknown.
+
+[The new path](../generation-pipeline.md#editing-a-supplied-canvas-with-samples-1038) separates operation selection, reference visibility and edit authority. The 2×2 CPU control exercises independent input factors. Six paired synthetic requests in five languages change sample bytes while holding the prompt and source fixed. Separate controls change labels with fixed bytes, veto cloud comparison, corrupt evidence and simulate editor timeouts. These tests exercise real composition with provider doubles. They do not measure model quality.
+
+For the [approved repeat](../../tasks/R3_REFERENCE_ROOT_CAUSES_1037.md), the ordinary generation endpoint uses the registered generation verifier stage even on an input edit. Its planner receives edit intent. Merged planning is off and does not inherit edit authorization. The older 1035 window remains closed.
+
 Decision 1019, R-003, R-029, R-235, R-261 and R-267. Use the [laptop overlay](../../configs/overlays/flux-ref-laptop.yaml) for local evaluation with the native mask endpoint. [N018](N018-editor-reference-limits-and-evidence.md) explains the distinction between model limits and measured support.
 
 ## Setup

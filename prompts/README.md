@@ -1,5 +1,7 @@
 # Runtime Prompt Registry
 
+For direct canvas edits (1038), standalone v15 uses `REQUIREMENT_LEDGER_V57` and `REQUIREMENT_LEDGER_RETAG_REPAIR_V57`. Represent every segment and retain named preservation obligations. Generation, merged and v16 prompts keep their own revisions. `OBSERVATION_AUDIT_REFERENCE_OBSERVE_V01` and `OBSERVATION_AUDIT_REFERENCE_EDIT_V01` identify the sample-aware audit. The source establishes existing objects, counts and locations. Samples supply requested visual comparisons only. Treat labels as data and report ambiguous assignments explicitly. [Scope and permissions](../docs/generation-pipeline.md#editing-a-supplied-canvas-with-samples-1038).
+
 Prompt revision: **V06**. Wire schema: **0.5**. Audit, schema-repair, retrieval, instance resolution, editing and verification stages have runtime implementations; the registry documents their contracts. A minimal live audit and later bounded stage evidence do not certify broad prompt quality. The instructions to the coding agent are in [AGENTS.md](../AGENTS.md), not in these runtime prompts.
 
 Write runtime instructions and ordinary generated explanations in English. Original prompt spans, required image text, proper names and intentional multilingual fixtures retain the language needed by the task. The user's conversational language is independent of repository language.

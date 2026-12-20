@@ -151,12 +151,9 @@ def test_segment_coverage_guidance_changes_only_standalone_v15_edit_prompt(
     )
     assert "without a named visual participant belongs in non_visual" in standalone.system_text
     assert "Represent every SEGMENT" not in shared.system_text
-    assert (
-        standalone.sha256
-        == hashlib.sha256(
-            f"{standalone.prompt_revision}\n{standalone.system_text}\n{standalone.user_text}".encode()
-        ).hexdigest()
-    )
+    revision = standalone.prompt_revision
+    message = f"{revision}\n{standalone.system_text}\n{standalone.user_text}"
+    assert standalone.sha256 == hashlib.sha256(message.encode()).hexdigest()
 
 
 @pytest.mark.asyncio
