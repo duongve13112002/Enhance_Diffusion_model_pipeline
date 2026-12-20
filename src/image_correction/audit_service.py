@@ -723,6 +723,12 @@ class QwenAuditService:
         """Safety-bound: a cloud audit sends the prompt and images to a third party, so the
         request's policy must allow the cloud before any client, credential or ledger is touched."""
 
+        if not comparison:
+            # Source-only spatial calls always need exactly one image. A text-only
+            # backend cannot read that source, regardless of the request.
+            refusal = backend_image_refusal(self._backend, 1)
+            if refusal is not None:
+                raise AuditExecutionError(refusal)
         _IMAGE_CALL_TRANSFERS.set([] if invocation.comparison_references else None)
         _USER_REFERENCE_CLOUD_ROSTER.set(())
         comparisons = invocation.comparison_images[1:] if comparison else ()

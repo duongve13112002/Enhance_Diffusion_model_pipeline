@@ -7,11 +7,12 @@ job record are the real code. Nothing here is live evidence.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,10 +22,14 @@ from PIL import Image
 
 from image_correction.generation_acceptance import GenerationReferenceItem
 from image_correction.generation_pipeline import PlanOutcome, StageContext
+from image_correction.generation_planning import plan_generation_prompt
 from image_correction.generation_reference_verification import qwen_reference_verifier
 from image_correction.generation_verifier_route import LocalGenerationVerifierSource
 from image_correction.image_transfer import ImageTransferSettings
-from image_correction.qwen_client import QwenClient
+from image_correction.qwen_client import AsyncQwenClient, OwnedRawResponse, QwenClient
+from image_correction.qwen_requirement_provider import QwenRequirementPlannerProvider
+from image_correction.requirement_ledger import LedgerStatus
+from image_correction.requirement_planner import PlannerProviderKind
 from image_correction.visual_composition import QwenVisualVerifierTransport
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.unit.generation_acceptance_doubles import (
@@ -35,9 +40,12 @@ from tests.unit.generation_acceptance_doubles import (
     tags_ledger,
 )
 from tests.unit.generation_pipeline_doubles import GENERATOR, resolved_submission
+from tests.unit.test_generation_input_edit_intent import planning_source
 from tests.unit.test_generation_pipeline_runtime import JOB, stages
+from tests.unit.test_generation_planner import entity_reply, make_service
 from tests.unit.test_generation_reference_verification import retrieved, verify
-from tests.unit.test_qwen_client import _response
+from tests.unit.test_qwen_client import AsyncFakeTransport, _response
+from tests.unit.test_requirement_planner import descriptor
 from tests.unit.test_vlm_image_transfer_pipeline import jpeg_payload, photo_jpeg
 
 MODEL = "qwen-local"
@@ -190,8 +198,71 @@ async def test_a_local_job_record_carries_the_transfers_of_an_oversized_referenc
     assert visual.image_transfers.entries(call_id) == []
 
 
-def test_generation_planning_sends_no_image_so_has_no_transfer_entry() -> None:
-    # generation_planning.py passes ``source_image=None``: a generation job's planner shows
-    # no image, so there is nothing to record for that stage.
-    source = Path(__file__).resolve().parents[2] / "src/image_correction/generation_planning.py"
-    assert "source_image=None" in source.read_text(encoding="utf-8")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "edit,include_source",
+    [(False, False), (True, False), (True, True)],
+    ids=["plain-generation", "edit-text-only", "edit-source-attached"],
+)
+async def test_planning_image_transfers_follow_typed_source_and_planner_settings(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, edit: bool, include_source: bool
+) -> None:
+    raw = "A red fox."
+    source = planning_source() if edit else None
+    backend = descriptor(PlannerProviderKind.LOCAL)
+    transport = AsyncFakeTransport([_response(entity_reply(((0, raw),)), model=backend.model_id)])
+    client = AsyncQwenClient(
+        project_root=project_tmp,
+        config=QwenClientConfig(
+            base_url="http://127.0.0.1:8080/v1", expected_model=backend.model_id
+        ),
+        transport=transport,
+    )
+    raw_replies: list[OwnedRawResponse] = []
+    complete = client.request_inline_completion
+
+    async def record_reply(**kwargs: Any) -> OwnedRawResponse:
+        reply = await complete(**kwargs)
+        raw_replies.append(reply)
+        return reply
+
+    monkeypatch.setattr(client, "request_inline_completion", record_reply)
+
+    @asynccontextmanager
+    async def client_context(
+        _deadline: float, _work_deadline: float
+    ) -> AsyncIterator[AsyncQwenClient]:
+        async with client:
+            yield client
+
+    provider = QwenRequirementPlannerProvider(
+        descriptor=backend, client_context=client_context, request_timeout_seconds=30.0
+    )
+    service = make_service(provider, include_source_image=include_source)
+    # Omit source_image for plain generation to exercise the public default as well.
+    source_argument = {} if source is None else {"source_image": source}
+    ledger = await plan_generation_prompt(
+        service,
+        request_id="transfer-plan",
+        original_prompt=raw,
+        allow_cloud=False,
+        **source_argument,
+    )
+    assert ledger.status is LedgerStatus.COMPLETE
+    assert ledger.edit_job == ("edit-v1" if edit else None)
+    assert transport.closed
+    (call,) = transport.calls
+    (reply,) = raw_replies
+    parts = call["messages"][1]["content"]
+    urls = [part["image_url"]["url"] for part in parts if part["type"] == "image_url"]
+    if include_source:
+        assert source is not None
+        (url,) = urls
+        (entry,) = reply.image_transfers
+        assert any(part.get("text") == "IMAGE_LABEL: SOURCE" for part in parts)
+        assert entry["image_id"] == source.image_id
+        assert entry["original_sha256"] == source.sha256
+        sent = base64.b64decode(url.split(",", 1)[1], validate=True)
+        assert entry["transfer_sha256"] == hashlib.sha256(sent).hexdigest()
+    else:
+        assert urls == [] and reply.image_transfers == ()

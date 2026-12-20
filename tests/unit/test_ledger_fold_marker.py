@@ -155,18 +155,21 @@ def _keywords(path: str, callee: str) -> list[dict[str, ast.expr]]:
     ]
 
 
-def test_only_the_images_edit_entry_sets_the_marker() -> None:
-    (edit,) = _keywords("edit_e2e_service.py", "CorrectionRequest")
-    assert isinstance(edit["edit_job"], ast.Constant) and edit["edit_job"].value == "edit-v1"
+def test_only_typed_edit_entry_points_set_the_marker() -> None:
+    expected = {
+        "edit_e2e_service.py": "'edit-v1'",
+        "generation_correction.py": "'edit-v1' if handoff.edit_instruction else None",
+    }
+    marked = []
     for path in sorted(SRC.rglob("*.py")):
-        if path.name in {"edit_e2e_service.py", "contracts.py"}:
-            continue
-        # The relative path, not the bare name: a module in a subpackage (``test_ui/app.py``)
-        # is not at ``SRC / name`` (T-INTEG-1106: the test-ui package arrived after this test).
-        for keywords in _keywords(path.relative_to(SRC).as_posix(), "CorrectionRequest"):
-            assert "edit_job" not in keywords, path.name
-    (generation,) = _keywords("generation_correction.py", "CorrectionRequest")
-    assert "edit_job" not in generation
+        relative = path.relative_to(SRC).as_posix()
+        constructors = _keywords(relative, "CorrectionRequest")
+        if relative in expected:
+            assert len(constructors) == 1, relative
+        for keywords in constructors:
+            if "edit_job" in keywords:
+                marked.append((relative, ast.unparse(keywords["edit_job"])))
+    assert marked == list(expected.items())
 
 
 # --- the invocation and the merged step require the job kind ---------------------------------

@@ -837,7 +837,9 @@ async def test_retag_preserves_both_request_and_profile_permission(
 
     gate_input = _gate_invocation(project_tmp)
     policy = gate_input.request.policy.model_copy(update={"change_kinds": grants(request_kinds)})
-    request = gate_input.request.model_copy(update={"original_prompt": raw, "policy": policy})
+    request = gate_input.request.model_copy(
+        update={"original_prompt": raw, "policy": policy, "edit_job": "edit-v1"}
+    )
     gate_input = replace(
         gate_input,
         request=request,

@@ -17,7 +17,6 @@ forgery stay outside the declared boundary (ATK-BYP-05).
 from __future__ import annotations
 
 import ast
-import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -342,13 +341,14 @@ def inventory(trees: Mapping[str, ast.Module]):
 class _PackageAnalysis:
     sources: Mapping[str, str]
     file_sites: Mapping[str, _FileSites]
+    _scan_file = staticmethod(_module_sites)
 
     @classmethod
     def from_sources(cls, sources: Mapping[str, str]) -> _PackageAnalysis:
         frozen_sources = MappingProxyType(dict(sources))
         file_sites = MappingProxyType(
             {
-                name: _module_sites(name, ast.parse(source))
+                name: cls._scan_file(name, ast.parse(source))
                 for name, source in frozen_sources.items()
             }
         )
@@ -361,7 +361,7 @@ class _PackageAnalysis:
         files = dict(self.file_sites)
         if changes is not None:
             # A changed file replaces its entire contribution, even if it contains no rows.
-            files.update({name: _module_sites(name, tree) for name, tree in changes.items()})
+            files.update({name: self._scan_file(name, tree) for name, tree in changes.items()})
         return _merge_file_sites(files.values())
 
     def inventory(self, changes: Mapping[str, ast.Module] | None = None):
@@ -745,17 +745,17 @@ def test_combined_scan_retains_reference_multiplicity_and_nested_owners():
     )
 
 
-def test_snapshot_scans_only_replaced_files_and_has_no_shared_ast(monkeypatch):
+def test_snapshot_scans_only_replaced_files_and_has_no_shared_ast():
     sources = _synthetic_sources()
     calls = []
-    scan = _module_sites
 
-    def record(filename, tree):
-        calls.append(filename)
-        return scan(filename, tree)
+    class RecordingAnalysis(_PackageAnalysis):
+        @staticmethod
+        def _scan_file(filename: str, tree: ast.Module) -> _FileSites:
+            calls.append(filename)
+            return _module_sites(filename, tree)
 
-    monkeypatch.setattr(sys.modules[__name__], "_module_sites", record)
-    analysis = _PackageAnalysis.from_sources(sources)
+    analysis = RecordingAnalysis.from_sources(sources)
     assert calls == list(sources)
     baseline = analysis.sites()
     filename = "qwen_client.py"

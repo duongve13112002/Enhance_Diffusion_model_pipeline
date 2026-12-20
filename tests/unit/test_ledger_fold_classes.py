@@ -7,6 +7,7 @@ the English prompts are labelled generated stand-ins, never live planner evidenc
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -373,16 +374,6 @@ def test_a_folded_fragment_must_match_its_reason() -> None:
 # --- A/E/C: structure, not words; the keyword is explicit at every caller. ---------------------
 
 
-# Decision 561 (C6): the callers that know the job kind pass it through; every other caller says
-# False in a literal. No caller passes a literal True.
-LITERAL_FALSE = {
-    ("prompt_enhancement.py", "ledger_from_planner_payload"),
-    ("vlm_diagnostic.py", "RequirementPlanningInvocation"),
-    ("generation_planning.py", "RequirementPlanningInvocation"),
-    # C11 split-repair splitter (63789d52): a generation job's planner call is never an edit.
-    ("generation_pipeline_runtime.py", "RequirementPlanningInvocation"),
-    ("merged_vlm_generation.py", "MergedStep"),
-}
 CALLEES = {
     "ledger_from_planner_payload",
     "bind_merged_plan",
@@ -391,7 +382,7 @@ CALLEES = {
 }
 
 
-def _edit_instruction_arguments() -> list[tuple[str, str, ast.expr]]:
+def _edit_instruction_arguments() -> list[tuple[str, str, str]]:
     found = []
     for path in sorted(SRC.rglob("*.py")):
         tree = ast.parse(path.read_text("utf-8"))
@@ -400,33 +391,43 @@ def _edit_instruction_arguments() -> list[tuple[str, str, ast.expr]]:
                 keywords = {k.arg: k.value for k in node.keywords}
                 assert "edit_instruction" in keywords, (path.name, node.lineno)
                 func_id = node.func.id  # type: ignore[attr-defined]
-                found.append((path.name, func_id, keywords["edit_instruction"]))
+                found.append(
+                    (
+                        path.relative_to(SRC).as_posix(),
+                        func_id,
+                        ast.unparse(keywords["edit_instruction"]),
+                    )
+                )
     return found
 
 
-def test_every_caller_passes_the_job_kind_through_or_a_literal_false() -> None:
-    seen = _edit_instruction_arguments()
-    assert len(seen) >= 11
-    passed: dict[tuple[str, str], list[str]] = {}
-    for name, callee, value in seen:
-        assert not (isinstance(value, ast.Constant) and value.value is True), (name, callee)
-        if isinstance(value, ast.Constant):
-            assert value.value is False and (name, callee) in LITERAL_FALSE, (name, callee)
-        else:
-            passed.setdefault((name, callee), []).append(ast.unparse(value))
-    flat = {(n, c): set(v) for (n, c), v in passed.items()}
-    expected = {
-        ("requirement_planner.py", "ledger_from_planner_payload"): {
-            "invocation.edit_instruction",
-            "edit_instruction",
-        },
-        ("merged_vlm_service.py", "bind_merged_plan"): {"step.edit_instruction"},
-        ("merged_vlm_edit.py", "MergedStep"): {"planning.edit_instruction"},
-        ("correction_production.py", "RequirementPlanningInvocation"): {"request.edit_instruction"},
-        ("reviewed_ledger.py", "ledger_from_planner_payload"): {"edit_selector_plan"},
-        ("vlm_diagnostic.py", "ledger_from_planner_payload"): {"invocation.edit_instruction"},
-    }
-    assert flat == expected
+def test_every_caller_derives_the_job_kind_from_typed_input_or_passes_false() -> None:
+    # Decision 561 (C6) keeps untyped callers false. E1c allows the two generation facades
+    # to derive edit intent from the admitted source. A new, removed or duplicate site fails.
+    assert Counter(_edit_instruction_arguments()) == Counter(
+        [
+            ("prompt_enhancement.py", "ledger_from_planner_payload", "False"),
+            ("vlm_diagnostic.py", "RequirementPlanningInvocation", "False"),
+            ("generation_pipeline_runtime.py", "RequirementPlanningInvocation", "False"),
+            ("generation_planning.py", "RequirementPlanningInvocation", "source_image is not None"),
+            ("merged_vlm_generation.py", "MergedStep", "source_image is not None"),
+            (
+                "requirement_planner.py",
+                "ledger_from_planner_payload",
+                "invocation.edit_instruction",
+            ),
+            ("requirement_planner.py", "ledger_from_planner_payload", "edit_instruction"),
+            ("merged_vlm_service.py", "bind_merged_plan", "step.edit_instruction"),
+            ("merged_vlm_edit.py", "MergedStep", "planning.edit_instruction"),
+            (
+                "correction_production.py",
+                "RequirementPlanningInvocation",
+                "request.edit_instruction",
+            ),
+            ("reviewed_ledger.py", "ledger_from_planner_payload", "edit_selector_plan"),
+            ("vlm_diagnostic.py", "ledger_from_planner_payload", "invocation.edit_instruction"),
+        ]
+    )
 
 
 def test_only_the_reconciliation_module_names_the_conflict_code() -> None:

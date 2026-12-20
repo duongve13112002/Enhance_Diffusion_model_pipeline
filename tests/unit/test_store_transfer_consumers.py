@@ -38,6 +38,7 @@ def test_each_editor_and_verifier_sink_rejects_replayed_transfer_bytes(role, sin
     binding = _reference_binding(BindingDecision.ACCEPTED)
     ref = SimpleNamespace(
         reference_id="ref1",
+        image=SimpleNamespace(descriptor=SimpleNamespace(sha256="a" * 64)),
         subject="hat",
         role=binding.reference_role,
         role_description="synthetic role",

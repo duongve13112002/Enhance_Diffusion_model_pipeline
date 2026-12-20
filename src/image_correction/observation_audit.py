@@ -2518,7 +2518,14 @@ def assemble_audit_plan(
             reasons.append("observation_unresolved")
         if any(index not in proposals for index in unsupported):
             reasons.append("edit_proposal_missing")
-        if any(index in proposals for index in unsupported):
+        # Placement already reports its specific refusal. Keep a generic code only
+        # for unresolved scopes that have no such diagnosis.
+        placement_diagnosed = placements is not None and bool(placements.review_reason_codes())
+        if any(
+            index in proposals
+            and (proposals[index].scope != "add_missing_object" or not placement_diagnosed)
+            for index in unsupported
+        ):
             reasons.append("edit_scope_or_placement_unsupported")
         for index in unsupported:
             if index in proposals and proposals[index].scope == "add_missing_object":

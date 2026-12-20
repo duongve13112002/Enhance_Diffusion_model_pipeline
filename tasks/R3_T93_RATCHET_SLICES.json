@@ -7419,7 +7419,6 @@
       ["tests/unit/test_ledger_fold_classes.py::DOG_ROWS",1,69,4,"856fcc19cd89611a0e1ee1895c18e591fd2b07bc41236b94da218dd5774bcafc","unchanged",2320],
       ["tests/unit/test_ledger_fold_classes.py::INDEPENDENT_EDIT",1,257,2,"7993e8d07893be2e14d3e0d744614cf694bee8f3e1d2287fbd6ba685012d4c15","unchanged",3108],
       ["tests/unit/test_ledger_fold_classes.py::KEPT_ENTITY",1,256,2,"e44232d3f5ba84c15b4991c3ef0c4a9d1a1d2a402a263ce66cb2f59819af4967","unchanged",3108],
-      ["tests/unit/test_ledger_fold_classes.py::LITERAL_FALSE",1,378,4,"dd573b3c0964f5415d788664e7259ca2e456ce84391c56df9bc0a39cac41bf55","unchanged",3108],
       ["tests/unit/test_ledger_fold_classes.py::SRC",1,54,1,"2f1ea760f12f31dc4a52b923ce4f8286dafc0be2dafdf04cceae6904b5cd30f5","unchanged",2321],
       ["tests/unit/test_ledger_fold_classes.py::TWO",1,121,1,"24577453a0ac223c9491f668b0690eddd479dfa41e037515772e2c6b020f9d62","unchanged",2322],
       ["tests/unit/test_ledger_fold_marker.py::ENTITIES",1,62,2,"d88e4e998ed71f7d332c37bd104a5924ac68bccd28143dcaf334b62948166fee","unchanged",2323],

@@ -59,9 +59,14 @@ UNRAISED = ("invalid_json", "overloaded", "setup_required", "transport_error")
 # Raisers outside ``qwen_client`` and whether their codes can reach the enhancer's
 # ``_failure_reason``. The cloud audit and concept clients are separate families: their errors are
 # read by the audit and concept stages, never by the prompt enhancer (the reader path wraps a
-# client failure in ``ModelTextReadingError`` first).
+# client failure in ``ModelTextReadingError`` first). The audit service also converts its own
+# image-attribution failures to ``AuditExecutionError`` at the audit boundary.
 REACHING_RAISERS = {"qwen_requirement_provider.py", "requirement_runtime.py"}
-NOT_REACHING_RAISERS = {"audit_provider_clients.py", "concept_provider_clients.py"}
+NOT_REACHING_RAISERS = {
+    "audit_provider_clients.py",
+    "audit_service.py",
+    "concept_provider_clients.py",
+}
 
 # SHA-256 of the sorted values of ``_LOCAL_MODEL_FAILURE_REASONS`` (row 88): before decision 707
 # (35 values, head 53c88409) and after it (38 values). Decision 707 adds the five model-answer
@@ -277,7 +282,16 @@ def test_an_input_the_unknown_tests_use_is_outside_the_export(code: str) -> None
     assert code not in QWEN_CLIENT_FAILURE_CODES
 
 
-@pytest.mark.parametrize("code", ["audit_cloud_not_allowed", "", "Deadline_Exceeded", "x" * 300])
+@pytest.mark.parametrize(
+    "code",
+    [
+        "audit_cloud_not_allowed",
+        "audit-image-attribution-mismatch",
+        "",
+        "Deadline_Exceeded",
+        "x" * 300,
+    ],
+)
 def test_a_code_outside_the_vocabulary_stays_unknown(code: str) -> None:
     assert PromptEnhancer._failure_reason(QwenClientError(code, "m")) == "refused_unknown"
 

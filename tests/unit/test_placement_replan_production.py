@@ -69,7 +69,7 @@ def runtime_for(value: AutomaticJob) -> Any:
         store=value.store,
         change_kind_ceiling=value.resolved.settings.policy.change_kind_ceiling,
         load_request_assets=lambda *_a, **_k: SimpleNamespace(
-            request=value.fx.proposal.parent_request
+            request=value.fx.proposal.parent_request, user_references=()
         ),
     )
 

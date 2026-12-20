@@ -481,7 +481,9 @@ async def test_current_and_reused_operation_failures_stop_before_audit(
     project_tmp: Path, reuse: bool
 ) -> None:
     gate_input = _gate_invocation(project_tmp)
-    request = gate_input.request.model_copy(update={"original_prompt": ATTR_02})
+    request = gate_input.request.model_copy(
+        update={"original_prompt": ATTR_02, "edit_job": "edit-v1"}
+    )
     gate_input = replace(
         gate_input,
         request=request,
@@ -492,7 +494,15 @@ async def test_current_and_reused_operation_failures_stop_before_audit(
     )
     auditor = ScriptedAuditor(mode="fail")
     if reuse:
-        ledger = _bind(ATTR_02, _jacket(), edit=False)
+        untyped_ledger = _bind(ATTR_02, _jacket(), edit=False)
+        with pytest.raises(ValueError, match="gate prior edit intent does not match"):
+            with_prior(gate_input, ledger=untyped_ledger)
+        # The stored document claims trust for an incomplete replacement. Keep the graph
+        # and stamp the typed wire marker so the gate must recheck the operation itself.
+        ledger = RequirementLedger.model_validate(
+            untyped_ledger.model_dump() | {"edit_job": request.edit_job}
+        )
+        assert ledger.coverage_verdict is CoverageVerdict.TRUSTED
         digest = ledger.sha256
         result = await coordinator(auditor).run(with_prior(gate_input, ledger=ledger))
         assert result.ledger_sha256 == digest == ledger.sha256
