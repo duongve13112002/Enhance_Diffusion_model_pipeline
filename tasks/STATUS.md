@@ -4,8 +4,11 @@ Current state only. Keep one short row per active, blocked or pending item ([cha
 
 ## Current state
 
+- **1030 (R-090, R-206, R-261)** [Planner evidence](../docs/note/R3-flux-ref-laptop.md#model-and-pipeline-diagnosis-1030). 32/1,000 text calls. At least one local action on 0/6 Qwen vs 5/6 Haiku generation plans, 0/6 vs 4/6 in edit mode. Lighting still blocked. No E2E inference from these counts.
+- **1033–1036 (R-261)** 30-case roster approved, 10 per flow. Haiku primary on laptop, 968 combined calls after 1030 for these jobs only. First 8 cases at 09:22 ICT, 6 FLUX outputs paired with ImageGen, 0 automatic passes. R03 stopped before editing. G02 planner response refused. 17 Haiku calls. See [live study](../docs/note/R3-flux-ref-laptop.md).
+
 - **R3 `IMPLEMENTING` (1024)** Codex leads delivery against R-261 through R-267. The [current plan](IMPLEMENTATION_PLAN.md#current-delivery-order-2026-12-19-decisions-10171024) and local S36 list supersede earlier schedules.
-- **CI** Private outside Actions (270). PM fixes and retries to green (259, 277, 1028). Windows and Ubuntu 50509269433 and main CPU 50513898370 passed. Guard fixes passed 50521032075 and main 50521285036. Both refs at `40932eaa` on Dec 20 at 01:08 ICT. [History](archive/STATUS-condensed-20261218.md#ci-and-role-migration-rows-closed-on-2026-12-20).
+- **CI** Private outside Actions (270). PM fixes and retries to green (259, 277, 1028). Both refs `a75d4cb6`. Windows + Ubuntu 50560553292 passed 18/18, main 50564912766 passed with one dispatch-only skip. Private verified Dec 20 at 09:18 ICT. [History](archive/STATUS-condensed-20261218.md#ci-and-role-migration-rows-closed-on-2026-12-20).
 - **Decision 1025 (R-090)** User confirmed matching legacy provider/model fields. Conflicting values and fallback remain refused.
 - **Workers and merge** Native Codex only for this work (1022, 1026, R-156). [Model and effort](PM_POLICY.md). PM acts on decidable steps (277). Merge/push after green branch CI and GPU batch (260). Second test slot only when free RAM and commit are each ≥ 12 GiB (715).
 - **Closed rounds 2026-12-13 to 2026-12-16** (integrated batch `8dd34b8c`, N4 laptop round `229bb6bc`, N5/N6 `ef9395e1`; decisions 962-987): [archived verbatim](archive/STATUS-condensed-20261218.md#original-current-state-rows-2026-12-13-through-2026-12-16).
