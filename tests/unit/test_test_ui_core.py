@@ -853,7 +853,7 @@ def test_oversized_edit_plan_keeps_the_bounded_marker_and_dispatch_availability(
     assert details is not None
     refs = details["references"]
     assert refs["edit_plan"]["truncated"] is True
-    assert refs["edit_plan"]["bytes"] > 65_536
+    assert refs["edit_plan"]["bytes"] == len(json.dumps(plan, ensure_ascii=True, allow_nan=False))
     assert refs["edit_dispatch"]["available"] is False
 
 
