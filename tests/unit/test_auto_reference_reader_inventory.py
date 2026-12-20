@@ -17,11 +17,17 @@ forgery stay outside the declared boundary (ATK-BYP-05).
 from __future__ import annotations
 
 import ast
-import copy
+import sys
 from collections import Counter
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
+from typing import NamedTuple
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 import image_correction
 
@@ -228,14 +234,6 @@ def _owner_walk(trees):
         yield from walk(tree, name)
 
 
-def call_sites(trees):
-    found: Counter[tuple[str, ...]] = Counter()
-    for node, filename, owner in _owner_walk(trees):
-        if isinstance(node, ast.Attribute) and node.attr in DOORS:
-            found[(filename, owner, node.attr)] += 1
-    return found
-
-
 def _called_name(node):
     if isinstance(node, ast.Call):
         func = node.func
@@ -243,36 +241,28 @@ def _called_name(node):
     return None
 
 
-def gate_sites(trees):
-    found: Counter[tuple[str, ...]] = Counter()
-    for node, filename, owner in _owner_walk(trees):
+_FileSites = tuple[Mapping[tuple[str, ...], int], ...]
+
+
+class _SiteCounts(NamedTuple):
+    doors: Counter[tuple[str, ...]]
+    gates: Counter[tuple[str, ...]]
+    seams: Counter[tuple[str, ...]]
+    producers: Counter[tuple[str, ...]]
+
+
+def _module_sites(filename: str, tree: ast.Module) -> _FileSites:
+    """Count all four package-wide allowlists in one owner-preserving walk."""
+    sites = _SiteCounts(Counter(), Counter(), Counter(), Counter())
+    for node, _filename, owner in _owner_walk({filename: tree}):
+        if isinstance(node, ast.Attribute) and node.attr in DOORS:
+            sites.doors[(filename, owner, node.attr)] += 1
         name = _called_name(node)
         if name in GATE_NAMES:
-            found[(filename, owner, name)] += 1
-    return found
-
-
-def thread_seams(trees):
-    found: Counter[tuple[str, ...]] = Counter()
-    for node, filename, owner in _owner_walk(trees):
-        if filename not in GATE_CONSUMER_MODULES:
-            continue
-        name = _called_name(node)
-        if name in THREAD_SEAMS:
-            found[(filename, owner, name)] += 1
-    return found
-
-
-def producer_references(trees):
-    """Every reference to a producer: name loads and stores, attributes and imports.
-
-    Counting references rather than calls makes ``export = _encode``, a default
-    argument, a decorator or ``from ... import _encode as other`` an inventory change
-    without resolving the alias chain.
-    """
-
-    found: Counter[tuple[str, ...]] = Counter()
-    for node, filename, owner in _owner_walk(trees):
+            sites.gates[(filename, owner, name)] += 1
+        if filename in GATE_CONSUMER_MODULES and name in THREAD_SEAMS:
+            sites.seams[(filename, owner, name)] += 1
+        # Producer references include names, attributes and imports, including aliases.
         if isinstance(node, ast.Name):
             names = [node.id]
         elif isinstance(node, ast.Attribute):
@@ -283,8 +273,17 @@ def producer_references(trees):
             continue
         for name in names:
             if name in PRODUCERS:
-                found[(filename, owner, name)] += 1
-    return found
+                sites.producers[(filename, owner, name)] += 1
+    # No reusable ASTs or writable counters are retained by the mutation-test snapshot.
+    return tuple(MappingProxyType(counts) for counts in sites)
+
+
+def _merge_file_sites(files: Iterable[_FileSites]) -> _SiteCounts:
+    merged = _SiteCounts(Counter(), Counter(), Counter(), Counter())
+    for file_sites in files:
+        for total, rows in zip(merged, file_sites, strict=True):
+            total.update(rows)
+    return merged
 
 
 def _release_class(trees):
@@ -324,17 +323,54 @@ def release_methods(trees):
     }
 
 
-def inventory(trees):
-    """Every structural allowlist of the release gate, compared as one value."""
-
+def _inventory_with_release(sites: _SiteCounts, access_tree: ast.Module):
+    access = {"auto_reference_access.py": access_tree}
     return (
-        call_sites(trees),
-        gate_sites(trees),
-        thread_seams(trees),
-        producer_references(trees),
-        release_buffer_access(trees),
-        release_methods(trees),
+        *sites,
+        release_buffer_access(access),
+        release_methods(access),
     )
+
+
+def inventory(trees: Mapping[str, ast.Module]):
+    """Fresh structural inventory, with no snapshot or cached test verdict."""
+    sites = _merge_file_sites(_module_sites(name, tree) for name, tree in trees.items())
+    return _inventory_with_release(sites, trees["auto_reference_access.py"])
+
+
+@dataclass(frozen=True)
+class _PackageAnalysis:
+    sources: Mapping[str, str]
+    file_sites: Mapping[str, _FileSites]
+
+    @classmethod
+    def from_sources(cls, sources: Mapping[str, str]) -> _PackageAnalysis:
+        frozen_sources = MappingProxyType(dict(sources))
+        file_sites = MappingProxyType(
+            {
+                name: _module_sites(name, ast.parse(source))
+                for name, source in frozen_sources.items()
+            }
+        )
+        return cls(frozen_sources, file_sites)
+
+    def fresh_tree(self, filename: str) -> ast.Module:
+        return ast.parse(self.sources[filename])
+
+    def sites(self, changes: Mapping[str, ast.Module] | None = None) -> _SiteCounts:
+        files = dict(self.file_sites)
+        if changes is not None:
+            # A changed file replaces its entire contribution, even if it contains no rows.
+            files.update({name: _module_sites(name, tree) for name, tree in changes.items()})
+        return _merge_file_sites(files.values())
+
+    def inventory(self, changes: Mapping[str, ast.Module] | None = None):
+        access_tree = (
+            changes["auto_reference_access.py"]
+            if changes is not None and "auto_reference_access.py" in changes
+            else self.fresh_tree("auto_reference_access.py")
+        )
+        return _inventory_with_release(self.sites(changes), access_tree)
 
 
 INVENTORY_EXPECTED = (
@@ -347,16 +383,26 @@ INVENTORY_EXPECTED = (
 )
 
 
-def package_trees():
+def package_sources() -> dict[str, str]:
+    assert image_correction.__file__ is not None
     root = Path(image_correction.__file__).parent
     return {
-        path.relative_to(root).as_posix(): ast.parse(path.read_text(encoding="utf-8"))
+        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
         for path in root.rglob("*.py")
     }
 
 
-def test_only_the_materializer_can_call_the_store_automatic_image_door():
-    assert call_sites(package_trees()) == EXPECTED
+def package_trees() -> dict[str, ast.Module]:
+    return {name: ast.parse(source) for name, source in package_sources().items()}
+
+
+@pytest.fixture(scope="module")
+def package_analysis() -> _PackageAnalysis:
+    return _PackageAnalysis.from_sources(package_sources())
+
+
+def test_only_the_materializer_can_call_the_store_automatic_image_door(package_analysis):
+    assert package_analysis.sites().doors == EXPECTED
 
 
 def test_recovery_reader_binds_only_the_four_submission_artifact_kinds():
@@ -409,38 +455,39 @@ def test_recovery_reader_binds_only_the_four_submission_artifact_kinds():
 
 
 @pytest.mark.parametrize("door", sorted(DOORS))
-def test_an_added_reader_or_alias_changes_the_exact_allowlist(door):
-    trees = package_trees()
-    trees["future_reader.py"] = ast.parse(f"def helper(store):\n    return store.{door}\n")
-    assert call_sites(trees) != EXPECTED
+def test_an_added_reader_or_alias_changes_the_exact_allowlist(door, package_analysis):
+    changed = {"future_reader.py": ast.parse(f"def helper(store):\n    return store.{door}\n")}
+    assert package_analysis.sites(changed).doors != EXPECTED
 
 
-def test_removing_the_only_image_door_is_detected():
-    trees = package_trees()
-    trees["auto_reference_access.py"] = ast.parse("")
-    assert call_sites(trees) != EXPECTED
+def test_removing_the_only_image_door_is_detected(package_analysis):
+    changed = {"auto_reference_access.py": ast.parse("")}
+    assert package_analysis.sites(changed).doors != EXPECTED
 
 
-def test_every_byte_return_and_transport_path_goes_through_the_release_gate():
-    trees = package_trees()
-    assert gate_sites(trees) == GATE_EXPECTED
-    assert thread_seams(trees) == EXPECTED_SEAMS
+def test_every_byte_return_and_transport_path_goes_through_the_release_gate(package_analysis):
+    sites = package_analysis.sites()
+    assert sites.gates == GATE_EXPECTED
+    assert sites.seams == EXPECTED_SEAMS
 
 
 @pytest.mark.parametrize("name", sorted(GATE_NAMES | THREAD_SEAMS))
-def test_an_added_gate_caller_or_thread_seam_changes_the_inventory(name):
-    trees = package_trees()
-    trees["qwen_client.py"] = ast.parse(
-        f"def helper(value):\n    return {name}(value)\n"
-        if name not in THREAD_SEAMS
-        else f"import asyncio\nasync def helper(value):\n    return asyncio.{name}(value)\n"
-    )
-    assert gate_sites(trees) != GATE_EXPECTED or thread_seams(trees) != EXPECTED_SEAMS
+def test_an_added_gate_caller_or_thread_seam_changes_the_inventory(name, package_analysis):
+    changed = {
+        "qwen_client.py": ast.parse(
+            f"def helper(value):\n    return {name}(value)\n"
+            if name not in THREAD_SEAMS
+            else f"import asyncio\nasync def helper(value):\n    return asyncio.{name}(value)\n"
+        )
+    }
+    sites = package_analysis.sites(changed)
+    assert sites.gates != GATE_EXPECTED or sites.seams != EXPECTED_SEAMS
 
 
 def test_release_recipe_exposes_no_byte_returning_method():
     """ATK-BYP-02: the wire recipe has no resolver; only the gate's private encoder reads."""
-    tree = package_trees()["auto_reference_access.py"]
+    path = Path(image_correction.__file__).with_name("auto_reference_access.py")
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
     methods = {
         node.name
@@ -462,7 +509,8 @@ def test_hand_off_computes_no_encoding_under_the_lock():
     Encodings happen in the release constructor; the locked section calls nothing but
     ``_check_release`` and never invokes a transport.
     """
-    release = _release_class(package_trees())
+    path = Path(image_correction.__file__).with_name("auto_reference_access.py")
+    release = _release_class({path.name: ast.parse(path.read_text(encoding="utf-8"))})
     section = next(
         node
         for node in release.body
@@ -500,15 +548,16 @@ def test_every_producer_reference_is_inventoried():
     assert inventory(package_trees()) == INVENTORY_EXPECTED
 
 
-def test_custody_module_cannot_call_the_automatic_reference_encoder():
-    trees = package_trees()
+def test_custody_module_cannot_call_the_automatic_reference_encoder(package_analysis):
     mutated = _with_added_source(
-        trees,
+        package_analysis,
         "qwen_process_custody.py",
         "from image_correction.auto_reference_access import _encode\n"
         "def release_recipe(recipe):\n    return _encode(recipe)\n",
     )
-    assert producer_references(mutated) - producer_references(trees) == Counter(
+    after = package_analysis.sites(mutated).producers
+    before = package_analysis.sites().producers
+    assert after - before == Counter(
         {
             ("qwen_process_custody.py", "<module>", "_encode"): 1,
             ("qwen_process_custody.py", "release_recipe", "_encode"): 1,
@@ -516,29 +565,25 @@ def test_custody_module_cannot_call_the_automatic_reference_encoder():
     )
 
 
-def _with_added_source(trees, filename, source):
-    mutated = dict(trees)
-    if filename in mutated:
-        mutated[filename] = copy.deepcopy(mutated[filename])
-        mutated[filename].body.extend(ast.parse(source).body)
+def _with_added_source(analysis: _PackageAnalysis, filename: str, source: str):
+    if filename in analysis.sources:
+        module = analysis.fresh_tree(filename)
+        module.body.extend(ast.parse(source).body)
     else:
-        mutated[filename] = ast.parse(source)
-    return mutated
+        module = ast.parse(source)
+    return {filename: module}
 
 
-def _with_release_method(trees, source):
-    mutated = dict(trees)
-    mutated["auto_reference_access.py"] = copy.deepcopy(trees["auto_reference_access.py"])
+def _with_release_method(analysis: _PackageAnalysis, source: str):
+    mutated = {"auto_reference_access.py": analysis.fresh_tree("auto_reference_access.py")}
     _release_class(mutated).body.extend(ast.parse(source).body)
     return mutated
 
 
-def _with_redirected_transport(trees):
+def _with_redirected_transport(analysis: _PackageAnalysis):
     """The Images transport invoked directly, bypassing the gate inside the consumer."""
 
-    mutated = dict(trees)
-    module = copy.deepcopy(trees["openai_images_editor.py"])
-    mutated["openai_images_editor.py"] = module
+    module = analysis.fresh_tree("openai_images_editor.py")
     replacement = ast.parse(
         "async def _invoke_transport(self, **kwargs):\n"
         "    return await self._transport.edit_image(**kwargs)\n"
@@ -551,7 +596,7 @@ def _with_redirected_transport(trees):
                     node.body[index] = replacement
                     replaced += 1
     assert replaced == 1
-    return mutated
+    return {"openai_images_editor.py": module}
 
 
 NEGATIVE_CONTROLS = {
@@ -620,9 +665,139 @@ NEGATIVE_CONTROLS = {
 
 
 @pytest.mark.parametrize("control", sorted(NEGATIVE_CONTROLS))
-def test_an_added_producer_reference_or_redirected_transport_changes_the_inventory(control):
-    trees = package_trees()
-    mutated = NEGATIVE_CONTROLS[control](trees)
-    assert inventory(mutated) != INVENTORY_EXPECTED, control
-    # The controls never touch the tracked source trees in place.
-    assert inventory(trees) == INVENTORY_EXPECTED
+def test_an_added_producer_reference_or_redirected_transport_changes_the_inventory(
+    control, package_analysis
+):
+    mutated = NEGATIVE_CONTROLS[control](package_analysis)
+    assert package_analysis.inventory(mutated) != INVENTORY_EXPECTED, control
+    # The controls never touch shared source or facts in place.
+    assert package_analysis.inventory() == INVENTORY_EXPECTED
+
+
+def _synthetic_sources() -> dict[str, str]:
+    return {
+        "auto_reference_access.py": (
+            "class _Release:\n    def hand_off(self):\n        return self._resolved\n"
+        ),
+        "qwen_client.py": "def work(value):\n    return _encode(value)\n",
+    }
+
+
+def _source_statements():
+    return st.lists(
+        st.sampled_from(
+            (
+                "from access import _encode as export",
+                "_encode = callback",
+                "alias = access._read",
+                "store._read_artifact_record",
+                "release_to_transport(value)",
+                "asyncio.create_task(value)",
+                "def outer():\n    def inner():\n        return _encode(_read())",
+                "async def inner():\n    return await service._read(value)",
+            )
+        ),
+        max_size=6,
+    )
+
+
+@given(
+    st.sampled_from(("qwen_client.py", "new_consumer.py")),
+    _source_statements(),
+    _source_statements(),
+)
+def test_snapshot_replacements_equal_fresh_inventory(filename, original, replacement):
+    sources = _synthetic_sources()
+    sources["qwen_client.py"] = "\n".join(original)
+    trees = {name: ast.parse(text) for name, text in sources.items()}
+    analysis = _PackageAnalysis.from_sources(sources)
+    baseline = inventory(trees)
+    assert analysis.inventory() == baseline
+
+    # Repeat a replacement after an empty replacement under the same key. A stale file-key cache,
+    # additive overlay or mutated baseline would disagree with a fresh inventory.
+    changed = {filename: ast.parse("\n".join(replacement))}
+    empty = {filename: ast.parse("")}
+    for edits in (changed, empty, changed):
+        assert analysis.inventory(edits) == inventory(trees | edits)
+    assert analysis.inventory() == baseline
+
+
+def test_combined_scan_retains_reference_multiplicity_and_nested_owners():
+    filename = "qwen_client.py"
+    tree = ast.parse(
+        "from access import _encode as export\n"
+        "def outer():\n"
+        "    def inner():\n"
+        "        return (access._encode(_encode(value)), store._read_artifact_record,\n"
+        "                asyncio.create_task(_read(value)))\n"
+    )
+    sites = _merge_file_sites([_module_sites(filename, tree)])
+    assert sites.doors == Counter({(filename, "inner", "_read_artifact_record"): 1})
+    assert sites.gates == Counter({(filename, "inner", "_read"): 1})
+    assert sites.seams == Counter({(filename, "inner", "create_task"): 1})
+    assert sites.producers == Counter(
+        {
+            (filename, "<module>", "_encode"): 1,
+            (filename, "inner", "_encode"): 2,
+            (filename, "inner", "_read"): 1,
+        }
+    )
+
+
+def test_snapshot_scans_only_replaced_files_and_has_no_shared_ast(monkeypatch):
+    sources = _synthetic_sources()
+    calls = []
+    scan = _module_sites
+
+    def record(filename, tree):
+        calls.append(filename)
+        return scan(filename, tree)
+
+    monkeypatch.setattr(sys.modules[__name__], "_module_sites", record)
+    analysis = _PackageAnalysis.from_sources(sources)
+    assert calls == list(sources)
+    baseline = analysis.sites()
+    filename = "qwen_client.py"
+
+    changed = analysis.fresh_tree(filename)
+    changed.body.clear()
+    assert analysis.sites({filename: changed}).producers != baseline.producers
+    assert ast.dump(analysis.fresh_tree(filename)) == ast.dump(ast.parse(sources[filename]))
+    assert analysis.sites({filename: analysis.fresh_tree(filename)}) == baseline
+    assert analysis.sites() == baseline
+    assert calls == [*sources, filename, filename]
+
+
+def test_access_overlays_recompute_release_specific_facts_in_either_order():
+    sources = _synthetic_sources()
+    trees = {name: ast.parse(text) for name, text in sources.items()}
+    analysis = _PackageAnalysis.from_sources(sources)
+    baseline = inventory(trees)
+    accessor = _with_release_method(analysis, "def owned(self):\n    return self._owned\n")
+    outside = _with_added_source(
+        analysis, "auto_reference_access.py", "def peek(release):\n    return release._resolved\n"
+    )
+    for edits in (accessor, outside, outside, accessor):
+        expected = inventory(trees | edits)
+        assert expected != baseline
+        assert analysis.inventory(edits) == expected
+        assert analysis.inventory() == baseline
+
+
+def test_fresh_package_inventory_detects_disk_changes(tmp_path, monkeypatch):
+    for name, source in _synthetic_sources().items():
+        (tmp_path / name).write_text(source, encoding="utf-8", newline="\n")
+    monkeypatch.setattr(image_correction, "__file__", str(tmp_path / "__init__.py"))
+    analysis = _PackageAnalysis.from_sources(package_sources())
+    baseline = analysis.inventory()
+    assert inventory(package_trees()) == baseline
+
+    added = tmp_path / "new_consumer.py"
+    added.write_text("from access import _encode\n", encoding="utf-8", newline="\n")
+    assert inventory(package_trees()) != baseline
+    added.unlink()
+    assert inventory(package_trees()) == baseline
+    (tmp_path / "qwen_client.py").write_text("", encoding="utf-8", newline="\n")
+    assert inventory(package_trees()) != baseline
+    assert analysis.inventory() == baseline

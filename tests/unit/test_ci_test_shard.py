@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
+from typing import Any, Literal
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+
+from scripts import ci_file_timing
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "ci_test_shard.py"
 
@@ -295,6 +299,8 @@ def test_cpu_ci_workflow_parses_and_satisfies_decision_982_invariants() -> None:
     assert '-n auto --durations=30 -m "not serial_lifecycle"' in run_script
     serial_line = next(line for line in run_script.splitlines() if "-m serial_lifecycle" in line)
     assert " -n " not in serial_line
+    assert "-p scripts.ci_file_timing" in serial_line
+    assert run_script.count("-p scripts.ci_file_timing") == 2
     assert "--total $env:CI_SHARD_TOTAL" in run_script
 
     cov_job = loaded["jobs"]["coverage"]
@@ -304,3 +310,147 @@ def test_cpu_ci_workflow_parses_and_satisfies_decision_982_invariants() -> None:
     assert "[int]$env:CI_SHARD_TOTAL" in cov_script
     assert "COVERAGE_CORE" not in text
     assert "actions/cache" not in text
+
+
+def _report(
+    nodeid: str, when: Literal["setup", "call", "teardown"], duration: float
+) -> pytest.TestReport:
+    return pytest.TestReport(
+        nodeid=nodeid,
+        location=("not_the_collected_test_file.py", 1, "test_case"),
+        keywords={},
+        outcome="passed",
+        longrepr=None,
+        when=when,
+        duration=duration,
+        sections=[("captured stdout", "synthetic report payload")],
+    )
+
+
+def _timing_rows(
+    timing: ci_file_timing._FileTiming, status: pytest.ExitCode
+) -> list[dict[str, Any]]:
+    lines: list[str] = []
+    terminal: Any = SimpleNamespace(write_line=lines.append)  # Terminal reporter double.
+    timing.pytest_terminal_summary(terminal, status)
+    assert all(line.startswith("CI_FILE_TIMING_V1 ") for line in lines)
+    assert all("synthetic report payload" not in line for line in lines)
+    assert all("synthetic parameter" not in line for line in lines)
+    return [json.loads(line.split(" ", 1)[1]) for line in lines]
+
+
+def test_file_timing_aggregates_controller_phases_and_collection_milestones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ticks = iter((1.0, 2.0, 3.0, 4.0, 6.0))
+    monkeypatch.setattr(ci_file_timing, "perf_counter", lambda: next(ticks))
+    timing = ci_file_timing._FileTiming("parallel")
+    timing.pytest_sessionstart()
+    first = "tests/unit/test_a.py::test_one[synthetic parameter]"
+    second = "tests/unit/test_a.py::test_two"
+    third = "tests/unit/test_b.py::test_three"
+    timing.pytest_xdist_node_collection_finished([first, second, third])
+    timing.pytest_xdist_node_collection_finished([first, second, third])
+    for row in (
+        _report(first, "setup", 0.1),
+        _report(second, "setup", 0.3),
+        _report(first, "call", 1.0),
+        _report(second, "call", 2.0),
+        _report(first, "teardown", 0.2),
+        _report(second, "teardown", 0.4),
+        _report(third, "setup", 0.5),
+        _report(third, "teardown", 0.6),
+    ):
+        timing.pytest_runtest_logreport(row)
+    first_file, second_file, summary = _timing_rows(timing, pytest.ExitCode.OK)
+    assert first_file == {
+        "kind": "file",
+        "phase": "parallel",
+        "file": "unit/test_a.py",
+        "timings": {
+            "setup": {"count": 2, "seconds": 0.4},
+            "call": {"count": 2, "seconds": 3.0},
+            "teardown": {"count": 2, "seconds": 0.6},
+        },
+    }
+    assert second_file["file"] == "unit/test_b.py"
+    assert second_file["timings"]["call"] == {"count": 0, "seconds": 0.0}
+    assert summary == {
+        "kind": "summary",
+        "phase": "parallel",
+        "exit_status": 0,
+        "file_count": 2,
+        "omitted_reports": 0,
+        "elapsed_to_summary_seconds": 4.0,
+        "collection_mode": "xdist_controller",
+        "collections": [
+            {"selected": 3, "controller_elapsed_seconds": 1.0},
+            {"selected": 3, "controller_elapsed_seconds": 2.0},
+        ],
+    }
+
+
+@given(st.text(max_size=40))
+def test_timing_file_path_ignores_arbitrary_parameter_text(parameter: str) -> None:
+    nodeid = f"tests/unit/test_a.py::test_one[{parameter}]"
+    assert ci_file_timing._relative_test_path(nodeid) == "unit/test_a.py"
+
+
+@pytest.mark.parametrize(
+    ("nodeid", "duration"),
+    [
+        ("tests/unit/../test_a.py::test_x", 1.0),
+        ("tests//unit/test_a.py::test_x", 1.0),
+        ("tests\\unit\\test_a.py::test_x", 1.0),
+        ("tests/unit/test_a.txt::test_x", 1.0),
+        ("/tests/unit/test_a.py::test_x", 1.0),
+        ("tests/unit/\ninvalid.py::test_x", 1.0),
+        ("tests/unit/test_a.py::test_x", float("nan")),
+        ("tests/unit/test_a.py::test_x", float("inf")),
+        ("tests/unit/test_a.py::test_x", -1.0),
+    ],
+)
+def test_file_timing_reports_invalid_rows_as_omitted(nodeid: str, duration: float) -> None:
+    timing = ci_file_timing._FileTiming("parallel")
+    timing.pytest_runtest_logreport(_report(nodeid, "call", duration))
+    [summary] = _timing_rows(timing, pytest.ExitCode.TESTS_FAILED)
+    assert summary["exit_status"] == 1
+    assert summary["file_count"] == 0
+    assert summary["omitted_reports"] == 1
+
+
+def test_file_timing_omits_duration_that_would_overflow_a_sum() -> None:
+    timing = ci_file_timing._FileTiming("parallel")
+    report = _report("tests/unit/test_a.py::test_x", "call", 1e308)
+    timing.pytest_runtest_logreport(report)
+    timing.pytest_runtest_logreport(report)
+    file, summary = _timing_rows(timing, pytest.ExitCode.OK)
+    assert file["timings"]["call"] == {"count": 1, "seconds": 1e308}
+    assert summary["omitted_reports"] == 1
+
+
+def test_file_timing_empty_local_serial_selection_reports_exit_five() -> None:
+    timing = ci_file_timing._FileTiming("serial")
+    session: Any = SimpleNamespace(items=[])  # Empty local collection double.
+    timing.pytest_collection_finish(session)
+    [summary] = _timing_rows(timing, pytest.ExitCode.NO_TESTS_COLLECTED)
+    assert summary["phase"] == "serial"
+    assert summary["collection_mode"] == "local"
+    assert summary["collections"][0]["selected"] == 0
+    assert summary["exit_status"] == 5
+
+
+def test_file_timing_registers_controller_only() -> None:
+    registrations: list[tuple[object, str]] = []
+    manager = SimpleNamespace(register=lambda plugin, name: registrations.append((plugin, name)))
+    worker: Any = SimpleNamespace(workerinput={}, pluginmanager=manager)
+    ci_file_timing.pytest_configure(worker)
+    assert registrations == []
+    controller: Any = SimpleNamespace(
+        pluginmanager=manager, getoption=lambda name: "not serial_lifecycle"
+    )
+    ci_file_timing.pytest_configure(controller)
+    [(plugin, name)] = registrations
+    assert isinstance(plugin, ci_file_timing._FileTiming)
+    assert plugin.phase == "parallel"
+    assert name == "ci-file-timing-controller"

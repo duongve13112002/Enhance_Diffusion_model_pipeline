@@ -1,5 +1,17 @@
 # CPU-Bounded Testing and GPU Smoke Plan
 
+## Measuring CPU CI (1038, R-267)
+
+Both phases of each shard load `-p scripts.ci_file_timing`. Filter the job log for
+`CI_FILE_TIMING_V1`. File rows sum setup, call and teardown durations from pytest reports.
+Parallel workers overlap. Use the job test-step duration for wall time, keep the operating
+systems separate and check the summary for omissions before estimating shard loads. The
+serial lifecycle phase still runs on the controller. No timing changes a test result.
+
+The automatic reference reader inventory reuses immutable per-file counts inside each
+pytest worker. A changed file is parsed again and replaces its original contribution
+before assertions run. Never reuse a mutable tree, a verdict or a previous run's cache.
+
 ## Plural support preview operator commands (decision 142)
 
 WP8 sequence: `plan`, `fork`, **`support-preview`**, inspect the frozen masks/envelope and author a v3 decision, `execute`, `candidate-review`. Preview issues decision requests after durable support exists; unforked/non-generation rows are skipped, with dynamically contiguous phase receipts. It debits no generation, starts no editor and integrity-checks reruns.
