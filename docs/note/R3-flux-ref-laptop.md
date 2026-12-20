@@ -31,4 +31,10 @@ The stored request included the reference-plan digest. Creating a gate invocatio
 
 The test UI reads the edit plan independently from the child correction's dispatch summary. Planned images are not proof of dispatch. A failed job without receipts must leave dispatch unavailable. This does not add a reference upload control to the UI.
 
-No second pipeline submission, new model call budget, L40S benchmark or per-image tuning. The laptop results do not certify R-261.
+## Authorized end-to-end recheck (1029)
+
+The user allowed one additional local submission after the fix. With the same source, ordered uploads and original prompt, the child reached planning. The original construction failure did not recur. The source verifier marked the roof unmet and the rest of the scene preserved. The local planner classified the roof request as global lighting or time. Global edits were disallowed. The recorded stop was `audit_plan_open_questions` (G01, `planning_requires_review`). The precise open question was not stored. Do not infer that the classification alone caused the stop.
+
+The job took 112.39 s from creation to terminal state. Planning took 75.36 s, source verification 17.48 s and correction admission and planning 19.28 s. Two uploads were planned and persisted. There was no confirmed editor dispatch, candidate or post-edit quality verdict. The output was the unchanged source labelled `not_met`. The diagnostic ImageGen comparison used the same caller instruction and three inputs outside the project pipeline. It changed the roof and also relit the whole scene. It was not a mask-matched test or a substitute for a pipeline result.
+
+Local evidence is under `runs/fluxref1019/20261220c`. No more submissions, per-image tuning or L40S benchmark in this trial. The laptop results do not certify R-261.

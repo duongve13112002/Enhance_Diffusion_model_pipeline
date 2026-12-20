@@ -10,7 +10,7 @@ R3 adds a standalone [DINO image embedding service](docs/note/N065-dino-service.
 
 [Automatic ADD placement](docs/note/R3-auto-add.md): in `review.mode: automatic` an ADD case is placed by a bounded VLM proposal (configured count cap, area/aspect ranges, zero protected overlap) and ends `completed_unverified` with a static offline review page; CPU/source evidence only.
 
-[FLUX.2 masked edits with two references](docs/note/R3-flux-ref-laptop.md) use an opt-in laptop overlay. The local probes show both reference influence and preservation errors. The only pipeline attempt stopped before editor dispatch. The handoff repair has CPU coverage.
+[FLUX.2 masked edits with two references](docs/note/R3-flux-ref-laptop.md) use an opt-in laptop overlay. The local probes show both reference influence and preservation errors. The repaired pipeline reached planning in a fresh local run. An unresolved audit stopped it before editor dispatch.
 
 FLUX.2 shared Generations and unmasked semantic/reference Edit are implemented as a CPU-tested candidate. Committed profiles explicitly disable both new operations pending GPU qualification. See [setup, protocol and ownership](docs/note/flux2-image-operations.md).
 

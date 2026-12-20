@@ -2,7 +2,7 @@
 
 ## Two-reference masked edits (1019, R-003, R-029, R-235, R-261, R-267)
 
-[Trial and setup](docs/note/R3-flux-ref-laptop.md). Retain the legacy projection in base profiles because they load and historical evidence binds their existing settings. The fragment selects v2 and increases the worker frame to admit the configured request envelope. Pass the retained prior into the gate constructor so the existing digest check always runs on complete inputs. Keep standalone factories callable with two arguments. Display the planned edit roster separately from observed child dispatch. No new grants or catalog retrieval. A second live job needs a new authorization.
+[Trial and setup](docs/note/R3-flux-ref-laptop.md). Retain the legacy projection in base profiles because they load and historical evidence binds their existing settings. The fragment selects v2 and increases the worker frame to admit the configured request envelope. Pass the retained prior into the gate constructor so the existing digest check always runs on complete inputs. Keep standalone factories callable with two arguments. Display the planned edit roster separately from observed child dispatch. No new grants or catalog retrieval. The user granted one additional local job in 1029. It reached planning but the audit required review.
 
 ## Independent VLM/LLM role bindings and removal of the former fallback paths (decision 1011, T1–T7, R-261, R-267)
 
