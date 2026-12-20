@@ -1,6 +1,6 @@
 # Reference editing and CI timing | 1037 | Step 0
 
-**Status** — User go 1038 at Dec 20 13:08 ICT for both implementation and the single evaluation below. A first. B runs independently where capacity permits. No change to server models or required CI policy. R-090, R-206, R-235, R-242, R-247, R-254, R-256, R-260, R-261, R-267.
+**Status** — Approved Dec 20 13:08 ICT. Implementation on main. Evaluation closed, partial outcome. A first. B runs independently where capacity permits. No change to server models or required CI policy. R-090, R-206, R-235, R-242, R-247, R-254, R-256, R-260, R-261, R-267.
 
 **Goal** — Demonstrate that a permitted reference influences the intended edit and that unsupported edits still stop safely. Reduce the duration of the same CI checks. Stop with a before/after report including unresolved causes. No language rules, case IDs in production, prompt-specific fixes, model tuning, new rental or L40S run. The current laptop VLM and diffusion models stay in place. Keep server model selection separate.
 
@@ -31,6 +31,10 @@ ICT (UTC+7), go received before Dec 20 at 14:00. These are estimates. Reforecast
 | Dec 21 16:00 | PM · A4. Laptop validation and HTML. | One approved pass, original/effective prompt, prepared vs sent vs received, raw vs delivered image and precise failure stage per request. Report all classes. No other queue item starts under this plan. |
 
 **Dec 20 checkpoint (ICT)** — A0 frozen at 13:11. B1/B2 built at 14:03, reviewed at 14:44. A2 built at 14:37 and A1 at 14:51. A3 and QA corrections passed delta review at 15:37, inventory checks at 15:40 and all mutation controls by 15:55. Integrated at 15:55. The evidence map separates observed actions from replay, with unknown historic choices labelled. The matched seven-test timing improved from 676.69 s to 139.34 s. No full CI or successful live edit can be inferred from these checks.
+
+**Delivery, Dec 20 ICT.** Initial dispatch 50606046251 exposed 35 distinct failing tests. Corrected and independently reviewed. [Manual rerun](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/50612401741) passed 18/18 by 18:05. Main ee10dc31 [automatic CI](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/50616698504) green and private visibility confirmed by 18:46. Active FLUX routes requalified by 19:06. GPU released at 20:51. [30-case outcomes and open causes](../docs/note/R3-flux-ref-laptop.md#laptop-outcomes-at-ee10dc31-dec-20-2026) at 20:54. A is partial. No direct edit reached FLUX.
+
+**B results.** Manual wall 2714 → 2650 s (−2.36%). Slowest Windows test step 2537 → 1729 s (−31.85%), Ubuntu 2456 → 2510 s (+2.20%). Only Windows reached the proposed 20%. Main wall 3118 → 2570 s includes a 553 s baseline queue, with longest Ubuntu test step 2533 → 2431 s. These single-run comparisons include other changes. Keep per-file measurements, coverage and serial checks. No new suite for timing.
 
 ## How to prove a cause
 

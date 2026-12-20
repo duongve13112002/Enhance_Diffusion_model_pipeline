@@ -8,6 +8,27 @@ The original laptop study at `a75d4cb6` produced 18 generation images with 18 ma
 
 For the [approved repeat](../../tasks/R3_REFERENCE_ROOT_CAUSES_1037.md), the ordinary generation endpoint uses the registered generation verifier stage even on an input edit. Its planner receives edit intent. Merged planning is off and does not inherit edit authorization. The older 1035 window remains closed.
 
+### Laptop outcomes at ee10dc31 (Dec 20, 2026)
+
+R-090, R-206, R-235, R-242, R-247, R-254, R-256, R-260, R-261. One submission per eligible stage. Local evidence in `runs/fluxref1019/1038/` includes `index.html`, portable `E2E-30.html`, and each stage's job, receipts, verified hashes, images and judgement. No retries. The pilot counts once. The 13 separate qualification outputs test the two active routes only. Eight unrelated composition checks remained unqualified or stale. No fallback.
+
+| Flow | Submitted | New FLUX images | Result |
+| --- | ---: | ---: | --- |
+| Generate only | 10 | 8 | 3 unmet, 5 unverified, 2 failed. Median 201.69 s among the eight with images. |
+| Edit a supplied image | 10 | 0 | 8 exact sources returned, 2 rejected for size before paid calls. Direct edit dispatch remains unproven. |
+| Generate then edit | 10 + 8 | 8 + 1 | 2 missing sources. Seven edits returned their source. X04 passed the edit only. Median source generation 67.94 s among eight outputs. X04 edit 113.21 s. |
+
+No complete automatic passes across 30 cases. All required stages must pass. These are job durations excluding service startup and the separate control. Generations fell from 18 to 16 of 20. The four early stops were invalid planner responses (two invalid fields, one target kind, one negative binding). All 16 executed prompts matched the submitted text. None of the four stops tests FLUX. Seven generations carried a count qualification cap. G05 shows two coffees and one cake despite an uncertain verdict.
+
+- **Exposure.** All 16 admitted edit planners saw the source alone. Ordered samples reached 24 audits and 13 verification calls across 12 edits, previously zero. The other four admitted edits stopped on planning or binding. 90 successful Haiku calls, zero API errors. Ledger estimate USD 0.1428178 under the USD 8 limit, separate from billing. Even counting the full 20 local concept slots bounds combined use at 110/200.
+- **Dispatch.** One of 18, previously zero of 19. X04 bound source `c47094b1`, silk `2b8565c8`, instruction `8a095034` and raw/delivered `30da22a5` (SHA-256 prefixes). The final verifier received source, candidate and reference in order. White became glossy purple. Both front buttons remained. The source already missed the requested three. Some light and background drift is visible. The instruction listed the scarf for both change and preservation. This proves transport and an actual edit. Color was explicit in the text, so the sample's independent effect is unknown.
+- **First stops.** Two size refusals, four planning or binding failures, five scope or attribute refusals, three addition or placement failures and three SAM misses. R05 and R07 show named preservation becoming negative targets. In R07 visible wheels were judged a violation. The generic scope code cannot establish this was the sole blocker. X02, X07 and X10 had non-English region descriptions and zero candidates, versus one for the English scarf. Different scenes prevent a causal language claim.
+- **Controls.** 17/17 outputs paired with ImageGen using the same effective instruction, and the same ordered inputs on X04. Sampling, geometry and native mask support differ. G01 showed four eggs versus five, G07 included prohibited motorbikes versus an empty street and G09 missed the clothing and hat details. These differences concern rendering. They cannot explain upstream stops.
+
+**Next discriminating test, proposed.** Freeze paired requests that differ only in preservation versus absence. Trace planner output through the action decision while holding observations fixed. Separately compare the same segmentation inputs with localized and canonical object descriptions. Test whether a safe original prompt can proceed when optional planning fails, preserving edit scope, mandatory samples and unverified status. No authorization to expand scope or repeat the live run.
+
+## Original qualification scope
+
 Decision 1019, R-003, R-029, R-235, R-261 and R-267. Use the [laptop overlay](../../configs/overlays/flux-ref-laptop.yaml) for local evaluation with the native mask endpoint. [N018](N018-editor-reference-limits-and-evidence.md) explains the distinction between model limits and measured support.
 
 ## Setup

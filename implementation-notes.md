@@ -4,7 +4,7 @@
 
 [Study and evidence](docs/note/R3-flux-ref-laptop.md#comparing-edits-across-the-same-requests-1038). Bind comparison authority to the selected verifier and the ordered sample identities, checked labels and target rows. Retain source-only diagnostics without forcing edits from them. Keep user references separate from retrieved identity obligations. A mask or placement requirement can still stop an edit. No plan-free or global substitute is authorized. The earlier gap spanned planning, prior dispatch and verification, so case-specific language rules would leave it open.
 
-[CPU timing](tests/CPU_GPU_TEST_PLAN.md#measuring-cpu-ci-1038-r-267). Seven matched local tests took 676.69 s before and 139.34 s after reusing immutable analysis. Partial slow-test history is biased, so retain the current shard assignment and collect per-file evidence separately on both platforms. The full-workflow comparison requires the scheduled CI.
+[CPU timing](tests/CPU_GPU_TEST_PLAN.md#measuring-cpu-ci-1038-r-267). Seven matched local tests took 676.69 s before and 139.34 s after reusing immutable analysis. Partial slow-test history is biased, so retain the current shard assignment and collect per-file evidence separately on both platforms. [CI outcome](tasks/R3_REFERENCE_ROOT_CAUSES_1037.md). Count a combined case as passed only if both stages pass. This avoids crediting X04 for an unmet source requirement.
 
 ## Two-reference masked edits (1019, R-003, R-029, R-235, R-261, R-267)
 
