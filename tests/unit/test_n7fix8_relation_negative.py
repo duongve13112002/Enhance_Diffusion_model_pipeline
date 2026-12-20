@@ -260,7 +260,7 @@ def test_the_new_clause_renders_only_where_the_structure_text_renders(
 
 def test_the_revisions_moved_with_the_prompt_bytes() -> None:
     assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V54"
-    assert PLANNER_RETAG_REPAIR_REVISION == "REQUIREMENT_LEDGER_RETAG_REPAIR_V57"
+    assert PLANNER_RETAG_REPAIR_REVISION == "REQUIREMENT_LEDGER_RETAG_REPAIR_V58"
     assert (
         _render("v15", edit=False, attempt=PlannerAttemptKind.NORMAL).prompt_revision
         == PLANNER_PROMPT_REVISION

@@ -4,6 +4,8 @@ Read the Rules digest before every task (section 9). Each line is a prevention r
 
 ## Rules digest
 
+- Status overrides lost proof. Test retained evidence through every overlay.
+
 ### Agents, process and review
 
 - Put recurring process rules into every `.claude/agents/*.md` definition (a brief rule does not stop a habit); definitions load at session start and aliases change silently: pin exact model IDs, verify before real work, never record an unverified model as the one that ran.

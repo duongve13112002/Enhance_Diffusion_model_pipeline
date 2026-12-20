@@ -109,6 +109,7 @@ def test_the_repair_and_base_templates_have_distinct_current_fingerprints() -> N
         contract._PLANNER_SCHEMA_TOKEN,
         contract._MERGED_PLAN_SCHEMA_PATH,
         contract._PLANNER_EDIT_OPERATION_TEXT,
+        contract._PLANNER_EDIT_PRESERVATION_TEXT,
         contract._PLANNER_V15_STRUCTURE_TEXT,
         contract._PLANNER_GENERATION_TEXT,
         contract._GENERATION_FLAGS_TEXT,
@@ -118,8 +119,8 @@ def test_the_repair_and_base_templates_have_distinct_current_fingerprints() -> N
     def digest(items: list[str]) -> str:
         return hashlib.sha256("\0".join(items).encode()).hexdigest()
 
-    # n7fix8: the planner structure text's relation-negative clause was replaced (V54).
-    current = "916045045244172d95591b73b41517f85ec7d40c666d6cca222a013b5ed67abc"
+    # The shared edit fragment teaches source-bound preservation.
+    current = "a0e72c1c150dba58b1410c93f7ff6ae966c596b7c2fe451fe72ece49a61e87ad"
     assert contract.MERGED_VLM_TEMPLATE_SHA256 == digest(parts) == current
     assert contract.MERGED_VLM_TEMPLATE_SHA256 != BASE_TEMPLATE_SHA256
     assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v26"

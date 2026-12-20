@@ -64,11 +64,13 @@ from image_correction.image_headers import read_encoded_image_header
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.language_fields import ledger_count_readings
 from image_correction.observation_audit import (
+    BOUND_CONSTRAINT_OBSERVE_REVISION,
     OBSERVATION_AUDIT_OBSERVE_REVISION,
     parse_observations,
     render_observation_prompt,
 )
 from image_correction.observation_verify import (
+    BOUND_CONSTRAINT_SYSTEM_TEXT,
     COUNT_SYSTEM_TEXT,
     SOURCE_COUNT_SYSTEM_TEXT,
     VERIFY_SYSTEM_TEXT,
@@ -1698,7 +1700,12 @@ def audit_stage(
     request = VlmStageRequest.build(
         stage_role="audit",
         stage_name=prompt.stage,
-        prompt_revision=OBSERVATION_AUDIT_OBSERVE_REVISION,
+        prompt_revision=(
+            BOUND_CONSTRAINT_OBSERVE_REVISION
+            if ledger.edit_job is not None
+            and any(item.negative_target == "predicate" for item in ledger.requirements)
+            else OBSERVATION_AUDIT_OBSERVE_REVISION
+        ),
         system_text=prompt.system_text,
         user_text=prompt.user_text,
         images=(source,),
@@ -1719,7 +1726,9 @@ def verification_requirements(ledger: RequirementLedger) -> tuple[tuple[str, str
     return tuple(
         (
             item.id,
-            negative_requirement_label(item.text, item.negative_target, item.depends_on, texts)
+            negative_requirement_label(
+                item.text, item.negative_target, item.depends_on, texts, compare_source=True
+            )
             if item.negative_target is not None
             else (
                 f"must NOT appear: {item.text}"
@@ -1777,7 +1786,19 @@ def verification_stage(
     sources = frozenset(
         index for index, (identifier, _) in enumerate(requirements) if identifier in count_sources
     )
-    schema = verification_schema(rows, goals, sources=sources)
+    bound_constraints = {
+        item.id: item.depends_on
+        for item in ledger.requirements
+        if item.negative_target == "predicate"
+    }
+    index_by_id = {identifier: index for index, (identifier, _) in enumerate(requirements)}
+    constraints = {
+        index_by_id[identifier]: tuple(index_by_id[participant] for participant in participants)
+        for identifier, participants in bound_constraints.items()
+    }
+    schema = verification_schema(
+        rows, goals, sources=sources, bound_constraints=frozenset(constraints)
+    )
     manifest = [
         {
             "order": order,
@@ -1797,14 +1818,18 @@ def verification_stage(
         image_manifest=manifest,
         schema=schema,
         sources=sources,
+        bound_constraints=constraints,
     )
     request = VlmStageRequest.build(
         stage_role="verification",
         stage_name="verify",
-        prompt_revision=edit_revision(rows, structural=False, sources=sources),
+        prompt_revision=edit_revision(
+            rows, structural=False, sources=sources, bound_constraints=bool(constraints)
+        ),
         system_text=VERIFY_SYSTEM_TEXT
         + ("\n\n" + COUNT_SYSTEM_TEXT if asks_count(rows, sources) else "")
-        + ("\n\n" + SOURCE_COUNT_SYSTEM_TEXT if asks_source(rows, sources) else ""),
+        + ("\n\n" + SOURCE_COUNT_SYSTEM_TEXT if asks_source(rows, sources) else "")
+        + ("\n\n" + BOUND_CONSTRAINT_SYSTEM_TEXT if constraints else ""),
         user_text=user_text,
         images=(source, candidate),
         response_schema=schema,
@@ -1832,6 +1857,7 @@ def verification_stage(
             count_entities=count_entities,
             count_readings=readings,
             count_sources=count_sources,
+            bound_constraints=bound_constraints,
         )
         return VerificationPayload.validate_payload(assembled, context=context)
 

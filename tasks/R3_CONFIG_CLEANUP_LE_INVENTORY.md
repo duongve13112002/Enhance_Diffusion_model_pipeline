@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1088** in 129 files. Classes: protocol-bound 806, artifact-bound 137, safety-bound 145.
+Total caps: **1089** in 129 files. Classes: protocol-bound 807, artifact-bound 137, safety-bound 145.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1073,40 +1073,41 @@ Total caps: **1088** in 129 files. Classes: protocol-bound 806, artifact-bound 1
 | 1052 | `visual_verifier.py` | `VerificationRequirementInput` | `count_text` | `max_length=4096` | - | protocol-bound | keep | R576 |
 | 1053 | `visual_verifier.py` | `VerificationRequirementInput` | `count_entities` | `max_length=4096` | - | protocol-bound | keep | R576 |
 | 1054 | `visual_verifier.py` | `VerificationRequirementInput` | `count_entities` | `max_length=512` | - | protocol-bound | keep | R577 |
-| 1055 | `visual_verifier.py` | `VerificationPreservationInput` | `text` | `max_length=4096` | - | protocol-bound | keep | R576 |
-| 1056 | `visual_verifier.py` | `VerificationReference` | `role_description` | `max_length=2048` | - | protocol-bound | keep | R567 |
-| 1057 | `visual_verifier.py` | `VisualVerificationRequest` | `references` | `max_length=64` | - | safety-bound | keep | R556 |
-| 1058 | `visual_verifier.py` | `GenerationVerificationRequest` | `references` | `max_length=64` | - | safety-bound | keep | R556 |
-| 1059 | `vlm_diagnostic.py` | `DiagnosticVerificationInput` | `candidate` | `max_length=512` | - | safety-bound | keep | R557 |
-| 1060 | `vlm_diagnostic.py` | `DiagnosticVerificationInput` | `preservation_goals` | `max_length=16` | - | safety-bound | keep | R558 |
-| 1061 | `vlm_diagnostic.py` | `DiagnosticVerificationInput` | `change_scope` | `max_length=16` | - | safety-bound | keep | R558 |
-| 1062 | `vlm_diagnostic.py` | `DiagnosticCase` | `source` | `max_length=512` | - | safety-bound | keep | R557 |
-| 1063 | `vlm_diagnostic.py` | `DiagnosticCase` | `prompt` | `max_length=MAX_CASE_PROMPT_CHARACTERS` | - | safety-bound | keep | R558 |
-| 1064 | `vlm_diagnostic.py` | `DiagnosticCaseFile` | `cases` | `max_length=MAX_DIAGNOSTIC_CASES` | - | safety-bound | keep | R558 |
-| 1065 | `wp8_contracts.py` | `<module>` | `RelativeArtifactPath` | `max_length=512` | - | safety-bound | keep | R557 |
-| 1066 | `wp8_contracts.py` | `RequirementVerdict` | `rationale` | `max_length=2048` | - | safety-bound | keep | R558 |
-| 1067 | `wp8_contracts.py` | `PreservationVerdict` | `rationale` | `max_length=2048` | - | safety-bound | keep | R558 |
-| 1068 | `wp8_contracts.py` | `ScoreRecord` | `requirement_verdicts` | `max_length=64` | - | safety-bound | keep | R558 |
-| 1069 | `wp8_contracts.py` | `ScoreRecord` | `preservation_verdicts` | `max_length=64` | - | safety-bound | keep | R558 |
-| 1070 | `wp8_contracts.py` | `ScoreRecord` | `rationale` | `max_length=4096` | - | safety-bound | keep | R558 |
-| 1071 | `wp8_evaluation.py` | `ProfileRecord` | `source_profile` | `max_length=512` | - | safety-bound | keep | R557 |
-| 1072 | `wp8_evaluation.py` | `ProfileRecord` | `development_actor_id` | `max_length=128` | - | protocol-bound | keep | R562 |
-| 1073 | `wp8_evaluation.py` | `UnitPlanRecord` | `missing_expectations` | `max_length=256` | - | safety-bound | keep | R566 |
-| 1074 | `wp8_evaluation.py` | `UnitPlanRecord` | `mismatched_expectations` | `max_length=256` | - | safety-bound | keep | R566 |
-| 1075 | `wp8_evaluation.py` | `ForkRecord` | `planner_model_id` | `max_length=128` | - | protocol-bound | keep | R562 |
-| 1076 | `wp8_evaluation.py` | `CandidateReviewFile` | `rationale` | `max_length=65536` | - | safety-bound | keep | R558 |
-| 1077 | `wp8_grounding.py` | `GroundingAnnotation` | `admissible_regions` | `max_length=16` | - | safety-bound | keep | R558 |
-| 1078 | `wp8_grounding.py` | `GroundingAnnotation` | `protected_boxes` | `max_length=MAX_ANNOTATION_BOXES` | - | safety-bound | keep | R558 |
-| 1079 | `wp8_grounding.py` | `GroundingAnnotation` | `kept_objects` | `max_length=MAX_ANNOTATION_BOXES` | - | safety-bound | keep | R558 |
-| 1080 | `wp8_grounding.py` | `VisualGroundingReview` | `rationale` | `max_length=2048` | - | safety-bound | keep | R558 |
-| 1081 | `wp8_report.py` | `AdjudicationRecord` | `rationale` | `max_length=4096` | - | safety-bound | keep | R558 |
-| 1082 | `mark_inventory.py` | `MarkInventoryCapability.inventory` | `parsed` | `max_bytes=self.max_response_bytes` | - | safety-bound | keep | R578 |
-| 1083 | `mark_inventory.py` | `MarkInventoryCapability.judge_candidate` | `states` | `max_bytes=self.max_response_bytes` | - | safety-bound | keep | R578 |
-| 1084 | `deterministic_composite.py` | `CompositeProvenance` | `sent_scale_x` | `1` | `gt=0` | protocol-bound | keep | R579 |
-| 1085 | `deterministic_composite.py` | `CompositeProvenance` | `sent_scale_y` | `1` | `gt=0` | protocol-bound | keep | R579 |
-| 1086 | `config.py` | `_pinned_role_overlay` | `replacement` | `max_bytes=MAX_CONFIG_BYTES` | - | safety-bound | keep | R580 |
-| 1087 | `audit_receipt.py` | `AuditImageCall` | `stage` | `max_length=64` | - | protocol-bound | keep | R581 |
-| 1088 | `audit_receipt.py` | `AuditImageCall` | `response_artifact_relative_path` | `max_length=2048` | - | safety-bound | keep | R582 |
+| 1055 | `visual_verifier.py` | `VerificationRequirementInput` | `predicate_participants` | `max_length=512` | - | protocol-bound | keep | R577 |
+| 1056 | `visual_verifier.py` | `VerificationPreservationInput` | `text` | `max_length=4096` | - | protocol-bound | keep | R576 |
+| 1057 | `visual_verifier.py` | `VerificationReference` | `role_description` | `max_length=2048` | - | protocol-bound | keep | R567 |
+| 1058 | `visual_verifier.py` | `VisualVerificationRequest` | `references` | `max_length=64` | - | safety-bound | keep | R556 |
+| 1059 | `visual_verifier.py` | `GenerationVerificationRequest` | `references` | `max_length=64` | - | safety-bound | keep | R556 |
+| 1060 | `vlm_diagnostic.py` | `DiagnosticVerificationInput` | `candidate` | `max_length=512` | - | safety-bound | keep | R557 |
+| 1061 | `vlm_diagnostic.py` | `DiagnosticVerificationInput` | `preservation_goals` | `max_length=16` | - | safety-bound | keep | R558 |
+| 1062 | `vlm_diagnostic.py` | `DiagnosticVerificationInput` | `change_scope` | `max_length=16` | - | safety-bound | keep | R558 |
+| 1063 | `vlm_diagnostic.py` | `DiagnosticCase` | `source` | `max_length=512` | - | safety-bound | keep | R557 |
+| 1064 | `vlm_diagnostic.py` | `DiagnosticCase` | `prompt` | `max_length=MAX_CASE_PROMPT_CHARACTERS` | - | safety-bound | keep | R558 |
+| 1065 | `vlm_diagnostic.py` | `DiagnosticCaseFile` | `cases` | `max_length=MAX_DIAGNOSTIC_CASES` | - | safety-bound | keep | R558 |
+| 1066 | `wp8_contracts.py` | `<module>` | `RelativeArtifactPath` | `max_length=512` | - | safety-bound | keep | R557 |
+| 1067 | `wp8_contracts.py` | `RequirementVerdict` | `rationale` | `max_length=2048` | - | safety-bound | keep | R558 |
+| 1068 | `wp8_contracts.py` | `PreservationVerdict` | `rationale` | `max_length=2048` | - | safety-bound | keep | R558 |
+| 1069 | `wp8_contracts.py` | `ScoreRecord` | `requirement_verdicts` | `max_length=64` | - | safety-bound | keep | R558 |
+| 1070 | `wp8_contracts.py` | `ScoreRecord` | `preservation_verdicts` | `max_length=64` | - | safety-bound | keep | R558 |
+| 1071 | `wp8_contracts.py` | `ScoreRecord` | `rationale` | `max_length=4096` | - | safety-bound | keep | R558 |
+| 1072 | `wp8_evaluation.py` | `ProfileRecord` | `source_profile` | `max_length=512` | - | safety-bound | keep | R557 |
+| 1073 | `wp8_evaluation.py` | `ProfileRecord` | `development_actor_id` | `max_length=128` | - | protocol-bound | keep | R562 |
+| 1074 | `wp8_evaluation.py` | `UnitPlanRecord` | `missing_expectations` | `max_length=256` | - | safety-bound | keep | R566 |
+| 1075 | `wp8_evaluation.py` | `UnitPlanRecord` | `mismatched_expectations` | `max_length=256` | - | safety-bound | keep | R566 |
+| 1076 | `wp8_evaluation.py` | `ForkRecord` | `planner_model_id` | `max_length=128` | - | protocol-bound | keep | R562 |
+| 1077 | `wp8_evaluation.py` | `CandidateReviewFile` | `rationale` | `max_length=65536` | - | safety-bound | keep | R558 |
+| 1078 | `wp8_grounding.py` | `GroundingAnnotation` | `admissible_regions` | `max_length=16` | - | safety-bound | keep | R558 |
+| 1079 | `wp8_grounding.py` | `GroundingAnnotation` | `protected_boxes` | `max_length=MAX_ANNOTATION_BOXES` | - | safety-bound | keep | R558 |
+| 1080 | `wp8_grounding.py` | `GroundingAnnotation` | `kept_objects` | `max_length=MAX_ANNOTATION_BOXES` | - | safety-bound | keep | R558 |
+| 1081 | `wp8_grounding.py` | `VisualGroundingReview` | `rationale` | `max_length=2048` | - | safety-bound | keep | R558 |
+| 1082 | `wp8_report.py` | `AdjudicationRecord` | `rationale` | `max_length=4096` | - | safety-bound | keep | R558 |
+| 1083 | `mark_inventory.py` | `MarkInventoryCapability.inventory` | `parsed` | `max_bytes=self.max_response_bytes` | - | safety-bound | keep | R578 |
+| 1084 | `mark_inventory.py` | `MarkInventoryCapability.judge_candidate` | `states` | `max_bytes=self.max_response_bytes` | - | safety-bound | keep | R578 |
+| 1085 | `deterministic_composite.py` | `CompositeProvenance` | `sent_scale_x` | `1` | `gt=0` | protocol-bound | keep | R579 |
+| 1086 | `deterministic_composite.py` | `CompositeProvenance` | `sent_scale_y` | `1` | `gt=0` | protocol-bound | keep | R579 |
+| 1087 | `config.py` | `_pinned_role_overlay` | `replacement` | `max_bytes=MAX_CONFIG_BYTES` | - | safety-bound | keep | R580 |
+| 1088 | `audit_receipt.py` | `AuditImageCall` | `stage` | `max_length=64` | - | protocol-bound | keep | R581 |
+| 1089 | `audit_receipt.py` | `AuditImageCall` | `response_artifact_relative_path` | `max_length=2048` | - | safety-bound | keep | R582 |
 
 ## Reasons
 
@@ -1688,7 +1689,7 @@ Total caps: **1088** in 129 files. Classes: protocol-bound 806, artifact-bound 1
 | R574 | safety-bound | 1 | Bounded read of a local artifact manifest before its shape check (MAX_MANIFEST_BYTES, the host tool's JSON file byte cap). |
 | R575 | protocol-bound | 1 | V06 verifier reply uncertainty text width (MAX_UNCERTAINTY_TEXT), shared by the reply schema and its parser. |
 | R576 | protocol-bound | 5 | Verifier request text carries plan text already bounded by the planner ledger width (MAX_LEDGER_TEXT 4,096). |
-| R577 | protocol-bound | 1 | Verifier request list of ledger items, within the planner ledger's 512-item domain (MAX_LEDGER_REQUIREMENTS). |
+| R577 | protocol-bound | 2 | Verifier request list of ledger items, within the planner ledger's 512-item domain (MAX_LEDGER_REQUIREMENTS). |
 | R578 | safety-bound | 2 | The mark-inventory reply reader receives the validated response budget of the capability (correction.source_marks.mark_inventory.max_response_bytes, required and at least 1 when enabled, no source ceiling), so an oversized reply is refused instead of parsed; the budget is a profile value, not a source constant. |
 | R579 | protocol-bound | 2 | Mathematical downscale/no-upscale invariant for sent_width/width and sent_height/height (le=1 allows a one-axis size_multiple snap while paired with expected == (self.width, self.height) refusal at deterministic_composite.py:1248). |
 | R580 | safety-bound | 1 | The migrated overlay remains subject to the shared configuration document parser byte integrity limit. |

@@ -640,6 +640,8 @@ class PlannerAttemptEvidence(LedgerModel):
     attempt: PlannerAttemptKind
     outcome: PlannerAttemptOutcome
     response_sha256: Sha256Digest | None = None
+    # Historical attempts carry no affirmative proof of a rejected reply's identity.
+    response_identity_verified: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     qwen_failure_code: PlannerQwenFailureCode | None = None
     schema_error_category: Literal["json_structure", "payload_validation"] | None = None
     schema_error_locations: tuple[str, ...] = Field(default=(), max_length=8)
@@ -784,6 +786,17 @@ class PlannerAttemptEvidence(LedgerModel):
             self.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
             and self.response_sha256 is not None
         )
+        if self.response_identity_verified and (
+            self.provider_id != PROVIDER_CLAUDE
+            or not received_response_failure
+            or self.schema_error_category != "payload_validation"
+            or self.qwen_failure_code is not None
+            or self.escalation_failure_code is not None
+            or self.provider_failure_detail is not None
+            or self.provider_refusal_stage is not None
+            or self.provider_refusal_code is not None
+        ):
+            raise ValueError("verified response identity requires a received Claude payload refusal")
         if (
             self.schema_error_category is not None
             and self.outcome is not PlannerAttemptOutcome.SCHEMA_FAILURE
@@ -1903,13 +1916,20 @@ def _strip_covered_swap_sources(
 
 
 def negative_requirement_label(
-    text: str, target: str | None, participants: Iterable[str], texts: Mapping[str, str]
+    text: str,
+    target: str | None,
+    participants: Iterable[str],
+    texts: Mapping[str, str],
+    *,
+    compare_source: bool = False,
 ) -> str:
-    """Name the bound absence and the separately required context in verifier data."""
+    """Name the bound scope and the separately required context in verifier data."""
     context = ", ".join(
         f"{identifier} ({texts[identifier]})" for identifier in participants if identifier != target
     )
     if target == "predicate":
+        if compare_source:
+            return f"{text} [Bound constraint. Required visible participants: {context}]"
         return f"{text} [Forbidden predicate. Required visible participants: {context}]"
     if target == "text":
         span = negative_display_span(text, 0, len(text))
@@ -1925,7 +1945,12 @@ def negative_requirement_label(
 
 
 def negative_requirement_plain_label(
-    text: str, target: str | None, participants: Iterable[str], texts: Mapping[str, str]
+    text: str,
+    target: str | None,
+    participants: Iterable[str],
+    texts: Mapping[str, str],
+    *,
+    observe_source: bool = False,
 ) -> str:
     """The same bound absence for a reader that never sees requirement ids (b1fix A3).
 
@@ -1937,6 +1962,8 @@ def negative_requirement_plain_label(
     context = "; ".join(texts[item] for item in participants if item != target)
     keep = f"; keep visible: {context}" if context else ""
     if target == "predicate":
+        if observe_source:
+            return f"{text} (bound constraint{keep})"
         return f"{text} (forbidden state or action{keep})"
     if target == "text":
         span = negative_display_span(text, 0, len(text))
@@ -2826,7 +2853,7 @@ def _negative_target_error(
         return "planner_negative_target_kind"
     if item.kind is not RequirementKind.NEGATIVE:
         return None if target == "none" else "planner_negative_target_kind"
-    if target == "none":
+    if target == "none" or (item.role == "preservation" and target != "predicate"):
         return "planner_negative_target_kind"
     if target == "predicate":
         if item.requested_edit or item.change_kind is ChangeKind.TEXT:

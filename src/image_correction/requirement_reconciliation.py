@@ -21,6 +21,7 @@ from image_correction.audit_plan import (
     RequirementKind,
     RequirementStatus,
 )
+from image_correction.change_kinds import ChangeKind
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.requirement_ledger import (
     CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
@@ -449,6 +450,19 @@ def reconcile_qwen_observations(
         {identifier: binding.status for identifier, binding in binding_by_id.items()},
         report.edit_requirement_ids,
     )
+    edit_ids = set(report.edit_requirement_ids)
+    consumed = {
+        item.negative_target
+        for item in ledger.requirements
+        if item.id in edit_ids and item.requested_edit
+    } | counted_removal_source_ids(
+        ((item.id, item.kind, item.depends_on) for item in ledger.requirements),
+        {
+            item.id
+            for item in ledger.requirements
+            if item.id in edit_ids and item.change_kind is ChangeKind.OBJECT_REMOVE
+        },
+    )
     for requirement_id in expected:
         requirement = requirement_by_id[requirement_id]
         binding = binding_by_id[requirement_id]
@@ -467,6 +481,17 @@ def reconcile_qwen_observations(
         }:
             reasons.append("observation_unresolved")
         if (
+            ledger.edit_job is not None
+            and requirement.negative_target == "predicate"
+            and any(
+                dependency in consumed
+                or binding_by_id[dependency].status is not RequirementStatus.SATISFIED
+                or binding_by_id[dependency].observation_type is not ObservationType.VISIBLE
+                for dependency in requirement.depends_on
+            )
+        ):
+            reasons.append("predicate_participant_missing")
+        if (
             binding.status is RequirementStatus.SATISFIED
             and requirement_id not in pending
             and any(
@@ -484,7 +509,6 @@ def reconcile_qwen_observations(
         for item in report.observations
         if item.status is RequirementStatus.VIOLATED
     }
-    edit_ids = set(report.edit_requirement_ids)
     if violated & predicate_only_participants(ledger):
         return _review(("predicate_participant_missing",), covered=expected, report=report)
     if violated:
@@ -595,6 +619,8 @@ def has_prompt_count_authority(ledger: RequirementLedger, plan: AuditPlan) -> bo
 def reconcile_audit_plan(
     ledger: RequirementLedger,
     plan: AuditPlan,
+    *,
+    reference_comparison: bool = False,
 ) -> ObservationReconciliation:
     """Project an AuditPlan into the restricted observation contract and reconcile it."""
 
@@ -664,12 +690,26 @@ def reconcile_audit_plan(
                 (entity_id,) = edit.target_entity_ids
                 entity = entities.get(entity_id)
                 region = regions.get(edit.region_ids[0])
+                # A compared source instance can have a short SAM concept. Its verbatim
+                # entity and the independently scoped source ROI remain mandatory.
+                localized = (
+                    reference_comparison
+                    and ledger.edit_job is not None
+                    and region is not None
+                    and entity is not None
+                    and entity.box_xyxy_norm == region.source_selector_box_xyxy_norm
+                    and region.selection is RegionSelection.ROI
+                    and region.source_selector_box_xyxy_norm is not None
+                    and region.source_selector_box_xyxy_norm == region.selector_box_xyxy_norm
+                    and region.source_selector_box_xyxy_norm != (0.0, 0.0, 1.0, 1.0)
+                    and not any(s.edit_carrier == identifier for s in ledger.source_selectors)
+                )
                 if (
                     entity is None
                     or entity.description != source_text
                     or region is None
                     or region.kind is not RegionKind.EXISTING
-                    or region.sam_text != source_text
+                    or (region.sam_text != source_text and not localized)
                     or region.target_entity_ids != (entity_id,)
                     or region.selection
                     not in {RegionSelection.ONE, RegionSelection.ALL, RegionSelection.ROI}

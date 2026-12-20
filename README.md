@@ -1,5 +1,7 @@
 # Generative Image Correction: Agent Handoff Repository
 
+For decision 1040, migrate full profiles with the [required generation setting](configs/README.md). See [plain-text admission and delivery labels](docs/generation-pipeline.md#original-text-after-planner-rejection-1040) and [source-bound reference edits](docs/generation-pipeline.md#editing-a-supplied-canvas-with-samples-1038). [The 30-case laptop results](docs/note/R3-flux-ref-laptop.md#laptop-outcomes-at-ee10dc31-dec-20-2026) predate this change.
+
 R3 adds a standalone `ocr-v1` [OCR service](docs/note/R3-ocr-readers.md) (Surya, PaddleOCR-VL, VLM reader) that runs readers as lease-owned worker subprocesses in their own venvs; CPU tests verified, the 8 GB live round was O4, Linux, H200 and multi-GPU are `not_run`.
 
 R3 adds a standalone [DINO image embedding service](docs/note/N065-dino-service.md), with configurable DINOv2/v3 artifacts, precision, topology and micro-batching. Attempt 1 is merged into the R3 batch branch with CPU/source evidence only; GPU qualification and evaluation are `not_run`; it does not select a quality winner or migrate N4 evidence.

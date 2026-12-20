@@ -2,6 +2,8 @@
 
 ## Current delivery order (2026-12-19, decisions 1017–1024)
 
+**Dec 20 (1040).** [Eligible diffusion dispatch](R3_DISPATCH_PLAN.md) (R-187, R-188, R-260, R-261). One conditional original-text dispatch, source-bound changes and review evidence. See [release status](STATUS.md). External enhancer integration remains future work (1039).
+
 **Dec 20 (1037–1038).** [Reference editing and CI timing](R3_REFERENCE_ROOT_CAUSES_1037.md) shipped through CI. Bounded evaluation closed. Dispatch remains the priority gap, especially with supplied images. See the [results and proposed tests](../docs/note/R3-flux-ref-laptop.md#laptop-outcomes-at-ee10dc31-dec-20-2026). Keep laptop models and acceptance requirements unchanged. 1011 and 1019 shipped. EN/VI labels, L40S kit, project audit and user-rented run remain separate. The PM owns deadlines and integration.
 
 Live plan (updated 2026-10-30). The approved Sprint 1-6 specifications, the R1 and R2 plans are archived verbatim in [archive/IMPLEMENTATION_PLAN_THROUGH_R2.md](archive/IMPLEMENTATION_PLAN_THROUGH_R2.md); the plan as it stood on 2026-10-09 (open-items table, delivery order) is in [archive/IMPLEMENTATION_PLAN-to-20261023.md](archive/IMPLEMENTATION_PLAN-to-20261023.md). Per-task plans live in the task files under `tasks/`. Status: [STATUS.md](STATUS.md); decisions: [DECISIONS_INDEX.md](DECISIONS_INDEX.md); requirements: [REQUIREMENTS.md](REQUIREMENTS.md). Rules for this file: CLAUDE.md section 3.

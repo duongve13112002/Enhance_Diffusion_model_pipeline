@@ -369,9 +369,11 @@ CAP_REFERENCE_NOT_ASSIGNABLE: Final = "reference_not_assignable"
 CAP_REFERENCES_NOT_VERIFIED: Final = "references_not_verified"
 CAP_ENHANCEMENT_TIMEOUT: Final = "enhancement_timeout"
 CAP_ENHANCEMENT_UNAVAILABLE: Final = "enhancement_unavailable"
-# Protocol-bound stage failure code of an unreachable planner (E3): the one planning failure
-# that degrades to a plain-prompt, unverified delivery instead of ending the job.
+# Protocol-bound reasons for planner-less, permanently unverified generation.
 PLANNER_UNAVAILABLE: Final = "planner_unavailable"
+PLANNER_PAYLOAD_REJECTED: Final = "planner_payload_rejected"
+# Evidence-bound record key, persisted with GENERATING before the single dispatch (decision 1040).
+_ORIGINAL_PROMPT_DISPATCH: Final = "original_prompt_dispatch"
 # Protocol-bound non-pass reason for the adopted source of a reference-guided edit.
 INPUT_REFERENCE_EDIT_UNVERIFIED: Final = "input_reference_edit_unverified"
 CAP_VERIFICATION_TIMEOUT: Final = "verification_timeout"
@@ -434,6 +436,13 @@ class StageFailureError(RuntimeError):
         # Payload-free diagnosis the stage wants kept with the failed job (for example the
         # planner attempt outcomes); stored under ``failure_evidence`` in the job record.
         self.evidence = dict(evidence) if evidence else None
+
+
+class PlannerPayloadRejectedError(StageFailureError):
+    """The configured planner's current authenticated response failed payload validation."""
+
+    def __init__(self, evidence: Mapping[str, Any]) -> None:
+        super().__init__(PLANNER_PAYLOAD_REJECTED, evidence)
 
 
 class StageReviewError(RuntimeError):
@@ -2275,6 +2284,8 @@ class _Run:
     resumes: int = 0
     # The hosted-call dispatch ledger (resume policy): written BEFORE a call is sent.
     cloud_calls: list[dict[str, Any]] = field(default_factory=list)
+    # Decision 1040: process-local observations. The durable preparation count is unknown.
+    original_prompt_transport_attempts: int | None = None
     # The verified bytes of ``submission.request_images()``, in that order; never converted.
     request_images: tuple[bytes, ...] = ()
     planning_source: PlannerImage | None = field(default=None, repr=False)
@@ -3744,6 +3755,10 @@ class GenerationPipelineService:
 
         record = run.record
         state = job.state
+        if _ORIGINAL_PROMPT_DISPATCH in record:
+            # The preceding process may already have sent the prompt. This path has no plan
+            # that can be safely resumed and may never redispatch or advance to verification.
+            raise ResumeRefusedError("resume_original_prompt_dispatch_interrupted")
         if state in {
             GenerationJobState.ACCEPTED,
             GenerationJobState.PLANNING,
@@ -4250,6 +4265,11 @@ class GenerationPipelineService:
             await self._flush_record(run)
             return
         if self._pending.get(run.job_id) is None:
+            if run.original_prompt_transport_attempts is not None:
+                run.record[_ORIGINAL_PROMPT_DISPATCH] = {
+                    "reason": PLANNER_PAYLOAD_REJECTED,
+                    "transport_attempts": run.original_prompt_transport_attempts,
+                }
             await self._finalize_incident(
                 run,
                 failure=failure,
@@ -4295,6 +4315,11 @@ class GenerationPipelineService:
             except _StageOverrunError:
                 # No ledger exists, so nothing can be generated or verified: failed (F1).
                 raise StageFailureError("planning_timeout") from None
+            except PlannerPayloadRejectedError as error:
+                if not settings.dispatch_original_on_planner_schema_rejection or not error.evidence:
+                    raise
+                run.record["failure_evidence"] = error.evidence
+                await self._generate_after_payload_rejection(run, limits)
             except StageFailureError as error:
                 if error.code != PLANNER_UNAVAILABLE:
                     raise
@@ -5310,32 +5335,92 @@ class GenerationPipelineService:
         run.record["output_size"] = plan.document
         run.output_geometry = plan.geometry
 
-    async def _generate_without_planner(self, run: _Run, limits: GeneratorLimits) -> NoReturn:
-        """E3, planner down: no ledger exists, so retrieval, enhancement and verification
-        cannot run. The job still generates from the plain prompt, with no reference, and ends
-        ``completed_unverified`` with the reason ``planner_unavailable`` (decision 375): an
-        image nobody verified is delivered labelled so, never passed. With no candidate the
-        generator's own failure ends the job (``failed``), as it does with a planner."""
+    async def _generate_after_payload_rejection(
+        self, run: _Run, limits: GeneratorLimits
+    ) -> NoReturn:
+        """Decision 1040: proceed only when the original text is independently admissible."""
+
+        submission = run.submission
+        if self._settings.likeness.block_named_persons:
+            raise StageFailureError(LIKENESS_UNVERIFIED_CODE)
+        if submission.request_images():
+            raise StageFailureError("request_images_need_planner")
+        if submission.enhanced_prompt is not None:
+            raise StageFailureError("caller_enhancement_needs_planner")
+        checker = self._text_checker
+        text_mode = submission.text_check
+        if text_mode is None and checker is not None and checker.can_attest:
+            text_mode = checker.settings.default_mode
+        if submission.expected_text is not None or text_mode in {"strict", "lenient"}:
+            raise StageFailureError("text_check_needs_planner")
+        request_images = self._settings.request_images
+        if request_images is not None and request_images.reference_as_canvas == "on":
+            raise StageFailureError("reference_canvas_needs_planner")
+
+        generator = self._settings.select_generator(submission.generator_id)[1]
+        if limits.cloud and (
+            not self._cloud_authorized or submission.requested.allow_cloud is not True
+        ):
+            raise StageFailureError("cloud_not_allowed")
+        calls = self._stages.plan_calls(submission.generator_id, run.n, submission.seed)
+        # One transport dispatch must carry the full request. A hosted batch makes one
+        # provider call per candidate and can retry internally under its own profile.
+        if (
+            len(calls) != 1
+            or calls[0].n != run.n
+            or (
+                isinstance(generator, GeminiGeneratorSettings)
+                and (calls[0].n != 1 or generator.max_transport_attempts != 1)
+            )
+        ):
+            raise StageFailureError("original_prompt_requires_single_dispatch")
+        await self._decide_output_size(run, (), None, {}, None)
+        run.record["original_prompt_sha256"] = _sha256_text(submission.prompt)
+        run.record[_ORIGINAL_PROMPT_DISPATCH] = {
+            "reason": PLANNER_PAYLOAD_REJECTED,
+            "transport_attempts": None,
+        }
+        run.original_prompt_transport_attempts = 0
+        await self._generate_without_planner(
+            run, limits, reason=PLANNER_PAYLOAD_REJECTED, one_call=calls[0]
+        )
+
+    async def _generate_without_planner(
+        self,
+        run: _Run,
+        limits: GeneratorLimits,
+        *,
+        reason: str = PLANNER_UNAVAILABLE,
+        one_call: GenerationCall | None = None,
+    ) -> NoReturn:
+        """Generate from the original text without a ledger and deliver any result unverified.
+
+        Decisions 375 and 1040 reuse this terminal path. The generator's own failure ends the
+        job when it produces no candidate. Retrieval, enhancement, verification and correction
+        require a ledger, so no later stage can lift the reason that capped this result.
+        """
 
         if run.submission.input_image is not None or run.submission.user_references:
             # Without a ledger the request's images cannot be edited, judged or described: a
             # plain text generation would silently drop what the user supplied.
             raise StageFailureError("request_images_need_planner")
         prompt = run.submission.prompt
-        run.caps.add(PLANNER_UNAVAILABLE)
-        run.record["retrieval"] = {"status": "skipped", "reason": PLANNER_UNAVAILABLE}
+        run.caps.add(reason)
+        run.record["retrieval"] = {"status": "skipped", "reason": reason}
         run.record["prompt"] = {
             "enhanced_prompt_sha256": None,
             "generator_prompt_sha256": _sha256_text(prompt),
             "send_references": False,
-            "lineage": {"reason": PLANNER_UNAVAILABLE},
-            # b1fix A4: the same opt-in text beside its digest as the planned path.
-            **prompt_text_record(prompt, None, self._settings.prompt_text_record),
+            "lineage": {"reason": reason},
         }
+        if one_call is None:
+            run.record["prompt"].update(
+                prompt_text_record(prompt, None, self._settings.prompt_text_record)
+            )
         await self._advance(run, GenerationJobState.GENERATING)
-        await self._generate(run, limits, prompt, ())
+        await self._generate(run, limits, prompt, (), one_call=one_call)
         run.record["caps"] = sorted(run.caps)
-        raise _UnverifiedError(PLANNER_UNAVAILABLE)
+        raise _UnverifiedError(reason)
 
     async def _count_reseed(
         self,
@@ -6037,6 +6122,7 @@ class GenerationPipelineService:
         resume: _ResumePoint | None = None,
         *,
         reseed: tuple[GenerationCall, ...] | None = None,
+        one_call: GenerationCall | None = None,
     ) -> tuple[list[int], str | None]:
         """Run the generator calls of one job in one heavy hold, keeping every candidate
         produced so far if the deadline hits. The same generator serves every call.
@@ -6051,16 +6137,21 @@ class GenerationPipelineService:
         resumed, and its outcome is returned for the round record. The first round's
         ``generation`` record and caps stay as they were, and a job deadline is re-raised
         with no cap so the caller keeps the verdicts it already has.
+
+        ``one_call`` is a pre-admitted, single original-prompt dispatch (decision 1040).
+        It uses the same output checks and deadlines and cannot retry.
         """
 
         stages = self._stages
         submission = run.submission
         admission = self._settings.admission
-        calls = (
-            stages.plan_calls(submission.generator_id, run.n, submission.seed)
-            if reseed is None
-            else reseed
-        )
+        calls: tuple[GenerationCall, ...]
+        if one_call is not None:
+            calls = (one_call,)
+        elif reseed is not None:
+            calls = reseed
+        else:
+            calls = stages.plan_calls(submission.generator_id, run.n, submission.seed)
         failed_seeds: list[int] = []
         last_failure: str | None = None
         if resume is not None and resume.entry == "generating":
@@ -6183,7 +6274,7 @@ class GenerationPipelineService:
 
         async def loop() -> None:
             width = _parallel_calls(self._settings, submission.generator_id)
-            if not limits.cloud and width > 1:
+            if one_call is None and not limits.cloud and width > 1:
                 await windowed(width)
                 return
             cloud_deadline = (
@@ -6204,7 +6295,13 @@ class GenerationPipelineService:
                     )
                     await self._save_progress(run, failed_seeds, last_failure)
                 chunk = await self._call_with_retry(
-                    run, call, prompt, references, admission, cloud_deadline=cloud_deadline
+                    run,
+                    call,
+                    prompt,
+                    references,
+                    admission,
+                    cloud_deadline=cloud_deadline,
+                    allow_retry=one_call is None,
                 )
                 await settle(call, chunk)
                 inflight.clear()
@@ -6271,6 +6368,7 @@ class GenerationPipelineService:
         admission: Any,
         *,
         cloud_deadline: float | None = None,
+        allow_retry: bool = True,
     ) -> GeneratedChunk | str:
         """One generator call; ``overloaded`` is retried a bounded number of times inside
         the stage deadline. Returns the failure code on a chunk failure (other chunks still
@@ -6282,6 +6380,12 @@ class GenerationPipelineService:
         payload = run.record.get("reference_payload")
 
         def dispatched(positions: tuple[int, ...]) -> None:
+            if run.original_prompt_transport_attempts is not None:
+                run.original_prompt_transport_attempts += 1
+                run.prompt_texts = PromptTexts(prompt, None)
+                run.record["prompt"].update(
+                    prompt_text_record(prompt, None, self._settings.prompt_text_record)
+                )
             if isinstance(payload, dict):
                 origins = tuple(run.reference_origins[position] for position in positions)
                 users = origins.count("user")
@@ -6293,7 +6397,8 @@ class GenerationPipelineService:
             if positions and "reference_send" in run.record:
                 run.record["reference_send"]["transmitted"] = True
 
-        for attempt in range(admission.generator_busy_retries + 1):
+        retries = admission.generator_busy_retries if allow_retry else 0
+        for attempt in range(retries + 1):
             await self._check_stage_admission(run)
             token = GENERATION_DISPATCH.set(dispatched)
             try:
@@ -6304,7 +6409,7 @@ class GenerationPipelineService:
             except GenerationError as error:
                 run.record.setdefault("generator_errors", []).append(error.code)
                 if error.code == "overloaded":
-                    if attempt < admission.generator_busy_retries:
+                    if attempt < retries:
                         await self._sleep(bounded_wait(admission.generator_busy_backoff_seconds))
                         continue
                     return "generator_busy"
@@ -7716,6 +7821,8 @@ class GenerationPipelineService:
         # The delivery rides along when the state survives: it is small and the job's image.
         if fallback_state is state and bound is not None:
             minimal["deliverable"] = bound
+        if _ORIGINAL_PROMPT_DISPATCH in update:
+            minimal[_ORIGINAL_PROMPT_DISPATCH] = update[_ORIGINAL_PROMPT_DISPATCH]
         smallest: dict[str, Any] = {"failure": PERSIST_FAILED, "persist_fallback": True}
         return [
             (state, reason, {**update, "deliverable": bound}, False),

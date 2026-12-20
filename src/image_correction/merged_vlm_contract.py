@@ -54,6 +54,7 @@ from image_correction.requirement_planner import (
     _GENERATION_SELECTORS_TEXT,
     _PLANNER_COUNT_NOUN_TEXT,
     _PLANNER_EDIT_OPERATION_TEXT,
+    _PLANNER_EDIT_PRESERVATION_TEXT,
     _PLANNER_FIELDS_TEXT,
     _PLANNER_GENERATION_TEXT,
     _PLANNER_RELATION_TEXT,
@@ -279,6 +280,7 @@ def _template_fingerprint(template_id: str, language_fields: bool) -> str:
         parts += (_PLANNER_FIELDS_TEXT, _PLANNER_COUNT_NOUN_TEXT, _PLANNER_RELATION_TEXT)
     parts += (
         _PLANNER_EDIT_OPERATION_TEXT,
+        _PLANNER_EDIT_PRESERVATION_TEXT,
         _PLANNER_V15_STRUCTURE_TEXT,
         _PLANNER_GENERATION_TEXT,
         _GENERATION_FLAGS_TEXT,

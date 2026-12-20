@@ -1572,6 +1572,7 @@ correction:
 # max_keyword_characters bounds the normalized open-vocabulary keyword (1..4096);
 # The VLM supplies intent across scripts; the gate validates structural query limits.
 generation_pipeline:
+  dispatch_original_on_planner_schema_rejection: true
   enabled: false
   host_class: local
   default_generator: qwen-image-2.1

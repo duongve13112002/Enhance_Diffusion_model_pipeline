@@ -22,7 +22,7 @@ from out_of_region_fixtures import (
     two_edit_plan,
 )
 from PIL import Image
-from test_support_assembly import SOURCE, _capabilities, _mask
+from test_support_assembly import SOURCE, _mask
 
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
@@ -176,7 +176,8 @@ def run(
             ),
         )
 
-    capability = _capabilities()
+    capability = request.capabilities
+    assert capability is not None
     route = CorrectionEditorRoute(
         verify_with_diagnostic_support=False,
         capabilities=capability,

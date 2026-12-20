@@ -1985,6 +1985,7 @@ knowledge:
 # limits, allowed_media_types). The knowledge service needs the generation_retrieval
 # principal key above.
 generation_pipeline:
+  dispatch_original_on_planner_schema_rejection: true
   enabled: false
   host_class: local
   default_generator: flux2-klein

@@ -9,6 +9,7 @@ from image_correction.audit_plan import (
     AuditPlan,
     EditOperation,
     EditOperationKind,
+    ObservationType,
     Requirement,
     RequirementKind,
     RequirementStatus,
@@ -62,6 +63,34 @@ def bound_requirement_ids(
     return tuple(identifier for identifier in requirement_ids if identifier not in excluded)
 
 
+def attribute_edit_subject_ids(plan: AuditPlan, edits: tuple[EditOperation, ...]) -> frozenset[str]:
+    """Return the exact observed subjects of approved, in-place attribute edits."""
+
+    by_id = {item.id: item for item in plan.requirements}
+    subjects: set[str] = set()
+    for edit in edits:
+        if (
+            edit.operation is not EditOperationKind.ATTRIBUTE
+            or edit.change_kind is not ChangeKind.ATTRIBUTE
+        ):
+            continue
+        for requirement_id in edit.requirement_ids:
+            requirement = by_id[requirement_id]
+            if (
+                requirement.kind is not RequirementKind.ATTRIBUTE
+                or len(requirement.depends_on) != 1
+            ):
+                continue
+            target = by_id[requirement.depends_on[0]]
+            if (
+                target.kind is RequirementKind.ENTITY
+                and target.status is RequirementStatus.SATISFIED
+                and target.observation_type is ObservationType.VISIBLE
+            ):
+                subjects.add(target.id)
+    return frozenset(subjects)
+
+
 def editor_requirements(
     plan: AuditPlan, edits: tuple[EditOperation, ...], *, withheld: Collection[str] = ()
 ) -> tuple[tuple[RequirementBinding, ...], frozenset[str]]:
@@ -99,21 +128,34 @@ def editor_requirements(
         if not bound_requirement_ids(edit.requirement_ids, excluded):
             raise ValueError("an editor edit binds no requirement after projection")
     bindings = []
+    attribute_subjects = attribute_edit_subject_ids(plan, edits)
     for item in plan.requirements:
         if item.id in excluded:
             continue
         removal = False
+        text = item.text
         if item.id in repair_ids:
+            if item.negative_target == "predicate":
+                raise ValueError("a bound constraint cannot authorize an editor repair")
             disposition = RequirementDisposition.REPAIR
             removal = _is_removal_requirement(item, edits_by_requirement.get(item.id, ()))
-        elif membership_change and item.kind is RequirementKind.NEGATIVE:
+        elif (
+            membership_change
+            and item.kind is RequirementKind.NEGATIVE
+            and item.negative_target != "predicate"
+        ):
             disposition = RequirementDisposition.CONSTRAINT
         else:
             disposition = RequirementDisposition.PROTECT
+            if item.id in attribute_subjects:
+                text = (
+                    f"Keep the same subject and placement: {item.text}. "
+                    "Preserve its other properties. Apply only the requested attribute change."
+                )
         bindings.append(
             RequirementBinding(
                 requirement_id=item.id,
-                text=item.text,
+                text=text,
                 disposition=disposition,
                 mandatory=True,
                 removal=removal,
@@ -173,3 +215,19 @@ def scope_preservation(
         if not ids or any(identifier not in excluded for identifier in ids):
             scoped.append(item)
     return tuple(scoped)
+
+
+def editor_preservation(
+    bindings: tuple[PreservationBinding, ...],
+    excluded: Collection[str],
+    plan: AuditPlan,
+    edits: tuple[EditOperation, ...],
+) -> tuple[PreservationBinding, ...]:
+    """Project keep goals, using the property-scoped instruction for an edited subject."""
+
+    subjects = attribute_edit_subject_ids(plan, edits)
+    return tuple(
+        item
+        for item in scope_preservation(bindings, excluded)
+        if not item.bound_requirement_ids or not subjects.issuperset(item.bound_requirement_ids)
+    )

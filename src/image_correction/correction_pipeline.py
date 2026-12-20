@@ -93,6 +93,7 @@ from image_correction.editor_placed_exterior import (
 from image_correction.editor_projection import (
     UnboundPreservationError,
     bound_requirement_ids,
+    editor_preservation,
     editor_requirements,
     membership_targets,
     preservation_bindings,
@@ -3023,7 +3024,9 @@ def _request_binding_problem(
             effective_plan, selected_edits, withheld=work.dropped_requirement_ids
         )
         all_preservation, preservation_by_text = preservation_bindings(kept_edits)
-        preservation = scope_preservation(all_preservation, excluded)
+        preservation = editor_preservation(
+            all_preservation, excluded, effective_plan, selected_edits
+        )
         if execution is not None:
             scope_preservation(preservation, execution.pending_requirement_ids)
     except UnboundPreservationError:
@@ -3051,8 +3054,10 @@ def _request_binding_problem(
     )
     if {item.region_id for item in request.regions} != selected_regions:
         return "edit_request_region_mismatch"
-    plan_requirements = {item.id: item.text for item in plan.requirements}
-    if any(plan_requirements[item.requirement_id] != item.text for item in request.requirements):
+    if any(
+        expected_requirements[item.requirement_id].text != item.text
+        for item in request.requirements
+    ):
         return "edit_request_requirement_text_mismatch"
     if any(expected_requirements[item.requirement_id] != item for item in request.requirements):
         return "edit_request_binding_mismatch"

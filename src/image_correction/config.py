@@ -11659,6 +11659,8 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     store: GenerationStoreSettings
     admission: GenerationAdmissionSettings
     roster_style: GenerationRosterStyleSettings
+    # Decision 1040: admit one original-prompt dispatch after an authenticated payload rejection.
+    dispatch_original_on_planner_schema_rejection: StrictBool
     # Decision 342: the optional named-person block (required; committed false).
     likeness: GenerationLikenessSettings
     # R3-GEN-REF-DOWNSCALE: how a reference reaches a self-hosted generator (required).

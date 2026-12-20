@@ -56,7 +56,8 @@ def test_the_audit_row_label_of_a_bound_negative_has_no_id_scaffold() -> None:
     """Labelled double: the ledger and the row carry only the fields the label reads."""
 
     ledger = SimpleNamespace(
-        requirements=[SimpleNamespace(id=key, text=value) for key, value in texts().items()]
+        requirements=[SimpleNamespace(id=key, text=value) for key, value in texts().items()],
+        edit_job=None,
     )
     item = SimpleNamespace(
         kind=RequirementKind.NEGATIVE,

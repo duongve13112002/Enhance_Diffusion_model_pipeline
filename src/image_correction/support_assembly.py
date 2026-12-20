@@ -75,10 +75,10 @@ from .editor_contracts import (
 from .editor_projection import (
     UnboundPreservationError,
     bound_requirement_ids,
+    editor_preservation,
     editor_requirements,
     membership_targets,
     preservation_bindings,
-    scope_preservation,
 )
 from .evaluation_replay import ReviewedPlanReplay
 from .image_headers import read_encoded_image_header
@@ -2333,7 +2333,9 @@ def _edit_request(
         )
     assert request.capabilities is not None
     requirements, excluded = editor_requirements(effective_plan, plan.edits, withheld=withheld)
-    preservation = scope_preservation(preservation, excluded)
+    # The editor gets the property-scoped subject instruction. The frozen plan still
+    # supplies the raw goal to final verification, where SOURCE and CANDIDATE are compared.
+    preservation = editor_preservation(preservation, excluded, effective_plan, plan.edits)
     retained_preservation = {item.preservation_id for item in preservation}
     regions = tuple(
         RegionBinding(

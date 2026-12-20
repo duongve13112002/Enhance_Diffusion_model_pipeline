@@ -73,11 +73,20 @@ COUNT_REVISIONS: frozenset[str] = frozenset(
         SOURCE_COUNT_VERIFY_REVISION,
         SOURCE_COUNT_STRUCTURAL_VERIFY_REVISION,
         GEN_COUNT_VERIFY_REVISION,
+        "OBSERVATION_VERIFY_V18",
+        "OBSERVATION_VERIFY_V19",
+        "OBSERVATION_VERIFY_V20",
+        "OBSERVATION_VERIFY_V21",
     }
 )
 # The revisions whose count items may carry a SOURCE count (relative readings, F4).
 SOURCE_REVISIONS: frozenset[str] = frozenset(
-    {SOURCE_COUNT_VERIFY_REVISION, SOURCE_COUNT_STRUCTURAL_VERIFY_REVISION}
+    {
+        SOURCE_COUNT_VERIFY_REVISION,
+        SOURCE_COUNT_STRUCTURAL_VERIFY_REVISION,
+        "OBSERVATION_VERIFY_V20",
+        "OBSERVATION_VERIFY_V21",
+    }
 )
 OTHER_KEY = "other"
 # V08 and later: every count is a plain integer and its typed status follows it (the number is the
@@ -124,6 +133,11 @@ _NEGATIVE_ANSWERS: dict[str, RequirementStatus] = {
     "no - forbidden item present": RequirementStatus.VIOLATED,
     "cannot tell - hidden or unclear": RequirementStatus.UNVERIFIABLE,
 }
+_BOUND_CONSTRAINT_ANSWERS = {
+    "yes - constraint respected": RequirementStatus.SATISFIED,
+    "no - constraint violated": RequirementStatus.VIOLATED,
+    "cannot tell - hidden or unclear": RequirementStatus.UNVERIFIABLE,
+}
 
 
 # T-PLACE-NA: offered only on a row whose ledger kind the profile lists, flagged or not, so the
@@ -131,13 +145,15 @@ _NEGATIVE_ANSWERS: dict[str, RequirementStatus] = {
 NOT_APPLICABLE_ANSWER = "not applicable - nothing an image can show"
 
 
-def _answers_for(kind: RequirementKind, offered: bool = False) -> Mapping[str, RequirementStatus]:
+def _answers_for(
+    kind: RequirementKind, offered: bool = False, *, bound_constraint: bool = False
+) -> Mapping[str, RequirementStatus]:
     if kind is RequirementKind.NEGATIVE:
         if offered:
             raise ObservationVerifyError(
                 "not_applicable is never offered on a negative row", "request_invalid"
             )
-        return _NEGATIVE_ANSWERS
+        return _BOUND_CONSTRAINT_ANSWERS if bound_constraint else _NEGATIVE_ANSWERS
     if offered:
         return {**_REQUIREMENT_ANSWERS, NOT_APPLICABLE_ANSWER: RequirementStatus.NOT_APPLICABLE}
     return _REQUIREMENT_ANSWERS
@@ -157,6 +173,14 @@ _NEGATIVE_SCOPE_TEXT = (
     "unclear, answer cannot tell for the negative and judge its positive row separately. "
     "Use the absent answer for a predicate only when its participants are visible and the "
     "forbidden state, action, property or relation is absent. Judge shared clauses per target. "
+)
+BOUND_CONSTRAINT_SYSTEM_TEXT = (
+    "For a row in bound_constraints, judge the exact clause about its listed participants. "
+    "If the clause requires preservation, compare the same subject in SOURCE and CANDIDATE, "
+    "including each named property. The subject must still be present. If the clause forbids "
+    "a state, action, property or relation, check that it is absent while the participants "
+    "remain visible. Use the constraint answers from the schema. If a participant is unclear "
+    "or cannot be matched across the required images, answer cannot tell."
 )
 
 VERIFY_SYSTEM_TEXT = (
@@ -312,6 +336,12 @@ EditRevision = Literal[
     "OBSERVATION_VERIFY_V13",
     "OBSERVATION_VERIFY_V14",
     "OBSERVATION_VERIFY_V15",
+    "OBSERVATION_VERIFY_V16",
+    "OBSERVATION_VERIFY_V17",
+    "OBSERVATION_VERIFY_V18",
+    "OBSERVATION_VERIFY_V19",
+    "OBSERVATION_VERIFY_V20",
+    "OBSERVATION_VERIFY_V21",
 ]
 GenerationRevision = Literal[
     "GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V03", "GEN_OBSERVATION_VERIFY_V04"
@@ -323,15 +353,22 @@ def edit_revision(
     *,
     structural: bool,
     sources: frozenset[int] = frozenset(),
+    bound_constraints: bool = False,
 ) -> EditRevision:
     """The protocol revision of one edit verification call."""
 
     if asks_source(requirements, sources):
+        if bound_constraints:
+            return "OBSERVATION_VERIFY_V21" if structural else "OBSERVATION_VERIFY_V20"
         return (
             SOURCE_COUNT_STRUCTURAL_VERIFY_REVISION if structural else SOURCE_COUNT_VERIFY_REVISION
         )
     if asks_count(requirements):
+        if bound_constraints:
+            return "OBSERVATION_VERIFY_V19" if structural else "OBSERVATION_VERIFY_V18"
         return COUNT_STRUCTURAL_VERIFY_REVISION if structural else COUNT_VERIFY_REVISION
+    if bound_constraints:
+        return "OBSERVATION_VERIFY_V17" if structural else "OBSERVATION_VERIFY_V16"
     return STRUCTURAL_VERIFY_REVISION if structural else OBSERVATION_VERIFY_REVISION
 
 
@@ -408,6 +445,7 @@ def verification_schema(
     generation: bool = False,
     sources: frozenset[int] = frozenset(),
     offered: frozenset[int] = frozenset(),
+    bound_constraints: frozenset[int] = frozenset(),
 ) -> dict[str, Any]:
     """Return the grammar-ready schema.
 
@@ -424,6 +462,19 @@ def verification_schema(
         )
     _check_sources(requirements, sources, generation=generation)
     _check_offered(requirements, offered, sources, generation=generation)
+    if bound_constraints and (
+        generation
+        or any(
+            type(index) is not int
+            or not 0 <= index < len(requirements)
+            or not requirements[index][1]
+            or requirements[index][2] is not RequirementKind.NEGATIVE
+            for index in bound_constraints
+        )
+    ):
+        raise ObservationVerifyError(
+            "a bound constraint belongs to an applicable negative edit row", "request_invalid"
+        )
     properties: dict[str, Any] = {}
     for index, (text, applicable, kind) in enumerate(requirements):
         if applicable and index in sources:
@@ -431,7 +482,10 @@ def verification_schema(
         elif applicable and kind is RequirementKind.COUNT:
             properties[_requirement_key(index)] = _count_item(text)
         elif applicable:
-            properties[_requirement_key(index)] = _item(text, _answers_for(kind, index in offered))
+            properties[_requirement_key(index)] = _item(
+                text,
+                _answers_for(kind, index in offered, bound_constraint=index in bound_constraints),
+            )
     for index, text in enumerate(preservation_goals):
         properties[_preservation_key(index)] = _item(
             _preservation_label(text), _PRESERVATION_ANSWERS
@@ -518,13 +572,17 @@ def render_verification_user_text(
     schema: Mapping[str, Any],
     require_global_structure: bool = False,
     sources: frozenset[int] = frozenset(),
+    bound_constraints: Mapping[int, tuple[int, ...]] | None = None,
 ) -> str:
     """Render the canonical user payload; the schema is also sent as the grammar."""
 
     blind = asks_count(requirements, sources)
     payload = {
         "protocol_revision": edit_revision(
-            requirements, structural=require_global_structure, sources=sources
+            requirements,
+            structural=require_global_structure,
+            sources=sources,
+            bound_constraints=bool(bound_constraints),
         ),
         # Decision 940: the request text states the number a count row is compared with, so a call
         # that asks one never carries it (each row's own shown text stays).
@@ -534,6 +592,18 @@ def render_verification_user_text(
             for index, (text, applicable, _kind) in enumerate(requirements)
             if applicable
         ],
+        **(
+            {
+                "bound_constraints": {
+                    _requirement_key(index): [
+                        _requirement_key(participant) for participant in participants
+                    ]
+                    for index, participants in bound_constraints.items()
+                }
+            }
+            if bound_constraints
+            else {}
+        ),
         "keep_from_source": [
             {"key": _preservation_key(index), "item": _preservation_label(text)}
             for index, text in enumerate(preservation_goals)
@@ -745,6 +815,7 @@ def assemble_verification_payload(
     count_source_references: Mapping[str, int] | None = None,
     offered_ids: frozenset[str] = frozenset(),
     placer_not_applicable_ids: frozenset[str] = frozenset(),
+    bound_constraints: Mapping[str, tuple[str, ...]] | None = None,
 ) -> dict[str, Any]:
     """Map one reply to the ``VerificationPayload`` wire shape.
 
@@ -794,12 +865,27 @@ def assemble_verification_payload(
         raise ObservationVerifyError(
             "a SAM source count names no relative COUNT requirement", "request_invalid"
         )
+    constraint_participants = dict(bound_constraints or {})
+    constraint_rows = frozenset(
+        index for index, row in enumerate(requirements) if row[0] in constraint_participants
+    )
+    known = {row[0] for row in requirements}
+    if len(constraint_rows) != len(constraint_participants) or any(
+        not participants
+        or len(set(participants)) != len(participants)
+        or not set(participants) <= known - constraint_participants.keys()
+        for participants in constraint_participants.values()
+    ):
+        raise ObservationVerifyError(
+            "a bound constraint has invalid participants", "request_invalid"
+        )
     schema = verification_schema(
         tuple((text, applicable, kind) for _, text, _, applicable, kind in requirements),
         tuple(text for _, text, _ in preservation_goals),
         generation=generation,
         sources=sources,
         offered=offered,
+        bound_constraints=constraint_rows,
     )
     count_texts = count_texts or {}
     count_entities = count_entities or {}
@@ -819,7 +905,7 @@ def assemble_verification_payload(
     uncertainties: list[str] = []
     blocking = False
     complete = True
-    for index, (requirement_id, text, mandatory, applicable, kind) in enumerate(requirements):
+    for index, (requirement_id, text, _, applicable, kind) in enumerate(requirements):
         if not applicable:
             checks.append(
                 {
@@ -864,7 +950,7 @@ def assemble_verification_payload(
                 payload,
                 _requirement_key(index),
                 text,
-                _answers_for(kind, index in offered),
+                _answers_for(kind, index in offered, bound_constraint=index in constraint_rows),
                 canonical_restatement=canonical_restatement,
             )
             if (
@@ -876,6 +962,23 @@ def assemble_verification_payload(
                 status = RequirementStatus.UNVERIFIABLE
         check.update(status=status.value, evidence=evidence)
         checks.append(check)
+    checks_by_id = {check["requirement_id"]: check for check in checks}
+    for requirement_id, participants in constraint_participants.items():
+        check = checks_by_id[requirement_id]
+        if check["status"] == RequirementStatus.SATISFIED.value and any(
+            checks_by_id[participant]["status"] != RequirementStatus.SATISFIED.value
+            for participant in participants
+        ):
+            check.update(
+                status=RequirementStatus.UNVERIFIABLE.value,
+                evidence="A bound constraint has no verified participant in CANDIDATE.",
+            )
+    for (requirement_id, _, mandatory, applicable, _), check in zip(
+        requirements, checks, strict=True
+    ):
+        if not applicable:
+            continue
+        status = RequirementStatus(check["status"])
         if status is not RequirementStatus.SATISFIED:
             complete = False
             if status is RequirementStatus.UNVERIFIABLE:

@@ -38,8 +38,8 @@ from image_correction.image_transfer import ImageTransferSettings
 from image_correction.observation_audit import (
     REFERENCE_AMBIGUOUS_ANSWER,
     REFERENCE_AMBIGUOUS_REASON,
-    REFERENCE_EDIT_REVISION,
-    REFERENCE_OBSERVE_REVISION,
+    REFERENCE_REGION_EDIT_REVISION,
+    REFERENCE_REGION_OBSERVE_REVISION,
     AttestedViolation,
     ObservationAuditError,
     assemble_audit_plan,
@@ -57,6 +57,7 @@ from image_correction.reference_dispatch import (
 )
 from image_correction.region_replan import RegionHint
 from image_correction.requirement_ledger import LedgerStatus
+from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.user_supplied_references import (
     USER_REFERENCE_CLOUD_DIGESTS_KEY,
     USER_REFERENCES_CLOUD_NOT_ALLOWED,
@@ -188,7 +189,11 @@ def _comparison_invocation(
 def _replies(invoked: AuditInvocation, *, ambiguous: bool = False) -> list[str]:
     ledger = invoked.trusted_requirement_ledger
     assert ledger is not None
-    schema = observation_schema(ledger, not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS)
+    schema = observation_schema(
+        ledger,
+        not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
+        reference_comparison=bool(invoked.comparison_references),
+    )
     attr_index = next(
         i for i, item in enumerate(ledger.requirements) if item.kind is RequirementKind.ATTRIBUTE
     )
@@ -213,11 +218,20 @@ def _replies(invoked: AuditInvocation, *, ambiguous: bool = False) -> list[str]:
                 else "yes - clearly shown"
             ),
         }
+        if "source_selection" in schema["properties"][f"r{i}"]["properties"]:
+            observations[f"r{i}"].update(
+                source_selection="one",
+                source_concept="fox coat",
+                source_selector_box_xyxy_norm=[0.1, 0.2, 0.6, 0.7],
+            )
     if ambiguous:
         return [json.dumps(observations)]
-    offer = edit_schema(ledger, (attr_index,), invoked.request.policy)["properties"][
-        f"r{attr_index}"
-    ]
+    offer = edit_schema(
+        ledger,
+        (attr_index,),
+        invoked.request.policy,
+        reference_comparison=bool(invoked.comparison_references),
+    )["properties"][f"r{attr_index}"]
     fields = offer["properties"]
     proposal = {
         "requirement": fields["requirement"]["const"],
@@ -227,6 +241,9 @@ def _replies(invoked: AuditInvocation, *, ambiguous: bool = False) -> list[str]:
     }
     if "selection" in fields:
         proposal["selection"] = "one"
+    if "source_concept" in fields:
+        proposal["source_concept"] = "fox coat"
+        proposal["source_selector_box_xyxy_norm"] = [0.1, 0.2, 0.6, 0.7]
     if "target_requirement_id" in fields:
         proposal["target_requirement_id"] = fields["target_requirement_id"]["const"]
     return [json.dumps(observations), json.dumps({f"r{attr_index}": proposal})]
@@ -301,10 +318,13 @@ def test_real_audit_adapters_send_ordered_user_samples_and_bind_actual_transfer(
         assert tuple(row.transfer_sha256 for row in attribution) == tuple(
             hashlib.sha256(data).hexdigest() for data in sent
         )
-    assert REFERENCE_EDIT_REVISION in execution.prompt.user_text
+    assert REFERENCE_REGION_EDIT_REVISION in execution.prompt.user_text
+    (region,) = execution.plan.regions
+    assert region.sam_text == "fox coat"
+    assert region.source_selector_box_xyxy_norm == (0.1, 0.2, 0.6, 0.7)
     assert "exclusively in SOURCE" in execution.prompt.system_text
     wire = json.dumps(calls[0], default=str)
-    assert REFERENCE_OBSERVE_REVISION in wire
+    assert REFERENCE_REGION_OBSERVE_REVISION in wire
 
 
 def test_changing_only_an_authorized_sample_changes_the_actual_comparison_identity(
@@ -436,10 +456,15 @@ def test_ambiguous_reference_role_does_not_create_an_edit_or_noop(project_tmp: P
     assert REFERENCE_AMBIGUOUS_REASON in execution.review_reason_codes
     ledger = invoked.trusted_requirement_ledger
     assert ledger is not None
+    # Isolate the sample-only answer from the sample-only source geometry.
+    rows = json.loads(_replies(invoked, ambiguous=True)[0])
+    for item in rows.values():
+        for field in ("source_concept", "source_selection", "source_selector_box_xyxy_norm"):
+            item.pop(field, None)
     with pytest.raises(ObservationAuditError, match="verdict is not allowed"):
         parse_observations(
             ledger,
-            json.loads(_replies(invoked, ambiguous=True)[0]),
+            rows,
             not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
         )
 
@@ -740,6 +765,33 @@ def test_cancellation_between_comparison_calls_spends_no_second_call(project_tmp
     assert len(cloud.sdk_calls()) == len(cloud.ledger_rows()) == 1
 
 
+@pytest.mark.parametrize("field", ["source_concept", "source_selector_box_xyxy_norm", "selection"])
+def test_region_replan_cannot_redirect_the_observed_target(project_tmp: Path, field: str) -> None:
+    invoked = _with_samples(project_tmp, _comparison_invocation(project_tmp))
+    replies = _replies(invoked)
+    changed = json.loads(replies[-1])
+    (row,) = changed.values()
+    if field == "selection":
+        row.update(selection="all", source_concept="", source_selector_box_xyxy_norm=[])
+    elif field == "source_concept":
+        row[field] = "lamp"
+    else:
+        row[field] = [0.6, 0.7, 0.9, 1]
+    transport = ScriptedTransport([*replies, json.dumps(changed)])
+    service = _service(project_tmp, transport, "observation_first_v1")
+    first = service.audit(invoked)
+    assert first.observation is not None and first.plan.edits
+    result = service.replan_region(
+        invoked,
+        verdicts=first.observation,
+        hint=RegionHint(box_percent_xyxy=(10, 20, 60, 70), avoid_targets=("tree",)),
+        attempt=1,
+        timeout_seconds=30.0,
+    )
+    assert not result.plan.edits and result.plan.recommendation is Recommendation.REVIEW
+    assert "attribute_grounding_mismatch" in result.review_reason_codes
+
+
 def test_region_replan_comparison_reuses_exact_sample_roster(project_tmp: Path) -> None:
     invoked = _with_samples(project_tmp, _comparison_invocation(project_tmp))
     replies = _replies(invoked)
@@ -972,6 +1024,20 @@ async def test_production_prior_reference_plan_and_gate_bind_the_same_audit_imag
         assert outcome.status is PreEditorStatus.AWAITING_REVIEW, outcome.reason_codes
         assert outcome.review_bundle is not None
         assert outcome.review_bundle.edit_reference_plan == plan
+        grounded = outcome.review_bundle.audit_plan
+        assert grounded.regions[0].sam_text == "fox coat"
+        assert grounded.entities[0].description == "fox"
+        assert not reconcile_audit_plan(ledger, grounded).edit_authorized
+        assert reconcile_audit_plan(ledger, grounded, reference_comparison=True).edit_authorized
+        region = grounded.regions[0]
+        for invalid in (
+            region.model_copy(update={"source_selector_box_xyxy_norm": None}),
+            region.model_copy(update={"selector_box_xyxy_norm": (0.0, 0.0, 1.0, 1.0)}),
+        ):
+            changed = grounded.model_copy(update={"regions": (invalid,)})
+            assert not reconcile_audit_plan(
+                ledger, changed, reference_comparison=True
+            ).edit_authorized
         assert "green color" in outcome.review_bundle.audit_plan.edits[0].change_instruction
         bind_user_reference_audit(
             outcome.review_bundle.qwen_live_receipt,

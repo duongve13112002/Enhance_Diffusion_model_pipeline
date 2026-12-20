@@ -1,5 +1,11 @@
 # FLUX.2 Klein masked edits with two references
 
+## What the offline changes address (1040)
+
+The [laptop outcomes](#laptop-outcomes-at-ee10dc31-dec-20-2026) remain the last live measurement. G02, G03, X01 generation and X09 generation stopped before FLUX. The planner response failed schema validation. Its selected provider, model and response digest matched the historical evidence, but those records cannot retroactively issue the new call-specific proof. No extra successes are counted.
+
+R05 and R07 motivated separating preserved participants from absent objects. X02, X07 and X10 motivated separating the user's target text from the segmentation query. X04 demonstrated an actual transfer but also included a contradictory keep instruction for the requested change. CPU fixtures exercise new objects, two planner revisions, changed participants, contradictory proposals, a different valid box and swapped roles. [Evidence and limits](../../tasks/R3_DISPATCH_PLAN.md) cover only the tested paths. The effect on real segmentation, planner interpretation, image quality and latency is unknown. Requalify changed model-facing scopes before any separately authorized live evaluation.
+
 ## Comparing edits across the same requests (1038)
 
 The original laptop study at `a75d4cb6` produced 18 generation images with 18 matched controls. None of 19 submitted edits reached the editor. Seventeen returned the source, two exceeded its size limit and one further edit had no generated source. Across 93 successful calls the planner received no images and the auditor received only the source. No receipt included a sample digest. This evidence isolates a missing input and leaves the effect on editor quality unknown.

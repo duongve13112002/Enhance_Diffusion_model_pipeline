@@ -118,6 +118,7 @@ from image_correction.generation_pipeline import (
     GenerationPipelineService,
     GeneratorCallError,
     GeneratorLimits,
+    PlannerPayloadRejectedError,
     PlanOutcome,
     PromptOutcome,
     ResolvedSubmission,
@@ -128,6 +129,7 @@ from image_correction.generation_pipeline import (
 )
 from image_correction.generation_planning import (
     GenerationPlanningError,
+    authenticated_payload_rejection,
     is_trusted_generation_ledger,
     plan_generation_prompt,
     planner_evidence,
@@ -840,6 +842,23 @@ class ProductionGenerationStages:
             raise StageFailureError(PLANNER_UNAVAILABLE) from None
         except ValueError:
             raise StageFailureError("planner_request_invalid") from None
+        if (
+            merged is None
+            and self._settings.dispatch_original_on_planner_schema_rejection
+            and ledger.planner_attempts
+            and not ledger.requirements
+        ):
+            descriptor = self._planner.primary_provider.descriptor
+            original = original_prompt_envelope(context.job_id, submission.prompt)
+            if descriptor.provider_id == self._planner_settings.planner_provider_id and (
+                authenticated_payload_rejection(
+                    ledger,
+                    original=original,
+                    descriptor=descriptor,
+                    allow_cloud=submission.allow_cloud and self._cloud_authorized,
+                )
+            ):
+                raise PlannerPayloadRejectedError(_planner_record(ledger))
         # Once, on the final ledger (a planner repair has already settled), before retrieval.
         image_reading = await self._read_image_numbers(context, ledger)
         if merged is None:

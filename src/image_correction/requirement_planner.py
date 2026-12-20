@@ -165,11 +165,12 @@ PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
 # entity, ``planner_negative_target_participants``) and states the two admitted shapes instead.
 PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V54"
 PLANNER_REQUIRED_PROMPT_REVISION = PLANNER_PROMPT_REVISION
-# Decision 1038: the standalone v15 edit prompt has explicit per-segment coverage.
-PLANNER_V15_EDIT_PROMPT_REVISION: Final = "REQUIREMENT_LEDGER_V57"
+# The standalone v15 edit prompt includes per-segment coverage and bound preservation.
+PLANNER_V15_EDIT_PROMPT_REVISION: Final = "REQUIREMENT_LEDGER_V58"
+PLANNER_V16_EDIT_PROMPT_REVISION: Final = "REQUIREMENT_LEDGER_V59"
 # Wire v16 generation (V47 before n7fix6) and the wire v16 retag repair (V48 before n7fix6).
 PLANNER_V16_GENERATION_REVISION: Final = "REQUIREMENT_LEDGER_V51"
-PLANNER_V16_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V53"
+PLANNER_V16_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V59"
 # V23 = V22 plus the language-fields paragraph and wire-v10; only a profile with
 # ``requirement_planner.language_fields.mode: required`` renders it. V24 (part 6) adds the
 # language-neutral rule that a reference image named by number or position is not a count, and
@@ -458,6 +459,15 @@ def provider_failure_detail(error: BaseException) -> str:
     return name
 
 
+@dataclass(frozen=True, slots=True)
+class PlannerRejectedResponseIdentity:
+    """Observed provider, model and text digest of a reply refused by the payload validator."""
+
+    provider_id: str
+    model_id: str
+    sha256: str
+
+
 class PlannerProviderError(RuntimeError):
     """Redacted provider failure used for bounded routing decisions."""
 
@@ -472,6 +482,7 @@ class PlannerProviderError(RuntimeError):
         escalation_failure_code: PlannerEscalationFailureCode | None = None,
         schema_classification: PlannerSchemaClassification | None = None,
         schema_capture: PlannerCaptureLabel | None = None,
+        response_identity: PlannerRejectedResponseIdentity | None = None,
         refused_content: str | None = None,
         provider_detail: str | None = None,
         request_sent: bool = True,
@@ -489,6 +500,7 @@ class PlannerProviderError(RuntimeError):
         if pre_dispatch is not None and request_sent:
             raise ValueError("a pre-dispatch refusal cannot have sent a request")
         self.response_sha256 = response_sha256
+        self.response_identity = response_identity
         # The text of a reply the payload model refused, so one repair can show it back (decision
         # 580). Held in memory for that repair only: never logged, never part of the message.
         if refused_content is not None and schema_classification is None:
@@ -522,6 +534,24 @@ class PlannerProviderError(RuntimeError):
             raise TypeError("provider retry safety must be boolean")
         self.retry_safe = retry_safe
         self.retry_at = retry_at
+
+    def verifies_response_identity(self, descriptor: PlannerProviderDescriptor) -> bool:
+        identity = self.response_identity
+        return (
+            self.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
+            and self.request_sent is True
+            and self.provider_detail is None
+            and self.escalation_failure_code is None
+            and self.qwen_failure_code is None
+            and self.schema_classification is not None
+            and self.schema_classification.category == "payload_validation"
+            and descriptor.provider_kind is PlannerProviderKind.CLAUDE
+            and descriptor.provider_id == PROVIDER_CLAUDE
+            and isinstance(identity, PlannerRejectedResponseIdentity)
+            and identity.provider_id == descriptor.provider_id
+            and identity.model_id == descriptor.model_id
+            and identity.sha256 == self.response_sha256
+        )
 
 
 class PlannerProvider(Protocol):
@@ -1395,6 +1425,7 @@ class RequirementPlannerService:
                 attempt=attempt,
                 outcome=error.outcome,
                 response_sha256=error.response_sha256,
+                response_identity_verified=error.verifies_response_identity(provider.descriptor),
                 qwen_failure_code=(
                     error.qwen_failure_code if self._is_qwen_like(provider) else None
                 ),
@@ -2688,6 +2719,8 @@ _PLANNER_EDIT_COVERAGE_TEXT = (
 # keys exist (field_extra and v6 explicit-field rule). Each sentence restates a rule the
 # validator already enforces.
 _PLANNER_EDIT_REPLY_TEXT = (
+    " For a named preservation constraint set role preservation and bind an unflagged"
+    " predicate. Use role negative on an exclusion."
     " A clause that keeps or forbids change without naming a thing has no entity to be its"
     " participant: make it a non_visual row, never a negative. A selector quote is source-only"
     " qualifier text that overlaps no row except the retained anchors it lists: never quote the"
@@ -2736,6 +2769,18 @@ _PLANNER_V15_EDIT_COVERAGE_TEXT = (
     " A scope-only instruction to retain the rest without a named visual participant belongs"
     " in non_visual."
 )
+_PLANNER_EDIT_PRESERVATION_TEXT = (
+    " Preserve a named subject or its property with an unflagged negative row whose"
+    " negative_target is predicate and whose depends_on identifies the visible participant."
+    " The requirement is to retain the bound subject or property from SOURCE. Its presence"
+    " is required, so never use that participant's index as its negative_target. An entity"
+    " exclusion uses the excluded entity's index. A predicate exclusion binds its visible"
+    " participants and forbids the stated state, action, property or relation. Set requested_edit"
+    " true on a removal carrier only when the user orders removal or replacement."
+    " On a permitted attribute edit, bind the existing entity without the property being"
+    " changed. Put that property in its own requirement. Keep independently named other"
+    " properties and any explicit preservation constraint."
+)
 # n7fix6: a generation job describes an image to create. The schema offer drops object_remove,
 # object_replace and any source selector for it (``offered_change_kinds``); this sentence says
 # why, and how a negation is split, without naming any word of any language.
@@ -2754,7 +2799,7 @@ _PLANNER_OPERATION_REPAIR_TEXT = (
     " Preserve all declared operation roles and their bindings, including the edit kind."
 )
 # Artifact-bound instructions for the first repair of an eligible operation.
-PLANNER_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V57"
+PLANNER_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V58"
 # The common envelope renderer retains its original bytes and evidence identity.
 _SHARED_V15_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V56"
 OPERATION_RETAG_REPAIR_TEXT: Final = (
@@ -3119,7 +3164,7 @@ def render_requirement_planner_prompt_for_envelopes(
     if not edit_instruction:
         system_text += _PLANNER_GENERATION_TEXT
     if edit_instruction:
-        system_text += _PLANNER_EDIT_OPERATION_TEXT
+        system_text += _PLANNER_EDIT_OPERATION_TEXT + _PLANNER_EDIT_PRESERVATION_TEXT
         if wire_revision == "v16":
             system_text += _PLANNER_EDIT_COVERAGE_TEXT + _PLANNER_EDIT_REPLY_TEXT
     if language_fields:
@@ -3154,7 +3199,7 @@ def render_requirement_planner_prompt_for_envelopes(
         prompt_revision = (
             PLANNER_V16_RETAG_REPAIR_REVISION
             if operation_retag_allowed
-            else "REQUIREMENT_LEDGER_V50"
+            else PLANNER_V16_EDIT_PROMPT_REVISION
             if edit_instruction
             else PLANNER_V16_GENERATION_REVISION
         )

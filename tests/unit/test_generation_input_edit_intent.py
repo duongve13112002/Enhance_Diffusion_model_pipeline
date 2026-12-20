@@ -139,7 +139,7 @@ def test_segment_coverage_guidance_changes_only_standalone_v15_edit_prompt(
     if wire != "v15" or not edit_instruction:
         assert standalone == shared
         return
-    assert standalone.prompt_revision == "REQUIREMENT_LEDGER_V57"
+    assert standalone.prompt_revision == "REQUIREMENT_LEDGER_V58"
     assert shared.prompt_revision == "REQUIREMENT_LEDGER_V54"
     assert standalone.response_schema == shared.response_schema
     assert standalone.user_text == shared.user_text

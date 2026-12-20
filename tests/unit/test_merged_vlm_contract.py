@@ -665,7 +665,8 @@ def test_the_prompt_contract_mirrors_the_code_owned_template() -> None:
         f"{contract._SYSTEM_WITHOUT_PLAN}\0{contract.MERGED_PLANNER_WIRE_REVISION}\0"
         f"{planner_template}\0{contract._render_illustrations()}\0"
         f"{contract._PLANNER_SCHEMA_TOKEN}\0{contract._MERGED_PLAN_SCHEMA_PATH}\0"
-        f"{contract._PLANNER_EDIT_OPERATION_TEXT}\0{contract._PLANNER_V15_STRUCTURE_TEXT}\0"
+        f"{contract._PLANNER_EDIT_OPERATION_TEXT}\0{contract._PLANNER_EDIT_PRESERVATION_TEXT}\0"
+        f"{contract._PLANNER_V15_STRUCTURE_TEXT}\0"
         f"{contract._PLANNER_GENERATION_TEXT}\0{contract._GENERATION_FLAGS_TEXT}\0"
         f"{contract._GENERATION_SELECTORS_TEXT}".encode()
     ).hexdigest()

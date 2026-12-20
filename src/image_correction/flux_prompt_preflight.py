@@ -16,10 +16,10 @@ from image_correction.editor_contracts import (
 )
 from image_correction.editor_projection import (
     bound_requirement_ids,
+    editor_preservation,
     editor_requirements,
     membership_targets,
     preservation_bindings,
-    scope_preservation,
 )
 from image_correction.flux_correction_prompt import compile_flux_correction_instruction
 from image_correction.reference_pipeline import BoundReferenceContext
@@ -56,7 +56,7 @@ def compile_flux_plan_prompt(
 
     requirements, excluded = editor_requirements(plan, plan.edits)
     all_preservation, preservation_ids = preservation_bindings(plan.edits)
-    preservation = scope_preservation(all_preservation, excluded)
+    preservation = editor_preservation(all_preservation, excluded, plan, plan.edits)
     retained_preservation = {item.preservation_id for item in preservation}
     regions = tuple(
         SimpleNamespace(

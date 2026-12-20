@@ -939,6 +939,7 @@ class QwenAuditService:
                                     payload,
                                     violated,
                                     request.policy,
+                                    reference_comparison=bool(invocation.comparison_references),
                                     count_removal=count_removal,
                                     attested_removals=removals,
                                     change_kind_ceiling=ceiling,
@@ -1120,6 +1121,7 @@ class QwenAuditService:
                                 payload,
                                 violated,
                                 request.policy,
+                                reference_comparison=bool(invocation.comparison_references),
                                 attested_removals=removals,
                                 change_kind_ceiling=ceiling,
                             ),
@@ -1697,7 +1699,11 @@ class QwenAuditService:
         reconciliation = (
             None
             if invocation.trusted_requirement_ledger is None
-            else reconcile_audit_plan(invocation.trusted_requirement_ledger, plan)
+            else reconcile_audit_plan(
+                invocation.trusted_requirement_ledger,
+                plan,
+                reference_comparison=bool(invocation.comparison_references),
+            )
         )
         return AuditExecution(
             plan=plan,

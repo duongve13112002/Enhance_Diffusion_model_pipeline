@@ -2001,6 +2001,7 @@ knowledge:
 # principal key above. Keywords are open-vocabulary (R3-VOCAB-WIDEN): max_keyword_characters
 # bounds the normalized keyword query (1..4096); the VLM supplies intent for every script.
 generation_pipeline:
+  dispatch_original_on_planner_schema_rejection: true
   enabled: false
   host_class: local
   default_generator: flux2-klein

@@ -1,5 +1,7 @@
 # Configuration Specification
 
+All six complete generation profiles set `generation_pipeline.dispatch_original_on_planner_schema_rejection` to `true`. Existing deployments must add this required boolean. Set `false` to retain the planner rejection for plain requests. A missing key, string or number fails validation. See [admission, evidence and terminal states](../docs/generation-pipeline.md#original-text-after-planner-rejection-1040). The switch does not enable generation or grant cloud access.
+
 For [supplied-canvas edits](../docs/generation-pipeline.md#editing-a-supplied-canvas-with-samples-1038), `requirement_planner.include_source_image` controls the canvas attachment. The request type selects edit intent. Use `observation_first_v1` for typed sample comparisons. Each VLM role uses its own configured destination and capacity. Job and per-sample consent are request fields. For example, a submitted reference may carry `"allow_cloud_comparison": true` when the job also explicitly sets `"allow_cloud": true`. This changes no profile defaults.
 
 A1 migration (implementation in progress, R-261): intent comes from the configured VLM;

@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Eligible diffusion dispatch (1040, R-206, R-242, R-247, R-260, R-261)
+
+The [reviewed boundary and evidence](tasks/R3_DISPATCH_PLAN.md) separate permission to call a model from permission to claim success. Keep the selected generator, existing spend limits and an irreversible unverified label for the one eligible original-text send. Other providers lack this response proof. Retain named source constraints, freeze the target before proposal and carry compatible scope through an upstream status override. The first observation can still be wrong. No language lists, new VLM requests, global edit substitution or retrospective qualification. External prompt enhancement remains a future API option (1039).
+
 ## Reference-aware editing and test timing (1038, R-206, R-242, R-247, R-256, R-260, R-261, R-267)
 
 [Study and evidence](docs/note/R3-flux-ref-laptop.md#comparing-edits-across-the-same-requests-1038). Bind comparison authority to the selected verifier and the ordered sample identities, checked labels and target rows. Retain source-only diagnostics without forcing edits from them. Keep user references separate from retrieved identity obligations. A mask or placement requirement can still stop an edit. No plan-free or global substitute is authorized. The earlier gap spanned planning, prior dispatch and verification, so case-specific language rules would leave it open.

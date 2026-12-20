@@ -42,7 +42,7 @@ from image_correction.editor_contracts import (
     ImageRole,
     RegionBinding,
 )
-from image_correction.editor_projection import preservation_bindings
+from image_correction.editor_projection import attribute_edit_subject_ids, preservation_bindings
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.image_transfer import IMAGE_TRANSFER_CODES, ImageTransferLog
 from image_correction.immutables import deep_thaw
@@ -870,8 +870,22 @@ def build_visual_verification_request(
             "Reviewed requirement kinds do not match editor bindings.",
         )
     # Withheld rows follow the request's, and every reviewed requirement is mandatory.
+    active_edit_ids = {item.edit_id for item in request.edits}
+    attribute_subjects = attribute_edit_subject_ids(
+        reviewed_plan.plan,
+        tuple(edit for edit in reviewed_plan.plan.edits if edit.id in active_edit_ids),
+    )
     rows = (
-        *((item.requirement_id, item.text, item.mandatory) for item in request.requirements),
+        *(
+            (
+                item.requirement_id,
+                plan_texts[item.requirement_id]
+                if item.requirement_id in attribute_subjects
+                else item.text,
+                item.mandatory,
+            )
+            for item in request.requirements
+        ),
         *((value, plan_texts[value], True) for value in withheld),
     )
     preservation = request.preservation
@@ -906,12 +920,19 @@ def build_visual_verification_request(
                         plan_by_id[requirement_id].negative_target,
                         plan_by_id[requirement_id].depends_on,
                         plan_texts,
+                        compare_source=True,
                     )
                     if plan_by_id[requirement_id].negative_target is not None
                     else text
                 ),
                 mandatory=mandatory,
                 applicable=requirement_id not in context.inapplicable_requirement_ids,
+                predicate_participants=(
+                    plan_by_id[requirement_id].depends_on
+                    if plan_by_id[requirement_id].negative_target == "predicate"
+                    and requirement_id not in context.inapplicable_requirement_ids
+                    else ()
+                ),
                 **_count_fields(bindings, plan_texts, requirement_id, text),
             )
             for requirement_id, text, mandatory in rows

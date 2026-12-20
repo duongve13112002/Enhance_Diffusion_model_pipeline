@@ -17,14 +17,20 @@ from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, b
 from image_correction.requirement_ledger import (
     CoverageVerdict,
     LedgerStatus,
+    PlannerAttemptKind,
+    PlannerAttemptOutcome,
     RequirementLedger,
     require_attempt_evidence,
 )
 from image_correction.requirement_planner import (
+    PlannerDeploymentMode,
     PlannerImage,
+    PlannerProviderDescriptor,
+    PlannerProviderKind,
     RequirementPlannerService,
     RequirementPlanningInvocation,
 )
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
 
 # Protocol bounds of the persisted planner evidence: a planner sequence is one call plus at most
 # one retry plus one escalation and its repair, and a ledger keeps a handful of diagnostics.
@@ -70,6 +76,66 @@ def is_trusted_generation_ledger(ledger: RequirementLedger) -> bool:
     return (
         ledger.status is LedgerStatus.COMPLETE
         and ledger.coverage_verdict is CoverageVerdict.TRUSTED
+    )
+
+
+def authenticated_payload_rejection(
+    ledger: RequirementLedger,
+    *,
+    original: PromptEnvelope,
+    descriptor: PlannerProviderDescriptor,
+    allow_cloud: bool,
+) -> bool:
+    """Admit only the current, identity-checked rejection of the selected planner's payload."""
+
+    if (
+        ledger.original_prompt_id != original.prompt_id
+        or ledger.original_prompt_sha256 != original.sha256
+        or ledger.enhanced_prompt_id is not None
+        or ledger.enhanced_prompt_sha256 is not None
+        or ledger.status is not LedgerStatus.NEEDS_REVIEW
+        or ledger.coverage_verdict is not CoverageVerdict.NEEDS_REVIEW
+        or ledger.upgraded_from_version is not None
+        or ledger.requirements
+        or ledger.edit_job is not None
+        or not descriptor.production_eligible
+        or descriptor.runtime_revision is None
+        or descriptor.provider_kind is not PlannerProviderKind.CLAUDE
+        or descriptor.provider_id != PROVIDER_CLAUDE
+        or descriptor.deployment_mode is not PlannerDeploymentMode.CLOUD_HOSTED
+        or not allow_cloud
+    ):
+        return False
+
+    attempts = ledger.planner_attempts
+    if not attempts or len(attempts) > MAX_EVIDENCE_ATTEMPTS:
+        return False
+    if attempts[0].attempt is not PlannerAttemptKind.NORMAL:
+        return False
+    if any(
+        item.attempt not in (PlannerAttemptKind.REPAIR, PlannerAttemptKind.FRESH)
+        for item in attempts[1:]
+    ):
+        return False
+    # A refused, unconfirmed or mismatched attempt anywhere defeats this exception.
+    return all(
+        item.response_identity_verified is True
+        and item.response_sha256 is not None
+        and item.provider_id == descriptor.provider_id
+        and item.model_id == descriptor.model_id
+        and item.runtime_revision == descriptor.runtime_revision
+        and item.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
+        and item.schema_error_category == "payload_validation"
+        and bool(item.schema_error_codes)
+        and item.qwen_failure_code is None
+        and item.escalation_trigger is None
+        and item.escalation_failure_code is None
+        and item.provider_refusal_stage is None
+        and item.provider_refusal_code is None
+        and item.provider_failure_detail is None
+        and item.repair_skip_reason is None
+        and item.no_detail_reason is None
+        for item in attempts
     )
 
 
@@ -166,6 +232,9 @@ def planner_evidence(ledger: RequirementLedger) -> dict[str, Any]:
         if attempt.schema_error_category is not None:
             item["schema_error_category"] = attempt.schema_error_category
             item["schema_error_codes"] = list(attempt.schema_error_codes)
+        if attempt.response_identity_verified:
+            item["response_identity_verified"] = True
+            item["runtime_revision"] = attempt.runtime_revision
         if attempt.provider_failure_detail is not None:
             item["provider_failure_detail"] = attempt.provider_failure_detail
         if attempt.escalation_trigger is not None:

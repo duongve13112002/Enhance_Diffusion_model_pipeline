@@ -1030,6 +1030,7 @@ placement_planning: null
 # splits a larger n into calls, queued per generators.<id>.batch (decisions 281a, 282a). Committed profiles keep the
 # pipeline and every generator off until a live qualification.
 generation_pipeline:
+  dispatch_original_on_planner_schema_rejection: true
   enabled: false
   host_class: local
   default_generator: qwen-image-2.1

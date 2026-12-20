@@ -107,7 +107,11 @@ from image_correction.requirement_ledger import (
     PlannerAttemptOutcome,
     PlannerEscalationFailureCode,
 )
-from image_correction.requirement_planner import PlannerProviderError, provider_failure_detail
+from image_correction.requirement_planner import (
+    PlannerProviderError,
+    PlannerRejectedResponseIdentity,
+    provider_failure_detail,
+)
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader, SecretLoadError
 from image_correction.wait_limits import bounded_wait
@@ -189,6 +193,7 @@ class _OfficialClaudeClient:
         self._http_200_received = False
         self._response_received = False
         self._ocr = ocr
+        self.anthropic_response_model: str | None = None
         self.messages = self
 
     @property
@@ -224,6 +229,15 @@ class _OfficialClaudeClient:
         # value is still a Messages body field and is included in the request hash.
         if "temperature" in kwargs:
             kwargs["extra_body"] = {"temperature": kwargs.pop("temperature")}
+        self.anthropic_response_model = None
+        ambiguous_envelope = False
+
+        def record_envelope_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            nonlocal ambiguous_envelope
+            obj = dict(pairs)
+            ambiguous_envelope |= len(obj) != len(pairs)
+            return obj
+
         observed_200 = False
         try:
             async with self._sdk.messages.with_streaming_response.create(**kwargs) as response:
@@ -240,10 +254,13 @@ class _OfficialClaudeClient:
                 payload = loads_bounded(
                     bytes(body),
                     max_depth=MAX_REQUEST_JSON_DEPTH,
-                    object_pairs_hook=unique_ocr_pairs if self._ocr else None,
+                    object_pairs_hook=unique_ocr_pairs if self._ocr else record_envelope_keys,
                 )
                 message = anthropic.types.Message.model_validate(payload)
                 message._request_id = response.headers.get("request-id")
+                origin = response.url.copy_with(path="/", query=None, fragment=None)
+                if not ambiguous_envelope and str(origin).removesuffix("/") == CLAUDE_API_ORIGIN:
+                    self.anthropic_response_model = message.model
                 return message
         except Exception:
             if observed_200:
@@ -1587,6 +1604,7 @@ class ClaudeStageClient:
                 ) from None
             else:
                 return ClaudeStageCompletion(value, content, digest, receipt)
+            safe_content = not _contains_escaped_credential(content, credential)
             saved = (
                 self._failure_capture.save(
                     FailedReply(
@@ -1606,18 +1624,31 @@ class ClaudeStageClient:
                 )
                 if classified is not None
                 and self._failure_capture is not None
-                and not _contains_escaped_credential(content, credential)
+                and safe_content
                 else None
             )
             if classified is not None:
                 reply_diagnostic["schema_failure_category"] = classified.category
             if saved is not None:
                 reply_diagnostic["schema_failure_capture"] = saved
+            response_identity = None
+            if (
+                request.role == "planner"
+                and classified is not None
+                and classified.category == "payload_validation"
+                and safe_content
+                and isinstance(client, _OfficialClaudeClient)
+                and client.anthropic_response_model == self.settings.model_id
+            ):
+                response_identity = PlannerRejectedResponseIdentity(
+                    CLAUDE_PROVIDER_ID, client.anthropic_response_model, digest
+                )
             raise PlannerProviderError(
                 PlannerAttemptOutcome.RESPONSE_FAILURE,
                 response_sha256=digest,
                 schema_classification=classified,
                 schema_capture=saved,
+                response_identity=response_identity,
                 # Only approved payload-validation failures may be shown back to one repair, and
                 # only when no escaped form of the credential hides in the text (decision 988).
                 refused_content=(
@@ -1625,7 +1656,7 @@ class ClaudeStageClient:
                     if request.role == "planner"
                     and classified is not None
                     and planner_refusal_repairable(classified.category, classified.codes)
-                    and not _contains_escaped_credential(content, credential)
+                    and safe_content
                     else None
                 ),
             ) from None

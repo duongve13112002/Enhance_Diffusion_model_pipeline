@@ -2,6 +2,14 @@
 
 Owner of the generation job stage machine, terminals, interruption policy, enhancement deadline, hosted (Gemini) route and verifier selection for text-to-image jobs (R-165, R-219..R-223, R-232, R-233, R-241, R-243, R-244, R-261). Setting ranges and examples are in [configs/README.md](../configs/README.md). Per-task evidence, tests and residuals are in the linked `tasks/R3_GEN_*_TASK.md` files. Committed profiles keep `generation_pipeline.enabled: false`. Decision 1011 role binding has CPU/source evidence; GPU, cloud and 8 GB verification of the new binding is `not_run`.
 
+## Original text after planner rejection (1040)
+
+The required boolean `generation_pipeline.dispatch_original_on_planner_schema_rejection` controls a single route to `completed_unverified`. A standalone planner must return a payload rejected by the schema validator. Every attempt must match the current prompt, configured identity and response evidence. Only the standalone Claude adapter currently verifies the returned model on the trusted origin and supplies this proof. An absent author, a configured name alone, refusal, mixed provenance or an unsettled call cannot enable this route. There is no provider switch.
+
+The job must be plain text with no caller enhancement, source images, required text checks, reference canvas or likeness policy requiring planner evidence. The original request must fit one dispatch on the selected generator. Payment permission, admission, size, deadline and cancellation checks still apply. The branch disables busy retries and rejects a hosted route with extra attempts. It skips retrieval, rewriting, correction and attestation. A returned image carries `unverified` and `planner_payload_rejected`. The generator's own failure remains visible when it produces no image.
+
+The job record's `original_prompt_dispatch` holds the reason and `transport_attempts`. Preparation reserves the one send. An interrupted job cannot resend and leaves the count unknown (`null`). A settled attempt count of zero means local refusal before handoff. One means the SDK observed a handoff, including a possible 429. It does not prove model execution. The owner can inspect the dispatched text within the existing retention window. Persistent text still requires opt-in.
+
 ## Gemini dispatch and counted retries
 
 The hosted generator reads cancellation, the shared stop flag and the reference rights horizon again after claiming an attempt in the ledger. A claimed attempt withheld at this gate remains counted. The dispatch receipt and reference lineage reflect SDK invocations, so completed siblings can still be delivered with accurate evidence for R-261 and R-267.
@@ -215,6 +223,10 @@ A delivered image carries the source and licence entry of every reference that s
 - **Digest.** `request_sha256` binds the requested and resolved values and every image digest. `HttpGenerationService.submit(images=...)` sends the same form and refuses an unlisted media type before any request.
 
 ## Editing a supplied canvas with samples (1038)
+
+Decision 1040 separates named preservation from object absence. For a property change to a visible entity, the first observation must establish that the change can coexist with every constraint bound to that entity. The evidence identifies the change, subject and constraint IDs. A prior violation may update the attribute status while preserving that evidence. A violated subject loses its visible target evidence. The editor receives a scoped instruction to keep the subject and its other properties. Verification still compares the original goals against the source and candidate.
+
+For a sample-guided attribute change without a user selector, the first observation identifies the source entity, cardinality and, for one instance, an English segmentation concept and a tight normalized source box. The proposal and any replan must preserve these values and the original target text. A missing or conflicting observation, ambiguous selection, incompatible property, unsupported mask route or out-of-scope mask cannot authorize the edit. Existing explicit selectors, additions and plural authorization rules still apply. Agreement between model responses cannot establish that the first observation was accurate.
 
 An `input_image` selects edit planning. Validate the source and required references against the configured geometry, route, rights and pixel budgets before planning. Pass the prepared canvas to the planner when `requirement_planner.include_source_image` permits. The image-number reader counts that prepared canvas as image 1 and follows it with the samples. An adopted canvas cannot enter count reseeding. Count repair retains its own evidence and policy. A request without a canvas still uses generation planning. One ledger carries the original instruction, its segment coverage and the edit marker through verification and correction. The dispatcher checks the marker against this ledger. A recovered request cannot reinterpret a generation as an edit.
 

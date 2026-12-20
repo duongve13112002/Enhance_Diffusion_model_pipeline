@@ -495,6 +495,12 @@ class VerificationProvenance(VerificationModel):
         "OBSERVATION_VERIFY_V13",
         "OBSERVATION_VERIFY_V14",
         "OBSERVATION_VERIFY_V15",
+        "OBSERVATION_VERIFY_V16",
+        "OBSERVATION_VERIFY_V17",
+        "OBSERVATION_VERIFY_V18",
+        "OBSERVATION_VERIFY_V19",
+        "OBSERVATION_VERIFY_V20",
+        "OBSERVATION_VERIFY_V21",
     ]
     prompt_sha256: Sha256Digest
     source_sha256: Sha256Digest

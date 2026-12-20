@@ -127,8 +127,10 @@ from image_correction.vlm_prompts import (
 # states the ``instruction`` and ``target`` character bounds in a ``description``, which changes
 # the bytes of every edit call, so every edit revision id moved with it.
 OBSERVATION_AUDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V25"
+BOUND_CONSTRAINT_EDIT_REVISION = "OBSERVATION_AUDIT_BOUND_CONSTRAINT_EDIT_V01"
 # The observation and edit revisions bind the typed requirement projection.
 OBSERVATION_AUDIT_OBSERVE_REVISION = "OBSERVATION_AUDIT_OBSERVE_V07"
+BOUND_CONSTRAINT_OBSERVE_REVISION = "OBSERVATION_AUDIT_OBSERVE_V09"
 # Separate edit revisions bind the count-removal and target-quote fields.
 COUNT_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_COUNT_V04"
 # The target quote is offered for eligible language-fields ledgers.
@@ -145,6 +147,8 @@ ATTESTED_GLOBAL_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V29"
 # Artifact-bound revisions for the appended job-scoped user-reference comparison contract.
 REFERENCE_OBSERVE_REVISION = "OBSERVATION_AUDIT_REFERENCE_OBSERVE_V01"
 REFERENCE_EDIT_REVISION = "OBSERVATION_AUDIT_REFERENCE_EDIT_V01"
+REFERENCE_REGION_EDIT_REVISION = "OBSERVATION_AUDIT_REFERENCE_EDIT_V02"
+REFERENCE_REGION_OBSERVE_REVISION = "OBSERVATION_AUDIT_REFERENCE_OBSERVE_V02"
 # Protocol-bound: a visible SOURCE can leave the indicated sample's role uncertain.
 REFERENCE_AMBIGUOUS_ANSWER = "cannot tell - reference role ambiguous"
 REFERENCE_AMBIGUOUS_REASON = "audit_reference_role_ambiguous"
@@ -201,6 +205,14 @@ _NEGATIVE_ANSWERS: dict[str, tuple[RequirementStatus, ObservationType]] = {
         RequirementStatus.NOT_APPLICABLE,
         ObservationType.NOT_APPLICABLE,
     ),
+}
+# The ledger still reports an unobserved forbidden change for a satisfied predicate.
+_BOUND_CONSTRAINT_ANSWERS = {
+    "yes - constraint respected": (RequirementStatus.SATISFIED, ObservationType.NOT_OBSERVED),
+    "no - constraint violated": (RequirementStatus.VIOLATED, ObservationType.VISIBLE),
+    "cannot tell - hidden": _NEGATIVE_ANSWERS["cannot tell - hidden"],
+    "cannot tell - outside the picture": _NEGATIVE_ANSWERS["cannot tell - outside the picture"],
+    "cannot tell - too small": _NEGATIVE_ANSWERS["cannot tell - too small"],
 }
 
 EditScope = Literal[
@@ -352,11 +364,28 @@ class ObservationAuditError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class ObservedTarget:
+    requirement_id: str
+    selection: RegionSelection | None
+    concept: str | None
+    box: NormalizedBox | None
+
+
+@dataclass(frozen=True, slots=True)
+class CompatibleChange:
+    change_id: str
+    target_id: str
+    constraint_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ObservationVerdict:
     status: RequirementStatus
     observation_type: ObservationType
     evidence: str
     reference_ambiguous: bool = False
+    source_target: ObservedTarget | None = None
+    compatible_change: CompatibleChange | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,8 +417,11 @@ class EditProposal:
     source_selector_box: NormalizedBox | None = None
     attribute_target_id: str | None = None
     selection: RegionSelection | None = None
+    source_concept: str | None = None
+    requires_source_observation: bool = False
 
 
+_SOURCE_CONCEPT = "source_concept"
 _SOURCE_SELECTOR_BOX = "source_selector_box_xyxy_norm"
 _SOURCE_SELECTOR_BOX_ADAPTER: TypeAdapter[NormalizedBox] = TypeAdapter(NormalizedBox)
 
@@ -447,8 +479,11 @@ def _answers_for(
     not_applicable_kinds: Collection[str],
     *,
     reference_comparison: bool = False,
+    bound_constraint: bool = False,
 ) -> dict[str, tuple[RequirementStatus, ObservationType]]:
-    if kind is RequirementKind.NEGATIVE:
+    if bound_constraint:
+        answers = _BOUND_CONSTRAINT_ANSWERS
+    elif kind is RequirementKind.NEGATIVE:
         answers = _NEGATIVE_ANSWERS
     elif kind in _ACTION_KINDS:
         answers = _POSITIVE_ANSWERS
@@ -471,6 +506,10 @@ def _answers_for(
             if pair[0] is not RequirementStatus.NOT_APPLICABLE
         }
     return answers
+
+
+def _bound_source_constraint(ledger: RequirementLedger, requirement: LedgerRequirement) -> bool:
+    return ledger.edit_job is not None and requirement.negative_target == "predicate"
 
 
 def _counted_removal_label(ledger: RequirementLedger, item: LedgerRequirement) -> str:
@@ -502,6 +541,7 @@ def _requirement_label(ledger: RequirementLedger, item: LedgerRequirement) -> st
         item.negative_target,
         item.depends_on,
         {row.id: row.text for row in ledger.requirements},
+        observe_source=_bound_source_constraint(ledger, item),
     )
 
 
@@ -513,6 +553,42 @@ def _require_complete(ledger: RequirementLedger) -> None:
         or not ledger.requirements
     ):
         raise ObservationAuditError("observation-first audit requires a complete ledger")
+
+
+def _observation_bindings(
+    ledger: RequirementLedger, reference_comparison: bool
+) -> tuple[set[str], dict[str, tuple[str, ...]]]:
+    """Return entity rows to localize and changes that share a bound constraint."""
+
+    if ledger.edit_job is None:
+        return set(), {}
+    targets = _effective_attribute_targets(ledger, operation_facts(ledger))
+    selected = {selector.edit_carrier for selector in ledger.source_selectors}
+    localize = {
+        target
+        for change, target in targets.items()
+        if reference_comparison and change not in selected
+    }
+    constraints = [item for item in ledger.requirements if _bound_source_constraint(ledger, item)]
+    shared: dict[str, tuple[str, ...]] = {}
+    for change, target in targets.items():
+        ids = tuple(item.id for item in constraints if target in item.depends_on)
+        if ids:
+            shared[change] = ids
+    return localize, shared
+
+
+def _region_fields(fields: dict[str, Any]) -> None:
+    fields["required"].extend((_SOURCE_CONCEPT, _SOURCE_SELECTOR_BOX))
+    fields["properties"][_SOURCE_CONCEPT] = {
+        "type": "string",
+        "maxLength": MAX_TARGET_CHARACTERS,
+    }
+    fields["properties"][_SOURCE_SELECTOR_BOX] = {
+        "type": "array",
+        "maxItems": 4,
+        "items": {"type": "number"},
+    }
 
 
 def observation_schema(
@@ -530,6 +606,7 @@ def observation_schema(
     _require_complete(ledger)
     properties: dict[str, Any] = {}
     carriers = ledger.negative_carrier_ids(include_edit_targets=False)
+    localize, shared = _observation_bindings(ledger, reference_comparison)
     for index, requirement in enumerate(ledger.requirements):
         if requirement.id in carriers:
             continue
@@ -551,11 +628,26 @@ def observation_schema(
                             requirement.kind,
                             not_applicable_kinds,
                             reference_comparison=reference_comparison,
+                            bound_constraint=_bound_source_constraint(ledger, requirement),
                         )
                     ),
                 },
             },
         }
+        fields = properties[_key(index)]
+        if requirement.id in localize:
+            fields["required"].append("source_selection")
+            fields["properties"]["source_selection"] = {
+                "type": "string",
+                "enum": ["one", "all", "uncertain"],
+            }
+            _region_fields(fields)
+        if requirement.id in shared:
+            fields["required"].append("constraint_compatibility")
+            fields["properties"]["constraint_compatibility"] = {
+                "type": "string",
+                "enum": ["compatible", "conflict", "uncertain"],
+            }
     return {
         "type": "object",
         "additionalProperties": False,
@@ -1004,11 +1096,55 @@ def _pinned_add_target(
     return text if len(text) <= MAX_TARGET_CHARACTERS else None
 
 
+def _reference_region_offered(
+    reference_comparison: bool,
+    ledger: RequirementLedger,
+    attribute: str | None,
+    selectors: tuple[BoundSourceSelector, ...],
+    actions: Sequence[str],
+) -> bool:
+    # The model may localize an existing, already bound attribute target. It may
+    # neither select a new subject nor replace an explicit source selector.
+    return (
+        reference_comparison
+        and ledger.edit_job is not None
+        and attribute is not None
+        and not selectors
+        and "existing_object:attribute" in actions
+    )
+
+
+def _reference_region(
+    item: Mapping[str, Any],
+    selection: RegionSelection | None,
+) -> tuple[str | None, NormalizedBox | None]:
+    concept = item[_SOURCE_CONCEPT]
+    box = item[_SOURCE_SELECTOR_BOX]
+    if selection is not RegionSelection.ONE:
+        if concept != "" or box != []:
+            raise ObservationAuditError("only a single source instance may carry grounding")
+        return None, None
+    phrase = _text(concept, limit=MAX_TARGET_CHARACTERS, label="source concept")
+    if any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} for c in phrase):
+        raise ObservationAuditError("source concept contains control characters")
+    if not isinstance(box, list):
+        raise ObservationAuditError("source grounding requires a box array")
+    try:
+        bounds = _SOURCE_SELECTOR_BOX_ADAPTER.validate_python(box)
+    except ValidationError:
+        raise ObservationAuditError("source grounding box is invalid") from None
+    # The whole canvas supplies no localization for one instance.
+    if bounds == (0.0, 0.0, 1.0, 1.0):
+        raise ObservationAuditError("source grounding cannot cover the whole image")
+    return phrase, bounds
+
+
 def edit_schema(
     ledger: RequirementLedger,
     violated_indices: tuple[int, ...],
     policy: CorrectionPolicy,
     *,
+    reference_comparison: bool = False,
     count_removal: bool = False,
     attested_removals: Mapping[str, ChangeScope] = _NO_REMOVALS,
     change_kind_ceiling: Collection[ChangeKindGrant] | None = None,
@@ -1110,6 +1246,8 @@ def edit_schema(
                 "maxItems": 4,
                 "items": {"type": "number"},
             }
+        if _reference_region_offered(reference_comparison, ledger, attribute, selectors, actions):
+            _region_fields(properties[_key(index)])
         if _selection_offered(actions, has_selectors=bool(selectors), attested_removal=removal):
             properties[_key(index)]["required"].append("selection")
             properties[_key(index)]["properties"]["selection"] = {
@@ -1345,6 +1483,9 @@ def apply_attested_violations(
             ObservationType.VISIBLE,
             ATTESTED_VIOLATION_EVIDENCE,
             reference_ambiguous=verdict.reference_ambiguous,
+            # Prior verification changes the verdict, not the source reader's compatibility
+            # assessment. A newly violated entity cannot keep its visible target witness.
+            compatible_change=verdict.compatible_change,
         )
         if requirement.id in attested
         else verdict
@@ -1567,6 +1708,35 @@ def render_observation_prompt(
             " If SOURCE is visible but the requested sample role or transfer is ambiguous, "
             f'answer "{REFERENCE_AMBIGUOUS_ANSWER}". Describe the uncertainty in evidence.'
         )
+    if any(_bound_source_constraint(ledger, item) for item in ledger.requirements):
+        payload["protocol_revision"] = BOUND_CONSTRAINT_OBSERVE_REVISION
+        system_text += (
+            " A bound constraint is judged on its named participants in SOURCE. For preservation,"
+            " record the named subject and the properties that must survive the edit as they"
+            " appear in SOURCE. For an excluded predicate, judge whether the stated forbidden"
+            " state, action, property or relation is present. Check the participants separately,"
+            " and answer cannot tell when any is missing, hidden or ambiguous. A participant's"
+            " presence alone does not violate its own bound constraint."
+        )
+    localize, shared = _observation_bindings(ledger, bool(comparisons))
+    if shared:
+        payload["constraints_by_change_id"] = shared
+        system_text += (
+            " For constraint_compatibility compare each requested property change against"
+            " every listed constraint on that subject. Answer compatible only if all can"
+            " hold after the change. Changing a property the user explicitly asks to keep"
+            " is a conflict. If unclear answer uncertain."
+        )
+    if localize:
+        payload["protocol_revision"] = REFERENCE_REGION_OBSERVE_REVISION
+        system_text += (
+            " For source_selection identify the named entity in SOURCE, never in the sample."
+            " For one visible instance, give one, a short English source_concept naming"
+            " the object or part without position or requested changes, and its tight"
+            " normalized source_selector_box_xyxy_norm [x0,y0,x1,y1]. Use all only for an"
+            " explicit plural request. Otherwise use uncertain if missing or ambiguous."
+            " For all or uncertain supply an empty concept and empty array."
+        )
     return (
         _render(
             stage="audit_plan",
@@ -1606,6 +1776,7 @@ def render_edit_prompt(
         ledger,
         violated_indices,
         policy,
+        reference_comparison=bool(comparisons),
         count_removal=count_removal,
         attested_removals=attested_removals,
         change_kind_ceiling=change_kind_ceiling,
@@ -1624,6 +1795,21 @@ def render_edit_prompt(
             for row_id, source_id in replacement_sources(ledger).items()
             if source_id in replacement_targets
         )
+    allows_whole_image = any(
+        "whole_image" in body["properties"]["action"]["enum"]
+        for body in schema["properties"].values()
+    )
+    bound_constraints = tuple(
+        index
+        for index, item in enumerate(ledger.requirements)
+        if _bound_source_constraint(ledger, item)
+        and (allows_whole_image or needed_targets.intersection(item.depends_on))
+    )
+    needed_targets.update(
+        participant
+        for index in bound_constraints
+        for participant in ledger.requirements[index].depends_on
+    )
     bound_context = tuple(
         index
         for index, item in enumerate(ledger.requirements)
@@ -1708,9 +1894,38 @@ def render_edit_prompt(
         elif marked:
             payload["protocol_revision"] = ATTESTED_REMOVAL_EDIT_REVISION
             system_text += _ATTESTED_REMOVAL_TEXT
+    if bound_constraints:
+        payload["protocol_revision"] = BOUND_CONSTRAINT_EDIT_REVISION
+        constraints = _requirement_rows(ledger, bound_constraints)
+        for row, index in zip(constraints, bound_constraints, strict=True):
+            row["observed"] = verdicts[index].evidence
+        payload["bound_constraints"] = constraints
+        system_text += (
+            " Read bound_constraints and their participant IDs before proposing an edit. "
+            "Preserve each independently named property. Use needs_human when the change "
+            "conflicts with an explicit constraint on the same property or when you cannot "
+            "tell whether the change and the bound constraint are compatible."
+        )
     if comparisons:
         payload["base_protocol_revision"] = payload["protocol_revision"]
         payload["protocol_revision"] = REFERENCE_EDIT_REVISION
+        if any(_SOURCE_CONCEPT in row["properties"] for row in schema["properties"].values()):
+            payload["protocol_revision"] = REFERENCE_REGION_EDIT_REVISION
+            payload["observed_targets"] = {
+                witness.requirement_id: {
+                    "selection": witness.selection.value if witness.selection else "uncertain",
+                    _SOURCE_CONCEPT: witness.concept or "",
+                    _SOURCE_SELECTOR_BOX: witness.box or (),
+                }
+                for verdict in verdicts
+                if (witness := verdict.source_target) is not None
+            }
+            system_text += (
+                " When source_concept is offered, copy selection, concept and box exactly"
+                " from observed_targets for target_requirement_id. Keep target verbatim."
+                " If uncertain or inconsistent with SOURCE use needs_human with an empty"
+                " concept and array. Never choose all to resolve ambiguity."
+            )
         payload["user_reference_comparisons"] = [
             item.as_json_value(order) for order, item in enumerate(comparisons, start=2)
         ]
@@ -1761,6 +1976,8 @@ def parse_observations(
     }
     if set(payload) != expected:
         raise ObservationAuditError("observation keys do not match the ledger")
+    localize, shared = _observation_bindings(ledger, reference_comparison)
+    targets = _effective_attribute_targets(ledger, operation_facts(ledger)) if shared else {}
     verdicts: list[ObservationVerdict] = []
     for index, requirement in enumerate(ledger.requirements):
         if requirement.id in carriers:
@@ -1773,7 +1990,12 @@ def parse_observations(
             )
             continue
         item = payload[_key(index)]
-        if not isinstance(item, Mapping) or set(item) != {"requirement", "evidence", "answer"}:
+        fields = {"requirement", "evidence", "answer"}
+        if requirement.id in localize:
+            fields.update(("source_selection", _SOURCE_CONCEPT, _SOURCE_SELECTOR_BOX))
+        if requirement.id in shared:
+            fields.add("constraint_compatibility")
+        if not isinstance(item, Mapping) or set(item) != fields:
             raise ObservationAuditError("observation item shape is invalid")
         if item["requirement"] != _requirement_label(ledger, requirement):
             raise ObservationAuditError("observation item does not restate its requirement")
@@ -1783,20 +2005,62 @@ def parse_observations(
                 requirement.kind,
                 not_applicable_kinds,
                 reference_comparison=reference_comparison,
+                bound_constraint=_bound_source_constraint(ledger, requirement),
             ).get(answer)
             if isinstance(answer, str)
             else None
         )
         if pair is None:
             raise ObservationAuditError("observation verdict is not allowed for this kind")
+        witness = None
+        if requirement.id in localize:
+            cardinality = item["source_selection"]
+            if cardinality not in ("one", "all", "uncertain"):
+                raise ObservationAuditError("source selection is invalid")
+            selection = None if cardinality == "uncertain" else RegionSelection(cardinality)
+            concept, box = _reference_region(item, selection)
+            if selection is not None and pair != (
+                RequirementStatus.SATISFIED,
+                ObservationType.VISIBLE,
+            ):
+                raise ObservationAuditError("only a visible source target may be localized")
+            witness = ObservedTarget(requirement.id, selection, concept, box)
+        compatible = None
+        if requirement.id in shared:
+            compatibility = item["constraint_compatibility"]
+            if compatibility not in ("compatible", "conflict", "uncertain"):
+                raise ObservationAuditError("invalid constraint compatibility")
+            if compatibility == "compatible":
+                compatible = CompatibleChange(
+                    requirement.id, targets[requirement.id], shared[requirement.id]
+                )
         verdicts.append(
             ObservationVerdict(
                 status=pair[0],
                 observation_type=pair[1],
                 evidence=_text(item["evidence"], limit=MAX_EVIDENCE_CHARACTERS, label="evidence"),
                 reference_ambiguous=answer == REFERENCE_AMBIGUOUS_ANSWER,
+                source_target=witness,
+                compatible_change=compatible,
             )
         )
+    visible = {
+        requirement.id
+        for requirement, verdict in zip(ledger.requirements, verdicts, strict=True)
+        if verdict.status is RequirementStatus.SATISFIED
+        and verdict.observation_type is ObservationType.VISIBLE
+        and not verdict.reference_ambiguous
+    }
+    for index, requirement in enumerate(ledger.requirements):
+        if _bound_source_constraint(ledger, requirement) and (
+            not requirement.depends_on or not visible.issuperset(requirement.depends_on)
+        ):
+            verdicts[index] = ObservationVerdict(
+                RequirementStatus.UNVERIFIABLE,
+                ObservationType.NOT_OBSERVED,
+                "A bound constraint has no verified visible participant in SOURCE.",
+                reference_ambiguous=verdicts[index].reference_ambiguous,
+            )
     return tuple(verdicts)
 
 
@@ -1806,6 +2070,7 @@ def parse_edit_proposals(
     violated_indices: tuple[int, ...],
     policy: CorrectionPolicy,
     *,
+    reference_comparison: bool = False,
     count_removal: bool = False,
     attested_removals: Mapping[str, ChangeScope] = _NO_REMOVALS,
     change_kind_ceiling: Collection[ChangeKindGrant] | None = None,
@@ -1830,6 +2095,7 @@ def parse_edit_proposals(
         and (ChangeKind.ATTRIBUTE, ChangeScope.TARGET) in effective_kinds
     )
     proposals: dict[int, EditProposal] = {}
+    groundings: dict[str, tuple[RegionSelection | None, str | None, NormalizedBox | None]] = {}
     foldable: list[int] = []
     for index in violated_indices:
         requirement = ledger.requirements[index]
@@ -1860,6 +2126,11 @@ def parse_edit_proposals(
         offers_selection = _selection_offered(
             actions, has_selectors=bool(selectors), attested_removal=removal
         )
+        ground_region = _reference_region_offered(
+            reference_comparison, ledger, attribute, selectors, actions
+        )
+        if ground_region:
+            expected_keys.update((_SOURCE_CONCEPT, _SOURCE_SELECTOR_BOX))
         if selectors:
             expected_keys.add(_SOURCE_SELECTOR_BOX)
         if target_id is not None:
@@ -1935,7 +2206,15 @@ def parse_edit_proposals(
                 selection = RegionSelection(raw_selection)
         elif removal is ChangeScope.TARGET and scope == "existing_object":
             selection = RegionSelection.ALL
+        source_concept = None
+        if ground_region and attribute is not None:
+            source_concept, selector_box = _reference_region(item, selection)
+            grounding = (selection, source_concept, selector_box)
+            if groundings.setdefault(attribute, grounding) != grounding:
+                raise ObservationAuditError("inconsistent grounding for the same attribute target")
         proposals[index] = EditProposal(
+            source_concept=source_concept,
+            requires_source_observation=ground_region,
             scope=scope,
             target=_text(item["target"], limit=MAX_TARGET_CHARACTERS, label="target"),
             operation=operation,
@@ -2251,6 +2530,7 @@ def assemble_audit_plan(
     if len(verdicts) != len(ledger.requirements):
         raise ObservationAuditError("every requirement needs exactly one verdict")
     proposals = dict(proposals or {})
+    _, shared_constraints = _observation_bindings(ledger, False)
     accepted = {} if placements is None else placements.accepted_by_index()
     replacement = _replacement_placement_admission(ledger, verdicts, proposals, accepted)
     replacements = replacement.bindings.sources
@@ -2399,6 +2679,39 @@ def assemble_audit_plan(
             continue
         proposal = proposals.get(index)
         entity = verdicts[by_id[attribute]]
+        change = ledger.requirements[index].id
+        if change in shared_constraints and verdicts[index].compatible_change != CompatibleChange(
+            change, attribute, shared_constraints[change]
+        ):
+            base.update(
+                recommendation=Recommendation.REVIEW.value,
+                open_questions=["Compatibility with a bound source constraint is unverified."],
+            )
+            reasons.append("attribute_constraint_unverified")
+            return base
+        witness = entity.source_target
+        if (
+            proposal is not None
+            and (
+                proposal.requires_source_observation
+                or proposal.source_concept is not None
+                or (witness is not None and not _source_selectors_for(ledger, change, None))
+            )
+            and (
+                witness is None
+                or witness.requirement_id != attribute
+                or witness.selection is None
+                or witness.selection is not proposal.selection
+                or witness.concept != proposal.source_concept
+                or witness.box != proposal.source_selector_box
+            )
+        ):
+            base.update(
+                recommendation=Recommendation.REVIEW.value,
+                open_questions=["The proposal does not match the observed source target."],
+            )
+            reasons.append("attribute_grounding_mismatch")
+            return base
         if (
             proposal is None
             or proposal.attribute_target_id != attribute
@@ -2719,7 +3032,9 @@ def assemble_audit_plan(
                     "id": entity_id,
                     "description": grounding.target,
                     "visibility": "visible",
-                    "box_xyxy_norm": None,
+                    "box_xyxy_norm": grounding.source_selector_box
+                    if grounding.source_concept
+                    else None,
                 }
             )
             regions.append(
@@ -2727,7 +3042,7 @@ def assemble_audit_plan(
                     "id": region_id,
                     "kind": "existing",
                     "target_entity_ids": [entity_id],
-                    "sam_text": grounding.target,
+                    "sam_text": grounding.source_concept or grounding.target,
                     "selection": region_selection.value,
                     "selector_box_xyxy_norm": grounding.source_selector_box,
                     **(

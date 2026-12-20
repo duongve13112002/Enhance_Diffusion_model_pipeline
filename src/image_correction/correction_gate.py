@@ -1238,7 +1238,9 @@ class RequirementAuditCoordinator:
                 ledger=ledger,
                 audit_plan_sha256=plan_sha256,
             )
-        reconciliation = reconcile_audit_plan(ledger, execution.plan)
+        reconciliation = reconcile_audit_plan(
+            ledger, execution.plan, reference_comparison=bool(bound_audit.comparison_references)
+        )
         if execution.reconciliation != reconciliation:
             return _blocked(
                 invocation.request.request_id,
@@ -1614,7 +1616,9 @@ class RequirementAuditCoordinator:
                     )
                 )
                 continue
-            recomputed = reconcile_audit_plan(ledger, candidate.plan)
+            recomputed = reconcile_audit_plan(
+                ledger, candidate.plan, reference_comparison=bool(bound_audit.comparison_references)
+            )
             if not same_requirement_state(execution.plan, candidate.plan):
                 failure: AttemptDetail | None = "requirement_set_changed"
             elif (
@@ -1739,7 +1743,9 @@ class RequirementAuditCoordinator:
         request_id = invocation.request.request_id
         plan = auto.plan
         plan_sha256 = canonical_plan_sha256(plan)
-        reconciliation = reconcile_audit_plan(ledger, plan)
+        reconciliation = reconcile_audit_plan(
+            ledger, plan, reference_comparison=bool(invocation.audit.comparison_references)
+        )
         reason: str | None = None
         refusal: str | None = None
         preflight: PromptPreflightEvidence | None = None
@@ -2353,7 +2359,13 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
         raise BundleRefusalError(
             "reconciliation", "review bundle requires a deterministic reconciliation"
         )
-    recomputed = reconcile_audit_plan(bundle.ledger, bundle.audit_plan)
+    # The receipt below must also bind every user sample and the canonical plan.
+    recomputed = reconcile_audit_plan(
+        bundle.ledger,
+        bundle.audit_plan,
+        reference_comparison=plan is not None
+        and any(not item.automatic for item in plan.references),
+    )
     if bundle.reconciliation != recomputed:
         raise BundleRefusalError(
             "reconciliation", "review bundle reconciliation does not match ledger and audit plan"

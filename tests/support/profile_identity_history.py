@@ -361,6 +361,11 @@ def restore_pre_1011_planner_backend(payload: dict[str, Any]) -> dict[str, Any]:
     former Gemini fallback of ``r1-gemini-planner-e2e`` (``local_vlm`` twice then ``gemini``, the
     fallback on). Anything else fails loudly rather than guessing.
     """
+    # Decision 1040 added one required switch after these identities were frozen.
+    # Legacy authorization dumps and a second projection lack this leaf.
+    pipeline = payload.get("generation_pipeline")
+    if isinstance(pipeline, dict) and "dispatch_original_on_planner_schema_rejection" in pipeline:
+        assert pipeline.pop("dispatch_original_on_planner_schema_rejection") is True
     planner = payload.get("requirement_planner")
     if isinstance(planner, dict) and "planner_provider_id" in planner:
         provider = planner["planner_provider_id"]
@@ -717,6 +722,11 @@ def pre_1011_base_profile_bytes(data: bytes) -> bytes:
     is then off, because the planner escalation was its only enabled role).
     """
 
+    data = _replace_overlay_bytes(
+        data,
+        b"generation_pipeline:\n  dispatch_original_on_planner_schema_rejection: true\n",
+        b"generation_pipeline:\n",
+    )
     data = pre_1011_t4_base_profile_bytes(data)
     planner_new = (
         b"  local_attempts: 2\n"

@@ -48,6 +48,7 @@ from image_correction.image_transfer import IMAGE_TRANSFER_CODES
 from image_correction.immutables import deep_freeze, deep_thaw
 from image_correction.language_fields import CountReading as FieldCountReading
 from image_correction.observation_verify import (
+    BOUND_CONSTRAINT_SYSTEM_TEXT,
     COUNT_SYSTEM_TEXT,
     GEN_BLIND_VERIFY_SYSTEM_TEXT,
     GEN_COUNT_SYSTEM_TEXT,
@@ -225,6 +226,9 @@ class VerificationRequirementInput(VerificationModel):
     text: str = Field(min_length=1, max_length=4_096)
     mandatory: StrictBool
     applicable: StrictBool = True
+    predicate_participants: tuple[RegistryId, ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
+    )
     # Decision 295 F1, a count row: the text whose numerals type the requested number when
     # ``text`` adds context (generation names the subject); absent means ``text``.
     count_text: str | None = Field(
@@ -272,6 +276,10 @@ class VerificationRequirementInput(VerificationModel):
 
     @model_validator(mode="after")
     def require_open_row_shape(self) -> Self:
+        if self.predicate_participants and (
+            self.kind is not RequirementKind.NEGATIVE or not self.applicable
+        ):
+            raise ValueError("constraint participants belong to an applicable negative row")
         if (self.placer_not_applicable or self.offer_not_applicable) and not self.applicable:
             raise ValueError("a not_applicable offer belongs to an applicable requirement")
         if self.offer_not_applicable and (
@@ -433,6 +441,17 @@ class VisualVerificationRequest(VerificationModel):
             raise ValueError("visual verification image IDs must be unique")
         known_requirements = set(requirement_ids)
         known_preservations = set(preservation_ids)
+        constraint_ids = {
+            item.requirement_id for item in self.requirements if item.predicate_participants
+        }
+        for item in self.requirements:
+            participants = set(item.predicate_participants)
+            if len(participants) != len(item.predicate_participants) or (
+                not participants <= known_requirements - constraint_ids
+            ):
+                raise ValueError(
+                    "constraint participants must identify distinct non-constraint rows"
+                )
         for reference in self.references:
             if not set(reference.requirement_ids).issubset(known_requirements):
                 raise ValueError("reference names an unknown verification requirement")
@@ -514,6 +533,8 @@ class GenerationVerificationRequest(VerificationModel):
             raise ValueError("generation verification checks only mandatory applicable items")
         if any(item.count_source for item in self.requirements):
             raise ValueError("generation verification has no SOURCE count")
+        if any(item.predicate_participants for item in self.requirements):
+            raise ValueError("generation verification has no SOURCE constraint")
         if any(
             item.placer_not_applicable or item.offer_not_applicable for item in self.requirements
         ):
@@ -1703,6 +1724,11 @@ def _validate_observation_output(
             placer_not_applicable_ids=frozenset(
                 item.requirement_id for item in request.requirements if item.placer_not_applicable
             ),
+            bound_constraints={
+                item.requirement_id: item.predicate_participants
+                for item in request.requirements
+                if item.predicate_participants
+            },
         )
         return VerificationPayload.validate_payload(assembled, context=request.validation_context())
     except Exception as error:
@@ -1867,12 +1893,19 @@ def observation_prompt(
     offered = frozenset(
         index for index, item in enumerate(request.requirements) if item.offer_not_applicable
     )
+    index_by_id = {item.requirement_id: index for index, item in enumerate(request.requirements)}
+    constraints = {
+        index: tuple(index_by_id[participant] for participant in item.predicate_participants)
+        for index, item in enumerate(request.requirements)
+        if item.predicate_participants
+    }
     response_schema = verification_schema(
         requirements,
         preservation,
         require_global_structure=request.requires_global_structure,
         sources=sources,
         offered=offered,
+        bound_constraints=frozenset(constraints),
     )
     user_text = render_verification_user_text(
         original_prompt=request.original_prompt,
@@ -1883,6 +1916,7 @@ def observation_prompt(
         schema=response_schema,
         require_global_structure=request.requires_global_structure,
         sources=sources,
+        bound_constraints=constraints,
     )
     system_text = VERIFY_SYSTEM_TEXT
     if request.requires_global_structure:
@@ -1893,6 +1927,8 @@ def observation_prompt(
         system_text += "\n\n" + SOURCE_COUNT_SYSTEM_TEXT
     if offered:
         system_text += "\n\n" + NOT_APPLICABLE_SYSTEM_TEXT
+    if constraints:
+        system_text += "\n\n" + BOUND_CONSTRAINT_SYSTEM_TEXT
     return ObservationPrompt(
         system_text=system_text,
         user_text=user_text,
@@ -1902,7 +1938,10 @@ def observation_prompt(
         ).hexdigest(),
         image_manifest_sha256=hashlib.sha256(_canonical_json(manifest).encode("utf-8")).hexdigest(),
         prompt_revision=edit_revision(
-            requirements, structural=request.requires_global_structure, sources=sources
+            requirements,
+            structural=request.requires_global_structure,
+            sources=sources,
+            bound_constraints=bool(constraints),
         ),
     )
 
