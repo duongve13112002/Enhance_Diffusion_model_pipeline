@@ -528,6 +528,7 @@ async def test_cultural_replay_reaches_verified_dispatch(case_id: str, subject: 
         record={"reference_payload": payload},
         context=lambda: None,
         reference_origins=("automatic",),
+        original_prompt_transport_attempts=None,
     )
     admission_check = AsyncMock()
     stage = SimpleNamespace(
@@ -621,7 +622,12 @@ async def test_user_only_send_does_not_count_as_automatic_reference(tmp_path: Pa
     refs = tuple(png_refs(1))
     payload = _generation_reference_payload(None, {})
     record = {"reference_payload": payload, "reference_send": {"transmitted": False}}
-    run = SimpleNamespace(record=record, context=lambda: None, reference_origins=("user",))
+    run = SimpleNamespace(
+        record=record,
+        context=lambda: None,
+        reference_origins=("user",),
+        original_prompt_transport_attempts=None,
+    )
     async with ReferenceGenerationClient(
         config, tmp_path, lambda: "dummy", transport=transport
     ) as client:
@@ -680,7 +686,10 @@ async def test_generation_payload_receipt_is_written_at_dispatch(refused: bool) 
         _stages=SimpleNamespace(generate_call=generate), _check_stage_admission=admission_check
     )
     run = SimpleNamespace(
-        record=record, context=lambda: None, reference_origins=("automatic", "reserve")
+        record=record,
+        context=lambda: None,
+        reference_origins=("automatic", "reserve"),
+        original_prompt_transport_attempts=None,
     )
 
     async def call():
@@ -708,7 +717,12 @@ async def test_generation_payload_receipt_is_written_at_dispatch(refused: bool) 
 async def test_busy_retry_checks_admission_again_before_dispatch(cancel_on_retry: bool) -> None:
     payload = _generation_reference_payload(None, {})
     record = {"reference_payload": payload, "reference_send": {"transmitted": False}}
-    run = SimpleNamespace(record=record, context=lambda: None, reference_origins=("automatic",))
+    run = SimpleNamespace(
+        record=record,
+        context=lambda: None,
+        reference_origins=("automatic",),
+        original_prompt_transport_attempts=None,
+    )
     events: list[str] = []
 
     async def check_admission(candidate):

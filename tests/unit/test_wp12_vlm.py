@@ -1309,6 +1309,7 @@ def test_gateway_example_caps_admit_the_real_client_worst_case(project_root: Pat
         status=LedgerStatus.COMPLETE,
         coverage_verdict=CoverageVerdict.TRUSTED,
         upgraded_from_version=None,
+        edit_job=None,
         requirements=requirements,
         negative_carrier_ids=lambda *, include_edit_targets=True: frozenset(),
     )

@@ -2,6 +2,12 @@
   "schema": "bound-scope-review-v1",
   "rows": [
     {
+      "key": "scripts-cap::tests/unit/test_generation_planner_rejection_dispatch.py::test_transport_attempt_and_prompt_evidence_via_sdks.image_http::-::max_bytes=endpoint.max_candidate_bytes",
+      "class": "test-only",
+      "reason": "The inert HTTP double serializes a synthetic image using the candidate byte limit of the endpoint fixture.",
+      "call_sha256": "ae70fa1986672c3b01747e2630b88e545f0dc47c99d4a116a4a23fd0300bffb2"
+    },
+    {
       "key": "src-lt::image_correction/requirement_ledger.py::PlannerDetailIssue::target_item::lt=MAX_LEDGER_REQUIREMENTS",
       "class": "protocol-bound",
       "reason": "The diagnostic names the planner requirement row that cannot bind. Its index shares the parser's requirement array limit.",

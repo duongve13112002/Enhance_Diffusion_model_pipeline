@@ -178,7 +178,7 @@ def test_the_intent_contract_has_distinct_required_and_base_templates() -> None:
     )
     assert (
         MERGED_VLM_TEMPLATE_SHA256_V2
-        == "d89043d32981c77a0e5dae753a4a427c2d507524c5d1e3c6894a54f7c7e0fb38"
+        == "f4f0a0bbdd314b5610f0effa4350a7a4ea4b61e9815eddaa690a932a312776b7"
     )
     assert merged_template_sha256(False) != MERGED_VLM_TEMPLATE_SHA256_V2
     for retired in (

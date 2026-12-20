@@ -96,7 +96,7 @@ $cfgD = "configs/dev.yaml"; $cfgE = "configs/evaluation/r3-gen-8gb-e2e.local.yam
 $flipsE = @(
  @("      images_generations:`n        mode: disabled`n        geometry_multiple: 16`n",
    "      images_generations:`n        mode: qualification`n        geometry_multiple: 16`n"),
- @("generation_pipeline:`n  enabled: false`n", "generation_pipeline:`n  enabled: true`n"),
+ @("  enabled: false`n  host_class: local`n", "  enabled: true`n  host_class: local`n"),
  @("        request:`n          mode: disabled`n          geometry_multiple: 16`n",
    "        request:`n          mode: qualification`n          geometry_multiple: 16`n"),
  @('    mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off',

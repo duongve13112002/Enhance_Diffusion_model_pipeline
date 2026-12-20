@@ -333,7 +333,10 @@ def test_generator_ids_must_match_the_grammar_and_the_registry_is_bounded() -> N
     # The registry class itself (the config class also demands every later section).
     from image_correction.generation_registry import GenerationPipelineSettings as Registry
 
-    assert len(Registry.model_validate(many).generators) == 17
+    # This switch belongs to orchestration, outside the registry-only schema.
+    registry_only = many.copy()
+    assert registry_only.pop("dispatch_original_on_planner_schema_rejection") is True
+    assert len(Registry.model_validate(registry_only).generators) == 17
     many["generators"] = {}
     with pytest.raises(ValidationError):
         GenerationPipelineSettings.model_validate(many)

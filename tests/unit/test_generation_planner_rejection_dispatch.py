@@ -62,6 +62,12 @@ from tests.unit.generation_acceptance_doubles import ScriptedTransport, png_byte
 from tests.unit.generation_budget_doubles import word_budget_factory
 from tests.unit.generation_pipeline_doubles import GENERATOR, build_store, pipeline_settings
 from tests.unit.test_generation_retrieval import PLANNER
+from tests.unit.test_planner_response_identity import (
+    _envelope,
+    _named_window_settings,
+    _planner,
+    _SdkHTTPDouble,
+)
 from tests.unit.test_requirement_planner import ScriptedProvider
 
 ACTOR = "actor-plain-test"
@@ -481,12 +487,6 @@ async def test_transport_attempt_and_prompt_evidence_via_sdks(
     from image_correction.image_generation import GenerationResult, normalize_generation
     from image_correction.image_generation_client import AsyncImageGenerationClient
     from tests.unit.claude_fixtures import client as claude_stage_client
-    from tests.unit.test_planner_response_identity import (
-        _envelope,
-        _named_window_settings,
-        _planner,
-        _SdkHTTPDouble,
-    )
 
     claude_http = _SdkHTTPDouble(_envelope())
     stage, ledger, _ = claude_stage_client(tmp_path, configured=_named_window_settings())

@@ -121,6 +121,7 @@ def job_f_plan() -> SimpleNamespace:
                 preserve_requirement_ids=None,
                 replacement_source_id=None,
                 operation=EditOperationKind.ATTRIBUTE,
+                change_kind=None,
             )
         ],
         regions=[
@@ -246,6 +247,7 @@ def test_swapped_edit_requirement_and_target_bindings_change_text() -> None:
             preserve_requirement_ids=None,
             replacement_source_id=None,
             operation=EditOperationKind.ATTRIBUTE,
+            change_kind=None,
         )
     )
     original = compile_flux_correction_plan(plan)
@@ -1487,6 +1489,7 @@ def test_t1_count_surplus_remove_stays_positive_across_all_route_compilers(
                 status=RequirementStatus.VIOLATED,
                 depends_on=("r-ent",),
                 requested_edit=False,
+                negative_target=None,
             ),
             SimpleNamespace(
                 id="r-ent",
@@ -1495,6 +1498,7 @@ def test_t1_count_surplus_remove_stays_positive_across_all_route_compilers(
                 status=RequirementStatus.SATISFIED,
                 depends_on=(),
                 requested_edit=False,
+                negative_target=None,
             ),
         ],
         edits=[
@@ -1717,6 +1721,7 @@ def test_hypothesis_polarity_across_all_route_prompt_ids() -> None:
                 status=RequirementStatus.VIOLATED,
                 depends_on=(),
                 requested_edit=(kind is RequirementKind.NEGATIVE),
+                negative_target=None,
             )
             plan_edit = SimpleNamespace(
                 id="ed-1",

@@ -517,11 +517,30 @@ def test_only_a_call_that_asks_a_count_changes_revision() -> None:
     sourced = frozenset({1})
     assert edit_revision(counted, structural=False, sources=sourced) == "OBSERVATION_VERIFY_V14"
     assert edit_revision(counted, structural=True, sources=sourced) == "OBSERVATION_VERIFY_V15"
+    # The same count variants with a bound preservation constraint (decision 1040).
+    assert (
+        edit_revision(counted, structural=False, bound_constraints=True) == "OBSERVATION_VERIFY_V18"
+    )
+    assert (
+        edit_revision(counted, structural=True, bound_constraints=True) == "OBSERVATION_VERIFY_V19"
+    )
+    assert (
+        edit_revision(counted, structural=False, sources=sourced, bound_constraints=True)
+        == "OBSERVATION_VERIFY_V20"
+    )
+    assert (
+        edit_revision(counted, structural=True, sources=sourced, bound_constraints=True)
+        == "OBSERVATION_VERIFY_V21"
+    )
     assert {
         "OBSERVATION_VERIFY_V12",
         "OBSERVATION_VERIFY_V13",
         "OBSERVATION_VERIFY_V14",
         "OBSERVATION_VERIFY_V15",
+        "OBSERVATION_VERIFY_V18",
+        "OBSERVATION_VERIFY_V19",
+        "OBSERVATION_VERIFY_V20",
+        "OBSERVATION_VERIFY_V21",
         "GEN_OBSERVATION_VERIFY_V04",
     } == COUNT_REVISIONS
 
