@@ -47,6 +47,7 @@ from image_correction.audit_receipt import (
     AuditReceiptView,
     audit_receipt_view,
     bind_audit_receipt,
+    bind_user_reference_audit,
 )
 from image_correction.audit_service import (
     AuditExecution,
@@ -654,6 +655,11 @@ class CorrectionGateInvocation:
             raise ValueError("gate edit reference plan does not match")
         if not isinstance(self.planning, RequirementPlanningInvocation):
             raise TypeError("gate planning invocation is invalid")
+        if self.prior is not None and (
+            self.request.edit_job != self.prior.ledger.edit_job
+            or self.planning.edit_instruction is not self.request.edit_instruction
+        ):
+            raise ValueError("gate prior edit intent does not match")
         if not isinstance(self.audit, AuditInvocation):
             raise TypeError("gate audit invocation is invalid")
         if self.audit.request != self.request:
@@ -954,7 +960,7 @@ class RequirementAuditCoordinator:
         questions: tuple[NegationQuestion, ...] = ()
         if stage is not None and not (
             request.explicit_reference_ids
-            or invocation.audit.reference_images
+            or invocation.audit.has_reference_images
             or invocation.curator_reference_bundle
         ):
             questions = stage.count_review_questions(
@@ -1225,6 +1231,13 @@ class RequirementAuditCoordinator:
                 ledger=ledger,
             )
         plan_sha256 = canonical_plan_sha256(execution.plan)
+        if not _comparison_bound(bound_audit, execution):
+            return _blocked(
+                invocation.request.request_id,
+                "audit_comparison_binding_mismatch",
+                ledger=ledger,
+                audit_plan_sha256=plan_sha256,
+            )
         reconciliation = reconcile_audit_plan(ledger, execution.plan)
         if execution.reconciliation != reconciliation:
             return _blocked(
@@ -1576,6 +1589,7 @@ class RequirementAuditCoordinator:
                 not isinstance(candidate, AuditExecution)
                 or not isinstance(candidate.plan, AuditPlan)
                 or candidate.reconciliation is None
+                or not _comparison_bound(bound_audit, candidate, region_replan=True)
             ):
                 attempts.append(
                     RegionReplanAttempt(
@@ -1959,7 +1973,7 @@ class RequirementAuditCoordinator:
             )
         explicit_references = bool(
             request.explicit_reference_ids
-            or invocation.audit.reference_images
+            or invocation.audit.has_reference_images
             or invocation.curator_reference_bundle
         )
         return await self._run_auto_stage_call(
@@ -2001,7 +2015,7 @@ class RequirementAuditCoordinator:
         request = invocation.request
         explicit_references = bool(
             request.explicit_reference_ids
-            or invocation.audit.reference_images
+            or invocation.audit.has_reference_images
             or invocation.curator_reference_bundle
         )
         return await self._run_auto_stage_call(
@@ -2096,6 +2110,35 @@ def _validate_planning_identity(
         or image.height != request.source_size.height
     ):
         raise ValueError("planning image does not match correction request")
+
+
+def _comparison_bound(
+    audit: AuditInvocation, execution: AuditExecution, *, region_replan: bool = False
+) -> bool:
+    """Require evidence for every comparison before a no-op or edit can be trusted."""
+    samples = audit.comparison_images[1:]
+    if not samples:
+        return True
+    receipt = execution_audit_receipt(execution)
+    try:
+        bind_audit_receipt(
+            audit_receipt_view(receipt),
+            request_id=audit.request.request_id,
+            source_sha256=audit.request.source_sha256,
+            original_prompt_sha256=hashlib.sha256(
+                audit.request.original_prompt.encode()
+            ).hexdigest(),
+            plan_sha256=canonical_plan_sha256(execution.plan),
+        )
+        bind_user_reference_audit(
+            receipt,
+            source_sha256=audit.request.source_sha256,
+            user_reference_sha256s=tuple(item.manifest.sha256 for item in samples),
+            region_replan=region_replan,
+        )
+    except AuditReceiptError:
+        return False
+    return True
 
 
 def _retag_granted(invocation: CorrectionGateInvocation, ledger: RequirementLedger) -> bool:
@@ -2383,6 +2426,23 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
     if bundle.qwen_live_receipt is not None and bundle.audit_receipt is not None:
         raise BundleRefusalError("audit_receipt", "review bundle carries two audit receipts")
     receipt = bundle.qwen_live_receipt if bundle.audit_receipt is None else bundle.audit_receipt
+    if plan is not None:
+        try:
+            bind_user_reference_audit(
+                receipt,
+                source_sha256=bundle.source_sha256,
+                user_reference_sha256s=tuple(
+                    item.original_sha256 for item in plan.references if not item.automatic
+                ),
+                region_replan=(
+                    bundle.region_replan is not None
+                    and bundle.region_replan.attempts[-1].outcome == "in_region"
+                ),
+            )
+        except AuditReceiptError as error:
+            raise BundleRefusalError(
+                "audit_receipt", "comparison evidence differs from the edit reference plan"
+            ) from error
     if receipt is not None and bundle.placement_receipt is not None:
         raise BundleRefusalError("audit_receipt", "review bundle carries two audit receipts")
     author_receipt = receipt if receipt is not None else bundle.placement_receipt
@@ -2522,7 +2582,7 @@ def _carries_references(invocation: CorrectionGateInvocation, plan: AuditPlan) -
 
     return bool(
         invocation.request.explicit_reference_ids
-        or invocation.audit.reference_images
+        or invocation.audit.has_reference_images
         or invocation.curator_reference_bundle
         or any(edit.reference_ids for edit in plan.edits)
     )

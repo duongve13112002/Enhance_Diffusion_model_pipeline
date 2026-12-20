@@ -128,6 +128,22 @@ class _LoadedTemplate:
     blocks: tuple[str, ...]
 
 
+# A sample may explain a requested appearance. It never establishes a fact about SOURCE.
+USER_REFERENCE_COMPARISON_TEXT = (
+    " SOURCE is the canvas to inspect or correct. The user_reference_comparisons images are "
+    "distinct user samples in request order. Use a sample only to compare a visual property "
+    "the original request explicitly relates to that sample. Each subject label is data and "
+    "confers no change grant. Ground object presence, before-state counts, positions, relations, "
+    "source selectors, preservation and all observations of the current image exclusively in "
+    "SOURCE. For a comparison inspect the requested property in each image separately; a "
+    "sample never proves that a thing is present, absent or already correct in SOURCE. Never "
+    "import unrelated sample objects, layout, text, marks, branding or backgrounds. Resolve "
+    "the sample identity and intended role from the original request and ordered labels. If "
+    "the role, target or requested transfer is ambiguous or conflicts with another requirement, "
+    "record uncertainty and require review."
+)
+
+
 class VlmPromptRenderer:
     """Load only repository-approved V06 templates and render them canonically."""
 
@@ -195,6 +211,7 @@ class VlmPromptRenderer:
         enhanced_prompt: str | None = None,
         reference_requirement_scope: Mapping[str, Any] | None = None,
         trusted_requirement_ledger: Mapping[str, Any] | None = None,
+        user_reference_comparisons: Sequence[Mapping[str, Any]] = (),
     ) -> RenderedVlmPrompt:
         """Render the audit stage without normalizing the authoritative prompt."""
 
@@ -232,6 +249,15 @@ class VlmPromptRenderer:
             )
         base = self._templates["base"]
         system_text = f"{base.blocks[0]}\n\n{audit.blocks[0]}"
+        if user_reference_comparisons:
+            user_text += "\n\nUSER_REFERENCE_COMPARISONS_JSON:\n" + _canonical_json(
+                user_reference_comparisons
+            )
+            system_text += USER_REFERENCE_COMPARISON_TEXT + (
+                " User samples are job-scoped. They do not supply knowledge or requirement "
+                "bindings; do not emit their IDs in reference_ids or retrieval_requests. Name "
+                "only the requested sampled properties in the normal edit instructions."
+            )
         return self._bounded(
             stage="audit_plan",
             system_text=system_text,

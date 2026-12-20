@@ -28,6 +28,7 @@ from image_correction.config import GenerationCorrectionSettings
 from image_correction.contracts import CorrectionRequest
 from image_correction.correction_gate import (
     CorrectionGateInvocation,
+    PreEditorOutcome,
     PreEditorStatus,
     PriorGenerationMaterial,
     RequirementAuditCoordinator,
@@ -49,6 +50,7 @@ from image_correction.generation_correction import (
     correction_job_id,
 )
 from image_correction.generation_pipeline import CorrectionHandoff, StageFailureError
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import LocalImageAttachment
@@ -57,6 +59,7 @@ from image_correction.reference_dispatch import (
     EditReferencePlan,
     PlannedEditReference,
 )
+from image_correction.requirement_ledger import RequirementLedger
 from image_correction.requirement_planner import (
     PlannerImage,
     RequirementPlanningInvocation,
@@ -271,7 +274,7 @@ async def test_edit_reference_plan_reaches_production_gate_at_construction(
 ) -> None:
     from test_correction_runtime import composed_runtime
 
-    ledger = generation_ledger()
+    ledger = generation_ledger().model_copy(update={"edit_job": "edit-v1"})
     references = tuple(
         UserSuppliedReference(
             sha256=hashlib.sha256(data).hexdigest(),
@@ -335,15 +338,38 @@ async def test_edit_reference_plan_reaches_production_gate_at_construction(
     try:
         outcome = await asyncio.wait_for(
             corrector.correct(
-                handoff(ledger=ledger, user_references=references, edit_reference_plan=plan)
+                handoff(
+                    ledger=ledger,
+                    user_references=references,
+                    edit_reference_plan=plan,
+                    edit_instruction=True,
+                )
             ),
             timeout=30,
         )
-        assert outcome.state == CorrectionJobState.COMPLETED.value
-        assert outcome.reason_code == "planning_no_op"
+        # The scripted auditor has no comparison receipt. It cannot attest that
+        # the source already satisfies an edit that depends on the two samples.
+        assert outcome.state == CorrectionJobState.FAILED.value
+        assert outcome.reason_code == "audit_comparison_binding_mismatch"
         assert auditor.bound_ledgers == [ledger]
+        (planning,) = [
+            item
+            for item in runtime.store.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
+        ]
+        raw_evidence = loads_bounded(
+            runtime.store.read_artifact(planning.artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+        )
+        # The production evidence readers reconstruct the SkipValidation ledger first.
+        stored_ledger = RequirementLedger.model_validate(raw_evidence["ledger"])
+        evidence = PreEditorOutcome.model_validate({**raw_evidence, "ledger": stored_ledger})
+        assert evidence.status is PreEditorStatus.NEEDS_REVIEW
+        assert evidence.reason_codes == ("audit_comparison_binding_mismatch",)
+        assert evidence.ledger_sha256 == ledger.sha256
+        assert stored_ledger == ledger and stored_ledger.edit_job == "edit-v1"
         assets = runtime.load_request_assets(job_id, cloud_editor=False, evaluated_at=NOW)
         assert assets.user_references == references
+        assert assets.request.edit_job == "edit-v1"
         assert assets.request.upstream_metadata[EDIT_REFERENCE_PLAN_SHA256] == plan.sha256
         assert outcome.source_sha256 == SOURCE_SHA and outcome.ledger_sha256 == ledger.sha256
         assert not outcome.passed

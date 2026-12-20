@@ -165,6 +165,8 @@ PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
 # entity, ``planner_negative_target_participants``) and states the two admitted shapes instead.
 PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V54"
 PLANNER_REQUIRED_PROMPT_REVISION = PLANNER_PROMPT_REVISION
+# Decision 1038: the standalone v15 edit prompt has explicit per-segment coverage.
+PLANNER_V15_EDIT_PROMPT_REVISION: Final = "REQUIREMENT_LEDGER_V57"
 # Wire v16 generation (V47 before n7fix6) and the wire v16 retag repair (V48 before n7fix6).
 PLANNER_V16_GENERATION_REVISION: Final = "REQUIREMENT_LEDGER_V51"
 PLANNER_V16_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V53"
@@ -2726,6 +2728,14 @@ _PLANNER_V15_STRUCTURE_TEXT = (
     " affirmative entities, never an excluded one. Negatives sharing one negation clause all use"
     " that whole clause as the excerpt."
 )
+# Standalone v15 edit coverage is by represented segment, not v16's undeclared-text rule.
+# A preservation constraint on a named thing remains a visual requirement.
+_PLANNER_V15_EDIT_COVERAGE_TEXT = (
+    " Represent every SEGMENT with requirement or non_visual evidence. Keep named preservation,"
+    " exclusions and every visual obligation even when SOURCE already satisfies them."
+    " A scope-only instruction to retain the rest without a named visual participant belongs"
+    " in non_visual."
+)
 # n7fix6: a generation job describes an image to create. The schema offer drops object_remove,
 # object_replace and any source selector for it (``offered_change_kinds``); this sentence says
 # why, and how a negation is split, without naming any word of any language.
@@ -2744,7 +2754,9 @@ _PLANNER_OPERATION_REPAIR_TEXT = (
     " Preserve all declared operation roles and their bindings, including the edit kind."
 )
 # Artifact-bound instructions for the first repair of an eligible operation.
-PLANNER_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V56"
+PLANNER_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V57"
+# The common envelope renderer retains its original bytes and evidence identity.
+_SHARED_V15_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V56"
 OPERATION_RETAG_REPAIR_TEXT: Final = (
     " Reread the original request independently. If it asks for an in-place property change, "
     "you may change only the indicated entity's change_kind from object_replace to attribute. "
@@ -3003,7 +3015,7 @@ def render_requirement_planner_prompt(
 
     if include_source_image and invocation.source_image is None:
         raise PlannerSourceImageMissingError()
-    return render_requirement_planner_prompt_for_envelopes(
+    rendered = render_requirement_planner_prompt_for_envelopes(
         invocation.original_prompt,
         invocation.enhanced_prompt,
         source_image=invocation.source_image if include_source_image else None,
@@ -3018,6 +3030,24 @@ def render_requirement_planner_prompt(
         relation=relation,
         operation_retag_allowed=operation_retag_allowed,
         wire_revision=wire_revision,
+    )
+    if wire_revision != "v15" or not invocation.edit_instruction:
+        return rendered
+    # Only the standalone planner uses this coverage revision. Merged planning has
+    # its own template identity and the common envelope renderer remains pinned.
+    revision = (
+        PLANNER_RETAG_REPAIR_REVISION
+        if operation_retag_allowed
+        else PLANNER_V15_EDIT_PROMPT_REVISION
+    )
+    system_text = rendered.system_text + _PLANNER_V15_EDIT_COVERAGE_TEXT
+    return replace(
+        rendered,
+        system_text=system_text,
+        prompt_revision=revision,
+        sha256=hashlib.sha256(
+            f"{revision}\n{system_text}\n{rendered.user_text}".encode()
+        ).hexdigest(),
     )
 
 
@@ -3119,7 +3149,7 @@ def render_requirement_planner_prompt_for_envelopes(
         language_fields, count_noun=count_noun, relation=relation
     )
     if operation_retag_allowed:
-        prompt_revision = PLANNER_RETAG_REPAIR_REVISION
+        prompt_revision = _SHARED_V15_RETAG_REPAIR_REVISION
     if wire_revision == "v16":
         prompt_revision = (
             PLANNER_V16_RETAG_REPAIR_REVISION

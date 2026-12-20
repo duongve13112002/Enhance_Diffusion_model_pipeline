@@ -81,6 +81,7 @@ class GenerationRequestImage(_ApiModel):
 
 class GenerationUserReference(GenerationRequestImage):
     label: StrictStr | None = None
+    allow_cloud_comparison: StrictBool = False
 
 
 class GenerationJobRequest(_ApiModel):
@@ -127,7 +128,10 @@ class GenerationJobRequest(_ApiModel):
                 None
                 if references is None
                 else tuple(
-                    RequestImage(item.sha256, item.media_type, item.label) for item in references
+                    RequestImage(
+                        item.sha256, item.media_type, item.label, item.allow_cloud_comparison
+                    )
+                    for item in references
                 )
             ),
         )

@@ -779,8 +779,15 @@ async def test_the_handoff_carries_what_acceptance_attested(
 
     settings = corrected()
     stages = ScriptedStages(settings, transport=ScriptedTransport({"r0": MISSING}))
+
     # Labelled double of the attesting report: the real function is covered above.
-    monkeypatch.setattr(pipeline_module, "attested_violation_rows", lambda *_: facts)
+    def attested(
+        verdict: Any, ledger: Any, *, required_samples: tuple[Any, ...], references: tuple[Any, ...]
+    ) -> tuple[tuple[str, str, str], ...]:
+        assert not required_samples and not references
+        return facts
+
+    monkeypatch.setattr(pipeline_module, "attested_violation_rows", attested)
     corrector = StubCorrector(state="not_completed")
     service, _, _ = make_service(tmp_path, stages, settings=settings, corrector=corrector)
     await run_job(service)
@@ -788,6 +795,48 @@ async def test_the_handoff_carries_what_acceptance_attested(
     (handoff,) = corrector.calls
     expected = tuple(AttestedViolation(*row) for row in facts)  # type: ignore[arg-type]
     assert handoff.attested_violations == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_sample", [True, False])
+async def test_source_only_report_cannot_force_a_sample_edit(
+    project_tmp: Path, with_sample: bool
+) -> None:
+    from image_correction.generation_pipeline import GenerationSubmission
+    from tests.unit.generation_acceptance_doubles import MISSING, PROMPT_TAGS, ScriptedTransport
+    from tests.unit.generation_pipeline_doubles import make_service
+    from tests.unit.test_generation_batch_e1_pipeline import (
+        INPUT,
+        USER,
+        edit_settings,
+        finish,
+        image,
+        self_hosted,
+    )
+
+    settings = edit_settings()
+    stages = self_hosted(settings)
+    # This transport deliberately judges only the canvas even when a sample exists.
+    stages.transport = ScriptedTransport({"r0": MISSING})
+    corrector = StubCorrector(state="not_completed")
+    service, _, _ = make_service(project_tmp, stages, settings=settings, corrector=corrector)
+    try:
+        await finish(
+            service,
+            GenerationSubmission(
+                PROMPT_TAGS,
+                input_image=image(INPUT),
+                user_references=(image(USER),) if with_sample else None,
+            ),
+            (INPUT, USER) if with_sample else (INPUT,),
+        )
+        (call,) = stages.transport.calls
+        assert len(call.images) == 1
+        (handoff,) = corrector.calls
+        assert bool(handoff.user_references) is with_sample
+        assert bool(handoff.attested_violations) is not with_sample
+    finally:
+        await service.aclose()
 
 
 @pytest.mark.asyncio

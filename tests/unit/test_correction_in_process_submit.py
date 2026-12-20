@@ -147,6 +147,31 @@ async def test_the_http_submit_refuses_the_reserved_namespace(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("request_edit", "ledger_edit"), [(True, False), (False, True)])
+async def test_in_process_edit_marker_mismatch_refuses_before_storage(
+    tmp_path: Path, request_edit: bool, ledger_edit: bool
+) -> None:
+    dispatcher, runtime, factory_calls = make(tmp_path)
+    material = prior()
+    ledger = material.ledger.model_copy(update={"edit_job": "edit-v1" if ledger_edit else None})
+    material = replace(material, ledger=ledger, ledger_sha256=ledger.sha256)
+    base = envelope()
+    request = base.request.model_copy(
+        update={
+            "edit_job": "edit-v1" if request_edit else None,
+            # A metadata claim cannot overwrite the typed prior or request marker.
+            "upstream_metadata": {**base.request.upstream_metadata, "edit_job": "edit-v1"},
+        }
+    )
+    with pytest.raises(ValueError, match="in-process correction submission is not admissible"):
+        await dispatcher.submit_in_process(
+            envelope(request=request), b"12345678", "actor-1", prior=material
+        )
+    assert runtime.submitted == [] and runtime.stored_references == []
+    assert runtime.planned == [] and factory_calls == []
+
+
+@pytest.mark.asyncio
 async def test_a_standalone_job_plans_without_a_prior(tmp_path: Path) -> None:
     dispatcher, runtime, _ = make(tmp_path)
     dispatcher._planning_factory = lambda _submission, _source: _gate_invocation(tmp_path)

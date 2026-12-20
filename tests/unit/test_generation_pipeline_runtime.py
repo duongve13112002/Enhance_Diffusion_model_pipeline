@@ -157,6 +157,7 @@ def stages(
     transport: Any = None,
     planner: Any = None,
     verifier_source: Any = None,
+    count_gate: Any = None,
     transfer_window_check: Any = None,
 ) -> tuple[ProductionGenerationStages, FakeText, FakeReference]:
     text = text or FakeText()
@@ -171,6 +172,7 @@ def stages(
         retrieval_client_factory=lambda: None,
         verifier=real_verifier(transport or ScriptedTransport()),
         verifier_source=verifier_source,
+        count_gate=count_gate,
         judge=judge,
         dino_factory=dino,
         prompt_budgets=word_budget_factory(chosen),
@@ -312,6 +314,7 @@ async def test_es01_every_planner_call_carries_the_job_id_as_the_escalation_id(
             "original_prompt": PROMPT_TAGS,
             "allow_cloud": False,
             "escalation_job_id": JOB,
+            "source_image": None,
         }
     ]
     assert (outcome.planner_provider_id, outcome.planner_model_id) == ("qwen", "qwen-planner")

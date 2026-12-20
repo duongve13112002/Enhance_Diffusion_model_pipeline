@@ -70,6 +70,7 @@ from image_correction.technical_verifier import (
     TechnicalVerificationReport,
     is_editor_placed_shape,
 )
+from image_correction.user_supplied_references import is_user_supplied_binding
 from image_correction.verification_contracts import VerificationModel, VerificationReport
 from image_correction.verifier_attestation import (
     VERIFIER_NOT_LISTED_REASON,
@@ -1378,4 +1379,8 @@ def _reference_role(reference: EditorReferenceBinding) -> str:
         "allowed_transfers": list(reference.allowed_transfers),
         "do_not_transfer": list(reference.do_not_transfer),
     }
+    if reference.subject is not None and is_user_supplied_binding(
+        reference.reference_id, reference.role, reference.image.descriptor.sha256
+    ):
+        payload["user_label_data_only"] = reference.subject
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

@@ -855,16 +855,6 @@
   },
   {
     "file": "correction_production.py",
-    "function": "_planning_invocation",
-    "parser": "loads_bounded",
-    "ordinal": 1,
-    "call": "loads_bounded(runtime.store.read_artifact(request_records[0].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
-    "bounded": true,
-    "class": "BOUNDED",
-    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
-  },
-  {
-    "file": "correction_production.py",
     "function": "_load_external_route_capabilities",
     "parser": "validate_json_bounded",
     "ordinal": 1,

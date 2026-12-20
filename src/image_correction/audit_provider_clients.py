@@ -9,7 +9,8 @@ Each adapter spends exactly one counted provider call per ``request_validated`` 
 (the cloud ledgers count every call; a repair would be a second row). The ledger row is the
 provider's own (Claude role ``audit``, Gemini stage ``audit``), so budgets are profile values. The
 adapter returns an ``OwnedRawResponse`` that carries what the v2 receipt binds: provider, request
-digest, hashed ledger call id, prompt revision and whether the answering model was verified.
+digest, hashed ledger call id, prompt revision, whether the answering model was verified and
+the actual provider's ordered image-transfer records when available.
 
 The service calls from a worker thread, so a call runs its coroutine with ``asyncio.run`` (the
 precedent of the Claude visual and Gemini correction transports); ``close`` cancels the running task
@@ -58,6 +59,11 @@ from image_correction.qwen_client import (
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
 from image_correction.safe_artifact_io import read_at_most
+from image_correction.user_supplied_references import (
+    USER_REFERENCE_ID_PREFIX,
+    USER_REFERENCES_CLOUD_NOT_ALLOWED,
+    user_reference_id,
+)
 from image_correction.vlm_prompts import RenderedVlmPrompt
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
 
@@ -133,6 +139,7 @@ class _Answer:
     identity_verified: bool
     # The id of the provider ledger's row (the receipt binds its digest, not the adapter's id).
     ledger_call_id: str
+    image_transfers: tuple[Mapping[str, Any], ...] = ()
 
 
 class _RejectedError(Exception):
@@ -220,6 +227,7 @@ class _CloudAuditClient:
         call_kind: str,
         original_prompt_sha256: str | None = None,
         allow_cloud: bool = False,
+        user_reference_cloud_sha256s: tuple[str, ...] = (),
         repair_renderer: object = None,
         extra_call_budget: int | None = None,
         timeout_seconds: float | None = None,
@@ -235,6 +243,26 @@ class _CloudAuditClient:
             raise _error("audit_cloud_not_allowed")
         if call_kind not in _KINDS_BY_ROLE[self._role]:
             raise _error("audit_call_kind_invalid")
+        if (
+            any(not isinstance(item, LocalImageAttachment) for item in images)
+            or tuple(item.manifest for item in images) != prompt.images
+        ):
+            raise _error("audit_image_manifest_mismatch")
+        user_digests = []
+        for attachment in images:
+            manifest = attachment.manifest
+            if manifest.image_id.startswith(USER_REFERENCE_ID_PREFIX) or manifest.label.startswith(
+                f"REFERENCE:{USER_REFERENCE_ID_PREFIX}"
+            ):
+                reference_id = user_reference_id(manifest.sha256)
+                if (
+                    manifest.image_id != f"{reference_id}-image"
+                    or manifest.label != f"REFERENCE:{reference_id}"
+                ):
+                    raise _error("audit_image_manifest_mismatch")
+                user_digests.append(manifest.sha256)
+        if tuple(user_digests) != user_reference_cloud_sha256s:
+            raise _error(USER_REFERENCES_CLOUD_NOT_ALLOWED)
         loaded = self._load_images(images)
         holder = _Holder()
 
@@ -316,6 +344,7 @@ class _CloudAuditClient:
             request_sha256=request_sha256,
             revision=revision,
             identity_verified=answer.identity_verified,
+            image_transfers=answer.image_transfers,
         )
         if raw is None or answer.sha256 != raw.sha256:
             raise _error("audit_reply_unstorable")
@@ -390,6 +419,7 @@ class _CloudAuditClient:
         request_sha256: str,
         revision: str,
         identity_verified: bool,
+        image_transfers: tuple[Mapping[str, Any], ...] = (),
     ) -> OwnedRawResponse | None:
         """The owned reply, or ``None`` when there is no text or it cannot be stored as UTF-8."""
 
@@ -414,6 +444,7 @@ class _CloudAuditClient:
             call_id_sha256=hashlib.sha256(call_id.encode()).hexdigest(),
             prompt_revision=revision,
             identity_verified=identity_verified,
+            image_transfers=image_transfers,
         )
 
 
@@ -530,7 +561,7 @@ class ClaudeAuditClient(_CloudAuditClient):
             ClaudeNamedEditSlotReservedError,
         )
         from image_correction.claude_capabilities import ClaudePreDispatchError, ClaudeSetupError
-        from image_correction.claude_client import ClaudeImage, ClaudeStageRequest
+        from image_correction.claude_client import ClaudeImage, ClaudeStageRequest, transfer_entries
         from image_correction.route_a_reply_capture import capturing
 
         try:
@@ -592,7 +623,20 @@ class ClaudeAuditClient(_CloudAuditClient):
         verified = completion.receipt.get("response_identity_verified") is True
         if not verified:
             raise _error("model_mismatch")
-        return _Answer(completion.content, completion.sha256, True, call_id)
+        manifests = completion.receipt.get("images")
+        transfers: tuple[Mapping[str, Any], ...] = ()
+        if isinstance(manifests, (list, tuple)) and all(
+            isinstance(item, Mapping) for item in manifests
+        ):
+            try:
+                transfers = tuple(
+                    entry | {"label": manifest["label"]}
+                    for entry, manifest in zip(transfer_entries(manifests), manifests, strict=True)
+                )
+            except (KeyError, ValueError):
+                # No unproven image entry is emitted; comparison audits require actual records.
+                transfers = ()
+        return _Answer(completion.content, completion.sha256, True, call_id, transfers)
 
 
 def _claude_revision(revision: str) -> str:
@@ -686,7 +730,13 @@ class GeminiAuditClient(_CloudAuditClient):
         if not reply.identity_verified:
             # Billed, but a reply that does not prove the profile's model is no evidence.
             raise _error("model_mismatch")
-        return _Answer(reply.content, reply.sha256, True, ledger_call_id)
+        transfers: tuple[Mapping[str, Any], ...] = ()
+        if seen.sent and len(seen.image_transfers) == len(images):
+            transfers = tuple(
+                dict(transfer) | {"image_id": image.image_id, "label": image.label}
+                for transfer, image in zip(seen.image_transfers, images, strict=True)
+            )
+        return _Answer(reply.content, reply.sha256, True, ledger_call_id, transfers)
 
 
 @contextmanager

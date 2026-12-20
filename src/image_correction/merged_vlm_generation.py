@@ -44,7 +44,7 @@ from image_correction.merged_vlm_service import (
 )
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import PlannerAttemptOutcome
-from image_correction.requirement_planner import PlannerProviderDescriptor
+from image_correction.requirement_planner import PlannerImage, PlannerProviderDescriptor
 from image_correction.route_a_evidence import RouteAPick
 
 # Protocol-bound: the job-record key of the merged stage observation.
@@ -211,6 +211,7 @@ class MergedGenerationStep:
         target: MergedTarget,
         allow_cloud: bool,
         escalation_job_id: str | None,
+        source_image: PlannerImage | None = None,
     ) -> MergedGenerationPlan:
         """Run the merged call for one job; raises the contract's closed ``ValueError``.
 
@@ -223,16 +224,16 @@ class MergedGenerationStep:
         retrieved: tuple[RetrievedConcept, ...] = ()
         outcome = await self._service.run(
             MergedStep(
-                mode="generate",
+                mode="generate" if source_image is None else "edit",
                 job_id=job_id,
                 original=original,
                 enhanced=None,
-                source_image=None,
+                source_image=source_image,
                 concepts=retrieved,
                 target=target,
                 allow_cloud=allow_cloud,
                 escalation_job_id=escalation_job_id,
-                edit_instruction=False,
+                edit_instruction=source_image is not None,
             )
         )
         return MergedGenerationPlan(

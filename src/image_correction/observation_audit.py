@@ -14,7 +14,7 @@ Every allowed (status, observation) pair is enumerated in the grammar, so the
 model cannot emit a combination that the audit contract forbids. The application
 then assembles a normal ``AuditPlan`` through the plan validator,
 reconciliation and review gates. Capabilities outside this protocol (host
-sub-regions, references) and every rejected placement become explicit review
+sub-regions, knowledge-reference assignments) and every rejected placement become explicit review
 outcomes with a reason code.
 """
 
@@ -117,7 +117,11 @@ from image_correction.requirement_reconciliation import (
     predicate_only_participants,
     replaced_entity_ids,
 )
-from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
+from image_correction.vlm_prompts import (
+    USER_REFERENCE_COMPARISON_TEXT,
+    ImageManifestEntry,
+    RenderedVlmPrompt,
+)
 
 # Task n7fix: V25-V29 supersede V22-V24, COUNT_V03, QUOTE_V03, V15 and V16. The edit schema now
 # states the ``instruction`` and ``target`` character bounds in a ``description``, which changes
@@ -138,6 +142,12 @@ COUNT_REPAIR_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V27"
 ATTESTED_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V28"
 # Decision 943, route ``prompt_only``: the attested removal asks for the whole-image action.
 ATTESTED_GLOBAL_REMOVAL_EDIT_REVISION = "OBSERVATION_AUDIT_EDIT_V29"
+# Artifact-bound revisions for the appended job-scoped user-reference comparison contract.
+REFERENCE_OBSERVE_REVISION = "OBSERVATION_AUDIT_REFERENCE_OBSERVE_V01"
+REFERENCE_EDIT_REVISION = "OBSERVATION_AUDIT_REFERENCE_EDIT_V01"
+# Protocol-bound: a visible SOURCE can leave the indicated sample's role uncertain.
+REFERENCE_AMBIGUOUS_ANSWER = "cannot tell - reference role ambiguous"
+REFERENCE_AMBIGUOUS_REASON = "audit_reference_role_ambiguous"
 # Safety-bound (decision 930, M2): these kinds always name something a picture shows, so their
 # row is never offered "not applicable", whatever ``audit_not_applicable_kinds`` lists.
 AUDIT_ALWAYS_VISUAL_KINDS: frozenset[str] = frozenset(
@@ -346,6 +356,23 @@ class ObservationVerdict:
     status: RequirementStatus
     observation_type: ObservationType
     evidence: str
+    reference_ambiguous: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class AuditComparisonReference:
+    """One declared user sample, scoped to explicit requested visual comparisons."""
+
+    image: ImageManifestEntry
+    subject: str
+
+    def as_json_value(self, order: int) -> dict[str, Any]:
+        return {
+            **self.image.as_json_value(order),
+            "role": "user_supplied_illustration",
+            "scope": "job_requested_visual_comparison",
+            "subject": self.subject,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -416,7 +443,10 @@ EVIDENCE_PATTERN = rf"^[^\"\\\x00-\x1f]{{1,{MAX_EVIDENCE_CHARACTERS}}}$"
 
 
 def _answers_for(
-    kind: RequirementKind, not_applicable_kinds: Collection[str]
+    kind: RequirementKind,
+    not_applicable_kinds: Collection[str],
+    *,
+    reference_comparison: bool = False,
 ) -> dict[str, tuple[RequirementStatus, ObservationType]]:
     if kind is RequirementKind.NEGATIVE:
         answers = _NEGATIVE_ANSWERS
@@ -427,6 +457,11 @@ def _answers_for(
             answer: pair
             for answer, pair in _POSITIVE_ANSWERS.items()
             if answer not in _ACTION_ONLY_ANSWERS
+        }
+    if reference_comparison:
+        answers = {
+            **answers,
+            REFERENCE_AMBIGUOUS_ANSWER: (RequirementStatus.UNVERIFIABLE, ObservationType.VISIBLE),
         }
     # Decision 930 (M2): fail closed; only a listed kind that can be non-visual keeps N/A.
     if kind.value in AUDIT_ALWAYS_VISUAL_KINDS or kind.value not in not_applicable_kinds:
@@ -481,7 +516,10 @@ def _require_complete(ledger: RequirementLedger) -> None:
 
 
 def observation_schema(
-    ledger: RequirementLedger, *, not_applicable_kinds: Collection[str]
+    ledger: RequirementLedger,
+    *,
+    not_applicable_kinds: Collection[str],
+    reference_comparison: bool = False,
 ) -> dict[str, Any]:
     """Grammar-ready schema with one required verdict object per judged requirement.
 
@@ -508,7 +546,13 @@ def observation_schema(
                 "evidence": {"type": "string", "pattern": EVIDENCE_PATTERN},
                 "answer": {
                     "type": "string",
-                    "enum": list(_answers_for(requirement.kind, not_applicable_kinds)),
+                    "enum": list(
+                        _answers_for(
+                            requirement.kind,
+                            not_applicable_kinds,
+                            reference_comparison=reference_comparison,
+                        )
+                    ),
                 },
             },
         }
@@ -1214,6 +1258,7 @@ def apply_count_repair(
             RequirementStatus.VIOLATED,
             ObservationType.VISIBLE,
             f"Verified count: {fact.observed_count} seen, {fact.required_count} required.",
+            reference_ambiguous=verdicts[index].reference_ambiguous,
         )
     return tuple(result)
 
@@ -1296,7 +1341,10 @@ def apply_attested_violations(
     attested = {item.requirement_id for item in facts}
     return tuple(
         ObservationVerdict(
-            RequirementStatus.VIOLATED, ObservationType.VISIBLE, ATTESTED_VIOLATION_EVIDENCE
+            RequirementStatus.VIOLATED,
+            ObservationType.VISIBLE,
+            ATTESTED_VIOLATION_EVIDENCE,
+            reference_ambiguous=verdict.reference_ambiguous,
         )
         if requirement.id in attested
         else verdict
@@ -1436,6 +1484,7 @@ def _render(
     system_text: str,
     payload: Mapping[str, Any],
     source: ImageManifestEntry,
+    comparisons: tuple[AuditComparisonReference, ...] = (),
 ) -> RenderedVlmPrompt:
     user_text = json.dumps(
         payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
@@ -1444,7 +1493,7 @@ def _render(
         stage=stage,
         system_text=system_text,
         user_text=user_text,
-        images=(source,),
+        images=(source, *(item.image for item in comparisons)),
         templates=(),
         system_utf8_bytes=len(system_text.encode("utf-8")),
         user_utf8_bytes=len(user_text.encode("utf-8")),
@@ -1457,10 +1506,15 @@ def render_observation_prompt(
     original_prompt: str,
     source: ImageManifestEntry,
     not_applicable_kinds: Collection[str],
+    comparisons: tuple[AuditComparisonReference, ...] = (),
 ) -> tuple[RenderedVlmPrompt, dict[str, Any]]:
     """Render the verdict call; stage name matches the audit receipt contract."""
 
-    schema = observation_schema(ledger, not_applicable_kinds=not_applicable_kinds)
+    schema = observation_schema(
+        ledger,
+        not_applicable_kinds=not_applicable_kinds,
+        reference_comparison=bool(comparisons),
+    )
     payload = {
         "protocol_revision": OBSERVATION_AUDIT_OBSERVE_REVISION,
         "original_prompt": original_prompt,
@@ -1503,8 +1557,24 @@ def render_observation_prompt(
         for item in ledger.requirements
     ):
         system_text += _COUNTED_REMOVAL_OBSERVE_TEXT
+    if comparisons:
+        payload["base_protocol_revision"] = payload["protocol_revision"]
+        payload["protocol_revision"] = REFERENCE_OBSERVE_REVISION
+        payload["user_reference_comparisons"] = [
+            item.as_json_value(order) for order, item in enumerate(comparisons, start=2)
+        ]
+        system_text += USER_REFERENCE_COMPARISON_TEXT + (
+            " If SOURCE is visible but the requested sample role or transfer is ambiguous, "
+            f'answer "{REFERENCE_AMBIGUOUS_ANSWER}". Describe the uncertainty in evidence.'
+        )
     return (
-        _render(stage="audit_plan", system_text=system_text, payload=payload, source=source),
+        _render(
+            stage="audit_plan",
+            system_text=system_text,
+            payload=payload,
+            source=source,
+            comparisons=comparisons,
+        ),
         schema,
     )
 
@@ -1522,6 +1592,7 @@ def render_edit_prompt(
     count_repair: tuple[CountRepairFact, ...] = (),
     attested_removals: Mapping[str, ChangeScope] = _NO_REMOVALS,
     change_kind_ceiling: Collection[ChangeKindGrant] | None = None,
+    comparisons: tuple[AuditComparisonReference, ...] = (),
 ) -> tuple[RenderedVlmPrompt, dict[str, Any]]:
     """Render the edit-proposal call for the violated requirements only.
 
@@ -1637,8 +1708,25 @@ def render_edit_prompt(
         elif marked:
             payload["protocol_revision"] = ATTESTED_REMOVAL_EDIT_REVISION
             system_text += _ATTESTED_REMOVAL_TEXT
+    if comparisons:
+        payload["base_protocol_revision"] = payload["protocol_revision"]
+        payload["protocol_revision"] = REFERENCE_EDIT_REVISION
+        payload["user_reference_comparisons"] = [
+            item.as_json_value(order) for order, item in enumerate(comparisons, start=2)
+        ]
+        system_text += USER_REFERENCE_COMPARISON_TEXT + (
+            " Use needs_human when ambiguous. For an authorized edit give a concrete visual "
+            "instruction, including only the requested sampled property, and choose an "
+            "existing-object action when the target is already visible in SOURCE."
+        )
     return (
-        _render(stage="audit_plan", system_text=system_text, payload=payload, source=source),
+        _render(
+            stage="audit_plan",
+            system_text=system_text,
+            payload=payload,
+            source=source,
+            comparisons=comparisons,
+        ),
         schema,
     )
 
@@ -1660,6 +1748,7 @@ def parse_observations(
     payload: Mapping[str, Any],
     *,
     not_applicable_kinds: Collection[str],
+    reference_comparison: bool = False,
 ) -> tuple[ObservationVerdict, ...]:
     """Validate judgments and supply inapplicable verdicts for graph-only carriers."""
 
@@ -1690,7 +1779,11 @@ def parse_observations(
             raise ObservationAuditError("observation item does not restate its requirement")
         answer = item["answer"]
         pair = (
-            _answers_for(requirement.kind, not_applicable_kinds).get(answer)
+            _answers_for(
+                requirement.kind,
+                not_applicable_kinds,
+                reference_comparison=reference_comparison,
+            ).get(answer)
             if isinstance(answer, str)
             else None
         )
@@ -1701,6 +1794,7 @@ def parse_observations(
                 status=pair[0],
                 observation_type=pair[1],
                 evidence=_text(item["evidence"], limit=MAX_EVIDENCE_CHARACTERS, label="evidence"),
+                reference_ambiguous=answer == REFERENCE_AMBIGUOUS_ANSWER,
             )
         )
     return tuple(verdicts)
@@ -2140,6 +2234,7 @@ def assemble_audit_plan(
     attested_removals: Mapping[str, ChangeScope] = _NO_REMOVALS,
     policy: CorrectionPolicy | None = None,
     change_kind_ceiling: Collection[ChangeKindGrant] | None = None,
+    review_codes: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build an ``AuditPlan`` payload; validation stays with ``AuditPlan.validate_payload``.
 
@@ -2252,10 +2347,21 @@ def assemble_audit_plan(
             "application assembled entities, regions and edits."
         ),
     }
+    # Diagnostic side channel only. Keep model text and requirement IDs out of reason codes.
+    reasons = [] if review_codes is None else review_codes
     if ledger.edit_job is not None:
         # Open point 1 (decision 562): the plan says it came from an edit job, so the readers
         # of a replaced entity exempt it; no marker, no exemption.
         base["edit_job"] = ledger.edit_job
+    if any(item.reference_ambiguous for item in verdicts):
+        # Source-state attestation does not determine which required comparison role the
+        # user intended. Preserve those source verdicts but authorize no proposal.
+        base.update(
+            recommendation=Recommendation.REVIEW.value,
+            open_questions=["The role or requested transfer of a user reference is ambiguous."],
+        )
+        reasons.append(REFERENCE_AMBIGUOUS_REASON)
+        return base
     if (
         ledger.planner_payload_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
         and not _audit_counts_authorized(
@@ -2274,6 +2380,7 @@ def assemble_audit_plan(
             identifier = ledger.requirements[min(replacement.unsupported)].id
             question = f"Requirement {identifier} has no safe grounded replacement."
         base.update(recommendation=Recommendation.REVIEW.value, open_questions=[question])
+        reasons.append("replacement_target_unresolved")
         return base
     unresolved = any(
         status in {RequirementStatus.UNVERIFIABLE, RequirementStatus.NOT_APPLICABLE}
@@ -2307,6 +2414,7 @@ def assemble_audit_plan(
                 recommendation=Recommendation.REVIEW.value,
                 open_questions=["The bound attribute has no verified, visible source entity."],
             )
+            reasons.append("attribute_target_not_visible")
             return base
     for index in violated:
         identifier = ledger.requirements[index].id
@@ -2337,6 +2445,7 @@ def assemble_audit_plan(
                 recommendation=Recommendation.REVIEW.value,
                 open_questions=["The source selector has no verified target region."],
             )
+            reasons.append("selector_target_unresolved")
             return base
     admissibility_issues = [
         reason
@@ -2360,6 +2469,7 @@ def assemble_audit_plan(
             recommendation=Recommendation.REVIEW.value,
             open_questions=admissibility_issues,
         )
+        reasons.append("edit_operation_not_admissible")
         return base
     if editor_placed and not all(
         replacements.get(ledger.requirements[index].id) for index in violated
@@ -2389,7 +2499,10 @@ def assemble_audit_plan(
                 recommendation=Recommendation.REVIEW.value,
                 open_questions=[grouped_issue],
             )
+            reasons.append("grouped_change_kind_refused")
             return base
+        if editor_plan.get("recommendation") == Recommendation.REVIEW.value:
+            reasons.append("editor_placement_unresolved")
         return editor_plan
     unsupported = [
         index
@@ -2401,6 +2514,12 @@ def assemble_audit_plan(
         )
     ]
     if unsupported or unresolved:
+        if unresolved:
+            reasons.append("observation_unresolved")
+        if any(index not in proposals for index in unsupported):
+            reasons.append("edit_proposal_missing")
+        if any(index in proposals for index in unsupported):
+            reasons.append("edit_scope_or_placement_unsupported")
         for index in unsupported:
             if index in proposals and proposals[index].scope == "add_missing_object":
                 code = (
@@ -2453,6 +2572,7 @@ def assemble_audit_plan(
             f"target another counted removal names ({COUNT_REMOVAL_SAME_ENTITY})."
             for index in sorted(same_target)
         ]
+        reasons.append("count_removal_target_collision")
         return base
     entities: list[dict[str, Any]] = []
     regions: list[dict[str, Any]] = []
@@ -2564,6 +2684,7 @@ def assemble_audit_plan(
                 recommendation=Recommendation.REVIEW.value,
                 open_questions=["Replacement rows disagree on target selection cardinality."],
             )
+            reasons.append("replacement_cardinality_conflict")
             return base
         if grounding.source_selector_box is not None:
             region_selection = RegionSelection.ROI
@@ -2659,6 +2780,7 @@ def assemble_audit_plan(
             recommendation=Recommendation.REVIEW.value,
             open_questions=[grouped_issue],
         )
+        reasons.append("grouped_change_kind_refused")
         return base
     if placed:
         base["coverage_notes"] = (

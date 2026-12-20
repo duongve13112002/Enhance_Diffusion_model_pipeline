@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1086** in 129 files. Classes: protocol-bound 805, artifact-bound 137, safety-bound 144.
+Total caps: **1088** in 129 files. Classes: protocol-bound 806, artifact-bound 137, safety-bound 145.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1105,6 +1105,8 @@ Total caps: **1086** in 129 files. Classes: protocol-bound 805, artifact-bound 1
 | 1084 | `deterministic_composite.py` | `CompositeProvenance` | `sent_scale_x` | `1` | `gt=0` | protocol-bound | keep | R579 |
 | 1085 | `deterministic_composite.py` | `CompositeProvenance` | `sent_scale_y` | `1` | `gt=0` | protocol-bound | keep | R579 |
 | 1086 | `config.py` | `_pinned_role_overlay` | `replacement` | `max_bytes=MAX_CONFIG_BYTES` | - | safety-bound | keep | R580 |
+| 1087 | `audit_receipt.py` | `AuditImageCall` | `stage` | `max_length=64` | - | protocol-bound | keep | R581 |
+| 1088 | `audit_receipt.py` | `AuditImageCall` | `response_artifact_relative_path` | `max_length=2048` | - | safety-bound | keep | R582 |
 
 ## Reasons
 
@@ -1690,6 +1692,8 @@ Total caps: **1086** in 129 files. Classes: protocol-bound 805, artifact-bound 1
 | R578 | safety-bound | 2 | The mark-inventory reply reader receives the validated response budget of the capability (correction.source_marks.mark_inventory.max_response_bytes, required and at least 1 when enabled, no source ceiling), so an oversized reply is refused instead of parsed; the budget is a profile value, not a source constant. |
 | R579 | protocol-bound | 2 | Mathematical downscale/no-upscale invariant for sent_width/width and sent_height/height (le=1 allows a one-axis size_multiple snap while paired with expected == (self.width, self.height) refusal at deterministic_composite.py:1248). |
 | R580 | safety-bound | 1 | The migrated overlay remains subject to the shared configuration document parser byte integrity limit. |
+| R581 | protocol-bound | 1 | Closed audit call stage identifier, same wire length as AuditCallRecord. |
+| R582 | safety-bound | 1 | Bounded relative path for the same stored response artifact as AuditCallRecord. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

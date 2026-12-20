@@ -56,6 +56,8 @@ class _HasStore(Protocol):
 USER_SUPPLIED_CLASS: Final = "user_supplied"
 USER_REFERENCE_DIGESTS_KEY: Final = "user_reference_sha256s"
 USER_REFERENCE_SUBJECTS_KEY: Final = "user_reference_subjects"
+# Protocol-bound consent: an ordered, explicit per-image grant for new cloud visual comparison.
+USER_REFERENCE_CLOUD_DIGESTS_KEY: Final = "user_reference_cloud_sha256s"
 USER_REFERENCES_UNAVAILABLE: Final = "user_references_unavailable"
 USER_REFERENCES_CLOUD_NOT_ALLOWED: Final = "user_references_cloud_not_allowed"
 # A multi-pass or batched edit sends the set in every pass (decision 506); when the job's
@@ -80,7 +82,7 @@ USER_REFERENCE_ROLE_DESCRIPTION: Final = "Reference image provided by the user."
 # generation side's roster noun so both stages name the image the same way.
 USER_REFERENCE_NEUTRAL_SUBJECT: Final = "reference provided with the request"
 # Safety-bound: a user reference id is derived from its digest, never from a client name.
-_ID_PREFIX: Final = "user-ref-"
+USER_REFERENCE_ID_PREFIX: Final = "user-ref-"
 _DIGEST: Final = re.compile(r"[0-9a-f]{64}")
 # Safety-bound: a subject is at most MAX_REFERENCE_SUBJECT code points, which JSON escapes to at
 # most 12 characters each; 4 more cover its quotes and separator, 2 the brackets. A longer
@@ -101,7 +103,7 @@ class UserReferenceError(ValueError):
 
 
 def user_reference_id(sha256: str) -> str:
-    return _ID_PREFIX + sha256[:16]
+    return USER_REFERENCE_ID_PREFIX + sha256[:16]
 
 
 def is_user_supplied_binding(reference_id: str, role: ReferenceRole, image_sha256: str) -> bool:
@@ -215,6 +217,23 @@ def declared_user_references(metadata: Mapping[str, object]) -> tuple[tuple[str,
     ):
         raise UserReferenceError(USER_REFERENCES_UNAVAILABLE)
     return tuple((digest, _safe_subject(noun)) for digest, noun in zip(values, nouns, strict=True))
+
+
+def user_reference_cloud_allowed(metadata: Mapping[str, object], digests: Sequence[str]) -> bool:
+    """Prove a required ordered user roster's explicit cloud comparison grant.
+
+    The caller must separately require the request's cloud policy and the selected role's
+    admission. A job-wide cloud opt-in, optional generation samples, or a subset grant cannot
+    authorize this comparison.
+    """
+    declared = declared_user_references(metadata)
+    roster = tuple(digests)
+    return (
+        bool(roster)
+        and _declared_required(metadata)
+        and roster == tuple(digest for digest, _ in declared)
+        and metadata.get(USER_REFERENCE_CLOUD_DIGESTS_KEY) == ",".join(roster)
+    )
 
 
 def read_user_references(
@@ -334,7 +353,9 @@ __all__ = [
     "USER_REFERENCES_CLOUD_NOT_ALLOWED",
     "USER_REFERENCES_OVER_REFERENCE_LIMIT",
     "USER_REFERENCES_UNAVAILABLE",
+    "USER_REFERENCE_CLOUD_DIGESTS_KEY",
     "USER_REFERENCE_DIGESTS_KEY",
+    "USER_REFERENCE_ID_PREFIX",
     "USER_REFERENCE_NEUTRAL_SUBJECT",
     "USER_REFERENCE_ROLE",
     "USER_REFERENCE_ROLE_DESCRIPTION",
@@ -349,5 +370,6 @@ __all__ = [
     "sendable_user_references",
     "stored_unsent_reason",
     "unsent_reason",
+    "user_reference_cloud_allowed",
     "user_reference_id",
 ]

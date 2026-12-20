@@ -478,7 +478,9 @@ class DurableCorrectionDispatcher:
         ledger and frozen bundle replace the planner call and the retrieval.
 
         Only a job in the reserved id namespace is admitted, and never together with a curator
-        bundle or explicit references (those keep the standalone path). ``user_references``
+        bundle or explicit references (those keep the standalone path). The edit marker must
+        agree with the trusted prior ledger, including a typed input-canvas E1c edit.
+        ``user_references``
         (E1c, decision 497) are the user-supplied reference class: the request metadata must
         declare exactly these digests, subjects and order, so the request digest binds them; the
         bytes are stored as the job's own artifacts before planning starts.
@@ -489,7 +491,7 @@ class DurableCorrectionDispatcher:
         request = envelope.request
         if (
             IN_PROCESS_JOB_ID.fullmatch(request.request_id) is None
-            or request.edit_job is not None
+            or request.edit_job != prior.ledger.edit_job
             or envelope.reference_bundle is not None
             or request.explicit_reference_ids
         ):

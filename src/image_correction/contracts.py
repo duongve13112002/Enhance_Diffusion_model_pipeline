@@ -376,10 +376,8 @@ class _CorrectionRequestBase(ContractModel):
     provider_profile_id: RegistryId
     output_dir: str = Field(min_length=1, max_length=4_096)
     upstream_metadata: FrozenJsonMapping = Field(repr=False)
-    # T-LEDGER-FOLD (decision 561): ``edit-v1`` marks the job as an edit job (the Images Edit
-    # entry sets it; generate-then-correct never does). Only the planner's edit-fragment
-    # fold reads it. Omitted from dumps while None, so every stored request keeps its bytes;
-    # a later revision of the semantics takes a new literal.
+    # Decisions 561 and 1038. Images Edit and typed input-canvas edits carry edit intent.
+    # Ordinary generation followed by correction omits this marker and keeps its request digest.
     edit_job: Literal["edit-v1"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

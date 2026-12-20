@@ -1,7 +1,8 @@
 """The provider-neutral audit receipt and the one verifier every consumer shares (decision 555).
 
-A local (OpenAI-compatible) audit keeps its ``qwen-audit-execution-v1`` receipt byte for byte; a
-Claude or Gemini audit writes ``audit-execution-v2``, which binds EVERY call of the audit (the
+A reference-free local (OpenAI-compatible) audit keeps its ``qwen-audit-execution-v1`` receipt
+byte for byte. Required user comparisons enrich that receipt with ordered image-call evidence.
+A Claude or Gemini audit writes ``audit-execution-v2``, which binds EVERY call of the audit (the
 observation call, the edit call, each placement, count-selection or re-plan call), not only the
 last reply. Both are read through ``verify_audit_receipt``: it checks the receipt against the
 audit stage's configured identity and re-reads every stored reply of the run.
@@ -11,29 +12,32 @@ exactly the configured ``(provider, evidence source, model)``, every call artifa
 run's own ``vlm`` directory (or the namespace the caller names), re-hashes to its recorded digest
 within the configured size bound, and the request, source, prompt and plan digests bind the
 bundle. Anything else (unknown provider or version, a missing, extra or duplicate call, a
-mismatch) raises ``AuditReceiptError``; nothing downgrades.
+mismatch) raises ``AuditReceiptError``; nothing downgrades. A user-reference comparison also
+requires actual per-call original/fitted image attribution in the receipt.
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator
 from pydantic import model_validator as pydantic_model_validator
 
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.evaluation_replay import PlannerEvidenceSource
 from image_correction.paths import ProjectPaths
 from image_correction.safe_artifact_io import read_at_most
+from image_correction.user_supplied_references import user_reference_id
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
 
 if TYPE_CHECKING:
     from image_correction.audit_service import QwenAuditExecutionReceipt
+    from image_correction.vlm_prompts import ImageManifestEntry
 
 AUDIT_RECEIPT_V2: Final = "audit-execution-v2"
 AuditProtocolName = Literal["observation_first_v1", "full_audit_plan_v06"]
@@ -66,6 +70,95 @@ _CONTROL_CHARACTERS = "\r\n\x00"
 
 class AuditReceiptError(ValueError):
     """The receipt does not bind this run, request, plan or configured audit identity."""
+
+
+class AuditImageTransfer(BaseModel):
+    """One actual model-facing image, with its original and fitted identities."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    label: StrictStr
+    image_id: RegistryId
+    original_sha256: Sha256Digest
+    original_bytes: StrictInt = Field(gt=0)
+    original_width: StrictInt = Field(gt=0)
+    original_height: StrictInt = Field(gt=0)
+    transfer_sha256: Sha256Digest
+    transfer_bytes: StrictInt = Field(gt=0)
+    transfer_width: StrictInt = Field(gt=0)
+    transfer_height: StrictInt = Field(gt=0)
+
+    @pydantic_model_validator(mode="after")
+    def identical_bytes_bind_identical_metadata(self) -> AuditImageTransfer:
+        if self.original_sha256 == self.transfer_sha256 and (
+            self.original_bytes,
+            self.original_width,
+            self.original_height,
+        ) != (self.transfer_bytes, self.transfer_width, self.transfer_height):
+            raise ValueError("identical audit image bytes have conflicting metadata")
+        return self
+
+
+class AuditImageCall(BaseModel):
+    """A local audit's stage and artifact, including every actual image in order."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    stage: StrictStr = Field(min_length=1, max_length=64)
+    response_sha256: Sha256Digest
+    response_artifact_relative_path: StrictStr = Field(min_length=1, max_length=2_048)
+    image_transfers: tuple[AuditImageTransfer, ...]
+
+    @field_validator("stage")
+    @classmethod
+    def validate_stage(cls, value: str) -> str:
+        if value not in {
+            STAGE_OBSERVATIONS,
+            STAGE_EDIT_PROPOSALS,
+            STAGE_FULL_AUDIT,
+            STAGE_PLACEMENT,
+            STAGE_COUNT_SELECTION,
+            "schema_repair",
+        }:
+            raise ValueError("audit image-call stage is invalid")
+        return value
+
+
+def bind_image_transfers(
+    expected: Sequence[ImageManifestEntry],
+    transfers: Sequence[Mapping[str, Any]],
+) -> tuple[AuditImageTransfer, ...]:
+    """Check the provider transport's observed records against the exact rendered roster."""
+    if len(expected) != len(transfers):
+        raise AuditReceiptError("audit image transfer count differs from its manifest")
+    result: list[AuditImageTransfer] = []
+    for manifest, transfer in zip(expected, transfers, strict=True):
+        if (
+            transfer.get("image_id") != manifest.image_id
+            or transfer.get("label", manifest.label) != manifest.label
+            or transfer.get("original_sha256") != manifest.sha256
+            or transfer.get("original_width") != manifest.width
+            or transfer.get("original_height") != manifest.height
+        ):
+            raise AuditReceiptError("audit image transfer identity differs from its manifest")
+        try:
+            result.append(
+                AuditImageTransfer(
+                    label=manifest.label,
+                    image_id=manifest.image_id,
+                    original_sha256=transfer["original_sha256"],
+                    original_bytes=transfer["original_bytes"],
+                    original_width=transfer["original_width"],
+                    original_height=transfer["original_height"],
+                    transfer_sha256=transfer["transfer_sha256"],
+                    transfer_bytes=transfer["transfer_bytes"],
+                    transfer_width=transfer["transfer_width"],
+                    transfer_height=transfer["transfer_height"],
+                )
+            )
+        except (KeyError, ValueError) as error:
+            raise AuditReceiptError("audit image transfer evidence is invalid") from error
+    return tuple(result)
 
 
 def audit_artifact_name(stage: str, index: int, sha256: str) -> str:
@@ -128,6 +221,10 @@ class AuditCallRecord(BaseModel):
     response_artifact_relative_path: StrictStr = Field(min_length=1, max_length=2_048)
     answering_model_id: StrictStr = Field(min_length=1, max_length=256)
     identity_verified: StrictBool
+    # Present for new user-reference audits; historical and source-only receipt bytes persist.
+    image_transfers: tuple[AuditImageTransfer, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("stage")
     @classmethod
@@ -175,6 +272,10 @@ class AuditExecutionReceiptV2(BaseModel):
             raise ValueError("audit receipt repeats a call or a reply artifact")
         if any(item.answering_model_id != self.model_id for item in self.calls):
             raise ValueError("every audit call must be answered by the receipt model")
+        if any(item.image_transfers is not None for item in self.calls) and any(
+            item.image_transfers is None for item in self.calls
+        ):
+            raise ValueError("audit transfer attribution is incomplete")
         return self
 
 
@@ -222,7 +323,14 @@ def audit_receipt_view(receipt: object) -> AuditReceiptView:
             original_prompt_sha256=receipt.original_prompt_sha256,
             plan_sha256=receipt.plan_sha256,
             model_id=receipt.model_id,
-            artifacts=((receipt.response_artifact_relative_path, receipt.response_sha256),),
+            artifacts=(
+                ((receipt.response_artifact_relative_path, receipt.response_sha256),)
+                if receipt.image_calls is None
+                else tuple(
+                    (item.response_artifact_relative_path, item.response_sha256)
+                    for item in receipt.image_calls
+                )
+            ),
         )
     if type(receipt) is AuditExecutionReceiptV2:
         return AuditReceiptView(
@@ -328,6 +436,87 @@ def bind_audit_receipt(
         or (plan_sha256 is not None and view.plan_sha256 != plan_sha256)
     ):
         raise AuditReceiptError("audit receipt does not bind this request")
+
+
+def bind_user_reference_audit(
+    receipt: object,
+    *,
+    source_sha256: str,
+    user_reference_sha256s: Sequence[str],
+    placement_only: bool = False,
+    region_replan: bool = False,
+) -> None:
+    """Bind required user comparison images to the reviewed receipt and original edit plan."""
+    if not user_reference_sha256s:
+        return
+    from image_correction.audit_service import QwenAuditExecutionReceipt
+
+    calls: tuple[tuple[str, tuple[AuditImageTransfer, ...] | None], ...]
+    if type(receipt) is QwenAuditExecutionReceipt and receipt.image_calls is not None:
+        try:
+            validated_local = QwenAuditExecutionReceipt.model_validate(
+                receipt.model_dump(mode="python")
+            )
+        except ValueError as error:
+            raise AuditReceiptError("local audit image attribution is invalid") from error
+        if validated_local.image_calls is None:
+            raise AuditReceiptError("required audit reference attribution is unavailable")
+        calls = tuple((item.stage, item.image_transfers) for item in validated_local.image_calls)
+    elif type(receipt) is AuditExecutionReceiptV2:
+        try:
+            validated_cloud = AuditExecutionReceiptV2.model_validate(
+                receipt.model_dump(mode="python")
+            )
+        except ValueError as error:
+            raise AuditReceiptError("cloud audit image attribution is invalid") from error
+        calls = tuple((item.stage, item.image_transfers) for item in validated_cloud.calls)
+    else:
+        raise AuditReceiptError("required audit reference attribution is unavailable")
+    stages = tuple(stage for stage, _ in calls if stage != "schema_repair")
+    protocol = (
+        "full_audit_plan_v06"
+        if stages and stages[0] == STAGE_FULL_AUDIT
+        else "observation_first_v1"
+    )
+    if not stage_sequence_valid(
+        protocol,
+        stages,
+        replan_route=1 if placement_only else 0,
+        region_attempt=1 if region_replan else None,
+    ):
+        raise AuditReceiptError("required audit comparison call sequence is unavailable")
+    expected = tuple(user_reference_sha256s)
+    previous_stage: str | None = None
+    for stage, transfers in calls:
+        if transfers is None:
+            raise AuditReceiptError("required audit reference attribution is unavailable")
+        if stage == "schema_repair":
+            if transfers or previous_stage not in {STAGE_FULL_AUDIT, STAGE_PLACEMENT}:
+                raise AuditReceiptError("audit schema repair attribution is invalid")
+            previous_stage = stage
+            continue
+        if (
+            not transfers
+            or transfers[0].label != "SOURCE"
+            or transfers[0].original_sha256 != source_sha256
+        ):
+            raise AuditReceiptError("audit image attribution does not bind SOURCE")
+        references = transfers[1:]
+        if stage in {STAGE_OBSERVATIONS, STAGE_EDIT_PROPOSALS, STAGE_FULL_AUDIT}:
+            if placement_only or tuple(item.original_sha256 for item in references) != expected:
+                raise AuditReceiptError("audit image attribution differs from the user roster")
+            if any(
+                item.image_id != f"{user_reference_id(digest)}-image"
+                or item.label != f"REFERENCE:{user_reference_id(digest)}"
+                for item, digest in zip(references, expected, strict=True)
+            ):
+                raise AuditReceiptError("audit image attribution differs from user sample roles")
+        elif stage in {STAGE_PLACEMENT, STAGE_COUNT_SELECTION}:
+            if references:
+                raise AuditReceiptError("source-only audit stage carried a reference")
+        else:
+            raise AuditReceiptError("audit image attribution stage is invalid")
+        previous_stage = stage
 
 
 def verify_audit_receipt(

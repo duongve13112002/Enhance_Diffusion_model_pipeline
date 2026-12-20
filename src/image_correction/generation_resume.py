@@ -191,6 +191,10 @@ _IMAGE_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {
 }
 # The input image never carries a label (only a user reference may).
 _INPUT_IMAGE_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {**_IMAGE_FIELDS, "label": (_NONE,)}
+# The grant is written only for true. Older requests have no such field or authority.
+_OPTIONAL_USER_REFERENCE_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {
+    "allow_cloud_comparison": (bool,),
+}
 
 
 def _exactly_typed(
@@ -226,8 +230,19 @@ def parse_request(document: Mapping[str, Any]) -> dict[str, Any]:
         )
         and (
             value["user_references"] is None
-            or all(_exactly_typed(item, _IMAGE_FIELDS) for item in value["user_references"])
+            or all(
+                _exactly_typed(item, _IMAGE_FIELDS, _OPTIONAL_USER_REFERENCE_FIELDS)
+                for item in value["user_references"]
+            )
         )
+    ):
+        raise ResumeRefusedError(REQUEST_UNAVAILABLE)
+    references = value["user_references"] or []
+    if any("allow_cloud_comparison" in item for item in references) and (
+        value["input_image"] is None
+        or value["requested"]["allow_cloud"] is not True
+        or value["resolved"]["allow_cloud"] is not True
+        or not all(item.get("allow_cloud_comparison") is True for item in references)
     ):
         raise ResumeRefusedError(REQUEST_UNAVAILABLE)
     return dict(value)

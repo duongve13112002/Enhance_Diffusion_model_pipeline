@@ -626,15 +626,6 @@ DERIVATIONS: tuple[Derivation, ...] = (
         "encoder parameters of generated images (flux2_image_backend, reference_generation)",
     ),
     Derivation(
-        "image_correction.contracts.CorrectionPolicy.reference_budget",
-        (
-            "references an edit may send: support_assembly refuses an explicit plan above it "
-            "(reference_limit_exceeded); auto_references trims automatic references to it "
-            "(dropped_by_cap, recorded on the result, the edit still runs; decision 375) and a "
-            "keyword whose reference is dropped caps the result at review"
-        ),
-    ),
-    Derivation(
         "image_correction.config.gpu_sharing_view",
         "the lease placement (dedicated, host_lease or the budgeted gpu-lease/3 ledger) every "
         "resources-based service reads through its derived gpu_sharing view",

@@ -370,6 +370,11 @@ class DurableCorrectionRuntime:
 
         return self._store
 
+    @property
+    def max_source_image_pixels(self) -> int:
+        """The validated header bound shared by source and durable user samples."""
+        return self._settings.max_source_image_pixels
+
     def recover_submission(
         self,
         job_id: str,
@@ -1596,7 +1601,20 @@ class DurableCorrectionRuntime:
                             if acceptor
                             else None
                         )
-                        or "planning_requires_review"
+                        # Only closed comparison diagnostics can replace the generic reason.
+                        # User and model text stays in the scoped planning evidence.
+                        or next(
+                            (
+                                code
+                                for code in outcome.reason_codes
+                                if code
+                                in {
+                                    "audit_comparison_binding_mismatch",
+                                    "audit_reference_role_ambiguous",
+                                }
+                            ),
+                            "planning_requires_review",
+                        )
                     ),
                     extra_reasons=(
                         *effort_refusal,

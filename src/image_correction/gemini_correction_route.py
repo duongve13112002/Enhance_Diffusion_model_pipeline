@@ -74,10 +74,13 @@ from image_correction.reviewed_authorizations import (
 from image_correction.sam3_client import Sam3ExternalClient
 from image_correction.secrets import SecretLoader
 from image_correction.user_supplied_references import (
+    USER_REFERENCES_CLOUD_NOT_ALLOWED,
     UserReferenceError,
     UserSuppliedReference,
     sendable_user_references,
+    user_reference_cloud_allowed,
 )
+from image_correction.verifier_attestation import configured_verifier_rule
 from image_correction.visual_composition import visual_pipeline_verifier_from_settings
 from image_correction.wait_limits import bounded_wait
 
@@ -287,6 +290,16 @@ class GeminiCorrectionRouteExecutor:
             or authorization.support_request.capabilities != self._capabilities
         ):
             raise GeminiCorrectionRouteError("Gemini source, policy or capability changed")
+        if any(item.required for item in assets.user_references):
+            rule = configured_verifier_rule(self._resolved.settings.verification.provider_id)
+            if rule is None or (
+                rule.cloud
+                and not user_reference_cloud_allowed(
+                    assets.request.upstream_metadata,
+                    tuple(item.sha256 for item in assets.user_references),
+                )
+            ):
+                raise GeminiCorrectionRouteError(USER_REFERENCES_CLOUD_NOT_ALLOWED)
         self._registry.validate_destination_now(
             authorization,
             destination_references=assets.references,

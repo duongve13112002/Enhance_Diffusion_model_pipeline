@@ -1073,6 +1073,8 @@ def _checked(job_id: str) -> str:
 def _encode_submission(submission: GenerationSubmission) -> bytes:
     image = submission.input_image
     references = submission.user_references
+    if image is not None and image.allow_cloud_comparison is not False:
+        raise GenerationPipelineError("input_image_invalid", 400)
     return json.dumps(
         {
             "schema_version": CONTRACT,

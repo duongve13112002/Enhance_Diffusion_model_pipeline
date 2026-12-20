@@ -72,6 +72,7 @@ from image_correction.observation_audit import (
 )
 from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_SHA256, read_edit_dispatches
 from image_correction.user_supplied_references import (
+    USER_REFERENCE_CLOUD_DIGESTS_KEY,
     UserReferenceError,
     declare_user_references,
     stored_unsent_reason,
@@ -214,6 +215,11 @@ class InProcessGenerationCorrector:
     ) -> tuple[CorrectionJobSubmissionEnvelope, PriorGenerationMaterial]:
         if hashlib.sha256(handoff.candidate_bytes).hexdigest() != handoff.candidate_sha256:
             raise GenerationCorrectionError("source_byte_hash_mismatch")
+        if (
+            type(handoff.edit_instruction) is not bool
+            or (handoff.ledger.edit_job is not None) != handoff.edit_instruction
+        ):
+            raise GenerationCorrectionError("edit_instruction_binding_mismatch")
         settings = self._settings
         bundle = handoff.bundle
         bundle_id, bundle_sha256 = handoff.frozen_service_ids
@@ -258,6 +264,20 @@ class InProcessGenerationCorrector:
             metadata.update(declare_user_references(handoff.user_references))
         except UserReferenceError as error:
             raise GenerationCorrectionError(error.code) from None
+        comparison = handoff.user_reference_cloud_sha256s
+        if type(comparison) is not tuple or (
+            comparison
+            and (
+                not handoff.edit_instruction
+                or handoff.allow_cloud is not True
+                or not all(item.required is True for item in handoff.user_references)
+                or not all(type(digest) is str for digest in comparison)
+                or comparison != tuple(item.sha256 for item in handoff.user_references)
+            )
+        ):
+            raise GenerationCorrectionError("user_reference_cloud_comparison_binding_mismatch")
+        if comparison:
+            metadata[USER_REFERENCE_CLOUD_DIGESTS_KEY] = ",".join(comparison)
         # The frozen contract mapping cannot be re-validated with a nested mapping inside.
         for key, value in sorted(handoff.generator_identity.items()):
             metadata[f"generator_{key}"] = value
@@ -268,6 +288,7 @@ class InProcessGenerationCorrector:
             source_image_id=f"{handoff.job_id}-candidate-{handoff.candidate_index}",
             source_sha256=handoff.candidate_sha256,
             source_size=ImageSize(width=handoff.width, height=handoff.height),
+            edit_job="edit-v1" if handoff.edit_instruction else None,
             user_selections={},
             explicit_reference_ids=(),
             policy=CorrectionPolicy(

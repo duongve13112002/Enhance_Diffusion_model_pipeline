@@ -34,11 +34,16 @@ from image_correction.generation_pipeline import (
     GeneratorLimits,
     PlanOutcome,
 )
+from image_correction.generation_retrieval import build_generation_keyword_set
 from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
 from image_correction.language_fields import CountReading
+from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+from image_correction.references import BindingStrength, ReferenceRole
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.visual_verifier import VisualVerifierCall
+from tests.support.generation_polarity import stated_ledger
 from tests.support.tracked_configs import tracked_configs
+from tests.unit.auto_reference_doubles import Ref
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
     MISSING,
@@ -55,6 +60,17 @@ from tests.unit.generation_pipeline_doubles import (
     ScriptedStages,
     make_service,
 )
+from tests.unit.test_generation_batch_e1_pipeline import (
+    INPUT,
+    USER,
+    finish,
+    image,
+    request_settings,
+    sha,
+)
+from tests.unit.test_generation_correction_stage import StubCorrector, corrected
+from tests.unit.test_generation_pipeline_failures import dated
+from tests.unit.test_generation_retrieval import PLANNER, Service, _client, retrieval_settings
 
 ACTOR = "actor-1"
 # The count job runs on a planner ledger that binds its COUNT to the ENTITY (invariant I3); a
@@ -198,6 +214,122 @@ async def test_count_only_shortfall_reseeds_and_passes_on_its_own_verdict(
     assert generation["requested"] == 2 and generation["produced"] == 4
     assert [item["index"] for item in generation["candidates"]] == [0, 1, 2, 3]
     assert {item["candidate_index"] for item in record["ranking"]} == {0, 1, 2, 3}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("canvas", ["source", "source_with_sample", "retrieved_canvas"])
+async def test_an_adopted_canvas_cannot_reseed_even_for_an_attested_count_shortfall(
+    tmp_path: Path, canvas: str
+) -> None:
+    prompt, ledger = count_ledger(
+        readings={1: CountReading("total", 2, None, "single", False, "horses")}, tags=("en",)
+    )
+    settings = reseed_settings().model_copy(
+        update={"correction": corrected(correct_when="always").correction}
+    )
+    corrector = StubCorrector(state="needs_review")
+    if canvas == "retrieved_canvas":
+        # The retrieval gate needs checked affirmative entity polarity in addition to the
+        # model-declared count. Preserve the exact existing count record and its source span.
+        count_fields = ledger.language_fields
+        ledger = stated_ledger(ledger)
+        polarity_fields = ledger.language_fields
+        assert count_fields is not None and polarity_fields is not None
+        counts = {item.item: item.count for item in count_fields.items}
+        ledger = ledger.model_copy(
+            update={
+                "language_fields": polarity_fields.model_copy(
+                    update={
+                        "items": tuple(
+                            item.model_copy(update={"count": counts.get(item.item)})
+                            for item in polarity_fields.items
+                        ),
+                        "language": count_fields.language,
+                    }
+                )
+            }
+        )
+        settings = settings.model_copy(
+            update={
+                "retrieval": retrieval_settings(),
+                "request_images": request_settings(
+                    reference_as_canvas="on", canvas_roles=(ReferenceRole.PLACEMENT_GUIDE,)
+                ),
+            }
+        )
+        keywords = build_generation_keyword_set(
+            ledger,
+            original=build_prompt_envelope(
+                prompt_id=ledger.original_prompt_id,
+                role=PromptRole.ORIGINAL,
+                raw_content=prompt,
+                declared_format=PromptFormat.NATURAL_LANGUAGE,
+            ),
+            planner_settings=PLANNER,
+            settings=settings.retrieval,
+        )
+        assert keywords.keywords
+        refs = {
+            row.requirement_id: [
+                Ref(
+                    f"canvas-{index}",
+                    role=ReferenceRole.PLACEMENT_GUIDE,
+                    strength=BindingStrength.SHOULD_GUIDE,
+                    width=40,
+                    height=20,
+                )
+            ]
+            for index, row in enumerate(keywords.keywords, start=1)
+        }
+        knowledge = Service(refs)
+        stages = ScriptedStages(
+            settings,
+            transport=count_miss(below=1),
+            retrieval_client_factory=lambda: _client(knowledge),
+        )
+        stages.reference_family = "qwen_image"
+        stages.plan_override = PlanOutcome(ledger, keywords, "qwen", "qwen-planner")
+        submission = GenerationSubmission(prompt, n=1, seed=0)
+        material = ()
+    else:
+        ledger = ledger.model_copy(update={"edit_job": "edit-v1"})
+        stages = ScriptedStages(settings, transport=count_miss(below=1))
+        stages.plan_override = PlanOutcome(ledger, None, "qwen", "qwen-planner")
+        user_references = (image(USER),) if canvas == "source_with_sample" else None
+        submission = GenerationSubmission(
+            prompt, n=1, seed=0, input_image=image(INPUT), user_references=user_references
+        )
+        material = (INPUT, USER) if user_references else (INPUT,)
+    stages.count_gate = VERIFIER_STATUS_GATE
+    accept = stages.accept
+    evaluated = []
+
+    async def observe(*args, **kwargs):
+        result = await accept(*args, **kwargs)
+        evaluated.append(result)
+        return result
+
+    stages.accept = observe  # type: ignore[method-assign]
+    service, _, _ = dated(tmp_path, settings, stages, corrector=corrector)
+    try:
+        job = await finish(service, submission, material)
+        assert len(evaluated) == 1 and count_shortfall_only(evaluated[0]), job.record
+        assert _accepted(stages) == [[(0, None)]]
+        assert not stages.calls.get("generate_args")
+        assert job.record["count_reseed"] == {
+            "seed_policy": "next_candidate",
+            "rounds": [],
+            "stopped": "adopted_edit_source",
+        }
+        assert len(corrector.calls) == 1, job.record
+        adopted = job.record["generation"]["candidates"][0]["sha256"]
+        expected = (
+            job.record["canvas"]["source_sha256"] if canvas == "retrieved_canvas" else sha(INPUT)
+        )
+        assert corrector.calls[0].candidate_sha256 == adopted == expected
+        assert corrector.calls[0].ledger is ledger
+    finally:
+        await service.aclose()
 
 
 @pytest.mark.asyncio

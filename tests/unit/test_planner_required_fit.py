@@ -329,9 +329,20 @@ def test_operation_edit_guidance_fits_local_tokenizer_slots(record_property):
                 plain, edit = (
                     _render(prompt, edit_instruction=flag, **common) for flag in (False, True)
                 )
-                assert plain.user_text == edit.user_text
-                totals.append(counter.count(edit.system_text) + counter.count(edit.user_text))
-                deltas.append(counter.count(edit.system_text) - counter.count(plain.system_text))
+                plain_payload = json.loads(plain.user_text)
+                edit_payload = json.loads(edit.user_text)
+                assert plain_payload.pop("output_schema_sha256") != edit_payload.pop(
+                    "output_schema_sha256"
+                )
+                plain_schema = plain_payload.pop("output_schema")
+                edit_schema = edit_payload.pop("output_schema")
+                assert "object_replace" not in json.dumps(plain_schema)
+                assert "object_replace" in json.dumps(edit_schema)
+                assert plain_payload == edit_payload
+                plain_tokens = counter.count(plain.system_text) + counter.count(plain.user_text)
+                edit_tokens = counter.count(edit.system_text) + counter.count(edit.user_text)
+                totals.append(edit_tokens)
+                deltas.append(edit_tokens - plain_tokens)
             margin = slot - output - image - max(totals)
             record_property(f"{path.name}:{required}", f"margin={margin}; delta={max(deltas)}")
             assert margin >= 0, (path.name, required, margin)

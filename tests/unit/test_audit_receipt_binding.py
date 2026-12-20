@@ -202,7 +202,7 @@ def test_the_local_receipt_is_the_unchanged_v1_form(tmp_path: Path) -> None:
     item = made("local", tmp_path)
     receipt = item.receipt
     assert type(receipt) is QwenAuditExecutionReceipt and item.execution.audit_receipt is None
-    assert set(QwenAuditExecutionReceipt.model_fields) == {
+    legacy_fields = (
         "schema_version",
         "request_id",
         "source_sha256",
@@ -212,7 +212,14 @@ def test_the_local_receipt_is_the_unchanged_v1_form(tmp_path: Path) -> None:
         "response_stage",
         "response_sha256",
         "response_artifact_relative_path",
-    }
+    )
+    assert set(QwenAuditExecutionReceipt.model_fields) == {*legacy_fields, "image_calls"}
+    assert receipt.image_calls is None
+    legacy = {field: getattr(receipt, field) for field in legacy_fields}
+    assert receipt.model_dump(mode="json") == legacy
+    assert receipt.model_dump_json() == json.dumps(
+        legacy, ensure_ascii=False, separators=(",", ":")
+    )
     assert receipt.schema_version == "qwen-audit-execution-v1"
     assert parse_audit_receipt(receipt.model_dump(mode="json")) == receipt
     view = audit_receipt_view(receipt)

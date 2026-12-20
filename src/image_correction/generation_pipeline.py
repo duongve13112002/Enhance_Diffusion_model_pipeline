@@ -80,7 +80,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any, Final, Literal, NoReturn, Protocol, TypeVar
+from typing import Any, Final, Literal, NoReturn, Protocol, TypeVar, cast
 
 from image_correction.audit_plan import RequirementStatus
 from image_correction.auto_reference_access import is_release_refusal
@@ -346,6 +346,7 @@ from image_correction.reference_downscale import (
     ReferenceTooLargeError,
 )
 from image_correction.requirement_ledger import RequirementLedger
+from image_correction.requirement_planner import PlannerImage
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.result_gate import FinalResultStatus
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
@@ -371,6 +372,8 @@ CAP_ENHANCEMENT_UNAVAILABLE: Final = "enhancement_unavailable"
 # Protocol-bound stage failure code of an unreachable planner (E3): the one planning failure
 # that degrades to a plain-prompt, unverified delivery instead of ending the job.
 PLANNER_UNAVAILABLE: Final = "planner_unavailable"
+# Protocol-bound non-pass reason for the adopted source of a reference-guided edit.
+INPUT_REFERENCE_EDIT_UNVERIFIED: Final = "input_reference_edit_unverified"
 CAP_VERIFICATION_TIMEOUT: Final = "verification_timeout"
 # Protocol-bound: the enhancement modes that admit a caller-supplied enhanced prompt.
 _CALLER_ENHANCED_MODES: Final = frozenset({"caller_supplied", "caller_or_vlm"})
@@ -601,14 +604,24 @@ _SIZE = re.compile(SIZE_PATTERN, re.ASCII)
 @dataclass(frozen=True, slots=True)
 class RequestImage:
     """A request image declared by the SHA-256 of its exact bytes and its media type (never a
-    path); a user reference may carry a short label."""
+    path); a user reference may carry a short label and explicit cloud comparison permission."""
 
     sha256: str
     media_type: str
     label: str | None = None
+    allow_cloud_comparison: bool = False
 
     def document(self) -> dict[str, Any]:
-        return {"sha256": self.sha256, "media_type": self.media_type, "label": self.label}
+        if type(self.allow_cloud_comparison) is not bool:
+            raise GenerationPipelineError("user_references_invalid")
+        document: dict[str, Any] = {
+            "sha256": self.sha256,
+            "media_type": self.media_type,
+            "label": self.label,
+        }
+        if self.allow_cloud_comparison is True:
+            document["allow_cloud_comparison"] = True
+        return document
 
 
 @dataclass(frozen=True, slots=True)
@@ -783,7 +796,12 @@ def submission_from_document(document: Mapping[str, Any]) -> GenerationSubmissio
     """
 
     def image(value: Mapping[str, Any]) -> RequestImage:
-        return RequestImage(value["sha256"], value["media_type"], value["label"])
+        return RequestImage(
+            value["sha256"],
+            value["media_type"],
+            value["label"],
+            value.get("allow_cloud_comparison", False),
+        )
 
     requested = dict(document["requested"])
     stored_image = document["input_image"]
@@ -850,6 +868,8 @@ def _image_refusal(value: object, code: str, *, label_limit: int | None) -> Requ
         or _DIGEST.fullmatch(value.sha256) is None
         or type(value.media_type) is not str
         or value.media_type not in REQUEST_IMAGE_MEDIA_TYPES
+        or type(value.allow_cloud_comparison) is not bool
+        or (label_limit is None and value.allow_cloud_comparison)
     ):
         raise GenerationPipelineError(code)
     if value.label is not None:
@@ -881,6 +901,11 @@ def _request_images(
         digests.append(image.sha256)
     if len(set(digests)) != len(digests):
         raise GenerationPipelineError("user_reference_duplicate")
+    if any(item.allow_cloud_comparison for item in checked):
+        if image is None or submission.allow_cloud is not True:
+            raise GenerationPipelineError("user_reference_cloud_comparison_not_allowed", 403)
+        if not all(item.allow_cloud_comparison for item in checked):
+            raise GenerationPipelineError("user_reference_cloud_comparison_incomplete")
     return image, checked
 
 
@@ -954,6 +979,10 @@ class StageContext:
     # reference OCR cache shared across candidates & reseed rounds.
     extra_reference_images: tuple[ImagePayload, ...] = ()
     reference_ocr_cache: dict[str, tuple[str, ...]] | None = None
+    # Only a declared, admitted input_image supplies planning SOURCE. User references
+    # remain distinct ordered request material, subject to each receiving role's grant.
+    planning_source: PlannerImage | None = field(default=None, repr=False)
+    user_references: tuple[UserSuppliedReference, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1137,6 +1166,8 @@ class CorrectionHandoff:
     # Decision 930: the attested wrong counts of the selected candidate when the count repair
     # fired (empty for a generic correction); the corrector caps its rounds and binds them.
     count_repair: tuple[CountRepairFact, ...] = ()
+    edit_instruction: bool = False
+    user_reference_cloud_sha256s: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         facts = self.attested_violations
@@ -1455,6 +1486,8 @@ class _Facts:
     # T-E2f: the job's ``identity_unreferenced`` cap was lifted by a model-memory pass (the
     # re-checked record covers the selected candidate). It never makes a correction a pass.
     model_memory_waiver: bool = False
+    # The adopted SOURCE is only the input to a reference-guided edit.
+    requires_reference_edit: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1528,6 +1561,8 @@ def _verdict_gate(facts: _Facts) -> _Decision | None:
     if facts.job_caps:
         # A pass that carries a cap is inconsistent evidence, never a pass.
         return _Decision(GenerationJobState.FAILED, "verdict_cap_mismatch")
+    if facts.requires_reference_edit:
+        return _Decision(GenerationJobState.COMPLETED_UNVERIFIED, INPUT_REFERENCE_EDIT_UNVERIFIED)
     return None
 
 
@@ -2242,6 +2277,8 @@ class _Run:
     cloud_calls: list[dict[str, Any]] = field(default_factory=list)
     # The verified bytes of ``submission.request_images()``, in that order; never converted.
     request_images: tuple[bytes, ...] = ()
+    planning_source: PlannerImage | None = field(default=None, repr=False)
+    user_references: tuple[UserSuppliedReference, ...] = field(default=(), repr=False)
     reference_origins: tuple[Literal["user", "automatic", "reserve"], ...] = ()
     # The geometry decided from the first sent reference (None: the admitted one stays).
     output_geometry: OutputGeometry | None = None
@@ -2273,6 +2310,8 @@ class _Run:
             output_geometry=self.output_geometry,
             extra_reference_images=self.extra_reference_images,
             reference_ocr_cache=self.reference_ocr_cache,
+            planning_source=self.planning_source,
+            user_references=self.user_references,
         )
 
     def _register_cloud_record(self, entry: dict[str, Any]) -> None:
@@ -2365,6 +2404,7 @@ class GenerationPipelineService:
         corrector: GenerationCorrector | None = None,
         edit_source_envelope: EditSourceEnvelope | None = None,
         require_edit_source_envelope: bool = False,
+        required_edit_reference_refusal: Callable[[ResolvedSubmission], str | None] | None = None,
         request_capabilities: frozenset[str] = SUPPORTED_REQUEST_FIELDS,
         text_checker: CandidateTextChecker | None = None,
         leak_readers: (
@@ -2395,6 +2435,7 @@ class GenerationPipelineService:
         self._corrector = corrector
         self._edit_source_envelope = edit_source_envelope
         self._require_edit_source_envelope = require_edit_source_envelope
+        self._required_edit_reference_refusal = required_edit_reference_refusal
         self._settings = settings
         self._store = store
         self._stages = stages
@@ -4223,7 +4264,6 @@ class GenerationPipelineService:
         deadlines = settings.deadlines
         submission = run.submission
         stages = self._stages
-        context = run.context()
         limits = stages.limits(submission.generator_id)
         run.record["generator_identity"] = dict(limits.identity)
         run.record["generator_route"] = "cloud" if limits.cloud else "self_hosted"
@@ -4234,6 +4274,8 @@ class GenerationPipelineService:
         images: Mapping[str, bytes] = {}
         if resume is not None and resume.plan is not None:
             # Resumed past retrieval: the plan, bundle and caps are the re-verified stored ones.
+            await self._preflight_request_images(run, limits)
+            context = run.context()
             plan = resume.plan
             bundle = resume.bundle
             images = resume.images
@@ -4247,7 +4289,7 @@ class GenerationPipelineService:
                     run,
                     "planning",
                     deadlines.planning_seconds,
-                    lambda: stages.plan(context),
+                    lambda: self._plan_with_request_images(run, limits),
                     heavy=True,
                 )
             except _StageOverrunError:
@@ -4261,6 +4303,7 @@ class GenerationPipelineService:
                 if settings.likeness.block_named_persons:
                     raise StageReviewError(LIKENESS_UNVERIFIED_CODE) from None
                 await self._generate_without_planner(run, limits)
+            context = run.context()
             if plan.ledger.enhanced_prompt_id is not None:
                 raise StageFailureError("ledger_binding_mismatch")
             # A plan whose concept evidence has no complete identity is untrusted too.
@@ -4638,6 +4681,7 @@ class GenerationPipelineService:
                     items,
                     accept_caps,
                     result,
+                    adopted_source=edit_source,
                 )
             finally:
                 # Reseed rounds verify again, so their calls join the job's record.
@@ -4750,6 +4794,67 @@ class GenerationPipelineService:
         }
         return rank_candidates(verdicts, identity_metric=result.identity_metric)
 
+    async def _plan_with_request_images(self, run: _Run, limits: GeneratorLimits) -> PlanOutcome:
+        if run.submission.request_images():
+            await self._preflight_request_images(run, limits)
+            # A CPU-side image preparation can yield while a cancellation is committed.
+            await self._check_stage_admission(run)
+        return await self._stages.plan(run.context())
+
+    async def _preflight_request_images(self, run: _Run, limits: GeneratorLimits) -> None:
+        """Admit request-owned images before spending an avoidable planner call."""
+        submission = run.submission
+        if submission.input_image is not None:
+            if self._require_edit_source_envelope and self._edit_source_envelope is None:
+                raise StageFailureError("editor_envelope_unproven")
+            try:
+                prepared = await run_non_abandonable_thread(
+                    prepare_edit_source,
+                    run.request_images[0],
+                    submission.input_image,
+                    self._settings.request_images,
+                    max_decode_pixels=self._settings.reference_send.max_decode_pixels,
+                    max_pixels=limits.candidate_max_pixels,
+                    envelope=self._edit_source_envelope,
+                )
+            except RequestImageError as error:
+                raise StageFailureError(error.code) from None
+            try:
+                header = read_encoded_image_header(
+                    prepared.data, max_image_pixels=limits.candidate_max_pixels
+                )
+                run.planning_source = PlannerImage(
+                    image_id=f"{run.job_id}-input-image",
+                    sha256=prepared.sha256,
+                    data=prepared.data,
+                    media_type=cast(
+                        Literal["image/png", "image/jpeg", "image/webp"], header.media_type
+                    ),
+                    width=header.width,
+                    height=header.height,
+                )
+            except ValueError:
+                raise StageFailureError("edit_source_invalid") from None
+            run.record["edit_source"] = prepared.document
+
+        if submission.user_references:
+            records, images = self._user_references(run, ())
+            run.user_references = self._correction_user_references(run)
+            if submission.input_image is not None:
+                assert run.planning_source is not None
+                if run.planning_source.sha256 in images:
+                    raise StageFailureError("edit_comparison_binding_mismatch")
+                if self._edit_source_envelope is not None:
+                    # Later retrieved references can add constraints. The user's own required
+                    # samples already have to fit as a group, independent of any planner response.
+                    await self._plan_edit_reference_transport(
+                        run, records, images, {item.blob_id for item in records}
+                    )
+                if self._required_edit_reference_refusal is not None:
+                    refusal = self._required_edit_reference_refusal(submission)
+                    if refusal is not None:
+                        raise StageFailureError(refusal)
+
     async def _edit_source(
         self,
         run: _Run,
@@ -4771,24 +4876,12 @@ class GenerationPipelineService:
 
         submission = run.submission
         settings = self._settings.request_images
-        max_decode = self._settings.reference_send.max_decode_pixels
         if submission.input_image is not None:
-            if self._require_edit_source_envelope and self._edit_source_envelope is None:
-                raise StageFailureError("editor_envelope_unproven")
-            try:
-                prepared = await run_non_abandonable_thread(
-                    prepare_edit_source,
-                    run.request_images[0],
-                    submission.input_image,
-                    settings,
-                    max_decode_pixels=max_decode,
-                    max_pixels=limits.candidate_max_pixels,
-                    envelope=self._edit_source_envelope,
-                )
-            except RequestImageError as error:
-                raise StageFailureError(error.code) from None
-            run.record["edit_source"] = prepared.document
+            prepared = run.planning_source
+            if prepared is None:
+                raise StageFailureError("planner_source_binding_mismatch")
             return _EditFlow("input_image", prepared.data, prepared.sha256)
+        max_decode = self._settings.reference_send.max_decode_pixels
         canvas = select_canvas(kb_references, settings)
         if canvas is None:
             return None
@@ -5000,33 +5093,11 @@ class GenerationPipelineService:
                 raise StageFailureError("edit_reference_rights_unproven")
             if by_digest.setdefault(item.blob_id, item) != item:
                 raise StageFailureError("edit_reference_plan_incomplete")
-        if len(by_digest) > envelope.max_reference_images:
-            raise StageFailureError("edit_reference_envelope_exceeded")
         references: tuple[PlannedEditReference, ...] = ()
         if by_digest:
-            assert settings is not None and family is not None
-            try:
-                plan = await run_non_abandonable_thread(
-                    plan_reference_send,
-                    tuple(by_digest.values()),
-                    images,
-                    settings,
-                    family=family,
-                )
-            except ReferenceTooLargeError:
-                raise StageFailureError(REFERENCE_TOO_LARGE_FOR_HARDWARE) from None
-            except ReferenceSendBindingError:
-                raise StageFailureError("reference_send_binding_mismatch") from None
-            if required.intersection(row["original_sha256"] for row in plan.dropped):
-                raise StageFailureError("edit_mandatory_reference_unusable")
-            if plan.dropped:
-                raise StageFailureError("edit_reference_plan_incomplete")
-            if sum(row["sent_width"] * row["sent_height"] for row in plan.sent) > (
-                envelope.max_total_reference_pixels
-            ):
-                raise StageFailureError("edit_reference_envelope_exceeded")
-            if run.submission.allow_cloud and plan.downscaled:
-                raise StageFailureError("edit_reference_derivative_rights_unproven")
+            plan = await self._plan_edit_reference_transport(
+                run, tuple(by_digest.values()), images, required
+            )
             references = tuple(
                 PlannedEditReference(
                     reference_id=record.reference_asset_id,
@@ -5058,6 +5129,40 @@ class GenerationPipelineService:
             raise StageFailureError("edit_reference_plan_mismatch")
         run.record["edit_reference_plan_sha256"] = binding.sha256
         run.edit_reference_plan = binding
+
+    async def _plan_edit_reference_transport(
+        self,
+        run: _Run,
+        records: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+        required: set[str],
+    ) -> ReferenceSendPlan:
+        """The common capacity, geometry and rights check for required edit references."""
+        envelope = self._edit_source_envelope
+        assert envelope is not None
+        settings = envelope.reference_settings
+        family = envelope.reference_family
+        if settings is None or family is None or len(records) > envelope.max_reference_images:
+            raise StageFailureError("edit_reference_envelope_exceeded")
+        try:
+            plan = await run_non_abandonable_thread(
+                plan_reference_send, records, images, settings, family=family
+            )
+        except ReferenceTooLargeError:
+            raise StageFailureError(REFERENCE_TOO_LARGE_FOR_HARDWARE) from None
+        except ReferenceSendBindingError:
+            raise StageFailureError("reference_send_binding_mismatch") from None
+        if required.intersection(row["original_sha256"] for row in plan.dropped):
+            raise StageFailureError("edit_mandatory_reference_unusable")
+        if plan.dropped:
+            raise StageFailureError("edit_reference_plan_incomplete")
+        if sum(row["sent_width"] * row["sent_height"] for row in plan.sent) > (
+            envelope.max_total_reference_pixels
+        ):
+            raise StageFailureError("edit_reference_envelope_exceeded")
+        if run.submission.allow_cloud and plan.downscaled:
+            raise StageFailureError("edit_reference_derivative_rights_unproven")
+        return plan
 
     async def _adopt_edit_source(self, run: _Run, limits: GeneratorLimits, flow: _EditFlow) -> None:
         """The edit source is the job's one candidate (no seed, no generator call)."""
@@ -5242,6 +5347,8 @@ class GenerationPipelineService:
         items: tuple[GenerationReferenceItem, ...],
         accept_caps: tuple[str, ...],
         result: GenerationAcceptanceResult,
+        *,
+        adopted_source: _EditFlow | None,
     ) -> GenerationAcceptanceResult:
         """Extra generate-and-verify rounds while the only misses are typed count misses
         (decision 295 F3, R-249). Each round runs new seeds through the same generator and
@@ -5257,6 +5364,11 @@ class GenerationPipelineService:
         rounds: list[dict[str, Any]] = []
         document: dict[str, Any] = {"seed_policy": reseed.seed_policy, "rounds": rounds}
         run.record["count_reseed"] = document
+        if adopted_source is not None:
+            # A text generator cannot reseed an adopted canvas. The same source and
+            # count verdict remain available to the correction stage's count repair.
+            document["stopped"] = "adopted_edit_source"
+            return result
         round_seconds = deadlines.generation_seconds + self._settings.verification_stage_seconds
         share_seconds = reseed.deadline_share * deadlines.job_seconds
         planned = stages.plan_calls(submission.generator_id, run.n, submission.seed)
@@ -6339,6 +6451,9 @@ class GenerationPipelineService:
             model_memory_waiver=_model_memory_waiver(
                 run.record, run.job_id, None if stored is None else stored.sha256
             ),
+            requires_reference_edit=(
+                run.submission.input_image is not None and bool(run.submission.user_references)
+            ),
         )
         # The generation verdict alone first (it decides whether a correction runs), then the
         # same single writer once more with the correction claim: one terminal write follows.
@@ -6581,6 +6696,9 @@ class GenerationPipelineService:
             run.record, run.job_id, None if stored is None else stored.sha256
         )
         passed, unverifiable = verdict_measurement_flags(verdict)
+        source_only = generation.reason == INPUT_REFERENCE_EDIT_UNVERIFIED
+        if source_only:
+            passed, unverifiable = False, True
         update: dict[str, Any] = {
             **run.record,
             "caps": sorted(run.caps),
@@ -6589,15 +6707,21 @@ class GenerationPipelineService:
             "result": {
                 "selected_candidate": verdict.candidate_index,
                 "selection_status": selection.selection_status,
-                "status": verdict.status.value,
+                "status": (
+                    FinalResultStatus.COMPLETED_UNVERIFIED.value
+                    if source_only
+                    else verdict.status.value
+                ),
                 "passed": decision.passed,
-                "reason_codes": list(verdict.reason_codes),
+                "reason_codes": (
+                    [INPUT_REFERENCE_EDIT_UNVERIFIED] if source_only else list(verdict.reason_codes)
+                ),
             },
             # PM-5: one aggregate measurement record per job (the selected candidate's flags;
             # the human label is added by the evaluation, never here).
             "measurement": {
                 "candidates": len(run.candidates),
-                "automatic_passes": len(pending.result.automatic_passes),
+                "automatic_passes": 0 if source_only else len(pending.result.automatic_passes),
                 "selected_passed": passed,
                 "selected_unverifiable": unverifiable,
             },
@@ -6636,7 +6760,12 @@ class GenerationPipelineService:
         extra_reasons = (
             (decision.reason,)
             if not decision.passed
-            and decision.reason in {CANDIDATE_REFERENCE_TEXT_LEAK, CANDIDATE_LEAK_CHECK_UNAVAILABLE}
+            and decision.reason
+            in {
+                CANDIDATE_REFERENCE_TEXT_LEAK,
+                CANDIDATE_LEAK_CHECK_UNAVAILABLE,
+                INPUT_REFERENCE_EDIT_UNVERIFIED,
+            }
             else ()
         )
         delivery = _choose_deliverable(
@@ -6744,6 +6873,7 @@ class GenerationPipelineService:
             config.correct_when == "not_passed"
             and not repair_facts
             and not text_scope_unverified
+            and not (run.submission.input_image is not None and run.submission.user_references)
             and nothing_violated(verdict.status, verdict.violated_count)
         ):
             return {
@@ -6816,12 +6946,25 @@ class GenerationPipelineService:
             generator_identity=dict(run.record.get("generator_identity") or {}),
             attested_violations=tuple(
                 AttestedViolation(requirement_id, provider_id, route)
-                for requirement_id, provider_id, route in attested_violation_rows(verdict, ledger)
+                for requirement_id, provider_id, route in attested_violation_rows(
+                    verdict,
+                    ledger,
+                    required_samples=(
+                        user_references if run.submission.input_image is not None else ()
+                    ),
+                    references=pending.references,
+                )
             ),
             frozen_bundle_withheld=withheld,
             user_references=user_references,
+            user_reference_cloud_sha256s=tuple(
+                item.sha256
+                for item in run.submission.user_references or ()
+                if item.allow_cloud_comparison
+            ),
             edit_reference_plan=run.edit_reference_plan,
             count_receipt=run.count_receipt,
+            edit_instruction=run.submission.input_image is not None,
             text_plan_sha256=(
                 run.text_plan.sha256
                 if run.text_plan is not None and text_scope_unverified
@@ -7354,6 +7497,20 @@ class GenerationPipelineService:
         ):
             return _Recheck(failure="restored_text_evidence_unavailable")
         caps = record.get("caps")
+        generation = record.get("generation")
+        adopted = isinstance(generation, Mapping) and generation.get("source") == "input_image"
+        direct_edit = adopted or (
+            isinstance(request, Mapping) and request.get("input_image_sha256") is not None
+        )
+        reference_count = (
+            request.get("user_reference_count") if isinstance(request, Mapping) else None
+        )
+        reference_free = (
+            isinstance(request, Mapping)
+            and "user_reference_count" in request
+            and (reference_count is None or (type(reference_count) is int and reference_count == 0))
+            and not record.get("user_references")
+        )
         facts = _Facts(
             job_id=wait.job_id,
             job_caps=(
@@ -7369,6 +7526,7 @@ class GenerationPipelineService:
             original_prompt_sha256=_text(record.get("original_prompt_sha256")),
             references_sha256=_text(record.get("references_sha256")),
             model_memory_waiver=_model_memory_waiver(record, wait.job_id, digest),
+            requires_reference_edit=direct_edit and not reference_free,
         )
         stored_pass = record.get("model_memory_pass")
         if (
@@ -7471,9 +7629,17 @@ class GenerationPipelineService:
             "result": {
                 "selected_candidate": candidate_index,
                 "selection_status": selection_status,
-                "status": verdict.status.value,
+                "status": (
+                    FinalResultStatus.COMPLETED_UNVERIFIED.value
+                    if decision.reason == INPUT_REFERENCE_EDIT_UNVERIFIED
+                    else verdict.status.value
+                ),
                 "passed": decision.passed,
-                "reason_codes": list(verdict.reason_codes),
+                "reason_codes": (
+                    [INPUT_REFERENCE_EDIT_UNVERIFIED]
+                    if decision.reason == INPUT_REFERENCE_EDIT_UNVERIFIED
+                    else list(verdict.reason_codes)
+                ),
             },
         }
         if decision.passed:
@@ -7493,7 +7659,11 @@ class GenerationPipelineService:
             candidate_index=candidate_index,
             candidate_sha256=verdict.candidate_sha256,
             caps=tuple(sorted(caps)),
-            extra_reasons=("restored_after_restart",),
+            extra_reasons=(
+                ("restored_after_restart", INPUT_REFERENCE_EDIT_UNVERIFIED)
+                if decision.reason == INPUT_REFERENCE_EDIT_UNVERIFIED
+                else ("restored_after_restart",)
+            ),
         )
         if delivery is not None:
             update["deliverable"] = delivery.document(decision.state)

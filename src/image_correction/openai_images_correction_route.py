@@ -91,9 +91,11 @@ from image_correction.reviewed_authorizations import (
 )
 from image_correction.sam3_client import Sam3ExternalClient
 from image_correction.user_supplied_references import (
+    USER_REFERENCES_CLOUD_NOT_ALLOWED,
     UserReferenceError,
     UserSuppliedReference,
     sendable_user_references,
+    user_reference_cloud_allowed,
 )
 from image_correction.verifier_attestation import configured_verifier_rule
 from image_correction.visual_composition import visual_pipeline_verifier_from_settings
@@ -492,6 +494,15 @@ class OpenAIImagesCorrectionRouteExecutor:
             raise OpenAIImagesCorrectionRouteError("Verification provider is not allowlisted")
         if verifier_rule.cloud and not assets.request.policy.allow_cloud:
             raise OpenAIImagesCorrectionRouteError("Request policy forbids cloud verification")
+        if (
+            verifier_rule.cloud
+            and any(item.required for item in assets.user_references)
+            and not user_reference_cloud_allowed(
+                assets.request.upstream_metadata,
+                tuple(item.sha256 for item in assets.user_references),
+            )
+        ):
+            raise OpenAIImagesCorrectionRouteError(USER_REFERENCES_CLOUD_NOT_ALLOWED)
         if (
             (self._cloud_editor and not assets.request.policy.allow_cloud)
             or hashlib.sha256(assets.source_bytes).hexdigest() != source_sha256

@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from pydantic import ValidationError
 
+from image_correction.audit_service import audit_image_admission_refusal
 from image_correction.auto_reference_audit import JudgeCallable
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.auto_reference_negation_judge import (
@@ -66,12 +67,14 @@ from image_correction.config import (
     RequirementPlannerSettings,
     ResolvedRuntimeSettings,
 )
+from image_correction.contracts import CorrectionPolicy
 from image_correction.count_reader import COUNT_READER_REVISION, CountReader, count_targets
 from image_correction.count_reader_failure_capture import (
     CountReaderFailureCapture,
     FailedCountReaderReply,
 )
 from image_correction.dino_identity_client import DinoIdentityClient, DinoIdentityClientError
+from image_correction.editor_contracts import ImageRole
 from image_correction.gemini_generator import (
     GeminiGenerator,
     GeminiGeneratorError,
@@ -87,6 +90,8 @@ from image_correction.generation_acceptance import (
     GenerationReferenceItem,
     accept_generation_candidates,
     build_generation_verification_request,
+    comparison_role,
+    comparison_targets,
 )
 from image_correction.generation_concept_selection import (
     ConceptSelection,
@@ -115,6 +120,7 @@ from image_correction.generation_pipeline import (
     GeneratorLimits,
     PlanOutcome,
     PromptOutcome,
+    ResolvedSubmission,
     StageContext,
     StageFailureError,
     StageReviewError,
@@ -164,7 +170,7 @@ from image_correction.generation_registry import (
     GeneratorSettings,
     plan_generation_calls,
 )
-from image_correction.generation_request_images import EditSourceEnvelope
+from image_correction.generation_request_images import EditSourceEnvelope, user_reference_subject
 from image_correction.generation_retrieval import (
     EnhancedKeywordPlan,
     GenerationKeywordSet,
@@ -208,6 +214,7 @@ from image_correction.image_references import (
     image_reading_evidence,
     run_image_reader,
 )
+from image_correction.images_edit_endpoint import build_image_payload
 from image_correction.knowledge_auto_bundles import AutoBundleRights
 from image_correction.merged_vlm_generation import MergedGenerationPlan, MergedGenerationStep
 from image_correction.merged_vlm_service import MergedTarget
@@ -284,9 +291,14 @@ from image_correction.requirement_planner import (
 )
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.route_a_evidence import RouteAPick
+from image_correction.user_supplied_references import USER_REFERENCES_CLOUD_NOT_ALLOWED
 from image_correction.verifier_attestation import configured_verifier_rule, verifier_may_attest
-from image_correction.visual_verifier import GenerationVerificationRequest, VisualVerifier
-from image_correction.vlm_backends import VlmBackendDefinition, bound_backend
+from image_correction.visual_verifier import (
+    GenerationVerificationRequest,
+    VerificationReference,
+    VisualVerifier,
+)
+from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal, bound_backend
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
 from image_correction.wait_limits import bounded_offset, bounded_wait
 
@@ -491,6 +503,83 @@ def _planner_record(ledger: RequirementLedger) -> dict[str, Any]:
 
 def _unconfigured_reference_verifier(**_: Any) -> VerifierReply:
     raise ReferenceVerifierError("verifier_not_configured")
+
+
+def _edit_comparisons(
+    context: StageContext,
+    ledger: RequirementLedger,
+    candidates: tuple[GenerationCandidate, ...],
+    max_image_pixels: int,
+    *,
+    verifier_provider_id: str | None = None,
+) -> tuple[VerificationReference, ...]:
+    """Bind the adopted source and its declared illustrations, never retrieved identities."""
+    submission = context.submission
+    declared = submission.user_references
+    if submission.input_image is None or not declared or not is_trusted_generation_ledger(ledger):
+        return ()
+    if ledger.enhanced_prompt_id is not None:
+        return ()
+    source = context.planning_source
+    samples = context.user_references
+    if (
+        ledger.edit_job is None
+        or ledger.original_prompt_sha256 != hashlib.sha256(submission.prompt.encode()).hexdigest()
+        or source is None
+        or len(candidates) != 1
+        or candidates[0].image.descriptor.sha256 != source.sha256
+        or submission.requested.user_references != declared
+        or len(declared) != len(samples)
+        or len({item.sha256 for item in declared}) != len(declared)
+    ):
+        raise StageFailureError("edit_comparison_binding_mismatch")
+    # The ambient cloud grant may be for the planner alone. Only the selected
+    # verifier determines the destination. Unscoped custom clients stay conservative.
+    rule = configured_verifier_rule(verifier_provider_id)
+    if verifier_provider_id is not None and rule is None:
+        return ()
+    remote = submission.allow_cloud if rule is None else rule.cloud
+    if remote and (
+        not submission.allow_cloud
+        or submission.requested.allow_cloud is not True
+        or not all(item.allow_cloud_comparison is True for item in declared)
+    ):
+        return ()
+
+    targets = comparison_targets(ledger)
+    if not targets:
+        return ()
+    result = []
+    for item, sample in zip(declared, samples, strict=True):
+        if (
+            sample.required is not True
+            or sample.sha256 != item.sha256
+            or sample.sha256 in {submission.input_image.sha256, source.sha256}
+            or sample.media_type != item.media_type
+            or sample.subject != user_reference_subject(item.label)[0]
+        ):
+            raise StageFailureError("edit_comparison_binding_mismatch")
+        try:
+            image = build_image_payload(
+                sample.data,
+                media=sample.media_type,
+                image_id=sample.image_id,
+                role=ImageRole.REFERENCE,
+                max_image_pixels=max_image_pixels,
+            )
+        except ValueError:
+            raise StageFailureError("edit_comparison_image_invalid") from None
+        if image.descriptor.sha256 != item.sha256:
+            raise StageFailureError("edit_comparison_binding_mismatch")
+        result.append(
+            VerificationReference(
+                reference_id=sample.reference_id,
+                image=image,
+                role_description=comparison_role(sample.subject),
+                requirement_ids=targets,
+            )
+        )
+    return tuple(result)
 
 
 class ProductionGenerationStages:
@@ -725,6 +814,8 @@ class ProductionGenerationStages:
             except StoreTransferWindowError as error:
                 raise StageFailureError(error.code) from error
         submission = context.submission
+        if (submission.input_image is not None) != (context.planning_source is not None):
+            raise StageFailureError("planner_source_binding_mismatch")
         merged: MergedGenerationPlan | None = None
         try:
             if self._merged is None:
@@ -734,6 +825,7 @@ class ProductionGenerationStages:
                     original_prompt=submission.prompt,
                     allow_cloud=submission.allow_cloud,
                     escalation_job_id=context.job_id,
+                    source_image=context.planning_source,
                 )
             else:
                 merged = await self._plan_merged(context)
@@ -1206,7 +1298,8 @@ class ProductionGenerationStages:
     ) -> dict[str, Any] | None:
         """Reader 2 of the request's image numbers; a number it does not confirm stops the job.
 
-        The attached images are the request's user references in request order. The profile's
+        A typed edit numbers the admitted SOURCE first, followed by the request's user
+        references in order. Plain generation numbers only its references. The profile's
         ``language_fields.image_reader`` decides whether it runs (``None``: off, nothing to
         record); a difference between reader 1 and reader 2, an ``unknown``, a failed call or a
         missing reader ends the job ``needs_review`` before anything is retrieved or generated
@@ -1218,7 +1311,21 @@ class ProductionGenerationStages:
         if fields.image_reader.mode == "off":
             return None
         allow_cloud = context.submission.allow_cloud is True
-        attached = len(context.submission.user_references or ())
+        roster = tuple(item.sha256 for item in context.submission.user_references or ())
+        if context.submission.input_image is not None:
+            source = context.planning_source
+            if source is None:
+                raise StageFailureError("planner_source_binding_mismatch")
+            if (
+                tuple(item.sha256 for item in context.user_references) != roster
+                or not all(item.required is True for item in context.user_references)
+                or source.sha256 in roster
+            ):
+                raise StageFailureError("edit_comparison_binding_mismatch")
+            # The admitted source may be a configured derivative. Its digest is the
+            # actual correction SOURCE; the request and edit-source records keep the original.
+            roster = (source.sha256, *roster)
+        attached = len(roster)
 
         def read() -> ImageReading:
             with bound_reader_request_policy(allow_cloud):
@@ -1229,9 +1336,7 @@ class ProductionGenerationStages:
                     settings=fields.image_reader,
                     attached_images=attached,
                     reader_identity=self._image_reader_identity,
-                    reference_roster=tuple(
-                        item.sha256 for item in context.submission.user_references or ()
-                    ),
+                    reference_roster=roster,
                     max_envelope_bytes=self._planner_settings.max_response_bytes,
                     owner_run_id=context.job_id,
                     cancelled=context.cancelled,
@@ -1261,6 +1366,7 @@ class ProductionGenerationStages:
             target=MergedTarget(family=binding.family, max_prompt_tokens=binding.prompt_limit),
             allow_cloud=submission.allow_cloud,
             escalation_job_id=context.job_id,
+            source_image=context.planning_source,
         )
         ledger = merged.outcome.ledger
         # A self-consistent ledger is not authority: it must name this exact prompt.
@@ -1268,6 +1374,10 @@ class ProductionGenerationStages:
             ledger.original_prompt_id != original.prompt_id
             or ledger.original_prompt_sha256 != original.sha256
             or ledger.enhanced_prompt_id is not None
+            or (
+                is_trusted_generation_ledger(ledger)
+                and (ledger.edit_job is not None) != (submission.input_image is not None)
+            )
         ):
             raise GenerationPlanningError("merged ledger is not bound to the original prompt")
         return merged
@@ -2192,6 +2302,19 @@ class ProductionGenerationStages:
             require_model_text_promotions_active()
         except ModelTextReadingError as error:
             raise StageReviewError(error.code) from None
+        source = self._verifier_source
+        record = (
+            None
+            if source is None
+            else self._verifier_records.setdefault(context.job_id, source.new_record())
+        )
+        comparisons = _edit_comparisons(
+            context,
+            plan.ledger,
+            candidates,
+            self._settings.reference_send.max_decode_pixels,
+            verifier_provider_id=None if record is None else record.provider_id,
+        )
         acceptance = self._settings.acceptance
         try:
             dino = self._dino_factory()
@@ -2199,12 +2322,6 @@ class ProductionGenerationStages:
             dino = FailedDinoClient(error.code)
         except Exception:
             dino = FailedDinoClient("client_setup_failed")
-        source = self._verifier_source
-        record = (
-            None
-            if source is None
-            else self._verifier_records.setdefault(context.job_id, source.new_record())
-        )
         requests: dict[str, GenerationVerificationRequest] | None = None
         session: AbstractAsyncContextManager[GenerationVerifier]
         if isinstance(source, NamedClaudeGenerationVerifierSource) and record is not None:
@@ -2221,6 +2338,7 @@ class ProductionGenerationStages:
                         ledger=plan.ledger,
                         original_prompt=context.submission.prompt,
                         references=references,
+                        comparisons=comparisons,
                         planner_provider_id=plan.planner_provider_id,
                         planner_model_id=plan.planner_model_id,
                         allow_cloud=context.submission.allow_cloud,
@@ -2263,6 +2381,7 @@ class ProductionGenerationStages:
                 deadline_monotonic=context.deadline_monotonic,
                 count_gate=self._count_gate,
                 verification_requests=requests,
+                comparisons=comparisons,
                 second_look=self._second_look_stage(),
                 leak_readers=self._leak_readers,
                 cloud_authorized=self._cloud_authorized,
@@ -3076,10 +3195,62 @@ def generation_service_from_runtime(
         corrector=corrector,
         edit_source_envelope=_edit_source_envelope(resolved),
         require_edit_source_envelope=True,
+        required_edit_reference_refusal=partial(_required_edit_reference_refusal, resolved),
         text_checker=candidate_text_from_settings(resolved),
         leak_readers=leak_readers,
         cloud_authorized=cloud_authorized,
     )
+
+
+def _required_edit_reference_refusal(
+    resolved: ResolvedRuntimeSettings, submission: ResolvedSubmission
+) -> str | None:
+    """Known mandatory role constraints for a typed edit's already admitted samples."""
+
+    runtime = resolved.settings
+    pipeline = runtime.generation_pipeline
+    assert pipeline is not None and pipeline.correction is not None
+    correction = pipeline.correction
+    planner = runtime.requirement_planner
+    assert planner is not None
+    references = submission.user_references or ()
+    assert submission.input_image is not None and references
+    cloud_comparison_allowed = submission.requested.allow_cloud is True and all(
+        item.allow_cloud_comparison is True for item in references
+    )
+    policy = CorrectionPolicy(
+        allow_cloud=submission.allow_cloud,
+        max_reference_images=correction.max_reference_images,
+        max_extra_vlm_calls=correction.max_extra_vlm_calls,
+        extra_vlm_calls_unlimited=correction.max_extra_vlm_calls is None,
+    )
+    refusal = audit_image_admission_refusal(
+        provider_id=planner.audit_provider_id,
+        protocol=planner.audit_protocol,
+        backend=bound_backend(runtime, "audit"),
+        policy=policy,
+        comparison_count=len(references),
+        comparison_cloud_allowed=cloud_comparison_allowed,
+        legacy_reference_count=0,
+        typed_or_unproven_edit=True,
+    )
+    if refusal is not None:
+        return refusal
+    verifier = runtime.verification
+    rule = configured_verifier_rule(verifier.provider_id)
+    if rule is None:
+        return "visual_verifier_unavailable"
+    if rule.cloud and not (policy.allow_cloud and cloud_comparison_allowed):
+        return USER_REFERENCES_CLOUD_NOT_ALLOWED
+    # Every editor pass carries the mandatory user samples, and the final visual
+    # verification includes SOURCE and CANDIDATE as well as those samples.
+    count = 2 + len(references)
+    if (
+        count > verifier.max_images
+        or backend_image_refusal(bound_backend(runtime, "edit_verifier"), count) is not None
+    ):
+        return "visual_image_count_exceeded"
+    return None
 
 
 def _edit_source_envelope(resolved: ResolvedRuntimeSettings) -> EditSourceEnvelope | None:

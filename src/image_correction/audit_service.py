@@ -18,7 +18,15 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from image_correction.add_counts import (
     EDIT_COUNT_VERDICT_REQUIRED,
@@ -42,7 +50,11 @@ from image_correction.audit_receipt import (
     STAGE_PLACEMENT,
     AuditCallRecord,
     AuditExecutionReceiptV2,
+    AuditImageCall,
+    AuditImageTransfer,
+    AuditReceiptError,
     audit_artifact_name,
+    bind_image_transfers,
     stage_sequence_valid,
 )
 from image_correction.audit_reply_failure import (
@@ -76,8 +88,10 @@ from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.immutables import deep_freeze
 from image_correction.named_edit_verification import bind_edit_audit_slot, current_edit_audit_slot
 from image_correction.observation_audit import (
+    REFERENCE_AMBIGUOUS_REASON,
     AttestedRemovalRoute,
     AttestedViolation,
+    AuditComparisonReference,
     CountRepairFact,
     EditProposal,
     ObservationAuditError,
@@ -133,6 +147,14 @@ from image_correction.requirement_reconciliation import (
     reconcile_audit_plan,
 )
 from image_correction.safe_artifact_io import publish_no_clobber
+from image_correction.user_supplied_references import (
+    USER_REFERENCE_MODE_KEY,
+    USER_REFERENCE_MODE_OPTIONAL,
+    USER_REFERENCES_CLOUD_NOT_ALLOWED,
+    declared_user_references,
+    user_reference_cloud_allowed,
+    user_reference_id,
+)
 from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal, bound_backend
 from image_correction.vlm_prompts import RenderedVlmPrompt, VlmPromptRenderer
 from image_correction.vlm_provider_ids import PROVIDER_LOCAL
@@ -173,6 +195,9 @@ class QwenAuditExecutionReceipt(BaseModel):
     response_stage: Literal["audit_plan", "schema_repair"]
     response_sha256: Sha256Digest
     response_artifact_relative_path: str = Field(min_length=1, max_length=2_048)
+    image_calls: tuple[AuditImageCall, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("model_id")
     @classmethod
@@ -180,6 +205,27 @@ class QwenAuditExecutionReceipt(BaseModel):
         if any(character in value for character in "\r\n\x00"):
             raise ValueError("Qwen response model identity contains a control character")
         return value
+
+    @model_validator(mode="after")
+    def validate_image_calls(self) -> QwenAuditExecutionReceipt:
+        calls = self.image_calls
+        if calls is not None and (
+            not calls
+            or calls[-1].response_sha256 != self.response_sha256
+            or calls[-1].response_artifact_relative_path != self.response_artifact_relative_path
+            or len({item.response_artifact_relative_path for item in calls}) != len(calls)
+            or any(
+                PurePosixPath(item.response_artifact_relative_path).name
+                != audit_artifact_name(
+                    "schema_repair" if item.stage == "schema_repair" else "audit_plan",
+                    index,
+                    item.response_sha256,
+                )
+                for index, item in enumerate(calls, start=1)
+            )
+        ):
+            raise ValueError("local audit image-call attribution does not bind the reply")
+        return self
 
 
 class UngatedChangeKinds(Enum):
@@ -204,6 +250,9 @@ class AuditInvocation:
     # never runs a deployment passes ``UNGATED_CHANGE_KINDS`` explicitly.
     change_kind_ceiling: tuple[ChangeKindGrant, ...] | UngatedChangeKinds
     reference_images: tuple[LocalImageAttachment, ...] = ()
+    # User samples are job-scoped originals, not explicit knowledge/reference bindings.
+    user_reference_images: tuple[LocalImageAttachment, ...] = ()
+    user_reference_subjects: Mapping[str, str] = MappingProxyType({})
     knowledge_candidates: tuple[Mapping[str, Any], ...] = ()
     knowledge_candidate_ids: frozenset[str] = frozenset()
     user_selection_sources: Mapping[str, str] = MappingProxyType({})
@@ -259,6 +308,38 @@ class AuditInvocation:
             raise ValueError("audit contains an image outside the explicit reference allowlist")
         if set(self.reference_requirement_allowlist) != set(reference_ids):
             raise ValueError("every audit reference requires an explicit requirement scope")
+        declared = declared_user_references(self.request.upstream_metadata)
+        expected = tuple(
+            (digest, user_reference_id(digest), subject) for digest, subject in declared
+        )
+        mode = self.request.upstream_metadata.get(USER_REFERENCE_MODE_KEY)
+        if mode is not None and (mode != USER_REFERENCE_MODE_OPTIONAL or not expected):
+            raise ValueError("audit user reference mode differs from the request")
+        if (
+            type(self.user_reference_images) is not tuple
+            or not all(type(item) is LocalImageAttachment for item in self.user_reference_images)
+            or not isinstance(self.user_reference_subjects, Mapping)
+            or len(expected) != len(self.user_reference_images)
+            or {reference_id: subject for _, reference_id, subject in expected}
+            != dict(self.user_reference_subjects)
+        ):
+            raise ValueError("audit user reference roster differs from the request")
+        for item, (digest, reference_id, _) in zip(
+            self.user_reference_images, expected, strict=True
+        ):
+            manifest = item.manifest
+            if (
+                manifest.sha256 != digest
+                or manifest.image_id != f"{reference_id}-image"
+                or manifest.label != f"REFERENCE:{reference_id}"
+                or manifest.crop_mapping is not None
+            ):
+                raise ValueError("audit user reference identity or order differs from the request")
+        images = tuple(item.manifest for item in self.images)
+        if len({item.image_id for item in images}) != len(images) or len(
+            {item.label for item in images}
+        ) != len(images):
+            raise ValueError("audit source and reference identities must be unique")
         candidate_ids = {
             item.get("record_id") for item in self.knowledge_candidates if isinstance(item, Mapping)
         }
@@ -295,12 +376,39 @@ class AuditInvocation:
             "approved_standard_sources",
             "system_default_sources",
             "reference_requirement_allowlist",
+            "user_reference_subjects",
         ):
             object.__setattr__(self, field_name, deep_freeze(getattr(self, field_name)))
 
     @property
     def images(self) -> tuple[LocalImageAttachment, ...]:
-        return (self.source_image, *self.reference_images)
+        return (self.source_image, *self.user_reference_images, *self.reference_images)
+
+    @property
+    def has_reference_images(self) -> bool:
+        return bool(self.user_reference_images or self.reference_images)
+
+    @property
+    def comparison_images(self) -> tuple[LocalImageAttachment, ...]:
+        # Optional generation-flow samples already conditioned the generator and were not
+        # admitted for this new visual comparison. Keep them in the job roster only.
+        user = (
+            ()
+            if self.request.upstream_metadata.get(USER_REFERENCE_MODE_KEY)
+            == USER_REFERENCE_MODE_OPTIONAL
+            else self.user_reference_images
+        )
+        return (self.source_image, *user)
+
+    @property
+    def comparison_references(self) -> tuple[AuditComparisonReference, ...]:
+        return tuple(
+            AuditComparisonReference(
+                image=item.manifest,
+                subject=self.user_reference_subjects[user_reference_id(item.manifest.sha256)],
+            )
+            for item in self.comparison_images[1:]
+        )
 
     def change_kind_gate(self) -> ChangeKindGate | None:
         """The R-259 gate: request grants and ceiling over the trusted ledger's tags."""
@@ -463,10 +571,58 @@ _ORIGINAL_PROMPT_SHA256: ContextVar[str | None] = ContextVar(
 )
 
 _ALLOW_CLOUD: ContextVar[bool] = ContextVar("audit_allow_cloud", default=False)
+_USER_REFERENCE_CLOUD_ROSTER: ContextVar[tuple[str, ...]] = ContextVar(
+    "audit_user_reference_cloud_roster", default=()
+)
+# Per admitted audit on its own worker thread. Only hashes, dimensions and call kinds are kept.
+_IMAGE_CALL_TRANSFERS: ContextVar[list[tuple[str, str, tuple[AuditImageTransfer, ...]]] | None] = (
+    ContextVar("audit_image_call_transfers", default=None)
+)
 
 ClientContextFactory = Callable[[], AbstractContextManager[QwenClient]]
 ServiceContextFactory = Callable[[], AbstractContextManager[object]]
 AuditProtocol = Literal["observation_first_v1", "full_audit_plan_v06"]
+
+
+def audit_image_admission_refusal(
+    *,
+    provider_id: str,
+    protocol: AuditProtocol,
+    backend: VlmBackendDefinition | None,
+    policy: CorrectionPolicy,
+    comparison_count: int,
+    comparison_cloud_allowed: bool,
+    legacy_reference_count: int,
+    typed_or_unproven_edit: bool,
+) -> str | None:
+    """Pure admission for the actual audit image scope, before any provider call."""
+
+    if comparison_count and legacy_reference_count and protocol == "observation_first_v1":
+        return "audit-mixed-reference-protocol-unsupported"
+    if provider_id != PROVIDER_LOCAL:
+        if not policy.allow_cloud:
+            return "audit-cloud-not-allowed"
+        if comparison_count and not comparison_cloud_allowed:
+            return USER_REFERENCES_CLOUD_NOT_ALLOWED
+        try:
+            policy.extra_vlm_calls_limit()
+        except ExtraVlmCallsUnresolvedError:
+            return EXTRA_VLM_CALLS_UNRESOLVED
+    # The comparison includes SOURCE and all required samples; the legacy full-plan
+    # protocol also carries scoped explicit references. Spatial-only calls carry SOURCE.
+    count = 1 + comparison_count
+    if protocol == "full_audit_plan_v06":
+        count += legacy_reference_count
+    budget = policy.max_reference_images
+    if comparison_count and budget is not None and count - 1 > budget:
+        return "audit-user-reference-limit-exceeded"
+    refusal = backend_image_refusal(backend, count)
+    if refusal is not None:
+        return refusal
+    if comparison_count and protocol == "full_audit_plan_v06" and typed_or_unproven_edit:
+        # The legacy reply cannot establish the application's typed edit marker.
+        return "audit-user-reference-full-edit-unsupported"
+    return None
 
 
 class QwenAuditService:
@@ -477,7 +633,8 @@ class QwenAuditService:
     adapter with the same ``request_validated`` shape). Every feature (placement, counted
     removal, region re-plan, editor-placed ADD) is the same code for every provider; only the
     receipt differs: ``local`` writes the v1 Qwen receipt, a cloud provider the v2 receipt that
-    binds every call.
+    binds every call. Required user comparisons also bind the actual image transfers of each
+    call on either route.
     """
 
     def __init__(
@@ -562,28 +719,43 @@ class QwenAuditService:
     def provider_id(self) -> str:
         return self._provider_id
 
-    def _admit(self, invocation: AuditInvocation) -> None:
+    def _admit(self, invocation: AuditInvocation, *, comparison: bool = True) -> None:
         """Safety-bound: a cloud audit sends the prompt and images to a third party, so the
         request's policy must allow the cloud before any client, credential or ledger is touched."""
 
+        _IMAGE_CALL_TRANSFERS.set([] if invocation.comparison_references else None)
+        _USER_REFERENCE_CLOUD_ROSTER.set(())
+        comparisons = invocation.comparison_images[1:] if comparison else ()
+        policy = invocation.request.policy
+        user_roster = tuple(item.manifest.sha256 for item in comparisons)
+        cloud_allowed = False
         if self._provider_id != PROVIDER_LOCAL:
             # The client re-checks the same value on every call (fail closed: its default refuses).
-            _ALLOW_CLOUD.set(invocation.request.policy.allow_cloud is True)
-            if not invocation.request.policy.allow_cloud:
-                raise AuditExecutionError("audit-cloud-not-allowed")
-            # A cloud audit spends no repair, but an unresolved extra-call policy still refuses
-            # before any reservation, exactly as the local audit does.
-            _policy_limit(invocation.request.policy)
+            _ALLOW_CLOUD.set(policy.allow_cloud is True)
+            if comparisons and policy.allow_cloud:
+                cloud_allowed = user_reference_cloud_allowed(
+                    invocation.request.upstream_metadata, user_roster
+                )
+        ledger = invocation.trusted_requirement_ledger
+        refusal = audit_image_admission_refusal(
+            provider_id=self._provider_id,
+            protocol=self._protocol,
+            backend=self._backend,
+            policy=policy,
+            comparison_count=len(comparisons),
+            comparison_cloud_allowed=cloud_allowed,
+            legacy_reference_count=len(invocation.reference_images) if comparison else 0,
+            typed_or_unproven_edit=ledger is None or ledger.edit_job is not None,
+        )
+        if refusal is not None:
+            raise AuditExecutionError(refusal)
+        if self._provider_id != PROVIDER_LOCAL:
+            if comparisons:
+                _USER_REFERENCE_CLOUD_ROSTER.set(user_roster)
             # The Gemini window admits a job by its original prompt's digest; the same thread asks.
             _ORIGINAL_PROMPT_SHA256.set(
                 hashlib.sha256(invocation.request.original_prompt.encode("utf-8")).hexdigest()
             )
-        # Observation, repair and placement calls each send only SOURCE. The full-plan audit
-        # sends SOURCE and all explicit references without truncation.
-        count = 1 if self._protocol == "observation_first_v1" else len(invocation.images)
-        refusal = backend_image_refusal(self._backend, count)
-        if refusal is not None:
-            raise AuditExecutionError(refusal)
 
     def audit(self, invocation: AuditInvocation) -> AuditExecution:
         """Execute one bounded audit and stop its owned service on every path."""
@@ -592,6 +764,7 @@ class QwenAuditService:
         if self._protocol == "observation_first_v1":
             return self._audit_observation_first(invocation)
         context = invocation.validation_context()
+        images = (*invocation.comparison_images, *invocation.reference_images)
         prompt = self._renderer.render_audit(
             original_prompt=invocation.request.original_prompt,
             source_metadata={
@@ -601,11 +774,15 @@ class QwenAuditService:
             },
             user_selections=invocation.request.user_selections,
             knowledge_candidates=invocation.knowledge_candidates,
-            images=tuple(item.manifest for item in invocation.images),
+            images=tuple(item.manifest for item in images),
             policy_summary=invocation.request.policy.model_dump(mode="json"),
             audit_plan_json_schema=AuditPlan.model_json_schema(),
             enhanced_prompt=invocation.request.enhanced_prompt,
             reference_requirement_scope=invocation.reference_requirement_allowlist,
+            user_reference_comparisons=tuple(
+                item.as_json_value(order)
+                for order, item in enumerate(invocation.comparison_references, start=1)
+            ),
             trusted_requirement_ledger=(
                 None
                 if invocation.trusted_requirement_ledger is None
@@ -628,7 +805,7 @@ class QwenAuditService:
                             client,
                             STAGE_FULL_AUDIT,
                             prompt=prompt,
-                            images=invocation.images,
+                            images=images,
                             owner_run_id=request_id,
                             validator=lambda payload: AuditPlan.validate_model_reply(
                                 payload,
@@ -702,16 +879,20 @@ class QwenAuditService:
                         original_prompt=request.original_prompt,
                         source=source,
                         not_applicable_kinds=kinds,
+                        comparisons=invocation.comparison_references,
                     )
                     with bind_edit_audit_slot(0):
                         observed = self._ask(
                             client,
                             STAGE_OBSERVATIONS,
                             prompt=prompt,
-                            images=(invocation.source_image,),
+                            images=invocation.comparison_images,
                             owner_run_id=request.request_id,
                             validator=lambda payload: parse_observations(
-                                ledger, payload, not_applicable_kinds=kinds
+                                ledger,
+                                payload,
+                                not_applicable_kinds=kinds,
+                                reference_comparison=bool(invocation.comparison_references),
                             ),
                             expected_schema=schema,
                         )
@@ -726,7 +907,7 @@ class QwenAuditService:
                     removals = _attested_removals(invocation, ledger)
                     violated = violated_indices(verdicts)
                     count_removal = self._count_removal is not None
-                    if violated:
+                    if violated and not any(item.reference_ambiguous for item in verdicts):
                         prompt, schema = render_edit_prompt(
                             ledger=ledger,
                             verdicts=verdicts,
@@ -738,13 +919,14 @@ class QwenAuditService:
                             count_repair=invocation.count_repair,
                             attested_removals=removals,
                             change_kind_ceiling=ceiling,
+                            comparisons=invocation.comparison_references,
                         )
                         with bind_edit_audit_slot(1):
                             planned = self._ask(
                                 client,
                                 STAGE_EDIT_PROPOSALS,
                                 prompt=prompt,
-                                images=(invocation.source_image,),
+                                images=invocation.comparison_images,
                                 owner_run_id=request.request_id,
                                 validator=lambda payload: parse_edit_proposals(
                                     ledger,
@@ -790,6 +972,7 @@ class QwenAuditService:
                 finally:
                     with self._active_lock:
                         self._active_clients.pop(request.request_id, None)
+            assembly_codes: list[str] = []
             plan = AuditPlan.validate_payload(
                 assemble_audit_plan(
                     ledger=ledger,
@@ -802,6 +985,7 @@ class QwenAuditService:
                     attested_removals=removals,
                     policy=None if context.change_kind_gate is None else request.policy,
                     change_kind_ceiling=ceiling,
+                    review_codes=assembly_codes,
                 ),
                 context=context,
             )
@@ -834,6 +1018,7 @@ class QwenAuditService:
             review_reason_codes=tuple(
                 dict.fromkeys(
                     (
+                        *assembly_codes,
                         *(() if placements is None else placements.review_reason_codes()),
                         *(
                             (EDIT_COUNT_VERDICT_REQUIRED,)
@@ -888,6 +1073,8 @@ class QwenAuditService:
         violated = violated_indices(verdicts)
         if not violated:
             raise AuditExecutionError("region-replan-unsupported")
+        if any(item.reference_ambiguous for item in verdicts):
+            raise AuditExecutionError(REFERENCE_AMBIGUOUS_REASON)
         self._admit(invocation)
         removals = _attested_removals(invocation, ledger)
         request = invocation.request
@@ -913,13 +1100,14 @@ class QwenAuditService:
                         count_repair=invocation.count_repair,
                         attested_removals=removals,
                         change_kind_ceiling=ceiling,
+                        comparisons=invocation.comparison_references,
                     )
                     with bind_edit_audit_slot(1 + attempt):
                         planned = self._ask(
                             client,
                             STAGE_EDIT_PROPOSALS,
                             prompt=prompt,
-                            images=(invocation.source_image,),
+                            images=invocation.comparison_images,
                             owner_run_id=request.request_id,
                             validator=lambda payload: parse_edit_proposals(
                                 ledger,
@@ -936,6 +1124,7 @@ class QwenAuditService:
                 finally:
                     with self._active_lock:
                         self._active_clients.pop(request.request_id, None)
+            assembly_codes: list[str] = []
             plan = AuditPlan.validate_payload(
                 assemble_audit_plan(
                     ledger=ledger,
@@ -944,6 +1133,7 @@ class QwenAuditService:
                     attested_removals=removals,
                     policy=None if context.change_kind_gate is None else request.policy,
                     change_kind_ceiling=ceiling,
+                    review_codes=assembly_codes,
                 ),
                 context=context,
             )
@@ -957,6 +1147,7 @@ class QwenAuditService:
             prompt=prompt,
             raw_responses=tuple(responses),
             repaired=False,
+            review_reason_codes=tuple(dict.fromkeys(assembly_codes)),
             region_attempt=attempt,
             observation=verdicts,
             proposals=planned.value,
@@ -1003,7 +1194,9 @@ class QwenAuditService:
             )
         ):
             raise AuditExecutionError("placement-replan-unsupported")
-        self._admit(invocation)
+        if any(item.reference_ambiguous for item in verdicts):
+            raise AuditExecutionError(REFERENCE_AMBIGUOUS_REASON)
+        self._admit(invocation, comparison=False)
         request = invocation.request
         ceiling = _change_kind_ceiling(invocation)
         responses: list[OwnedRawResponse] = []
@@ -1042,6 +1235,7 @@ class QwenAuditService:
                     with self._active_lock:
                         self._active_clients.pop(request.request_id, None)
             context = invocation.validation_context()
+            assembly_codes: list[str] = []
             plan = AuditPlan.validate_payload(
                 assemble_audit_plan(
                     ledger=ledger,
@@ -1051,6 +1245,7 @@ class QwenAuditService:
                     attested_removals=_attested_removals(invocation, ledger),
                     policy=None if context.change_kind_gate is None else request.policy,
                     change_kind_ceiling=ceiling,
+                    review_codes=assembly_codes,
                 ),
                 context=context,
             )
@@ -1074,7 +1269,9 @@ class QwenAuditService:
             prompt=prompt,
             raw_responses=tuple(responses),
             repaired=False,
-            review_reason_codes=placements.review_reason_codes(),
+            review_reason_codes=tuple(
+                dict.fromkeys((*assembly_codes, *placements.review_reason_codes()))
+            ),
             placement_proposal=placement_proposal,
             route_index=route_index,
         )
@@ -1117,7 +1314,7 @@ class QwenAuditService:
             or not math.isfinite(deadline_seconds)
         ):
             raise AuditExecutionError("count-removal-unsupported")
-        self._admit(invocation)
+        self._admit(invocation, comparison=False)
         if deadline_seconds <= 0:
             return CountSelectionOutcome(None, "count_removal_deadline_exceeded"), None
         request = invocation.request
@@ -1309,6 +1506,10 @@ class QwenAuditService:
             except QwenClientError as error:
                 if error.code not in _PLACEMENT_REPLY_FAILURES:
                     raise
+                if _IMAGE_CALL_TRANSFERS.get() is not None and error.raw_responses:
+                    # A refused spatial reply without verified per-call attribution cannot
+                    # complete a comparison receipt. Preserve the actual reply refusal code.
+                    raise
                 responses.extend(error.raw_responses)
                 self._capture_failure(request, error)
                 if remaining_extra_calls is not None:
@@ -1427,6 +1628,33 @@ class QwenAuditService:
         original_prompt_sha256 = hashlib.sha256(
             invocation.request.original_prompt.encode("utf-8")
         ).hexdigest()
+        transfer_calls = _IMAGE_CALL_TRANSFERS.get()
+        image_calls: tuple[AuditImageCall, ...] | None = None
+        if transfer_calls is not None:
+            if len(transfer_calls) != len(raw_responses) or any(
+                digest != response.sha256
+                for (_, digest, _), response in zip(transfer_calls, raw_responses, strict=True)
+            ):
+                raise AuditExecutionError("audit-image-attribution-mismatch", artifacts)
+            stages = tuple(kind for kind, _, _ in transfer_calls if kind != "schema_repair")
+            if not stage_sequence_valid(
+                self._protocol,
+                stages,
+                replan_route=0 if route_index is None else route_index,
+                region_attempt=region_attempt,
+            ):
+                raise AuditExecutionError("audit-call-sequence-invalid", artifacts)
+            image_calls = tuple(
+                AuditImageCall(
+                    stage=kind,
+                    response_sha256=digest,
+                    response_artifact_relative_path=artifact.relative_path,
+                    image_transfers=transfers,
+                )
+                for (kind, digest, transfers), artifact in zip(
+                    transfer_calls, artifacts, strict=True
+                )
+            )
         receipt: QwenAuditExecutionReceipt | None = None
         cloud_receipt: AuditExecutionReceiptV2 | None = None
         if self._provider_id == PROVIDER_LOCAL:
@@ -1447,6 +1675,7 @@ class QwenAuditService:
                 response_stage=cast(Literal["audit_plan", "schema_repair"], final_response.stage),
                 response_sha256=final_artifact.sha256,
                 response_artifact_relative_path=final_artifact.relative_path,
+                image_calls=image_calls,
             )
         else:
             cloud_receipt = self._cloud_receipt(
@@ -1455,6 +1684,7 @@ class QwenAuditService:
                 original_prompt_sha256=original_prompt_sha256,
                 raw_responses=raw_responses,
                 artifacts=artifacts,
+                image_calls=image_calls,
                 route_index=route_index,
                 region_attempt=region_attempt,
             )
@@ -1489,6 +1719,7 @@ class QwenAuditService:
         original_prompt_sha256: str,
         raw_responses: tuple[OwnedRawResponse, ...],
         artifacts: tuple[ArtifactRecord, ...],
+        image_calls: tuple[AuditImageCall, ...] | None,
         route_index: int | None,
         region_attempt: int | None,
     ) -> AuditExecutionReceiptV2:
@@ -1516,6 +1747,7 @@ class QwenAuditService:
                 or answering != model_id
                 or PurePosixPath(artifact.relative_path).name
                 != audit_artifact_name(response.stage, index, artifact.sha256)
+                or (image_calls is not None and image_calls[index - 1].stage != response.stage)
             ):
                 raise AuditExecutionError("audit-response-artifact-mismatch")
             calls.append(
@@ -1528,6 +1760,9 @@ class QwenAuditService:
                     response_artifact_relative_path=artifact.relative_path,
                     answering_model_id=answering,
                     identity_verified=True,
+                    image_transfers=(
+                        None if image_calls is None else image_calls[index - 1].image_transfers
+                    ),
                 )
             )
         if not stage_sequence_valid(
@@ -1556,13 +1791,44 @@ class QwenAuditService:
 
         try:
             if self._provider_id == PROVIDER_LOCAL:
-                return client.request_validated(**arguments)
-            return cast(Any, client).request_validated(
-                call_kind=kind,
-                original_prompt_sha256=_ORIGINAL_PROMPT_SHA256.get(),
-                allow_cloud=_ALLOW_CLOUD.get(),
-                **arguments,
-            )
+                result = client.request_validated(**arguments)
+            else:
+                roster = _USER_REFERENCE_CLOUD_ROSTER.get()
+                if roster and kind in {STAGE_OBSERVATIONS, STAGE_EDIT_PROPOSALS, STAGE_FULL_AUDIT}:
+                    arguments["user_reference_cloud_sha256s"] = roster
+                result = cast(Any, client).request_validated(
+                    call_kind=kind,
+                    original_prompt_sha256=_ORIGINAL_PROMPT_SHA256.get(),
+                    allow_cloud=_ALLOW_CLOUD.get(),
+                    **arguments,
+                )
+            transfer_calls = _IMAGE_CALL_TRANSFERS.get()
+            if transfer_calls is not None:
+                for index, response in enumerate(result.raw_responses):
+                    stage = kind if index == 0 else response.stage
+                    native_stage = (
+                        arguments["prompt"].stage if self._provider_id == PROVIDER_LOCAL else kind
+                    )
+                    expected_stage = native_stage if index == 0 else "schema_repair"
+                    if response.stage != expected_stage:
+                        raise QwenClientError(
+                            "audit-image-attribution-mismatch",
+                            "Unexpected audit call stage.",
+                            raw_responses=result.raw_responses,
+                        )
+                    try:
+                        transfers = bind_image_transfers(
+                            arguments["prompt"].images if index == 0 else (),
+                            response.image_transfers,
+                        )
+                    except AuditReceiptError as error:
+                        raise QwenClientError(
+                            "audit-image-attribution-mismatch",
+                            "Audit image evidence is invalid.",
+                            raw_responses=result.raw_responses,
+                        ) from error
+                    transfer_calls.append((stage, response.sha256, transfers))
+            return result
         except QwenClientError as error:
             if kind == STAGE_PLACEMENT and error.code not in _PLACEMENT_REPLY_FAILURES:
                 record_edit_provider_failure(

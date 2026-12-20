@@ -36,7 +36,6 @@ from image_correction.config import (
     resolve_runtime_settings,
 )
 from image_correction.contracts import (
-    CorrectionRequest,
     CorrectionRequestV06,
     ExtraVlmCallsUnresolvedError,
     ImageSize,
@@ -56,6 +55,7 @@ from image_correction.correction_jobs_api import (
     correction_jobs_app_from_runtime,
 )
 from image_correction.correction_runtime import (
+    CorrectionRequestAssets,
     CorrectionRuntimeError,
     CorrectionSubmission,
     DurableCorrectionRuntime,
@@ -84,6 +84,7 @@ from image_correction.external_openai_services import (
 from image_correction.flux2_editor import FLUX2_BACKEND_ID
 from image_correction.gemini_correction_route import GeminiCorrectionRouteExecutor
 from image_correction.gemini_editor import gemini_editor_capabilities_from_settings
+from image_correction.image_headers import read_encoded_image_header
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.managed_service_server import (
     ManagedServiceServerError,
@@ -115,6 +116,7 @@ from image_correction.prompt_budget import (
 from image_correction.prompts import PromptRole
 from image_correction.qwen21_editor import QWEN21_BACKEND_ID
 from image_correction.qwen_client import LocalImageAttachment
+from image_correction.reference_dispatch import EditReferencePlan
 from image_correction.reference_pipeline import BoundReferenceContext, InputRefusalCode
 from image_correction.reference_prompt_compiler import ReferencePromptError
 from image_correction.region_replan import RegionReplanHook, RegionVerdict
@@ -147,6 +149,7 @@ from image_correction.support_assembly import (
     SupportAssemblyRequest,
 )
 from image_correction.user_mask import USER_MASK_EDITOR_UNSUPPORTED, order_routes_for_user_mask
+from image_correction.user_supplied_references import USER_REFERENCES_UNAVAILABLE
 from image_correction.vlm_prompts import ImageManifestEntry
 from image_correction.wait_limits import bounded_int32, bounded_wait
 
@@ -877,7 +880,13 @@ def _count_selector(
         # never an unmapped exception out of the mint.
         try:
             return _select(task, ledger, deadline_seconds)
-        except (AuditExecutionError, CorrectionJobStoreError, CorrectionRuntimeError, OSError):
+        except (
+            AuditExecutionError,
+            CorrectionJobStoreError,
+            CorrectionRuntimeError,
+            CorrectionProductionError,
+            OSError,
+        ):
             return CountSelectionOutcome(None, "count_removal_selection_failed"), None
 
     def _select(
@@ -896,6 +905,7 @@ def _count_selector(
             job_id, cloud_editor=False, evaluated_at=datetime.now(UTC)
         )
         request = _planning_request(assets.request)
+        user_images, user_subjects = _audit_user_reference_inputs(runtime, assets)
         invocation = AuditInvocation(
             request=request,
             source_image=LocalImageAttachment(
@@ -910,6 +920,8 @@ def _count_selector(
             ),
             trusted_requirement_ledger=ledger,
             change_kind_ceiling=runtime.change_kind_ceiling,
+            user_reference_images=user_images,
+            user_reference_subjects=user_subjects,
         )
         with bind_edit_audit_slot(_spent_audit_calls(store, job_id)):
             return auditor.select_count_removal(invocation, task, deadline_seconds=deadline_seconds)
@@ -1090,6 +1102,7 @@ def _replan_automatic_placement(
             # No placement call is admitted past the job deadline.
             raise AutomaticRefusal("G37", REASON_DEADLINE_EXCEEDED)
         request = _planning_request(assets.request)
+        user_images, user_subjects = _audit_user_reference_inputs(runtime, assets)
         invocation = AuditInvocation(
             request=request,
             source_image=LocalImageAttachment(
@@ -1104,6 +1117,8 @@ def _replan_automatic_placement(
             ),
             trusted_requirement_ledger=ledger,
             change_kind_ceiling=runtime.change_kind_ceiling,
+            user_reference_images=user_images,
+            user_reference_subjects=user_subjects,
         )
         try:
             execution = auditor.replan_placement(
@@ -1514,26 +1529,16 @@ def _planning_invocation(
     prior: PriorGenerationMaterial | None = None,
 ) -> CorrectionGateInvocation:
     request = submission.planning_request
-    artifacts = runtime.store.artifacts_for_job(request.request_id)
-    request_records = [item for item in artifacts if item.kind is CorrectionArtifactKind.REQUEST]
-    if len(request_records) != 1:
-        raise CorrectionProductionError("durable correction request artifact is ambiguous")
-    try:
-        raw_request = loads_bounded(
-            runtime.store.read_artifact(request_records[0].artifact_id),
-            max_depth=MAX_STORED_JSON_DEPTH,
+    # Reread the durable job and digest-bound originals, including the user sample set.
+    # This checks local input integrity only; the auditor separately admits its provider role.
+    assets = runtime.load_request_assets(
+        request.request_id, cloud_editor=False, evaluated_at=datetime.now(UTC)
+    )
+    stored_request = assets.request
+    if _planning_request(stored_request) != request or assets.source_bytes != source:
+        raise CorrectionProductionError(
+            "durable correction request differs from planning submission"
         )
-        if not isinstance(raw_request, dict):
-            raise ValueError("durable correction request must be an object")
-        stored_request = (
-            CorrectionRequestV06.model_validate(raw_request)
-            if raw_request.get("schema_version") == "0.6"
-            else CorrectionRequest.model_validate(raw_request)
-        )
-        if _planning_request(stored_request) != request:
-            raise ValueError("durable correction request differs from planning submission")
-    except (TypeError, ValueError) as error:
-        raise CorrectionProductionError("durable correction request is invalid") from error
     prompt_evidence = (
         stored_request.prompt_evidence if isinstance(stored_request, CorrectionRequestV06) else None
     )
@@ -1556,9 +1561,7 @@ def _planning_invocation(
         )
     except ValueError as error:
         raise CorrectionProductionError("durable prompt evidence failed verification") from error
-    source_record = next(
-        item for item in artifacts if item.kind is CorrectionArtifactKind.SOURCE_IMAGE
-    )
+    source_record = assets.source_record
     manifest = ImageManifestEntry(
         label="SOURCE",
         image_id=request.source_image_id,
@@ -1597,6 +1600,9 @@ def _planning_invocation(
         isinstance(stored_request, CorrectionRequestV06)
         and stored_request.reference_bundle is not None
     )
+    user_images, user_subjects = _audit_user_reference_inputs(
+        runtime, assets, plan=None if prior is None else prior.edit_reference_plan
+    )
     return CorrectionGateInvocation(
         request=request,
         planning=planning,
@@ -1604,10 +1610,59 @@ def _planning_invocation(
             request=request,
             source_image=attachment,
             change_kind_ceiling=runtime.change_kind_ceiling,
+            user_reference_images=user_images,
+            user_reference_subjects=user_subjects,
         ),
         curator_reference_bundle=curator_bundle,
         prior=prior,
     )
+
+
+def _audit_user_reference_inputs(
+    runtime: DurableCorrectionRuntime,
+    assets: CorrectionRequestAssets,
+    *,
+    plan: EditReferencePlan | None = None,
+) -> tuple[tuple[LocalImageAttachment, ...], Mapping[str, str]]:
+    """Bind durable originals in request order, independently of the editor's fit plan."""
+    users = assets.user_references
+    if plan is not None:
+        planned = tuple(item for item in plan.references if not item.automatic)
+        if tuple((item.reference_id, item.original_sha256) for item in planned) != tuple(
+            (item.reference_id, item.sha256) for item in users
+        ) or any(item.requirement_ids for item in planned):
+            raise CorrectionProductionError("edit_reference_plan_mismatch")
+    stored = [
+        item
+        for item in runtime.store.artifacts_for_job(assets.request.request_id)
+        if item.kind is CorrectionArtifactKind.USER_REFERENCE_IMAGE
+    ]
+    records = {item.sha256: item for item in stored}
+    if len(records) != len(stored) or set(records) != {item.sha256 for item in users}:
+        raise CorrectionProductionError(USER_REFERENCES_UNAVAILABLE)
+    attachments: list[LocalImageAttachment] = []
+    subjects: dict[str, str] = {}
+    for user in users:
+        record = records[user.sha256]
+        if record.job_id != assets.request.request_id or record.media_type != user.media_type:
+            raise CorrectionProductionError(USER_REFERENCES_UNAVAILABLE)
+        header = read_encoded_image_header(
+            user.data, max_image_pixels=runtime.max_source_image_pixels
+        )
+        attachments.append(
+            LocalImageAttachment(
+                ImageManifestEntry(
+                    label=f"REFERENCE:{user.reference_id}",
+                    image_id=user.image_id,
+                    sha256=user.sha256,
+                    width=header.width,
+                    height=header.height,
+                ),
+                runtime.store.artifact_path(record.artifact_id),
+            )
+        )
+        subjects[user.reference_id] = user.subject
+    return tuple(attachments), subjects
 
 
 def job_route_chain(

@@ -1,6 +1,7 @@
-"""Text-only requirement planning for the generation route (R-206).
+"""Requirement planning for the generation route (R-206).
 
-Generation has no SOURCE canvas, so planning reads the user's original prompt alone.
+Text generation reads the user's original prompt alone. A typed input-image edit
+uses edit intent and makes the admitted SOURCE canvas available to the planner.
 The orchestrator calls :func:`plan_generation_prompt` once per job and passes the
 returned frozen ledger object to retrieval, enhancement, acceptance and correction;
 no later stage plans again. Requirements come only from the original prompt: the
@@ -20,6 +21,7 @@ from image_correction.requirement_ledger import (
     require_attempt_evidence,
 )
 from image_correction.requirement_planner import (
+    PlannerImage,
     RequirementPlannerService,
     RequirementPlanningInvocation,
 )
@@ -78,9 +80,12 @@ async def plan_generation_prompt(
     original_prompt: str,
     allow_cloud: bool,
     escalation_job_id: str | None = None,
+    source_image: PlannerImage | None = None,
 ) -> RequirementLedger:
     """Plan one generation job from its original prompt, with one planner service call.
 
+    The presence of an admitted input image identifies an edit instruction. The
+    configured planner decides whether to include its SOURCE image in the request.
     The returned ledger may be untrusted (see :func:`is_trusted_generation_ledger`); the
     caller owns the ``ledger_untrusted`` cap and must skip retrieval and enhancement
     for such a ledger. This function never upgrades or hides that status.
@@ -110,9 +115,8 @@ async def plan_generation_prompt(
         allow_cloud=allow_cloud,
         original_prompt=original,
         enhanced_prompt=None,
-        source_image=None,
-        # Generation never edits a prompt-described image (decision 561).
-        edit_instruction=False,
+        source_image=source_image,
+        edit_instruction=source_image is not None,
         escalation_job_id=escalation_job_id,
     )
     ledger = (await service.plan(invocation)).ledger
@@ -122,6 +126,10 @@ async def plan_generation_prompt(
         ledger.original_prompt_id != original.prompt_id
         or ledger.original_prompt_sha256 != original.sha256
         or ledger.enhanced_prompt_id is not None
+        or (
+            is_trusted_generation_ledger(ledger)
+            and (ledger.edit_job is not None) != invocation.edit_instruction
+        )
     ):
         raise GenerationPlanningError("planner ledger is not bound to the original prompt")
     return ledger
