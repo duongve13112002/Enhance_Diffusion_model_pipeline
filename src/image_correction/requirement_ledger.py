@@ -641,7 +641,9 @@ class PlannerAttemptEvidence(LedgerModel):
     outcome: PlannerAttemptOutcome
     response_sha256: Sha256Digest | None = None
     # Historical attempts carry no affirmative proof of a rejected reply's identity.
-    response_identity_verified: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    response_identity_verified: StrictBool = Field(
+        default=False, exclude_if=lambda value: not value
+    )
     qwen_failure_code: PlannerQwenFailureCode | None = None
     schema_error_category: Literal["json_structure", "payload_validation"] | None = None
     schema_error_locations: tuple[str, ...] = Field(default=(), max_length=8)
@@ -796,7 +798,9 @@ class PlannerAttemptEvidence(LedgerModel):
             or self.provider_refusal_stage is not None
             or self.provider_refusal_code is not None
         ):
-            raise ValueError("verified response identity requires a received Claude payload refusal")
+            raise ValueError(
+                "verified response identity requires a received Claude payload refusal"
+            )
         if (
             self.schema_error_category is not None
             and self.outcome is not PlannerAttemptOutcome.SCHEMA_FAILURE

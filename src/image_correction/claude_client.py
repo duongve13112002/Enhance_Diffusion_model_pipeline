@@ -1622,9 +1622,7 @@ class ClaudeStageClient:
                     ),
                     max_bytes=self.settings.max_response_bytes,
                 )
-                if classified is not None
-                and self._failure_capture is not None
-                and safe_content
+                if classified is not None and self._failure_capture is not None and safe_content
                 else None
             )
             if classified is not None:
