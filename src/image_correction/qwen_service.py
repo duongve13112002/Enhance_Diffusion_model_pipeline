@@ -820,20 +820,10 @@ class QwenServerSupervisor:
                 limit = self._clock() + self.maximum_stop_seconds
                 deadline = limit if deadline is None else min(limit, deadline)
             self._stop_process_locked(deadline=deadline)
-            remaining = (
-                self.maximum_stop_seconds
-                if deadline is None
-                else max(0.0, deadline - self._clock())
-            )
             if self._unleased_custody is not None:
-                self._unleased_custody.finish(seconds=remaining)
+                self._unleased_custody.finish(seconds=self._remaining_custody_seconds(deadline))
                 self._unleased_custody = None
-                remaining = (
-                    self.maximum_stop_seconds
-                    if deadline is None
-                    else max(0.0, deadline - self._clock())
-                )
-            self._release_gpu_lease(seconds=remaining)
+            self._release_gpu_lease(seconds=self._remaining_custody_seconds(deadline))
         except BaseException as error:
             self._stop_failed = True
             if (
@@ -846,12 +836,19 @@ class QwenServerSupervisor:
             raise
         self._stop_failed = False
 
+    def _remaining_custody_seconds(self, deadline: float | None) -> float:
+        # Adding the budget to a monotonic timestamp can round the deadline upward.
+        budget = self.maximum_stop_seconds
+        if deadline is None:
+            return budget
+        return min(budget, max(0.0, deadline - self._clock()))
+
     def _stop_process_locked(self, *, deadline: float | None = None) -> None:
         process = self._process
         if process is None:
             return
         if isinstance(process, (WindowsQwenProcess, LinuxOwnedProcess)):
-            seconds = self.maximum_stop_seconds if deadline is None else deadline - self._clock()
+            seconds = self._remaining_custody_seconds(deadline)
             if seconds <= 0:
                 raise QwenServiceError(
                     "Qwen service could not be reaped before its shutdown deadline"

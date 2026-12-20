@@ -4,7 +4,7 @@ Current state only. Keep one short row per active, blocked or pending item ([cha
 
 ## Current state
 
-- **1040** [Dispatch](R3_DISPATCH_PLAN.md). CPU prior fix and 140 profile checks passed. CI pending. No new live study.
+- **1040** [Dispatch and CI evidence](R3_DISPATCH_PLAN.md). Offline tests passed. Last live study remains 1038.
 
 - **1030 (R-090, R-206, R-261)** [Planner evidence](../docs/note/R3-flux-ref-laptop.md#model-and-pipeline-diagnosis-1030). 32/1,000 text calls. At least one local action on 0/6 Qwen vs 5/6 Haiku generation plans, 0/6 vs 4/6 in edit mode. Lighting still blocked. No E2E inference from these counts.
 - **1038 (R-206, R-242, R-247, R-260, R-261)** [Results](R3_REFERENCE_ROOT_CAUSES_1037.md). Main ee10dc31 green, private. 16/20 generated, 1/18 edited, 0/30 full passes. Direct editing open. Local runs/fluxref1019/1038/index.html.

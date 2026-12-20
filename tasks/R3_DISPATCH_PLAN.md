@@ -58,6 +58,12 @@ Windows checks used the project interpreter under `tools/agent-workflow/test_slo
 
 The combined Windows integration check ran 17 CPU files. It yielded 1,061 passes and 19 failures. One parser inventory still named the earlier Claude callback. Eighteen assertions used pre-1040 profile identities. Each of the six complete YAML files reproduces its parent bytes when just the new required true leaf is removed. The test-only history projection checks that value before removing it. No expected digest or prior run was replaced. The corrected inventory, golden and dependent profile tests passed 140 checks without warnings.
 
+### CI repairs
+
+[First matrix](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/50651237315) identified stale test inputs, prompt fingerprints, comparison inventories and an exact-text switch in the GPU runbook. Commit `6a712d5f` corrected them. Focused CPU results were 225 passes, one local tokenizer skip, one deselection and one dependency warning. No model artifact changed.
+
+[Second matrix](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/50657508119) cleared those failures. One Windows test caught an independent Qwen shutdown issue. Converting a configured duration to an absolute deadline and back yielded 4.000000000000227 seconds for a four-second allowance. Each native process, custody and lease-release step now uses the smaller of the configured total and the remaining nonnegative deadline. An expired deadline still retains an unreaped process. The earlier caller limit and immediate teardown policy remain unchanged. Windows CPU checks passed 60 custody and service tests plus two warm-pool configuration tests. Three focused mutants reproduced rounding, overspending and stale release time. The comparison inventory follows the two remaining deadline expressions. See [release runs](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/workflows/cpu-ci.yml).
+
 ### Configuration audit
 
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
@@ -68,12 +74,13 @@ The combined Windows integration check ran 17 CPU files. It yielded 1,061 passes
 | Edit rights, query scope and receipt | Existing correction policy, selector tolerance and comparison roster | Preserve change grants, geometry, masks and sample consent. Check exact source target and compatibility on every use | Existing dev and Linux settings | User-reference audit and support-assembly boundary, ambiguity and outside-mask tests | safety-bound |
 | Model artifacts and prompt fingerprints | Existing qualification manifests | Changed prompts invalidate earlier qualifications. No artifact or manifest rebound | Existing pinned profiles | Merged and standalone digest tests. Live requalification `not_run` | artifact-bound |
 | Provider budgets, deadlines and retries | Existing call ledger, generator and admission policies | A multi-send plan is ineligible. No new budget, retry, provider or network call | Existing examples | Dispatch tests vary batching, attempts, admission and cancellation | configurable |
+| Qwen shutdown budget | Existing `shutdown_timeout_seconds` | Earlier deadline wins. Process ownership retained on expiry. | Existing Qwen profiles | `test_qwen_warm_pool.py` missing and non-default shutdown budgets, `test_qwen_process_custody.py` boundary and expiry | configurable |
 | Devices, precision, memory, concurrency, inference parameters and paths | Existing service, generator, storage and lifecycle settings | No change to device selection, workers, sampling, ownership or teardown | Existing examples | Config profiles, request size and generation runtime controls. No new operational values | configurable |
 | Objects, language examples, boxes and replies | Tests only | Labelled synthetic inputs | CPU fixtures | Four new test files and the existing sample audit tests | test-only |
 
 ## Handoff
 
-- **Current status.** PM integration and release checks. See [status](STATUS.md).
+- **Current status.** Offline implementation complete. The release runs above record the platform results.
 - **What was already done.** Reviewed dispatch logic, targeted tests, control evidence, configuration and migration documentation.
 - **What the next agent must do.** Retain separation of model interpretation, dispatch and verification. External enhancement remains a future API idea under 1039.
 - **What must not be repeated.** Benchmark submissions, paid calls, model tuning and per-case fixes.

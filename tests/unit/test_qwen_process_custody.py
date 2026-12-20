@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import math
 import os
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -413,6 +414,57 @@ def test_custodian_reap_retry_bounds_the_native_sleep(tmp_path: Path, poll: floa
         qwen_process_custody._serve(source, io.BytesIO(), tmp_path)
     assert reaps == [poll, poll]
     assert delays == [min(poll, WAIT_PLATFORM_MAX_SECONDS)]
+
+
+@pytest.mark.parametrize("windows", [True, False])
+@pytest.mark.parametrize("elapsed", [False, True])
+def test_native_stop_shares_the_remaining_configured_budget(
+    tmp_path: Path, windows: bool, elapsed: bool
+) -> None:
+    # Across this floating-point spacing boundary, (start + 4) - start exceeds 4.
+    start = math.nextafter(2048.0, 0.0)
+    clock = Mock(return_value=start)
+    with _fixture_supervisor(tmp_path):
+        supervisor = qwen_service.QwenServerSupervisor(
+            ProjectPaths(PROJECT), _config(), clock=clock
+        )
+    budget = supervisor.maximum_stop_seconds
+    assert (start + budget) - start > budget
+    process = Mock(spec=qwen_service.WindowsQwenProcess if windows else LinuxOwnedProcess)
+    custody = Mock(spec=qwen_service.WindowsQwenCustody)
+    if elapsed:
+        clock.side_effect = [100.0, 100.25, 100.5, 101.0]
+    with (
+        patch.object(supervisor, "_process", process),
+        patch.object(supervisor, "_unleased_custody", custody),
+        patch.object(supervisor, "_release_gpu_lease") as release,
+    ):
+        supervisor._stop_locked(deadline=101.0 if elapsed else None)
+        assert supervisor._process is None and supervisor._unleased_custody is None
+    expected = 0.75 if elapsed else budget
+    if windows:
+        process.stop.assert_called_once_with(seconds=expected)
+    else:
+        process.stop.assert_called_once_with(timeout=expected)
+    custody.finish.assert_called_once_with(seconds=0.5 if elapsed else budget)
+    release.assert_called_once_with(seconds=0.0 if elapsed else budget)
+
+
+def test_native_expired_deadline_retains_custody(tmp_path: Path) -> None:
+    with _fixture_supervisor(tmp_path):
+        supervisor = qwen_service.QwenServerSupervisor(
+            ProjectPaths(PROJECT), _config(), clock=lambda: 42.0
+        )
+    process = Mock(spec=LinuxOwnedProcess)
+    with (
+        patch.object(supervisor, "_process", process),
+        patch.object(supervisor, "_release_gpu_lease") as release,
+    ):
+        with pytest.raises(qwen_service.QwenServiceError, match="shutdown deadline"):
+            supervisor._stop_locked(deadline=41.0)
+        assert supervisor._process is process and supervisor.stranded
+        process.stop.assert_not_called()
+        release.assert_not_called()
 
 
 @pytest.mark.parametrize("mode", ["direct", "warm"])
