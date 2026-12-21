@@ -31,6 +31,9 @@ The full L40S host list estimates 456 minutes with the configured parallel fetch
 | Cut prefix | Remaining work (min) | Available before reserve (min) |
 |---|---:|---:|
 | None | 456 | 4 |
+| First one, omitting the dependent FLUX comparison | 442 | 18 |
+| First two, omitting the dependent FLUX comparison | 429 | 31 |
+| First three, omitting the dependent FLUX comparison | 416 | 44 |
 | First five, through FLUX reference comparison | 403 | 57 |
 | First six, including embedding smoke | 397 | 63 |
 | First nine, through SDXL comparison arm | 368 | 92 |
@@ -51,7 +54,7 @@ The three scheduled DINO consumers are generation, generate-edit and follow-ups.
 
 Keep ordinary admission unchanged. The sole exception would be the verified time-shared idle-reserve overflow. Bind a one-use record to the approved subset, original host and controller, epoch, boot, GPU and verified profile. Missing identity, lost state or another admission failure stops launch. Retain the host lease and physical limits. Require measured DINO status and matching service digest for an actual reference, timed device samples, allocator high-water evidence and confirmed return to idle. Exclude these outputs from ordinary quality reports. Review evidence before changing any memory limit. No estimate proves the reference count or geometry of other workloads.
 
-The uncut estimate leaves four minutes. Adding the diagnostic at its cap would require 456 + 30 + 20 = 506 minutes, 26 over the approved limit before other unpriced work. Preserve primary work and teardown. Skip the diagnostic if its maximum cannot fit. Approval does not authorize cuts, schedule changes, rental or spending.
+The uncut estimate leaves four minutes. Adding the diagnostic at its cap would require 456 + 30 + 20 = 506 minutes, 26 over the approved limit before other unpriced work. The first two optional cuts would remove two 13-minute FLUX reference arms and their one-minute comparison. That would leave just one minute beyond the diagnostic and reserve, without accounting for model qualification. Preserve primary work and teardown. Skip the diagnostic if its maximum cannot fit. Approval does not authorize cuts, schedule changes, rental or spending.
 
 ## Remaining offline dependencies
 

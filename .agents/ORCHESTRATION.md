@@ -4,7 +4,7 @@ Updated 2026-12-19 (decisions 1021–1022, 1026). [CLI and cross-agent procedure
 
 ## 0. Scope
 
-Currently use only the Codex app’s native agents for all roles. At most four busy workers per project (818), subject to available host slots and resources. Idle agents do not count. Prefer warm agents for related work within S15. Each task has a fresh independent reviewer. Only the same task's delta review returns to that reviewer.
+Since decision 1043 (2026-12-21) workers are Claude Code interactive CLI consoles with Codex secondary; read "Codex" below as the selected worker family. Before 1043: use only the Codex app’s native agents for all roles. At most four busy workers per project (818), subject to available host slots and resources. Idle agents do not count. Prefer warm agents for related work within S15. Each task has a fresh independent reviewer. Only the same task's delta review returns to that reviewer.
 
 ## 1. Working mode
 

@@ -1,5 +1,15 @@
 # Implementation Notes
 
+## Media grants, source-text attribution and guard repairs (1041, 1043, 2026-12-21; R-090, R-242, R-261, R-262, R-267)
+
+Evidence is synthetic CPU only: zero real images, live reads, GPU or provider calls.
+
+- **Media grants (audit PA-1).** `generation_media_authority.py` decides which user and derived images an external reader may receive. A corrected candidate reaches a cloud reader only with a complete origin, prepared and sent proof from the stored edit reports. The pass-report schema name and phases are defined once in `reference_pass_execution.py`: `pass` and `edit_round` must prove their editor sends, `whole`, `identity` and `edit_round_whole` are verification only, any other phase gives no proof and the writer refuses it. Review round 1 found a protected derivative reaching a cloud reader (fixed); round 2 found edit-round phases missing from the reader (fixed, accepted by the PM without a third round, decision 130).
+- **Join with direct edit admission (PA-3).** `StageContext` and `_Run` carry both `edit_request_max_image_pixels` and `media_authority`; the production comparison call uses the host pixel limit and the effective verifier provider.
+- **Source-text attribution (PA-2).** For a typed `input_image` edit, `generation_acceptance.check_image_candidate_leak` keeps the reader proof of the same OCR response and excuses a reference-text match only when `source_text_attribution.attribute_reference_matches` proves it is the supplied source's own unchanged occurrence (same text, box, frame and decoded pixels). A new, extra, moved or changed occurrence stays a leak; unproven evidence is `unavailable` and never passes. No extra read, no persisted OCR text, no new setting or tolerance. Ordinary generation, reference-as-canvas and generate-then-edit keep the unchanged matcher. Accepted limits: [audit handoff](tasks/R3_AUDIT_1041.md#handoff). Rejected alternative: subtracting equal strings before matching (it would hide a second copy).
+- **Guard repairs.** Real defects fixed in source instead of registered: seven platform waits in `vast_evidence_pull.py` and `vast_transfer_stage.py` now pass through `bounded_wait`; `vast_transfer_stage._bounded_file` reads through `read_at_most`; `ApprovedVlmGguf.quantization_bits` is a required artifact field; the Qwen4 overlay states `vision.deployment_mode` and `vision.backend`. Registry, review and witness rows cover the remaining protocol-bound, safety-bound and test-only literals.
+- **Worker selection (1043).** Claude Code interactive CLI workers, Codex secondary; routing in [PM_POLICY](tasks/PM_POLICY.md).
+
 ## Report labels and readiness (1008 D, 1041, R-258, R-261)
 
 [Report labels](tasks/R3_LABELS_1008D.md) are display-only. Changing locale preserves evidence identities. [L40S preparation](tasks/R3_L40S_READINESS.md) separates offline defects from missing user-approved sources and measurements. Prior live results stay frozen.

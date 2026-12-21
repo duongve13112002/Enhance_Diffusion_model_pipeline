@@ -2,6 +2,10 @@
 
 Updated 2026-12-19. [Decisions 1021–1022 and 1026](DECISIONS_INDEX.md) govern all project assignments until the user changes them. [Previous policy](archive/PM_POLICY-before-1022.md) is historical.
 
+## Current selection (decision 1043)
+
+Since 2026-12-21 the PM is Claude and workers are Claude Code interactive CLI consoles ([launcher](../docs/note/R3-interactive-cli-workers.md)). Codex is secondary. Map the table below by capability: Luna rows to Haiku 5.5, Terra to Sonnet 5.5 medium, Sol to Sonnet 5.5 high, high-risk Sol work and review to Opus 5.5 high, Astra escalation to Fable 5.2 with the same approval. Tiers, attempt limits, review and evidence rules are unchanged. The Codex text below applies when the user selects Codex again.
+
 ## Current assignments on native Codex
 
 The project supports [CLI workers](../tools/agent-workflow/README.md#codex-workers) and [coordination across agent families](archive/ORCHESTRATION-before-1022.md). The user currently selects the Codex app's native agents for every role, including research, implementation, review, audit and recovery. Use this selection until the user changes it. Do not switch to a CLI or another agent family because of an old brief, a quota limit or a worktree copy.

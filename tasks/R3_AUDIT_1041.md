@@ -67,7 +67,8 @@ The independent review confirmed 17 file hashes and found no blocking defect. Th
 
 ## Handoff
 
-- **Current status** Stable product review complete. PA-4 passed independent review, PA-5 guides corrected. PA-3 passed review. PA-1 and PA-2 open. No rental readiness claim.
+- **Current status** Stable product review complete. PA-4 passed independent review, PA-5 guides corrected. PA-3 passed review. PA-1 passed review round 2 on Dec 21 after one fix and is joined with PA-3. PA-2 is wired into acceptance and passed one independent review on Dec 21. All evidence is synthetic CPU. No rental readiness claim.
+- **PA-1 and PA-2 accepted limits (Dec 21)** A typed-source edit whose baseline is missing, whose output is resized or cropped, or whose copied text overlaps the original box reports `candidate_leak_check_unavailable` and not `leak_detected`. The corrected image is not delivered and the job does not pass, so R-261 leak counting counts both reasons. An edit round whose report phase is unknown gives no media proof and the external check stays unavailable. Pixel-comparison latency and the live rate of `source_text_preserved` are unmeasured until the L40S run. The attribution property test is pinned to 25 examples.
 - **What was already done** PM reconciled 36 historical status rows, checked selected workflow records and traced the host transfer boundary.
-- **What the next agent must do** Confirm PA-1 to PA-3 repairs with separate controls for consent, source preservation and actual editor eligibility. Review later integration deltas.
+- **What the next agent must do** Measure PA-1 to PA-3 on real images in the approved L40S run with separate controls for consent, source preservation and actual editor eligibility. Review later integration deltas.
 - **What must not be repeated** Historical paid windows, case-specific laptop changes or prior rejected cleanup.

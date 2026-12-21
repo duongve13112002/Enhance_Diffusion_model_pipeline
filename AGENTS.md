@@ -108,7 +108,7 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies; update and validate
 
 ## 13. Project management and multi-agent policy
 
-Use [tasks/PM_POLICY.md](tasks/PM_POLICY.md) for Codex model, effort and attempt budgets. One fresh Codex reviewer per task (1022). Result first (decision 878): reports lead with images run and passed; no new rule, gate or hook unless the user asks; every side track has a fixed timebox, then stop and report. End every brief with [tasks/AGENT_BRIEF_FOOTER.md](tasks/AGENT_BRIEF_FOOTER.md) (decision 183).
+Use [tasks/PM_POLICY.md](tasks/PM_POLICY.md) for model, effort and attempt budgets. One fresh reviewer per task (1022, 1043). Result first (decision 878): reports lead with images run and passed; no new rule, gate or hook unless the user asks; every side track has a fixed timebox, then stop and report. End every brief with [tasks/AGENT_BRIEF_FOOTER.md](tasks/AGENT_BRIEF_FOOTER.md) (decision 183).
 
 ### Role and state
 
@@ -131,11 +131,11 @@ Bind every implementer, reviewer and the PM.
 <!-- ORCHESTRATION:START -->
 ### Agent orchestration (orchestrator only; if you are an assigned agent, skip this block)
 - CURRENT MODE: DELEGATE
-  - DELEGATE (default): delegate only to Codex agents following `.agents/ORCHESTRATION.md`.
+  - DELEGATE (default): delegate to worker agents following `.agents/ORCHESTRATION.md`.
   - SOLO: the orchestrator does everything itself, creates no agent and delegates nothing.
   - Only the user changes the mode. On a permanent change request, update the "CURRENT MODE" line in both CLAUDE.md and AGENTS.md.
 - In DELEGATE mode: before assigning work, read `.agents/ORCHESTRATION.md` and follow it. After a compaction, or when unsure of a rule, read it again.
-- WORKER LAUNCH (1022, 1026) — CLI and cross-agent workflows remain supported. The current user selection is native Codex only in the app. Match model and effort to the task. Use `gpt-6.3-astra` for Astra escalation. Keep the selected workflow even on quota exhaustion.
+- WORKER LAUNCH (1043) — The current user selection is Claude Code workers in interactive CLI consoles (907), with Codex secondary. Match model and effort to the task. Native Codex and cross-agent workflows remain supported (1022, 1026).
 - Agent state: `.tmp/pm-state/task-tracker.md` and the continuation note.
 <!-- ORCHESTRATION:END -->
 
