@@ -32,6 +32,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 import image_correction
+from image_correction import vast_evidence_pull as pull
 from image_correction import vast_host
 from image_correction import vast_remote as vr
 from image_correction import vast_remote_session as vs
@@ -2485,6 +2486,808 @@ def test_stage_refuses_an_alternate_place_consumer_before_any_connection(lab: La
         _stage(session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest))
     assert not lab.host.events
     assert not lab.host.uploads
+
+
+def _collection_host(
+    lab: Lab, session: vs.VastSession, monkeypatch: pytest.MonkeyPatch, failure: str | None
+) -> list[tuple[str, int, float]]:
+    """Read-only fixed-argv transport double using the real host collector."""
+    from tests.unit.test_vast_evidence_pull import BOOT_ID, clean_runner
+
+    data = json.dumps(lab.raw).encode()
+    for root in (lab.root, lab.host_root):
+        (root / session.remote_profile_path).write_bytes(data)
+    (lab.host_root / vast_host.SESSION_START_FILE).write_bytes(
+        vast_host._RentalOrigin(int(RENTAL_EPOCH), BOOT_ID, 10_000, 0).record()
+    )
+    monkeypatch.setattr(vast_host, "_boot_identity", lambda: BOOT_ID)
+    monkeypatch.setattr(
+        vast_host,
+        "_boot_seconds",
+        lambda: 10.0 + lab.clock.now() - lab.clock_reference,
+    )
+    observed: list[tuple[str, int, float]] = []
+    original = session.rt.execute
+
+    def execute(
+        argv: Sequence[str], stdin: bytes | None, timeout: float
+    ) -> tuple[int, bytes, bytes]:
+        if failure == "wrong-checkout" and "git rev-parse HEAD" in argv[-1]:
+            return 0, ("0" * 40).encode(), b""
+        return original(argv, stdin, timeout)
+
+    def receive(
+        argv: Sequence[str],
+        source: BinaryIO,
+        output: BinaryIO,
+        max_bytes: int,
+        timeout: float,
+        cleanup_timeout: float,
+    ) -> int:
+        vr.audit_ssh_argv(argv, session.profile, tunnel=False, allowed_services=())
+        words = lab.host._words(argv[-1])
+        assert words[:4] == ["python3", "-B", "-m", "image_correction.vast_evidence_pull"]
+        action = words[4]
+        observed.append((action, max_bytes, timeout))
+        request = json.load(source)
+        binding = request["binding"]
+        assert binding["role"] == pull.ROLE
+        assert binding["epoch"] == RENTAL_EPOCH
+        assert binding["commit"] == COMMIT
+        assert cleanup_timeout == session.profile.session.stop_wait_seconds
+        args = dict(zip(words[5::2], words[6::2], strict=True))
+        assert args["--cutoff-epoch"] == binding["cutoff_epoch"]
+        assert args["--batch-files"] == str(session.profile.session.max_pull_files)
+        cutoff = session.started_at + int(binding["cutoff_epoch"]) - int(RENTAL_EPOCH)
+
+        def check_time() -> None:
+            if lab.clock.now() >= cutoff:
+                raise VastHostError("synthetic host cutoff")
+
+        def run(words: Sequence[str]) -> tuple[int, str]:
+            if (
+                failure == "active-gpu"
+                and f"--query-compute-apps={vast_host.NVIDIA_SMI_COMPUTE_APPS_QUERY}" in words
+            ):
+                return 0, "10, 128"
+            return clean_runner(words)
+
+        if failure == "changed" and action == "inventory" and len(observed) > 1:
+            (lab.host_root / "runs" / "changed.json").write_bytes(b"extra")
+        if failure == "changed-member" and action == "inventory" and len(observed) > 1:
+            (lab.host_root / "runs" / "result.json").write_bytes(b"bad evidence")
+        try:
+            pull.serve(lab.host_root, action, request, output, run, check_time)
+        except VastHostError:
+            return 2
+        if failure == "late" and action == "batch":
+            lab.clock.sleep(session.profile.session.stop_wait_seconds + 1200)
+        if failure == "stream" and action == "batch" and len(observed) > 2:
+            output.write(b"unexpected")
+        return 0
+
+    session.rt.execute = execute
+    session.rt.receive = receive
+    return observed
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        None,
+        "changed",
+        "changed-member",
+        "stream",
+        "late",
+        "wrong-checkout",
+        "active-gpu",
+        "total-files",
+        "total-bytes",
+        "missing-approval",
+    ],
+)
+def test_supervised_collection_returns_complete_runs_without_old_controller_lifecycle(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, failure: str | None
+) -> None:
+    manifest, archive = _transfer_pair(lab)
+    lab.raw["session"]["max_pull_files"] = 7
+    lab.raw["session"]["max_pull_file_bytes"] = 512
+    lab.raw["session"]["evidence_dir"] = "runs/alternate-evidence"
+    lab.raw["session"]["known_hosts_dir"] = ".tmp/alternate-session"
+    if os.name != "nt":
+        lab.raw["ssh"]["remote_project_root"] = lab.host_root.as_posix()
+    fingerprint = lab.host.host_key.fingerprint
+    stage_session = lab.session(run_id="collection-stage", deadline=480, fingerprint=fingerprint)
+    _receive_transfer(lab, stage_session)
+    _stage(stage_session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest))
+    target = transfer.load_target(lab.host_root, stage_session.profile.host_profile)
+    assert place_transfer(lab.host_root, target.spec, target.destination)["placed"] > 0
+    ordinary = {
+        f"runs/flow/job-{index:03}/terminal.json": f"synthetic-{index}".encode()
+        for index in range(369 if failure is None else 19)
+    }
+    ordinary[f"{target.destination}/runtime.json"] = b"keep this runtime sibling"
+    ordinary["runs/result.json"] = b"new evidence"
+    for path, data in ordinary.items():
+        dest = lab.host_root / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+    pair_names = {
+        f"{target.destination}/{TRANSFER_MANIFEST}",
+        f"{target.destination}/{TRANSFER_ARCHIVE}",
+    }
+    expected = {
+        path.relative_to(lab.host_root).as_posix(): path.read_bytes()
+        for path in (lab.host_root / "runs").rglob("*")
+        if path.is_file() and path.relative_to(lab.host_root).as_posix() not in pair_names
+    }
+    lab.clock.sleep(461 * 60)
+    collection = lab.session(run_id="host-return", deadline=480, fingerprint=fingerprint)
+    observed = _collection_host(lab, collection, monkeypatch, failure)
+    if failure == "missing-approval":
+        stage_session._local_transfer_approval_path().unlink()
+    before = len(lab.host.events)
+    kwargs = {
+        "expected_commit": COMMIT,
+        "host_stopped": True,
+        "max_total_files": 1 if failure == "total-files" else len(expected),
+        "max_total_bytes": 1 if failure == "total-bytes" else sum(map(len, expected.values())),
+    }
+    if failure is None:
+        assert collection.collect_evidence(**kwargs) == len(expected)
+        assert len(expected) > 200
+        assert observed[0][0] == observed[-1][0] == "inventory"
+        assert len(observed) > 2
+        assert all(cap <= 512 for action, cap, _ in observed if action == "batch")
+        local = collection.evidence_dir / "remote"
+        for relative, data in expected.items():
+            assert (local / relative.removeprefix("runs/")).read_bytes() == data
+        receipt = json.loads((collection.evidence_dir / "collection-complete.json").read_bytes())
+        assert receipt["status"] == "complete"
+        assert receipt["inventory_sha256"] == sha(
+            (collection.evidence_dir / "inventory.json").read_bytes()
+        )
+        assert receipt["files"] == len(expected)
+        assert receipt["bytes"] == sum(map(len, expected.values()))
+        assert not (local / target.destination.removeprefix("runs/") / TRANSFER_ARCHIVE).exists()
+    else:
+        with pytest.raises(VastHostError):
+            collection.collect_evidence(**kwargs)
+        assert not (collection.evidence_dir / "collection-complete.json").exists()
+        assert (collection.evidence_dir / "collection-incomplete.json").is_file()
+        if failure in {
+            "wrong-checkout",
+            "active-gpu",
+            "total-files",
+            "total-bytes",
+            "missing-approval",
+        }:
+            assert not any(action == "batch" for action, _, _ in observed)
+    assert (lab.host_root / target.destination / TRANSFER_ARCHIVE).read_bytes() == archive
+    assert (lab.host_root / "runs/result.json").read_bytes() == (
+        b"bad evidence" if failure == "changed-member" else b"new evidence"
+    )
+    assert not collection.written_keys
+    assert collection.supervisor is None
+    assert all(
+        event == "keyscan" or event == "helper:session-start" for event in lab.host.events[before:]
+    )
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        "small-remainder",
+        "expired",
+        "tightened-by-host",
+        "fractional-host-age",
+        "tightened-past-cutoff",
+    ],
+)
+def test_collection_retains_shutdown_and_owned_receive_cleanup_intervals(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    make_project(lab.root, destination="runs/registered-transfer")
+    make_project(lab.host_root, destination="runs/registered-transfer")
+    if os.name != "nt":
+        lab.raw["ssh"]["remote_project_root"] = lab.host_root.as_posix()
+    lab.raw["session"]["stop_wait_seconds"] = 90
+    session = lab.session(
+        run_id="finish-margin", deadline=470, fingerprint=lab.host.host_key.fingerprint
+    )
+    (lab.host_root / "runs").mkdir()
+    (lab.host_root / "runs/a.json").write_bytes(b"first")
+    lab.host.staged_epoch = RENTAL_EPOCH
+    deadline_seconds = 470 * 60 - 2 * session.profile.session.stop_wait_seconds
+    if boundary in {"tightened-by-host", "fractional-host-age", "tightened-past-cutoff"}:
+        host_remaining = {
+            "tightened-by-host": 3.0,
+            "fractional-host-age": 3.25,
+            "tightened-past-cutoff": -1.0,
+        }[boundary]
+        lab.host.staged_elapsed = deadline_seconds - host_remaining
+    else:
+        lab.clock.sleep(deadline_seconds - (5 if boundary == "small-remainder" else 0))
+    observed = _collection_host(lab, session, monkeypatch, None)
+    preliminary: list[tuple[str, float]] = []
+    original = session.rt.execute
+
+    def execute(
+        argv: Sequence[str], stdin: bytes | None, timeout: float
+    ) -> tuple[int, bytes, bytes]:
+        action = (
+            "keyscan"
+            if "ssh-keyscan" in argv[0]
+            else "origin"
+            if "session-start" in argv[-1]
+            else "head"
+        )
+        preliminary.append((action, timeout))
+        return original(argv, stdin, timeout)
+
+    session.rt.execute = execute
+    kwargs = {
+        "expected_commit": COMMIT,
+        "host_stopped": True,
+        "max_total_files": 1,
+        "max_total_bytes": 5,
+    }
+    if boundary in {"expired", "tightened-past-cutoff"}:
+        with pytest.raises(VastHostError, match="deadline"):
+            session.collect_evidence(**kwargs)
+        assert not observed
+        assert not (session.evidence_dir / "collection-complete.json").exists()
+        if boundary == "expired":
+            assert not preliminary
+        else:
+            assert [action for action, _ in preliminary] == ["keyscan", "keyscan", "origin"]
+    else:
+        assert session.collect_evidence(**kwargs) == 1
+        assert len(observed) == 3
+        expected_left = {
+            "tightened-by-host": 3.0,
+            "fractional-host-age": 3.25,
+            "small-remainder": 5.0,
+        }[boundary]
+        assert all(0 < timeout <= expected_left for _, _, timeout in observed)
+        assert [action for action, _ in preliminary] == ["keyscan", "keyscan", "origin", "head"]
+        assert 0 < preliminary[-1][1] <= expected_left
+        inventory = json.loads((session.evidence_dir / "inventory.json").read_bytes())
+        assert inventory["binding"]["cutoff_epoch"] == str(int(RENTAL_EPOCH) + deadline_seconds)
+        if boundary == "small-remainder":
+            assert all(0 < timeout <= expected_left for _, timeout in preliminary)
+
+
+@pytest.mark.parametrize("phase", ["keyscan", "origin", "head-success", "head-retry"])
+def test_collection_preflight_cannot_continue_after_its_cutoff(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    make_project(lab.root, destination="runs/registered-transfer")
+    make_project(lab.host_root, destination="runs/registered-transfer")
+    if os.name != "nt":
+        lab.raw["ssh"]["remote_project_root"] = lab.host_root.as_posix()
+    session = lab.session(
+        run_id="preflight-cutoff", deadline=480, fingerprint=lab.host.host_key.fingerprint
+    )
+    (lab.host_root / "runs").mkdir()
+    (lab.host_root / "runs/a.json").write_bytes(b"first")
+    lab.host.staged_epoch = RENTAL_EPOCH
+    lab.clock.sleep(480 * 60 - 2 * session.profile.session.stop_wait_seconds - 20)
+    observed = _collection_host(lab, session, monkeypatch, None)
+    original = session.rt.execute
+    commands: list[tuple[str, float]] = []
+
+    def execute(
+        argv: Sequence[str], stdin: bytes | None, timeout: float
+    ) -> tuple[int, bytes, bytes]:
+        action = (
+            "keyscan"
+            if "ssh-keyscan" in argv[0]
+            else "origin"
+            if "session-start" in argv[-1]
+            else "head"
+        )
+        commands.append((action, timeout))
+        result = original(argv, stdin, timeout)
+        if action == phase or (action == "head" and phase.startswith("head-")):
+            lab.clock.sleep(timeout)
+            if phase == "head-retry":
+                return vs.SSH_FAILURE_EXIT, b"", b"synthetic route closed"
+        return result
+
+    session.rt.execute = execute
+    with pytest.raises(VastHostError, match="deadline"):
+        session.collect_evidence(
+            expected_commit=COMMIT,
+            host_stopped=True,
+            max_total_files=1,
+            max_total_bytes=5,
+        )
+    expected = ["keyscan"]
+    if phase != "keyscan":
+        expected.extend(["keyscan", "origin"])
+    if phase.startswith("head-"):
+        expected.append("head")
+    assert [action for action, _ in commands] == expected
+    assert all(0 < timeout <= 20 for _, timeout in commands)
+    assert not observed
+    assert not (session.evidence_dir / "collection-complete.json").exists()
+    assert (lab.host_root / "runs/a.json").read_bytes() == b"first"
+
+
+@pytest.mark.parametrize("missing", ["fingerprint", "epoch", "stopped", "files", "bytes"])
+def test_collection_refuses_missing_authority_and_limits_before_ssh(lab: Lab, missing: str) -> None:
+    fingerprint = None if missing == "fingerprint" else lab.host.host_key.fingerprint
+    session = lab.session(
+        run_id="invalid-collection",
+        fingerprint=fingerprint,
+        rental_start_epoch=None if missing == "epoch" else RENTAL_EPOCH,
+    )
+    with pytest.raises(VastHostError):
+        session.collect_evidence(
+            expected_commit=COMMIT,
+            host_stopped=missing != "stopped",
+            max_total_files=0 if missing == "files" else 2,
+            max_total_bytes=-1 if missing == "bytes" else 100,
+        )
+    assert not lab.host.events
+    assert not session.evidence_dir.exists()
+
+
+def test_collection_refuses_existing_output_without_overwriting_receipt(lab: Lab) -> None:
+    session = lab.session(run_id="existing-collection", fingerprint=lab.host.host_key.fingerprint)
+    session.evidence_dir.mkdir(parents=True)
+    receipt = session.evidence_dir / "collection-complete.json"
+    receipt.write_bytes(b"prior evidence")
+    with pytest.raises(VastHostError, match="already exists"):
+        session.collect_evidence(
+            expected_commit=COMMIT,
+            host_stopped=True,
+            max_total_files=2,
+            max_total_bytes=100,
+        )
+    assert not lab.host.events
+    assert receipt.read_bytes() == b"prior evidence"
+
+
+@pytest.mark.parametrize("failure", ["disk-space", "missing-profile", "changed-profile"])
+def test_collection_refuses_unavailable_storage_or_profile_before_bulk(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    make_project(lab.root, destination="runs/registered-transfer")
+    make_project(lab.host_root, destination="runs/registered-transfer")
+    if os.name != "nt":
+        lab.raw["ssh"]["remote_project_root"] = lab.host_root.as_posix()
+    session = lab.session(run_id="prebulk", fingerprint=lab.host.host_key.fingerprint)
+    (lab.host_root / "runs").mkdir()
+    (lab.host_root / "runs/result.json").write_bytes(b"first")
+    lab.host.staged_epoch = RENTAL_EPOCH
+    observed = _collection_host(lab, session, monkeypatch, None)
+    if failure == "disk-space":
+        monkeypatch.setattr(vs.shutil, "disk_usage", lambda _: mock.Mock(free=0))
+    else:
+        path = lab.root / session.remote_profile_path
+        if failure == "missing-profile":
+            path.unlink()
+        else:
+            changed = json.loads(path.read_bytes())
+            changed["session"]["max_pull_files"] += 1
+            path.write_bytes(json.dumps(changed).encode())
+    with pytest.raises((VastHostError, OSError)):
+        session.collect_evidence(
+            expected_commit=COMMIT,
+            host_stopped=True,
+            max_total_files=2,
+            max_total_bytes=100,
+        )
+    assert not any(action == "batch" for action, _, _ in observed)
+    assert not (session.evidence_dir / "collection-complete.json").exists()
+    assert (session.evidence_dir / "collection-incomplete.json").is_file()
+    assert (lab.host_root / "runs/result.json").read_bytes() == b"first"
+
+
+@pytest.mark.parametrize("phase", ["before-receipt", "during-receipt"])
+@pytest.mark.parametrize("mutation", ["missing", "changed", "replacement", "hardlink", "directory"])
+def test_collection_completion_requires_the_original_persisted_inventory(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, phase: str, mutation: str
+) -> None:
+    make_project(lab.root, destination="runs/registered-transfer")
+    make_project(lab.host_root, destination="runs/registered-transfer")
+    if os.name != "nt":
+        lab.raw["ssh"]["remote_project_root"] = lab.host_root.as_posix()
+    session = lab.session(run_id="inventory-binding", fingerprint=lab.host.host_key.fingerprint)
+    (lab.host_root / "runs").mkdir()
+    (lab.host_root / "runs/a.json").write_bytes(b"first")
+    lab.host.staged_epoch = RENTAL_EPOCH
+    observed = _collection_host(lab, session, monkeypatch, None)
+    original_receive = session.rt.receive
+    original_link = os.link
+    inventory = session.evidence_dir / "inventory.json"
+    alias = session.evidence_dir / "foreign-alias.json"
+    mutation_count = 0
+    completion_links = 0
+    saved: bytes | None = None
+
+    def change_inventory() -> None:
+        nonlocal mutation_count, saved
+        mutation_count += 1
+        saved = inventory.read_bytes()
+        if mutation == "missing":
+            inventory.unlink()
+        elif mutation == "changed":
+            inventory.write_bytes(b"changed inventory")
+        elif mutation == "replacement":
+            replacement = inventory.with_name("replacement.json")
+            replacement.write_bytes(saved)
+            assert not os.path.samestat(inventory.lstat(), replacement.lstat())
+            replacement.replace(inventory)
+        elif mutation == "hardlink":
+            original_link(inventory, alias)
+        else:
+            inventory.unlink()
+            inventory.mkdir()
+
+    def receive(*args: Any) -> int:
+        code = original_receive(*args)
+        if phase == "before-receipt" and len(observed) == 3:
+            change_inventory()
+        return code
+
+    def link(source: Path, dest: Path, **kwargs: Any) -> None:
+        nonlocal completion_links
+        original_link(source, dest, **kwargs)
+        if dest.name == "collection-complete.json":
+            completion_links += 1
+            if phase == "during-receipt":
+                change_inventory()
+
+    session.rt.receive = receive
+    monkeypatch.setattr(transfer.os, "link", link)
+    with pytest.raises(VastHostError):
+        session.collect_evidence(
+            expected_commit=COMMIT,
+            host_stopped=True,
+            max_total_files=1,
+            max_total_bytes=5,
+        )
+    assert mutation_count == 1 and saved is not None
+    assert completion_links == (1 if phase == "during-receipt" else 0)
+    assert not (session.evidence_dir / "collection-complete.json").exists()
+    incomplete = json.loads((session.evidence_dir / "collection-incomplete.json").read_bytes())
+    assert incomplete["files"] == 1 and incomplete["bytes"] == 5
+    assert (session.evidence_dir / "remote/a.json").read_bytes() == b"first"
+    assert (lab.host_root / "runs/a.json").read_bytes() == b"first"
+    if mutation == "missing":
+        assert not inventory.exists()
+    elif mutation == "changed":
+        assert inventory.read_bytes() == b"changed inventory"
+    elif mutation == "directory":
+        assert inventory.is_dir()
+    else:
+        assert inventory.read_bytes() == saved
+        if mutation == "hardlink":
+            assert alias.read_bytes() == saved and os.path.samestat(
+                alias.lstat(), inventory.lstat()
+            )
+
+
+@pytest.mark.parametrize("change_inventory", [False, True])
+def test_collection_does_not_retract_a_foreign_replacement_receipt(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, change_inventory: bool
+) -> None:
+    make_project(lab.root, destination="runs/registered-transfer")
+    make_project(lab.host_root, destination="runs/registered-transfer")
+    if os.name != "nt":
+        lab.raw["ssh"]["remote_project_root"] = lab.host_root.as_posix()
+    session = lab.session(run_id="foreign-receipt", fingerprint=lab.host.host_key.fingerprint)
+    (lab.host_root / "runs").mkdir()
+    (lab.host_root / "runs/a.json").write_bytes(b"first")
+    lab.host.staged_epoch = RENTAL_EPOCH
+    _collection_host(lab, session, monkeypatch, None)
+    original_link = os.link
+    receipt = session.evidence_dir / "collection-complete.json"
+    inventory = session.evidence_dir / "inventory.json"
+    original_inventory: bytes | None = None
+
+    def link(source: Path, dest: Path, **kwargs: Any) -> None:
+        nonlocal original_inventory
+        original_link(source, dest, **kwargs)
+        if dest == receipt:
+            original_inventory = inventory.read_bytes()
+            foreign = receipt.with_name("foreign.json")
+            foreign.write_bytes(b"foreign content")
+            foreign.replace(receipt)
+            if change_inventory:
+                inventory.write_bytes(b"invalid inventory")
+
+    monkeypatch.setattr(transfer.os, "link", link)
+    with pytest.raises(VastHostError):
+        session.collect_evidence(
+            expected_commit=COMMIT,
+            host_stopped=True,
+            max_total_files=1,
+            max_total_bytes=5,
+        )
+    assert receipt.read_bytes() == b"foreign content"
+    assert (session.evidence_dir / "collection-incomplete.json").is_file()
+    assert (session.evidence_dir / "remote/a.json").read_bytes() == b"first"
+    assert original_inventory is not None
+    assert inventory.read_bytes() == (
+        b"invalid inventory" if change_inventory else original_inventory
+    )
+
+
+@pytest.mark.parametrize("mutation", ["changed", "missing"])
+def test_collection_rejects_missing_or_changed_owned_completion_receipt(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, mutation: str
+) -> None:
+    make_project(lab.root, destination="runs/registered-transfer")
+    make_project(lab.host_root, destination="runs/registered-transfer")
+    if os.name != "nt":
+        lab.raw["ssh"]["remote_project_root"] = lab.host_root.as_posix()
+    session = lab.session(run_id="owned-receipt", fingerprint=lab.host.host_key.fingerprint)
+    (lab.host_root / "runs").mkdir()
+    (lab.host_root / "runs/a.json").write_bytes(b"first")
+    lab.host.staged_epoch = RENTAL_EPOCH
+    _collection_host(lab, session, monkeypatch, None)
+    original_link = os.link
+    receipt = session.evidence_dir / "collection-complete.json"
+
+    def link(source: Path, dest: Path, **kwargs: Any) -> None:
+        original_link(source, dest, **kwargs)
+        if dest == receipt:
+            if mutation == "changed":
+                receipt.write_bytes(b"damaged receipt")
+            else:
+                receipt.unlink()
+
+    monkeypatch.setattr(transfer.os, "link", link)
+    with pytest.raises(VastHostError, match="completion receipt"):
+        session.collect_evidence(
+            expected_commit=COMMIT,
+            host_stopped=True,
+            max_total_files=1,
+            max_total_bytes=5,
+        )
+    assert not receipt.exists()
+    assert (session.evidence_dir / "collection-incomplete.json").is_file()
+    assert (session.evidence_dir / "inventory.json").is_file()
+    assert (session.evidence_dir / "remote/a.json").read_bytes() == b"first"
+
+
+@pytest.mark.parametrize("mutation", ["link-after-read", "replacement-after-read", "substitution"])
+def test_collection_rejects_inventory_identity_changes_during_final_verification(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, mutation: str
+) -> None:
+    make_project(lab.root, destination="runs/registered-transfer")
+    make_project(lab.host_root, destination="runs/registered-transfer")
+    if os.name != "nt":
+        lab.raw["ssh"]["remote_project_root"] = lab.host_root.as_posix()
+    session = lab.session(run_id="inventory-read-link", fingerprint=lab.host.host_key.fingerprint)
+    (lab.host_root / "runs").mkdir()
+    (lab.host_root / "runs/a.json").write_bytes(b"first")
+    lab.host.staged_epoch = RENTAL_EPOCH
+    _collection_host(lab, session, monkeypatch, None)
+    inventory = session.evidence_dir / "inventory.json"
+    receipt = session.evidence_dir / "collection-complete.json"
+    foreign = session.evidence_dir / "foreign-inventory.json"
+    held = session.evidence_dir / "held-inventory.json"
+    original = transfer._regular_file
+    exercised = False
+
+    @contextlib.contextmanager
+    def regular_file(path: Path) -> Iterator[BinaryIO]:
+        nonlocal exercised
+        final_inventory = path == inventory and receipt.exists()
+        substitute = final_inventory and mutation == "substitution"
+        if substitute:
+            inventory.rename(held)
+            inventory.write_bytes(held.read_bytes())
+            exercised = True
+        try:
+            with original(path) as source:
+                yield source
+        finally:
+            if substitute:
+                inventory.rename(foreign)
+                held.rename(inventory)
+        if final_inventory and mutation == "link-after-read":
+            os.link(path, foreign)
+            exercised = True
+        elif final_inventory and mutation == "replacement-after-read":
+            foreign.write_bytes(inventory.read_bytes())
+            assert not os.path.samestat(inventory.lstat(), foreign.lstat())
+            foreign.replace(inventory)
+            exercised = True
+
+    monkeypatch.setattr(transfer, "_regular_file", regular_file)
+    with pytest.raises(VastHostError):
+        session.collect_evidence(
+            expected_commit=COMMIT,
+            host_stopped=True,
+            max_total_files=1,
+            max_total_bytes=5,
+        )
+    assert exercised
+    assert not receipt.exists()
+    assert inventory.is_file()
+    if mutation == "link-after-read":
+        assert os.path.samestat(inventory.lstat(), foreign.lstat())
+    if mutation == "substitution":
+        assert foreign.read_bytes() == inventory.read_bytes()
+    assert (session.evidence_dir / "collection-incomplete.json").is_file()
+    assert (session.evidence_dir / "remote/a.json").read_bytes() == b"first"
+
+
+@pytest.mark.parametrize("artifact", ["inventory", "receipt"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "size",
+        "mtime",
+        pytest.param(
+            "ctime",
+            marks=pytest.mark.skipif(os.name != "posix", reason="POSIX change-time witness"),
+        ),
+    ],
+)
+def test_collection_rejects_same_inode_changes_after_published_file_read(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, artifact: str, change: str
+) -> None:
+    make_project(lab.root, destination="runs/registered-transfer")
+    make_project(lab.host_root, destination="runs/registered-transfer")
+    if os.name != "nt":
+        lab.raw["ssh"]["remote_project_root"] = lab.host_root.as_posix()
+    session = lab.session(run_id="published-metadata", fingerprint=lab.host.host_key.fingerprint)
+    (lab.host_root / "runs").mkdir()
+    (lab.host_root / "runs/a.json").write_bytes(b"first")
+    lab.host.staged_epoch = RENTAL_EPOCH
+    _collection_host(lab, session, monkeypatch, None)
+    inventory = session.evidence_dir / "inventory.json"
+    receipt = session.evidence_dir / "collection-complete.json"
+    target = inventory if artifact == "inventory" else receipt
+    original = transfer._regular_file
+    changed_data: bytes | None = None
+
+    @contextlib.contextmanager
+    def regular_file(path: Path) -> Iterator[BinaryIO]:
+        nonlocal changed_data
+        with original(path) as source:
+            yield source
+        if path == target and receipt.exists():
+            before = path.lstat()
+            old = path.read_bytes()
+            changed_data = old + b"X" if change == "size" else b"X" + old[1:]
+            path.write_bytes(changed_data)
+            mtime = before.st_mtime_ns + 1_000_000_000 if change == "mtime" else before.st_mtime_ns
+            os.utime(path, ns=(before.st_atime_ns, mtime))
+            current = path.lstat()
+            assert os.path.samestat(before, current)
+            assert current.st_nlink == before.st_nlink == 1
+            assert (before.st_size != current.st_size) == (change == "size")
+            assert (before.st_mtime_ns != current.st_mtime_ns) == (change == "mtime")
+            if change == "ctime":
+                assert current.st_ctime_ns != before.st_ctime_ns
+
+    monkeypatch.setattr(transfer, "_regular_file", regular_file)
+    with pytest.raises(VastHostError, match="changed during verification"):
+        session.collect_evidence(
+            expected_commit=COMMIT,
+            host_stopped=True,
+            max_total_files=1,
+            max_total_bytes=5,
+        )
+    assert changed_data is not None
+    assert not receipt.exists()
+    incomplete = json.loads((session.evidence_dir / "collection-incomplete.json").read_bytes())
+    assert incomplete["status"] == "incomplete" and incomplete["files"] == 1
+    if artifact == "inventory":
+        assert inventory.read_bytes() == changed_data
+    else:
+        assert sha(inventory.read_bytes()) == incomplete["inventory_sha256"]
+    assert (session.evidence_dir / "remote/a.json").read_bytes() == b"first"
+    assert (lab.host_root / "runs/a.json").read_bytes() == b"first"
+
+
+@pytest.mark.parametrize("boundary", ["member-interrupt", "late-complete", "complete-interrupt"])
+def test_collection_publication_never_leaves_a_late_or_interrupted_success(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    make_project(lab.root, destination="runs/registered-transfer")
+    make_project(lab.host_root, destination="runs/registered-transfer")
+    if os.name != "nt":
+        lab.raw["ssh"]["remote_project_root"] = lab.host_root.as_posix()
+    session = lab.session(run_id="publication-boundary", fingerprint=lab.host.host_key.fingerprint)
+    (lab.host_root / "runs").mkdir()
+    (lab.host_root / "runs/a.json").write_bytes(b"first")
+    (lab.host_root / "runs/b.json").write_bytes(b"second")
+    lab.host.staged_epoch = RENTAL_EPOCH
+    _collection_host(lab, session, monkeypatch, None)
+    original = os.link
+
+    def link(source: Path, dest: Path, **kwargs: Any) -> None:
+        original(source, dest, **kwargs)
+        if boundary == "member-interrupt" and dest.name == "b.json":
+            raise KeyboardInterrupt("synthetic member interruption")
+        if dest.name == "collection-complete.json":
+            if boundary == "late-complete":
+                lab.clock.sleep(session._phase_deadline_at() - session.rt.monotonic())
+            elif boundary == "complete-interrupt":
+                raise KeyboardInterrupt("synthetic completion interruption")
+
+    monkeypatch.setattr(transfer.os, "link", link)
+    error = VastHostError if boundary == "late-complete" else KeyboardInterrupt
+    with pytest.raises(error):
+        session.collect_evidence(
+            expected_commit=COMMIT,
+            host_stopped=True,
+            max_total_files=2,
+            max_total_bytes=11,
+        )
+    local = session.evidence_dir / "remote"
+    assert (local / "a.json").read_bytes() == b"first"
+    if boundary == "member-interrupt":
+        assert not (local / "b.json").exists()
+    else:
+        assert (local / "b.json").read_bytes() == b"second"
+    assert not (session.evidence_dir / "collection-complete.json").exists()
+    assert (session.evidence_dir / "collection-incomplete.json").is_file()
+    assert (lab.host_root / "runs/b.json").read_bytes() == b"second"
+
+
+def test_collection_cli_passes_explicit_custody_limits_only_after_confirmation(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_project(lab.root)
+    (lab.root / "configs/vast/l40s-remote.json").write_text(json.dumps(lab.raw), encoding="utf-8")
+    calls: list[dict[str, Any]] = []
+
+    def record_collection(session: vs.VastSession, **kwargs: Any) -> int:
+        assert session._rental_start_epoch == RENTAL_EPOCH
+        calls.append(kwargs)
+        return 369
+
+    monkeypatch.setattr(vs.VastSession, "collect_evidence", record_collection)
+    argv = [
+        "collect-evidence",
+        "--project-root",
+        str(lab.root),
+        "--host",
+        HOST,
+        "--port",
+        str(SSH_PORT),
+        "--user",
+        "root",
+        "--identity-file",
+        ".secrets/vast-ssh-key",
+        "--host-key-fingerprint",
+        lab.host.host_key.fingerprint,
+        "--rental-start-epoch",
+        RENTAL_EPOCH,
+        "--deadline-minutes",
+        "480",
+        "--expect-commit",
+        COMMIT,
+        "--run-id",
+        "host-return",
+        "--max-total-files",
+        "400",
+        "--max-total-bytes",
+        "1000000",
+    ]
+    assert vs.main(argv) == 2
+    assert vs.main([*argv, "--confirm-live"]) == 2
+    assert calls == []
+    assert vs.main([*argv, "--confirm-live", "--confirm-host-stopped"]) == 0
+    assert calls == [
+        {
+            "expected_commit": COMMIT,
+            "max_total_files": 400,
+            "max_total_bytes": 1000000,
+            "host_stopped": True,
+        }
+    ]
+    assert not lab.host.events
 
 
 @pytest.mark.parametrize("failure", ["wrong-checkout", "stream", "late-proof"])

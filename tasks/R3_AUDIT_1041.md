@@ -21,7 +21,7 @@ At 878b5540, `git ls-tree -r --name-only` lists 520 files under src, 143 scripts
 |---|---|---|---|---|
 | T93 F1 and the earlier hold | [C4a](R3_T93_RATCHET_EVIDENCE_C4a.md) rows 96–99, `test_ui/settings.py` lines 102–133, `generation_registry.py` and `contracts.py` | Source and recorded decisions | The UI now applies the consuming generator ID grammar and the same aspect and size patterns. The edit provider ID uses RegistryId. The wider redundant lengths do not expand those grammars. Historical F2 was followed by decision 744. | No active narrower cap found on these four fields |
 | Escalation policy | Requirements 236, 240, 243 and decisions 1011, 1015 and 1025 | Document inspection | Earlier escalation rows are explicitly historical. Legacy mirrors must agree with the selected role. | No authority to substitute another model |
-| Evidence retrieval | Supervised host runner and separate remote teardown | Source trace | The planned three completed cohorts alone require at least 369 JSON files. See [evidence volume](R3_L40S_READINESS.md#evidence-volume). | Open |
+| Evidence retrieval | Supervised host runner and separate remote teardown | Source trace | The planned three completed cohorts alone require at least 369 JSON files. See [evidence volume](R3_L40S_READINESS.md#evidence-volume). | [Supervised collection](R3_L40S_READINESS.md#supervised-evidence-collection) passed focused review. Remote throughput unmeasured. |
 
 ## What failed in the last live evaluation
 

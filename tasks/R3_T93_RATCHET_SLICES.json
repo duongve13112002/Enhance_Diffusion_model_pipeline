@@ -6175,7 +6175,7 @@
       ["src/image_correction/vast_remote.py::_ALLOWED_OPTION_VALUES",1,1115,20,"650aad6136361c7ab8118a0839266f7dbde6681d9bf14546a143db0d9ee219fb","unchanged",1181],
       ["src/image_correction/vast_remote.py::_NULL_KNOWN_HOSTS",1,1139,2,"0967c8a4d99d10adfe120734e2c88717aa91b773b77a44bd8ad9c92c08870e8a","unchanged",1182],
       ["src/image_correction/vast_remote_session.py::OUTCOMES",1,90,2,"5e4fdc87fa5ea6e03ae9d1a1b4f2f7f4ee68006cf380421e81c0141c1f26f820","unchanged",1182],
-      ["src/image_correction/vast_remote_session.py::_DROPPED_ENV_PREFIXES",1,108,1,"73ba970c12812ed0a099471439687990ffc6c43d2a8d275ccca9ab1a2f55426c","unchanged",1182],
+      ["src/image_correction/vast_remote_session.py::_DROPPED_ENV_PREFIXES",1,121,1,"4760070b42ca9f54cd8358aed961c60966f02fcd5d7d6897bbcab5efc61cb4df","unchanged",1182],
       ["src/image_correction/vast_remote_session.py::_FIELD_SLUG",1,115,3,"11e613884eb17edb7534fe3fa6ba1132cfa609e222a29e161f3a308f6dff9d8f","unchanged",1182],
       ["src/image_correction/verification_contracts.py::NewIssueSeverity.BLOCKING",1,140,1,"dd649e946a94ad5b47cd05ae69b16465a64a546c3a7e2ecedcd54684c0a5c956","unchanged",1113],
       ["src/image_correction/verification_contracts.py::NewIssueSeverity.NONBLOCKING",1,141,1,"012f2f4e7e05b917f9d66071f80a5295339c53580565dc01d6a9ba8f5314cf8a","unchanged",1113],

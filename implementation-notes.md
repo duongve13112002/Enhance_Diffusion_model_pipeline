@@ -12,6 +12,8 @@ Decision 835 adds a measurement-only Qwen4 arm. Both shards, projector and nativ
 
 [Registered transfer](docs/note/N079-vast-gpu-host.md#transfer-and-credentials) uses a reviewed pair separate from smoke inputs. The final manifest commits publication. Only matching approval and host evidence exempt this inbound pair from controller pull. Authority, the original deadline and evidence limits stay unchanged.
 
+The supervised host requires [read-only collection](docs/note/N079-vast-gpu-host.md#returning-supervised-host-evidence) because the separate controller cannot return the whole R-261 cohort. Keep the controller ceiling. Explicit inventory totals, bounded individual batches, before-and-after verification and a last-written completion receipt protect evidence under the original deadline. No model or quality claim follows from collection.
+
 The selected Qwen reference editor determines whether a current HTTP proof is mandatory. Removing an evidence group cannot remove that obligation. Private qualification writes preserve the logical output path that participates in the digest. [Schedule impact](tasks/R3_L40S_READINESS.md#schedule-sensitivity) is an unmeasured 20 minutes, leaving four spare before additional work.
 
 The [project audit](tasks/R3_AUDIT_1041.md) found inconsistent eligibility in the R-267 test UI. A contradictory generation label now preserves the displayed result and prevents automatic editing. Legacy missing labels still use the verified flag. The keyword guide now reflects the existing structural checks.

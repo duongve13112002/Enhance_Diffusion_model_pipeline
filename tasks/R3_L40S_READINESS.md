@@ -62,7 +62,7 @@ The uncut estimate leaves four minutes. Adding the diagnostic at its cap would r
 
 ## Evidence volume
 
-The generation, edit and generate-edit plans all write under `runs/`. In the successful case paths, `scripts/r3_e2e/run_generation_e2e.py` writes four JSON files per case (`job`, `terminal`, `timing`, `calls`). The 90 required cases alone would produce 360 JSON files. Environment, plan and summary add nine more. With one delivered image per job the lower bound is 459 files, excluding server logs and follow-ups. The separate remote controller's `pull_evidence` would reject this set at `session.max_pull_files=200`. The registered pair is inbound data and excluding its two files cannot close the gap. The supervised host plan has no outbound step. Prepare a separate read-only return action before rental. Do not omit evidence or silently increase limits.
+The generation, edit and generate-edit plans all write under `runs/`. In the successful case paths, `scripts/r3_e2e/run_generation_e2e.py` writes four JSON files per case (`job`, `terminal`, `timing`, `calls`). The 90 required cases alone would produce 360 JSON files. Environment, plan and summary add nine more. With one delivered image per job the lower bound is 459 files, excluding server logs and follow-ups. The separate remote controller's `pull_evidence` would reject this set at `session.max_pull_files=200`. The registered pair is inbound data and excluding its two files cannot close the gap. Use [the separate operator-invoked collection](../docs/note/N079-vast-gpu-host.md#returning-supervised-host-evidence) after the supervised plan exits. Host volume, transfer throughput and actual release remain unmeasured. Do not omit evidence or silently increase limits.
 
 ## Reference admission experiment, Dec 21
 
@@ -199,6 +199,21 @@ The combined Windows group passed 794 tests, skipped three and failed 15 in the 
 Scoped Windows checks in the renderer, host graph, CLI and proof modules passed 32, 22 and 38 cases in separate runs before review. After the omission fix, 42 regression cases and four property and configuration checks passed. Six initial and four repair mutations were caught. Eleven frozen files passed delta QA.
 
 PM verified the same four overlapping file deltas on the assembled host, renderer and tests. The new C13 occurrence uses the established capability evidence wire limit. The integrated Windows group checked 64 hashes and passed 618 tests in 565.99 s. Two unavailable symlink tests, Linux host and POSIX signal coverage skipped. No new remote or live tests.
+
+### Supervised evidence collection
+
+| Behavior | Validated setting | Validation | Example | Override and refusal | Class |
+|---|---|---|---|---|---|
+| Whole collection | Required `--max-total-files`, `--max-total-bytes` | Positive and adequate for all members | Operator flags in [N079](../docs/note/N079-vast-gpu-host.md#returning-supervised-host-evidence) | Tiny caps, missing or insufficient totals | configurable |
+| Batch size and timeout | `session.max_pull_files`, `session.max_pull_file_bytes`, `ssh.remote_command_timeout_seconds` | Count, member, aggregate and earliest timeout | 200, 256 MiB, 120 s | 7 files and 512 bytes, oversized file or changed policy refused | configurable |
+| Deadline and shutdown | Original epoch and deadline, host finish reserve, `session.stop_wait_seconds` | Fixed cutoff includes owned process cleanup and provider teardown | 480 min, 120 s | 470 min and 90 s, changed epoch or late receipt refused | configurable |
+| Local paths | `session.known_hosts_dir`, `session.evidence_dir`, run ID | Exclusive project-local publication and disk checks | L40S remote profile | Alternate names, occupied target, links or shortage refused | configurable |
+| Origin and input exclusion | Effective host and SSH profile, checkout, fingerprint and transfer receipts | Match original session and exact approved pair | L40S host | Changed profile, stale approval or changed pair refused | artifact-bound |
+| Collection framing | Existing JSON limit, portable names, binary stream, digest and membership | Exact size and ordered inventory | Synthetic host | Malformed inventory, modified batch and extra data refused | protocol-bound |
+| Lifecycle and completion | Host stopped, GPU released, ordinary files under `runs/`, final inventory and receipt | Refuse unverifiable completion. Keep verified partial data | Standalone command | Active GPU, child stall, late exit, receipt or inventory substitution | safety-bound |
+| Test inputs | Synthetic command and tiny job files | No live jobs, models or deployments changed | CPU fixtures | Simulated large inventory exceeds the old controller's whole-list count | test-only |
+
+Windows CPU tests in `test_vast_evidence_pull.py` and `test_vast_remote_session.py` exercised local process I/O and simulated remote replies. The final publication repair passed 22 checks and caught three changed-line mutants. Two POSIX change-time cases need Linux. Creation time on Windows cannot show a same-size rewrite with restored modification time. Consumers must verify digests again before use. The final observation gives no guarantee against later changes.
 
 ## Handoff
 

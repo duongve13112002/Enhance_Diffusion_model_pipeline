@@ -7,7 +7,8 @@ session service keys over ``ssh`` stdin, runs the remote hold scripts one phase 
 key and every service identity, runs the local R3-E2E generation pass and always tears down
 (stop services, verify the GPU is free, pull and verify evidence, scrub, close the tunnel, delete
 local session keys). Every process start goes through an injectable executor so the tests run
-with fakes; nothing here contacts a host unless ``run`` is given ``--confirm-live``.
+with fakes. Host-contacting CLI actions (``run``, ``stage`` and ``collect-evidence``) require
+explicit ``--confirm-live``.
 
 Instance lifecycle (PM decision): no Vast API call and no Vast key. The session ends by printing
 a prominent line that tells the operator to destroy the instance in the Vast console.
@@ -23,7 +24,9 @@ import json
 import math
 import os
 import re
+import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -35,6 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
+from image_correction import vast_evidence_pull as evidence_pull
 from image_correction import vast_transfer_stage as transfer
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.vast_flow_profile import (
@@ -44,6 +48,7 @@ from image_correction.vast_flow_profile import (
 )
 from image_correction.vast_host import (
     FOREIGN_ENV_PREFIXES,
+    MAX_PROFILE_BYTES,
     MIB,
     NVIDIA_SMI_QUERY,
     SESSION_START_FILE,
@@ -76,6 +81,7 @@ from image_correction.vast_remote import (
     make_endpoint,
     parse_fingerprint,
     parse_keyscan_output,
+    parse_remote_profile,
     pin_from_fingerprint,
     pin_from_scans,
     port_is_free,
@@ -107,7 +113,7 @@ _POLL_SECONDS = 0.5
 # protocol-bound: how long a terminated child gets before it is killed, in poll intervals.
 _STOP_GRACE_POLLS = 20
 _RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,47}$")
-_REMOTE_EVIDENCE_PATH = re.compile(r"^runs/[A-Za-z0-9._][A-Za-z0-9._/-]{0,255}$")
+_REMOTE_EVIDENCE_PATH = evidence_pull.EVIDENCE_PATH
 _FIND_ROW = re.compile(r"^(\d{1,12}) (\S+)$")
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 # safety-bound: environment names that never reach an ssh child (agent socket and providers).
@@ -144,6 +150,7 @@ def _last_json(text: str) -> dict[str, Any]:
 
 Executor = Callable[[Sequence[str], bytes | None, float], tuple[int, bytes, bytes]]
 StreamExecutor = Callable[[Sequence[str], BinaryIO, float], int]
+ReceiveExecutor = Callable[[Sequence[str], BinaryIO, BinaryIO, int, float, float], int]
 PopenFactory = Callable[[Sequence[str], Path, Mapping[str, str]], Any]
 
 
@@ -216,6 +223,22 @@ def default_stream_executor(argv: Sequence[str], source: BinaryIO, timeout: floa
     except OSError as error:
         raise VastRemoteError("the approved transfer stream could not be started") from error
     return result.returncode
+
+
+def default_receive_executor(
+    argv: Sequence[str],
+    source: BinaryIO,
+    target: BinaryIO,
+    max_bytes: int,
+    timeout: float,
+    cleanup_timeout: float,
+) -> int:
+    try:
+        return evidence_pull.bounded_receive(
+            argv, source, target, max_bytes, timeout, cleanup_timeout, child_env()
+        )
+    except OSError as error:
+        raise VastRemoteError("the evidence stream could not be received") from error
 
 
 def default_popen(argv: Sequence[str], log_path: Path, env: Mapping[str, str]) -> Any:
@@ -536,6 +559,7 @@ class Runtime:
     opener: Any = None
     live: bool = True
     execute_stream: StreamExecutor = default_stream_executor
+    receive: ReceiveExecutor = default_receive_executor
 
 
 @dataclass(slots=True)
@@ -860,24 +884,42 @@ class VastSession:
     def _services_in_order(self) -> list[ServiceSpec]:
         return [self.profile.services[name] for name in sorted(self.profile.services)]
 
-    def _scan(self, endpoint: Endpoint, *, work_bound: bool = False) -> tuple[HostKey, ...]:
+    def _scan(
+        self,
+        endpoint: Endpoint,
+        *,
+        work_bound: bool = False,
+        deadline_at: float | None = None,
+    ) -> tuple[HostKey, ...]:
         """The host keys one endpoint presents; an unreachable endpoint presents none."""
 
         ssh = self.profile.ssh
         argv = keyscan_argv(ssh, host=endpoint.host, port=endpoint.port)
         limit = float(ssh.keyscan_timeout_seconds) + 5.0
-        timeout = self._work_timeout(limit) if work_bound else limit
+        timeout = (
+            self._work_timeout(limit, deadline_at=deadline_at)
+            if work_bound or deadline_at is not None
+            else limit
+        )
         try:
             code, out, _ = self.rt.execute(argv, None, timeout)
         except VastRemoteError as error:
             self.log(f"{endpoint.kind}: ssh-keyscan failed ({error})")
             return ()
+        if deadline_at is not None:
+            self._work_timeout(deadline_at=deadline_at)
         if code != 0:
             self.log(f"{endpoint.kind}: ssh-keyscan failed (exit {code})")
             return ()
         return parse_keyscan_output(_text(out))
 
-    def pin_host_key(self, *, work_bound: bool = False) -> None:
+    def pin_host_key(
+        self,
+        *,
+        work_bound: bool = False,
+        exclusive: bool = False,
+        deadline_at: float | None = None,
+    ) -> None:
         """Pin the host key (user decision U2) and write the session ``known_hosts``.
 
         Without a user fingerprint the key must be presented identically by the direct and the
@@ -886,9 +928,11 @@ class VastSession:
 
         ssh = self.profile.ssh
         scans = {
-            endpoint.kind: self._scan(endpoint, work_bound=work_bound)
+            endpoint.kind: self._scan(endpoint, work_bound=work_bound, deadline_at=deadline_at)
             for endpoint in self.endpoints
         }
+        if deadline_at is not None:
+            self._work_timeout(deadline_at=deadline_at)
         if self.conn.fingerprint is None:
             pin = pin_from_scans(scans, ssh.host_key_type_preference)
         else:
@@ -898,8 +942,16 @@ class VastSession:
         self.route = 0
         self.session_dir.mkdir(parents=True, exist_ok=True)
         text = known_hosts_text(pin, {item.kind: item for item in self.endpoints})
-        self.known_hosts.write_text(text, encoding="ascii", newline="\n")
+        if exclusive:
+            relative = self.known_hosts.relative_to(self.root).as_posix()
+            target = transfer._inside(self.root, relative)
+            with target.open("x", encoding="ascii", newline="\n") as handle:
+                handle.write(text)
+        else:
+            self.known_hosts.write_text(text, encoding="ascii", newline="\n")
         self.ledger.add_bytes("input", "known_hosts", text.encode("ascii"))
+        if deadline_at is not None:
+            self._work_timeout(deadline_at=deadline_at)
         self.log(
             f"host key pinned by {pin.method} ({pin.key.key_type} {pin.fingerprint}) "
             f"for the {', '.join(pin.endpoints)} endpoint(s)"
@@ -2271,6 +2323,360 @@ class VastSession:
         omitted = {row for row, _ in candidates}
         return [row for row in rows if row not in omitted]
 
+    def _collection_cutoff(self) -> tuple[int, float]:
+        assert self._rental_start_epoch is not None
+        # Keep both the owned local receive cleanup and operator shutdown inside
+        # the original finish reserve, on one whole-second epoch-relative cutoff.
+        offset = math.floor(
+            self._phase_deadline_at() - self.profile.session.stop_wait_seconds - self.started_at
+        )
+        return int(self._rental_start_epoch) + offset, self.started_at + offset
+
+    def _collection_binding(
+        self, expected_commit: str, limits: evidence_pull.Limits, cutoff_epoch: int
+    ) -> tuple[dict[str, Any], transfer.TransferTarget, dict[str, Any] | None]:
+        assert self.pin is not None and self._rental_start_epoch is not None
+        cutoff = self.started_at + (cutoff_epoch - int(self._rental_start_epoch))
+        head = self._require(
+            self.remote(["git", "rev-parse", "HEAD"], work_bound=True, deadline_at=cutoff),
+            "verifying the evidence checkout",
+        ).strip()
+        self._work_timeout(deadline_at=cutoff)
+        if (
+            len(head) != 40
+            or not _COMMIT_PATTERN.fullmatch(head)
+            or not head.startswith(expected_commit)
+        ):
+            raise VastRemoteError("the evidence checkout differs from the expected commit")
+        target = transfer.load_target(self.root, self.profile.host_profile)
+        if target.host_profile != self.host:
+            raise VastRemoteError("the selected host profile changed before evidence collection")
+        remote_path = transfer._portable(self.remote_profile_path, "remote profile", ("configs",))
+        remote_raw = transfer._bounded_file(
+            transfer._inside(self.root, remote_path), MAX_PROFILE_BYTES
+        )
+        if parse_remote_profile(transfer._object(remote_raw)) != self.profile:
+            raise VastRemoteError("the selected remote profile changed before evidence collection")
+        path = self._local_transfer_approval_path()
+        approval: dict[str, Any] | None = None
+        if path.exists():
+            record = transfer._object(transfer._bounded_file(path, MAX_JSON_FILE_BYTES))
+            if (
+                set(record) != {"host_key_fingerprint", "receipt"}
+                or record["host_key_fingerprint"] != self.pin.key.fingerprint
+            ):
+                raise VastRemoteError(
+                    "the evidence transfer approval has a different host identity"
+                )
+            approval = transfer.parse_receipt(
+                evidence_pull.encode(record["receipt"]), target, self._rental_start_epoch
+            )
+            if approval is None:
+                raise VastRemoteError("the evidence transfer approval is missing its receipt")
+        self._work_timeout(deadline_at=cutoff)
+        binding = {
+            "role": evidence_pull.ROLE,
+            "epoch": self._rental_start_epoch,
+            "cutoff_epoch": str(cutoff_epoch),
+            "deadline_minutes": self.deadline_minutes,
+            "commit": head,
+            "host_profile": self.profile.host_profile,
+            "host_sha256": target.host_sha256,
+            "spec_sha256": target.spec_sha256,
+            "remote_profile": remote_path,
+            "remote_sha256": hashlib.sha256(remote_raw).hexdigest(),
+            "limits": limits.document(),
+        }
+        self._work_timeout(deadline_at=cutoff)
+        return binding, target, approval
+
+    def _receive_collection(
+        self,
+        action: str,
+        binding: dict[str, Any],
+        approval: dict[str, Any] | None,
+        scratch: Path,
+        max_bytes: int,
+        members: Sequence[evidence_pull.Member] | None = None,
+    ) -> Path:
+        request: dict[str, Any] = {"binding": binding, "approval": approval}
+        if members is not None:
+            request["files"] = [member.document() for member in members]
+        fields = binding["limits"]
+        words = [
+            "python3",
+            "-B",
+            "-m",
+            "image_correction.vast_evidence_pull",
+            action,
+            "--project-root",
+            ".",
+            "--rental-start-epoch",
+            binding["epoch"],
+            "--cutoff-epoch",
+            binding["cutoff_epoch"],
+            "--deadline-minutes",
+            str(binding["deadline_minutes"]),
+            "--expect-commit",
+            binding["commit"],
+            "--host-profile",
+            binding["host_profile"],
+            "--host-sha256",
+            binding["host_sha256"],
+            "--spec-sha256",
+            binding["spec_sha256"],
+            "--remote-profile",
+            binding["remote_profile"],
+            "--remote-sha256",
+            binding["remote_sha256"],
+            "--max-total-files",
+            str(fields["total_files"]),
+            "--max-total-bytes",
+            str(fields["total_bytes"]),
+            "--batch-files",
+            str(fields["batch_files"]),
+            "--batch-bytes",
+            str(fields["batch_bytes"]),
+        ]
+        command = remote_command(self.profile.ssh.remote_project_root, words, env=remote_env())
+        request_path = scratch / "request.json"
+        result = scratch / "received"
+        with request_path.open("xb") as handle:
+            handle.write(evidence_pull.encode(request))
+        cutoff = self.started_at + (int(binding["cutoff_epoch"]) - int(binding["epoch"]))
+        cleanup = float(self.profile.session.stop_wait_seconds)
+        self._work_timeout(deadline_at=cutoff)
+        with request_path.open("rb") as source, result.open("xb") as output:
+            code = self.rt.receive(
+                self._ssh_argv(self.usable[self.route], command),
+                source,
+                output,
+                max_bytes,
+                self._work_timeout(
+                    float(self.profile.ssh.remote_command_timeout_seconds),
+                    deadline_at=cutoff,
+                ),
+                cleanup,
+            )
+        self._work_timeout(deadline_at=cutoff)
+        if code != 0 or result.stat().st_size > max_bytes:
+            raise VastRemoteError("the read-only evidence request did not complete")
+        return result
+
+    def collect_evidence(
+        self,
+        *,
+        expected_commit: str,
+        max_total_files: int,
+        max_total_bytes: int,
+        host_stopped: bool,
+    ) -> int:
+        """Return supervised host evidence without invoking the option (b) lifecycle."""
+        if not host_stopped or self.conn.fingerprint is None or self._rental_start_epoch is None:
+            raise VastRemoteError(
+                "collection requires the original host and stopped-plan assertion"
+            )
+        if (
+            not _COMMIT_PATTERN.fullmatch(expected_commit)
+            or self.deadline_minutes > self.host.session.deadline_minutes
+        ):
+            raise VastRemoteError("the expected commit or original rental deadline is invalid")
+        validate_deadline_minutes(self.deadline_minutes, self.profile)
+        settings = self.profile.session
+        limits = evidence_pull.Limits(
+            max_total_files, max_total_bytes, settings.max_pull_files, settings.max_pull_file_bytes
+        )
+        scratch = transfer._inside(
+            self.root,
+            transfer._portable(
+                f"{settings.known_hosts_dir}/{self.run_id}", "collection scratch", (".tmp",)
+            ),
+        )
+        destination = transfer._inside(self.root, f"{settings.evidence_dir}/{self.run_id}")
+        if scratch != self.session_dir or destination != self.evidence_dir:
+            raise VastRemoteError("the evidence collection paths have changed")
+        if scratch.exists() or destination.exists():
+            raise VastRemoteError("the evidence collection run id already exists")
+        self._finishing = True
+        self._start_clock()
+        cutoff_epoch, preliminary_cutoff = self._collection_cutoff()
+        self._work_timeout(deadline_at=preliminary_cutoff)
+        scratch.mkdir(parents=True, exist_ok=False)
+        destination.mkdir(parents=True, exist_ok=False)
+        identities = {path: path.lstat() for path in (scratch, destination)}
+
+        def check_directories() -> None:
+            for path, identity in identities.items():
+                checked = transfer._inside(self.root, path.relative_to(self.root).as_posix())
+                current = checked.lstat()
+                if not stat.S_ISDIR(current.st_mode) or not os.path.samestat(identity, current):
+                    raise VastRemoteError("the owned evidence collection directory changed")
+
+        delivered: list[evidence_pull.Member] = []
+        inventory_digest: str | None = None
+        try:
+            check_directories()
+            self.pin_host_key(work_bound=True, exclusive=True, deadline_at=preliminary_cutoff)
+            check_directories()
+            assert self.pin is not None
+            self._verify_staged_origin(before_bootstrap=True, deadline_at=preliminary_cutoff)
+            # The trusted host age can shorten the monotonic cutoff.
+            tightened_cutoff = self.started_at + (cutoff_epoch - int(self._rental_start_epoch))
+            self._work_timeout(deadline_at=tightened_cutoff)
+            binding, target, approval = self._collection_binding(
+                expected_commit, limits, cutoff_epoch
+            )
+            cutoff = self.started_at + (int(binding["cutoff_epoch"]) - int(binding["epoch"]))
+
+            def check_time() -> None:
+                self._work_timeout(deadline_at=cutoff)
+
+            check_directories()
+            with transfer._private_write_directory(scratch) as temporary:
+                payload = self._receive_collection(
+                    "inventory", binding, approval, temporary, MAX_JSON_FILE_BYTES
+                )
+                raw = transfer._bounded_file(payload, MAX_JSON_FILE_BYTES)
+            members = evidence_pull.parse_inventory(raw, binding, target, approval, limits)
+            inventory_digest = hashlib.sha256(raw).hexdigest()
+            total = sum(member.size for member in members)
+            largest_batch = max(
+                sum(item.size for item in batch) for batch in evidence_pull.batches(members, limits)
+            )
+            spool_bytes = max(largest_batch, len(raw)) + MAX_JSON_FILE_BYTES
+            if (
+                shutil.disk_usage(destination).free < total + len(raw) + spool_bytes
+                or shutil.disk_usage(scratch).free < spool_bytes
+            ):
+                raise VastRemoteError("insufficient local disk for the evidence collection")
+            check_time()
+            check_directories()
+            inventory_path = destination / "inventory.json"
+            owned_inventory: dict[Path, os.stat_result] = {}
+            transfer._write_exclusive(inventory_path, raw, owned_inventory)
+            inventory_identity = owned_inventory[inventory_path]
+
+            def check_published(
+                path: Path, data: bytes, identity: os.stat_result, kind: str
+            ) -> None:
+                check_time()
+                check_directories()
+                checked = transfer._inside(self.root, path.relative_to(self.root).as_posix())
+                try:
+                    with transfer._regular_file(checked) as source:
+                        verified = os.fstat(source.fileno())
+                        if (
+                            not stat.S_ISREG(verified.st_mode)
+                            or verified.st_nlink != 1
+                            or not os.path.samestat(identity, verified)
+                        ):
+                            raise VastRemoteError(
+                                f"the persisted evidence {kind} was replaced or linked"
+                            )
+                        if verified.st_size != len(data) or source.read(len(data) + 1) != data:
+                            raise VastRemoteError(f"the persisted evidence {kind} changed")
+                    current = checked.lstat()
+                    if (
+                        not stat.S_ISREG(current.st_mode)
+                        or current.st_nlink != 1
+                        or not os.path.samestat(verified, current)
+                        or current.st_size != verified.st_size
+                        or current.st_mtime_ns != verified.st_mtime_ns
+                        # POSIX ctime also detects metadata changes with restored mtime.
+                        # Windows ctime is creation time and is not a change-time witness.
+                        or (os.name == "posix" and current.st_ctime_ns != verified.st_ctime_ns)
+                    ):
+                        raise VastRemoteError(
+                            f"the persisted evidence {kind} changed during verification"
+                        )
+                except OSError as error:
+                    raise VastRemoteError(
+                        f"the persisted evidence {kind} is unavailable"
+                    ) from error
+                check_directories()
+                check_time()
+
+            check_published(inventory_path, raw, inventory_identity, "inventory")
+            output_dir = destination / "remote"
+            output_dir.mkdir()
+            for batch in evidence_pull.batches(members, limits):
+                check_directories()
+                size = sum(member.size for member in batch)
+                with transfer._private_write_directory(scratch) as temporary:
+                    payload = self._receive_collection(
+                        "batch", binding, approval, temporary, size, batch
+                    )
+                    if payload.stat().st_size != size:
+                        raise VastRemoteError("the evidence batch has the wrong size")
+                    check_directories()
+                    with transfer._regular_file(payload) as source:
+                        evidence_pull.accept_batch(
+                            self.root, output_dir, source, batch, delivered, check_time
+                        )
+                check_time()
+            check_directories()
+            with transfer._private_write_directory(scratch) as temporary:
+                payload = self._receive_collection(
+                    "inventory", binding, approval, temporary, MAX_JSON_FILE_BYTES
+                )
+                final = transfer._bounded_file(payload, MAX_JSON_FILE_BYTES)
+            evidence_pull.parse_inventory(final, binding, target, approval, limits)
+            if final != raw:
+                raise VastRemoteError("the host evidence inventory changed during collection")
+            check_directories()
+            evidence_pull.verify_local(self.root, output_dir, members, check_time)
+            if delivered != members:
+                raise VastRemoteError("verified evidence delivery differs from its inventory")
+            check_time()
+            complete = {
+                "schema": evidence_pull.SCHEMA,
+                "role": evidence_pull.ROLE,
+                "status": "complete",
+                "inventory_sha256": inventory_digest,
+                "host_key_fingerprint": self.pin.key.fingerprint,
+                "files": len(delivered),
+                "bytes": total,
+            }
+            owned: dict[Path, os.stat_result] = {}
+            complete_path = destination / "collection-complete.json"
+            complete_raw = evidence_pull.encode(complete)
+            try:
+                check_published(inventory_path, raw, inventory_identity, "inventory")
+                transfer._write_exclusive(complete_path, complete_raw, owned)
+                check_published(
+                    complete_path, complete_raw, owned[complete_path], "completion receipt"
+                )
+                check_published(inventory_path, raw, inventory_identity, "inventory")
+            except BaseException as error:
+                transfer._cleanup_files(owned, error)
+                raise
+        except BaseException as error:
+            incomplete = {
+                "schema": evidence_pull.SCHEMA,
+                "role": evidence_pull.ROLE,
+                "status": "incomplete",
+                "inventory_sha256": inventory_digest,
+                "expected_host_key_fingerprint": self.conn.fingerprint,
+                "rental_start_epoch": self._rental_start_epoch,
+                "deadline_minutes": self.deadline_minutes,
+                "limits": limits.document(),
+                "files": len(delivered),
+                "bytes": sum(member.size for member in delivered),
+                "last_verified_path": delivered[-1].path if delivered else None,
+            }
+            # Retain successful members and the original failure even if local
+            # storage cannot record a separate incomplete receipt.
+            try:
+                check_directories()
+                transfer._write_exclusive(
+                    destination / "collection-incomplete.json", evidence_pull.encode(incomplete), {}
+                )
+            except BaseException:
+                transfer._note_cleanup_failure(error)
+                self.log("the incomplete evidence receipt could not be recorded")
+            raise
+        return len(delivered)
+
     def pull_evidence(self) -> int:
         """Copy ``runs/`` from the host, verify every file by SHA-256, then record it."""
 
@@ -2693,6 +3099,37 @@ def _cmd_stage(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_collect_evidence(args: argparse.Namespace) -> int:
+    if not args.confirm_live or not args.confirm_host_stopped or not args.host_key_fingerprint:
+        raise VastRemoteError(
+            "collection requires --confirm-live, --confirm-host-stopped and "
+            "the original host fingerprint"
+        )
+    root, profile, host = _load(args)
+    deadline = validate_deadline_minutes(args.deadline_minutes, profile)
+    session = VastSession(
+        root,
+        profile,
+        host,
+        _connection(args, root),
+        remote_profile_path=args.remote_profile,
+        deadline_minutes=deadline,
+        run_id=validate_run_id(args.run_id),
+        rental_start_epoch=args.rental_start_epoch,
+    )
+    try:
+        count = session.collect_evidence(
+            expected_commit=args.expect_commit,
+            max_total_files=args.max_total_files,
+            max_total_bytes=args.max_total_bytes,
+            host_stopped=args.confirm_host_stopped,
+        )
+    except OSError as error:
+        raise VastRemoteError("supervised evidence storage could not be accessed") from error
+    print(f"verified supervised host evidence files: {count}")
+    return 0
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     if not args.confirm_live:
         raise VastRemoteError("run starts a real session; pass --confirm-live")
@@ -2779,6 +3216,19 @@ def build_parser() -> argparse.ArgumentParser:
     stage.add_argument("--run-id", default=None)
     stage.add_argument("--rental-start-epoch", help="Original Unix rental start in UTC seconds")
     stage.set_defaults(func=_cmd_stage)
+
+    collect = sub.add_parser("collect-evidence", help="Return supervised host evidence read-only")
+    common(collect)
+    _add_connection_arguments(collect)
+    collect.add_argument("--confirm-live", action="store_true")
+    collect.add_argument("--confirm-host-stopped", action="store_true")
+    collect.add_argument("--rental-start-epoch", required=True)
+    collect.add_argument("--deadline-minutes", type=int, required=True)
+    collect.add_argument("--expect-commit", required=True)
+    collect.add_argument("--run-id", required=True)
+    collect.add_argument("--max-total-files", type=int, required=True)
+    collect.add_argument("--max-total-bytes", type=int, required=True)
+    collect.set_defaults(func=_cmd_collect_evidence)
     return parser
 
 
