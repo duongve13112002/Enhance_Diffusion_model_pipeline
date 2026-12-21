@@ -17,7 +17,7 @@
 | Memory | VLM estimate 15,726,052,960 B, declared cap 45,000,000,000 B. Including idle reserves the DINO roster reaches 49,294,967,296 B against 48,305,799,168 B. Ordinary render and direct prelaunch now both enforce refusal (924). Only the approved isolated measurement under lease (926) can inform a new budget. |
 | Graph | FLOW-1041 passed delta review. Seven scoped renders check their own placement, inputs and producer chain. The FLUX service proof stays protected under every cut. Shared knowledge and DINO files are validated at a sibling path before replacement. A hard process kill can leave a stage file outside the published path. |
 | Timing | Original 430 minutes plus six scoped render minutes, 20 reserved, 24 slack. Other durations are unmeasured. CLOCK-1041 binds the original rental start and charges preparation against the same window. Use the [operator procedure](../docs/note/N079-vast-gpu-host.md#transfer-and-credentials). |
-| Transfer | The knowledge directory alone totals 904,087,415 bytes before packing. Smoke staging writes to `runs/vast-inputs` with a 268,435,456 byte file limit. Placement reads `runs/vast-transfer`. Verify the separate archive transport and placement dependency. Do not upload during preparation. |
+| Transfer | The knowledge directory alone was 904,087,415 bytes before packing. Smoke inputs remain limited to 268,435,456 bytes per file. The separate registered pair now has a [pinned transfer procedure](../docs/note/N079-vast-gpu-host.md#transfer-and-credentials). No upload. |
 | Qualification | Check base, service and Images Edit report producers and their same-rental consumers. Count qualification is currently a separate 60-image diagnostic. It does not confer authority. Explicit attestation requires eligible verified evidence. A missing or failed result cannot pass. |
 | Actual flow composition | The PM merged each flow over the real generated L40S base and called `load_runtime_settings` in memory, before report binding. All three required flows, follow-ups and both optional editor profiles refused. Only count verification loaded. Generation has no listed language authority and second reader. Edit requests automatic references with a ledger-only judgement that cannot accept a listed authority under 706. A fixture with a stand-in authority does not qualify this deployment. |
 | Language qualification | `scripts/lmf691_negation.py plan --profile configs/evaluation/lmf691-negation-l40s.example.yaml` identifies the frozen 74 rows (156 wanted, 69 excluded), maximum 222 local calls. A 27B pass requires at least 90% entity accuracy, zero admitted exclusions and matching weight and projector hashes. It would not on its own approve edit references. The earlier 712 edit result missed its bar. No reader grant crosses model, cohort or ledger boundaries. |
@@ -38,12 +38,22 @@ The three scheduled DINO consumers are generation, generate-edit and follow-ups.
 - Record actual DINO activity, time coverage for samples, per-member memory evidence where available, the device peak, release of owned processes and return to idle. An absent sample or a missing release receipt cannot size a new budget. The observed device peak alone cannot justify individual component limits.
 - Keep diagnostic outputs separate from the quality gate. Before execution, agree the bounded workload within the one-rental limit. Never reduce declared reserves to make the test start.
 
+**PM proposal for user review, no approval to execute.** Limit the one 926 measurement to the already registered generation jobs `gen-idn-01`, `gen-idn-02`, `gen-idn-03` in that order. Stop on the first complete DINO measurement with verified release or after 30 minutes including cleanup, whichever comes first. The cap is the existing generation step estimate, subject to the earlier rental cutoff. No retry even on failure. Each case needs the ordinary trusted reference path. The identity prompts may yield no usable reference. In that case report inconclusive. A follow-up edit alone gives no proof of DINO work.
+
+Keep ordinary admission unchanged. The sole exception would be the verified time-shared idle-reserve overflow. Bind a one-use record to the approved subset, original host and controller, epoch, boot, GPU and verified profile. Missing identity, lost state or another admission failure stops launch. Retain the host lease and physical limits. Require measured DINO status and matching service digest for an actual reference, timed device samples, allocator high-water evidence and confirmed return to idle. Exclude these outputs from ordinary quality reports. Review evidence before changing any memory limit. No estimate proves the reference count or geometry of other workloads.
+
+This scope does not authorize cuts. Preserve primary work and teardown. Skip the diagnostic if its maximum cannot fit. Any changes to the schedule or actual spend remain separate from design approval.
+
 ## Remaining offline dependencies
 
 1. **Profile sources and lifecycle.** The managed local 27B candidate can be composed from the generated host base with the existing local measurement overlay. The record of a real 691 run must be verified before adding the planner identity. C11 correction cannot accept a planner-only ledger for automatic reference retrieval. Do not import the laptop grant, change merged behavior, disable references, or reuse the decision-712 failed evidence.
 2. **Evidence staging.** The L40S Images Edit adapter now binds the selected managed listener’s base and concurrent service evidence from the same run. Both readers still check content and provenance. FLUX selects its own pair. Qwen needs the two ordered references and a matching HTTP proof. The Qwen HTTP row is still unbound, so that step refuses before staging. Schedule the existing `qwen21-http-qualification` producer and give producer and consumers the same output directory, which participates in its configuration digest.
-3. **Transport.** Keep smoke input files and the verified data transfer separate. `vast_flow_profile transfer-list` packages whole registered subtrees. Screen for irrelevant or unapproved data before any transfer. The existing `stage --inputs-dir` path is unsuitable for the archive. Transport must preserve the pinned endpoint, use bounded memory and reconstruct the exact file and manifest under `runs/vast-transfer` for `place-transfer`. No hardware or account action during offline review. On Dec 21 the local optional edit directory held ten images and two unrelated approval files. The current 30-source manifest and bound plans were absent. Use a clean input tree with a reviewed file list. Never pack this checkout wholesale.
+3. **Transport.** The optional edit directory held ten images and two unrelated approval files on Dec 21. No approved 30-source manifest or bound edit plans. Use a clean input tree, review all members and retain the exact approved digest. The packer includes entire registered subtrees. Never pack this checkout wholesale.
 4. **Additional model.** See [source research](../docs/note/R3-vast-round-plan.md#qwen4-artifact-research-dec-21). Verify the complete ordered set for bootstrap, offline preflight, serving, planning, scoring, and reported identity. Preserve single-file profiles and their hashes. A partial set must never present a usable checkpoint. Keep the extra arm distinct and avoid claiming L40S authority from a different model.
+
+## Evidence volume
+
+The generation, edit and generate-edit plans all write under `runs/`. In the successful case paths, `scripts/r3_e2e/run_generation_e2e.py` writes four JSON files per case (`job`, `terminal`, `timing`, `calls`). The 90 required cases alone would produce 360 JSON files. Environment, plan and summary add nine more. With one delivered image per job the lower bound is 459 files, excluding server logs and follow-ups. The separate remote controller's `pull_evidence` would reject this set at `session.max_pull_files=200`. The registered pair is inbound data and excluding its two files cannot close the gap. The supervised host plan has no outbound step. Prepare a separate read-only return action before rental. Do not omit evidence or silently increase limits.
 
 ## Reference admission experiment, Dec 21
 
@@ -57,6 +67,10 @@ The PM used `build_document` over the generated host profile and changed only in
 | Project the hosted pool, retrieval and principal declarations together. | `RuntimeSettings.model_validate` accepted combined with a standalone VLM judge or with the single-call second reader. Follow-ups with the second reader also passed the schema check. Only the `reviewed_second_reader` role was added by the fixture. |
 
 A split into two new services is unnecessary for this configuration test. The test double supplies no genuine report. Decision 712 still requires edit-reader evidence. The historical `edit712_run.py` requires its original Claude window. Never reuse that window for a different model. A production change to the merged route needs review of the policy, measurements and timing.
+
+## Integration plan for 835
+
+**Configuration impact** The optional Qwen4 measurement needs two pinned parts, a projector and a verified native launcher. Keep the 27B arm and historical identities unchanged. Verification by the host plan and both managed VLM launchers must be read-only. Use the existing explicit bootstrap for acquisition and compilation. The CLI must refuse conflicting modes. Check both tracked hosts, both launchers, legacy routes and exact part and runtime identity. No automated attestation, deployment limit or call budget changes. See the PARTS task audit for detailed setup and test inputs.
 
 ## Research evidence
 
@@ -133,6 +147,36 @@ JOIN ran the merged flow, launcher, kit, host and selected real parser tests und
 STORE used the Windows test limiter. Initial regression and corrected fixture produced 715 passes. Two review returns covered provider derivation, listener paths and client addresses. Final renderer sweep and focused cases covered 262 distinct passes with one platform skip. Five, four and five targeted mutants were caught across three builds. Ruff, scoped mypy and independent redesign review passed. An IPv6 wildcard with mapped loopback is outside the supported launcher topology. The identity cannot prove network delivery or production index quality. See [setup](../docs/note/R3-vast-round-plan.md#11-store-transfer-reader-decision-649).
 
 PM joined the knowledge service and GPU admission changes by sharing the selected service rows, checking output ownership before writes, and retaining deferred plan publication. Both isolated DINO fixture calls now declare that no knowledge service is requested. The combined run verified 42 input hashes and passed 316 tests with one unavailable Windows symlink skip.
+
+### Optional Qwen4 measurement (835)
+
+| Value | Configuration | Validation | Example | Override and refusal evidence | Class |
+|---|---|---|---|---|---|
+| Model and format | `vision.model_alias`, GGUF format and bits, 691 model ID | Exact approved model and managed backend | Qwen4 UD-IQ3_XXS overlay | Existing 27B and separate Qwen4 compose. Aliases and wrong quantization refuse. | configurable |
+| Parts and projector | Repository, revision, file paths and manifest | Two ordered hashes and lengths plus F16 projector | [Publisher pins](../docs/note/R3-vast-round-plan.md#l40s-measurement-inputs-decisions-706-and-835) | Missing, damaged, relocated and reordered files fail. Entry shard and legacy descriptor covered. | artifact-bound |
+| Native service | Platform, revision, runtime manifest and executable | Positive length, complete hash, platform and identity at verification and launch | b10883 source build | Source and archive modes. Wrong platform, absent size and changed launch bytes fail. | artifact-bound |
+| Provider, workers, device, inference | Role map, service endpoints, placement, slots and sampling from generated base and overlays | Local diagnostic only. Existing resource and topology checks | Frozen 691 text workload | Distinct role binding, missing audit backend, remote, authority and count route refusals | configurable |
+| Cost and time | Measurement profile, attempts, admission deadline and build inputs | Same 74 rows, up to 222 local calls, 3,600 s admission window | Separate Qwen4 profile | Build with missing budget refused before acquisition. No fit or timing claim. | configurable |
+| Paths and lifecycle | Project-local output, diagnostic ledger, cache and artifact paths | Create only, recheck custody after locking and staging | Separate prepared profile | Existing bytes, conflicting marker and redirected destination preserved. Repeat verification catches Windows multipart and executable rewrites. | safety-bound |
+| Offline check | CLI `--verify-only` in both hosts and VLM scripts | No download, build or token options | 27B and split setup | Explicit bootstrap remains separate. Mixed requests fail. | protocol-bound |
+
+Windows CPU evidence in `test_qwen4_lmf691.py`, `test_model_artifacts.py` and the direct importers includes 141 artifact checks, a separate 29 importer checks, three reproduced defects corrected, six boundary cases and three final marker checks. Seven repair mutants caught. Independent delta review passed on 20 frozen paths. PM checked identical patch IDs over five shared paths. Actual acquisition, GPU startup and live model performance remain untested.
+
+### Registered transfer
+
+| Value | Configuration | Validation | Example | Override and refusal evidence | Class |
+|---|---|---|---|---|---|
+| Pair and permission | Stage transfer directory and approved manifest digest | Both supplied or both absent. Clean registered pair and member hashes. | Private directory under `runs` | Missing, modified, linked, overlapping, extra and mismatched data refuse. | configurable |
+| Destination | Effective host prompts and inputs, placement command and default spec | Resolve the actual consumer with its parser | `runs/vast-transfer` | Alternate destination works. Root, interpreter and spec overrides fail. | configurable |
+| Time and transport | Session stage and SSH timeouts, original epoch, finish reserve | One absolute cutoff includes origin proof before the venv exists. Normal connection uses configured Python. | L40S profile | Shorter stage or work budget wins, late or missing receipt fails. | configurable |
+| Custody | Exact profile, checkout, receipt and manifest | Bounded snapshot and archive verification, exclusive publication, manifest last | Pinned host and synthetic fixtures | Short, conflicting or interrupted writes preserve unrelated files. No blind replay. | safety-bound |
+| Evidence | Session evidence root and file limits | Only exact approved input pair with matching local and remote records may be omitted. | Separate smoke and evidence limits | Unrelated files retained. Remote receipt alone grants no exclusion. | safety-bound |
+
+Windows CPU tests in `test_vast_transfer_stage.py` and `test_vast_remote_session.py` covered four repaired classes. The focused groups ran 88, 23, 3 and 1 successful test executions. Eight changed-line mutants caught. Independent delta review passed. Remote SSH, real packaging and transfer throughput remain untested.
+
+### JOIN4 fixture isolation
+
+The combined Windows group passed 794 tests, skipped three and failed 15 in the Git fixture before the CLI assertions. The simulated foreign-credential check cleared the process environment. Restoring empty values on Windows can lose entries that Git requires. The fix scopes the empty mapping to the Python lookup. A regression prevents native environment deletion. In one process the regression, original trigger and all 15 Git-dependent cases passed in 19.65 s with unchanged Git settings. Both assemblies had 62 verified inputs. Two Windows symlink cases and one Linux-only case skipped in the original 446.77 s run. No runtime setting or real credential changes.
 
 ## Handoff
 

@@ -14,7 +14,7 @@ Current state only. Keep one short row per active, blocked or pending item ([cha
 
 | Item | R-IDs / decision | State | Link |
 |---|---|---|---|
-| L40S kit | R-218, R-249, R-250, R-261, R-267 | **Not ready to rent.** Independent flows, ordinary admission, rental clock and edit proof binding passed offline review and integration. Hosted receipt matching passed independent QA and joined CPU tests. Pending actual store receipts, measurement, transfer, Qwen HTTP, source approvals and second VLM. | [Readiness](R3_L40S_READINESS.md) |
+| L40S kit | R-218, R-249, R-250, R-261, R-267 | **Not ready to rent.** Independent flows, ordinary admission, rental clock and edit proof binding passed offline review and integration. Hosted receipt matching passed independent QA and joined CPU tests. Qwen4 measurement setup and registered input staging passed delta QA and integrated Windows checks. Pending evidence return, actual store receipts, measurements, Qwen HTTP and source approvals. | [Readiness](R3_L40S_READINESS.md) |
 | Rented model authority | 691, 706, 712, 942, R-261 | All three composed flows refused offline without eligible authority. The standalone 27B measurement profile passed CPU checks and QA. A qualifying result still requires real inference. No model run. | [Language evidence](R3_L40S_READINESS.md) |
 | Whole-project audit | 1006, 1008, R-261 | After kit assembly. Review rules, configurable behavior and mission drift, including approved PM memory copies. Prior 953 C1/C2 shipped in 2dbb9cc5, V1 in 858a48ae. K2 launcher and UI now name the general edit config. No live UI result inferred. Check T93 F1, OCR, source marks, reference leaks and proof scopes. | [Plan](IMPLEMENTATION_PLAN.md) |
 | 439 historical benchmark | 861, 867, 478, 491, R-261 | Load-only contrast passed in memory, no file change. Automatic retrieval needs a second reader. The original profile assigns it no calls. Adding a grant on a different ledger is outside 861. The conditional 867 go has not been exercised. Keep 500 cap. | [Original scope](R3_GEN_RERUN_439_TASK.md) |
@@ -23,7 +23,7 @@ Current state only. Keep one short row per active, blocked or pending item ([cha
 
 ## Open questions for the user
 
-No decision blocks current offline work. User-only actions are listed below. Q195, Q175, Q149, Q150, Q114 and Q187 have answers in decisions 930/985, 986, 886, 887/888, 941 and 922. Q128 cleanup remains guarded. Import 811 was resolved by 816, and 977 approved the local selector cap. These answers do not certify any outstanding experiment.
+Q110. Decision 926 permits one isolated measurement. The [proposed bounded workload](R3_L40S_READINESS.md#isolated-dino-measurement-proposal-924-926) awaits review under 336. Continue independent offline work. User-only actions are listed below. Q195, Q175, Q149, Q150, Q114 and Q187 have answers in decisions 930/985, 986, 886, 887/888, 941 and 922. Q128 cleanup remains guarded. Import 811 was resolved by 816, and 977 approved the local selector cap. These answers do not certify any outstanding experiment.
 
 ## PM decisions pending user review
 

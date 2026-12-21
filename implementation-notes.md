@@ -6,7 +6,11 @@
 
 Decision 924 applies at render and direct launch. Bind each selected listener to its effective resource source, including additions from comparison arms. Reject output ownership collisions before publication. [Checks and remaining measurement](tasks/R3_L40S_READINESS.md#configuration-audit-and-tests).
 
+Decision 835 adds a measurement-only Qwen4 arm. Both shards, projector and native launcher must verify before launch. Historical single-file identity stays unchanged. [Storage and setup](docs/model-storage.md) explain the lock-time custody rechecks and Windows rehash cost. Offline service checks cannot compile a missing binary.
+
 [Rental readiness](tasks/R3_L40S_READINESS.md) uses one boot-bound clock from provisioning through teardown. Endpoint proofs must finish before the original cutoff. An unresolved exit keeps runtime evidence protected. For L40S Images Edit the complete report pair becomes authoritative at a successful no-replace publication after cleanup. Post-publication process status still controls the scheduled dependencies.
+
+[Registered transfer](docs/note/N079-vast-gpu-host.md#transfer-and-credentials) uses a reviewed pair separate from smoke inputs. The final manifest commits publication. Only matching approval and host evidence exempt this inbound pair from controller pull. Authority, the original deadline and evidence limits stay unchanged.
 
 Decision 925 separates an index reader identity from permission to run it. Bind the active client to the selected service before accepting its policy. The [verification-only profile](docs/note/R3-vast-round-plan.md#11-store-transfer-reader-decision-649) cannot create receipts.
 

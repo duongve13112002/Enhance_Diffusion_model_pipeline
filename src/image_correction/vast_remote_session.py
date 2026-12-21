@@ -28,13 +28,20 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, BinaryIO
 
+from image_correction import vast_transfer_stage as transfer
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+from image_correction.vast_flow_profile import (
+    MAX_JSON_FILE_BYTES,
+    TRANSFER_ARCHIVE,
+    TRANSFER_MANIFEST,
+)
 from image_correction.vast_host import (
     FOREIGN_ENV_PREFIXES,
     MIB,
@@ -136,6 +143,7 @@ def _last_json(text: str) -> dict[str, Any]:
 
 
 Executor = Callable[[Sequence[str], bytes | None, float], tuple[int, bytes, bytes]]
+StreamExecutor = Callable[[Sequence[str], BinaryIO, float], int]
 PopenFactory = Callable[[Sequence[str], Path, Mapping[str, str]], Any]
 
 
@@ -188,6 +196,26 @@ def default_executor(
     except OSError as error:
         raise VastRemoteError(f"{Path(argv[0]).name} could not be started: {error}") from error
     return done.returncode, done.stdout, done.stderr
+
+
+def default_stream_executor(argv: Sequence[str], source: BinaryIO, timeout: float) -> int:
+    """Send an approved snapshot descriptor through the owned SSH child."""
+
+    try:
+        result = subprocess.run(
+            list(argv),
+            stdin=source,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            env=child_env(),
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise VastRemoteError("the approved transfer stream timed out") from None
+    except OSError as error:
+        raise VastRemoteError("the approved transfer stream could not be started") from error
+    return result.returncode
 
 
 def default_popen(argv: Sequence[str], log_path: Path, env: Mapping[str, str]) -> Any:
@@ -507,6 +535,7 @@ class Runtime:
     connectable: Callable[[int], bool] = can_connect
     opener: Any = None
     live: bool = True
+    execute_stream: StreamExecutor = default_stream_executor
 
 
 @dataclass(slots=True)
@@ -1045,24 +1074,31 @@ class VastSession:
             timeout_budget=budget if self._strict_rental else None,
         )
 
-    def connect(self) -> None:
-        self._start_clock()
-        self.prepare_local_keys()
-        self.pin_host_key(work_bound=self._strict_rental)
+    def _verify_staged_origin(
+        self, *, before_bootstrap: bool = False, deadline_at: float | None = None
+    ) -> None:
         if self._rental_start_epoch is not None:
+            self._work_timeout(deadline_at=deadline_at)
             requested_at = self.rt.monotonic()
-            receipt = self._require(
-                self.helper(
-                    "session-start",
-                    "--project-root",
-                    ".",
-                    "--verify",
-                    "--rental-start-epoch",
-                    self._rental_start_epoch,
-                    work_bound=True,
-                ),
-                "the staged rental start marker",
+            arguments = (
+                "session-start",
+                "--project-root",
+                ".",
+                "--verify",
+                "--rental-start-epoch",
+                self._rental_start_epoch,
             )
+            if before_bootstrap:
+                result = self.remote(
+                    ["python3", "-B", "-m", "image_correction.vast_host", *arguments],
+                    env=remote_env(),
+                    work_bound=True,
+                    deadline_at=deadline_at,
+                )
+            else:
+                result = self.helper(*arguments, work_bound=True, deadline_at=deadline_at)
+            self._work_timeout(deadline_at=deadline_at)
+            receipt = self._require(result, "the staged rental start marker")
             proof = _last_json(receipt)
             age = proof.get("elapsed_seconds")
             if (
@@ -1076,7 +1112,13 @@ class VastSession:
             adjustment = max(0.0, self.started_at - (requested_at - age))
             self.started_at -= adjustment
             self.deadline_at -= adjustment
-            self._work_timeout()
+            self._work_timeout(deadline_at=deadline_at)
+
+    def connect(self) -> None:
+        self._start_clock()
+        self.prepare_local_keys()
+        self.pin_host_key(work_bound=self._strict_rental)
+        self._verify_staged_origin()
         self.check_gpu()
         allowed: list[str] = []
         for service in self._services_in_order():
@@ -1152,6 +1194,8 @@ class VastSession:
         expect_commit: str,
         inputs_dir: str | None,
         token_file: str | None,
+        transfer_dir: str | None = None,
+        transfer_manifest_sha256: str | None = None,
     ) -> None:
         """Upload the checksummed bundle, clone it, copy the plan inputs and unpack.
 
@@ -1160,11 +1204,64 @@ class VastSession:
         """
 
         self._start_clock()
-        limits = self.profile.session
         if not _BRANCH_PATTERN.fullmatch(branch) or ".." in branch:
             raise VastRemoteError("--branch is not a plain git branch name")
         if not _COMMIT_PATTERN.fullmatch(expect_commit):
             raise VastRemoteError("--expect-commit needs 12-40 lowercase hexadecimal digits")
+        if (transfer_dir is None) != (transfer_manifest_sha256 is None):
+            raise VastRemoteError(
+                "transfer staging requires both the pair directory and manifest approval"
+            )
+        if transfer_dir is None:
+            self._stage(bundle, branch, expect_commit, inputs_dir, token_file, None)
+            return
+        if self._rental_start_epoch is None or transfer_manifest_sha256 is None:
+            raise VastRemoteError("approved transfer staging requires the original rental epoch")
+        if inputs_dir is not None:
+            smoke = resolve_in_root(self.root, inputs_dir)
+            source = resolve_in_root(self.root, transfer_dir)
+            if smoke.is_relative_to(source) or source.is_relative_to(smoke):
+                raise VastRemoteError(
+                    "smoke inputs and the approved transfer pair must be separate"
+                )
+        deadline = min(
+            self._work_deadline_at(),
+            self.rt.monotonic() + self.profile.session.stage_timeout_seconds,
+        )
+
+        def check_time() -> None:
+            self._work_timeout(deadline_at=deadline)
+
+        with transfer.verified_snapshot(
+            self.root,
+            transfer_dir,
+            transfer_manifest_sha256,
+            self.profile.host_profile,
+            self.host,
+            self.session_dir,
+            check_time,
+        ) as snapshot:
+            check_time()
+            result = self._stage(
+                bundle, branch, expect_commit, inputs_dir, token_file, snapshot, deadline
+            )
+        assert result is not None
+        receipt, deadline_at, input_count = result
+        self._record_registered_stage(receipt, deadline_at)
+        self.log(f"staged approved transfer ({receipt['archive_bytes']} bytes)")
+        self.log(f"staged {input_count} input file(s); checkout is {expect_commit}")
+
+    def _stage(
+        self,
+        bundle: str,
+        branch: str,
+        expect_commit: str,
+        inputs_dir: str | None,
+        token_file: str | None,
+        snapshot: transfer.TransferSnapshot | None,
+        transfer_deadline: float | None = None,
+    ) -> tuple[dict[str, Any], float, int] | None:
+        limits = self.profile.session
         bundle_path = resolve_in_root(self.root, bundle)
         sidecar_path = bundle_path.with_name(bundle_path.name + ".sha256")
         if not _UPLOAD_NAME.fullmatch(bundle_path.name) or not bundle_path.is_file():
@@ -1282,12 +1379,191 @@ class VastSession:
             ),
             "the unpack step",
         )
-        self.log(f"staged {len(files)} input file(s); checkout is {expect_commit}")
+        if snapshot is not None:
+            assert transfer_deadline is not None
+            self._verify_staged_origin(before_bootstrap=True, deadline_at=transfer_deadline)
+            receipt, deadline_at = self._send_registered_transfer(snapshot, transfer_deadline)
+            return receipt, deadline_at, len(files)
         self.evidence_dir.mkdir(parents=True, exist_ok=True)
         with (self.evidence_dir / "stage-ledger.json").open(
             "x", encoding="utf-8", newline="\n"
         ) as handle:
             handle.write(self.ledger.as_json())
+        self.log(f"staged {len(files)} input file(s); checkout is {expect_commit}")
+        return None
+
+    def _transfer_words(
+        self,
+        action: str,
+        target: transfer.TransferTarget,
+        deadline_at: float,
+        *,
+        staging_id: str | None = None,
+        manifest_sha256: str | None = None,
+    ) -> list[str]:
+        if self._rental_start_epoch is None:
+            raise VastRemoteError("transfer verification needs the original rental epoch")
+        cutoff_epoch = int(self._rental_start_epoch) + math.floor(deadline_at - self.started_at)
+        words = [
+            "python3",
+            "-B",
+            "-m",
+            "image_correction.vast_transfer_stage",
+            action,
+            "--project-root",
+            ".",
+            "--host-profile",
+            self.profile.host_profile,
+            "--host-sha256",
+            target.host_sha256,
+            "--spec-sha256",
+            target.spec_sha256,
+            "--rental-start-epoch",
+            self._rental_start_epoch,
+            "--cutoff-epoch",
+            str(cutoff_epoch),
+        ]
+        if staging_id is not None:
+            assert manifest_sha256 is not None
+            words += ["--staging-id", staging_id, "--manifest-sha256", manifest_sha256]
+        return words
+
+    def _transfer_proof(
+        self, target: transfer.TransferTarget, deadline_at: float, *, timeout: float | None = None
+    ) -> dict[str, Any] | None:
+        words = self._transfer_words("proof", target, deadline_at)
+        text = self._require(
+            self.remote(words, env=remote_env(), deadline_at=deadline_at, timeout=timeout),
+            "verifying the approved transfer receipt",
+        )
+        self._work_timeout(deadline_at=deadline_at)
+        assert self._rental_start_epoch is not None
+        return transfer.parse_receipt(text.encode("utf-8"), target, self._rental_start_epoch)
+
+    def _send_registered_transfer(
+        self, snapshot: transfer.TransferSnapshot, deadline_at: float
+    ) -> tuple[dict[str, Any], float]:
+        assert self.pin is not None and self._rental_start_epoch is not None
+        deadline_at = min(self._work_deadline_at(), deadline_at)
+        self._work_timeout(deadline_at=deadline_at)
+        manifest = snapshot.manifest
+        target = snapshot.target
+        receipt = manifest.receipt(target, self._rental_start_epoch)
+        staging_id = uuid.uuid4().hex
+
+        def command(action: str) -> list[str]:
+            return self._transfer_words(
+                action, target, deadline_at, staging_id=staging_id, manifest_sha256=manifest.sha256
+            )
+
+        try:
+            prepared = self._require(
+                self.remote(
+                    command("prepare"),
+                    env=remote_env(),
+                    stdin=manifest.raw,
+                    idempotent=False,
+                    timeout=float(self.profile.session.stage_timeout_seconds),
+                    deadline_at=deadline_at,
+                ),
+                "preparing the approved transfer",
+            )
+            self._work_timeout(deadline_at=deadline_at)
+            if transfer._object(prepared.encode("utf-8")) == {"status": "prepared"}:
+                remote = remote_command(
+                    self.profile.ssh.remote_project_root, command("receive"), env=remote_env()
+                )
+                endpoint = self.usable[self.route]
+                with snapshot.archive.open("rb") as source:
+                    code = self.rt.execute_stream(
+                        self._ssh_argv(endpoint, remote),
+                        source,
+                        self._work_timeout(deadline_at=deadline_at),
+                    )
+                self._work_timeout(deadline_at=deadline_at)
+                if code != 0:
+                    raise VastRemoteError("the approved transfer stream did not complete")
+            elif (
+                transfer.parse_receipt(prepared.encode("utf-8"), target, self._rental_start_epoch)
+                != receipt
+            ):
+                raise VastRemoteError("the prepared transfer receipt differs from approval")
+            if (
+                self._transfer_proof(
+                    target, deadline_at, timeout=float(self.profile.session.stage_timeout_seconds)
+                )
+                != receipt
+            ):
+                raise VastRemoteError("the received transfer receipt differs from approval")
+        except BaseException:
+            # Only this invocation's unique private scratch can be reclaimed.
+            try:
+                self._require(
+                    self.remote(
+                        command("abort"),
+                        env=remote_env(),
+                        deadline_at=deadline_at,
+                        idempotent=False,
+                    ),
+                    "approved transfer scratch cleanup",
+                )
+            except (VastHostError, OSError):
+                self.log("approved transfer cleanup could not be confirmed")
+            raise
+        for name, digest, size in (
+            (TRANSFER_MANIFEST, manifest.sha256, len(manifest.raw)),
+            (TRANSFER_ARCHIVE, manifest.archive_sha256, manifest.archive_bytes),
+        ):
+            self.ledger.entries.append(
+                {
+                    "kind": "input",
+                    "name": f"{target.destination}/{name}",
+                    "sha256": digest,
+                    "bytes": size,
+                }
+            )
+        self.ledger.add_bytes(
+            "evidence", "approved-transfer-receipt", json.dumps(receipt, sort_keys=True).encode()
+        )
+        return receipt, deadline_at
+
+    def _local_transfer_approval_path(self) -> Path:
+        if self.pin is None or self._rental_start_epoch is None:
+            raise VastRemoteError("the transfer approval has no pinned rental identity")
+        fingerprint = hashlib.sha256(self.pin.key.fingerprint.encode("ascii")).hexdigest()
+        relative = (
+            f"{self.profile.session.evidence_dir}/"
+            f"transfer-approval-{self._rental_start_epoch}-{fingerprint}.json"
+        )
+        return transfer._inside(self.root, relative)
+
+    def _record_registered_stage(self, receipt: dict[str, Any], deadline_at: float) -> None:
+        """Publish local approval evidence only after the pinned host's exact receipt."""
+
+        assert self.pin is not None
+        self._work_timeout(deadline_at=deadline_at)
+        self.evidence_dir.mkdir(parents=True, exist_ok=True)
+        ledger_relative = (
+            (self.evidence_dir / "stage-ledger.json").relative_to(self.root).as_posix()
+        )
+        ledger_path = transfer._inside(self.root, ledger_relative)
+        approval_path = self._local_transfer_approval_path()
+        approval = {"host_key_fingerprint": self.pin.key.fingerprint, "receipt": receipt}
+        owned: dict[Path, os.stat_result] = {}
+        try:
+            transfer._write_exclusive(ledger_path, self.ledger.as_json().encode("utf-8"), owned)
+            self._work_timeout(deadline_at=deadline_at)
+            transfer._write_exclusive(
+                approval_path, json.dumps(approval, sort_keys=True).encode("utf-8"), owned
+            )
+            self._work_timeout(deadline_at=deadline_at)
+        except BaseException as error:
+            transfer._cleanup_files(owned, error)
+            if isinstance(error, OSError):
+                raise VastRemoteError(
+                    "the local transfer evidence could not be recorded"
+                ) from error
+            raise
 
     # -- steps ------------------------------------------------------------------------
 
@@ -1948,6 +2224,53 @@ class VastSession:
 
     # -- evidence and teardown --------------------------------------------------------
 
+    def _evidence_without_approved_transfer(self, rows: list[str]) -> list[str]:
+        destination = {**self.host.inputs, **self.host.prompts}.get("transfer_dir")
+        if destination is None or self._rental_start_epoch is None:
+            return rows
+        pair_names = {
+            f"{destination}/{TRANSFER_MANIFEST}",
+            f"{destination}/{TRANSFER_ARCHIVE}",
+        }
+        candidates = [
+            (row, match)
+            for row in rows
+            if (match := _FIND_ROW.fullmatch(row.strip())) is not None and match[2] in pair_names
+        ]
+        if not candidates:
+            return rows
+        target = transfer.load_target(self.root, self.profile.host_profile)
+        if target.host_profile != self.host:
+            raise VastRemoteError("the selected host profile changed before evidence transfer")
+        deadline = self._phase_deadline_at()
+        receipt = self._transfer_proof(target, deadline)
+        path = self._local_transfer_approval_path()
+        approval = (
+            transfer._object(transfer._bounded_file(path, MAX_JSON_FILE_BYTES))
+            if path.exists()
+            else None
+        )
+        if receipt is None:
+            if approval is not None:
+                raise VastRemoteError("the approved local transfer has no matching host receipt")
+            self._work_timeout(deadline_at=deadline)
+            return rows
+        assert self.pin is not None
+        if approval != {"host_key_fingerprint": self.pin.key.fingerprint, "receipt": receipt}:
+            raise VastRemoteError("the host transfer receipt lacks the matching local approval")
+        sizes = {
+            f"{destination}/{TRANSFER_MANIFEST}": receipt["manifest_bytes"],
+            f"{destination}/{TRANSFER_ARCHIVE}": receipt["archive_bytes"],
+        }
+        if (
+            len(candidates) != len(pair_names)
+            or {match[2]: int(match[1]) for _, match in candidates} != sizes
+        ):
+            raise VastRemoteError("the evidence listing differs from the approved transfer receipt")
+        self._work_timeout(deadline_at=deadline)
+        omitted = {row for row, _ in candidates}
+        return [row for row in rows if row not in omitted]
+
     def pull_evidence(self) -> int:
         """Copy ``runs/`` from the host, verify every file by SHA-256, then record it."""
 
@@ -1960,6 +2283,7 @@ class VastSession:
         if code != 0:
             raise VastRemoteError("listing the remote evidence failed")
         rows = [line for line in out.splitlines() if line.strip()]
+        rows = self._evidence_without_approved_transfer(rows)
         if len(rows) > session.max_pull_files:
             raise VastRemoteError("the remote evidence has more files than session.max_pull_files")
         pulled = 0
@@ -2361,6 +2685,8 @@ def _cmd_stage(args: argparse.Namespace) -> int:
             expect_commit=args.expect_commit,
             inputs_dir=_project_relative(root, args.inputs_dir) if args.inputs_dir else None,
             token_file=_project_relative(root, args.hf_token_file) if args.hf_token_file else None,
+            transfer_dir=args.transfer_dir,
+            transfer_manifest_sha256=args.transfer_manifest_sha256,
         )
     except HostKeyMismatchError as error:
         raise VastRemoteError(f"host key refused: {error}") from error
@@ -2443,6 +2769,12 @@ def build_parser() -> argparse.ArgumentParser:
     stage.add_argument("--branch", required=True)
     stage.add_argument("--expect-commit", required=True)
     stage.add_argument("--inputs-dir", default=None)
+    stage.add_argument(
+        "--transfer-dir", help="Project-relative directory containing the approved transfer pair"
+    )
+    stage.add_argument(
+        "--transfer-manifest-sha256", help="Approved SHA-256 of the transfer MANIFEST.json"
+    )
     stage.add_argument("--hf-token-file", default=None, help="Optional file in .secrets/")
     stage.add_argument("--run-id", default=None)
     stage.add_argument("--rental-start-epoch", help="Original Unix rental start in UTC seconds")

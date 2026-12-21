@@ -23,7 +23,7 @@ import sys
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from unittest import mock
 
 import httpx
@@ -35,8 +35,11 @@ import image_correction
 from image_correction import vast_host
 from image_correction import vast_remote as vr
 from image_correction import vast_remote_session as vs
+from image_correction import vast_transfer_stage as transfer
+from image_correction.vast_flow_profile import TRANSFER_ARCHIVE, TRANSFER_MANIFEST, place_transfer
 from image_correction.vast_host import VastHostError, load_host_profile
 from tests.support.tracked_configs import copy_tracked_tree
+from tests.unit.test_vast_transfer_stage import SOURCE, make_pair, make_project, sha
 
 ROOT = Path(__file__).resolve().parents[2]
 assert Path(image_correction.__file__).resolve().is_relative_to(ROOT / "src")
@@ -346,6 +349,9 @@ class FakeHost:
             return 0, COMMIT + "\n"
         if w == ["python3", "-B", "-m", "image_correction.vast_host", "rental-boot-sample"]:
             return 0, RENTAL_BOOT_SAMPLE + "\n"
+        if w[:5] == ["python3", "-B", "-m", "image_correction.vast_host", "session-start"]:
+            assert "--verify" in w
+            return self._helper(w[4], w[5:], stdin)
         if w[:1] == ["nvidia-smi"]:
             return 0, f"0, {self.gpu_name}, 46068, 0, 570.133.20, 8.9\n"
         if w[:4] == [".venv/bin/python", "-B", "-m", "image_correction.vast_host"]:
@@ -437,8 +443,8 @@ class FakeHost:
         assert self.host_root is not None
         words = [str(self.host_root) if word == "." else word for word in args]
         out = io.StringIO()
-        # The rented host's environment is clean; the developer machine running the test is not.
-        with mock.patch.dict(os.environ, {}, clear=True), contextlib.redirect_stdout(out):
+        # Clearing the process environment loses empty Git settings on Windows.
+        with mock.patch.object(os, "environ", {}), contextlib.redirect_stdout(out):
             code = vast_host.main(["foreign-credentials", *words])
         self.credential_reports.append(json.loads(out.getvalue()))
         return code, out.getvalue()
@@ -2249,6 +2255,544 @@ def test_stage_uploads_checks_clones_and_unpacks_with_the_expected_commit(lab: L
     assert {"image-correction-r3.bundle", "runs/vast-inputs/a.png", "known_hosts"} <= names
 
 
+def _transfer_pair(lab: Lab) -> tuple[bytes, bytes]:
+    destination = "runs/registered-transfer"
+    target = make_project(lab.root, destination=destination)
+    make_project(lab.host_root, destination=destination)
+    return make_pair(lab.root, target)
+
+
+def _receive_transfer(
+    lab: Lab,
+    session: vs.VastSession,
+    *,
+    fail: str | None = None,
+    elapsed_per_command: float = 0,
+) -> list[tuple[str, float]]:
+    """A pinned in-process transport double calling the actual host transfer helper."""
+
+    original = session.rt.execute
+    target = transfer.load_target(lab.host_root, session.profile.host_profile)
+    observed: list[tuple[str, float]] = []
+
+    def dispatch(
+        argv: Sequence[str], timeout: float, raw: bytes | None, stream: BinaryIO | None = None
+    ) -> dict[str, Any]:
+        vr.audit_ssh_argv(argv, session.profile, tunnel=False, allowed_services=())
+        assert "known_hosts" in " ".join(argv)
+        words = lab.host._words(argv[-1])
+        assert words[:4] == ["python3", "-B", "-m", "image_correction.vast_transfer_stage"]
+        action = words[4]
+        lab.host.events.append(f"transfer:{action}")
+        lab.host.raw_commands.append(argv[-1])
+        observed.append((action, timeout))
+        args = dict(zip(words[5::2], words[6::2], strict=True))
+        assert args["--host-sha256"] == target.host_sha256
+        assert args["--spec-sha256"] == target.spec_sha256
+        assert args["--rental-start-epoch"] == RENTAL_EPOCH
+        assert lab.host.staged_epoch == RENTAL_EPOCH
+        cutoff = session.started_at + int(args["--cutoff-epoch"]) - int(RENTAL_EPOCH)
+
+        def check_time() -> None:
+            if lab.clock.now() >= cutoff:
+                raise transfer.TransferStageError("synthetic host cutoff")
+
+        receiver = transfer.TransferReceiver(lab.host_root, target, RENTAL_EPOCH, check_time)
+        if action == "proof":
+            result = receiver.proof() or {"status": "absent"}
+            if fail == "late-proof":
+                lab.clock.sleep(timeout)
+            else:
+                lab.clock.sleep(elapsed_per_command)
+            return result
+        staging_id = args["--staging-id"]
+        approval = args["--manifest-sha256"]
+        if action == "prepare":
+            assert raw is not None and stream is None
+            result = receiver.prepare(staging_id, approval, raw)
+            lab.clock.sleep(elapsed_per_command)
+            return result
+        if action == "receive":
+            assert raw is None and stream is not None
+            assert Path(stream.name).is_relative_to(session.session_dir)
+            assert stream.fileno() >= 0
+            if fail == "stream":
+                receiver.receive(
+                    staging_id,
+                    approval,
+                    lambda size: stream.read(min(size, 4)) if stream.tell() == 0 else b"",
+                )
+            else:
+                receiver.receive(staging_id, approval, stream.read)
+            lab.clock.sleep(elapsed_per_command)
+            return {"status": "received"}
+        assert action == "abort"
+        receiver.abort(staging_id, approval)
+        return {"status": "aborted"}
+
+    def execute(
+        argv: Sequence[str], stdin: bytes | None, timeout: float
+    ) -> tuple[int, bytes, bytes]:
+        if "image_correction.vast_transfer_stage" not in argv[-1]:
+            if fail == "wrong-checkout" and "git rev-parse HEAD" in argv[-1]:
+                return 0, ("0" * 40).encode(), b""
+            return original(argv, stdin, timeout)
+        try:
+            result = dispatch(argv, timeout, stdin)
+            return 0, json.dumps(result).encode(), b""
+        except VastHostError:
+            return 2, b"", b"synthetic receiver refused"
+
+    def execute_stream(argv: Sequence[str], source: BinaryIO, timeout: float) -> int:
+        try:
+            dispatch(argv, timeout, None, source)
+            return 0
+        except VastHostError:
+            return 2
+
+    session.rt.execute = execute
+    session.rt.execute_stream = execute_stream
+    return observed
+
+
+def test_stage_streams_the_approved_pair_beyond_smoke_cap_and_pulls_only_other_evidence(
+    lab: Lab,
+) -> None:
+    manifest, archive = _transfer_pair(lab)
+    lab.raw["session"]["max_pull_file_bytes"] = 512
+    lab.raw["session"]["max_pull_files"] = 3
+    lab.raw["session"]["evidence_dir"] = "runs/alternate-evidence"
+    lab.raw["session"]["known_hosts_dir"] = ".tmp/alternate-session"
+    session = lab.session(run_id="registered")
+    observed = _receive_transfer(lab, session)
+    inputs = lab.root / "runs" / "smoke"
+    inputs.mkdir(parents=True)
+    (inputs / "smoke.txt").write_bytes(b"smoke")
+    assert len(archive) > session.profile.session.max_pull_file_bytes
+    _stage(
+        session,
+        _bundle(lab),
+        inputs_dir="runs/smoke",
+        transfer_dir=SOURCE,
+        transfer_manifest_sha256=sha(manifest),
+    )
+    assert lab.host.events.index("unpack") < lab.host.events.index("transfer:prepare")
+    assert [action for action, _ in observed] == ["prepare", "receive", "proof"]
+    destination = "runs/registered-transfer"
+    pair = lab.host_root / destination
+    assert (pair / TRANSFER_ARCHIVE).read_bytes() == archive
+    assert (pair / TRANSFER_MANIFEST).read_bytes() == manifest
+    assert (
+        lab.host.uploads[f"{session.profile.ssh.remote_project_root}/runs/vast-inputs/smoke.txt"]
+        == b"smoke"
+    )
+    assert not any("transfer.tar" in data for data in lab.host.uploads)
+    ledger = json.loads((session.evidence_dir / "stage-ledger.json").read_bytes())
+    by_name = {row["name"]: row for row in ledger["entries"]}
+    assert by_name[f"{destination}/{TRANSFER_ARCHIVE}"]["sha256"] == sha(archive)
+    assert by_name[f"{destination}/{TRANSFER_MANIFEST}"]["sha256"] == sha(manifest)
+    assert by_name[f"{destination}/{TRANSFER_ARCHIVE}"]["bytes"] == len(archive)
+    assert "approved-transfer-receipt" in by_name
+    local_approval = json.loads(session._local_transfer_approval_path().read_bytes())
+    assert session._local_transfer_approval_path().parent == lab.root / "runs/alternate-evidence"
+    assert session.session_dir.parent == lab.root / ".tmp/alternate-session"
+    assert local_approval["receipt"]["manifest_sha256"] == sha(manifest)
+    assert local_approval["host_key_fingerprint"] == session.pin.key.fingerprint
+    target = transfer.load_target(lab.host_root, session.profile.host_profile)
+    place_transfer(lab.host_root, target.spec, target.destination)
+
+    # The exact pair is omitted. A sibling and a registered placed plan are ordinary evidence.
+    listed_plan = next(
+        row["path"]
+        for row in json.loads(manifest)["files"]
+        if row["path"].startswith("runs/r3-gpu4/")
+    )
+    lab.host.remote_files = {
+        f"{destination}/{TRANSFER_ARCHIVE}": archive,
+        f"{destination}/{TRANSFER_MANIFEST}": manifest,
+        f"{destination}/runtime-result.json": b"runtime sibling",
+        listed_plan: (lab.host_root / listed_plan).read_bytes(),
+    }
+    consumer = lab.session(run_id="registered-consumer")
+    _receive_transfer(lab, consumer)
+    consumer.connect()
+    origin_interpreters = [
+        lab.host._words(command)[0]
+        for command in lab.host.raw_commands
+        if "session-start" in command and "--verify" in command
+    ]
+    assert origin_interpreters == ["python3", consumer.profile.ssh.remote_python]
+    assert consumer._local_transfer_approval_path() == session._local_transfer_approval_path()
+    consumer.teardown()
+    assert consumer.pull_ok
+    assert not any(
+        f"cat -- {destination}/{name}" in command
+        for command in lab.host.raw_commands
+        for name in (TRANSFER_ARCHIVE, TRANSFER_MANIFEST)
+    )
+    assert (
+        consumer.evidence_dir / "remote" / "registered-transfer" / "runtime-result.json"
+    ).read_bytes() == b"runtime sibling"
+    assert (consumer.evidence_dir / "remote" / listed_plan.removeprefix("runs/")).is_file()
+
+
+@pytest.mark.parametrize("failure", ["no-digest", "no-dir", "wrong-digest"])
+def test_stage_refuses_unapproved_transfer_before_the_first_connection(
+    lab: Lab, failure: str
+) -> None:
+    manifest, _ = _transfer_pair(lab)
+    session = lab.session(run_id="unapproved")
+    with pytest.raises(VastHostError):
+        _stage(
+            session,
+            _bundle(lab),
+            transfer_dir=None if failure == "no-dir" else SOURCE,
+            transfer_manifest_sha256=None
+            if failure == "no-digest"
+            else "0" * 64
+            if failure == "wrong-digest"
+            else sha(manifest),
+        )
+    assert "keyscan" not in lab.host.events
+    assert not lab.host.uploads
+
+
+def test_smoke_directory_cannot_include_the_approved_pair(lab: Lab) -> None:
+    manifest, _ = _transfer_pair(lab)
+    session = lab.session(run_id="overlap")
+    with pytest.raises(VastHostError, match="must be separate"):
+        _stage(
+            session,
+            _bundle(lab),
+            inputs_dir="runs",
+            transfer_dir=SOURCE,
+            transfer_manifest_sha256=sha(manifest),
+        )
+    assert not lab.host.events
+
+
+def test_stage_refuses_an_alternate_place_consumer_before_any_connection(lab: Lab) -> None:
+    manifest, _ = _transfer_pair(lab)
+    profile_path = lab.root / lab.raw["host_profile"]
+    profile = json.loads(profile_path.read_bytes())
+    place = next(step for step in profile["steps"] if step["id"] == "place-transfer")
+    place["command"].insert(
+        place["command"].index("place-transfer"), "--spec=configs/vast/alternate-flow.json"
+    )
+    profile_path.write_text(json.dumps(profile), encoding="utf-8")
+    session = lab.session(run_id="wrong-consumer")
+    with pytest.raises(VastHostError, match="does not consume"):
+        _stage(session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest))
+    assert not lab.host.events
+    assert not lab.host.uploads
+
+
+@pytest.mark.parametrize("failure", ["wrong-checkout", "stream", "late-proof"])
+def test_stage_failure_never_reports_a_completed_transfer(lab: Lab, failure: str) -> None:
+    manifest, _ = _transfer_pair(lab)
+    session = lab.session(run_id="incomplete")
+    observed = _receive_transfer(lab, session, fail=failure)
+    with pytest.raises(VastHostError):
+        _stage(session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest))
+    assert not (session.evidence_dir / "stage-ledger.json").exists()
+    assert not any(row["name"] == "approved-transfer-receipt" for row in session.ledger.entries)
+    if failure == "wrong-checkout":
+        assert not observed
+    if failure == "stream":
+        assert not (lab.host_root / "runs/registered-transfer" / TRANSFER_MANIFEST).exists()
+        assert "transfer:abort" in lab.host.events
+    if failure == "late-proof":
+        assert [action for action, _ in observed] == ["prepare", "receive", "proof"]
+
+
+def test_changed_approved_pair_blocks_evidence_pull_and_preserves_runs(lab: Lab) -> None:
+    manifest, archive = _transfer_pair(lab)
+    session = lab.session(run_id="changed")
+    _receive_transfer(lab, session)
+    _stage(session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest))
+    destination = "runs/registered-transfer"
+    (lab.host_root / destination / TRANSFER_ARCHIVE).write_bytes(archive[:-1] + b"x")
+    lab.host.remote_files = {
+        f"{destination}/{TRANSFER_ARCHIVE}": archive[:-1] + b"x",
+        f"{destination}/{TRANSFER_MANIFEST}": manifest,
+        "runs/runtime-result.json": b"preserve the report",
+    }
+    session.remote_dirty = True
+    session.teardown()
+    assert not session.pull_ok
+    assert any(issue.startswith("evidence-pull:") for issue in session.issues)
+    assert all("runs" not in args for cmd, args in lab.host.helper_calls if cmd == "scrub")
+    assert "runs/runtime-result.json" in lab.host.remote_files
+
+
+@pytest.mark.parametrize("limiting", ["stage", "work"])
+def test_registered_transfer_commands_share_one_earlier_absolute_cutoff(
+    lab: Lab, limiting: str
+) -> None:
+    manifest, _ = _transfer_pair(lab)
+    lab.raw["session"]["stage_timeout_seconds"] = 3 if limiting == "stage" else 10
+    if limiting == "work":
+        lab.clock.sleep((480 - 20) * 60 - 3)
+    session = lab.session(deadline=480, run_id="bounded-transfer")
+    observed = _receive_transfer(lab, session, elapsed_per_command=0.75)
+    _stage(session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest))
+    assert observed == [("prepare", 3.0), ("receive", 2.25), ("proof", 1.5)]
+    cutoff_values = [
+        words[words.index("--cutoff-epoch") + 1]
+        for command in lab.host.raw_commands
+        if "image_correction.vast_transfer_stage" in command
+        for words in [lab.host._words(command)]
+    ]
+    assert len(set(cutoff_values)) == 1
+
+
+@pytest.mark.parametrize("outcome", ["fresh", "late-proof", "expired-before-proof", "tightened"])
+def test_transfer_origin_proof_uses_bootstrap_python_and_the_original_cutoff(
+    lab: Lab, outcome: str
+) -> None:
+    manifest, _ = _transfer_pair(lab)
+    lab.raw["session"]["stage_timeout_seconds"] = 4
+    session = lab.session(run_id="fresh-stage")
+    observed = _receive_transfer(lab, session)
+    original = session.rt.execute
+    origin_calls: list[float] = []
+
+    def execute(
+        argv: Sequence[str], stdin: bytes | None, timeout: float
+    ) -> tuple[int, bytes, bytes]:
+        command = argv[-1]
+        if "session-start" in command and "--verify" in command:
+            words = lab.host._words(command)
+            if words[0] != "python3":
+                return 127, b"", b"the fresh host has no virtual environment"
+            origin_calls.append(timeout)
+            if outcome == "late-proof":
+                lab.clock.sleep(timeout)
+            if outcome == "tightened":
+                lab.host.staged_elapsed = (session.deadline_minutes - 20) * 60 - 1
+            if outcome == "fresh":
+                lab.clock.sleep(2)
+        result = original(argv, stdin, timeout)
+        if outcome == "expired-before-proof" and "unpack_bundle.sh" in command:
+            lab.clock.sleep(4)
+        return result
+
+    session.rt.execute = execute
+    if outcome in {"late-proof", "expired-before-proof"}:
+        with pytest.raises(VastHostError, match="operation deadline"):
+            _stage(
+                session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest)
+            )
+        assert origin_calls == ([] if outcome == "expired-before-proof" else [4.0])
+        assert not observed
+        assert not (session.evidence_dir / "stage-ledger.json").exists()
+        return
+    _stage(session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest))
+    assert origin_calls == [4.0]
+    assert observed == [
+        (action, 1.0 if outcome == "tightened" else 2.0)
+        for action in ("prepare", "receive", "proof")
+    ]
+
+
+def test_registered_transfer_does_not_restart_the_snapshot_clock(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest, _ = _transfer_pair(lab)
+    lab.raw["session"]["stage_timeout_seconds"] = 4
+    session = lab.session(run_id="snapshot-clock")
+    observed = _receive_transfer(lab, session, elapsed_per_command=0.5)
+    original = transfer.verified_snapshot
+
+    @contextlib.contextmanager
+    def elapsed_snapshot(*args: Any, **kwargs: Any) -> Iterator[transfer.TransferSnapshot]:
+        with original(*args, **kwargs) as snapshot:
+            lab.clock.sleep(1)
+            yield snapshot
+
+    monkeypatch.setattr(transfer, "verified_snapshot", elapsed_snapshot)
+    _stage(session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest))
+    assert observed == [("prepare", 3.0), ("receive", 2.5), ("proof", 2.0)]
+
+
+def test_late_snapshot_cleanup_prevents_durable_local_acceptance(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest, _ = _transfer_pair(lab)
+    session = lab.session(run_id="late-snapshot")
+    observed = _receive_transfer(lab, session)
+    original = transfer.verified_snapshot
+
+    @contextlib.contextmanager
+    def elapsed_cleanup(*args: Any, **kwargs: Any) -> Iterator[transfer.TransferSnapshot]:
+        with original(*args, **kwargs) as snapshot:
+            yield snapshot
+        lab.clock.sleep(session.profile.session.stage_timeout_seconds)
+
+    monkeypatch.setattr(transfer, "verified_snapshot", elapsed_cleanup)
+    with pytest.raises(VastHostError):
+        _stage(session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest))
+    assert [action for action, _ in observed] == ["prepare", "receive", "proof"]
+    assert not (session.evidence_dir / "stage-ledger.json").exists()
+    assert not session._local_transfer_approval_path().exists()
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_unapproved_or_changed_evidence_listing_does_not_skip_the_archive(
+    lab: Lab, approved: bool
+) -> None:
+    manifest, archive = _transfer_pair(lab)
+    lab.raw["session"]["max_pull_file_bytes"] = 1024
+    session = lab.session(run_id="untrusted-evidence")
+    _receive_transfer(lab, session)
+    if approved:
+        _stage(session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest))
+    else:
+        session.connect()
+    destination = "runs/registered-transfer"
+    lab.host.remote_files = {
+        f"{destination}/{TRANSFER_ARCHIVE}": archive[:-1] if approved else archive,
+        f"{destination}/{TRANSFER_MANIFEST}": manifest,
+        "runs/runtime-result.json": b"preserve the report",
+    }
+    with pytest.raises(
+        VastHostError, match=r"too large|differs from the approved transfer receipt"
+    ):
+        session.pull_evidence()
+    assert not (session.evidence_dir / "remote" / "runtime-result.json").exists()
+    session.remote_dirty = True
+    session.teardown()
+    assert not session.pull_ok
+    assert "runs/runtime-result.json" in lab.host.remote_files
+
+
+@pytest.mark.parametrize("local_change", ["missing", "different-host", "different-manifest"])
+def test_remote_receipt_alone_cannot_authorize_evidence_exclusion(
+    lab: Lab, local_change: str
+) -> None:
+    manifest, archive = _transfer_pair(lab)
+    session = lab.session(run_id="local-approval")
+    _receive_transfer(lab, session)
+    _stage(session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest))
+    path = session._local_transfer_approval_path()
+    if local_change == "missing":
+        path.unlink()
+    else:
+        record = json.loads(path.read_bytes())
+        if local_change == "different-host":
+            record["host_key_fingerprint"] = "different key"
+        else:
+            record["receipt"]["manifest_sha256"] = "0" * 64
+        path.write_text(json.dumps(record), encoding="utf-8")
+    destination = "runs/registered-transfer"
+    lab.host.remote_files = {
+        f"{destination}/{TRANSFER_ARCHIVE}": archive,
+        f"{destination}/{TRANSFER_MANIFEST}": manifest,
+        "runs/runtime-result.json": b"preserve the report",
+    }
+    with pytest.raises(VastHostError, match="lacks the matching local approval"):
+        session.pull_evidence()
+    assert not (session.evidence_dir / "remote" / "runtime-result.json").exists()
+
+
+def test_existing_local_approval_is_never_replaced(lab: Lab) -> None:
+    manifest, _ = _transfer_pair(lab)
+    session = lab.session(run_id="conflicting-approval", fingerprint=lab.host.host_key.fingerprint)
+    expected = lab.root / session.profile.session.evidence_dir
+    pinned = hashlib.sha256(lab.host.host_key.fingerprint.encode("ascii")).hexdigest()
+    approval = expected / f"transfer-approval-{RENTAL_EPOCH}-{pinned}.json"
+    approval.parent.mkdir(parents=True)
+    approval.write_bytes(b"prior approval")
+    _receive_transfer(lab, session)
+    with pytest.raises(VastHostError, match="local transfer evidence"):
+        _stage(session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest))
+    assert approval.read_bytes() == b"prior approval"
+    assert not (session.evidence_dir / "stage-ledger.json").exists()
+
+
+@pytest.mark.parametrize("boundary", ["ledger", "local-approval"])
+def test_interrupted_local_evidence_link_rolls_back_both_owned_files(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    manifest, _ = _transfer_pair(lab)
+    session = lab.session(run_id="interrupted-local")
+    _receive_transfer(lab, session)
+    original = os.link
+
+    def link(source: Path, dest: Path, **kwargs: Any) -> None:
+        original(source, dest, **kwargs)
+        matches = (
+            dest.name == "stage-ledger.json"
+            if boundary == "ledger"
+            else (dest.name.startswith("transfer-approval-"))
+        )
+        if dest.is_relative_to(lab.root) and matches:
+            raise KeyboardInterrupt("synthetic local interruption")
+
+    monkeypatch.setattr(transfer.os, "link", link)
+    with pytest.raises(KeyboardInterrupt, match="synthetic local interruption"):
+        _stage(session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest))
+    assert not (session.evidence_dir / "stage-ledger.json").exists()
+    assert not session._local_transfer_approval_path().exists()
+
+
+def test_local_approval_read_cannot_finish_after_evidence_cutoff(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest, archive = _transfer_pair(lab)
+    session = lab.session(run_id="late-local-approval")
+    _receive_transfer(lab, session)
+    _stage(session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest))
+    destination = "runs/registered-transfer"
+    lab.host.remote_files = {
+        f"{destination}/{TRANSFER_ARCHIVE}": archive,
+        f"{destination}/{TRANSFER_MANIFEST}": manifest,
+    }
+    approval_path = session._local_transfer_approval_path()
+    original = transfer._bounded_file
+
+    def elapsed_read(path: Path, limit: int) -> bytes:
+        result = original(path, limit)
+        if path == approval_path:
+            lab.clock.sleep(session._phase_deadline_at() - session.rt.monotonic())
+        return result
+
+    monkeypatch.setattr(transfer, "_bounded_file", elapsed_read)
+    with pytest.raises(VastHostError):
+        session.pull_evidence()
+    assert not session.pull_ok
+
+
+def test_evidence_transfer_proof_honors_the_configured_ssh_limit(lab: Lab) -> None:
+    manifest, archive = _transfer_pair(lab)
+    lab.raw["ssh"]["remote_command_timeout_seconds"] = 7
+    session = lab.session(run_id="proof-timeout")
+    observed = _receive_transfer(lab, session)
+    _stage(session, _bundle(lab), transfer_dir=SOURCE, transfer_manifest_sha256=sha(manifest))
+    destination = "runs/registered-transfer"
+    lab.host.remote_files = {
+        f"{destination}/{TRANSFER_ARCHIVE}": archive,
+        f"{destination}/{TRANSFER_MANIFEST}": manifest,
+    }
+    assert session.pull_evidence() == 0
+    assert observed[-1] == ("proof", 7.0)
+
+
+@pytest.mark.parametrize(
+    "section, field",
+    [
+        ("session", "max_pull_files"),
+        ("session", "max_pull_file_bytes"),
+        ("session", "stage_timeout_seconds"),
+        ("ssh", "remote_command_timeout_seconds"),
+    ],
+)
+def test_transfer_reused_profile_bounds_refuse_zero(lab: Lab, section: str, field: str) -> None:
+    lab.raw[section][field] = 0
+    with pytest.raises(VastHostError, match=field):
+        vr.parse_remote_profile(lab.raw)
+
+
 def test_sec_01_the_hf_token_travels_on_stdin_only_and_is_never_logged(lab: Lab) -> None:
     bundle = _bundle(lab)
     (lab.root / ".secrets" / "huggingface.token").write_text(HF_TOKEN + "\n", encoding="utf-8")
@@ -2425,6 +2969,33 @@ def test_default_executor_passes_stdin_scrubs_credentials_and_bounds_time(
         vs.default_executor(["definitely-not-a-real-program-xyz"], None, 5)
 
 
+def test_default_stream_executor_uses_file_stdin_and_an_owned_bounded_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "owned-dummy-value")
+    payload = tmp_path / "synthetic.bin"
+    payload.write_bytes(b"synthetic streams\x00\xff")
+    program = (
+        "import os,sys;"
+        "assert sys.stdin.buffer.read()==b'synthetic streams\\x00\\xff';"
+        "assert 'ANTHROPIC_API_KEY' not in os.environ"
+    )
+    with payload.open("rb") as source:
+        assert vs.default_stream_executor([sys.executable, "-B", "-c", program], source, 30) == 0
+    with (
+        payload.open("rb") as source,
+        pytest.raises(vr.VastRemoteError, match="timed out"),
+    ):
+        vs.default_stream_executor(
+            [sys.executable, "-B", "-c", "import time; time.sleep(30)"], source, 0.5
+        )
+    with (
+        payload.open("rb") as source,
+        pytest.raises(vr.VastRemoteError, match="could not be started"),
+    ):
+        vs.default_stream_executor(["definitely-not-a-real-program-xyz"], source, 5)
+
+
 def test_default_popen_logs_to_the_given_file_and_reports_a_missing_program(tmp_path: Path) -> None:
     log = tmp_path / "sub" / "child.log"
     proc = vs.default_popen([sys.executable, "-c", "print('hello')"], log, vs.local_env())
@@ -2581,6 +3152,56 @@ def test_cli_run_and_stage_need_confirm_live_and_a_mandatory_deadline(
     assert "pass --confirm-live" in capsys.readouterr().err
 
 
+def test_cli_stage_passes_explicit_transfer_approval_to_the_session(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest, _ = _transfer_pair(lab)
+    (lab.root / "configs/vast/l40s-remote.json").write_text(json.dumps(lab.raw), encoding="utf-8")
+    approved = sha(manifest)
+    calls: list[dict[str, Any]] = []
+
+    def record_stage(session: vs.VastSession, **arguments: Any) -> None:
+        assert session._rental_start_epoch == RENTAL_EPOCH
+        calls.append(arguments)
+
+    # Replace the action completely before passing the confirmation flag.
+    monkeypatch.setattr(vs.VastSession, "stage", record_stage)
+    args = [
+        "stage",
+        "--project-root",
+        str(lab.root),
+        "--host",
+        HOST,
+        "--port",
+        "22",
+        "--user",
+        "root",
+        "--identity-file",
+        ".secrets/vast-ssh-key",
+        "--host-key-fingerprint",
+        lab.host.host_key.fingerprint,
+        "--bundle",
+        _bundle(lab),
+        "--branch",
+        "r3-vast-b",
+        "--expect-commit",
+        COMMIT,
+        "--rental-start-epoch",
+        RENTAL_EPOCH,
+        "--transfer-dir",
+        SOURCE,
+        "--transfer-manifest-sha256",
+        approved,
+    ]
+    assert vs.main(args) == 2
+    assert not calls
+    assert vs.main([*args, "--confirm-live"]) == 0
+    assert len(calls) == 1
+    assert calls[0]["transfer_dir"] == SOURCE
+    assert calls[0]["transfer_manifest_sha256"] == approved
+    assert not lab.host.events
+
+
 @pytest.mark.parametrize(
     "override, message",
     [
@@ -2659,6 +3280,12 @@ def test_the_rendered_profile_is_accepted_by_the_runtime_settings_loader(
 
 def _connect_error(lab: Lab, result: vs.SessionResult) -> str:
     return str(lab.report(result)["connect_error"])
+
+
+def test_fake_host_environment_does_not_clear_native_settings(lab: Lab) -> None:
+    with mock.patch.object(os, "unsetenv", side_effect=AssertionError("unexpected unsetenv")):
+        code, _ = lab.host._real_foreign_credentials(["--project-root", "."])
+    assert code == 0
 
 
 def test_f1_the_real_credential_check_accepts_a_cloned_host_with_its_tracked_placeholder(
