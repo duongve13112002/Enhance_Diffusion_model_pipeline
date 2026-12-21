@@ -318,6 +318,7 @@ class ScriptedStages:
             now=NOW,
             horizon=NOW,
             generator_max_reference_images=generator_max_reference_images,
+            receiver="editor" if context.submission.input_image is not None else "generator",
             cloud_route=False,
             cancelled=context.cancelled,
             picks=() if plan.concept_selection is None else plan.concept_selection.route_a_picks(),

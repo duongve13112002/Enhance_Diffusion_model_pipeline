@@ -5293,7 +5293,7 @@
       ["src/image_correction/generation_reference_verification.py::VerificationStatus",1,167,3,"d68ce5ed5a9ba8f0a5487a242f2de40d6b6f2c02b16f0406944d771e666dbf42","unchanged",1182],
       ["src/image_correction/generation_reference_verification.py::_UNTRUSTED_NO_REFILL_VERDICTS",1,161,1,"5dd4f2d9b55ae2fb2db81b5a504a728ff940da1b5649514393625733ad6121b3","unchanged",1182],
       ["src/image_correction/generation_reference_verification.py::__all__",1,1322,7,"faa4e11e509af76f9d34c069f1e5fd67ff7a5caa0f4c8c9537529a99a5d86c8a","unchanged",989],
-      ["src/image_correction/generation_references.py::AllocationOutcome",1,88,1,"d97c70ed49b5f86fae88a2abe4f35a4689df238438118a6676e46721924f209d","unchanged",1182],
+      ["src/image_correction/generation_references.py::AllocationOutcome",1,88,1,"de001c2035523eea2cf2d7be5f2b9d5654e98f4cc5fa10f3f21a816dcf137895","unchanged",1182],
       ["src/image_correction/generation_references.py::EnhancedKeywordsSource",1,81,1,"389e67149d4083174833ca6071fcffb3cad1597fb980901222a1c10bc5a86e69","unchanged",1182],
       ["src/image_correction/generation_references.py::GenerationKeywordSource",1,80,1,"7990a8079aa2b3f676955b08e8ef39088c18ed6e51998dbaab4475daacabe21e","unchanged",1182]
     ]},
@@ -7244,7 +7244,7 @@
       ["tests/unit/test_generation_reference_send.py::PARTIAL_OVERLAYS",1,96,3,"d872f1b185658cb57f6a2bd8cb2a26ef00650fc173e4332bd7ec0e9f71a75b68","unchanged",3108],
       ["tests/unit/test_generation_reference_trim.py::DIGEST",1,52,1,"e68a334d89268209760e30d478779658185946907c1b566952d05d3e2b3ab365","unchanged",2068],
       ["tests/unit/test_generation_reference_trim.py::OTHER",1,53,1,"c166fe5750c13f393a704d7880ffeee42c675fae9573dfd2488e8b465847d58d","unchanged",2069],
-      ["tests/unit/test_generation_reference_trim.py::_outcomes",1,98,1,"8e1ccbaeaacaba4911584cdb3a155a49fdf0f8591bb5d96ca16925c7093b84b2","unchanged",2070],
+      ["tests/unit/test_generation_reference_trim.py::_outcomes",1,98,1,"4c89b3f69c94b24a038c482cd2da2492f971de515663cf7f939785d457b92956","unchanged",2070],
       ["tests/unit/test_generation_reference_verification.py::FAILURES",1,317,15,"ff08ef0ea872a188b08b4ef53e3a47ab8e62b5db12a6f8a3afb9ba4d866b70b2","unchanged",2071],
       ["tests/unit/test_generation_reference_verification.py::KEEP_ALL",1,68,2,"f9b9f1f1471ae2307f3d3881ba166378ed1789ef3935d91e8a54377419904494","unchanged",2072],
       ["tests/unit/test_generation_reference_verification.py::_IDS",1,810,1,"ceee9e8f74ca737939e1c7d0ebd5d075307a68a3a6e86aa775a9f76ceaf3c277","unchanged",2073],

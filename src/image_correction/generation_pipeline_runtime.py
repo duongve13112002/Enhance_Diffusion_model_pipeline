@@ -62,6 +62,7 @@ from image_correction.claude_call_ledger import (
 from image_correction.claude_settings import CLAUDE_MODEL_MEMORY_ROLE
 from image_correction.concept_pool_client import KnowledgeConceptPoolClient
 from image_correction.config import (
+    _REFERENCE_DECODE_PIXELS_LIMIT,
     GenerationPipelineSettings,
     GenerationReferenceSendSettings,
     RequirementPlannerSettings,
@@ -511,7 +512,7 @@ def _edit_comparisons(
     context: StageContext,
     ledger: RequirementLedger,
     candidates: tuple[GenerationCandidate, ...],
-    max_image_pixels: int,
+    max_image_pixels: int | None,
     *,
     verifier_provider_id: str | None = None,
 ) -> tuple[VerificationReference, ...]:
@@ -551,6 +552,8 @@ def _edit_comparisons(
     targets = comparison_targets(ledger)
     if not targets:
         return ()
+    if type(max_image_pixels) is not int or max_image_pixels < 1:
+        raise StageFailureError("edit_comparison_binding_mismatch")
     result = []
     for item, sample in zip(declared, samples, strict=True):
         if (
@@ -607,6 +610,7 @@ class ProductionGenerationStages:
         reference_admission: Callable[..., str | None] | None = None,
         count_gate: GenerationCountGate | None = None,
         merged: MergedGenerationStep | None = None,
+        merged_edit_target: MergedTarget | None = None,
         verifier_source: GenerationVerifierSource | None = None,
         concept_stage: ConceptSelectionStage | None = None,
         model_memory: ModelMemoryStage | None = None,
@@ -651,6 +655,7 @@ class ProductionGenerationStages:
         self._concept_records: dict[str, ConceptSelectionJobRecord] = {}
         # R3-MERGED-VLM: the merged call replaces the planner call and the enhancer rewrite.
         self._merged = merged
+        self._merged_edit_target = merged_edit_target
         # R-256: the configured count route; absent fails closed (no COUNT row attests).
         self._count_gate = count_gate
         self._resume_job = resume_job
@@ -1375,14 +1380,20 @@ class ProductionGenerationStages:
 
         assert self._merged is not None
         submission = context.submission
-        binding = self._binding(submission.generator_id)
+        if submission.input_image is not None:
+            target = self._merged_edit_target
+            if not isinstance(target, MergedTarget):
+                raise StageFailureError("merged_edit_target_unavailable")
+        else:
+            binding = self._binding(submission.generator_id)
+            target = MergedTarget(family=binding.family, max_prompt_tokens=binding.prompt_limit)
         # The same envelope every generation stage builds (a lone surrogate is a closed
         # ``ValueError`` here, before any model is touched).
         original = original_prompt_envelope(context.job_id, submission.prompt)
         merged = await self._merged.plan(
             job_id=context.job_id,
             original=original,
-            target=MergedTarget(family=binding.family, max_prompt_tokens=binding.prompt_limit),
+            target=target,
             allow_cloud=submission.allow_cloud,
             escalation_job_id=context.job_id,
             source_image=context.planning_source,
@@ -1465,7 +1476,8 @@ class ProductionGenerationStages:
             judge_record = dict(plan.keyword_judge_record)
         elif keyword_set.judge_candidates:
             keyword_set, judge_record = self._judge_trusted(context, keyword_set)
-        gemini = self._binding(context.submission.generator_id).gemini
+        edit_destination = context.submission.input_image is not None
+        gemini = None if edit_destination else self._binding(context.submission.generator_id).gemini
         # A pick is a concept verdict only beside the merged call that the binding needs: without
         # it no pick travels (the keyword keeps the cosine path) and the record says so.
         picks: tuple[RouteAPick, ...] = ()
@@ -1488,6 +1500,7 @@ class ProductionGenerationStages:
             now=now,
             horizon=horizon,
             generator_max_reference_images=generator_max_reference_images,
+            receiver="editor" if edit_destination else "generator",
             cloud_route=cloud_route,
             cancelled=context.cancelled,
             picks=picks,
@@ -2331,7 +2344,7 @@ class ProductionGenerationStages:
             context,
             plan.ledger,
             candidates,
-            self._settings.reference_send.max_decode_pixels,
+            context.edit_request_max_image_pixels,
             verifier_provider_id=None if record is None else record.provider_id,
         )
         acceptance = self._settings.acceptance
@@ -2741,6 +2754,7 @@ def build_production_stages(
         planner=requirement_runtime.planner,
         enhancer=enhancer,
         merged=merged_step,
+        merged_edit_target=getattr(requirement_runtime, "merged_edit_target", None),
         clients=clients,
         retrieval_client_factory=retrieval_client,
         verifier=verifier,
@@ -3302,21 +3316,23 @@ def _edit_source_envelope(resolved: ResolvedRuntimeSettings) -> EditSourceEnvelo
     )
     if geometry is None or listener is None:
         return None
-    pipeline = runtime.generation_pipeline
-    assert pipeline is not None
     refs = None
     family = None
     if binding is not None and binding.max_reference_images:
         family = FAMILY_QWEN_IMAGE if binding.model_variant == "qwen-image-2.1" else FAMILY_FLUX2
+        # A reference is still subject to the existing decode safety bound even when the
+        # selected editor has a larger raw limit. The generator profile cannot constrain it.
+        raw_reference_pixels = min(
+            binding.max_raw_reference_pixels or binding.max_input_pixels,
+            _REFERENCE_DECODE_PIXELS_LIMIT,
+        )
         refs = GenerationReferenceSendSettings(
-            max_pixels=binding.reference_max_pixels or listener.max_image_pixels,
+            max_pixels=binding.reference_max_pixels
+            or min(listener.max_image_pixels, binding.max_input_pixels, raw_reference_pixels),
             size_multiple=(
                 binding.source_size_multiple if binding.reference_max_pixels is not None else 1
             ),
-            max_decode_pixels=min(
-                pipeline.reference_send.max_decode_pixels,
-                binding.max_raw_reference_pixels or binding.max_input_pixels,
-            ),
+            max_decode_pixels=raw_reference_pixels,
             max_aspect_error=binding.reference_max_aspect_error,
             size_policy=(
                 "keep_first_size"
@@ -3333,6 +3349,19 @@ def _edit_source_envelope(resolved: ResolvedRuntimeSettings) -> EditSourceEnvelo
         reference_settings=refs,
         max_reference_images=0 if binding is None else binding.max_reference_images,
         max_total_reference_pixels=listener.max_total_reference_pixels,
+        host_max_image_pixels=correction.service.max_image_pixels,
+        host_max_image_bytes=correction.service.max_image_bytes,
+        host_max_request_bytes=correction.service.max_request_bytes,
+        editor_max_input_image_bytes=(
+            listener.max_image_bytes if binding is None else binding.max_input_image_bytes
+        ),
+        editor_max_total_input_bytes=(
+            listener.max_request_body_bytes if binding is None else binding.max_total_input_bytes
+        ),
+        corrected_max_image_pixels=max(
+            correction.technical_verification[route].max_image_pixels
+            for route in correction.candidate_policy.route_chain
+        ),
     )
 
 

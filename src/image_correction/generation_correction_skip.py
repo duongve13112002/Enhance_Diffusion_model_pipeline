@@ -48,6 +48,7 @@ CORRECTION_UNLIFTABLE_CAPS: Final = frozenset(
         "concept_unbound",
         "concept_binding_ambiguous",
         "generator_reference_limit",
+        "editor_reference_limit",
         "reference_binding_conflict",
         "reference_transfer_unsafe",
         "reference_subject_unresolved",

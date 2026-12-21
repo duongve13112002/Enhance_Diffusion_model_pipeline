@@ -1146,6 +1146,45 @@ def test_retrieval_passes_the_job_id_the_cancel_flag_and_never_a_cloud_route(
         )
 
 
+def test_direct_edit_retrieval_does_not_use_the_selected_hosted_generator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    from image_correction.generation_retrieval import GenerationRetrievalOutcome
+    from tests.unit.test_generation_batch_e1_pipeline import INPUT, image
+
+    hosted = GeminiGeneratorSettings.model_validate(gemini_generator_payload())
+    base = pipeline_settings()
+    built, _, _ = stages(
+        settings=base.model_copy(update={"generators": {**base.generators, "gemini": hosted}})
+    )
+    seen: dict[str, Any] = {}
+    outcome = GenerationRetrievalOutcome(
+        bundle=SimpleNamespace(references=()),  # type: ignore[arg-type]
+        images={},
+        service_bundle_bytes=None,
+    )
+
+    def retrieve(keyword_set: Any, **kwargs: Any) -> Any:
+        seen.update(kwargs)
+        return outcome
+
+    monkeypatch.setattr(runtime_module, "retrieve_generation_references", retrieve)
+    keywords = SimpleNamespace(
+        requested=(), keywords=(), excluded=(), admission=(), judge_candidates=()
+    )
+    plan = PlanOutcome(ledger_with_planner(), keywords, "qwen", "m")  # type: ignore[arg-type]
+    ordinary = context(generator="gemini")
+    direct = replace(ordinary, submission=replace(ordinary.submission, input_image=image(INPUT)))
+    built.retrieve(direct, plan, now=NOW, horizon=NOW, generator_max_reference_images=2)
+    assert seen["cloud_route"] is False and seen["receiver"] == "editor"
+    assert seen["generator_max_reference_images"] == 2
+    built.retrieve(ordinary, plan, now=NOW, horizon=NOW, generator_max_reference_images=0)
+    assert seen["cloud_route"] is True and seen["receiver"] == "generator"
+    assert seen["generator_max_reference_images"] == 0
+
+
 @pytest.mark.asyncio
 async def test_the_second_look_budget_is_per_job_across_accept_passes_and_dropped_on_release() -> (
     None

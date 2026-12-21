@@ -96,7 +96,13 @@ def test_nothing_dropped_is_an_empty_list_not_an_absent_field() -> None:
 
 
 _outcomes = st.sampled_from(
-    ["sent", "dropped_by_cap", "dropped_by_keyword_limit", "dropped_generator_reference_limit"]
+    [
+        "sent",
+        "dropped_by_cap",
+        "dropped_by_keyword_limit",
+        "dropped_generator_reference_limit",
+        "dropped_editor_reference_limit",
+    ]
 )
 
 

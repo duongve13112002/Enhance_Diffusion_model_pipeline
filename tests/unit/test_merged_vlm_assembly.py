@@ -106,6 +106,7 @@ def test_mode_on_assembles_without_a_raw_prompt_concept_client(project_tmp: Path
     runtime = _assemble(_on(_resolved(project_tmp)))
     try:
         assert isinstance(runtime.merged_service, MergedVlmService)
+        assert runtime.merged_edit_target is TARGET
         assert not hasattr(runtime, "merged_concept_source")
     finally:
         runtime.close()
@@ -137,6 +138,7 @@ def test_mode_off_builds_no_merged_service_even_when_a_source_is_supplied(
     runtime = _assemble(resolved)
 
     assert runtime.merged_service is None
+    assert runtime.merged_edit_target is None
     runtime.close()
 
 

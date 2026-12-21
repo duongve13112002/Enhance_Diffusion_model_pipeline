@@ -39,7 +39,7 @@ The [30-case run](../docs/note/R3-flux-ref-laptop.md#laptop-outcomes-at-ee10dc31
 |---|---|---|---|
 | PA-1 | P1 | `generation_pipeline_runtime._prepare_prompt` passes data to an optional role whose cloud policy may exceed the job grant. Reference OCR and candidate leak OCR can also lose the provenance of a reference before consumption. | Three synthetic tests reproduced a rewrite reservation and call with a denied job, an OCR reader invoked on a denied reference and an unwarranted pass after processing a sample with no matching grant. No external call was made. Check all seven affected boundaries against the selected roles. |
 | PA-2 | P2 | `generation_acceptance.check_image_candidate_leak` compares candidate OCR against the prompt and references without a supplied-canvas baseline. Text present in both the original and a style sample can be misattributed to copying. | Verify source preservation separately from introduced copies under R-262. Identical words alone cannot settle the origin of a second occurrence. |
-| PA-3 | P2 | On the typed `input_image` route, `GenerationPipelineService._resolve`, `_check_cloud_budget`, `_preflight_request_images` and retrieval consult generator-only limits. A supplied image becomes the candidate without a generator call. | Check the actual receiving editor, store and verifier constraints. This can explain an avoidable refusal. No attribution to a particular laptop case yet. |
+| PA-3 | P2 | On the typed `input_image` route, `GenerationPipelineService._resolve`, `_check_cloud_budget`, `_preflight_request_images` and retrieval consult generator-only limits. A supplied image becomes the candidate without a generator call. | Direct edits use their receiving services. Reviewed in 17 files. See the configuration audit below. No specific attribution to the two historical size refusals. |
 | PA-4 | P2 | The UI can use a raw success flag to continue to editing even if the accompanying label renders as unknown. The adapter and view then disagree on eligibility. | Apply the same stage outcome to source selection and display. Keep the delivered generation evidence and the verified-pass policy in R3_TEST_UI_TASK.md line 175. |
 | PA-5 | P3 | The generation, retrieval and configuration guides still described retired script and digit restrictions. | Updated the three guides from `generation_keyword_gate._refusal`, the config validator, `test_generation_keyword_scripts.py` and `test_generation_retrieval_config.py`. Existing controls cover numeric and mixed-script names and rejected retired keys. No new parser or model behavior. |
 
@@ -47,15 +47,27 @@ The [30-case run](../docs/note/R3-flux-ref-laptop.md#laptop-outcomes-at-ee10dc31
 
 The PM updated only `test_ui/runs.py` and `test_test_ui_app.py`. No new operational setting. The shared pass label, stored evidence and skip reason are protocol-bound. The malformed row examples are test-only. Keep path and digest checks on adoption. The Windows app suite passed 99 tests with one unavailable symlink skip. A separate explicit mypy check of the tests exposed a dynamically loaded driver's untyped return. The helper now asserts the expected result type. Its targeted test, scoped mypy and Ruff passed. All three isolated changes to the predicate were detected by the positive and contradictory-label tests. No UI service or generator ran live.
 
+### Direct edit admission
+
+The independent review confirmed 17 file hashes and found no blocking defect. The builder ran overlapping 472- and 490-pass CPU selections, caught eight mutations and passed 23 direct-edit and parser checks after a scanner naming conflict. Six retrieval fixtures failed on the tracked diagnostic profile. The [separate correction](STATUS.md) covers all six. Ruff and mypy passed. No live dispatch or quality result follows.
+
 ## Configuration audit
 
 | Value | Key | Validation | Profile | Tests | Class |
 |---|---|---|---|---|---|
-| None introduced by this audit | None | No runtime choice or deployment change | Existing tracked profiles | Source and document checks only. Implementation tests belong to each repair. | No retained runtime literal |
+| Direct request metadata | `generation_pipeline.generators`, count, geometry and seed | Validate explicit parameters and registry identity without scheduling generation | dev, FLUX overlay | `test_generation_direct_edit_receivers` unused hosted quota, seed and ordinary generation controls | configurable |
+| Receiving service | `correction.candidate_policy.route_chain`, editor services and configured merged target | Bind actual editor family and prompt capacity | FLUX and Qwen | `test_merged_vlm_generation_wiring` alternate budget, missing target | configurable |
+| Original and prepared image | `correction.service` image and byte limits, `request_images.edit_source_long_side`, editor input and total bytes | Apply each receiver’s bounds | dev, FLUX | Direct edit and comparison tests vary unused generator capacity, actual host and editor limits | configurable |
+| User and automatic samples | `generation_pipeline.correction.max_reference_images`, retrieval and editor geometry settings | Reserve user slots. Reject over-budget mandatory transfers | FLUX | Zero and two slots, allocation properties, incorrect destination and trim controls | configurable |
+| Reference decode ceiling | `_REFERENCE_DECODE_PIXELS_LIMIT` | Decompression-bomb defense, per config.py ruling | All | Existing profile validation and direct decode refusal | safety-bound |
+| Corrected verification | `correction.technical_verification` per route | Bound corrected decode and preserve individual technical checks | dev | Corrected OCR input at 1024 and 4096 pixels, absent comparison bound | configurable |
+| Active roles | `policy.allow_cloud`, admission, deadlines and existing role bindings | Enforce actual calls and spending | Existing profiles | Hosted generator refused for actual use, unused generator bypassed only on typed edit | configurable |
+| Allocation outcome | Editor and generator loss reasons | Distinct evidence and same coverage policy | Reference allocation | `test_generation_reference_trim`, `test_generation_references` | protocol-bound |
+| Models, device, precision, workers, inference, retry, cache, path and lifecycle | Existing profiles | No deployment or service change | Existing profiles | Config and runtime controls. Synthetic inputs only | configurable |
 
 ## Handoff
 
-- **Current status** Stable product review complete. PA-4 passed independent review, PA-5 guides corrected. PA-1 to PA-3 open. No rental readiness claim.
+- **Current status** Stable product review complete. PA-4 passed independent review, PA-5 guides corrected. PA-3 passed review. PA-1 and PA-2 open. No rental readiness claim.
 - **What was already done** PM reconciled 36 historical status rows, checked selected workflow records and traced the host transfer boundary.
 - **What the next agent must do** Confirm PA-1 to PA-3 repairs with separate controls for consent, source preservation and actual editor eligibility. Review later integration deltas.
 - **What must not be repeated** Historical paid windows, case-specific laptop changes or prior rejected cleanup.

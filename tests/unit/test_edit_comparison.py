@@ -32,6 +32,7 @@ from image_correction.requirement_ledger import RequirementLedger, planner_segme
 from image_correction.requirement_planner import PlannerImage
 from image_correction.user_supplied_references import UserSuppliedReference
 from tests.unit.generation_acceptance_doubles import ScriptedTransport
+from tests.unit.generation_pipeline_doubles import pipeline_settings
 from tests.unit.test_generation_pipeline_runtime import context, stages
 from tests.unit.test_observation_audit import _fielded_add_ledger
 
@@ -132,7 +133,11 @@ def _request(
         image_id="source", sha256=digest, media_type="image/png", width=96, height=64, data=original
     )
     return replace(
-        base, submission=submission, planning_source=prepared, user_references=samples
+        base,
+        submission=submission,
+        planning_source=prepared,
+        user_references=samples,
+        edit_request_max_image_pixels=96 * 64,
     ), candidate
 
 
@@ -247,6 +252,47 @@ def test_cloud_comparison_requires_explicit_grant_and_matching_source() -> None:
         _edit_comparisons(replace(ctx, planning_source=None), ledger, (candidate,), 96 * 64)
     with pytest.raises(StageFailureError, match="edit_comparison_binding_mismatch"):
         _edit_comparisons(replace(ctx, user_references=()), ledger, (candidate,), 96 * 64)
+
+
+@pytest.mark.asyncio
+async def test_edit_comparison_uses_the_admitted_host_decode_bound() -> None:
+    prompt, noun, change, left, *_ = PAIRS[0]
+    ledger = _ledger(prompt, noun, change)
+    context, candidate = _request(prompt, (left,))
+    configured = pipeline_settings()
+    send = configured.reference_send.model_copy(
+        update={"max_pixels": 4096, "max_decode_pixels": 4096}
+    )
+    configured = configured.model_copy(update={"reference_send": send})
+    transport = ScriptedTransport()
+    built, _, _ = stages(settings=configured, transport=transport)
+    plan = PlanOutcome(ledger, None, "claude", "planner-double")
+    result = await built.accept(
+        replace(context, edit_request_max_image_pixels=96 * 64),
+        plan,
+        candidates=(candidate,),
+        references=(),
+        cap_reasons=(),
+    )
+    assert result.best.verification is not None
+    assert len(transport.calls) == 1 and len(transport.calls[0].images) == 2
+    with pytest.raises(StageFailureError, match="edit_comparison_image_invalid"):
+        await built.accept(
+            replace(context, edit_request_max_image_pixels=96 * 64 - 1),
+            plan,
+            candidates=(candidate,),
+            references=(),
+            cap_reasons=(),
+        )
+    with pytest.raises(StageFailureError, match="edit_comparison_binding_mismatch"):
+        await built.accept(
+            replace(context, edit_request_max_image_pixels=None),
+            plan,
+            candidates=(candidate,),
+            references=(),
+            cap_reasons=(),
+        )
+    assert len(transport.calls) == 1
 
 
 @given(st.permutations(("teal", "pink", "gold")))

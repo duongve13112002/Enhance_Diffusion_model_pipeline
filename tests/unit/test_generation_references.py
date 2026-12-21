@@ -136,6 +136,36 @@ def test_the_generator_limit_below_the_configured_total_is_a_capped_shortfall() 
     assert by_record(equal)["k3a"] == "dropped_by_cap" and equal.cap_reasons == ()
 
 
+@given(cap=st.integers(0, 8), total=st.integers(1, 8))
+def test_editor_allocation_has_the_same_bound_and_names_the_actual_receiver(
+    cap: int, total: int
+) -> None:
+    specs, built = _four_keywords()
+    material = material_for(built, keywords_for(specs))
+    generation = allocate(material, total=total, generator=cap)
+    editing = allocate(material, total=total, generator=cap, receiver="editor")
+    assert editing.cap == generation.cap == min(total, cap)
+    assert editing.references == generation.references
+    assert len(editing.references) <= editing.cap
+    assert by_record(editing) == {
+        key: "dropped_editor_reference_limit"
+        if value == "dropped_generator_reference_limit"
+        else value
+        for key, value in by_record(generation).items()
+    }
+    assert set(editing.cap_reasons) == {
+        "editor_reference_limit" if reason == "generator_reference_limit" else reason
+        for reason in generation.cap_reasons
+    }
+
+
+def test_editor_allocation_cannot_claim_the_generator_cloud_destination() -> None:
+    specs, built = _four_keywords()
+    material = material_for(built, keywords_for(specs))
+    with pytest.raises(ValueError, match="invalid reference receiver"):
+        allocate(material, receiver="editor", cloud=True)
+
+
 def test_caller_enhanced_keywords_rank_after_every_original_keyword() -> None:
     specs = [
         ("req-1", "hat", [Ref("orig", raw=0.6)]),
@@ -850,6 +880,7 @@ def test_every_cap_reason_is_an_allowlisted_protocol_name() -> None:
         "cloud_references_forbidden",
         "reference_not_usable",
         "generator_reference_limit",
+        "editor_reference_limit",
         "retrieval_unavailable",
         "negation_scope_unproven",
         "query_unsupported",

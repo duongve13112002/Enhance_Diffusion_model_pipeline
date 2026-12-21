@@ -28,7 +28,7 @@ from image_correction.deliverable_label import (
     generation_label_for,
 )
 from image_correction.generation_jobs import ARTIFACT_KINDS, PURGED_KINDS, GenerationJobState
-from image_correction.generation_pipeline import PlanOutcome
+from image_correction.generation_pipeline import PlanOutcome, StageFailureError
 from image_correction.generation_pipeline_runtime import (
     MERGED_STATE_NOT_RESTORED,
     GeneratorClients,
@@ -46,7 +46,7 @@ from image_correction.merged_vlm_generation import (
     MergedGenerationStep,
 )
 from image_correction.merged_vlm_references import ConceptBinding, build_merged_evidence
-from image_correction.merged_vlm_service import MergedVlmService
+from image_correction.merged_vlm_service import MergedTarget, MergedVlmService
 from image_correction.prompt_enhancement import EnhancementResult
 from image_correction.requirement_ledger import LedgerStatus
 from image_correction.requirement_planner import PlannerBusyError
@@ -127,6 +127,7 @@ def merged_stages(
     enhancer: Any = None,
     planning: Any = None,
     service: MergedVlmService | None = None,
+    edit_target: MergedTarget | None = None,
     **updates: Any,
 ) -> tuple[ProductionGenerationStages, MergedGenerationStep]:
     if service is None:
@@ -151,11 +152,47 @@ def merged_stages(
         dino_factory=lambda: None,
         prompt_budgets=word_budget_factory(chosen),
         merged=step,
+        merged_edit_target=edit_target,
     )
     return built, step
 
 
 # ----------------------------------------------------------------------------- plan stage
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_edit_target", [True, False])
+async def test_merged_direct_edit_uses_the_qualified_editor_target(has_edit_target: bool) -> None:
+    from tests.unit.test_generation_batch_e1_pipeline import INPUT, image
+    from tests.unit.test_generation_input_edit_intent import planning_source
+
+    # The selected generator in this fixture is FLUX.2; the correction counter belongs
+    # to a different editor family with its own token budget.
+    edit_target = MergedTarget("qwen_image", 211)
+    transport = TransportDouble(default=oracle({}))
+    built, _ = merged_stages(transport, edit_target=edit_target if has_edit_target else None)
+    ordinary = context("entity:lamp")
+    direct = dataclasses.replace(
+        ordinary,
+        submission=dataclasses.replace(ordinary.submission, input_image=image(INPUT)),
+        planning_source=planning_source(),
+    )
+    if has_edit_target:
+        plan = await built.plan(direct)
+        assert plan.ledger.edit_job == "edit-v1"
+        request = transport.rendered[-1].request
+        assert request.mode == "edit"
+        assert (request.target_family, request.max_prompt_tokens) == (edit_target.family, 211)
+    else:
+        with pytest.raises(StageFailureError, match="merged_edit_target_unavailable"):
+            await built.plan(direct)
+        assert transport.attempts == []
+    generated_plan = await built.plan(ordinary)
+    assert generated_plan.ledger.edit_job is None
+    request = transport.rendered[-1].request
+    binding = built._binding(ordinary.submission.generator_id)
+    assert request.mode == "generate" and request.target_family == binding.family
+    assert request.max_prompt_tokens == binding.prompt_limit
 
 
 def test_the_merged_call_plans_the_job_and_the_planner_is_never_used() -> None:

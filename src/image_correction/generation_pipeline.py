@@ -992,6 +992,8 @@ class StageContext:
     # remain distinct ordered request material, subject to each receiving role's grant.
     planning_source: PlannerImage | None = field(default=None, repr=False)
     user_references: tuple[UserSuppliedReference, ...] = field(default=(), repr=False)
+    # The host's raw upload pixel bound, carried into the verifier's edit comparisons.
+    edit_request_max_image_pixels: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1012,6 +1014,17 @@ class GeneratorLimits:
     # ``qwen_image``): the orchestrator brings a reference to that family's bound before it is
     # sent (R3-GEN-REF-DOWNSCALE). None: references travel as they are (hosted generator).
     reference_family: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _EditReceivingLimits:
+    """Image limits for a typed source edit, independent of any generator selection."""
+
+    candidate_max_pixels: int
+    reference_limit: int
+    reference_max_pixels: int
+    request_image_max_pixels: int
+    corrected_max_pixels: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -1321,7 +1334,7 @@ class GenerationStages(Protocol):
         horizon: datetime,
         generator_max_reference_images: int,
     ) -> GenerationRetrievalOutcome:
-        """Blocking (a synchronous HTTP client); the orchestrator runs it in a thread."""
+        """Blocking retrieval; the legacy cap parameter names the job's actual receiver."""
         ...
 
     def verify_references(
@@ -2290,6 +2303,7 @@ class _Run:
     request_images: tuple[bytes, ...] = ()
     planning_source: PlannerImage | None = field(default=None, repr=False)
     user_references: tuple[UserSuppliedReference, ...] = field(default=(), repr=False)
+    edit_request_max_image_pixels: int | None = None
     reference_origins: tuple[Literal["user", "automatic", "reserve"], ...] = ()
     # The geometry decided from the first sent reference (None: the admitted one stays).
     output_geometry: OutputGeometry | None = None
@@ -2323,6 +2337,7 @@ class _Run:
             reference_ocr_cache=self.reference_ocr_cache,
             planning_source=self.planning_source,
             user_references=self.user_references,
+            edit_request_max_image_pixels=self.edit_request_max_image_pixels,
         )
 
     def _register_cloud_record(self, entry: dict[str, Any]) -> None:
@@ -2823,15 +2838,26 @@ class GenerationPipelineService:
             # n it may receive must already fit the seeds and the deadline here. An input-image
             # edit generates nothing, so it is never raised.
             n_bound = n if input_image is not None else pipeline.resolve_count_bound(submission.n)
-            calls = self._stages.plan_calls(generator_id, n_bound, submission.seed)
-            check_deadline_feasible(
-                generator, n_bound, len(calls), pipeline.deadlines.generation_seconds
-            )
-            # A hosted generator is cloud work: the request must opt in (policy.allow_cloud is
-            # the profile-level switch, this is the per-job one); refused before any job exists.
-            # Only an explicit true opts in: the profile default never buys a paid generator.
-            if generator.kind == "gemini" and submission.allow_cloud is not True:
-                raise GenerationPipelineError("cloud_not_allowed", 403)
+            if input_image is None:
+                calls = self._stages.plan_calls(generator_id, n_bound, submission.seed)
+                check_deadline_feasible(
+                    generator, n_bound, len(calls), pipeline.deadlines.generation_seconds
+                )
+                # Only explicit per-job consent buys a hosted generation call.
+                if generator.kind == "gemini" and submission.allow_cloud is not True:
+                    raise GenerationPipelineError("cloud_not_allowed", 403)
+            elif submission.seed is not None:
+                # An explicitly supplied seed still has to be compatible with the selected
+                # registry entry. It is request metadata, never an editor instruction.
+                if isinstance(generator, GeminiGeneratorSettings):
+                    raise GenerationError("seed_unsupported", 400)
+                assert generator.client is not None
+                request = generator.client.request
+                if (
+                    submission.seed < request.seed_minimum()
+                    or submission.seed + n_bound - 1 > request.max_seed
+                ):
+                    raise GenerationError("inference_setting_out_of_bounds", 400)
         except GenerationError as error:
             raise GenerationPipelineError(error.code, error.status, detail=error.detail) from None
         except GenerationPipelineError:
@@ -2899,6 +2925,48 @@ class GenerationPipelineService:
             if len(user_references) > limits.reference_limit:
                 raise GenerationPipelineError("user_references_over_limit")
 
+    def _edit_receiving_limits(self) -> _EditReceivingLimits:
+        """Use the configured correction receiver's image limits for a supplied canvas."""
+
+        correction = self._settings.correction
+        assert correction is not None and correction.mode == "after_generation"
+        envelope = self._edit_source_envelope
+        pipeline_decode_limit = self._settings.reference_send.max_decode_pixels
+        if envelope is None:
+            if self._require_edit_source_envelope:
+                raise StageFailureError("editor_envelope_unproven")
+            # Injected stages without a qualified receiver use the pipeline's explicit decode
+            # bound, never a generator capability. Production always requires the envelope.
+            return _EditReceivingLimits(
+                candidate_max_pixels=pipeline_decode_limit,
+                reference_limit=correction.max_reference_images,
+                reference_max_pixels=pipeline_decode_limit,
+                request_image_max_pixels=pipeline_decode_limit,
+                corrected_max_pixels=pipeline_decode_limit,
+            )
+        host_pixels = envelope.host_max_image_pixels
+        request_pixels = pipeline_decode_limit if host_pixels is None else host_pixels
+        source_pixels = envelope.geometry.max_pixels
+        if host_pixels is not None:
+            source_pixels = min(source_pixels, host_pixels)
+        reference_settings = envelope.reference_settings
+        reference_limit = (
+            min(correction.max_reference_images, envelope.max_reference_images)
+            if reference_settings is not None and envelope.reference_family is not None
+            else 0
+        )
+        return _EditReceivingLimits(
+            candidate_max_pixels=source_pixels,
+            reference_limit=reference_limit,
+            reference_max_pixels=(
+                reference_settings.max_decode_pixels
+                if reference_settings is not None
+                else request_pixels
+            ),
+            request_image_max_pixels=request_pixels,
+            corrected_max_pixels=envelope.corrected_max_image_pixels or source_pixels,
+        )
+
     async def _check_cloud_budget(self, resolved: ResolvedSubmission) -> None:
         """Refuse a NEW hosted job the remaining TOTAL call budget cannot cover (read-only).
 
@@ -2908,6 +2976,8 @@ class GenerationPipelineService:
         to that reservation instead of refusing.
         """
 
+        if resolved.input_image is not None:
+            return
         generator = self._settings.select_generator(resolved.generator_id)[1]
         if generator.kind != "gemini":
             return
@@ -4284,9 +4354,13 @@ class GenerationPipelineService:
         deadlines = settings.deadlines
         submission = run.submission
         stages = self._stages
-        limits = stages.limits(submission.generator_id)
-        run.record["generator_identity"] = dict(limits.identity)
-        run.record["generator_route"] = "cloud" if limits.cloud else "self_hosted"
+        generator_limits = (
+            stages.limits(submission.generator_id) if submission.input_image is None else None
+        )
+        limits = self._edit_receiving_limits() if generator_limits is None else generator_limits
+        if generator_limits is not None:
+            run.record["generator_identity"] = dict(generator_limits.identity)
+            run.record["generator_route"] = "cloud" if generator_limits.cloud else "self_hosted"
 
         entry = "planning" if resume is None else resume.entry
         plan: PlanOutcome
@@ -4319,7 +4393,7 @@ class GenerationPipelineService:
                 if not settings.dispatch_original_on_planner_schema_rejection or not error.evidence:
                     raise
                 run.record["failure_evidence"] = error.evidence
-                await self._generate_after_payload_rejection(run, limits)
+                await self._generate_after_payload_rejection(run, generator_limits)
             except StageFailureError as error:
                 if error.code != PLANNER_UNAVAILABLE:
                     raise
@@ -4327,7 +4401,7 @@ class GenerationPipelineService:
                     run.record["failure_evidence"] = error.evidence
                 if settings.likeness.block_named_persons:
                     raise StageReviewError(LIKENESS_UNVERIFIED_CODE) from None
-                await self._generate_without_planner(run, limits)
+                await self._generate_without_planner(run, generator_limits)
             context = run.context()
             if plan.ledger.enhanced_prompt_id is not None:
                 raise StageFailureError("ledger_binding_mismatch")
@@ -4384,13 +4458,10 @@ class GenerationPipelineService:
             elif settings.retrieval.mode == "off" or plan.keyword_set is None:
                 run.record["retrieval"] = {"status": "off"}
             else:
-                # The user's own references take places of the generator's limit first.
+                # The user's own references take places of the receiving route's limit first.
                 taken = len(submission.user_references or ())
-                retrieval_limits = replace(
-                    limits, reference_limit=max(0, limits.reference_limit - taken)
-                )
                 bundle, images = await self._retrieve_with_route_a(
-                    run, plan, retrieval_limits, context
+                    run, plan, max(0, limits.reference_limit - taken), context
                 )
 
         kb_references: tuple[GenerationReferenceRecord, ...] = (
@@ -4409,6 +4480,8 @@ class GenerationPipelineService:
         # Batch E1: an input image, or a reference used as the canvas (decision 352), is edited
         # instead of generating; the generator is not called and nothing is sent to it.
         edit_source = await self._edit_source(run, limits, kb_references, images, context)
+        if generator_limits is None and edit_source is None:
+            raise StageFailureError("planner_source_binding_mismatch")
         # Decision 351: the place label is a record annotation; it never changes a verdict.
         self._annotate_place_label(run, kb_references, context, plan)
         user_records: tuple[GenerationReferenceRecord, ...] = ()
@@ -4437,9 +4510,13 @@ class GenerationPipelineService:
                     send_images,
                     context,
                 )
-        elif references and limits.reference_family is not None:
+        elif (
+            references
+            and generator_limits is not None
+            and generator_limits.reference_family is not None
+        ):
             reference_plan = await self._plan_reference_send(
-                run, limits.reference_family, references, send_images, resume
+                run, generator_limits.reference_family, references, send_images, resume
             )
             references = reference_plan.records
             if reference_plan.dropped:
@@ -4576,9 +4653,13 @@ class GenerationPipelineService:
                 images,
                 plan.ledger,
                 max_image_pixels=(
-                    settings.reference_send.max_decode_pixels
-                    if edit_source is not None or reference_plan is not None
-                    else limits.reference_max_pixels
+                    limits.reference_max_pixels
+                    if generator_limits is None
+                    else (
+                        settings.reference_send.max_decode_pixels
+                        if edit_source is not None or reference_plan is not None
+                        else limits.reference_max_pixels
+                    )
                 ),
             )
             if unassignable:
@@ -4594,8 +4675,10 @@ class GenerationPipelineService:
                 *sent_records,
                 *(record for record in kb_references if record.roster_index in saw_indexes),
             )
-            max_extra_pixels = max(
-                limits.reference_max_pixels, settings.reference_send.max_decode_pixels
+            max_extra_pixels = (
+                limits.reference_max_pixels
+                if generator_limits is None
+                else max(limits.reference_max_pixels, settings.reference_send.max_decode_pixels)
             )
             extra_images: list[ImagePayload] = []
             seen_extra: set[str] = set()
@@ -4641,7 +4724,10 @@ class GenerationPipelineService:
         if entry != "verifying":
             await self._advance(run, GenerationJobState.GENERATING)
             if edit_source is None:
-                await self._generate(run, limits, prompt.generator_prompt, sent_images, resume)
+                assert generator_limits is not None
+                await self._generate(
+                    run, generator_limits, prompt.generator_prompt, sent_images, resume
+                )
             else:
                 await self._adopt_edit_source(run, limits, edit_source)
 
@@ -4819,31 +4905,55 @@ class GenerationPipelineService:
         }
         return rank_candidates(verdicts, identity_metric=result.identity_metric)
 
-    async def _plan_with_request_images(self, run: _Run, limits: GeneratorLimits) -> PlanOutcome:
+    async def _plan_with_request_images(
+        self, run: _Run, limits: GeneratorLimits | _EditReceivingLimits
+    ) -> PlanOutcome:
         if run.submission.request_images():
             await self._preflight_request_images(run, limits)
             # A CPU-side image preparation can yield while a cancellation is committed.
             await self._check_stage_admission(run)
         return await self._stages.plan(run.context())
 
-    async def _preflight_request_images(self, run: _Run, limits: GeneratorLimits) -> None:
+    async def _preflight_request_images(
+        self, run: _Run, limits: GeneratorLimits | _EditReceivingLimits
+    ) -> None:
         """Admit request-owned images before spending an avoidable planner call."""
         submission = run.submission
         if submission.input_image is not None:
-            if self._require_edit_source_envelope and self._edit_source_envelope is None:
-                raise StageFailureError("editor_envelope_unproven")
+            assert isinstance(limits, _EditReceivingLimits)
+            envelope = self._edit_source_envelope
+            if envelope is not None:
+                if envelope.host_max_image_bytes is not None and any(
+                    len(data) > envelope.host_max_image_bytes for data in run.request_images
+                ):
+                    raise StageFailureError("request_image_too_large")
+                if (
+                    envelope.host_max_request_bytes is not None
+                    and sum(len(data) for data in run.request_images)
+                    > envelope.host_max_request_bytes
+                ):
+                    raise StageFailureError("generation_request_too_large")
             try:
                 prepared = await run_non_abandonable_thread(
                     prepare_edit_source,
                     run.request_images[0],
                     submission.input_image,
                     self._settings.request_images,
-                    max_decode_pixels=self._settings.reference_send.max_decode_pixels,
+                    max_decode_pixels=limits.request_image_max_pixels,
                     max_pixels=limits.candidate_max_pixels,
-                    envelope=self._edit_source_envelope,
+                    envelope=envelope,
                 )
             except RequestImageError as error:
                 raise StageFailureError(error.code) from None
+            if envelope is not None and any(
+                cap is not None and len(prepared.data) > cap
+                for cap in (
+                    envelope.host_max_image_bytes,
+                    envelope.editor_max_input_image_bytes,
+                    envelope.editor_max_total_input_bytes,
+                )
+            ):
+                raise StageFailureError("edit_source_too_large")
             try:
                 header = read_encoded_image_header(
                     prepared.data, max_image_pixels=limits.candidate_max_pixels
@@ -4861,6 +4971,7 @@ class GenerationPipelineService:
             except ValueError:
                 raise StageFailureError("edit_source_invalid") from None
             run.record["edit_source"] = prepared.document
+            run.edit_request_max_image_pixels = limits.request_image_max_pixels
 
         if submission.user_references:
             records, images = self._user_references(run, ())
@@ -4883,7 +4994,7 @@ class GenerationPipelineService:
     async def _edit_source(
         self,
         run: _Run,
-        limits: GeneratorLimits,
+        limits: GeneratorLimits | _EditReceivingLimits,
         kb_references: tuple[GenerationReferenceRecord, ...],
         images: Mapping[str, bytes],
         context: StageContext,
@@ -5026,12 +5137,17 @@ class GenerationPipelineService:
         payloads = run.request_images[start : start + len(declared)]
         # Source indexes follow the retrieved ones, so the send plan's rows stay unique.
         first = max((item.roster_index for item in kb_references), default=0) + 1
+        max_decode_pixels = (
+            self._edit_receiving_limits().request_image_max_pixels
+            if submission.input_image is not None
+            else self._settings.reference_send.max_decode_pixels
+        )
         try:
             records = user_reference_records(
                 declared,
                 payloads,
                 first_source_index=first,
-                max_decode_pixels=self._settings.reference_send.max_decode_pixels,
+                max_decode_pixels=max_decode_pixels,
             )
         except RequestImageError as error:
             raise StageFailureError(error.code) from None
@@ -5051,12 +5167,17 @@ class GenerationPipelineService:
             return ()
         start = 0 if submission.input_image is None else 1
         payloads = run.request_images[start : start + len(declared)]
+        max_decode_pixels = (
+            self._edit_receiving_limits().request_image_max_pixels
+            if submission.input_image is not None
+            else self._settings.reference_send.max_decode_pixels
+        )
         try:
             records = user_reference_records(
                 declared,
                 payloads,
                 first_source_index=1,
-                max_decode_pixels=self._settings.reference_send.max_decode_pixels,
+                max_decode_pixels=max_decode_pixels,
             )
             return tuple(
                 UserSuppliedReference(
@@ -5169,6 +5290,16 @@ class GenerationPipelineService:
         family = envelope.reference_family
         if settings is None or family is None or len(records) > envelope.max_reference_images:
             raise StageFailureError("edit_reference_envelope_exceeded")
+        if run.submission.input_image is None:
+            # An optional retrieved canvas still admits its references through the generation
+            # retrieval profile before choosing to edit instead of generating.
+            settings = settings.model_copy(
+                update={
+                    "max_decode_pixels": min(
+                        settings.max_decode_pixels, self._settings.reference_send.max_decode_pixels
+                    )
+                }
+            )
         try:
             plan = await run_non_abandonable_thread(
                 plan_reference_send, records, images, settings, family=family
@@ -5185,11 +5316,25 @@ class GenerationPipelineService:
             envelope.max_total_reference_pixels
         ):
             raise StageFailureError("edit_reference_envelope_exceeded")
+        if run.submission.input_image is not None:
+            if envelope.editor_max_input_image_bytes is not None and any(
+                len(data) > envelope.editor_max_input_image_bytes for data in plan.payloads
+            ):
+                raise StageFailureError("edit_reference_envelope_exceeded")
+            source = run.planning_source
+            assert source is not None
+            if envelope.editor_max_total_input_bytes is not None and (
+                len(source.data) + sum(len(data) for data in plan.payloads)
+                > envelope.editor_max_total_input_bytes
+            ):
+                raise StageFailureError("edit_reference_envelope_exceeded")
         if run.submission.allow_cloud and plan.downscaled:
             raise StageFailureError("edit_reference_derivative_rights_unproven")
         return plan
 
-    async def _adopt_edit_source(self, run: _Run, limits: GeneratorLimits, flow: _EditFlow) -> None:
+    async def _adopt_edit_source(
+        self, run: _Run, limits: GeneratorLimits | _EditReceivingLimits, flow: _EditFlow
+    ) -> None:
         """The edit source is the job's one candidate (no seed, no generator call)."""
 
         try:
@@ -5336,7 +5481,7 @@ class GenerationPipelineService:
         run.output_geometry = plan.geometry
 
     async def _generate_after_payload_rejection(
-        self, run: _Run, limits: GeneratorLimits
+        self, run: _Run, limits: GeneratorLimits | None
     ) -> NoReturn:
         """Decision 1040: proceed only when the original text is independently admissible."""
 
@@ -5357,6 +5502,7 @@ class GenerationPipelineService:
         if request_images is not None and request_images.reference_as_canvas == "on":
             raise StageFailureError("reference_canvas_needs_planner")
 
+        assert limits is not None
         generator = self._settings.select_generator(submission.generator_id)[1]
         if limits.cloud and (
             not self._cloud_authorized or submission.requested.allow_cloud is not True
@@ -5388,7 +5534,7 @@ class GenerationPipelineService:
     async def _generate_without_planner(
         self,
         run: _Run,
-        limits: GeneratorLimits,
+        limits: GeneratorLimits | None,
         *,
         reason: str = PLANNER_UNAVAILABLE,
         one_call: GenerationCall | None = None,
@@ -5404,6 +5550,7 @@ class GenerationPipelineService:
             # Without a ledger the request's images cannot be edited, judged or described: a
             # plain text generation would silently drop what the user supplied.
             raise StageFailureError("request_images_need_planner")
+        assert limits is not None
         prompt = run.submission.prompt
         run.caps.add(reason)
         run.record["retrieval"] = {"status": "skipped", "reason": reason}
@@ -5426,7 +5573,7 @@ class GenerationPipelineService:
         self,
         run: _Run,
         plan: PlanOutcome,
-        limits: GeneratorLimits,
+        limits: GeneratorLimits | _EditReceivingLimits,
         prompt: str,
         sent_images: tuple[bytes, ...],
         items: tuple[GenerationReferenceItem, ...],
@@ -5454,6 +5601,7 @@ class GenerationPipelineService:
             # count verdict remain available to the correction stage's count repair.
             document["stopped"] = "adopted_edit_source"
             return result
+        assert isinstance(limits, GeneratorLimits)
         round_seconds = deadlines.generation_seconds + self._settings.verification_stage_seconds
         share_seconds = reseed.deadline_share * deadlines.job_seconds
         planned = stages.plan_calls(submission.generator_id, run.n, submission.seed)
@@ -5666,7 +5814,7 @@ class GenerationPipelineService:
         return prompt
 
     async def _retrieve_with_route_a(
-        self, run: _Run, plan: PlanOutcome, limits: GeneratorLimits, context: StageContext
+        self, run: _Run, plan: PlanOutcome, reference_limit: int, context: StageContext
     ) -> tuple[GenerationReferenceBundle | None, Mapping[str, bytes]]:
         """Retrieval, preceded by the experimental route-A pick when the profile carries it.
 
@@ -5677,11 +5825,11 @@ class GenerationPipelineService:
 
         selection = self._settings.retrieval.concept_selection
         if selection is None:
-            return await self._retrieve(run, plan, limits)
+            return await self._retrieve(run, plan, reference_limit)
         if plan.untrusted is not None and plan.keyword_judge_record is None:
             # A partial ledger needs its own independent affirmation before concept selection.
             run.record["concept_selection"] = {"status": "skipped", "reason": "ledger_untrusted"}
-            return await self._retrieve(run, plan, limits)
+            return await self._retrieve(run, plan, reference_limit)
         stage_code: str | None = None
         chosen: ConceptSelection | None
         try:
@@ -5705,7 +5853,7 @@ class GenerationPipelineService:
                 chosen = ConceptSelection({}, stage_failure=stage_code)
             if chosen is not None:
                 plan = replace(plan, concept_selection=chosen)
-            return await self._retrieve(run, plan, limits)
+            return await self._retrieve(run, plan, reference_limit)
         finally:
             document = self._stages.concept_selection_record(run.job_id)
             if document is not None or stage_code is not None:
@@ -5727,7 +5875,7 @@ class GenerationPipelineService:
                 }
 
     async def _retrieve(
-        self, run: _Run, plan: PlanOutcome, limits: GeneratorLimits
+        self, run: _Run, plan: PlanOutcome, reference_limit: int
     ) -> tuple[GenerationReferenceBundle | None, Mapping[str, bytes]]:
         """Retrieve in a worker thread. An unavailable service is text-only AND capped
         (R-229); an empty result is text-only and not capped; neither is a no-op."""
@@ -5752,7 +5900,7 @@ class GenerationPipelineService:
                         plan,
                         now=now,
                         horizon=horizon,
-                        generator_max_reference_images=limits.reference_limit,
+                        generator_max_reference_images=reference_limit,
                     ),
                 ),
                 heavy=False,
@@ -6717,7 +6865,11 @@ class GenerationPipelineService:
                 data, _media = await self._corrector.result_bytes(target_job_id, target_sha256)
             if hashlib.sha256(data).hexdigest() != target_sha256:
                 raise ValueError("corrected_bytes_mismatch")
-            limits = self._stages.limits(run.submission.generator_id)
+            max_candidate_pixels = (
+                self._edit_receiving_limits().corrected_max_pixels
+                if run.submission.input_image is not None
+                else self._stages.limits(run.submission.generator_id).candidate_max_pixels
+            )
             candidate_index = 0 if stored is None else stored.index
             candidate_seed = None if stored is None else stored.seed
             corr_candidate = candidate_payload(
@@ -6725,7 +6877,7 @@ class GenerationPipelineService:
                 candidate_seed,
                 data,
                 target_sha256,
-                max_image_pixels=limits.candidate_max_pixels,
+                max_image_pixels=max_candidate_pixels,
             )
             evidence = await check_image_candidate_leak(
                 candidate=corr_candidate,
@@ -7025,9 +7177,11 @@ class GenerationPipelineService:
             user_references = self._correction_user_references(run)
             header = read_encoded_image_header(
                 stored.data,
-                max_image_pixels=self._stages.limits(
-                    run.submission.generator_id
-                ).candidate_max_pixels,
+                max_image_pixels=(
+                    self._edit_receiving_limits().candidate_max_pixels
+                    if run.submission.input_image is not None
+                    else self._stages.limits(run.submission.generator_id).candidate_max_pixels
+                ),
             )
         except (GenerationJobStoreError, StageFailureError, ValueError):
             reason = "handoff_material_unavailable"

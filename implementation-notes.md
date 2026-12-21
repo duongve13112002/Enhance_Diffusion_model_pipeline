@@ -4,6 +4,8 @@
 
 [Report labels](tasks/R3_LABELS_1008D.md) are display-only. Changing locale preserves evidence identities. [L40S preparation](tasks/R3_L40S_READINESS.md) separates offline defects from missing user-approved sources and measurements. Prior live results stay frozen.
 
+[Direct canvas edits](docs/generation-pipeline.md#editing-a-supplied-canvas-with-samples-1038) use the receiving editor and verifier limits. Keep explicit request syntax and record the actual source of any reference capacity loss. Ordinary generation still uses its selected generator.
+
 Decision 924 applies at render and direct launch. Bind each selected listener to its effective resource source, including additions from comparison arms. Reject output ownership collisions before publication. [Checks and remaining measurement](tasks/R3_L40S_READINESS.md#configuration-audit-and-tests).
 
 Decision 835 adds a measurement-only Qwen4 arm. Both shards, projector and native launcher must verify before launch. Historical single-file identity stays unchanged. [Storage and setup](docs/model-storage.md) explain the lock-time custody rechecks and Windows rehash cost. Offline service checks cannot compile a missing binary.

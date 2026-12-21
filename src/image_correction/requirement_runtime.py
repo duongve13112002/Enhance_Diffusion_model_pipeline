@@ -167,6 +167,7 @@ class RequirementAuditRuntime:
     claude_call_ledger: ClaudeCallLedger | None = field(repr=False, default=None)
     # The merged intent service shares the configured planner-stage lease with generation.
     merged_service: MergedVlmService | None = field(repr=False, default=None)
+    merged_edit_target: MergedTarget | None = field(repr=False, default=None)
     # T-LANG-MODEL-FIRST: the operator paths' second reader (reviewed fork, relation envelope). It
     # leases the profile's configured VLM client, the same one the keyword negation judge leases;
     # None unless ``language_fields.reviewed_second_reader.mode`` is ``judge``.
@@ -915,6 +916,7 @@ def requirement_audit_runtime_from_settings(
         gemini_call_ledger=ledger,
         claude_call_ledger=claude_ledger,
         merged_service=merged_service,
+        merged_edit_target=merged_target if merged_service is not None else None,
         second_reader=second_reader,
         image_reader=image_reader,
         model_text_reader=model_text_reader,

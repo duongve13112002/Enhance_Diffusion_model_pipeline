@@ -89,6 +89,7 @@ AllocationOutcome = Literal[
     "sent",
     "dropped_by_cap",
     "dropped_generator_reference_limit",
+    "dropped_editor_reference_limit",
     "dropped_by_keyword_limit",
     "dropped_binding_conflict",
     "dropped_unsafe_transfer_text",
@@ -162,6 +163,7 @@ _TIER: Final[Mapping[str, int]] = MappingProxyType({"original": 0, "caller_enhan
 _CAP_REASON_BY_OUTCOME: Final[Mapping[str, str]] = MappingProxyType(
     {
         "dropped_generator_reference_limit": "generator_reference_limit",
+        "dropped_editor_reference_limit": "editor_reference_limit",
         "dropped_binding_conflict": "reference_binding_conflict",
         "dropped_unsafe_transfer_text": "reference_transfer_unsafe",
         "dropped_subject_unresolved": "reference_subject_unresolved",
@@ -1086,12 +1088,15 @@ def allocate_generation_references(
     per_keyword_max_references: int,
     cloud_route: bool,
     horizon: datetime,
+    receiver: Literal["generator", "editor"] = "generator",
     variants: VariantRequest | None = None,
     transfer_reader_policy: StoreReaderPolicy | None = None,
     refill_reserve_per_keyword: int = 0,
 ) -> GenerationAllocation:
-    """Allocate the frozen bundle to one generator (design 3.2 change 4).
+    """Allocate the frozen bundle to its receiving generator or editor.
 
+    ``generator_max_reference_images`` is the historical name of the receiving-route cap;
+    ``receiver`` identifies which capacity constrained this allocation.
     ``variants`` (decision 357) narrows each keyword's editor-usable entries to one variant
     before the tests below; ``None`` keeps the rank order untouched."""
 
@@ -1104,19 +1109,23 @@ def allocate_generation_references(
             raise ValueError(f"{name} must be an integer of at least {minimum}")
     if type(cloud_route) is not bool:
         raise TypeError("cloud_route must be a boolean")
+    if receiver not in ("generator", "editor") or (receiver == "editor" and cloud_route):
+        raise ValueError("invalid reference receiver or generator cloud destination")
     if type(refill_reserve_per_keyword) is not int or refill_reserve_per_keyword < 0:
         raise ValueError("refill reserve limit must be a nonnegative integer")
     if horizon.tzinfo is None or horizon.utcoffset() is None:
         raise ValueError("horizon must be timezone-aware")
     bundle = material.bundle
     cap = min(total_reference_limit, generator_max_reference_images)
-    # The binding limit names the reason: a generator limit below the configured total
+    # The binding limit names the reason: a receiver limit below the configured total
     # is a capability shortfall (capped), the configured total is a policy choice (not).
-    limit_reason: AllocationOutcome = (
-        "dropped_generator_reference_limit"
-        if generator_max_reference_images < total_reference_limit
-        else "dropped_by_cap"
-    )
+    limit_reason: AllocationOutcome = "dropped_by_cap"
+    if generator_max_reference_images < total_reference_limit:
+        limit_reason = (
+            "dropped_editor_reference_limit"
+            if receiver == "editor"
+            else "dropped_generator_reference_limit"
+        )
     resolutions: dict[str, Resolution] = {}
     by_requirement = {item.requirement_id: item for item in bundle.keywords}
     matched: list[GenerationKeyword] = []

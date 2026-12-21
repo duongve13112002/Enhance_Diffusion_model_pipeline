@@ -273,6 +273,7 @@ DROP_OUTCOMES: Final[Mapping[str, str]] = MappingProxyType(
         "dropped_variant_not_selected": DELIBERATE,
         "dropped_variant_ambiguous": LOSS,
         "dropped_generator_reference_limit": LOSS,
+        "dropped_editor_reference_limit": LOSS,
         "dropped_binding_conflict": LOSS,
         "dropped_unsafe_transfer_text": LOSS,
         "dropped_subject_unresolved": LOSS,

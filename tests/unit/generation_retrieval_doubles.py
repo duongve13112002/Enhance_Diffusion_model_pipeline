@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from image_correction.generation_references import (
     GenerationAllocation,
@@ -82,6 +82,7 @@ def allocate(
     generator: int = 8,
     per_keyword: int = 2,
     cloud: bool = False,
+    receiver: Literal["generator", "editor"] = "generator",
     horizon: datetime = NOW,
 ) -> GenerationAllocation:
     from tests.support.store_transfer import fixture_store_policy
@@ -92,6 +93,7 @@ def allocate(
         generator_max_reference_images=generator,
         per_keyword_max_references=per_keyword,
         cloud_route=cloud,
+        receiver=receiver,
         horizon=horizon,
         transfer_reader_policy=fixture_store_policy(),
     )

@@ -93,6 +93,26 @@ class EditSourceEnvelope:
     reference_settings: GenerationReferenceSendSettings | None = None
     max_reference_images: int = 0
     max_total_reference_pixels: int = 0
+    # The correction host bounds the original upload; the editor bounds what it receives.
+    # Optional only for injected stages without a production listener.
+    host_max_image_pixels: int | None = None
+    host_max_image_bytes: int | None = None
+    host_max_request_bytes: int | None = None
+    editor_max_input_image_bytes: int | None = None
+    editor_max_total_input_bytes: int | None = None
+    corrected_max_image_pixels: int | None = None
+
+    def __post_init__(self) -> None:
+        bounds = (
+            self.host_max_image_pixels,
+            self.host_max_image_bytes,
+            self.host_max_request_bytes,
+            self.editor_max_input_image_bytes,
+            self.editor_max_total_input_bytes,
+            self.corrected_max_image_pixels,
+        )
+        if any(value is not None and (type(value) is not int or value < 1) for value in bounds):
+            raise ValueError("edit receiving image bounds must be positive integers")
 
     def fit(self, width: int, height: int, long_side: int, max_pixels: int) -> tuple[int, int]:
         """Find the largest admissible long edge and the closest short edge on its grid."""
