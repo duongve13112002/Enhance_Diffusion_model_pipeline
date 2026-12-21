@@ -214,6 +214,7 @@ def test_composes_frozen_measurement_example(arm: tuple[Path, measure.Profile]) 
     resolved = measure.resolve_settings(root, root, profile, row_count=len(frozen.rows))
     settings = resolved.settings
     assert settings.require_vision().required_quantization_bits == 3
+    assert settings.generation_pipeline is None
     assert settings.correction is None and settings.count_verification is None
     assert settings.verification.attesting_providers == ()
     assert settings.require_vision().resources.gpu_vram_budget_bytes == {0: 45_000_000_000}

@@ -1,0 +1,3 @@
+# Merge test history before 1041
+
+- Every merge into the R3 batch branch runs the broad delta set: `test_generation*`, `test_*config*`, `test_r1_local_routes`, `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_r3_gen_8gb_profile`, `test_wp12_service_profiles`, `test_json_depth`, `test_auto_reference_reader_inventory`, `test_verifier_select`, `test_image_generation`, `test_vlm_selection` and the touched modules' tests; full suite once at freeze ([history](archive/LESSONS_LEARNED-digest-to-20261015.md)); briefs list it verbatim; the PM runs it, plus model-gated tests in the root, after every merge, trial merges in a worktree (main-checkout `*.local.yaml` fail profile sweeps). Each new parse site adds a depth-inventory row.

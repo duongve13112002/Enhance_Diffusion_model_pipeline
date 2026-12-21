@@ -52,7 +52,11 @@ from image_correction.generation_registry import batch_measurement_binding
 from image_correction.vast_flow_profile import merge_overlay
 from tests.support.generation_output_size import BLOCK, CAP, TOLERANCE, block, local
 from tests.support.tracked_configs import tracked_configs
-from tests.support.tracked_profiles import C11_THIRD_WINDOW_OVERLAY, is_partial_overlay
+from tests.support.tracked_profiles import (
+    C11_THIRD_WINDOW_OVERLAY,
+    QWEN4_LMF691_OVERLAY,
+    is_partial_overlay,
+)
 from tests.unit.generation_pipeline_doubles import GENERATOR, pipeline_settings
 from tests.unit.test_gemini_generator import gemini_settings
 
@@ -622,4 +626,7 @@ def test_every_committed_profile_states_the_same_off_clamp_output_size(profile: 
 @pytest.mark.parametrize("profile", sorted(OVERLAYS))
 def test_the_overlays_name_no_output_size_so_the_run_439_pins_do_not_change(profile: str) -> None:
     section = _profiles_with_a_pipeline()[profile]["generation_pipeline"]
+    if profile == f"configs/overlays/{QWEN4_LMF691_OVERLAY}":
+        assert section is None
+        return
     assert "output_size" not in section and "reference_send" not in section

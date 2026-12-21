@@ -60,6 +60,8 @@ C11_LAPTOP_OVERLAY = "c11-haiku-laptop-gen.example.yaml"
 C11_SECOND_WINDOW_OVERLAY = "c11-haiku-laptop-2-gen.example.yaml"
 # Decision 798: generation verification selector merged over the existing laptop profile.
 C11_THIRD_WINDOW_OVERLAY = "c11-haiku-laptop-3-gen.example.yaml"
+# Decision 835: diagnostic fragment applied after the LMF691 overlay. Generation is disabled.
+QWEN4_LMF691_OVERLAY = "local-qwen4-lmf691.example.yaml"
 # Decision 712 (e29664d5): the edit twin, composed after demo-8gb-edit-flow.yaml; same shape (no
 # schema_version, never loaded alone).
 C11_EDIT_OVERLAY = "c11-haiku-laptop-edit.example.yaml"
@@ -102,6 +104,7 @@ def is_partial_overlay(path: str) -> bool:
                 C11_LAPTOP_OVERLAY,
                 C11_SECOND_WINDOW_OVERLAY,
                 C11_THIRD_WINDOW_OVERLAY,
+                QWEN4_LMF691_OVERLAY,
                 C11_EDIT_OVERLAY,
                 FLUX_REFERENCE_LAPTOP_OVERLAY,
                 SOURCE_MARKS_SHADOW_OVERLAY,

@@ -28,6 +28,7 @@ from image_correction.config import (
 )
 from tests.support.generation_polarity import with_edit_judge, with_generation_admission
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import QWEN4_LMF691_OVERLAY
 from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_auto_reference_config import _client, _references
 from tests.unit.test_generation_retrieval import (
@@ -955,6 +956,9 @@ def test_no_overlay_merged_onto_a_profile_with_retrieval_on_drops_the_untrusted_
     for path in overlays:
         merged = copy.deepcopy(base)
         merge_overlay(merged, yaml.safe_load(path.read_text(encoding="utf-8")))
+        if path.name == QWEN4_LMF691_OVERLAY:
+            assert merged["generation_pipeline"] is None
+            continue
         retrieval = merged["generation_pipeline"]["retrieval"]
         if retrieval["mode"] != "auto":
             continue

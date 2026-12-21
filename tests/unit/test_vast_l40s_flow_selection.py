@@ -467,7 +467,9 @@ def test_failed_later_render_preserves_generation_shared_services(
 def test_shared_profile_publishes_only_after_the_real_loader_accepts_it(project: Path) -> None:
     spec = vast_flow_profile.load_spec(project)
     # The shared fixture already published the listener used by roster checks.
-    doc = replace(spec.documents["dino-service"], output="configs/evaluation/first-dino.local.yaml")
+    service = spec.documents["dino-service"]
+    fresh_output = Path(service.output).with_name("first-dino.local.yaml")
+    doc = replace(service, output=fresh_output.as_posix())
     target = project / doc.output
     assert not target.exists()
     built = vast_flow_profile.build_document(project, doc, base_config=BASE_CONFIG)
