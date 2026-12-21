@@ -10,10 +10,8 @@
 # The embedding provider is the host's own embedding service (decision 364(3)): loopback, no TLS.
 # Decisions 262, 649: hosted Vast keeps every cloud credential on the local machine, so this profile
 # has no Claude block and no cloud policy; the decision-649 Claude Haiku window stays in the
-# local-machine overlay. The knowledge profile refuses a vlm section ("unrelated sections"), so it
-# cannot name a local reader identity: transfer_reader stays "off" here and index stamping is a
-# local-machine step. Consumer receipts under the hosted local reader therefore have no matching
-# service policy yet (PM decision pending: tasks/STATUS.md; docs/note/R3-vast-round-plan.md s11).
+# local-machine overlay. Decision 925 binds verification_reader_model_id at render from the
+# selected consumer's named backend. A standalone knowledge service only verifies receipts.
 policy:
   allow_cloud: false
   allow_pose_change: false
@@ -29,7 +27,7 @@ policy:
 knowledge:
   index:
     transfer_reader:
-      mode: "off"
+      mode: judge
       role: audit
       provider_id: local
       require_different_model: false

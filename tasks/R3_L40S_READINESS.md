@@ -21,7 +21,7 @@
 | Qualification | Check base, service and Images Edit report producers and their same-rental consumers. Count qualification is currently a separate 60-image diagnostic. It does not confer authority. Explicit attestation requires eligible verified evidence. A missing or failed result cannot pass. |
 | Actual flow composition | The PM merged each flow over the real generated L40S base and called `load_runtime_settings` in memory, before report binding. All three required flows, follow-ups and both optional editor profiles refused. Only count verification loaded. Generation has no listed language authority and second reader. Edit requests automatic references with a ledger-only judgement that cannot accept a listed authority under 706. A fixture with a stand-in authority does not qualify this deployment. |
 | Language qualification | `scripts/lmf691_negation.py plan --profile configs/evaluation/lmf691-negation-l40s.example.yaml` identifies the frozen 74 rows (156 wanted, 69 excluded), maximum 222 local calls. A 27B pass requires at least 90% entity accuracy, zero admitted exclusions and matching weight and projector hashes. It would not on its own approve edit references. The earlier 712 edit result missed its bar. No reader grant crosses model, cohort or ledger boundaries. |
-| Coverage | Verify hosted store authority, enabled OCR, likeness and reference routes independently. Decision 1040 does not give the local planner a Claude route. Labels passed [browser QA](R3_LABELS_1008D.md). |
+| Coverage | Hosted receipt verification passed synthetic checks. An approved real producer and matching index are pending. Check OCR, likeness and reference routes independently. Decision 1040 does not give the local planner a Claude route. Labels passed [browser QA](R3_LABELS_1008D.md). |
 | Second VLM | Decision 835 requests a separate labelled Qwen4-35B-A3B UD-IQ3_XXS arm. [Publisher metadata](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-IQ3_XXS) lists two parts. Recheck revision, digests, projector, supported launcher and schedule at acquisition. No weights acquired here. |
 
 ## Schedule sensitivity
@@ -120,6 +120,19 @@ PROOF focused Windows checks passed 29 initially, 26 after the cooperative cance
 ### Integrated Windows execution
 
 JOIN ran the merged flow, launcher, kit, host and selected real parser tests under the project limiter. The initial result was 549 passes, one failure, and three platform skips. MEASURE now prepares the normal DINO profile during fixture setup. The first-publication test assumed the same destination had never been written. The failing scratch contained the earlier 3,088-byte target. The test now uses a distinct test-owned destination, asserts absence before and after rejection, and retains the two successful publications. No runtime configuration changed. The isolated retest and two registry suites passed 22 tests. Across both invocations 571 passed and three were skipped (two Windows symlink cases and a Linux-only host case). The executor verified all 32 input hashes for each invocation.
+
+### Knowledge service (925)
+
+| Behavior | Validated setting | Validation | Example | Override and refusal | Class |
+|---|---|---|---|---|---|
+| Local receipt verification | `knowledge.index.verification_reader_model_id`, `transfer_reader`, service and cloud policy | Enabled standalone local judge requires exact ID and cloud disabled. | Hosted knowledge overlay plus named consumer | Different named ID, absent, malformed, disabled, cloud or conflicting settings | configurable |
+| Producer parity | Model text reader binding, role, independence, deadlines, envelope and calls | Compare full policy to the stored snapshot, batch and consumer | Generated profile and synthetic stamped index | Omitted legacy provider derived, contradiction and different policy refused | configurable |
+| Listener identity | Actual service config and active generation/edit URLs | Same selected address, port and scheme at publication and prelaunch | Literal path, alternate arm | Matched alternate port works. Stale files, port drift, mismatched TLS or wrong consumer refuse. | configurable |
+| Rebuild and authority | Verification-only declaration and existing receipt checks | No factory or transport, no new stamp or grant | Standalone service and rebuild driver | Disabled and unavailable cases remain distinct. Missing or tampered proof cannot certify a phrase. | safety-bound |
+
+STORE used the Windows test limiter. Initial regression and corrected fixture produced 715 passes. Two review returns covered provider derivation, listener paths and client addresses. Final renderer sweep and focused cases covered 262 distinct passes with one platform skip. Five, four and five targeted mutants were caught across three builds. Ruff, scoped mypy and independent redesign review passed. An IPv6 wildcard with mapped loopback is outside the supported launcher topology. The identity cannot prove network delivery or production index quality. See [setup](../docs/note/R3-vast-round-plan.md#11-store-transfer-reader-decision-649).
+
+PM joined the knowledge service and GPU admission changes by sharing the selected service rows, checking output ownership before writes, and retaining deferred plan publication. Both isolated DINO fixture calls now declare that no knowledge service is requested. The combined run verified 42 input hashes and passed 316 tests with one unavailable Windows symlink skip.
 
 ## Handoff
 

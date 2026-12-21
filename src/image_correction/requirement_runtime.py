@@ -1187,11 +1187,13 @@ def configured_store_transfer_policy(
     """Resolve expected store authority from the active profile without constructing a client."""
     from image_correction.reader_judges import configured_reader_identity
 
+    verification_model: str | None = None
     if index:
         knowledge = resolved.settings.knowledge
         if knowledge is None:
             return None
         block = knowledge.index.transfer_reader
+        verification_model = knowledge.index.verification_reader_model_id
         settings = _store_reader_settings(block)
         envelope = block.max_envelope_bytes
     else:
@@ -1202,10 +1204,14 @@ def configured_store_transfer_policy(
         envelope = planner.max_response_bytes
     if settings.mode != "judge":
         return None
-    identity = configured_reader_identity(
-        resolved,
-        settings,
-        backend_role=_store_transfer_backend_role(resolved) if index else "model_text_reader",
+    identity = (
+        ReaderIdentity(settings.provider_id, verification_model)
+        if verification_model is not None
+        else configured_reader_identity(
+            resolved,
+            settings,
+            backend_role=_store_transfer_backend_role(resolved) if index else "model_text_reader",
+        )
     )
     return ModelTextReader(settings, identity, None, envelope).store_policy(
         allow_cloud=resolved.settings.policy.allow_cloud is True
@@ -1216,6 +1222,8 @@ def configured_store_transfer_reader(resolved: ResolvedRuntimeSettings) -> Model
     knowledge = resolved.settings.knowledge
     if knowledge is None:
         raise ValueError("store_transfer_reader_missing")
+    if knowledge.index.verification_reader_model_id is not None:
+        raise ModelTextReadingError("store_transfer_reader_unavailable")
     block = knowledge.index.transfer_reader
     settings = _store_reader_settings(block)
     backend_role = _store_transfer_backend_role(resolved)

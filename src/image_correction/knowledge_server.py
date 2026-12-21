@@ -8,6 +8,7 @@ import ipaddress
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -189,7 +190,6 @@ def compose_curator_service(
     request-v3 ``concept_id`` against it; ``concept_pool_service`` replaces the service (tests).
     """
 
-    project_service_secret_loader(resolved)
     runtime = assemble_knowledge_runtime_settings(resolved)
     from image_correction.requirement_runtime import (
         configured_store_transfer_policy,
@@ -198,6 +198,18 @@ def compose_curator_service(
 
     api = runtime.api
     auto = runtime.auto_bundle
+    production_enabled = api.enable_index and api.enable_retrieval and api.enable_bundles
+    compose_production = production_enabled and production_service is None
+    transfer_reader_policy = (
+        configured_store_transfer_policy(resolved, index=True) if compose_production else None
+    )
+    knowledge = resolved.settings.knowledge
+    assert knowledge is not None
+    transfer_reader_factory = None
+    if transfer_reader_policy is not None and knowledge.index.verification_reader_model_id is None:
+        transfer_reader_factory = partial(configured_store_transfer_reader, resolved)
+
+    project_service_secret_loader(resolved)
     try:
         security = load_inbound_security(
             resolved.project_paths,
@@ -254,7 +266,6 @@ def compose_curator_service(
         runtime.blob_root,
         runtime.store_limits,
     )
-    production_enabled = api.enable_index and api.enable_retrieval and api.enable_bundles
     if reader_budget_transition is not None and (
         not production_enabled or production_service is not None
     ):
@@ -270,7 +281,7 @@ def compose_curator_service(
             max_entries=pool_block.binding_max_entries, ttl_seconds=pool_block.binding_ttl_seconds
         )
     )
-    if production_enabled and production_service is None:
+    if compose_production:
         if runtime.managed_embedding is not None:
             if managed_embedding_backend_factory is None:
                 raise KnowledgeRuntimeConfigurationError(IN_PROCESS_EMBEDDING_REFUSAL)
@@ -293,8 +304,8 @@ def compose_curator_service(
             embeddings=embeddings,
             curator_context=curator_context,
             pool_bindings=pool_bindings,
-            transfer_reader_policy=configured_store_transfer_policy(resolved, index=True),
-            transfer_reader_factory=lambda: configured_store_transfer_reader(resolved),
+            transfer_reader_policy=transfer_reader_policy,
+            transfer_reader_factory=transfer_reader_factory,
             reader_budget_transition=reader_budget_transition,
         )
         production_service = concrete

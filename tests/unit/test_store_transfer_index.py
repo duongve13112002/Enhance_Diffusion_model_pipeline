@@ -1,10 +1,13 @@
 """Real index/persistence lifecycle with labelled text/embedding doubles (R-261, R-255)."""
 
+import hashlib
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+from image_correction.config import RuntimeSettings, resolve_runtime_settings
 from image_correction.knowledge_contracts import canonical_json_bytes, knowledge_payload_sha256
 from image_correction.knowledge_index import (
     prepare_knowledge_index_build,
@@ -13,6 +16,7 @@ from image_correction.knowledge_index import (
 from image_correction.knowledge_production import ConcreteKnowledgeProductionService
 from image_correction.knowledge_runtime import KnowledgeRuntimeConfigurationError
 from image_correction.model_text_contract import verify_store_transfer
+from image_correction.requirement_runtime import configured_store_transfer_policy
 from tests.support.store_transfer import fixture_store_policy, labelled_store_reader
 from tests.unit.test_claude_window_escalation import ESCALATION_LIMITS, NAMED_755_ZERO, SOURCE
 from tests.unit.test_knowledge_index import (
@@ -24,6 +28,7 @@ from tests.unit.test_knowledge_index import (
     _store,
     _write,
 )
+from tests.unit.test_store_transfer_verification_only import verification_only_payload
 
 
 def test_index_stamps_exact_source_record_without_changing_payload(project_root, project_tmp):
@@ -179,17 +184,16 @@ async def test_interrupted_stamp_keeps_previous_active_store_and_reload_is_offli
     finally:
         await service.close()
 
-    # Loading uses policy identities/hashes only: this factory must never run.
-    def no_reader():
-        raise AssertionError("runtime/load model call")
-
+    verification_only = resolve_runtime_settings(
+        RuntimeSettings.model_validate(verification_only_payload()), project_tmp
+    )
+    expected = configured_store_transfer_policy(verification_only, index=True)
     restored = ConcreteKnowledgeProductionService(
         store=store,
         runtime=runtime,
         embeddings=_ProductionEmbedding(),
         now=lambda: NOW,
-        transfer_reader_policy=fixture_store_policy(),
-        transfer_reader_factory=no_reader,
+        transfer_reader_policy=expected,
     )
     assert restored._active.snapshot.descriptor.snapshot_id == prior
     await restored.close()
@@ -205,11 +209,29 @@ async def test_interrupted_stamp_keeps_previous_active_store_and_reload_is_offli
             runtime=runtime,
             embeddings=_ProductionEmbedding(),
             transfer_reader_policy=changed,
-            transfer_reader_factory=no_reader,
         )
     with pytest.raises(KnowledgeRuntimeConfigurationError, match="re-stamp"):
         ConcreteKnowledgeProductionService(
             store=store, runtime=runtime, embeddings=_ProductionEmbedding()
+        )
+
+    # Keep the snapshot-wide policy and manifest identity valid to exercise each batch's binding.
+    active_pointer = json.loads(pointer)
+    manifest_path = Path(active_pointer["manifest_path"])
+    manifest = json.loads(manifest_path.read_bytes())
+    batches = manifest["records"][0]["candidate"]["store_transfer_proof"]["batches"]
+    batches[0]["policy"]["reader_model_id"] = "different-model"
+    manifest_bytes = canonical_json_bytes(manifest)
+    manifest_path.write_bytes(manifest_bytes)
+    active_pointer["manifest_size_bytes"] = len(manifest_bytes)
+    active_pointer["manifest_sha256"] = hashlib.sha256(manifest_bytes).hexdigest()
+    service._paths.active_manifest.write_bytes(canonical_json_bytes(active_pointer))
+    with pytest.raises(KnowledgeRuntimeConfigurationError, match="re-stamp"):
+        ConcreteKnowledgeProductionService(
+            store=store,
+            runtime=runtime,
+            embeddings=_ProductionEmbedding(),
+            transfer_reader_policy=expected,
         )
 
 

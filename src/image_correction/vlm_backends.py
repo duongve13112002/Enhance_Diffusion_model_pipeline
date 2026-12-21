@@ -144,11 +144,15 @@ class VlmBackendCapabilities(SelectionModel):
         return self
 
 
+# Protocol grammar for model IDs in named backends and durable reader identity declarations.
+VLM_BACKEND_MODEL_ID_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9._/:-]{0,255}$"
+
+
 class VlmBackendDefinition(SelectionModel):
     """One named backend: a provider family, the exact model it serves and its connection."""
 
     provider: StrictStr
-    model_id: StrictStr = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._/:-]{0,255}$")
+    model_id: StrictStr = Field(pattern=VLM_BACKEND_MODEL_ID_PATTERN)
     # The ``vision`` connection or a ``vlm.connections`` entry; required for ``local``, ``null``
     # for the cloud families (stated explicitly, never defaulted).
     connection: StrictStr | None

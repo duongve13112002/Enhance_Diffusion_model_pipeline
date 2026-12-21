@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -1212,30 +1213,33 @@ def bind_evidence(
     return missing, unbound
 
 
-def _refuse_hosted_cloud(settings: Any) -> None:
+def _refuse_hosted_cloud(allow_cloud: object) -> None:
     """Decision 262: a rented host holds no cloud credential, so a hosted runtime or knowledge
     document that asks for the cloud policy is refused at render, not at launch."""
 
-    if settings.policy.allow_cloud is not False:
+    if allow_cloud is not False:
         raise ValueError(
             "a hosted Vast document requires policy.allow_cloud=false; "
             "provider credentials belong to the local orchestrator (decision 262)"
         )
 
 
-def _validate(root: Path, doc: DocumentSpec, output: str) -> None:
+def _validate(root: Path, doc: DocumentSpec, output: str) -> Any:
     """Load the written file with the real loader of its kind."""
 
     from .config import load_runtime_settings, load_service_settings
     from .paths import ProjectPaths
 
     if doc.kind == "runtime":
-        _refuse_hosted_cloud(load_runtime_settings(output, root).settings)
+        loaded = load_runtime_settings(output, root)
+        _refuse_hosted_cloud(loaded.settings.policy.allow_cloud)
+        return loaded
     elif doc.kind == "service":
         assert doc.service_kind is not None
         loaded = load_service_settings(output, root, doc.service_kind)  # type: ignore[arg-type]
         if doc.service_kind == "knowledge":
-            _refuse_hosted_cloud(loaded.settings)
+            _refuse_hosted_cloud(loaded.settings.policy.allow_cloud)
+        return loaded
     elif doc.kind == "client":
         from .generation_http_client import load_generation_http_client_settings
 
@@ -1244,6 +1248,7 @@ def _validate(root: Path, doc: DocumentSpec, output: str) -> None:
         from .gpu_preflight_profile import load_preflight_profile
 
         load_preflight_profile(ProjectPaths(root), output)
+    return None
 
 
 def write_document(root: Path, doc: DocumentSpec, built: Mapping[str, Any], output: str) -> None:
@@ -1584,14 +1589,275 @@ def derive_plan_variant(registered: Path, variant: PlanVariant) -> dict[str, Any
     return derived  # type: ignore[no-any-return]
 
 
-def render_services(ctx: RenderContext, names: Sequence[str]) -> dict[str, str]:
+def _build_flow_runtime(
+    ctx: RenderContext, flow: FlowSpec, arm: ArmSpec | None = None
+) -> dict[str, Any]:
+    return build_document(
+        ctx.root,
+        ctx.spec.documents[flow.config_doc],
+        base_config=ctx.base_config,
+        extra_overlays=(
+            *((arm.overlay,) if arm else ()),
+            *((FOLD_CHECK_OVERLAY,) if ctx.fold_check else ()),
+        ),
+    )
+
+
+def _project_store_reader(raw: Mapping[str, Any]) -> Any:
+    """Compile the same reader leaves as the runtime loader, without requiring run evidence."""
+    from .config import ImageReaderSettings, StoreTransferReaderSettings
+    from .model_text_reader import ModelTextReader
+    from .reader_judges import ReaderIdentity
+    from .vlm_backends import VlmBackendDefinition, VlmRoleBackendsSettings, compile_role_leaves
+    from .vlm_provider_ids import PROVIDER_LOCAL
+
+    try:
+        consumer = compile_role_leaves(raw)
+        _refuse_hosted_cloud(lookup(consumer, "policy.allow_cloud"))
+        planner = consumer.get("requirement_planner")
+        if planner is None:
+            return None
+        fields = planner["language_fields"]
+        reader = ImageReaderSettings.model_validate(fields["model_text_reader"])
+        if reader.mode == "off":
+            return None
+        bindings = VlmRoleBackendsSettings.model_validate(consumer["vlm_role_backends"])
+        backend = VlmBackendDefinition.model_validate(
+            consumer["vlm_backends"][bindings.model_text_reader]
+        )
+        if backend.provider != reader.provider_id:
+            raise ValueError("the consumer reader provider conflicts with its named VLM backend")
+        if fields["mode"] != "required" or reader.provider_id != PROVIDER_LOCAL:
+            raise ValueError("knowledge store policy requires an active local consumer reader")
+        store_reader = StoreTransferReaderSettings.from_consumer(
+            reader, max_envelope_bytes=planner["max_response_bytes"]
+        )
+        return ModelTextReader(
+            reader,
+            ReaderIdentity(backend.provider, backend.model_id),
+            None,
+            store_reader.max_envelope_bytes,
+        ).store_policy(allow_cloud=False)
+    except (KeyError, TypeError, ValueError) as error:
+        raise FlowProfileError(f"consumer store reader binding refused: {error}") from error
+
+
+def _bind_knowledge_reader(
+    document: dict[str, Any], consumers: Sequence[Mapping[str, Any]]
+) -> None:
+    """Bind a generated knowledge document to each of its actual selected consumers."""
+    from .config import StoreTransferReaderSettings
+
+    try:
+        index = document["knowledge"]["index"]
+        store_reader = StoreTransferReaderSettings.model_validate(index["transfer_reader"])
+        model_id = index.get("verification_reader_model_id")
+        for consumer in consumers:
+            policy = _project_store_reader(consumer)
+            if policy is None and store_reader.mode == "off":
+                continue
+            _refuse_hosted_cloud(lookup(document, "policy.allow_cloud"))
+            if (
+                policy is None
+                or policy.model_dump(include=set(StoreTransferReaderSettings.model_fields))
+                != store_reader.model_dump()
+            ):
+                raise ValueError("knowledge store policy differs from its local consumer")
+            if model_id is not None and model_id != policy.reader_model_id:
+                raise ValueError("the selected consumers require different store reader identities")
+            model_id = policy.reader_model_id
+        if store_reader.mode == "judge":
+            if model_id is None:
+                raise ValueError("no selected consumer declares a store reader")
+            index["verification_reader_model_id"] = model_id
+    except (KeyError, TypeError, ValueError) as error:
+        raise FlowProfileError(f"knowledge store reader binding refused: {error}") from error
+
+
+def _require_hosted_flow_cloud_policy(root: Path, path: str, label: str) -> None:
+    policy = _read_yaml(root, path).get("policy")
+    if not isinstance(policy, dict) or policy.get("allow_cloud") is not False:
+        raise FlowProfileError(
+            f"{label}: a hosted Vast flow requires policy.allow_cloud=false; "
+            "provider credentials belong to the local orchestrator"
+        )
+
+
+def _load_hosted_knowledge_listener(
+    root: Path, path: str, label: str
+) -> tuple[Any, dict[str, Any]]:
+    """Load the selected listener's reader policy and address from the same configuration."""
+    from .config import load_service_settings
+    from .requirement_runtime import configured_store_transfer_policy
+
+    try:
+        resolve_in_root(root, path)
+    except VastHostError as error:
+        raise FlowProfileError(f"{label}: hosted profile path is invalid") from error
+    _require_hosted_flow_cloud_policy(root, path, label)
+    try:
+        resolved = load_service_settings(path, root, "knowledge")
+        _refuse_hosted_cloud(resolved.settings.policy.allow_cloud)
+        knowledge = resolved.settings.knowledge
+        if knowledge is None or not knowledge.enabled:
+            raise ValueError("the selected knowledge service is disabled")
+        return configured_store_transfer_policy(resolved, index=True), knowledge.api.model_dump()
+    except ValueError as error:
+        raise FlowProfileError(f"{label}: hosted configuration refused: {error}") from error
+
+
+def _require_matching_knowledge_reader(actual: Any, expected: Any, path: str) -> None:
+    if actual != expected:
+        raise FlowProfileError(f"{path}: knowledge store reader policy differs from its consumer")
+
+
+def _active_knowledge_endpoints(
+    consumer: Mapping[str, Any],
+) -> dict[str, tuple[str, str, int]]:
+    from .config import _outbound_listener, validate_knowledge_client_url
+
+    correction = consumer.get("correction") or {}
+    generation = consumer.get("generation_pipeline") or {}
+    references = correction.get("references") or {}
+    retrieval = (generation.get("retrieval") or {}) if generation.get("enabled") is True else {}
+    endpoints: dict[str, tuple[str, str, int]] = {}
+    for label, route in (
+        ("correction.references.knowledge", references),
+        ("generation_pipeline.retrieval.knowledge", retrieval),
+    ):
+        if route.get("mode") != "auto":
+            continue
+        try:
+            client = route["knowledge"]
+            url = validate_knowledge_client_url(
+                client["base_url"], allow_remote_endpoint=client["allow_remote_endpoint"] is True
+            )
+            if url != client["base_url"]:
+                raise ValueError("knowledge client base_url must be in canonical form")
+            endpoints[label] = _outbound_listener(url)
+        except (KeyError, TypeError, ValueError) as error:
+            raise FlowProfileError(f"{label}: invalid knowledge client endpoint") from error
+    return endpoints
+
+
+def _knowledge_endpoint_matches(
+    endpoint: tuple[str, str, int], port: int, api: Mapping[str, Any]
+) -> bool:
+    scheme, host, client_port = endpoint
+    if client_port != port or scheme != ("https" if api["tls"]["mode"] == "service" else "http"):
+        return False
+    listener = ipaddress.ip_address(api["bind_host"])
+    try:
+        destination = ipaddress.ip_address(host)
+    except ValueError:
+        # A DNS name cannot prove it reaches the configured literal bind.
+        return False
+    return listener == destination or (
+        listener.is_unspecified
+        and destination.is_loopback
+        and destination.version == listener.version
+    )
+
+
+def _routed_knowledge_paths(
+    endpoints: Mapping[str, tuple[str, str, int]],
+    listeners: Mapping[str, tuple[int, Mapping[str, Any]]],
+) -> set[str]:
+    """Choose the actual listener for each active client. Select-only use keeps its listeners."""
+    if not endpoints or not listeners:
+        return set(listeners)
+    selected = set()
+    for label, endpoint in endpoints.items():
+        matches = [
+            path
+            for path, (port, api) in listeners.items()
+            if _knowledge_endpoint_matches(endpoint, port, api)
+        ]
+        if len(matches) != 1:
+            raise FlowProfileError(
+                f"{label}.base_url must target exactly one selected knowledge listener"
+            )
+        selected.add(matches[0])
+    return selected
+
+
+def _knowledge_listener_apis(
+    ctx: RenderContext,
+    flow: FlowSpec,
+    consumer: Mapping[str, Any],
+    drafts: Mapping[str, dict[str, Any]],
+    arm_id: str | None = None,
+) -> tuple[dict[str, tuple[int, Mapping[str, Any]]], dict[str, Any]]:
+    """Take the address and any existing policy from the same selected profile."""
+    from .config import KnowledgeApiSettings
+
+    runtime_path = _runtime_output(ctx.spec, flow, arm_id)
+    listeners: dict[str, tuple[int, Mapping[str, Any]]] = {}
+    existing: dict[str, Any] = {}
+    for row in flow_service_table(ctx.spec, flow.flow_id, arm_id):
+        if row["serve"] != "knowledge-serve":
+            continue
+        path, port = row["config"], row["port"]
+        try:
+            profile: Mapping[str, Any] | None
+            if path == runtime_path:
+                profile = consumer
+            elif path in drafts:
+                profile = drafts[path]
+            else:
+                profile = None
+            if profile is None:
+                existing[path], api = _load_hosted_knowledge_listener(ctx.root, path, path)
+            else:
+                knowledge = profile["knowledge"]
+                if knowledge["enabled"] is not True:
+                    raise ValueError("the selected knowledge service is disabled")
+                api = KnowledgeApiSettings.model_validate(knowledge["api"]).model_dump()
+            if api["port"] != port or path in listeners:
+                raise ValueError("the selected knowledge profile must bind its own listener port")
+            listeners[path] = port, api
+        except (KeyError, TypeError, ValueError, VastHostError) as error:
+            raise FlowProfileError(
+                f"{path}: invalid selected knowledge listener: {error}"
+            ) from error
+    return listeners, existing
+
+
+def _selected_knowledge_profiles(
+    spec: FlowProfileSpec, flow: FlowSpec, arm: ArmSpec | None = None
+) -> dict[str, DocumentSpec | None]:
+    """Map selected knowledge config paths to generated service documents, when owned by render."""
+    arm_id = None if arm is None else arm.arm_id
+    runtime_path = _runtime_output(spec, flow, arm_id)
+    profiles: dict[str, DocumentSpec | None] = {}
+    for row in flow_service_table(spec, flow.flow_id, arm_id):
+        path = row["config"]
+        if row["serve"] != "knowledge-serve" or path == runtime_path:
+            continue
+        document = spec.documents.get(spec.services[row["service_id"]].config)
+        owned = document if document is not None and document.service_kind == "knowledge" else None
+        profiles[path] = profiles.get(path) or owned
+    return profiles
+
+
+def render_services(
+    ctx: RenderContext,
+    names: Sequence[str],
+    *,
+    knowledge_consumers: Mapping[str, Sequence[Mapping[str, Any]]],
+    knowledge_drafts: Mapping[str, dict[str, Any]],
+) -> dict[str, str]:
     """Render the shared service documents (knowledge, DINO) once."""
 
     _require_unique_output_owners(ctx.root, ctx.spec)
     written: dict[str, str] = {}
     for name in names:
         doc = ctx.spec.documents[name]
-        built = build_document(ctx.root, doc, base_config=ctx.base_config)
+        built = (
+            knowledge_drafts[doc.output]
+            if doc.service_kind == "knowledge"
+            else build_document(ctx.root, doc, base_config=ctx.base_config)
+        )
         if doc.service_kind == "knowledge":
             base = _read_yaml(ctx.root, ctx.base_config)
             try:
@@ -1604,6 +1870,7 @@ def render_services(ctx: RenderContext, names: Sequence[str]) -> dict[str, str]:
                 raise FlowProfileError(
                     "knowledge embedding endpoint is missing or ambiguous"
                 ) from error
+            _bind_knowledge_reader(built, knowledge_consumers[name])
         _publish_shared_service(ctx.root, doc, built)
         ctx.built[name] = built
         written[name] = doc.output
@@ -1663,7 +1930,13 @@ def _require_unique_output_owners(root: Path, spec: FlowProfileSpec) -> None:
             owners[identity] = owner
 
 
-def render_flow(ctx: RenderContext, flow_id: str, *, arm: ArmSpec | None = None) -> dict[str, Any]:
+def render_flow(
+    ctx: RenderContext,
+    flow_id: str,
+    *,
+    arm: ArmSpec | None = None,
+    built_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Render one flow (or one arm of it); ``not_run`` when a same-rental report is missing."""
 
     spec = ctx.spec
@@ -1679,15 +1952,7 @@ def render_flow(ctx: RenderContext, flow_id: str, *, arm: ArmSpec | None = None)
         result["arm"] = arm.arm_id
     listeners = arm.evidence if arm and arm.evidence is not None else flow.evidence
     rows = [row for listener in listeners for row in spec.evidence[listener]]
-    built = build_document(
-        ctx.root,
-        config_doc,
-        base_config=ctx.base_config,
-        extra_overlays=(
-            *((arm.overlay,) if arm else ()),
-            *((FOLD_CHECK_OVERLAY,) if ctx.fold_check else ()),
-        ),
-    )
+    built = _build_flow_runtime(ctx, flow, arm) if built_config is None else built_config
     if ctx.fold_check:
         result["fold_check"] = "cross_check"
     missing, unbound = bind_evidence(built, rows, ctx.root, ctx.run_dir)
@@ -1812,22 +2077,61 @@ def render_all(
     _known(spec.flows, selected, "flow")
     relative_path(run_dir, "run dir", prefixes=("runs",))
     ctx = RenderContext(root, spec, base_config, run_dir, {}, fold_check)
+    flow_configs = {flow_id: _build_flow_runtime(ctx, spec.flows[flow_id]) for flow_id in selected}
+    profiles = {
+        flow_id: _selected_knowledge_profiles(spec, spec.flows[flow_id]) for flow_id in selected
+    }
+    generated = {
+        path: doc
+        for selection in profiles.values()
+        for path, doc in selection.items()
+        if doc is not None
+    }
+    drafts = {
+        path: build_document(root, doc, base_config=base_config) for path, doc in generated.items()
+    }
+    knowledge_consumers: dict[str, list[Mapping[str, Any]]] = {
+        doc.doc_id: [] for doc in generated.values()
+    }
+    for flow_id, consumer in flow_configs.items():
+        listeners, existing = _knowledge_listener_apis(ctx, spec.flows[flow_id], consumer, drafts)
+        if not listeners:
+            continue
+        routed = _routed_knowledge_paths(_active_knowledge_endpoints(consumer), listeners)
+        for path in profiles[flow_id]:
+            if path not in routed:
+                continue
+            if path in generated:
+                knowledge_consumers[generated[path].doc_id].append(consumer)
+            else:
+                _require_matching_knowledge_reader(
+                    existing[path], _project_store_reader(consumer), path
+                )
     service_docs = sorted(
-        {name for flow_id in selected for name in spec.flows[flow_id].service_docs}
+        knowledge_consumers.keys()
+        | {
+            name
+            for flow_id in selected
+            for name in spec.flows[flow_id].service_docs
+            if spec.documents[name].service_kind != "knowledge"
+        }
     )
     report: dict[str, Any] = {
         "schema": "vast-flow-render/1",
-        "services": render_services(ctx, service_docs),
-        "flows": [render_flow(ctx, flow_id) for flow_id in selected],
+        "services": render_services(
+            ctx, service_docs, knowledge_consumers=knowledge_consumers, knowledge_drafts=drafts
+        ),
+        "flows": [
+            render_flow(ctx, flow_id, built_config=flow_configs[flow_id]) for flow_id in selected
+        ],
     }
-    selected_documents = frozenset(
+    selected_documents = frozenset(service_docs).union(
         document
         for flow_id in selected
         for document in (
             spec.flows[flow_id].config_doc,
             spec.flows[flow_id].preflight_doc,
             spec.flows[flow_id].client_doc,
-            *spec.flows[flow_id].service_docs,
         )
         if document is not None
     )
@@ -1920,9 +2224,66 @@ def render_arm(
     arm = runnable_arm(spec, arm_id)
     flow = spec.flows[arm.flow]
     ctx = RenderContext(root, spec, base_config, run_dir, {}, fold_check)
+    built = _build_flow_runtime(ctx, flow, arm)
+    # An arm reuses the flow's shared outputs. Check its planned reader before writing the arm.
+    baseline = _selected_knowledge_profiles(spec, flow)
+    profiles = _selected_knowledge_profiles(spec, flow, arm)
+    drafts = {
+        path: build_document(root, doc, base_config=base_config)
+        for path, doc in profiles.items()
+        if doc is not None and not (root / path).exists()
+    }
+    listeners, existing = _knowledge_listener_apis(ctx, flow, built, drafts, arm_id)
+    routed = (
+        _routed_knowledge_paths(_active_knowledge_endpoints(built), listeners)
+        if listeners
+        else set()
+    )
+    baseline_consumer = _build_flow_runtime(ctx, flow) if baseline.keys() & routed else None
+    baseline_endpoints = (
+        _active_knowledge_endpoints(baseline_consumer) if baseline_consumer is not None else {}
+    )
+    for path, doc in profiles.items():
+        if path not in routed:
+            if doc is not None and path in drafts and path not in baseline:
+                render_services(
+                    ctx, [doc.doc_id], knowledge_consumers={doc.doc_id: []}, knowledge_drafts=drafts
+                )
+            continue
+        shares_target = (
+            baseline_consumer is not None
+            and path in baseline
+            and (
+                not baseline_endpoints
+                or any(
+                    _knowledge_endpoint_matches(endpoint, *listeners[path])
+                    for endpoint in baseline_endpoints.values()
+                )
+            )
+        )
+        consumers = (
+            (baseline_consumer, built)
+            if baseline_consumer is not None and shares_target
+            else (built,)
+        )
+        if path not in drafts:
+            for consumer in consumers:
+                _require_matching_knowledge_reader(
+                    existing[path], _project_store_reader(consumer), path
+                )
+        elif shares_target:
+            _bind_knowledge_reader(drafts[path], consumers)
+        else:
+            assert doc is not None
+            render_services(
+                ctx,
+                [doc.doc_id],
+                knowledge_consumers={doc.doc_id: [built]},
+                knowledge_drafts=drafts,
+            )
     # The shared service documents are the flow's own and are rendered by `render`; the arm
     # only changes the runtime profile (and so the listeners the arm names).
-    result = render_flow(ctx, arm.flow, arm=arm)
+    result = render_flow(ctx, arm.flow, arm=arm, built_config=built)
     result["services"] = list(_selected_service_ids(flow, arm))
     return result
 
@@ -2073,34 +2434,63 @@ def validate_hosted_flow_policy(
     rows: Sequence[Mapping[str, Any]],
 ) -> None:
     """Check the rented-host configuration before keys or listeners are created."""
+    from .requirement_runtime import configured_store_transfer_policy
 
     _require_unique_output_owners(root, spec)
     flow = spec.flows[flow_id]
     runtime = spec.documents[flow.config_doc]
-    runtime_path = _runtime_output(spec, flow, arm_id)
-    documents = [(runtime, runtime_path)]
+    path = _runtime_output(spec, flow, arm_id)
+    documents = [(runtime, path)]
     documents.extend(
-        (spec.documents[name], spec.documents[name].output) for name in flow.service_docs
+        (spec.documents[name], spec.documents[name].output)
+        for name in flow.service_docs
+        if spec.documents[name].service_kind != "knowledge"
     )
+    consumer = None
     for doc, path in documents:
         try:
             resolve_in_root(root, path)
         except VastHostError as error:
             raise FlowProfileError(f"{doc.doc_id}: hosted profile path is invalid") from error
         # Decision 262: paid orchestration stays with the local credential authority.
-        if doc.kind == "runtime" or doc.service_kind == "knowledge":
-            policy = _read_yaml(root, path).get("policy")
-            if not isinstance(policy, dict) or policy.get("allow_cloud") is not False:
-                raise FlowProfileError(
-                    f"{doc.doc_id}: a hosted Vast flow requires policy.allow_cloud=false; "
-                    "provider credentials belong to the local orchestrator"
-                )
+        if doc.kind == "runtime":
+            _require_hosted_flow_cloud_policy(root, path, doc.doc_id)
         try:
-            _validate(root, doc, path)
+            resolved = _validate(root, doc, path)
+            if doc.kind == "runtime":
+                consumer = resolved
         except ValueError as error:
             raise FlowProfileError(
                 f"{doc.doc_id}: hosted configuration refused: {error}"
             ) from error
+    knowledge_rows = [row for row in rows if row["serve"] == "knowledge-serve"]
+    if knowledge_rows:
+        assert consumer is not None
+        expected = configured_store_transfer_policy(consumer, index=False)
+        knowledge_labels = {
+            doc.output: name
+            for name, doc in spec.documents.items()
+            if doc.service_kind == "knowledge"
+        }
+        listeners = {}
+        policies = {}
+        for row in knowledge_rows:
+            path = row["config"]
+            actual, api = _load_hosted_knowledge_listener(
+                root, path, knowledge_labels.get(path, row["service_id"])
+            )
+            port = row["port"]
+            if port != api["port"] or path in listeners:
+                raise FlowProfileError(
+                    f"{path}: the selected knowledge profile must bind its own listener port"
+                )
+            listeners[path] = port, api
+            policies[path] = actual
+        endpoints = _active_knowledge_endpoints(consumer.settings.model_dump(mode="python"))
+        routed = _routed_knowledge_paths(endpoints, listeners)
+        for path, policy in policies.items():
+            if path in routed:
+                _require_matching_knowledge_reader(policy, expected, path)
     _admit_flow_roster(root, spec, flow_id, arm_id, rows)
     try:
         findings = foreign_credential_findings(
@@ -2127,7 +2517,11 @@ def flow_key_files(
         if arm_id
         else spec.documents[flow.config_doc].output
     ]
-    paths.extend(spec.documents[name].output for name in flow.service_docs)
+    paths.extend(
+        spec.documents[name].output
+        for name in flow.service_docs
+        if spec.documents[name].service_kind != "knowledge"
+    )
     if flow.client_doc:
         paths.append(
             arm_output(f"vast-arm-{arm_id}", "client")

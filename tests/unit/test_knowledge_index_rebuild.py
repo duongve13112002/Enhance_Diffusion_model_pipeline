@@ -671,7 +671,11 @@ def test_curator_and_embedding_profile_validation(
         config_path=project_tmp / "embed.yaml",
     )
     knowledge = SimpleNamespace(
-        config_path=project_tmp / "knowledge.yaml", project_paths=project_tmp
+        config_path=project_tmp / "knowledge.yaml",
+        project_paths=project_tmp,
+        settings=SimpleNamespace(
+            knowledge=SimpleNamespace(index=SimpleNamespace(verification_reader_model_id=None))
+        ),
     )
     runtime = SimpleNamespace(
         api=api,

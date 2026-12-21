@@ -291,6 +291,8 @@ def test_render_charges_published_dino_service_added_by_arm(project: Path) -> No
     vfp.render_services(
         vfp.RenderContext(project, spec, fixture_data.BASE_CONFIG, fixture_data.RUN_DIR, {}),
         ["dino-service"],
+        knowledge_consumers={},
+        knowledge_drafts={},
     )
     member = spec.gpu_roster.members["dino"]
     service = spec.documents["dino-service"]

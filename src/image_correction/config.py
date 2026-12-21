@@ -232,6 +232,7 @@ from .verifier_attestation import (
 from .vlm_backends import (
     CODE_FALLBACK,
     CODE_ROLE_MISSING,
+    VLM_BACKEND_MODEL_ID_PATTERN,
     BackendName,
     VlmBackendDefinition,
     VlmRoleBackendsSettings,
@@ -6251,10 +6252,25 @@ class StoreTransferReaderSettings(ReaderPolicySettings):
 
     max_envelope_bytes: StrictInt = Field(gt=0)
 
+    @classmethod
+    def from_consumer(
+        cls, reader: ImageReaderSettings, *, max_envelope_bytes: int
+    ) -> StoreTransferReaderSettings:
+        return cls(
+            **reader.model_dump(mode="python", exclude={"max_unbound_rereads"}),
+            max_envelope_bytes=max_envelope_bytes,
+        )
+
 
 class KnowledgeIndexSettings(FrozenConfigModel):
     snapshot_path: str
     transfer_reader: StoreTransferReaderSettings
+    # Decision 925: this identity can verify existing evidence without granting a reader transport.
+    verification_reader_model_id: (
+        Annotated[StrictStr, StringConstraints(strip_whitespace=False)] | None
+    ) = Field(
+        default=None, pattern=VLM_BACKEND_MODEL_ID_PATTERN, exclude_if=lambda value: value is None
+    )
     build_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     # Registry keys (``method_registry``): the implementation is a profile choice among the
     # registered ones; each profile names today's value.
@@ -14418,6 +14434,30 @@ class RuntimeSettings(FrozenConfigModel):
         store_uses_claude = False
         if knowledge is not None:
             store_reader = knowledge.index.transfer_reader
+            verification_model = knowledge.index.verification_reader_model_id
+            if verification_model is not None and (
+                self.service_profile != "knowledge"
+                or not knowledge.enabled
+                or not knowledge.api.enable_index
+                or "policy" not in self.model_fields_set
+                or self.policy.allow_cloud
+                or store_reader.mode != "judge"
+                or store_reader.provider_id != PROVIDER_LOCAL
+            ):
+                raise ValueError(
+                    "knowledge.index.verification_reader_model_id requires an enabled standalone "
+                    "knowledge index, policy.allow_cloud=false and a local judge transfer_reader"
+                )
+            if (
+                self.service_profile == "knowledge"
+                and store_reader.mode == "judge"
+                and store_reader.provider_id == PROVIDER_LOCAL
+                and verification_model is None
+            ):
+                raise ValueError(
+                    "knowledge.index.verification_reader_model_id is required for a standalone "
+                    "local judge transfer_reader"
+                )
             if store_reader.mode == "judge":
                 store_uses_claude = store_reader.provider_id == PROVIDER_CLAUDE
                 # A store build and a correction job are separate budget scopes, not one job.
@@ -14426,14 +14466,10 @@ class RuntimeSettings(FrozenConfigModel):
                 )
             if fields is not None and fields.model_text_reader.mode == "judge":
                 assert planner is not None
-                expected = fields.model_text_reader.model_dump(
-                    mode="python", exclude={"max_unbound_rereads"}
+                expected = StoreTransferReaderSettings.from_consumer(
+                    fields.model_text_reader, max_envelope_bytes=planner.max_response_bytes
                 )
-                actual = store_reader.model_dump(mode="python", exclude={"max_envelope_bytes"})
-                if (
-                    actual != expected
-                    or store_reader.max_envelope_bytes != planner.max_response_bytes
-                ):
+                if store_reader != expected:
                     raise ValueError(
                         "knowledge.index.transfer_reader must match "
                         "the active consumer reader policy"

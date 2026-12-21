@@ -198,7 +198,10 @@ def project(tmp_path: Path) -> Path:
         shutil.copy2(ROOT / source, root / bound)
     # Isolated arm and roster tests use the actual shared profile that launch would consume.
     vfp.render_services(
-        vfp.RenderContext(root, _spec(), BASE_CONFIG, RUN_DIR, {}), ["dino-service"]
+        vfp.RenderContext(root, _spec(), BASE_CONFIG, RUN_DIR, {}),
+        ["dino-service"],
+        knowledge_consumers={},
+        knowledge_drafts={},
     )
     return root
 
@@ -710,29 +713,133 @@ def test_hosted_profiles_read_with_the_local_vlm_and_carry_no_cloud_window(proje
     assert "store-transfer-649" in committed
 
 
-def test_the_hosted_knowledge_service_names_no_reader_until_the_contract_gap_is_decided(
-    project: Path,
-) -> None:
-    """Tripwire for blocker B1 (PM decision pending user review), not a goal.
-
-    The knowledge service profile refuses a ``vlm`` section, so a hosted knowledge service cannot
-    name the local reader the flow profile uses: its index transfer reader is ``off`` and its
-    store receipts are not stamped for the consumer's reader policy. Hosted store references need
-    a contract decision (a reader identity in the knowledge profile, or a local re-stamp step).
-    The test fails, and goes, the day that decision lands.
-    """
-
+def test_hosted_knowledge_inherits_the_selected_reader_for_both_flows(project: Path) -> None:
     from image_correction.config import load_runtime_settings
     from image_correction.requirement_runtime import configured_store_transfer_policy
 
     spec = _spec()
     _reports(project, spec)
-    vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["edit"])
+    vfp.render_all(
+        project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["generation", "edit"]
+    )
     knowledge = load_runtime_settings(spec.documents["knowledge-service"].output, project)
-    consumer = load_runtime_settings(spec.documents["edit-config"].output, project)
-    assert knowledge.settings.knowledge.index.transfer_reader.mode == "off"
-    assert configured_store_transfer_policy(knowledge, index=True) is None
-    assert configured_store_transfer_policy(consumer, index=False) is not None
+    policy = configured_store_transfer_policy(knowledge, index=True)
+    assert policy is not None
+    assert knowledge.settings.vlm is None and knowledge.settings.vision is None
+    for doc in ("generation-config", "edit-config"):
+        consumer = load_runtime_settings(spec.documents[doc].output, project)
+        assert configured_store_transfer_policy(consumer, index=False) == policy
+
+
+def test_knowledge_binding_follows_the_named_reader_when_audit_selects_another_model(
+    project: Path,
+) -> None:
+    spec = _spec()
+    flow = spec.flows["generation"]
+    runtime = vfp.build_document(project, spec.documents[flow.config_doc], base_config=BASE_CONFIG)
+    bindings = runtime["vlm_role_backends"]
+    audit = runtime["vlm_backends"][bindings["audit"]]
+    runtime["vlm_backends"]["alternate_reader"] = {**audit, "model_id": "fixture-l40s-reader"}
+    bindings["model_text_reader"] = "alternate_reader"
+    shared = vfp.build_document(
+        project, spec.documents["knowledge-service"], base_config=BASE_CONFIG
+    )
+    vfp._bind_knowledge_reader(shared, (runtime,))
+    assert shared["knowledge"]["index"]["verification_reader_model_id"] == "fixture-l40s-reader"
+
+
+@pytest.mark.parametrize(
+    ("flow_id", "arm_id"), [("generation", None), ("edit", "add-editor-placed")]
+)
+def test_selected_reader_compiles_the_same_omitted_provider_as_the_loader(
+    project: Path, flow_id: str, arm_id: str | None
+) -> None:
+    from image_correction.config import load_runtime_settings
+    from image_correction.requirement_runtime import configured_store_transfer_policy
+
+    spec = _spec()
+    runtime_doc = spec.documents[spec.flows[flow_id].config_doc]
+    for source in (BASE_CONFIG, *runtime_doc.overlays):
+        path = project / source
+        payload = yaml.safe_load(path.read_text("utf-8"))
+        reader = (
+            payload.get("requirement_planner", {})
+            .get("language_fields", {})
+            .get("model_text_reader", {})
+        )
+        if "provider_id" in reader:
+            del reader["provider_id"]
+            path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    _reports(project, spec)
+    if arm_id is None:
+        report = vfp.render_all(
+            project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=[flow_id]
+        )["flows"][0]
+    else:
+        report = vfp.render_arm(project, spec, arm_id, base_config=BASE_CONFIG, run_dir=RUN_DIR)
+    assert report["status"] == "rendered"
+    output = report["documents"]["config"]
+    composed = yaml.safe_load((project / output).read_text("utf-8"))
+    assert (
+        "provider_id" not in composed["requirement_planner"]["language_fields"]["model_text_reader"]
+    )
+    runtime = load_runtime_settings(output, project)
+    policy = configured_store_transfer_policy(runtime, index=False)
+    assert policy is not None and policy.provider_id == "local"
+
+
+def test_reader_projection_refuses_an_explicit_provider_conflict(project: Path) -> None:
+    spec = _spec()
+    doc = spec.documents[spec.flows["generation"].config_doc]
+    runtime = vfp.build_document(project, doc, base_config=BASE_CONFIG)
+    runtime["requirement_planner"]["language_fields"]["model_text_reader"]["provider_id"] = "claude"
+    with pytest.raises(FlowProfileError, match="consumer reader provider conflicts"):
+        vfp._project_store_reader(runtime)
+
+
+def test_reader_projection_keeps_explicit_off_without_a_role_binding(project: Path) -> None:
+    spec = _spec()
+    doc = spec.documents[spec.flows["generation"].config_doc]
+    runtime = vfp.build_document(project, doc, base_config=BASE_CONFIG)
+    runtime["requirement_planner"]["language_fields"]["model_text_reader"]["mode"] = "off"
+    del runtime["vlm_role_backends"]["model_text_reader"]
+    shared = vfp.build_document(
+        project, spec.documents["knowledge-service"], base_config=BASE_CONFIG
+    )
+    shared["knowledge"]["index"]["transfer_reader"]["mode"] = "off"
+    vfp._bind_knowledge_reader(shared, (runtime,))
+    assert "verification_reader_model_id" not in shared["knowledge"]["index"]
+
+
+def test_bad_reader_in_unselected_flow_does_not_block_or_replace_knowledge(project: Path) -> None:
+    spec = _spec()
+    _reports(project, spec)
+    edit_overlay = project / EDIT_OVERLAY
+    edit = yaml.safe_load(edit_overlay.read_text("utf-8"))
+    edit["vlm_role_backends"]["model_text_reader"] = "missing-test-reader"
+    edit_overlay.write_text(yaml.safe_dump(edit, sort_keys=False), encoding="utf-8")
+    vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["generation"])
+    shared = project / spec.documents["knowledge-service"].output
+    before = shared.read_bytes()
+    with pytest.raises(FlowProfileError, match="knowledge store reader binding refused"):
+        vfp.render_all(
+            project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["generation", "edit"]
+        )
+    assert shared.read_bytes() == before
+
+
+def test_an_arm_cannot_override_the_shared_store_reader_policy(project: Path) -> None:
+    spec = _spec()
+    _reports(project, spec)
+    arm_id = "add-editor-placed"
+    path = project / spec.arms[arm_id].overlay
+    arm = yaml.safe_load(path.read_text("utf-8"))
+    arm.setdefault("requirement_planner", {}).setdefault("language_fields", {}).setdefault(
+        "model_text_reader", {}
+    )["timeout_seconds"] = 31.0
+    path.write_text(yaml.safe_dump(arm, sort_keys=False), encoding="utf-8")
+    with pytest.raises(FlowProfileError, match="knowledge store policy differs"):
+        vfp.render_arm(project, spec, arm_id, base_config=BASE_CONFIG, run_dir=RUN_DIR)
 
 
 def test_a_missing_same_rental_report_makes_the_flow_not_run_and_writes_nothing(
@@ -1168,12 +1275,8 @@ def test_hosted_preflight_passes_and_checks_the_knowledge_service_cloud_policy(
     flow_id: str,
 ) -> None:
     spec = _spec()
-    flow = spec.flows[flow_id]
-    runtime = project / spec.documents[flow.config_doc].output
-    runtime.write_bytes((project / BASE_CONFIG).read_bytes())
-    vfp.render_services(
-        vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {}), flow.service_docs
-    )
+    _reports(project, spec)
+    vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=[flow_id])
     monkeypatch.setattr(vfp, "os", SimpleNamespace(environ={}))
     argv = ["--project-root", str(project), "services", "--flow", flow_id, "--validate-bindings"]
     assert vfp.main(argv) == 0
@@ -1185,6 +1288,251 @@ def test_hosted_preflight_passes_and_checks_the_knowledge_service_cloud_policy(
     service.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
     assert vfp.main(argv) == 2
     assert "knowledge-service: a hosted Vast flow requires" in capsys.readouterr().err
+
+
+def test_hosted_preflight_refuses_stale_reader_before_credential_checks(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = _spec()
+    _reports(project, spec)
+    vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["edit"])
+    vfp.render_arm(project, spec, "add-editor-placed", base_config=BASE_CONFIG, run_dir=RUN_DIR)
+    shared = project / spec.documents["knowledge-service"].output
+    payload = yaml.safe_load(shared.read_text("utf-8"))
+    payload["knowledge"]["index"]["verification_reader_model_id"] = "wrong-model"
+    shared.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+
+    def unexpected_credentials(*_args: object) -> None:
+        raise AssertionError("credential inspection preceded reader policy parity")
+
+    monkeypatch.setattr(vfp, "foreign_credential_findings", unexpected_credentials)
+    for arm_id in (None, "add-editor-placed"):
+        rows = vfp.flow_service_table(spec, "edit", arm_id)
+        with pytest.raises(FlowProfileError, match="knowledge store reader policy differs"):
+            vfp.validate_hosted_flow_policy(project, spec, "edit", arm_id, rows)
+
+
+@pytest.mark.parametrize(("source", "arm_id"), [("direct", None), ("named", "add-editor-placed")])
+def test_render_and_prelaunch_check_the_selected_knowledge_listener(
+    project: Path, monkeypatch: pytest.MonkeyPatch, source: str, arm_id: str | None
+) -> None:
+    spec = _spec()
+    _reports(project, spec)
+    vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["edit"])
+    original_doc = spec.documents["knowledge-service"]
+    original = project / original_doc.output
+    selected_path = "configs/evaluation/vast-selected-knowledge.local.yaml"
+    selected = project / selected_path
+    matching = original.read_bytes()
+    raw = copy.deepcopy(RAW_SPEC)
+    alternative = "selected-knowledge"
+    service = raw["services"]["knowledge"]
+    if source == "named":
+        alternative_port = max(item["port"] for item in raw["services"].values()) + 1
+        alternative_key = ".secrets/knowledge-correction-arm-fixture.api-key"
+        principal_key_path = "knowledge.auto_bundle.principals.correction_retrieval.api_key_file"
+        raw["generated_key_files"].append(alternative_key)
+        raw["documents"][alternative] = {
+            **raw["documents"]["knowledge-service"],
+            "output": selected_path,
+            "set": {
+                **raw["documents"]["knowledge-service"]["set"],
+                "knowledge.api.port": str(alternative_port),
+                principal_key_path: alternative_key,
+            },
+        }
+        raw["services"][alternative] = {
+            **service,
+            "config": alternative,
+            "port": alternative_port,
+        }
+        raw["arms"][arm_id]["services"] = [
+            alternative if name == "knowledge" else name
+            for name in raw["flows"]["edit"]["services"]
+        ]
+    else:
+        service["config"] = selected_path
+        selected.write_bytes(matching)
+        original.unlink()
+    spec = _spec(raw)
+    if arm_id is None:
+        assert (
+            vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["edit"])[
+                "flows"
+            ][0]["status"]
+            == "rendered"
+        )
+        assert not original.exists()
+    else:
+        with pytest.raises(FlowProfileError, match=r"correction\.references\.knowledge\.base_url"):
+            vfp.render_arm(project, spec, arm_id, base_config=BASE_CONFIG, run_dir=RUN_DIR)
+        assert not selected.exists()
+        overlay_path = project / spec.arms[arm_id].overlay
+        overlay = yaml.safe_load(overlay_path.read_text("utf-8"))
+        override = overlay.setdefault("correction", {}).setdefault("references", {})
+        override.setdefault("knowledge", {}).update(
+            {
+                "base_url": f"http://127.0.0.1:{alternative_port}",
+                "api_key_file": alternative_key,
+            }
+        )
+        overlay_path.write_text(yaml.safe_dump(overlay, sort_keys=False), encoding="utf-8")
+        assert (
+            vfp.render_arm(project, spec, arm_id, base_config=BASE_CONFIG, run_dir=RUN_DIR)[
+                "status"
+            ]
+            == "rendered"
+        )
+        assert selected.exists()
+        assert original.read_bytes() == matching
+
+    rows = vfp.flow_service_table(spec, "edit", arm_id)
+    assert next(row["config"] for row in rows if row["serve"] == "knowledge-serve") == selected_path
+    vfp.validate_listener_bindings(project, rows)
+    monkeypatch.setattr(vfp, "foreign_credential_findings", lambda *_args: ())
+    vfp.validate_hosted_flow_policy(project, spec, "edit", arm_id, rows)
+    assert vfp.flow_key_files(project, spec, "edit", arm_id)
+
+    def unexpected_credentials(*_args: object) -> None:
+        raise AssertionError("credential inspection preceded endpoint parity")
+
+    monkeypatch.setattr(vfp, "foreign_credential_findings", unexpected_credentials)
+    matching_service = selected.read_bytes()
+    wrong_service = yaml.safe_load(matching_service)
+    wrong_service["knowledge"]["api"]["bind_host"] = "::1"
+    selected.write_text(yaml.safe_dump(wrong_service, sort_keys=False), encoding="utf-8")
+    with pytest.raises(FlowProfileError, match=r"correction\.references\.knowledge\.base_url"):
+        vfp.validate_hosted_flow_policy(project, spec, "edit", arm_id, rows)
+    selected.write_bytes(matching_service)
+
+    if arm_id is not None:
+        runtime_path = project / vfp.arm_output(f"vast-arm-{arm_id}", "config")
+        matching_runtime = runtime_path.read_bytes()
+        wrong_runtime = yaml.safe_load(matching_runtime)
+        wrong_runtime["correction"]["references"]["knowledge"]["base_url"] = (
+            f"http://127.0.0.1:{service['port']}"
+        )
+        runtime_path.write_text(yaml.safe_dump(wrong_runtime, sort_keys=False), encoding="utf-8")
+
+        with pytest.raises(FlowProfileError, match=r"correction\.references\.knowledge\.base_url"):
+            vfp.validate_hosted_flow_policy(project, spec, "edit", arm_id, rows)
+        runtime_path.write_bytes(matching_runtime)
+    # The old default is unrelated even when valid. A stale selected listener must still refuse.
+    original.write_bytes(matching)
+    stale = yaml.safe_load(selected.read_text("utf-8"))
+    stale["knowledge"]["index"]["verification_reader_model_id"] = "stale-selected-reader"
+    selected.write_text(yaml.safe_dump(stale, sort_keys=False), encoding="utf-8")
+    with pytest.raises(FlowProfileError, match="knowledge store reader policy differs"):
+        vfp.validate_hosted_flow_policy(project, spec, "edit", arm_id, rows)
+    with pytest.raises(FlowProfileError, match="knowledge store reader policy differs"):
+        if arm_id is None:
+            vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["edit"])
+        else:
+            vfp.render_arm(project, spec, arm_id, base_config=BASE_CONFIG, run_dir=RUN_DIR)
+    assert original.read_bytes() == matching
+
+
+@pytest.mark.parametrize("url", ["https://127.0.0.1:8092", "http://127.0.0.2:8092"])
+def test_generation_listener_binding_refuses_wrong_scheme_or_bind_before_publish(
+    project: Path, url: str
+) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["documents"]["generation-config"]["set"][
+        "generation_pipeline.retrieval.knowledge.base_url"
+    ] = url
+    spec = _spec(raw)
+    _reports(project, spec)
+    with pytest.raises(
+        FlowProfileError, match=r"generation_pipeline\.retrieval\.knowledge\.base_url"
+    ):
+        vfp.render_all(
+            project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["generation"]
+        )
+    assert not (project / spec.documents["knowledge-service"].output).exists()
+
+
+def test_both_active_clients_must_match_and_inactive_endpoints_are_ignored() -> None:
+    def client(url: str) -> dict:
+        return {"mode": "auto", "knowledge": {"base_url": url, "allow_remote_endpoint": False}}
+
+    references = client("http://127.0.0.1:18092")
+    retrieval = client("https://[::1]:18093")
+    runtime = {
+        "correction": {"references": references},
+        "generation_pipeline": {"enabled": True, "retrieval": retrieval},
+        "knowledge": {"api": {"bind_host": "127.0.0.2", "port": 19}},
+    }
+    listeners = {
+        "edit": (18092, {"bind_host": "127.0.0.1", "tls": {"mode": "none"}}),
+        "generation": (18093, {"bind_host": "::", "tls": {"mode": "service"}}),
+    }
+    assert vfp._routed_knowledge_paths(vfp._active_knowledge_endpoints(runtime), listeners) == {
+        "edit",
+        "generation",
+    }
+    assert vfp._routed_knowledge_paths(vfp._active_knowledge_endpoints(runtime), {}) == set()
+    retrieval["knowledge"]["base_url"] = "https://[::1]:18092"
+    with pytest.raises(
+        FlowProfileError, match=r"generation_pipeline\.retrieval\.knowledge\.base_url"
+    ):
+        vfp._routed_knowledge_paths(vfp._active_knowledge_endpoints(runtime), listeners)
+    runtime["generation_pipeline"]["enabled"] = False
+    assert vfp._routed_knowledge_paths(vfp._active_knowledge_endpoints(runtime), listeners) == {
+        "edit"
+    }
+    references["mode"] = "off"
+    assert vfp._active_knowledge_endpoints(runtime) == {}
+    assert vfp._routed_knowledge_paths({}, listeners) == set(listeners)
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "correction.references.knowledge.base_url",
+        "generation_pipeline.retrieval.knowledge.base_url",
+    ],
+)
+def test_combined_flow_refuses_either_active_client_mismatch_without_publishing(
+    project: Path, endpoint: str
+) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    unused_port = max(item["port"] for item in raw["services"].values()) + 1
+    raw["documents"]["generate-edit-config"]["set"][endpoint] = f"http://127.0.0.1:{unused_port}"
+    spec = _spec(raw)
+    _reports(project, spec)
+    with pytest.raises(FlowProfileError, match=re.escape(endpoint)):
+        vfp.render_all(
+            project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["generate-edit"]
+        )
+    assert not (project / spec.documents["knowledge-service"].output).exists()
+
+
+def test_knowledge_listener_binding_recognizes_literal_addresses_and_requires_direct_protocol():
+    local = 18092
+    assert vfp._knowledge_endpoint_matches(
+        ("https", "192.0.2.7", local), local, {"bind_host": "192.0.2.7", "tls": {"mode": "service"}}
+    )
+    assert vfp._knowledge_endpoint_matches(
+        ("http", "127.0.0.1", local), local, {"bind_host": "127.0.0.1", "tls": {"mode": "proxy"}}
+    )
+    assert not vfp._knowledge_endpoint_matches(
+        ("https", "127.0.0.1", local), local, {"bind_host": "127.0.0.1", "tls": {"mode": "proxy"}}
+    )
+    assert not vfp._knowledge_endpoint_matches(
+        ("https", "localhost", local), local, {"bind_host": "127.0.0.1", "tls": {"mode": "service"}}
+    )
+
+
+def test_named_knowledge_document_can_be_selected_outside_the_flow_build_list(
+    project: Path,
+) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["flows"]["edit"]["service_documents"].remove("knowledge-service")
+    spec = _spec(raw)
+    _reports(project, spec)
+    report = vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["edit"])
+    assert report["flows"][0]["status"] == "rendered"
+    assert report["services"]["knowledge-service"] == spec.documents["knowledge-service"].output
 
 
 # ---------------------------------------------------------------------------------------

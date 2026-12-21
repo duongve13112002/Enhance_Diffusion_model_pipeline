@@ -34,7 +34,7 @@
 - [Predecessor window closure](R3-haiku-primary-arm.md#closing-the-predecessor-window-decision-755-c1) documents the decision-755 dry run with a rendered profile. Path admission and refusal are covered by synthetic CPU tests.
 - [Image-aware primary rewrite](R3-haiku-primary-arm.md#image-aware-primary-rewrite-decision-755-c3) documents the named Claude call and setup refusal. Composition and booking are covered by synthetic CPU tests.
 
-- [Vast store transfer reader](R3-vast-round-plan.md#11-store-transfer-reader-decision-649) documents the shared Haiku window, the hosted preflight refusal and the local authority needed before the R-261 rental. Coverage is offline.
+- [Vast store transfer reader](R3-vast-round-plan.md#11-store-transfer-reader-decision-649) explains the separate 649 window, verification-only reader, endpoint matching and re-stamping requirement. Verified with a synthetic index on CPU. No L40S qualification.
 
 - [A1 model intent migration](R3-audit-a1-model-intent.md): NFC binding, model-first consumers, V27 merged contract and transform/budget migration; labelled CPU/source checks recorded, cross-branch integration pending; no live inference.
 

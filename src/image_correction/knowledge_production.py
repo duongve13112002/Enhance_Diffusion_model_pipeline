@@ -1181,11 +1181,17 @@ class ConcreteKnowledgeProductionService:
             return None
 
     async def start_index_build(self, *, actor_id: str, idempotency_key: str) -> IndexStatus:
-        if self._transfer_reader_policy is None or self._transfer_reader_factory is None:
+        if self._transfer_reader_policy is None:
             raise KnowledgeApiError(
                 409,
                 "store_transfer_reader_off_or_missing",
                 "Configure Reader 2 before stamping an index.",
+            )
+        if self._transfer_reader_factory is None:
+            raise KnowledgeApiError(
+                409,
+                "store_transfer_reader_unavailable",
+                "The configured Reader 2 identity can verify existing receipts.",
             )
         key_sha256 = _digest_text(idempotency_key)
         async with self._lock:

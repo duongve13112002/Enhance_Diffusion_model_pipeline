@@ -8,6 +8,8 @@ Decision 924 applies at render and direct launch. Bind each selected listener to
 
 [Rental readiness](tasks/R3_L40S_READINESS.md) uses one boot-bound clock from provisioning through teardown. Endpoint proofs must finish before the original cutoff. An unresolved exit keeps runtime evidence protected. For L40S Images Edit the complete report pair becomes authoritative at a successful no-replace publication after cleanup. Post-publication process status still controls the scheduled dependencies.
 
+Decision 925 separates an index reader identity from permission to run it. Bind the active client to the selected service before accepting its policy. The [verification-only profile](docs/note/R3-vast-round-plan.md#11-store-transfer-reader-decision-649) cannot create receipts.
+
 ## Eligible diffusion dispatch (1040, R-206, R-242, R-247, R-260, R-261)
 
 The [reviewed boundary and evidence](tasks/R3_DISPATCH_PLAN.md) separate permission to call a model from permission to claim success. Keep the selected generator, existing spend limits and an irreversible unverified label for the one eligible original-text send. Other providers lack this response proof. Retain named source constraints, freeze the target before proposal and carry compatible scope through an upstream status override. The first observation can still be wrong. No language lists, new VLM requests, global edit substitution or retrospective qualification. External prompt enhancement remains a future API option (1039).

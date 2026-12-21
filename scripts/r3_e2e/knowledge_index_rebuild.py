@@ -72,6 +72,7 @@ ERROR_CODES = frozenset(
         "index_candidate_invalid",
         "index_transition_pointer_changed",
         "store_transfer_reader_off_or_missing",
+        "store_transfer_reader_unavailable",
     }
 )
 
@@ -657,6 +658,13 @@ def _authorization(resolved: ResolvedRuntimeSettings, key: str | None, tls: obje
 
 def _profiles(args: argparse.Namespace) -> tuple[Sequence[Listener], float]:
     resolved = load_service_settings(args.config, args.project_root, "knowledge")
+    knowledge_settings = resolved.settings.knowledge
+    if (
+        not args.dry_run
+        and knowledge_settings is not None
+        and knowledge_settings.index.verification_reader_model_id is not None
+    ):
+        raise RebuildError("store_transfer_reader_unavailable")
     runtime = assemble_knowledge_runtime_settings(resolved)
     api = runtime.api
     if api.bind_host != "127.0.0.1" or api.tls.mode != "none" or not api.enable_index:
