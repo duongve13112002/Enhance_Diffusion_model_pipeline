@@ -92,6 +92,10 @@ class Scenario:
         refusal: str | None = None,
         **changes: Any,
     ) -> ReferenceVerificationResult:
+        from tests.support.generation_media import fixture_media_authority
+
+        chosen_reserve = self.reserve if reserve is ... else reserve
+        settings = with_settings(max_refills_per_concept=refills, **changes)
         return verify_generation_references(
             verifier,
             bundle=self.bundle,
@@ -100,12 +104,25 @@ class Scenario:
             ledger=self.ledger,
             ledger_trusted=True,
             bound_ledger_sha256=self.ledger.sha256,
-            settings=with_settings(max_refills_per_concept=refills, **changes),
+            settings=settings,
             owner_run_id="job-1",
             remaining_seconds=remaining,
             cancelled=cancelled,
-            reserve=self.reserve if reserve is ... else reserve,
+            reserve=chosen_reserve,
             refusal=refusal,
+            allow_cloud=True,
+            role_approved=settings.provider_id != "local" and refusal is None,
+            media_authority=fixture_media_authority(
+                "job-1",
+                self.ledger.original_prompt_sha256,
+                (
+                    item.blob_id
+                    for item in (
+                        *self.bundle.references,
+                        *(entry.reference for entry in chosen_reserve),
+                    )
+                ),
+            ),
         )
 
     def is_verification(

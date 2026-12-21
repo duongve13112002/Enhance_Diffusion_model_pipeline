@@ -239,7 +239,7 @@ def test_ui_mid_run_budget_exhausted_ends_on_the_plain_prompt(
     outcome = asyncio.run(
         PromptEnhancer._claude_primary_attempt(
             enhancer,  # type: ignore[arg-type]
-            {},
+            {"allow_cloud": True},
             lineage,
             "job-1",
         )

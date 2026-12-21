@@ -447,6 +447,10 @@
         "image_correction/config.py": [
           "ord(character) < 33"
         ],
+        "image_correction/judging_report.py": [
+          "127 <= ord(char) <= 159",
+          "ord(char) < 32"
+        ],
         "image_correction/qwen_client.py": [
           "ord(character) < 32"
         ],
@@ -951,6 +955,9 @@
         "image_correction/resources.py": [
           "_WEELLM_BUDGET_UNIT_BYTES=1073741824"
         ],
+        "image_correction/vast_host.py": [
+          "_MILLISECONDS_PER_SECOND=1000"
+        ],
         "image_correction/vast_remote_session.py": [
           "MIB=1048576"
         ],
@@ -1311,6 +1318,9 @@
         "image_correction/user_supplied_references.py": [
           "MAX_DISPOSITION_BYTES=1024"
         ],
+        "image_correction/vast_evidence_pull.py": [
+          "MAX_JSON_FILE_BYTES=4194304"
+        ],
         "image_correction/vast_flow_profile.py": [
           "MAX_JSON_FILE_BYTES=4194304",
           "MAX_SPEC_BYTES=1048576"
@@ -1325,6 +1335,9 @@
         ],
         "image_correction/vast_remote.py": [
           "MAX_TOOL_JSON_BYTES=1048576"
+        ],
+        "image_correction/vast_transfer_stage.py": [
+          "MAX_JSON_FILE_BYTES=4194304"
         ],
         "image_correction/vlm_arm.py": [
           "_MAX_RUN_FILE_BYTES=16777216"
@@ -1850,13 +1863,24 @@
           "max(0, self.queue_limit - self.queue_depth)",
           "max(0, self.requests_limit - self.requests_active)"
         ],
+        "image_correction/vast_evidence_pull.py": [
+          "max(0.0, cleanup_deadline - time.monotonic())",
+          "max(0.0, cleanup_deadline - time.monotonic())",
+          "max(0.0, deadline - host._boot_seconds())",
+          "max(0.0, deadline - time.monotonic())"
+        ],
         "image_correction/vast_host.py": [
           "max(0, depth - 1)",
           "max(0.0, deadline - time.monotonic())"
         ],
         "image_correction/vast_remote_session.py": [
           "max(0, math.ceil(self.remaining_seconds() / 60.0))",
-          "max(0, peak - before[0])"
+          "max(0, peak - before[0])",
+          "max(0.0, self._halt_deadline() - self._monotonic())",
+          "max(0.0, self.started_at - (requested_at - age))"
+        ],
+        "image_correction/vast_transfer_stage.py": [
+          "max(0.0, deadline - host._boot_seconds())"
         ],
         "image_correction/verifier_switch.py": [
           "max(trials, 0)"
@@ -2147,6 +2171,12 @@
         ],
         "image_correction/sam3_worker_protocol.py": [
           "min(size - len(data), 1024 * 1024)"
+        ],
+        "image_correction/vast_evidence_pull.py": [
+          "_BLOCK_BYTES=1048576"
+        ],
+        "image_correction/vast_transfer_stage.py": [
+          "_BLOCK_BYTES=1048576"
         ],
         "tools/agent-workflow/hooks/agy_review_guard.py": [
           "min(remaining, 1 << 20)"

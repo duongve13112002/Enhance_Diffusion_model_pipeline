@@ -913,6 +913,8 @@ class _ForwardingLeakStages(ScriptedStages):
             extra_reference_images=context.extra_reference_images,
             reference_concepts=() if plan.merged is None else plan.merged.concepts,
             reference_ocr_cache=context.reference_ocr_cache,
+            media_authority=context.media_authority,
+            source_text=context.source_text,
         )
 
 

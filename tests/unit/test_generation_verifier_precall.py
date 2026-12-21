@@ -130,7 +130,7 @@ async def test_the_listing_is_checked_before_the_cloud_and_manifest_refusals(
 async def test_an_unlisted_claude_candidate_ends_unverified_with_the_reason_and_no_row(
     project_tmp: Path,
 ) -> None:
-    built, _, _ = stages()
+    built, _, _ = stages(cloud_authorized=True)
     source, store, fake = source_for(project_tmp, claude_reply(request_of()), attesting=("local",))
     built._verifier_source = source
     built._count_gate = PRIMARY_GATE

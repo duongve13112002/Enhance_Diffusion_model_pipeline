@@ -311,7 +311,7 @@ def attempt(enhancer: FakeEnhancer) -> tuple[tuple[str | None, str], dict[str, A
     outcome = asyncio.run(
         PromptEnhancer._claude_primary_attempt(
             enhancer,  # type: ignore[arg-type]
-            {},
+            {"allow_cloud": True},
             lineage,
             "job-1",
         )

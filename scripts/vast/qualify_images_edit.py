@@ -261,12 +261,11 @@ def _staged_profile(
     if len(references) != binding.max_reference_images:
         raise RentalProofError("ordered references must match the selected Images Edit binding")
     ref_proofs = []
+    reference_image_limit = min(binding.max_input_image_bytes, listener.max_image_bytes)
     for reference in references:
         path = _owned_path(root, reference, "runs")
         encoded = read_bounded_project_file(
-            path,
-            project_root=root,
-            max_bytes=min(binding.max_input_image_bytes, listener.max_image_bytes),
+            path, project_root=root, max_bytes=reference_image_limit
         )
         ref_proofs.append((path, hashlib.sha256(encoded).hexdigest()))
 

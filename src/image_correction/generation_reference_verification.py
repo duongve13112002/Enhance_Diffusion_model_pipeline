@@ -33,7 +33,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal, Protocol
@@ -42,6 +42,11 @@ from image_correction.auto_reference_client import AutoReferenceClientError
 from image_correction.call_limits import admits
 from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.config import GenerationReferenceVerificationSettings
+from image_correction.generation_media_authority import (
+    CLOUD_MEDIA_NOT_AUTHORIZED,
+    GenerationMediaAuthority,
+    external_media_permitted,
+)
 from image_correction.generation_references import (
     MAX_VERDICT_REASON_CHARACTERS,
     REFERENCE_VERIFICATION_UNAVAILABLE,
@@ -72,6 +77,7 @@ from image_correction.reply_failure_evidence import (
 )
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
 
 # Code-owned prompt templates (artifact-bound: the selected id and digest are recorded in
 # evidence). The profile value ``template_id`` selects one; v01 stays for replay and pinned runs.
@@ -357,6 +363,9 @@ def verify_generation_references(
     reserve: Sequence[GenerationRefillCandidate] = (),
     refusal: str | None = None,
     backend: VlmBackendDefinition | None = None,
+    allow_cloud: bool = False,
+    role_approved: bool = False,
+    media_authority: GenerationMediaAuthority | None = None,
 ) -> ReferenceVerificationResult:
     """Verify every reference ``bundle`` would send; return the bundle to freeze.
 
@@ -385,12 +394,21 @@ def verify_generation_references(
         template=reference_verify_template(settings.template_id),
         ledger_trusted=ledger_trusted,
         backend=backend,
+        allow_cloud=allow_cloud,
+        role_approved=role_approved,
+        media_authority=media_authority,
     )
     # ``refusal`` is the provider's admission answer for this job (a Claude verifier refuses a job
     # that forbids cloud use or is not in the arm manifest): no call, every reference unverified.
     failure = refusal
     if failure is None:
         failure = _bind_request(bundle, request_text, ledger, bound_ledger_sha256)
+    if failure is None:
+        failure = run.media_refusal(
+            (item.blob_id for item in bundle.references),
+            owner_run_id,
+            ledger.original_prompt_sha256,
+        )
     attachments: list[InlineImageAttachment] = []
     if failure is None:
         failure = _attachments(bundle, images, settings, attachments)
@@ -898,6 +916,9 @@ class _Verification:
     # The pipeline's trust verdict for the job (``PlanOutcome.ledger_trusted``), not re-derived.
     ledger_trusted: bool
     backend: VlmBackendDefinition | None = None
+    allow_cloud: bool = False
+    role_approved: bool = False
+    media_authority: GenerationMediaAuthority | None = None
     calls: int = 0
     model: str | None = None
     verdicts: dict[str, tuple[str, str]] = field(default_factory=dict)
@@ -906,6 +927,27 @@ class _Verification:
     image_transfers: list[dict[str, Any]] = field(default_factory=list)
     refills: list[RefillResult] = field(default_factory=list)
     call_id: str | None = None
+
+    def media_refusal(self, digests: Iterable[str], job_id: str, prompt_sha256: str) -> str | None:
+        provider = self.settings.provider_id
+        if self.backend is not None and self.backend.provider != provider:
+            return CLOUD_MEDIA_NOT_AUTHORIZED
+        if provider == PROVIDER_LOCAL:
+            return None
+        if (
+            provider not in (PROVIDER_CLAUDE, PROVIDER_GEMINI)
+            or self.allow_cloud is not True
+            or self.role_approved is not True
+        ):
+            return CLOUD_MEDIA_NOT_AUTHORIZED
+        if not external_media_permitted(
+            self.media_authority,
+            job_id=job_id,
+            prompt_sha256=prompt_sha256,
+            references=digests,
+        ):
+            return CLOUD_MEDIA_NOT_AUTHORIZED
+        return None
 
     def ask(
         self,
@@ -1116,6 +1158,11 @@ class _Verification:
         self.call_id = None
         if cancelled():
             return "cancelled", None
+        refusal = self.media_refusal(
+            (item.sha256 for item in attachments), owner_run_id, ledger.original_prompt_sha256
+        )
+        if refusal is not None:
+            return refusal, None
         capacity = backend_image_refusal(self.backend, len(attachments))
         if capacity is not None:
             return capacity, None

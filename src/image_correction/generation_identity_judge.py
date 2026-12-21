@@ -34,6 +34,11 @@ from image_correction.auto_reference_access import AutomaticReferenceImage
 from image_correction.auto_reference_audit import JudgeCallable, JudgeReplyError, inline_judgement
 from image_correction.call_limits import admits
 from image_correction.config import GenerationIdentityJudgeSettings
+from image_correction.generation_media_authority import (
+    CLOUD_MEDIA_NOT_AUTHORIZED,
+    GenerationMediaAuthority,
+    external_media_permitted,
+)
 from image_correction.generation_reference_verification import (
     ReferenceVerifierError,
     ReferenceVerifyCallable,
@@ -41,7 +46,7 @@ from image_correction.generation_reference_verification import (
 )
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal
-from image_correction.vlm_provider_ids import PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
 
 # Protocol-bound closed failure codes of a call without a usable reply.
 ADMISSION_REFUSED_PREFIX: Final = "admission_"
@@ -144,6 +149,7 @@ class IdentityJudgeRoute:
         allow_cloud: bool,
         original_prompt_sha256: str,
         remaining_seconds: Callable[[], float] | None,
+        media_authority: GenerationMediaAuthority | None = None,
     ) -> BoundIdentityJudge:
         """The ``JudgeCallable`` of one job's acceptance pass (``remaining_seconds`` is ``None``
         for a job without a deadline: each call is then bounded by ``timeout_seconds`` alone)."""
@@ -153,9 +159,11 @@ class IdentityJudgeRoute:
         return BoundIdentityJudge(
             self,
             budget,
+            job_id=job_id,
             allow_cloud=allow_cloud,
             original_prompt_sha256=original_prompt_sha256,
             remaining_seconds=remaining_seconds,
+            media_authority=media_authority,
         )
 
     def release(self, job_id: str) -> None:
@@ -171,15 +179,19 @@ class BoundIdentityJudge:
         route: IdentityJudgeRoute,
         budget: IdentityJudgeBudget,
         *,
+        job_id: str,
         allow_cloud: bool,
         original_prompt_sha256: str,
         remaining_seconds: Callable[[], float] | None,
+        media_authority: GenerationMediaAuthority | None,
     ) -> None:
         self._route = route
         self._budget = budget
+        self._job_id = job_id
         self._allow_cloud = allow_cloud
         self._original_prompt_sha256 = original_prompt_sha256
         self._remaining_seconds = remaining_seconds
+        self._media_authority = media_authority
         self._records: dict[str, _CandidateRecord] = {}
 
     def __call__(
@@ -238,6 +250,9 @@ class BoundIdentityJudge:
         return reply.content, reply.sha256
 
     def _admit(self, images: Sequence[InlineImageAttachment], *, cloud: bool) -> None:
+        provider = self._route.settings.provider_id
+        if self._route.backend is not None and self._route.backend.provider != provider:
+            raise IdentityCallRefusedError(CLOUD_MEDIA_NOT_AUTHORIZED)
         capacity = backend_image_refusal(self._route.backend, len(images))
         if capacity is not None:
             raise IdentityCallRefusedError(capacity)
@@ -257,6 +272,21 @@ class BoundIdentityJudge:
         if any(isinstance(item.content, AutomaticReferenceImage) for item in images):
             # A guarded automatic reference has no byte accessor and no cloud release.
             raise IdentityCallRefusedError(REFERENCE_NOT_RELEASABLE)
+        if (
+            provider not in (PROVIDER_CLAUDE, PROVIDER_GEMINI)
+            or admission is None
+            or self._allow_cloud is not True
+            or len(images) < 2
+            or any(hashlib.sha256(item.data).hexdigest() != item.sha256 for item in images)
+            or not external_media_permitted(
+                self._media_authority,
+                job_id=self._job_id,
+                prompt_sha256=self._original_prompt_sha256,
+                references=(item.sha256 for item in images[1:]),
+                candidate=images[0].sha256,
+            )
+        ):
+            raise IdentityCallRefusedError(CLOUD_MEDIA_NOT_AUTHORIZED)
 
     @staticmethod
     def _note(record: _CandidateRecord, code: str) -> None:

@@ -58,6 +58,18 @@ if TYPE_CHECKING:
 EDIT_BATCH_DEADLINE_EXCEEDED = "edit_batch_deadline_exceeded"
 EDIT_BATCH_DEADLINE_SCHEMA = "edit-batch-deadline-v1"
 
+# Wire constants of the separately persisted pass report (``_persist_pass``). Its readers use
+# these sets: a dispatching phase report must prove its editor sends, a verification-only one
+# may have none, and any other phase is unknown and gives no media proof.
+MULTIPASS_PASS_SCHEMA = "multipass-pass-v1"
+PASS_PHASE = "pass"
+WHOLE_PHASE = "whole"
+IDENTITY_PHASE = "identity"
+EDIT_ROUND_PHASE = "edit_round"
+EDIT_ROUND_WHOLE_PHASE = "edit_round_whole"
+DISPATCHING_PASS_PHASES = frozenset({PASS_PHASE, EDIT_ROUND_PHASE})
+VERIFICATION_PASS_PHASES = frozenset({WHOLE_PHASE, IDENTITY_PHASE, EDIT_ROUND_WHOLE_PHASE})
+
 
 def run_reference_passes(
     *,
@@ -607,7 +619,7 @@ def _run_reference_passes(
         registry,
         whole,
         len(passes),
-        phase="whole",
+        phase=WHOLE_PHASE,
         partition=partition,
         user_reference_ids=user_ids,
     )
@@ -642,7 +654,7 @@ def _run_reference_passes(
             verification_only=True,
         )
         final_verifications.append(checked)
-        _persist_pass(registry, checked, ordinal, phase="identity", partition=partition)
+        _persist_pass(registry, checked, ordinal, phase=IDENTITY_PHASE, partition=partition)
         if checked.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS:
             return _chain(checked, results, final_verifications)
         final = checked
@@ -728,7 +740,7 @@ def _persist_pass(
     result: CorrectionPipelineResult,
     ordinal: int,
     *,
-    phase: str = "pass",
+    phase: str = PASS_PHASE,
     partition: str | None = None,
     user_reference_ids: tuple[str, ...] = (),
 ) -> None:
@@ -739,6 +751,9 @@ def _persist_pass(
     """
     from image_correction.candidate_coordinator import _result_summary
 
+    if phase not in DISPATCHING_PASS_PHASES | VERIFICATION_PASS_PHASES:
+        # A phase its readers do not know would be written but never proven.
+        raise ValueError(f"unknown pass report phase {phase!r}")
     editor = result.editor_result
     if editor is not None and editor.candidate is not None:
         registry.store.add_artifact(
@@ -768,7 +783,7 @@ def _persist_pass(
         result, composite_artifact_id=composite_id, support_mask_artifact_id=mask_id
     )
     document: dict[str, object] = {
-        "schema_version": "multipass-pass-v1",
+        "schema_version": MULTIPASS_PASS_SCHEMA,
         "ordinal": ordinal,
         "phase": phase,
         "result": summary,

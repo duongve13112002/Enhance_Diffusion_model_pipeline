@@ -75,7 +75,7 @@ from image_correction.count_reader_failure_capture import (
     FailedCountReaderReply,
 )
 from image_correction.dino_identity_client import DinoIdentityClient, DinoIdentityClientError
-from image_correction.editor_contracts import ImageRole
+from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.gemini_generator import (
     GeminiGenerator,
     GeminiGeneratorError,
@@ -110,6 +110,10 @@ from image_correction.generation_keyword_gate import (
     keyword_refusal,
 )
 from image_correction.generation_keywords import original_denied_texts
+from image_correction.generation_media_authority import (
+    CLOUD_MEDIA_NOT_AUTHORIZED,
+    external_media_permitted,
+)
 from image_correction.generation_pipeline import (
     CAP_ENHANCEMENT_TIMEOUT,
     CAP_ENHANCEMENT_UNAVAILABLE,
@@ -612,6 +616,7 @@ class ProductionGenerationStages:
         merged: MergedGenerationStep | None = None,
         merged_edit_target: MergedTarget | None = None,
         verifier_source: GenerationVerifierSource | None = None,
+        verifier_provider_id: str | None = None,
         concept_stage: ConceptSelectionStage | None = None,
         model_memory: ModelMemoryStage | None = None,
         second_reader: NegationJudgeCallable | None = None,
@@ -677,6 +682,14 @@ class ProductionGenerationStages:
         # recorded (memory only, dropped in ``release``). Without a source the single ``verifier``
         # serves every job and no verifier record exists.
         self._verifier_source = verifier_source
+        if isinstance(verifier, VisualVerifier):
+            self._verifier_provider_id = (
+                verifier.provider_id
+                if verifier_provider_id in (None, verifier.provider_id)
+                else None
+            )
+        else:
+            self._verifier_provider_id = verifier_provider_id
         self._verifier_records: dict[str, VerifierJobRecord] = {}
         # Decision 945: the second look's per-job budget (calls and timer) outlives every accept
         # pass of the job, count_reseed rounds included; dropped in ``release``.
@@ -1741,7 +1754,7 @@ class ProductionGenerationStages:
             None
             if self._reference_admission is None
             else self._reference_admission(
-                allow_cloud=context.submission.allow_cloud,
+                allow_cloud=context.submission.allow_cloud and self._cloud_authorized,
                 original_prompt_sha256=plan.ledger.original_prompt_sha256,
             )
         )
@@ -1762,6 +1775,9 @@ class ProductionGenerationStages:
             cancelled=context.cancelled,
             reserve=reserve,
             refusal=refusal,
+            allow_cloud=context.submission.allow_cloud and self._cloud_authorized,
+            role_approved=self._reference_admission is not None and refusal is None,
+            media_authority=context.media_authority,
         )
 
     def _remember_rights(self, job_id: str, outcome: GenerationRetrievalOutcome) -> None:
@@ -2026,6 +2042,8 @@ class ProductionGenerationStages:
                         generator_family=binding.family,
                         compose=compose if send else None,
                         escalation_job_id=context.job_id,
+                        allow_cloud=submission.allow_cloud and self._cloud_authorized,
+                        media_authority=context.media_authority,
                         merged_candidate=merged_prompt if merged_rewrite else None,
                         merged_structured_only=(
                             True if self._merged is None else self._merged.structured_only
@@ -2340,12 +2358,53 @@ class ProductionGenerationStages:
             if source is None
             else self._verifier_records.setdefault(context.job_id, source.new_record())
         )
+        provider_id = self._verifier_provider_id if record is None else record.provider_id
+        provider_rule = configured_verifier_rule(provider_id)
+        allow_cloud = context.submission.allow_cloud and self._cloud_authorized
+        prompt_sha256 = plan.ledger.original_prompt_sha256
+        refused: set[int] = set()
+        if provider_rule is None:
+            refused.update(candidate.index for candidate in candidates)
+        elif provider_rule.cloud:
+            references_bound = all(
+                isinstance(item.image, ImagePayload)
+                and hashlib.sha256(item.image.data).hexdigest() == item.image.descriptor.sha256
+                for item in references
+            )
+            reference_digests = tuple(item.image.descriptor.sha256 for item in references)
+            if (
+                source is None
+                or not allow_cloud
+                or not references_bound
+                or not external_media_permitted(
+                    context.media_authority,
+                    job_id=context.job_id,
+                    prompt_sha256=prompt_sha256,
+                    references=reference_digests,
+                )
+            ):
+                refused.update(candidate.index for candidate in candidates)
+            else:
+                for candidate in candidates:
+                    if (
+                        hashlib.sha256(candidate.image.data).hexdigest()
+                        != candidate.expected_sha256
+                        or candidate.image.descriptor.sha256 != candidate.expected_sha256
+                        or not external_media_permitted(
+                            context.media_authority,
+                            job_id=context.job_id,
+                            prompt_sha256=prompt_sha256,
+                            references=(),
+                            candidate=candidate.expected_sha256,
+                        )
+                    ):
+                        refused.add(candidate.index)
         comparisons = _edit_comparisons(
             context,
             plan.ledger,
             candidates,
             context.edit_request_max_image_pixels,
-            verifier_provider_id=None if record is None else record.provider_id,
+            verifier_provider_id=provider_id,
         )
         acceptance = self._settings.acceptance
         try:
@@ -2356,7 +2415,13 @@ class ProductionGenerationStages:
             dino = FailedDinoClient("client_setup_failed")
         requests: dict[str, GenerationVerificationRequest] | None = None
         session: AbstractAsyncContextManager[GenerationVerifier]
-        if isinstance(source, NamedClaudeGenerationVerifierSource) and record is not None:
+        if len(refused) == len(candidates):
+            if record is not None:
+                record.refusal = CLOUD_MEDIA_NOT_AUTHORIZED
+            session = nullcontext(
+                RefusedGenerationVerifier(CLOUD_MEDIA_NOT_AUTHORIZED, "Cloud media was refused.")
+            )
+        elif isinstance(source, NamedClaudeGenerationVerifierSource) and record is not None:
             requests = {}
             verification_skipped = (
                 not is_trusted_generation_ledger(plan.ledger)
@@ -2364,6 +2429,8 @@ class ProductionGenerationStages:
             )
             if not verification_skipped:
                 for candidate in candidates:
+                    if candidate.index in refused:
+                        continue
                     request = build_generation_verification_request(
                         job_id=context.job_id,
                         candidate=candidate,
@@ -2373,12 +2440,12 @@ class ProductionGenerationStages:
                         comparisons=comparisons,
                         planner_provider_id=plan.planner_provider_id,
                         planner_model_id=plan.planner_model_id,
-                        allow_cloud=context.submission.allow_cloud,
+                        allow_cloud=allow_cloud,
                     )
                     requests[request.request_id] = request
             session = source.session(
                 job_id=context.job_id,
-                allow_cloud=context.submission.allow_cloud,
+                allow_cloud=allow_cloud,
                 original_prompt_sha256=plan.ledger.original_prompt_sha256,
                 record=record,
                 expected_requests=requests,
@@ -2387,7 +2454,7 @@ class ProductionGenerationStages:
         elif source is not None and record is not None:
             session = source.session(
                 job_id=context.job_id,
-                allow_cloud=context.submission.allow_cloud,
+                allow_cloud=allow_cloud,
                 original_prompt_sha256=plan.ledger.original_prompt_sha256,
                 record=record,
             )
@@ -2409,7 +2476,7 @@ class ProductionGenerationStages:
                 planner_model_id=plan.planner_model_id,
                 max_identity_references_per_call=acceptance.max_identity_references_per_call,
                 max_identity_extra_calls=acceptance.max_identity_extra_calls,
-                allow_cloud=context.submission.allow_cloud,
+                allow_cloud=allow_cloud,
                 deadline_monotonic=context.deadline_monotonic,
                 count_gate=self._count_gate,
                 verification_requests=requests,
@@ -2420,6 +2487,9 @@ class ProductionGenerationStages:
                 extra_reference_images=context.extra_reference_images,
                 reference_concepts=() if plan.merged is None else plan.merged.concepts,
                 reference_ocr_cache=context.reference_ocr_cache,
+                media_authority=context.media_authority,
+                verification_media_refused=refused,
+                source_text=context.source_text,
             )
 
     def _identity_judge(self, context: Any, plan: Any) -> JudgeCallable | None:
@@ -2432,9 +2502,10 @@ class ProductionGenerationStages:
         deadline = context.deadline_monotonic
         return route.bind(
             job_id=context.job_id,
-            allow_cloud=context.submission.allow_cloud,
+            allow_cloud=context.submission.allow_cloud and self._cloud_authorized,
             original_prompt_sha256=plan.ledger.original_prompt_sha256,
             remaining_seconds=None if deadline is None else lambda: deadline - time.monotonic(),
+            media_authority=context.media_authority,
         )
 
     def _second_look_stage(self) -> SecondLookStage | None:
@@ -2450,6 +2521,7 @@ class ProductionGenerationStages:
             self._reference_admission,
             budgets=self._second_look_budgets,
             backend=self._reference_backend,
+            provider_id=self._settings.retrieval.reference_verification.provider_id,
             wall_end=time.monotonic() + self._settings.verification_stage_seconds,
         )
 

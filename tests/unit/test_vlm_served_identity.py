@@ -21,7 +21,12 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.config import RuntimeSettings, load_runtime_settings, resolve_runtime_settings
-from image_correction.model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
+from image_correction.model_artifacts import (
+    APPROVED_QWEN38_27B_MODEL_ID,
+    APPROVED_QWEN_MODEL_ID,
+    APPROVED_VLM_GGUF_IDENTITIES,
+    QWEN4_LMF691_MODEL_ID,
+)
 from image_correction.qwen_client import (
     _normalize_completion_response,
     qwen_client_config_from_settings,
@@ -562,7 +567,12 @@ def test_every_name_a_registry_profile_uses_is_a_registered_name() -> None:
     used = {settings.require_vision().model_alias, settings.verification.model_id}
     used |= {descriptor.model_id for descriptor in settings.vlm.providers.values()}
     assert used and used <= registered_vlm_names()
-    assert registered_vlm_names() == {"qwen35-2b", "qwen38-27b"}
+    # The approved ids stay registered; the exact set follows the registry (next assertion).
+    assert {
+        APPROVED_QWEN_MODEL_ID,
+        APPROVED_QWEN38_27B_MODEL_ID,
+        QWEN4_LMF691_MODEL_ID,
+    } <= registered_vlm_names()
     assert registered_vlm_names() == {
         *APPROVED_VLM_GGUF_IDENTITIES,
         *(entry.model_id for entry in APPROVED_VLM_GGUF_IDENTITIES.values()),

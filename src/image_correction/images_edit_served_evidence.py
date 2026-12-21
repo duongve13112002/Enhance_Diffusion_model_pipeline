@@ -359,6 +359,8 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "concept_mentions.py",
     "generation_keyword_gate.py",
     "generation_references.py",
+    "generation_media_authority.py",
+    "gemini_generator.py",
     # Catalogue-bound automatic references also run from edit planning.
     "concept_pool_client.py",
     "generation_concept_selection.py",

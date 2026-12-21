@@ -40,6 +40,11 @@ from image_correction.call_limits import admits
 from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.config import GenerationReferenceSecondLookSettings
 from image_correction.editor_contracts import ImagePayload
+from image_correction.generation_media_authority import (
+    CLOUD_MEDIA_NOT_AUTHORIZED,
+    GenerationMediaAuthority,
+    external_media_permitted,
+)
 from image_correction.generation_reference_verification import (
     ReferenceVerifierError,
     ReferenceVerifyCallable,
@@ -49,6 +54,7 @@ from image_correction.image_headers import read_encoded_image_header
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.verification_contracts import MAX_EVIDENCE_TEXT, RequirementCheck
 from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
 
 # Artifact-bound: the id of the code-owned system text; ``config.py`` pins the same id (a test
 # compares them) and the digest below is what the evidence records.
@@ -193,6 +199,7 @@ class SecondLookStage:
     # the rows unverifiable instead of letting the wall cancel the whole accept.
     wall_end: float | None = None
     backend: VlmBackendDefinition | None = None
+    provider_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.settings.mode != "on":
@@ -349,6 +356,7 @@ def ask_rows(
     original_prompt_sha256: str,
     remaining_seconds: Callable[[], float],
     cancelled: Callable[[], bool] = lambda: False,
+    media_authority: GenerationMediaAuthority | None = None,
 ) -> tuple[SecondLookReading, ...]:
     """One reading per row of ``rows``, in order; a row without a usable answer is
     ``unavailable`` with its closed code. Never raises for a provider's fault.
@@ -368,6 +376,9 @@ def ask_rows(
         if stage.admission is None
         else stage.admission(allow_cloud=allow_cloud, original_prompt_sha256=original_prompt_sha256)
     )
+    provider = stage.provider_id
+    if provider is None and stage.backend is not None:
+        provider = stage.backend.provider
     candidate_attachment = _attachment("CANDIDATE", "candidate", candidate, settings)
     for start in range(0, len(rows), settings.max_rows_per_call):
         chunk = tuple(rows[start : start + settings.max_rows_per_call])
@@ -389,6 +400,10 @@ def ask_rows(
                 chunk,
                 request_text=request_text,
                 job_id=job_id,
+                provider_id=provider,
+                allow_cloud=allow_cloud,
+                original_prompt_sha256=original_prompt_sha256,
+                media_authority=media_authority,
                 remaining_seconds=remaining_seconds,
                 cancelled=cancelled,
             )
@@ -404,6 +419,10 @@ def _ask_chunk(
     *,
     request_text: str,
     job_id: str,
+    provider_id: str | None,
+    allow_cloud: bool,
+    original_prompt_sha256: str,
+    media_authority: GenerationMediaAuthority | None,
     remaining_seconds: Callable[[], float],
     cancelled: Callable[[], bool],
 ) -> list[SecondLookReading]:
@@ -417,6 +436,13 @@ def _ask_chunk(
 
     if cancelled():
         return all_unavailable(CANCELLED)
+    if (
+        provider_id not in (PROVIDER_LOCAL, PROVIDER_CLAUDE, PROVIDER_GEMINI)
+        or (stage.backend is not None and stage.backend.provider != provider_id)
+        or (provider_id == PROVIDER_LOCAL and stage.admission is not None)
+        or (provider_id != PROVIDER_LOCAL and (allow_cloud is not True or stage.admission is None))
+    ):
+        return all_unavailable(CLOUD_MEDIA_NOT_AUTHORIZED)
     seconds = min(budget.stage_end - time.monotonic(), remaining_seconds())
     if seconds <= 0:
         return all_unavailable(STAGE_DEADLINE)
@@ -453,6 +479,14 @@ def _ask_chunk(
                 positions[key] = len(attachments)
             row_positions.append(positions[key])
         wire_rows.append((wire_id, row.text, sorted(set(row_positions))))
+    if provider_id != PROVIDER_LOCAL and not external_media_permitted(
+        media_authority,
+        job_id=job_id,
+        prompt_sha256=original_prompt_sha256,
+        references=(item.sha256 for item in attachments[1:]),
+        candidate=candidate.sha256,
+    ):
+        return all_unavailable(CLOUD_MEDIA_NOT_AUTHORIZED)
     capacity = backend_image_refusal(stage.backend, len(attachments))
     if capacity is not None:
         return all_unavailable(capacity)

@@ -78,6 +78,7 @@ from tests.unit.merged_vlm_service_doubles import (
     service_for,
 )
 from tests.unit.test_generation_enhancement import GenHarness
+from tests.unit.test_generation_input_edit_intent import planning_source
 from tests.unit.test_generation_pipeline_failures import finished
 from tests.unit.test_generation_pipeline_runtime import (
     JOB,
@@ -164,7 +165,6 @@ def merged_stages(
 @pytest.mark.parametrize("has_edit_target", [True, False])
 async def test_merged_direct_edit_uses_the_qualified_editor_target(has_edit_target: bool) -> None:
     from tests.unit.test_generation_batch_e1_pipeline import INPUT, image
-    from tests.unit.test_generation_input_edit_intent import planning_source
 
     # The selected generator in this fixture is FLUX.2; the correction counter belongs
     # to a different editor family with its own token budget.

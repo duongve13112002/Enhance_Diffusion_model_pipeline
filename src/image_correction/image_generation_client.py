@@ -391,6 +391,24 @@ class AsyncImageGenerationClient:
     ) -> dict[str, Any]:
         enhancement_lineage = None
         if self._enhancer is not None:
+            from .model_text_reader import (
+                ModelTextReadingError,
+                current_model_text_session,
+                model_text_session_bound,
+            )
+
+            allow_cloud = False
+            if model_text_session_bound():
+                try:
+                    session = current_model_text_session()
+                except ModelTextReadingError:
+                    pass
+                else:
+                    allow_cloud = (
+                        session.allow_cloud
+                        and session.request_sha256 == hashlib.sha256(prompt.encode()).hexdigest()
+                        and (escalation_job_id is None or session.request_id == escalation_job_id)
+                    )
             # The configured mode alone decides; the enhancer records mode, origin and
             # both prompt hashes, and any failed check leaves the plain prompt.
             enhancement = await self._enhancer.enhance(
@@ -403,6 +421,7 @@ class AsyncImageGenerationClient:
                 request_id=uuid4().hex,
                 original_format=original_prompt_format,
                 escalation_job_id=escalation_job_id,
+                allow_cloud=allow_cloud,
             )
             enhanced_prompt = enhancement.enhanced_prompt
             enhancement_lineage = enhancement.lineage

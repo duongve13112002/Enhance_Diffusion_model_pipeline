@@ -55,6 +55,7 @@ from image_correction.correction_jobs_api import (
     DurableCorrectionDispatcher,
 )
 from image_correction.correction_licence import delivered_licence
+from image_correction.generation_media_authority import CorrectionMediaInputs
 from image_correction.generation_pipeline import (
     CorrectionHandoff,
     CorrectionOutcome,
@@ -70,7 +71,19 @@ from image_correction.observation_audit import (
     attested_violations_json,
     attested_violations_sha256,
 )
-from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_SHA256, read_edit_dispatches
+from image_correction.reference_dispatch import (
+    EDIT_REFERENCE_PLAN_SHA256,
+    EditDispatch,
+    read_edit_dispatches,
+    unique_edit_dispatches,
+)
+from image_correction.reference_pass_execution import (
+    DISPATCHING_PASS_PHASES,
+    EDIT_BATCH_DEADLINE_EXCEEDED,
+    EDIT_BATCH_DEADLINE_SCHEMA,
+    MULTIPASS_PASS_SCHEMA,
+    VERIFICATION_PASS_PHASES,
+)
 from image_correction.user_supplied_references import (
     USER_REFERENCE_CLOUD_DIGESTS_KEY,
     UserReferenceError,
@@ -510,6 +523,7 @@ class InProcessGenerationCorrector:
         if delivered is not None and caps:
             cause = "capped"
         offered_sha256, offered_label = self._offered_image(job_id, job, finals)
+        result_sha256 = delivered or (finals[-1].sha256 if finals else None)
         licence: tuple[dict[str, Any], ...] = ()
         licence_unreadable = False
         # A bound pass can be accepted with nothing offered (no stored deliverable record), so a
@@ -529,10 +543,17 @@ class InProcessGenerationCorrector:
             ledger_sha256=ledger_sha,
             bundle_id=bundle_id,
             bundle_sha256=bundle_sha,
-            result_sha256=delivered or (finals[-1].sha256 if finals else None),
+            result_sha256=result_sha256,
             cap_reasons=caps,
             frozen_reused_under_unproven_negation=frozen_reuse,
             reference_payload=_stored_reference_payload(self._store, job_id, artifacts),
+            media_inputs=_stored_correction_media(
+                self._store,
+                job_id,
+                artifacts,
+                handoff.candidate_sha256,
+                frozenset(item for item in (result_sha256, offered_sha256) if item is not None),
+            ),
             # A pass is only what the correction job itself recorded as an automatic pass
             # (never a bare ``completed`` state, which a human review could also reach).
             passed=delivered is not None and not caps,
@@ -767,6 +788,165 @@ def _stored_reference_payload(
             }
         return payload
     return None
+
+
+def _stored_correction_media(
+    store: CorrectionJobStore,
+    job_id: str,
+    artifacts: Sequence[Any],
+    source_sha256: str,
+    result_sha256s: frozenset[str],
+) -> CorrectionMediaInputs | None:
+    """Read every bound attempt, including the nested passes of each report."""
+    outputs: set[str] = set()
+
+    def collect(document: Any, *, verification_only: bool = False) -> tuple[EditDispatch, ...]:
+        if not isinstance(document, dict) or document.get("job_id") != job_id:
+            raise ValueError("correction media report identity")
+        candidate = document.get("candidate")
+        if isinstance(candidate, dict) and isinstance(candidate.get("sha256"), str):
+            outputs.add(candidate["sha256"])
+        composite = document.get("composite")
+        if isinstance(composite, dict):
+            digest = composite["provenance"]["final_sha256"]
+            if isinstance(digest, str):
+                outputs.add(digest)
+        payload = document.get("reference_payload")
+        if payload is not None and not isinstance(payload, dict):
+            raise ValueError("correction media payload")
+        rows = document.get("reference_dispatch_receipts")
+        receipts = () if rows is None else read_edit_dispatches(job_id, rows)
+        if payload is not None and (
+            payload.get("dispatch_evidence") == "legacy_unavailable"
+            or payload.get("dispatches") != len(receipts)
+        ):
+            raise ValueError("correction media dispatch count")
+        if receipts and payload is None:
+            raise ValueError("correction media dispatch payload missing")
+        children = tuple(document.get("multipass", ())) + tuple(document.get("edit_rounds", ()))
+        nested = unique_edit_dispatches(
+            job_id, (receipt for child in children for receipt in collect(child))
+        )
+        if not set(nested) <= set(receipts):
+            raise ValueError("correction media nested dispatch missing")
+        if not receipts and not (
+            verification_only
+            or document.get("terminal_stage") in {"plan", "support", "preflight", "compile"}
+            or (
+                document.get("terminal_stage") == "edit"
+                and candidate is None
+                # The execution-control check at EDIT runs before opening the editor scope.
+                and document.get("reason_codes")
+                in (["execution_control_failed"], ["cancellation_requested"], ["deadline_exceeded"])
+            )
+            or (
+                document.get("status") == "unsupported"
+                and document.get("candidate") is None
+                and document.get("editor_logical_calls") == 0
+                and document.get("editor_transport_attempts") == 0
+            )
+        ):
+            raise ValueError("correction media missing dispatch proof")
+        return receipts
+
+    try:
+        reports = {
+            item.artifact_id: item
+            for item in artifacts
+            if item.kind is CorrectionArtifactKind.FINAL_REPORT and item.job_id == job_id
+        }
+        sources = {
+            item.sha256
+            for item in artifacts
+            if item.kind is CorrectionArtifactKind.SOURCE_IMAGE and item.job_id == job_id
+        }
+        finals = {
+            item.sha256
+            for item in artifacts
+            if item.kind in _RESULT_KINDS and item.job_id == job_id
+        }
+        if sources != {source_sha256} or not result_sha256s or not result_sha256s <= finals:
+            return None
+        attempts = store.candidates_for_job(job_id)
+        attempt_ids = {item.result_artifact_id for item in attempts}
+        if not attempts or not attempt_ids <= set(reports):
+            return None
+        dispatches: list[EditDispatch] = []
+        for attempt in attempts:
+            report = reports[attempt.result_artifact_id]
+            data = store.read_artifact(report.artifact_id)
+            if (
+                attempt.job_id != job_id
+                or hashlib.sha256(data).hexdigest() != attempt.result_sha256
+                or report.sha256 != attempt.result_sha256
+            ):
+                return None
+            dispatches.extend(collect(loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)))
+        # Multipass execution persists pass and verification reports before continuing. They
+        # are independently owned FINAL_REPORT artifacts, not candidate-attempt index rows.
+        for artifact_id, artifact in reports.items():
+            if artifact_id in attempt_ids:
+                continue
+            data = store.read_artifact(artifact_id)
+            if hashlib.sha256(data).hexdigest() != artifact.sha256:
+                return None
+            document = loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)
+            if not isinstance(document, dict):
+                return None
+            if document.get("schema_version") == MULTIPASS_PASS_SCHEMA:
+                # The producer owns the phase split; an unknown phase gives no proof.
+                phase = document.get("phase")
+                if phase in DISPATCHING_PASS_PHASES:
+                    dispatches.extend(collect(document.get("result")))
+                elif phase in VERIFICATION_PASS_PHASES:
+                    dispatches.extend(collect(document.get("result"), verification_only=True))
+                else:
+                    return None
+            elif not (
+                document.get("schema_version") == EDIT_BATCH_DEADLINE_SCHEMA
+                and document.get("reason_code") == EDIT_BATCH_DEADLINE_EXCEEDED
+            ):
+                return None
+        if not result_sha256s <= outputs:
+            return None
+        inputs: list[tuple[str, str]] = []
+        reference_inputs: list[tuple[str, str]] = []
+        user_digests: set[str] = set()
+        for dispatch in unique_edit_dispatches(job_id, dispatches):
+            if (
+                dispatch.source_sha256 is None
+                or dispatch.source_original_sha256 is None
+                or dispatch.source_original_sha256 not in outputs | sources
+            ):
+                return None
+            inputs.append((dispatch.source_original_sha256, dispatch.source_sha256))
+            for automatic, bindings in ((True, dispatch.automatic), (False, dispatch.user)):
+                for binding in bindings:
+                    if binding.original_sha256 is None or binding.sent_sha256 is None:
+                        return None
+                    if binding.blob_sha256 not in {
+                        binding.original_sha256,
+                        binding.prepared_sha256,
+                        binding.sent_sha256,
+                    }:
+                        return None
+                    reference_inputs.append((binding.original_sha256, binding.sent_sha256))
+                    if binding.prepared_sha256 is not None:
+                        reference_inputs.append((binding.original_sha256, binding.prepared_sha256))
+                    if not automatic:
+                        user_digests.add(binding.original_sha256)
+        if not inputs:
+            return None
+        return CorrectionMediaInputs(
+            job_id,
+            source_sha256,
+            result_sha256s,
+            tuple(reference_inputs),
+            tuple(inputs),
+            frozenset(user_digests),
+        )
+    except (ValueError, TypeError, KeyError, AttributeError, CorrectionJobStoreError, OSError):
+        return None
 
 
 def _find_automatic_reference_evidence(document: object) -> Mapping[str, Any] | None:

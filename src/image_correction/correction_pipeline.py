@@ -119,6 +119,7 @@ from image_correction.reference_dispatch import (
     EditReferencePlan,
     EditReferencePlanMismatchError,
     PlannedEditReference,
+    bind_edit_media,
     validate_edit_reference_plan,
 )
 from image_correction.reference_downscale import (
@@ -1541,6 +1542,7 @@ class CorrectionPipeline:
                         sent, support_mask_png=cumulative, sent_support_mask_png=cumulative
                     )
         else:
+            actual_request = request
             capped = self._cap_references(work, request, base_key, disposition)
         if isinstance(capped, CorrectionPipelineResult):
             return capped
@@ -1634,7 +1636,23 @@ class CorrectionPipeline:
                     )
                 }
             )
-        return _with_sent_references(result, sent_references, dispatched)
+        original_source_sha256 = (
+            reviewed_request.source.descriptor.sha256
+            if sent is not None and sent.resize is not None
+            else actual_request.source.descriptor.sha256
+        )
+        bound_dispatches = tuple(
+            bind_edit_media(
+                receipt,
+                original=actual_request,
+                sent=edit_request,
+                reviewed=reviewed_request,
+                source_original_sha256=original_source_sha256,
+                records=sent_references,
+            )
+            for receipt in dispatched
+        )
+        return _with_sent_references(result, sent_references, bound_dispatches)
 
     def _cap_references(
         self,

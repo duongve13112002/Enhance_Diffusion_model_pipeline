@@ -390,7 +390,9 @@ class EditorExternalClient:
                 max_response_bytes=self.config.max_response_bytes,
             )
         finally:
-            observe_edit_dispatch(request.references)
+            observe_edit_dispatch(
+                request.references, source_sha256=request.source.descriptor.sha256
+            )
         if 300 <= response.status_code < 400:
             raise EditorClientError("redirect_rejected", "External editor redirect was rejected.")
         if response.status_code != 200:

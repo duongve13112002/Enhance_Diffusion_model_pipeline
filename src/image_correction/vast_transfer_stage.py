@@ -22,6 +22,8 @@ from typing import Any, BinaryIO, cast
 
 from . import vast_flow_profile as flow
 from . import vast_host as host
+from .safe_artifact_io import read_at_most
+from .wait_limits import bounded_wait
 
 RECEIPT_SCHEMA = "vast-transfer-stage/1"
 RECEIPT_PATH = ".cache/vast/transfer-stage-receipt.json"
@@ -156,7 +158,7 @@ def _regular_file(path: Path) -> Iterator[BinaryIO]:
 
 def _bounded_file(path: Path, limit: int) -> bytes:
     with _regular_file(path) as handle:
-        raw = handle.read(limit + 1)
+        raw = read_at_most(handle, limit + 1)
     if len(raw) > limit:
         raise TransferStageError("transfer metadata exceeds its parser bound")
     return raw
@@ -849,7 +851,7 @@ def main(argv: list[str] | None = None) -> int:
             check_time()
             descriptor = sys.stdin.fileno()
             ready, _, _ = select.select(
-                [descriptor], [], [], max(0.0, deadline - host._boot_seconds())
+                [descriptor], [], [], bounded_wait(max(0.0, deadline - host._boot_seconds()))
             )
             check_time()
             if not ready:

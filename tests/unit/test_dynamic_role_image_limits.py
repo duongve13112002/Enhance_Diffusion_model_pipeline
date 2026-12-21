@@ -87,7 +87,9 @@ def test_second_look_counts_the_candidate_before_charging(limit: int) -> None:
 @pytest.mark.parametrize("limit", [2, 3])
 def test_identity_counts_candidate_and_both_references(limit: int) -> None:
     provider = identity.Provider()
-    route = replace(identity.route_for(provider), backend=backend(limit))
+    route = replace(
+        identity.route_for(provider, settings=identity.judge_settings()), backend=backend(limit)
+    )
     evidence = identity.judge(identity.bind(route))
     assert evidence.judge is not None
     if limit == 2:

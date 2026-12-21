@@ -986,6 +986,12 @@ class VisualVerifier:
                 settings.failure_capture_max_bytes,
             )
 
+    @property
+    def provider_id(self) -> str:
+        """The provider declared by this verifier's validated settings."""
+
+        return self._settings.verifier_provider_id
+
     def _record_output_failure(
         self, error: VisualVerifierError, raw: object, call: VisualVerifierCall
     ) -> None:

@@ -73,6 +73,7 @@ from image_correction.reference_dispatch import (
     EditReferencePlan,
     EditReferencePlanMismatchError,
     PlannedEditReference,
+    observe_edit_dispatch,
 )
 from image_correction.reference_downscale import (
     REFERENCE_ASPECT_DISTORTED,
@@ -516,6 +517,7 @@ def _run(
     cap: ReferenceCap | None,
     *,
     plan: EditReferencePlan | None = None,
+    record_dispatch: bool = False,
 ) -> tuple[CorrectionPipelineResult, list[EditRequest]]:
     replay = _reference_replay()
     request = _reference_request(replay, data, size)
@@ -523,6 +525,8 @@ def _run(
 
     def editor(sent: EditRequest, _instruction: Any) -> EditorResult:
         received.append(sent)
+        if record_dispatch:
+            observe_edit_dispatch(sent.references, source_sha256=sent.source.descriptor.sha256)
         result = editor_result()
         assert result.provenance is not None
         return result.model_copy(
@@ -559,7 +563,7 @@ def _run(
 
 def test_pipeline_sends_the_capped_reference_and_records_its_provenance() -> None:
     original = _png((32, 32))
-    result, received = _run(original, (32, 32), _cap(256))
+    result, received = _run(original, (32, 32), _cap(256), record_dispatch=True)
     assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
     (sent_request,) = received
     (sent,) = sent_request.references
@@ -587,6 +591,15 @@ def test_pipeline_sends_the_capped_reference_and_records_its_provenance() -> Non
     assert manifest.sha256 == record.sent_sha256
     summary = _result_summary(result, composite_artifact_id=None)
     assert summary["sent_references"] == [record.model_dump(mode="json")]
+    (receipt,) = result.editor_receipts
+    assert (
+        receipt.source_original_sha256
+        == receipt.source_sha256
+        == sent_request.source.descriptor.sha256
+    )
+    (binding,) = receipt.user
+    assert binding.original_sha256 == record.original_sha256
+    assert binding.sent_sha256 == record.sent_sha256
     # Records that name another request cannot be attached.
     other = record.model_copy(update={"sent_sha256": "f" * 64})
     stripped = CorrectionPipelineResult(

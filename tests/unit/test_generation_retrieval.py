@@ -94,6 +94,7 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
 )
 from image_correction.requirement_planner import PlannerBusyError, PlannerProviderError
+from image_correction.rights_classes import RightsClassUses
 from tests.support.generation_polarity import required_planner, stated_ledger
 from tests.support.generation_prose import prose_ledger as _prose
 from tests.support.model_ledger_fixtures import annotated_model_ledger
@@ -808,12 +809,14 @@ class Service:
         min_cosine: float = 0.5,
         status: int | None = None,
         error: Exception | None = None,
+        rights_class_uses: RightsClassUses | None = None,
     ) -> None:
         self.refs = refs
         self.signer = signer
         self.min_cosine = min_cosine
         self.status = status
         self.error = error
+        self.rights_class_uses = rights_class_uses
         self.requests: list[httpx.Request] = []
         self.built: Any = None
 
@@ -845,6 +848,7 @@ class Service:
                 facets={item.requirement_id: item.facets for item in normalized},
                 destination=parsed.destination,
                 request_digest=auto_bundle_request_sha256(self.signer, parsed, normalized),
+                rights_class_uses=self.rights_class_uses,
             )
             return httpx.Response(
                 200,

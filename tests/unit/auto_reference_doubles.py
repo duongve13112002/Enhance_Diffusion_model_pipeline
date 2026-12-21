@@ -69,6 +69,7 @@ from image_correction.references import (
     RightsPolicy,
     TransferPolicy,
 )
+from image_correction.rights_classes import RightsClassUses, canonical_rights_class_uses
 from image_correction.vlm_prompts import ImageManifestEntry
 
 NOW = datetime(2026, 10, 7, 12, tzinfo=UTC)
@@ -345,6 +346,7 @@ def build_bundle(
     destination: Literal["local", "cloud"] = "local",
     refused_transfers: Sequence[str] = (),
     concepts: Mapping[str, tuple[str, str]] | None = None,
+    rights_class_uses: RightsClassUses | None = None,
 ) -> BuiltBundle:
     """Freeze a real bundle from ``(requirement_id, query, refs)`` keyword doubles.
 
@@ -363,7 +365,7 @@ def build_bundle(
         destination=destination,
         require_cloud_retention=False,
         allowed_media_types=ALL_MEDIA,
-        rights_class_uses={},
+        rights_class_uses={} if rights_class_uses is None else rights_class_uses,
     )
     blobs: dict[str, bytes] = {}
     resolutions = []
@@ -428,7 +430,13 @@ def build_bundle(
         destination=destination,
         snapshot_id="snapshot-test",
         threshold_set=threshold_set(per_keyword, min_cosine).model_copy(
-            update={"reserve_per_keyword": reserve_per_keyword}
+            update={
+                "reserve_per_keyword": reserve_per_keyword,
+                "rights_class_uses": {
+                    name: tuple(uses)
+                    for name, uses in canonical_rights_class_uses(rights_class_uses or {}).items()
+                },
+            }
         ),
         frozen_at=frozen_at,
         max_age_seconds=max_age_seconds,

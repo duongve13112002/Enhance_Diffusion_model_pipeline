@@ -4572,8 +4572,12 @@ def _result_summary(
         for receipt in receipts:
             row = asdict(receipt) | {"event_id": receipt.event_id.hex}
             for binding in (*row["automatic"], *row["user"]):
-                if binding["sent_sha256"] is None:
-                    del binding["sent_sha256"]
+                for field in ("sent_sha256", "original_sha256", "prepared_sha256"):
+                    if binding[field] is None:
+                        del binding[field]
+            for field in ("source_sha256", "source_original_sha256"):
+                if row[field] is None:
+                    del row[field]
             rows.append(row)
         summary["reference_dispatch_receipts"] = rows
     if result.auto_references is not None or receipts or legacy:

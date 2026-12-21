@@ -11,6 +11,7 @@ carries a non-alphabetic concept id as a token. No test depends on a word list o
 from __future__ import annotations
 
 import unicodedata
+from typing import Literal
 
 import pytest
 from hypothesis import assume, given, settings
@@ -22,11 +23,85 @@ from image_correction.merged_reference_leak import (
     carries_reference_text,
     letters_only,
     minimal_spans,
+    reference_match_lines,
 )
 from image_correction.merged_vlm_contract import RetrievedConcept
 from tests.unit.merged_vlm_service_doubles import SETTINGS
 
 K = 24
+
+
+def test_occurrences_preserve_overlaps_and_empty_separators() -> None:
+    assert reference_match_lines(
+        ("a", "a", "", "a", "aa"),
+        original="",
+        shown=(),
+        image_texts=("aa",),
+        min_span_bytes=2,
+    ) == frozenset({(0, 1), (1, 3), (3, 4), (4, 4)})
+
+
+def test_occurrences_cover_both_folds_and_concept_tokens() -> None:
+    concept = RetrievedConcept("gate_1", "Marina", "Marina")
+    assert reference_match_lines(
+        ("Café", "unrelated", "CA", "FE", "Gate_1", "xgate_1", "GATE_1", "Marina"),
+        original="",
+        shown=(concept,),
+        image_texts=("café",),
+        min_span_bytes=4,
+    ) == frozenset({(0, 0), (2, 3), (4, 4), (6, 6)})
+
+
+def test_occurrences_preserve_original_and_name_exemptions() -> None:
+    concept = RetrievedConcept("gate_1", "Marina", "Marina")
+    assert (
+        reference_match_lines(
+            ("Marina", "gate_1", "riverside"),
+            original="gate_1 riverside",
+            shown=(concept,),
+            image_texts=("riverside",),
+            min_span_bytes=4,
+        )
+        == frozenset()
+    )
+
+
+def test_occurrences_keep_byte_thresholds_for_concept_descriptions() -> None:
+    concept = RetrievedConcept("city", "example", "東京")
+    lines = ("東", "京", "東京")
+    assert reference_match_lines(
+        lines, original="", shown=(concept,), image_texts=(), min_span_bytes=6
+    ) == frozenset({(0, 1), (2, 2)})
+    with pytest.raises(ValueError, match="positive integer"):
+        reference_match_lines(
+            lines, original="", shown=(concept,), image_texts=(), min_span_bytes=0
+        )
+
+
+def test_occurrences_never_guess_ownership_when_a_mark_combines_across_lines() -> None:
+    assert (
+        reference_match_lines(
+            ("e", "\u0301"), original="", shown=(), image_texts=("é",), min_span_bytes=2
+        )
+        is None
+    )
+
+
+@given(
+    lines=st.lists(st.text("ab", min_size=0, max_size=5), min_size=1, max_size=6),
+    needle=st.text("ab", min_size=1, max_size=6),
+)
+def test_occurrences_match_an_independent_exhaustive_locator(lines: list[str], needle: str) -> None:
+    owners = [(i, char) for i, line in enumerate(lines) for char in line]
+    expected = set()
+    for start in range(len(owners) - len(needle) + 1):
+        window = owners[start : start + len(needle)]
+        if "".join(char for _, char in window) == needle:
+            expected.add((window[0][0], window[-1][0]))
+    assert reference_match_lines(
+        lines, original="", shown=(), image_texts=(needle,), min_span_bytes=len(needle)
+    ) == frozenset(expected)
+
 
 ZH = RetrievedConcept("zh_cat", "红猫", "红色的猫身材小巧毛发柔软，喜欢在沙发上睡觉。")
 TH = RetrievedConcept("th_cat", "แมวแดง", "แมวสีแดงตัวเล็กขนนุ่มชอบนอนบนโซฟาในห้องนั่งเล่น")
@@ -126,7 +201,9 @@ def test_punctuation_width_case_and_invisible_variants_of_a_copy_are_caught(vari
 
 
 @pytest.mark.parametrize("form", ["NFC", "NFD", "NFKC", "NFKD"])
-def test_a_normalization_form_variant_of_a_copy_is_caught(form: str) -> None:
+def test_a_normalization_form_variant_of_a_copy_is_caught(
+    form: Literal["NFC", "NFD", "NFKC", "NFKD"],
+) -> None:
     copied = "Phở bò là món súp bún thịt bò nổi tiếng của Hà Nội"
 
     assert carries(unicodedata.normalize(form, f"một tô. {copied} trên bàn"), VI)
@@ -327,7 +404,7 @@ def test_property_any_long_enough_span_of_the_description_is_caught(
     prefix: str,
     suffix: str,
     noise: list[str],
-    form: str,
+    form: Literal["NFC", "NFD", "NFKC"],
     upper: bool,
 ) -> None:
     assume(start < len(description))

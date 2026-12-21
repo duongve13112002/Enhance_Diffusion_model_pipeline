@@ -40,6 +40,7 @@ from image_correction import vast_transfer_stage as transfer
 from image_correction.vast_flow_profile import TRANSFER_ARCHIVE, TRANSFER_MANIFEST, place_transfer
 from image_correction.vast_host import VastHostError, load_host_profile
 from tests.support.tracked_configs import copy_tracked_tree
+from tests.unit.test_vast_evidence_pull import BOOT_ID, clean_runner
 from tests.unit.test_vast_transfer_stage import SOURCE, make_pair, make_project, sha
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2492,8 +2493,6 @@ def _collection_host(
     lab: Lab, session: vs.VastSession, monkeypatch: pytest.MonkeyPatch, failure: str | None
 ) -> list[tuple[str, int, float]]:
     """Read-only fixed-argv transport double using the real host collector."""
-    from tests.unit.test_vast_evidence_pull import BOOT_ID, clean_runner
-
     data = json.dumps(lab.raw).encode()
     for root in (lab.root, lab.host_root):
         (root / session.remote_profile_path).write_bytes(data)

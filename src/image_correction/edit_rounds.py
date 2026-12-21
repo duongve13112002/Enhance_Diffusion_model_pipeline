@@ -23,7 +23,11 @@ from image_correction.edit_round_reasons import (
     ROUNDS_NOT_APPLICABLE_RESIZED,
 )
 from image_correction.reference_multipass import ReferencePass, ReferencePassExecution
-from image_correction.reference_pass_execution import _persist_pass
+from image_correction.reference_pass_execution import (
+    EDIT_ROUND_PHASE,
+    EDIT_ROUND_WHOLE_PHASE,
+    _persist_pass,
+)
 from image_correction.region_scope import narrowed_plan
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionAuthorization,
@@ -172,7 +176,7 @@ def run_edit_rounds(
     placement_authority = registry.resolve_placement(
         authorization.job_id, actor_id=authorization.actor_id
     )
-    _persist_pass(registry, first, 1, phase="edit_round")
+    _persist_pass(registry, first, 1, phase=EDIT_ROUND_PHASE)
     results = [first]
     bindings = [first_binding]
     masks = [_support_mask(first, first_binding)]
@@ -220,7 +224,7 @@ def run_edit_rounds(
         )
         work = binding.work.model_copy(update={"deadline_monotonic": deadline_monotonic})
         current = binding.runner(work)
-        _persist_pass(registry, current, ordinal, phase="edit_round")
+        _persist_pass(registry, current, ordinal, phase=EDIT_ROUND_PHASE)
         results.append(current)
         bindings.append(binding)
         masks.append(_support_mask(current, binding))
@@ -272,7 +276,7 @@ def _verify_whole(
         else first_binding.work.edit_request.references
     )
     whole = terminal.whole_verifier(whole_work, result, references)
-    _persist_pass(registry, whole, execution.ordinal, phase="edit_round_whole")
+    _persist_pass(registry, whole, execution.ordinal, phase=EDIT_ROUND_WHOLE_PHASE)
     return whole
 
 

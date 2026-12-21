@@ -153,6 +153,8 @@ def verify(
     bound: str | EllipsisType | None = ...,
 ) -> ReferenceVerificationResult:
     # The keyword set binds the original ledger's digest unless a test names another one.
+    from tests.support.generation_media import fixture_media_authority
+
     return verify_generation_references(
         verifier,
         bundle=bundle,
@@ -165,6 +167,11 @@ def verify(
         owner_run_id=owner,
         remaining_seconds=remaining,
         cancelled=cancelled,
+        allow_cloud=True,
+        role_approved=settings.provider_id != "local",
+        media_authority=fixture_media_authority(
+            owner, ledger.original_prompt_sha256, (item.blob_id for item in bundle.references)
+        ),
     )
 
 

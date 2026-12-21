@@ -1,7 +1,9 @@
 """Decision 755 generation rewrite through production composition and a synthetic ledger."""
 
+import hashlib
 import json
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -25,6 +27,7 @@ from image_correction.prompt_enhancement import (
     PromptEnhancer,
 )
 from image_correction.qwen_client import InlineImageAttachment
+from tests.support.generation_media import fixture_media_authority
 from tests.support.model_text import clear_reader, reading_job
 from tests.unit.claude_fixtures import FakeClient, client, image, message, unrestricted_usd
 from tests.unit.test_claude_primary_rewrite_755 import FakeManifest
@@ -123,7 +126,12 @@ def compose(resolved: ResolvedRuntimeSettings) -> PromptEnhancer:
 
 
 async def enhance(
-    enhancer: PromptEnhancer, *, merged_candidate: str | None = None
+    enhancer: PromptEnhancer,
+    *,
+    merged_candidate: str | None = None,
+    allow_cloud: bool = True,
+    reference_granted: bool = True,
+    cancelled: Callable[[], bool] = lambda: False,
 ) -> EnhancementResult:
     reference = image()
     attachment = InlineImageAttachment(
@@ -151,6 +159,15 @@ async def enhance(
         merged_candidate=merged_candidate,
         merged_image_references=None if merged_candidate is None else (),
         merged_structured_only=False,
+        allow_cloud=allow_cloud,
+        media_authority=replace(
+            fixture_media_authority(
+                "rewrite-job",
+                hashlib.sha256(ORIGINAL.encode()).hexdigest(),
+                (attachment.sha256,) if reference_granted else (),
+            ),
+            cancelled=cancelled,
+        ),
     )
 
 
@@ -255,6 +272,52 @@ async def test_named_rewrite_refuses_to_spend_last_role_slot_without_verdict_roo
     assert result.lineage["reason"] == "claude_rewrite_check_capacity_short"
     assert controller.requests == fake.calls == []
     assert rows(tmp_path) == previous
+
+
+@pytest.mark.parametrize(
+    "allow_cloud,reference_granted,expires_during_setup",
+    [(False, True, False), (True, False, False), (True, True, True)],
+)
+async def test_named_rewrite_requires_job_and_reference_grants_before_reservation(
+    resolved: ResolvedRuntimeSettings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    allow_cloud: bool,
+    reference_granted: bool,
+    expires_during_setup: bool,
+) -> None:
+    settings = resolved.settings.claude
+    assert settings is not None and settings.escalation.named_primary_roles is not None
+    manifest = FakeManifest(settings.escalation.named_primary_roles.job_manifest_sha256)
+    fake = RewriteAndVerdictDouble("same")
+    transport, ledger, _ = client(tmp_path, configured=settings, fake=fake)
+    controller = RecordingController(transport, ledger)
+    monkeypatch.setattr(
+        claude_escalation, "escalation_controller_from_settings", lambda *_: controller
+    )
+    monkeypatch.setattr(claude_arm_manifest, "load_named_primary_manifest", lambda *_: manifest)
+    checks = 0
+
+    def cancelled() -> bool:
+        nonlocal checks
+        checks += 1
+        return expires_during_setup and checks > 1
+
+    with reading_job(ORIGINAL, allow_cloud=allow_cloud):
+        result = await enhance(
+            compose(resolved),
+            allow_cloud=allow_cloud,
+            reference_granted=reference_granted,
+            cancelled=cancelled,
+        )
+    assert result.enhanced_prompt is None
+    expected = "cloud_media_not_authorized" if allow_cloud else "claude_cloud_not_allowed"
+    assert result.lineage["reason"] == expected
+    assert controller.requests == fake.calls == rows(tmp_path) == []
+    if expires_during_setup:
+        assert result.lineage["reference_image_transfers"] == []
+    else:
+        assert "reference_image_transfers" not in result.lineage
 
 
 async def test_from_resolved_reports_unavailable_claude_route(

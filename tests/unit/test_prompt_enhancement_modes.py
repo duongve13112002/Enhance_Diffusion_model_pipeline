@@ -885,6 +885,50 @@ async def test_caller_supplied_mode_delivers_the_trusted_prompt_with_both_hashes
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("grant", "bound_prompt", "bound_job", "expected"),
+    [
+        (False, "a red fox", "fixture-job", False),
+        (True, "a red fox", "fixture-job", True),
+        (True, "another prompt", "fixture-job", False),
+        (True, "a red fox", "other-job", False),
+    ],
+)
+async def test_generation_client_forwards_only_the_bound_job_cloud_permission(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    grant: bool,
+    bound_prompt: str,
+    bound_job: str,
+    expected: bool,
+) -> None:
+    from image_correction.model_text_reader import bound_model_text_job
+
+    enhancer = plain_enhancer("vlm")
+    original = enhancer.enhance
+    seen: list[bool] = []
+
+    async def observe(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs["allow_cloud"])
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(enhancer, "enhance", observe)
+    client, sent = make_client(tmp_path, enhancer)
+    async with client:
+        with bound_model_text_job(
+            request_id=bound_job,
+            request_sha256=hashlib.sha256(bound_prompt.encode()).hexdigest(),
+            allow_cloud=grant,
+            cancelled=lambda: False,
+            remaining_seconds=lambda: 60.0,
+            replay=False,
+            generation=True,
+        ):
+            await client.generate("a red fox", escalation_job_id="fixture-job")
+    assert seen == [expected] and sent[0]["prompt"] == "a red fox"
+
+
+@pytest.mark.asyncio
 async def test_a_request_cannot_change_the_mode_or_smuggle_a_prompt(tmp_path: Path) -> None:
     for mode in ("off", "vlm"):
         enhancer = None if mode == "off" else plain_enhancer(mode)

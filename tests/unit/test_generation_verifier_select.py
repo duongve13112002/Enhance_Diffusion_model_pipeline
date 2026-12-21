@@ -627,7 +627,7 @@ async def test_the_stages_never_reach_the_qwen_verifier_when_claude_fails(
     project_tmp: Path,
 ) -> None:
     local = ScriptedTransport()
-    built, _, _ = stages(transport=local)
+    built, _, _ = stages(transport=local, cloud_authorized=True)
     source, _, _ = source_for(project_tmp, RuntimeError("boom"))
     built._verifier_source = source
     built._count_gate = PRIMARY_GATE
@@ -641,11 +641,14 @@ async def test_the_stages_never_reach_the_qwen_verifier_when_claude_fails(
 
 
 async def accept(built: Any, *, allow_cloud: bool) -> Any:
+    from tests.support.generation_media import fixture_media_authority
+
     ctx = StageContext(
         job_id=JOB,
         submission=resolved_submission(PROMPT_TAGS, None, 1, GENERATOR, None, allow_cloud),
         deadline_monotonic=1e12,
         cancelled=lambda: False,
+        media_authority=fixture_media_authority(JOB, LEDGER.original_prompt_sha256),
     )
     return await built.accept(
         ctx,
@@ -660,7 +663,7 @@ async def accept(built: Any, *, allow_cloud: bool) -> Any:
 async def test_an_unescalated_claude_report_is_refused_unless_the_gate_names_the_primary_arm(
     project_tmp: Path,
 ) -> None:
-    built, _, _ = stages()
+    built, _, _ = stages(cloud_authorized=True)
     source, _, _ = source_for(project_tmp, claude_reply(request_of()))
     built._verifier_source = source  # default gate: a verifier that may attest
 
@@ -674,7 +677,7 @@ async def test_a_primary_claude_verdict_is_marked_and_a_hand_built_unmarked_copy
 ) -> None:
     import dataclasses
 
-    built, _, _ = stages()
+    built, _, _ = stages(cloud_authorized=True)
     source, _, _ = source_for(project_tmp, claude_reply(request_of()))
     built._verifier_source = source
     built._count_gate = PRIMARY_GATE

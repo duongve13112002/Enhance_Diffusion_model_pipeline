@@ -69,6 +69,11 @@ from image_correction.dino_identity_client import (
 )
 from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.generation_identity_judge import IdentityJudgeRecord, judge_provenance
+from image_correction.generation_media_authority import (
+    CLOUD_MEDIA_NOT_AUTHORIZED,
+    GenerationMediaAuthority,
+    external_media_permitted,
+)
 from image_correction.generation_planning import is_trusted_generation_ledger
 from image_correction.generation_reference_second_look import (
     SecondLookReading,
@@ -81,7 +86,11 @@ from image_correction.generation_reference_second_look import (
 )
 from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
 from image_correction.language_fields import ledger_count_readings
-from image_correction.merged_reference_leak import carries_image_text, carries_reference_text
+from image_correction.merged_reference_leak import (
+    carries_image_text,
+    carries_reference_text,
+    reference_match_lines,
+)
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.ocr_client import OcrClientError
 from image_correction.ocr_contracts import CLOUD_OCR_READERS
@@ -93,6 +102,15 @@ from image_correction.requirement_ledger import (
     negative_requirement_label,
 )
 from image_correction.result_gate import FinalResultStatus
+from image_correction.source_text_attribution import (
+    Attribution,
+    CandidateReaderProof,
+    SourceTextBaseline,
+    SourceTextScope,
+    attribute_reference_matches,
+    candidate_reader_proof,
+    source_text_baseline,
+)
 from image_correction.text_check import ReaderFailure, reading_from_response
 from image_correction.verification_contracts import (
     NewIssueSeverity,
@@ -151,6 +169,10 @@ CANDIDATE_LEAK_CHECK_UNAVAILABLE: Final = "candidate_leak_check_unavailable"
 _LEAK_STATUSES: frozenset[str] = frozenset(
     {"passed", "no_reference", "leak_detected", "unavailable"}
 )
+# Protocol-bound evidence reasons of a typed user-source edit (R-262, decision 345): every match
+# was the supplied source's own unchanged text, or a match could not be attributed.
+SOURCE_TEXT_PRESERVED: Final = "source_text_preserved"
+SOURCE_TEXT_ATTRIBUTION_UNAVAILABLE: Final = "source_text_attribution_unavailable"
 _EMPTY_LIST_SHA256: Final = hashlib.sha256(b"[]").hexdigest()
 # Protocol-bound: candidates of one job; admission refuses a larger ``n`` by name
 # (``generation_registry.RequestParserBoundError``), so this never truncates.
@@ -586,6 +608,48 @@ def leak_extra_references_sha256(
     digests = sorted({item.descriptor.sha256 for item in extra_reference_images})
     encoded = json.dumps(digests, separators=(",", ":"), allow_nan=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def leak_roster_sha256(
+    references: Sequence[GenerationReferenceItem],
+    extra_reference_images: Sequence[ImagePayload | AutomaticReferenceImage],
+    reference_concepts: Sequence[RetrievedConcept],
+) -> str:
+    """Digest of every reference text source one job's leak check compares against, in order."""
+
+    encoded = json.dumps(
+        [
+            references_sha256(references),
+            leak_extra_references_sha256(extra_reference_images),
+            [[item.concept_id, item.name, item.description] for item in reference_concepts],
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+@dataclass(eq=False, slots=True)
+class SourceTextEvidence:
+    """Job-private source-text evidence of a typed ``input_image`` edit (R-262, decision 345).
+
+    Memory only: never persisted and never part of a record. ``baseline`` is filled once, by the
+    leak check of the adopted source's exact prepared bytes, from the OCR read that check makes
+    anyway. A caller that cannot bind the current check to the job's typed source passes no
+    instance, which keeps the unchanged matcher (every match is a leak).
+    """
+
+    scope: SourceTextScope
+    baseline: SourceTextBaseline | None = dataclass_field(default=None, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class _OcrRead:
+    """One reader's complete lines of one image, with the proof of that same response."""
+
+    lines: tuple[str, ...] = dataclass_field(repr=False)
+    proof: CandidateReaderProof | None = dataclass_field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1416,14 +1480,45 @@ async def _read_ocr_texts(
     source_sha256: str,
     readers: tuple[BoundOcrReader, ...],
     deadline_monotonic: float,
+    cloud_read_allowed: Callable[[], bool],
 ) -> tuple[tuple[str, ...] | None, str | None]:
     """Read text lines with every configured OCR reader; fail closed unless all succeed."""
+
+    reads, failure = await _read_ocr(
+        data,
+        source_sha256=source_sha256,
+        readers=readers,
+        deadline_monotonic=deadline_monotonic,
+        cloud_read_allowed=cloud_read_allowed,
+    )
+    if reads is None:
+        return None, failure
+    return tuple("\n".join(read.lines) for read in reads), None
+
+
+async def _read_ocr(
+    data: bytes,
+    *,
+    source_sha256: str,
+    readers: tuple[BoundOcrReader, ...],
+    deadline_monotonic: float,
+    cloud_read_allowed: Callable[[], bool],
+    proof_image: ImagePayload | None = None,
+) -> tuple[tuple[_OcrRead, ...] | None, str | None]:
+    """One complete reading per configured reader, in reader order; fail closed unless all succeed.
+
+    With ``proof_image`` (the admitted payload of ``data``) each reading also keeps the
+    :class:`CandidateReaderProof` of the same response, before it is reduced to text; no second
+    read is made.
+    """
 
     remaining = deadline_monotonic - time.monotonic()
     if remaining <= 0.0:
         return None, "ocr_deadline_exceeded"
 
-    async def ask(reader: BoundOcrReader) -> tuple[str | None, str | None]:
+    async def ask(reader: BoundOcrReader) -> tuple[_OcrRead | None, str | None]:
+        if reader.reader_id in CLOUD_OCR_READERS and not cloud_read_allowed():
+            return None, CLOUD_MEDIA_NOT_AUTHORIZED
         try:
             response = await reader.read_bound(data, deadline_monotonic=deadline_monotonic)
         except TimeoutError:
@@ -1439,17 +1534,22 @@ async def _read_ocr_texts(
             return None, _code(reading.reason_code)
         if not reading.is_complete:
             return None, "ocr_reader_incomplete"
-        return "\n".join(reading.lines), None
+        proof = (
+            None
+            if proof_image is None or proof_image.descriptor.sha256 != source_sha256
+            else candidate_reader_proof(proof_image, reader.reader_id, response)
+        )
+        return _OcrRead(reading.lines, proof), None
 
     try:
         async with asyncio.timeout(remaining):
             outcomes = await asyncio.gather(*(ask(reader) for reader in readers))
     except TimeoutError:
         return None, "ocr_timeout"
-    for _text, failure in outcomes:
+    for _read, failure in outcomes:
         if failure is not None:
             return None, failure
-    return tuple(text for text, _failure in outcomes if text is not None), None
+    return tuple(read for read, _failure in outcomes if read is not None), None
 
 
 def _resolve_ocr_readers(
@@ -1484,13 +1584,27 @@ async def check_image_candidate_leak(
     cloud_authorized: bool = False,
     deadline_monotonic: float | None = None,
     reference_ocr_cache: dict[str, tuple[str, ...]] | None = None,
+    media_authority: GenerationMediaAuthority | None = None,
+    job_id: str = "",
+    source_text: SourceTextEvidence | None = None,
+    ledger_sha256: str | None = None,
 ) -> CandidateLeakEvidence:
-    """Post-generation OCR leak check of one candidate against reference images & descriptions."""
+    """Post-generation OCR leak check of one candidate against reference images & descriptions.
+
+    ``source_text`` (a typed ``input_image`` job only) attributes every match of each reader to
+    the supplied source (R-262): a match is excused only when the helper proves it is that
+    source's own unchanged occurrence; a new, extra, moved or changed occurrence stays a leak and
+    anything unproven is unavailable. Its scope must equal the one rebuilt here from ``job_id``,
+    the prompt digest, ``ledger_sha256`` and the reference roster, otherwise no baseline is used
+    or captured. No OCR call is added.
+    """
 
     if not isinstance(candidate, GenerationCandidate):
         raise TypeError("candidate must be a GenerationCandidate")
     if not isinstance(settings, GenerationCandidateLeakCheckSettings):
         raise TypeError("settings must be GenerationCandidateLeakCheckSettings")
+    if source_text is not None and not isinstance(source_text, SourceTextEvidence):
+        raise TypeError("source_text must be SourceTextEvidence")
     if (
         settings.mode != "ocr"
         or settings.min_span_bytes is None
@@ -1559,10 +1673,25 @@ async def check_image_candidate_leak(
     resolved_readers, reader_error = _resolve_ocr_readers(readers)
     if reader_error is not None:
         return _evidence("unavailable", reader_error)
-    if any(item.reader_id in CLOUD_OCR_READERS for item in resolved_readers) and not (
-        allow_cloud and cloud_authorized
-    ):
-        return _evidence("unavailable", "ocr_cloud_not_authorized")
+
+    def cloud_read_allowed() -> bool:
+        return (
+            allow_cloud is True
+            and cloud_authorized is True
+            and external_media_permitted(
+                media_authority,
+                job_id=job_id,
+                prompt_sha256=original_prompt_sha256,
+                references=(item for item, _ in unique_images),
+                candidate=digest,
+            )
+        )
+
+    if any(item.reader_id in CLOUD_OCR_READERS for item in resolved_readers):
+        if allow_cloud is not True or cloud_authorized is not True:
+            return _evidence("unavailable", "ocr_cloud_not_authorized")
+        if not cloud_read_allowed():
+            return _evidence("unavailable", CLOUD_MEDIA_NOT_AUTHORIZED)
 
     cache = {} if reference_ocr_cache is None else reference_ocr_cache
     if any(
@@ -1575,14 +1704,34 @@ async def check_image_candidate_leak(
     if deadline_monotonic is not None:
         effective_deadline = min(deadline_monotonic, effective_deadline)
 
-    candidate_texts, candidate_failure = await _read_ocr_texts(
+    candidate_reads, candidate_failure = await _read_ocr(
         candidate.image.data,
         source_sha256=digest,
         readers=resolved_readers,
         deadline_monotonic=effective_deadline,
+        cloud_read_allowed=cloud_read_allowed,
+        proof_image=None if source_text is None else candidate.image,
     )
-    if candidate_texts is None:
+    if candidate_reads is None:
         return _evidence("unavailable", candidate_failure or "ocr_reader_failed")
+    candidate_texts = tuple("\n".join(read.lines) for read in candidate_reads)
+    source_scope: SourceTextScope | None = None
+    if source_text is not None:
+        scope = source_text.scope
+        if (
+            scope.job_id == job_id
+            and scope.original_prompt_sha256 == original_prompt_sha256
+            and ledger_sha256 is not None
+            and scope.ledger_sha256 == ledger_sha256
+            and scope.reference_roster_sha256
+            == leak_roster_sha256(refs, extra_refs, tuple(reference_concepts))
+        ):
+            source_scope = scope
+            if source_text.baseline is None and digest == scope.prepared_sha256:
+                # The adopted source's own read is the job's baseline (no second read).
+                source_text.baseline = source_text_baseline(
+                    scope, candidate.image, tuple(read.proof for read in candidate_reads)
+                )
 
     reference_image_texts: list[str] = []
     for image_digest, image in unique_images:
@@ -1594,12 +1743,50 @@ async def check_image_candidate_leak(
                 source_sha256=image_digest,
                 readers=resolved_readers,
                 deadline_monotonic=effective_deadline,
+                cloud_read_allowed=cloud_read_allowed,
             )
             if cached_texts is None:
                 return _evidence("unavailable", ref_failure or "ocr_reader_failed")
             cache[image_digest] = cached_texts
         reference_image_texts.extend(cached_texts)
 
+    if (
+        any(item.reader_id in CLOUD_OCR_READERS for item in resolved_readers)
+        and not cloud_read_allowed()
+    ):
+        return _evidence("unavailable", CLOUD_MEDIA_NOT_AUTHORIZED)
+    if source_text is not None:
+        # Same sources, flags, exemptions and span as below, located per OCR line instead.
+        image_texts = (
+            *(reference_image_texts if settings.check_reference_image_text else ()),
+            *ref_descriptions,
+        )
+        attributions: list[Attribution] = []
+        for read in candidate_reads:
+            occurrences = reference_match_lines(
+                read.lines,
+                original=original_prompt,
+                shown=concepts,
+                image_texts=image_texts,
+                min_span_bytes=min_span_bytes,
+            )
+            attributions.append(
+                attribute_reference_matches(
+                    occurrences,
+                    scope=source_text.scope,
+                    baseline=None if source_scope is None else source_text.baseline,
+                    candidate=candidate.image,
+                    reader=read.proof,
+                )
+            )
+        # A proved new occurrence decides even beside another reader's unresolved match.
+        if "new" in attributions:
+            return _evidence("leak_detected", CANDIDATE_REFERENCE_TEXT_LEAK)
+        if "unavailable" in attributions:
+            return _evidence("unavailable", SOURCE_TEXT_ATTRIBUTION_UNAVAILABLE)
+        if "existing" in attributions:
+            return _evidence("passed", SOURCE_TEXT_PRESERVED)
+        return _evidence("passed", "no_reference_text_leak")
     for text in candidate_texts:
         if (
             settings.check_reference_image_text
@@ -2523,6 +2710,7 @@ async def _second_look(
     count_gate: GenerationCountGate | None,
     deadline_monotonic: float | None,
     extra_references: Sequence[ImagePayload | AutomaticReferenceImage] = (),
+    media_authority: GenerationMediaAuthority | None = None,
 ) -> None:
     """Decision 945: ask the reference-bound rows of every candidate that could still pass.
 
@@ -2563,6 +2751,7 @@ async def _second_look(
                     allow_cloud=allow_cloud,
                     original_prompt_sha256=ledger.original_prompt_sha256,
                     remaining_seconds=remaining,
+                    media_authority=media_authority,
                 )
             except GenerationAcceptanceError:
                 raise
@@ -2609,6 +2798,9 @@ async def accept_generation_candidates(
     extra_reference_images: Sequence[ImagePayload | AutomaticReferenceImage] = (),
     reference_concepts: Sequence[RetrievedConcept] = (),
     reference_ocr_cache: dict[str, tuple[str, ...]] | None = None,
+    media_authority: GenerationMediaAuthority | None = None,
+    verification_media_refused: Collection[int] = (),
+    source_text: SourceTextEvidence | None = None,
 ) -> GenerationAcceptanceResult:
     """Verify, judge identity, measure and rank every candidate of one job.
 
@@ -2654,7 +2846,9 @@ async def accept_generation_candidates(
     verdicts: list[CandidateVerdict] = []
     for candidate in items:
         local = _LocalResult(candidate, comparisons=comparisons if trusted else ())
-        if trusted and verification_requests is not None:
+        if candidate.index in verification_media_refused:
+            local.failure = CLOUD_MEDIA_NOT_AUTHORIZED
+        elif trusted and verification_requests is not None:
             local.request = verification_requests.get(candidate_request_id(job_id, candidate.index))
             if comparisons and (
                 local.request is None
@@ -2674,7 +2868,8 @@ async def accept_generation_candidates(
                 planner_model_id=planner_model_id,
                 allow_cloud=allow_cloud,
             )
-        await _verify_locally(local, verifier=verifier, deadline_monotonic=deadline_monotonic)
+        if candidate.index not in verification_media_refused:
+            await _verify_locally(local, verifier=verifier, deadline_monotonic=deadline_monotonic)
         await _judge_identity(
             local,
             job_id=job_id,
@@ -2705,6 +2900,10 @@ async def accept_generation_candidates(
                 cloud_authorized=cloud_authorized,
                 deadline_monotonic=deadline_monotonic,
                 reference_ocr_cache=leak_cache,
+                media_authority=media_authority,
+                job_id=job_id,
+                source_text=source_text,
+                ledger_sha256=ledger.sha256,
             )
         locals_[candidate.index] = local
         verdicts.append(
@@ -2734,6 +2933,7 @@ async def accept_generation_candidates(
             count_gate=count_gate,
             deadline_monotonic=deadline_monotonic,
             extra_references=extra_refs,
+            media_authority=media_authority,
         )
     return rank_candidates(verdicts, identity_metric=mode)
 
@@ -2754,6 +2954,8 @@ __all__ = [
     "PASS_REASON",
     "SECOND_LOOK_NOT_ASKED",
     "SECOND_LOOK_UNAVAILABLE_REASON",
+    "SOURCE_TEXT_ATTRIBUTION_UNAVAILABLE",
+    "SOURCE_TEXT_PRESERVED",
     "CandidateLeakEvidence",
     "CandidateVerdict",
     "CountBasis",
@@ -2766,6 +2968,7 @@ __all__ = [
     "GenerationSelection",
     "IdentityEvidence",
     "IdentityItemVerdict",
+    "SourceTextEvidence",
     "VerdictTier",
     "accept_generation_candidates",
     "attested_violation_rows",
@@ -2779,6 +2982,7 @@ __all__ = [
     "judge_candidate",
     "judge_reference_identity",
     "leak_extra_references_sha256",
+    "leak_roster_sha256",
     "ledger_requirements_sha256",
     "measure_dino_metric",
     "rank_candidates",

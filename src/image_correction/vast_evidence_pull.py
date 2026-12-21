@@ -22,6 +22,7 @@ from typing import Any, BinaryIO
 from . import vast_flow_profile as flow
 from . import vast_host as host
 from . import vast_transfer_stage as transfer
+from .wait_limits import bounded_wait
 
 SCHEMA = "vast-supervised-evidence/1"
 ROLE = "supervised-host-evidence"
@@ -464,7 +465,7 @@ def bounded_receive(
     primary: BaseException | None = None
     try:
         reader.start()
-        if not done.wait(max(0.0, deadline - time.monotonic())):
+        if not done.wait(bounded_wait(max(0.0, deadline - time.monotonic()))):
             raise EvidencePullError("the evidence receive reached its deadline")
         if failure:
             raise failure[0]
@@ -472,7 +473,7 @@ def bounded_receive(
         if remaining <= 0:
             raise EvidencePullError("the evidence receive reached its deadline")
         try:
-            code = process.wait(timeout=remaining)
+            code = process.wait(timeout=bounded_wait(remaining))
         except subprocess.TimeoutExpired as error:
             raise EvidencePullError("the evidence receive reached its deadline") from error
         if time.monotonic() >= deadline:
@@ -491,13 +492,13 @@ def bounded_receive(
         except BaseException as error:
             cleanup_failure = error
         try:
-            process.wait(timeout=max(0.0, cleanup_deadline - time.monotonic()))
+            process.wait(timeout=bounded_wait(max(0.0, cleanup_deadline - time.monotonic())))
         except BaseException as error:
             if cleanup_failure is None:
                 cleanup_failure = error
         try:
             if reader.ident is not None:
-                reader.join(max(0.0, cleanup_deadline - time.monotonic()))
+                reader.join(bounded_wait(max(0.0, cleanup_deadline - time.monotonic())))
                 if reader.is_alive():
                     raise EvidencePullError("the owned evidence reader did not stop")
         except BaseException as error:
@@ -682,7 +683,7 @@ def main(argv: list[str] | None = None) -> int:
             check()
             descriptor = sys.stdin.fileno()
             ready, _, _ = select.select(
-                [descriptor], [], [], max(0.0, deadline - host._boot_seconds())
+                [descriptor], [], [], bounded_wait(max(0.0, deadline - host._boot_seconds()))
             )
             check()
             if not ready:
@@ -701,7 +702,7 @@ def main(argv: list[str] | None = None) -> int:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                timeout=min(command_timeout, deadline - host._boot_seconds()),
+                timeout=bounded_wait(min(command_timeout, deadline - host._boot_seconds())),
                 check=False,
                 text=True,
             )

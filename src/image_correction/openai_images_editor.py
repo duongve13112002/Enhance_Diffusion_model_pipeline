@@ -1117,7 +1117,9 @@ class AsyncOpenAIImagesEditorAdapter:
             try:
                 return await pending
             finally:
-                observe_edit_dispatch(request.references)
+                observe_edit_dispatch(
+                    request.references, source_sha256=request.source.descriptor.sha256
+                )
 
         return await release_to_transport_async(kwargs, invoke)
 
@@ -1625,7 +1627,9 @@ class OpenAIImagesEditorAdapter(_OpenAIImagesValidationCore):
                     try:
                         return self._sync_transport.edit_image(**wire)
                     finally:
-                        observe_edit_dispatch(request.references)
+                        observe_edit_dispatch(
+                            request.references, source_sha256=request.source.descriptor.sha256
+                        )
 
                 response = release_to_transport(plan, invoke)
             except Exception as error:

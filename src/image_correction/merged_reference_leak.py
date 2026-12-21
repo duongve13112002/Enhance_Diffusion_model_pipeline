@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Final
 
 from image_correction.merged_vlm_contract import RetrievedConcept
@@ -96,19 +96,14 @@ def _id_carried(concept_id: str, text: str) -> bool:
     return re.search(rf"(?<![a-z0-9]){re.escape(concept_id)}(?![a-z0-9])", text) is not None
 
 
-def carries_reference_text(
+def _matches(
     prompt: str,
-    *,
     original: str,
     shown: Iterable[RetrievedConcept],
+    image_texts: Iterable[str],
     min_span_bytes: int,
-) -> bool:
-    """Whether ``prompt`` repeats shown concept text that the user's ``original`` does not hold.
-
-    ``shown`` are the concepts as the model saw them (bounded descriptions). A concept's name is
-    never a leak: naming the thing is what a rewrite is for.
-    """
-
+) -> Iterator[tuple[Callable[[str], str], str]]:
+    """Yield each matched span together with the comparison that located it."""
     if type(min_span_bytes) is not int or min_span_bytes < 1:
         raise ValueError("min_span_bytes must be a positive integer")
     prompt_letters = letters_only(prompt)
@@ -125,17 +120,39 @@ def carries_reference_text(
             and _id_carried(concept_id, prompt_spaced)
             and not _id_carried(concept_id, original_spaced)
         ):
-            return True
+            yield _spaced, concept_id
         name_letters = letters_only(concept.name)
         for span in minimal_spans(letters_only(concept.description), min_span_bytes):
             if span in prompt_letters and span not in original_letters and span not in name_letters:
-                return True
+                yield letters_only, span
         folded_name = _accentless_letters(concept.name)
         folded_description = _accentless_letters(concept.description)
         for span in minimal_spans(folded_description, min_span_bytes):
             if span in folded_prompt and span not in folded_original and span not in folded_name:
-                return True
-    return False
+                yield _accentless_letters, span
+    for text in image_texts:
+        for span in minimal_spans(letters_only(text), min_span_bytes):
+            if span in prompt_letters and span not in original_letters:
+                yield letters_only, span
+        for span in minimal_spans(_accentless_letters(text), min_span_bytes):
+            if span in folded_prompt and span not in folded_original:
+                yield _accentless_letters, span
+
+
+def carries_reference_text(
+    prompt: str,
+    *,
+    original: str,
+    shown: Iterable[RetrievedConcept],
+    min_span_bytes: int,
+) -> bool:
+    """Whether ``prompt`` repeats shown concept text that the user's ``original`` does not hold.
+
+    ``shown`` are the concepts as the model saw them (bounded descriptions). A concept's name is
+    never a leak: naming the thing is what a rewrite is for.
+    """
+
+    return next(_matches(prompt, original, shown, (), min_span_bytes), None) is not None
 
 
 def carries_image_text(
@@ -150,20 +167,48 @@ def carries_image_text(
     and never matches. No word model: meaning comes from the reader, structure from Unicode.
     """
 
-    if type(min_span_bytes) is not int or min_span_bytes < 1:
-        raise ValueError("min_span_bytes must be a positive integer")
-    prompt_letters = letters_only(prompt)
-    original_letters = letters_only(original)
-    folded_prompt = _accentless_letters(prompt)
-    folded_original = _accentless_letters(original)
-    for text in image_texts:
-        for span in minimal_spans(letters_only(text), min_span_bytes):
-            if span in prompt_letters and span not in original_letters:
-                return True
-        for span in minimal_spans(_accentless_letters(text), min_span_bytes):
-            if span in folded_prompt and span not in folded_original:
-                return True
-    return False
+    return next(_matches(prompt, original, (), image_texts, min_span_bytes), None) is not None
+
+
+def reference_match_lines(
+    lines: Sequence[str],
+    *,
+    original: str,
+    shown: Iterable[RetrievedConcept],
+    image_texts: Iterable[str],
+    min_span_bytes: int,
+) -> frozenset[tuple[int, int]] | None:
+    """Inclusive OCR line ranges for every occurrence, or None for ambiguous attribution.
+
+    Never remove preserved lines before matching. A span can cross their boundaries, and
+    repeated occurrences can belong to different boxes. An empty set means no match.
+    """
+    text = "\n".join(lines)
+    locations: set[tuple[int, int]] = set()
+    streams: dict[Callable[[str], str], tuple[str, list[int]]] = {}
+    for fold, span in _matches(text, original, shown, image_texts, min_span_bytes):
+        if fold is _spaced:
+            # Concept IDs are single tokens. A line break is an ID boundary.
+            if not span or " " in span:
+                return None
+            hits = {(i, i) for i, line in enumerate(lines) if _id_carried(span, fold(line))}
+            if not hits:
+                return None
+            locations.update(hits)
+            continue
+        if fold not in streams:
+            parts = [fold(line) for line in lines]
+            joined = "".join(parts)
+            if joined != fold(text):
+                # Combining characters can compose across a removed line separator.
+                return None
+            streams[fold] = joined, [i for i, part in enumerate(parts) for _ in part]
+        stream, owners = streams[fold]
+        offset = stream.find(span)
+        while offset >= 0:
+            locations.add((owners[offset], owners[offset + len(span) - 1]))
+            offset = stream.find(span, offset + 1)
+    return frozenset(locations)
 
 
 __all__ = [
@@ -172,4 +217,5 @@ __all__ = [
     "carries_reference_text",
     "letters_only",
     "minimal_spans",
+    "reference_match_lines",
 ]

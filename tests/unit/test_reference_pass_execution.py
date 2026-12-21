@@ -902,7 +902,9 @@ def test_middle_timeout_never_returns_completed_partial_edit(monkeypatch: Any) -
 def test_partial_chain_reports_each_actual_dispatch_once(monkeypatch: Any) -> None:
     class RecordingEditor(EditorDouble):
         def __call__(self, request: Any, instruction: Any) -> Any:
-            observe_edit_dispatch(request.references)
+            observe_edit_dispatch(
+                request.references, source_sha256=request.source.descriptor.sha256
+            )
             return super().__call__(request, instruction)
 
     result, editor, _, _, _ = execute(monkeypatch, editor=RecordingEditor(fail_second=True))
@@ -913,6 +915,12 @@ def test_partial_chain_reports_each_actual_dispatch_once(monkeypatch: Any) -> No
     assert payload["sent"] == 0 and payload["user_sent"] == 2
     receipts = cast(list[dict[str, Any]], summary["reference_dispatch_receipts"])
     assert len({item["event_id"] for item in receipts}) == 2
+    assert {receipt["source_sha256"] for receipt in receipts} == {
+        request.source.descriptor.sha256 for request in editor.requests
+    }
+    for receipt in receipts:
+        assert "source_original_sha256" in receipt
+        assert all("original_sha256" in row for row in receipt["user"])
     passes = cast(list[dict[str, Any]], summary["multipass"])
     assert [row["reference_payload"]["dispatches"] for row in passes] == [1, 1]
 

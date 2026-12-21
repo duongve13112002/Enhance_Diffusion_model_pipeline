@@ -608,13 +608,54 @@ async def test_named_generation_attests_without_second_cloud_or_local_call(
     assert composed._concept_stage is not None
     assert isinstance(composed._verifier_source, NamedClaudeGenerationVerifierSource)
     assert composed._verifier_source._ledger is ledger
-    built, _, _ = stages()
+    built, _, _ = stages(cloud_authorized=True)
     built._verifier_source = source
     built._count_gate = generation_count_gate(resolved, source=source)
     result = await accept(built, allow_cloud=True)
     assert result.best is not None and result.best.primary_verifier
     assert result.best.verifier_listed
     assert len(fake.calls) == len(rows(ledger)) == 1
+
+
+@pytest.mark.asyncio
+async def test_named_generation_reserves_only_the_authorized_candidate_of_a_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction.generation_pipeline import PlanOutcome, StageContext
+    from tests.support.generation_media import fixture_media_authority
+    from tests.unit.generation_acceptance_doubles import PROMPT_TAGS, generation_candidate
+    from tests.unit.generation_pipeline_doubles import GENERATOR, resolved_submission
+
+    source, ledger, fake, secret, resolved = setup(
+        tmp_path, monkeypatch, claude_reply(request_of(index=1))
+    )
+    denied = generation_candidate(0, "blue")
+    allowed = generation_candidate(1, "red")
+    built, _, _ = stages(verifier_source=source, cloud_authorized=True)
+    built._count_gate = generation_count_gate(resolved, source=source)
+    ctx = StageContext(
+        job_id=JOB,
+        submission=resolved_submission(PROMPT_TAGS, None, 2, GENERATOR, None, True),
+        deadline_monotonic=1e12,
+        cancelled=lambda: False,
+        media_authority=fixture_media_authority(
+            JOB, LEDGER.original_prompt_sha256, unavailable=(denied.expected_sha256,)
+        ),
+    )
+    result = await built.accept(
+        ctx,
+        PlanOutcome(LEDGER, None, "claude", MODEL),
+        candidates=(denied, allowed),
+        references=(),
+        cap_reasons=(),
+    )
+    by_index = {candidate.candidate_index: candidate for candidate in result.ranked}
+    assert not by_index[0].passed and by_index[0].verification is None
+    assert by_index[1].primary_verifier and by_index[1].verification is not None
+    assert len(fake.calls) == secret.calls == len(rows(ledger)) == 1
+    record = built.verifier_record(JOB)
+    assert record is not None and record["calls_dispatched"] == 1
+    await built.aclose()
 
 
 @pytest.mark.parametrize("failure", ["api", "missing", "extra", "unknown", "partial"])
@@ -639,7 +680,7 @@ async def test_named_generation_failures_cannot_attest_or_fall_back(
             del reply["r0"]["answer"]
         step = message(json.dumps(reply))
     source, ledger, fake, secret, resolved = setup(tmp_path, monkeypatch, step)
-    built, _, _ = stages()
+    built, _, _ = stages(cloud_authorized=True)
     built._verifier_source = source
     built._count_gate = generation_count_gate(resolved, source=source)
     result = await accept(built, allow_cloud=True)

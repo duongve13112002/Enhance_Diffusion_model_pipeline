@@ -1704,6 +1704,26 @@
     "reason": "The correction job store rehashes and size-caps the final report. Unreadable payload diagnostics are omitted."
   },
   {
+    "file": "generation_correction.py",
+    "function": "_stored_correction_media",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Candidate-attempt final report of the correction job store: bytes size-capped by read_artifact and re-hashed against the attempt row before parsing. A parse error or wrong identity leaves the media proof unavailable."
+  },
+  {
+    "file": "generation_correction.py",
+    "function": "_stored_correction_media",
+    "parser": "loads_bounded",
+    "ordinal": 2,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Independently persisted multipass pass and verification reports of the correction job store: bytes size-capped by read_artifact and re-hashed against the artifact row before parsing. A non-object, unknown schema or unknown phase leaves the media proof unavailable."
+  },
+  {
     "file": "generation_http_client.py",
     "function": "load_generation_http_client_settings",
     "parser": "yaml.load",

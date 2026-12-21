@@ -46,7 +46,8 @@ from image_correction.requirement_ledger import ExtractionMethod
 from image_correction.secrets import SecretLoader
 from image_correction.vlm_prompts import VlmPromptRenderer
 from image_correction.vlm_selection import identity_digest
-from tests.support.model_text import clear_reader, fixture_reading_job
+from tests.support.generation_media import fixture_media_authority
+from tests.support.model_text import clear_reader, reading_job
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.tracked_configs import tracked_configs
 from tests.support.vlm_backend_profiles import bind_used_roles
@@ -54,11 +55,18 @@ from tests.unit import gemini_vlm_fixtures as fx
 from tests.unit.test_gemini_edit_profiles import edit_raw, load, refused, with_path
 from tests.unit.test_gemini_vlm_provider import (
     DUMMY_KEY,
+    IMAGES,
     FakeClient,
     response,
     write_key,
 )
-from tests.unit.test_generation_enhancement import attachment
+from tests.unit.test_generation_enhancement import attachment, generation_settings
+from tests.unit.test_generation_pipeline_runtime import (
+    context,
+    references_and_images,
+    stages,
+    tags_plan,
+)
 from tests.unit.test_prompt_enhancement_modes import (
     DRIFT_CASES,
     EQUIVALENT,
@@ -344,12 +352,22 @@ def test_the_committed_dev_profile_loads_with_a_local_enhancer() -> None:
 
 
 class Rig:
-    def __init__(self, root: Path, *, jobs: list[str], stage_limit: int | None, per_job: int):
+    def __init__(
+        self,
+        root: Path,
+        *,
+        jobs: list[str],
+        stage_limit: int | None,
+        per_job: int,
+        image_settings: dict[str, Any] | None = None,
+    ):
         raw = fx.with_changes(
             {
                 "stages": [GEMINI_ENHANCEMENT_STAGE],
                 "stage_limits": {GEMINI_ENHANCEMENT_STAGE: stage_limit},
                 "max_calls_per_job": per_job,
+                "send_images": image_settings is not None,
+                "images": image_settings,
             }
         )
         settings, data = fx.bound(raw, [("generate", digest) for digest in jobs])
@@ -427,7 +445,6 @@ def enhancer_for(
     )
 
 
-@fixture_reading_job
 async def run(
     enhancer: PromptEnhancer,
     original: str = ORIGINAL,
@@ -435,17 +452,25 @@ async def run(
     ledger: Any = "default",
     job_id: str = "job-g",
     original_format: PromptFormat = PromptFormat.NATURAL_LANGUAGE,
+    allow_cloud: bool = True,
+    supplied: str | None = None,
+    bound_allow_cloud: bool | None = None,
 ) -> Any:
-    return await enhancer.enhance(
-        original,
-        original_format=original_format,
-        ledger=trusted_ledger(original) if ledger == "default" else ledger,
-        budget=GeneratorTokenizerDouble(),
-        generator_identity=GeneratorTokenizerDouble.identity,
-        generator_limit=GENERATOR_LIMIT,
-        request_id="test",
-        escalation_job_id=job_id,
-    )
+    with reading_job(
+        original, allow_cloud=allow_cloud if bound_allow_cloud is None else bound_allow_cloud
+    ):
+        return await enhancer.enhance(
+            original,
+            supplied=supplied,
+            original_format=original_format,
+            ledger=trusted_ledger(original) if ledger == "default" else ledger,
+            budget=GeneratorTokenizerDouble(),
+            generator_identity=GeneratorTokenizerDouble.identity,
+            generator_limit=GENERATOR_LIMIT,
+            request_id="test",
+            escalation_job_id=job_id,
+            allow_cloud=allow_cloud,
+        )
 
 
 @pytest.mark.asyncio
@@ -480,6 +505,50 @@ async def test_gemini_same_intent_uses_its_existing_stage_ledger(project_tmp: Pa
     assert result.lineage["reason"] == "same_intent_verified"
     assert rig.rows() == [("job-g", "generate", GEMINI_ENHANCEMENT_STAGE)] * 2
     assert result.lineage["same_intent"]["provider_id"] == "gemini"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile_grant,request_grant", [(True, False), (False, True)])
+async def test_gemini_rewrite_requires_both_job_and_profile_grants_before_reservation(
+    project_tmp: Path, profile_grant: bool, request_grant: bool
+) -> None:
+    rig = make_rig(project_tmp)
+    enhancer = enhancer_for(rig, [response(rewrite(EQUIVALENT))], allow_cloud=profile_grant)
+    result = await run(enhancer, allow_cloud=request_grant)
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"] == "gemini_cloud_not_allowed"
+    assert rig.rows() == [] and rig.calls() == []
+    assert "gemini_call_ids" not in result.lineage
+
+
+@pytest.mark.asyncio
+async def test_gemini_rewrite_cannot_override_the_bound_jobs_refusal(project_tmp: Path) -> None:
+    rig = make_rig(project_tmp)
+    enhancer = enhancer_for(rig, [response(rewrite(EQUIVALENT))])
+    result = await run(enhancer, allow_cloud=True, bound_allow_cloud=False)
+    assert result.lineage["reason"] == "gemini_cloud_not_allowed"
+    assert result.enhanced_prompt is None and rig.rows() == [] and rig.calls() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verify,job_grant", [(False, False), (True, False), (True, True)])
+async def test_gemini_caller_prompt_respects_the_actual_check_permission(
+    project_tmp: Path, verify: bool, job_grant: bool
+) -> None:
+    rig = make_rig(project_tmp)
+    enhancer = enhancer_for(
+        rig,
+        [response(reply(FOX_ITEMS))],
+        mode="caller_supplied",
+        verify_caller_supplied=verify,
+    )
+    result = await run(enhancer, supplied=EQUIVALENT, allow_cloud=job_grant)
+    if verify and not job_grant:
+        assert result.enhanced_prompt is None
+        assert result.lineage["reason"] == "gemini_cloud_not_allowed"
+    else:
+        assert result.enhanced_prompt == EQUIVALENT
+    assert len(rig.rows()) == len(rig.calls()) == int(verify and job_grant)
 
 
 @pytest.mark.asyncio
@@ -789,8 +858,10 @@ async def test_gemini_rewrite_images_on_a_text_only_window_are_refused_unsent(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reference_granted", [False, True])
 async def test_gemini_enhancement_with_references_on_a_text_only_window_is_the_plain_prompt(
     project_tmp: Path,
+    reference_granted: bool,
 ) -> None:
     # Decision 755 (C7, scenario 12): the references are no longer dropped by the caller; the
     # rewrite refuses them by name before any call, and generation keeps the plain prompt (186).
@@ -833,11 +904,120 @@ async def test_gemini_enhancement_with_references_on_a_text_only_window_is_the_p
         references=(image,),
         generator_family=family,
         escalation_job_id="job-g",
+        allow_cloud=True,
+        media_authority=fixture_media_authority(
+            "job-g",
+            ORIGINAL_SHA,
+            (image.sha256,) if reference_granted else (),
+        ),
     )
 
     assert result.enhanced_prompt is None
-    assert result.lineage["reason"] == "gemini_provider_images_unsupported"
+    expected = (
+        "gemini_provider_images_unsupported" if reference_granted else "cloud_media_not_authorized"
+    )
+    assert result.lineage["reason"] == expected
     assert rig.rows() == [] and rig.calls() == []
+    if not reference_granted:
+        assert "gemini_call_ids" not in result.lineage
+
+
+@pytest.mark.asyncio
+async def test_disabled_cloud_rewrite_keeps_real_local_stage_reference_dispatch(
+    project_tmp: Path,
+) -> None:
+    from image_correction.generation_pipeline import GenerationCall
+
+    ctx = context()
+    plan = tags_plan()
+    rig = make_rig(project_tmp, jobs=[plan.ledger.original_prompt_sha256])
+    configured = enhancer_for(rig, [response(rewrite(EQUIVALENT))])
+    enhancer = PromptEnhancer(
+        enhancement_settings(provider_id="gemini"),
+        client_context=None,
+        call_identity={"descriptor": {"provider_id": "gemini"}},
+        project_root=ROOT,
+        limits=LIMITS,
+        cleanup_timeout_seconds=1.0,
+        generation=generation_settings(),
+        gemini=configured._gemini,
+    )
+    local, text, reference = stages(enhancer=enhancer, cloud_authorized=True)
+    records, images = references_and_images()
+    outcome = await local.prepare_prompt(ctx, plan, records, images)
+    assert outcome.lineage["reason"] == "gemini_cloud_not_allowed"
+    assert outcome.send_references and outcome.enhanced_prompt is None
+    assert "enhancement_unavailable" in outcome.cap_reasons
+    ordered = tuple(images[item.blob_id] for item in records)
+    await local.generate_call(ctx, GenerationCall(seed=1, n=1), outcome.generator_prompt, ordered)
+    assert text.calls == [] and reference.calls[0][1]["references"] == ordered
+    assert rig.rows() == [] and rig.calls() == []
+    await local.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cap", [1, 2])
+async def test_gemini_rewrite_requires_authority_only_for_the_actual_selected_images(
+    project_tmp: Path,
+    cap: int,
+) -> None:
+    from image_correction.qwen_client import InlineImageAttachment
+    from tests.unit.generation_acceptance_doubles import png_bytes
+
+    rig = Rig(project_tmp, jobs=[ORIGINAL_SHA], stage_limit=20, per_job=4, image_settings=IMAGES)
+    configured = enhancer_for(rig, [response(rewrite(ORIGINAL))])
+    enhancer = PromptEnhancer(
+        enhancement_settings(provider_id="gemini"),
+        client_context=None,
+        call_identity={"descriptor": {"provider_id": "gemini"}},
+        project_root=ROOT,
+        limits=LIMITS,
+        cleanup_timeout_seconds=1.0,
+        generation=generation_settings(max_reference_images=cap),
+        gemini=configured._gemini,
+        model_text_reader=clear_reader(),
+    )
+    refs = []
+    for index, color in enumerate(("red", "blue"), start=1):
+        data = png_bytes(color, (64, 64))
+        refs.append(
+            InlineImageAttachment(
+                f"reference-{index}",
+                f"fixture-{index}",
+                hashlib.sha256(data).hexdigest(),
+                "image/png",
+                64,
+                64,
+                data,
+            )
+        )
+    tokenizer = GeneratorTokenizerDouble()
+    with reading_job(ORIGINAL, allow_cloud=True):
+        result = await enhancer.enhance(
+            ORIGINAL,
+            ledger=trusted_ledger(ORIGINAL),
+            budget=tokenizer,
+            generator_identity=tokenizer.identity,
+            generator_limit=tokenizer.limit,
+            request_id="fixture",
+            escalation_job_id="job-g",
+            references=refs,
+            generator_family="flux2",
+            allow_cloud=True,
+            media_authority=fixture_media_authority("job-g", ORIGINAL_SHA, (refs[0].sha256,)),
+        )
+    if cap == 1:
+        assert result.enhanced_prompt == ORIGINAL and len(rig.rows()) == 1
+        (sent,) = rig.calls()
+        images = [
+            part.inline_data for part in sent["contents"].parts if part.inline_data is not None
+        ]
+        assert len(images) == 1
+        assert result.lineage["reference_images"][0]["sha256"] == refs[0].sha256
+    else:
+        assert result.enhanced_prompt is None
+        assert result.lineage["reason"] == "cloud_media_not_authorized"
+        assert rig.rows() == [] and rig.calls() == []
 
 
 @pytest.mark.asyncio

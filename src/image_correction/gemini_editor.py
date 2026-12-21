@@ -545,7 +545,10 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                                 async with asyncio.timeout(bounded_wait(remaining)):
                                     return await call(blocks)
                             finally:
-                                observe_edit_dispatch(request.references)
+                                observe_edit_dispatch(
+                                    request.references,
+                                    source_sha256=request.source.descriptor.sha256,
+                                )
 
                         response = await release_to_transport_async(
                             input_blocks, invoke, final_admission_in_callback=True

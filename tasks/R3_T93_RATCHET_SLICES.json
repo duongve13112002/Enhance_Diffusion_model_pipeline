@@ -3118,7 +3118,9 @@
     ["protocol-bound","Frozen validated audit evidence, forbidden extra fields and redacted validation errors."],
     ["protocol-bound","The holder receipt and launch protocol require a positive PID of at most nine ASCII digits."],
     ["safety-bound","A watcher must not accept a launch cap above the configured host VRAM budget. The budget itself remains configurable."],
-    ["protocol-bound","The Qwen HTTP qualification reader uses the same bounded capability report wire format as the producer."]
+    ["protocol-bound","The Qwen HTTP qualification reader uses the same bounded capability report wire format as the producer."],
+    ["protocol-bound","Phase discriminator of the separately persisted multipass-pass-v1 report: the stored wire value the producer writes and the media-proof reader dispatches on (JOIN-1043)."],
+    ["test-only","Test-owned fixture text: the caption string (and its two-part split) that the source-text attribution tests plant in a synthetic source image and a reference to exercise the attribution matcher; it restricts no deployment value (RATCHET-1043)."]
   ],
   "slices": [
     {"id": "4B-existing-01", "cluster": "C13", "rows": [
@@ -6590,7 +6592,7 @@
       ["tests/unit/test_auto_reference_off_golden.py::_A1_IDENTITIES",1,868,1,"55e366a205073c0af2f2182a2a46c7bfbb0da31719dfa969661f8cd6050b5475","unchanged",1538],
       ["tests/unit/test_auto_reference_reader_inventory.py::EXPECTED_SEAMS",1,128,3,"79b9f7092e064cbb4282c4e7030590342c7269ee80ea8e7298da673a4b428c03","unchanged",1539],
       ["tests/unit/test_auto_reference_reader_inventory.py::GATE_EXPECTED",1,61,7,"0504f840484b758eeeb483ddc5f8bfda5b7aa3dd57471cf64d34d7e2d60833ce","unchanged",3108],
-      ["tests/unit/test_auto_reference_reader_inventory.py::PRODUCER_EXPECTED",1,149,7,"ceb2058355f84183fe3d1bc0501254d12fce79c613d5da97da88f1a2fee607cb","unchanged",3108],
+      ["tests/unit/test_auto_reference_reader_inventory.py::PRODUCER_EXPECTED",1,154,7,"e39040c613d48720010c5883cfc94d67876e469ad8478c2e0d275ec8582d8d99","unchanged",3108],
       ["tests/unit/test_auto_reference_reader_inventory.py::RELEASE_BUFFER_EXPECTED",1,207,2,"ae0bc457e4e2ade806a017a1b92beec37731ef1d49c0e2ab1e6797424f30ec0a","unchanged",1540],
       ["tests/unit/test_auto_reference_reader_inventory.py::RELEASE_METHODS",1,205,1,"65abb54f9b2288774d8def5b9d526b70a17706777169d4642c5d142b3b66e3d9","unchanged",1541],
       ["tests/unit/test_auto_reference_reader_inventory.py::THREAD_SEAMS",1,117,4,"0e443d012c675466f46b2c5e6579d3dd53ad30e3e60ecb2761d08301b124bfba","unchanged",1630],
@@ -8807,10 +8809,13 @@
       ["src/image_correction/deterministic_composite.py::MaskDilationScope",1,70,1,"cc2786fedb6dcf782a3f7f3befa0a57daf702e149a6a0a467b1bb55330501547","changed",1182],
       ["src/image_correction/gemini_flash_lite_planner.py::GEMINI_POSITION_ATTEMPTS",1,133,1,"147c91dcf9458f497c6c01038a5d021ed1f31957e2ad7d9b02baeaf3ae623b82","changed",1182],
       ["src/image_correction/gemini_flash_lite_planner.py::GeminiPlannerPosition",1,131,1,"e64b36fc527683f1dfe41691cb0a8abdc43689d40ec697f541c56f64417c899b","changed",1182],
-      ["src/image_correction/generation_acceptance.py::__all__",1,2747,13,"f4f1b6c0a3cdcf628a57ee7de9b19fdeffe1712a43d98a4e6aa36337c2b41489","changed",254],
+      ["src/image_correction/generation_acceptance.py::__all__",1,2947,14,"b8e80d57bbe44f923e0a4e5e1c1be4788b86815f4f0191f5c6614678b17ed448","changed",254],
       ["src/image_correction/images_edit_qualification.py::_SERVICE_BATCH_OUTCOMES",1,264,2,"92a837ba9ab3d2738595717cae7c8cbbeef72f18c511db773f83cd331a378196","changed",1182],
       ["src/image_correction/language_fields.py::_REFUSED_CATEGORIES",1,45,3,"0c93dcc6a8af52c69e2fe47d4fbda80ce86c6a3fe870edec73cd75313e673a2c","changed",1382],
-      ["src/image_correction/prompt_budget.py::__all__",1,187,7,"8caa886c4e9c9821fa783c0c20635179ebb96d6f98120abcf9564241350a54da","changed",984]
+      ["src/image_correction/prompt_budget.py::__all__",1,187,7,"8caa886c4e9c9821fa783c0c20635179ebb96d6f98120abcf9564241350a54da","changed",984],
+      ["src/image_correction/reference_pass_execution.py::PASS_PHASE",1,65,1,"ea342b27499f5cc1e03e77dd80197b31b9a55265449592099a444bb5a22ec949","changed",3122],
+      ["src/image_correction/reference_pass_execution.py::WHOLE_PHASE",1,66,1,"527af910a6173eea46cfee9ba896be3e51fff39e508510da800d870a507a98c3","changed",3122],
+      ["src/image_correction/reference_pass_execution.py::IDENTITY_PHASE",1,67,1,"4542923ec74e973e565c8aef5b2ff5ecb3078fbc6be4886472b622cd631e8c1e","changed",3122]
     ]},
     {"id": "4C-scripts-01", "cluster": "C25", "rows": [
       ["scripts/retrieval_eval/window_stage.py::__all__",1,27,7,"57f43b70e3053ff2bad25433ce5b7274fc44d1c1c96c061a5a7c2e64ca4dc696","changed",989]
@@ -8822,6 +8827,8 @@
       ["tests/unit/test_call_limit_null.py::STACKS",1,1416,8,"17a1431ab1dbd1d19f145aaaf981b698511b5f50bb73ddc1fa47ef3d738f2c70","changed",3108],
       ["tests/unit/test_claude_escalation.py::ROLES",1,81,1,"cadb040f2af6fb6d957f0a26fce2cc7b854b13d6312c860ec70be87d0b740f2c","changed",1627],
       ["tests/unit/test_cloud_audit_service.py::EDIT_REPLY",1,58,6,"d89ba954c05e00afc34d1ef489aa2c21fc8333d7404746e0fbe92120616a882d","changed",3108],
+      ["tests/unit/test_source_text_attribution.py::CAPTION",1,41,1,"496c5781464542a57bdc0e81b1f8f4b92c76b068d660e1cd5a0efe49f5f2d61e","changed",3123],
+      ["tests/unit/test_source_text_attribution.py::SPLIT_CAPTION",1,42,2,"56f83fb055d0039e1f2a33e302a25e90d5d3d8b9bc011169cb6703c62354673e","changed",3123],
       ["tests/unit/test_planner_v16_role_conflict_repair.py::ROLES",1,41,6,"ac97e1887ca14e715542060fb1d03f7519d0fe95494eaf91a5fdae0ad3377385","changed",3108],
       ["tests/unit/test_r3_e2e_edit_driver.py::BREAKS",1,1345,34,"218152bbd561c5262c13e60e8ae2b74a52b83a6a7b6cd242bb5677fcba6e8b66","changed",2522],
       ["tests/unit/test_verifier_select.py::ATTACKS",1,181,81,"cab1135aeb427648a9f64313ca485268474fbc998dcaa7a47bd5b46d4e66d26e","changed",2846]

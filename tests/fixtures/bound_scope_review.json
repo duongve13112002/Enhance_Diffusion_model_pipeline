@@ -2133,6 +2133,61 @@
       "class": "test-only",
       "reason": "The unit test supplies a 1,000,000-byte synthetic support-preview budget while asserting that SAM execution failures log closed warning metadata without secret text.",
       "call_sha256": "63d97de1bd942f6d9734f90f5818fe3a69cd70a90f74a802f873fab95020e27c"
+    },
+    {
+      "key": "scripts-cap::scripts/vast/qualify_images_edit.py::_publication_summary::-::max_bytes=bound",
+      "class": "protocol-bound",
+      "reason": "The published qualification summary rereads each staged proof with the report envelope of its writer (MAX_REPORT_BYTES of the served-evidence report and MAX_IMAGES_EDIT_EVIDENCE_BYTES of the Images Edit evidence); wire-format limits that bind the exact staged bytes by SHA-256.",
+      "call_sha256": "0576040c515a92989356e3b3e15246a4ed5e41dba3ef2732e9b8905a6fc2bff9"
+    },
+    {
+      "key": "scripts-cap::scripts/vast/qualify_images_edit.py::_bind_reports::encoded::max_bytes=MAX_CAPABILITY_EVIDENCE_BYTES",
+      "class": "protocol-bound",
+      "reason": "The same-rental capability or HTTP evidence report is read with the MAX_CAPABILITY_EVIDENCE_BYTES envelope of managed_service_server, the size the writer and the consumer of that report both enforce; a wire-format limit, not a deployment choice.",
+      "call_sha256": "d9c2aff334d48456cd3b4dfe90c66f4248fb91f2b09777319c1637362b7ea767"
+    },
+    {
+      "key": "scripts-cap::scripts/vast/qualify_images_edit.py::_staged_profile::data::max_bytes=MAX_CONFIG_BYTES",
+      "class": "protocol-bound",
+      "reason": "The profile YAML reader of the qualification tool uses the shared MAX_CONFIG_BYTES parser backstop of image_correction.config, the same bound the profile loader applies; it is a file-format limit and selects no deployment value.",
+      "call_sha256": "9025a9901c00385d3b0626f4a0a9d310df90b1b5f26a2ce940a1a4b346fea88a"
+    },
+    {
+      "key": "scripts-cap::scripts/vast/qualify_images_edit.py::_staged_profile::encoded::max_bytes=reference_image_limit",
+      "class": "configurable",
+      "reason": "read_bounded_project_file reads each ordered reference with the smaller of the two required validated profile values binding.max_input_image_bytes and listener.max_image_bytes, computed once as reference_image_limit.",
+      "call_sha256": "1de1f2a7ee868758f8ac4951ef2267a35469dc168b65ffe13f325967c2f6dec2",
+      "profile_value": {
+        "name": "_staged_profile.reference_image_limit",
+        "producer": "scripts/vast/qualify_images_edit.py",
+        "anchors": [
+          "min(binding.max_input_image_bytes, listener.max_image_bytes)"
+        ]
+      }
+    },
+    {
+      "key": "scripts-cap::scripts/vast/qualify_qwen_http.py::_qualify::data::max_bytes=MAX_CONFIG_BYTES",
+      "class": "protocol-bound",
+      "reason": "The profile YAML reader of the qualification tool uses the shared MAX_CONFIG_BYTES parser backstop of image_correction.config, the same bound the profile loader applies; it is a file-format limit and selects no deployment value.",
+      "call_sha256": "9025a9901c00385d3b0626f4a0a9d310df90b1b5f26a2ce940a1a4b346fea88a"
+    },
+    {
+      "key": "scripts-cap::scripts/vast/qualify_qwen_http.py::_qualify::data::max_bytes=MAX_CAPABILITY_EVIDENCE_BYTES",
+      "class": "protocol-bound",
+      "reason": "The same-rental capability or HTTP evidence report is read with the MAX_CAPABILITY_EVIDENCE_BYTES envelope of managed_service_server, the size the writer and the consumer of that report both enforce; a wire-format limit, not a deployment choice.",
+      "call_sha256": "8092e1381fe7cfa06a80759eb67755e279b612675ec1e5a175bbda6ba6e0bbda"
+    },
+    {
+      "key": "scripts-cap::scripts/vast/qualify_qwen_http.py::_qualify::-::max_bytes=MAX_CAPABILITY_EVIDENCE_BYTES",
+      "class": "protocol-bound",
+      "reason": "The same-rental capability or HTTP evidence report is read with the MAX_CAPABILITY_EVIDENCE_BYTES envelope of managed_service_server, the size the writer and the consumer of that report both enforce; a wire-format limit, not a deployment choice.",
+      "call_sha256": "b39d4aa0706f65b6e362d2698f4d84352b557dd02fb2255604bc02ac39aa2ed6"
+    },
+    {
+      "key": "default-number::scripts/vast/qualify_qwen_http.py::main::-::default=0",
+      "class": "protocol-bound",
+      "reason": "A repeated --confirm-live flag is counted from zero; zero means the flag is absent and main refuses anything but exactly one, so the default selects no deployment value.",
+      "call_sha256": "6d32a8fead603dd96842a6ec866f4d475bf69c7cc23ce027a29c650dee296aff"
     }
   ]
 }

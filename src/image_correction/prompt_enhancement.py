@@ -39,7 +39,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
@@ -53,6 +53,11 @@ from .gemini_vlm_settings import (
     GEMINI_ENHANCEMENT_STAGE,
     GEMINI_VLM_RUNTIME_REVISION,
     GEMINI_VLM_STAGE_MODES,
+)
+from .generation_media_authority import (
+    CLOUD_MEDIA_NOT_AUTHORIZED,
+    GenerationMediaAuthority,
+    external_media_permitted,
 )
 from .image_references import (
     IMAGE_INDEX_UNBOUND,
@@ -68,6 +73,7 @@ from .model_text_reader import (
     ModelTextReadingError,
     bound_model_text_candidate,
     current_model_text_session,
+    model_text_session_bound,
     read_model_text_async,
 )
 from .prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
@@ -1133,7 +1139,9 @@ class PromptEnhancer:
                 readers = (
                     text_readers_from_settings(resolved) if text_readers is None else text_readers
                 )
-                reference_text_reader = ReferenceImageTextReader(readers)
+                reference_text_reader = ReferenceImageTextReader(
+                    readers, cloud_authorized=resolved.settings.policy.allow_cloud
+                )
             except (OcrClientError, ValueError):
                 return unavailable("reference_text_reader_unavailable", configured)
         if enhancement.provider_id == PROVIDER_GEMINI:
@@ -1400,6 +1408,8 @@ class PromptEnhancer:
         merged_writer_identity: ReaderIdentity | None = None,
         merged_check_session: MergedCheckSession | None = None,
         glossary_hints: Mapping[str, str] | None = None,
+        allow_cloud: bool = False,
+        media_authority: GenerationMediaAuthority | None = None,
     ) -> EnhancementResult:
         """Resolve the prompt to generate from; a failure is a recorded plain-prompt fallback.
 
@@ -1581,6 +1591,8 @@ class PromptEnhancer:
                 return result(capacity)
         # A merged check may use its own session or just the structured ledger.
         has_merged_check = merged and (merged_structured_only or merged_check_session is not None)
+        if merged and not has_merged_check:
+            return result(self._setup_reason)
         if (
             self._context is None
             and self._gemini is None
@@ -1590,6 +1602,30 @@ class PromptEnhancer:
             return result(self._setup_reason)
         if self._limits is None:
             return result("enhancer_planner_not_configured")
+        job_id = escalation_job_id or request_id
+        if allow_cloud is True and model_text_session_bound():
+            try:
+                session = current_model_text_session()
+            except ModelTextReadingError as error:
+                return result(error.code)
+            allow_cloud = (
+                session.allow_cloud is True
+                and session.request_sha256 == lineage["original_prompt_sha256"]
+                and (not session.generation or session.request_id == job_id)
+            )
+        if not merged and (self._gemini is not None or self._claude_primary is not None):
+            provider = self.settings.provider_id
+            route = self._gemini if self._gemini is not None else self._claude_primary
+            assert route is not None
+            if allow_cloud is not True or route.allow_cloud is not True:
+                return result(f"{provider}_cloud_not_allowed")
+            if sent_references and not external_media_permitted(
+                media_authority,
+                job_id=job_id,
+                prompt_sha256=lineage["original_prompt_sha256"],
+                references=(item.sha256 for item in sent_references),
+            ):
+                return result(CLOUD_MEDIA_NOT_AUTHORIZED)
         resolved_glossary_hints: dict[str, str] | None = None
         if lineage["origin"] == "vlm":
             if glossary_hints is not None:
@@ -1634,8 +1670,10 @@ class PromptEnhancer:
             # Decision 760: one read per reference image for the whole job (every attempt).
             "reference_text_cache": {},
             "glossary_hints": resolved_glossary_hints,
+            "allow_cloud": allow_cloud,
+            "media_authority": media_authority,
+            "media_job_id": job_id,
         }
-        job_id = escalation_job_id or request_id
         if merged and merged_structured_only:
             return await self._check_merged_structured(call_kwargs, lineage, result)
         if merged and merged_check_session is not None:
@@ -1812,7 +1850,7 @@ class PromptEnhancer:
                 route.manifest,
                 job_id=job_id,
                 original_prompt_sha256=lineage["original_prompt_sha256"],
-                allow_cloud=route.allow_cloud,
+                allow_cloud=route.allow_cloud is True and call_kwargs.get("allow_cloud") is True,
                 rewrite_stage=REWRITE_STAGE,
                 deadline=work_deadline,
                 same_intent_stage=SAME_INTENT_STAGE,
@@ -1875,7 +1913,10 @@ class PromptEnhancer:
         lineage["runtime_revision"] = GEMINI_VLM_RUNTIME_REVISION
         work_deadline = asyncio.get_running_loop().time() + self.settings.timeout_seconds
         client = GeminiEnhancementClient(
-            route,
+            replace(
+                route,
+                allow_cloud=route.allow_cloud is True and call_kwargs.get("allow_cloud") is True,
+            ),
             job_id=job_id,
             original_prompt_sha256=lineage["original_prompt_sha256"],
             role_cap=self.settings.gemini_max_calls_per_job,
@@ -2011,10 +2052,26 @@ class PromptEnhancer:
         rewrite_max_output_tokens: int | None = None,
         reference_text_cache: dict[str, tuple[str, ...]] | None = None,
         glossary_hints: Mapping[str, str] | None = None,
+        allow_cloud: bool = False,
+        media_authority: GenerationMediaAuthority | None = None,
+        media_job_id: str = "",
     ) -> tuple[str | None, str]:
         generation = self._generation
         candidate = supplied
         if candidate is None:
+            # The job can expire while the selected cloud adapter is prepared. Recheck the
+            # exact media before its first request, also after the earlier whole-attempt gate.
+            if (
+                references
+                and (self._gemini is not None or self._claude_primary is not None)
+                and not external_media_permitted(
+                    media_authority,
+                    job_id=media_job_id,
+                    prompt_sha256=lineage["original_prompt_sha256"],
+                    references=(item.sha256 for item in references),
+                )
+            ):
+                return None, CLOUD_MEDIA_NOT_AUTHORIZED
             lineage["calls"] = ENHANCER_REWRITE_CALLS
             if generation is not None:
                 lineage["reference_images"] = [
@@ -2144,7 +2201,14 @@ class PromptEnhancer:
             return candidate, "preservation_proven"
         if generation is not None and generation.reference_text_check:
             text_refusal = await self._reference_text_refusal(
-                candidate, original, references, reference_text_cache, lineage
+                candidate,
+                original,
+                references,
+                reference_text_cache,
+                lineage,
+                allow_cloud=allow_cloud,
+                media_authority=media_authority,
+                job_id=media_job_id,
             )
             if text_refusal is not None:
                 return None, text_refusal
@@ -2278,6 +2342,10 @@ class PromptEnhancer:
         references: Sequence[InlineImageAttachment],
         cache: dict[str, tuple[str, ...]] | None,
         lineage: dict[str, Any],
+        *,
+        allow_cloud: bool,
+        media_authority: GenerationMediaAuthority | None,
+        job_id: str,
     ) -> str | None:
         """Decision 760: refuse a rewrite that copies text read in a reference the rewrite saw.
 
@@ -2304,11 +2372,30 @@ class PromptEnhancer:
             row["status"] = "reader_unavailable"
             return REFERENCE_TEXT_UNREADABLE
         row["readers"] = list(reader.reader_ids)
+        prompt_sha256 = hashlib.sha256(original.encode()).hexdigest()
+        if not reader.permitted(
+            (item.sha256 for item in references),
+            allow_cloud=allow_cloud,
+            media_authority=media_authority,
+            job_id=job_id,
+            prompt_sha256=prompt_sha256,
+        ):
+            row["status"] = "unreadable"
+            row["failed_reader"] = CLOUD_MEDIA_NOT_AUTHORIZED
+            return CLOUD_MEDIA_NOT_AUTHORIZED
         read_texts: list[str] = []
         shared = {} if cache is None else cache
         try:
             for item in references:
-                texts = await reader.texts(item.sha256, item.data, shared)
+                texts = await reader.texts(
+                    item.sha256,
+                    item.data,
+                    shared,
+                    allow_cloud=allow_cloud,
+                    media_authority=media_authority,
+                    job_id=job_id,
+                    prompt_sha256=prompt_sha256,
+                )
                 row["images"].append(
                     {"sha256": item.sha256, "characters": [len(text) for text in texts]}
                 )

@@ -159,6 +159,7 @@ def stages(
     verifier_source: Any = None,
     count_gate: Any = None,
     transfer_window_check: Any = None,
+    cloud_authorized: bool = False,
 ) -> tuple[ProductionGenerationStages, FakeText, FakeReference]:
     text = text or FakeText()
     reference = reference or FakeReference()
@@ -172,6 +173,8 @@ def stages(
         retrieval_client_factory=lambda: None,
         verifier=real_verifier(transport or ScriptedTransport()),
         verifier_source=verifier_source,
+        verifier_provider_id="local",
+        cloud_authorized=cloud_authorized,
         count_gate=count_gate,
         judge=judge,
         dino_factory=dino,

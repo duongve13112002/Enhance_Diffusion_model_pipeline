@@ -3,7 +3,7 @@
 import hashlib
 from collections.abc import Callable, Iterable, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Annotated
 from uuid import UUID, uuid4
 
@@ -13,7 +13,8 @@ from image_correction.auto_reference_access import AutomaticReferenceImage
 from image_correction.contracts import RegistryId, Sha256Digest
 
 if TYPE_CHECKING:
-    from image_correction.editor_contracts import EditorReferenceBinding
+    from image_correction.editor_contracts import EditorReferenceBinding, EditRequest
+    from image_correction.reference_downscale import SentReferenceRecord
 
 
 EDIT_REFERENCE_PLAN_SHA256 = "edit_reference_plan_sha256"
@@ -137,6 +138,12 @@ class EditDispatchBinding:
     sent_sha256: Annotated[Sha256Digest | None, Field(exclude_if=lambda value: value is None)] = (
         None
     )
+    original_sha256: Annotated[
+        Sha256Digest | None, Field(exclude_if=lambda value: value is None)
+    ] = None
+    prepared_sha256: Annotated[
+        Sha256Digest | None, Field(exclude_if=lambda value: value is None)
+    ] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +152,12 @@ class EditDispatch:
     event_id: UUID
     automatic: tuple[EditDispatchBinding, ...]
     user: tuple[EditDispatchBinding, ...]
+    source_sha256: Annotated[Sha256Digest | None, Field(exclude_if=lambda value: value is None)] = (
+        None
+    )
+    source_original_sha256: Annotated[
+        Sha256Digest | None, Field(exclude_if=lambda value: value is None)
+    ] = None
 
 
 _EDIT_RECEIPTS = TypeAdapter(tuple[EditDispatch, ...])
@@ -189,7 +202,9 @@ def observe_generation_dispatch(positions: tuple[int, ...]) -> None:
         observer(positions)
 
 
-def observe_edit_dispatch(references: Sequence["EditorReferenceBinding"]) -> None:
+def observe_edit_dispatch(
+    references: Sequence["EditorReferenceBinding"], *, source_sha256: str | None = None
+) -> None:
     planned = EDIT_REFERENCE_PLAN.get()
     validate_edit_reference_plan(references, planned, exact=True)
     scope = EDIT_DISPATCH.get()
@@ -217,7 +232,99 @@ def observe_edit_dispatch(references: Sequence["EditorReferenceBinding"]) -> Non
                     if isinstance(image, AutomaticReferenceImage)
                     else image.descriptor.sha256
                 ),
-                sent_sha256=None if planned is None else image.descriptor.sha256,
+                sent_sha256=(
+                    image.descriptor.sha256
+                    if planned is not None or source_sha256 is not None
+                    else None
+                ),
             )
         )
-    observer(EditDispatch(job_id, uuid4(), tuple(automatic), tuple(user)))
+    observer(EditDispatch(job_id, uuid4(), tuple(automatic), tuple(user), source_sha256))
+
+
+def bind_edit_media(
+    dispatch: EditDispatch,
+    *,
+    original: "EditRequest",
+    sent: "EditRequest",
+    reviewed: "EditRequest",
+    source_original_sha256: str,
+    records: Sequence["SentReferenceRecord"],
+) -> EditDispatch:
+    """Bind an actual transport receipt to the independently prepared input identities."""
+    if dispatch.source_sha256 != sent.source.descriptor.sha256:
+        return dispatch
+    expected = {
+        (
+            item.reference_id,
+            item.image.descriptor.image_id,
+            item.image.descriptor.sha256,
+            isinstance(item.image, AutomaticReferenceImage),
+        )
+        for item in sent.references
+    }
+    actual_roster = [
+        (row.reference_id, row.image_id, row.sent_sha256, automatic)
+        for automatic, rows in ((True, dispatch.automatic), (False, dispatch.user))
+        for row in rows
+    ]
+    if len(actual_roster) != len(expected) or set(actual_roster) != expected:
+        return dispatch
+    originals = {item.reference_id: item for item in original.references}
+    prepared = {item.reference_id: item for item in sent.references}
+    reviewed_references = {item.reference_id: item for item in reviewed.references}
+    caps = {item.reference_id: item for item in records}
+
+    def bind(row: EditDispatchBinding, automatic: bool) -> EditDispatchBinding:
+        before = originals.get(row.reference_id)
+        after = prepared.get(row.reference_id)
+        reviewed_reference = reviewed_references.get(row.reference_id)
+        if before is None or after is None or reviewed_reference is None:
+            return row
+        original_image = before.image
+        reviewed_image = reviewed_reference.image
+        actual = after.image.descriptor
+        initial = original_image.descriptor
+        if (
+            isinstance(original_image, AutomaticReferenceImage) != automatic
+            or isinstance(after.image, AutomaticReferenceImage) != automatic
+            or isinstance(reviewed_image, AutomaticReferenceImage) != automatic
+            or (row.image_id, row.sent_sha256) != (actual.image_id, actual.sha256)
+        ):
+            return row
+        cap = caps.get(row.reference_id)
+        if cap is None:
+            if initial.sha256 != actual.sha256 or initial.image_id != actual.image_id:
+                return row
+        elif (
+            cap.original_image_id,
+            cap.original_sha256,
+            cap.sent_image_id,
+            cap.sent_sha256,
+        ) != (initial.image_id, initial.sha256, actual.image_id, actual.sha256):
+            return row
+        if isinstance(reviewed_image, AutomaticReferenceImage):
+            origin = reviewed_image.blob.sha256
+            if (
+                not isinstance(original_image, AutomaticReferenceImage)
+                or original_image.blob.sha256 != origin
+            ):
+                return row
+        else:
+            origin = reviewed_image.descriptor.sha256
+        if row.blob_sha256 not in {origin, initial.sha256, actual.sha256}:
+            return row
+        return replace(
+            row,
+            original_sha256=origin,
+            prepared_sha256=(
+                initial.sha256 if initial.sha256 not in {origin, actual.sha256} else None
+            ),
+        )
+
+    return replace(
+        dispatch,
+        source_original_sha256=source_original_sha256,
+        automatic=tuple(bind(row, True) for row in dispatch.automatic),
+        user=tuple(bind(row, False) for row in dispatch.user),
+    )

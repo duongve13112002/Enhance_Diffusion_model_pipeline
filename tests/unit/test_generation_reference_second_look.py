@@ -159,7 +159,7 @@ class ScriptedLook:
 
 
 def _stage(verifier: ScriptedLook, **settings: Any) -> SecondLookStage:
-    return SecondLookStage(_settings(**settings), verifier)
+    return SecondLookStage(_settings(**settings), verifier, provider_id="local")
 
 
 def _row(identifier: str = "r0", *, colors: Sequence[str] = ("#112233",)) -> SecondLookRow:
@@ -180,7 +180,10 @@ def _ask(
     remaining: float = 600.0,
     cancelled: bool = False,
     allow_cloud: bool = True,
+    original_prompt_sha256: str = "0" * 64,
 ) -> tuple[SecondLookReading, ...]:
+    from tests.support.generation_media import fixture_media_authority
+
     return ask_rows(
         stage,
         budget or SecondLookBudget.start(stage.settings),
@@ -189,9 +192,19 @@ def _ask(
         request_text=PROMPT,
         job_id=JOB_ID,
         allow_cloud=allow_cloud,
-        original_prompt_sha256="0" * 64,
+        original_prompt_sha256=original_prompt_sha256,
         remaining_seconds=lambda: remaining,
         cancelled=lambda: cancelled,
+        media_authority=fixture_media_authority(
+            JOB_ID,
+            original_prompt_sha256,
+            (
+                reference.image.descriptor.sha256
+                for row in rows
+                for reference in row.references
+                if not isinstance(reference.image, AutomaticReferenceImage)
+            ),
+        ),
     )
 
 
@@ -396,7 +409,8 @@ def test_a_refused_admission_makes_no_call() -> None:
     assert reading.failure == "admission_cloud_not_allowed"
     assert verifier.calls == []
     assert seen == [{"allow_cloud": False, "original_prompt_sha256": "0" * 64}]
-    assert _ask(SecondLookStage(SETTINGS, verifier, lambda **_: None), [_row()])[0].outcome == "met"
+    accepted = SecondLookStage(SETTINGS, verifier, lambda **_: None, provider_id="claude")
+    assert _ask(accepted, [_row()])[0].outcome == "met"
 
 
 def test_an_unreadable_or_oversized_image_is_never_sent() -> None:
@@ -676,7 +690,7 @@ def test_the_driver_second_look_not_met_removes_the_pass_of_that_candidate_only(
         verifier.verdicts = "not_met" if red else "met"
         return original(**kwargs)
 
-    stage = SecondLookStage(SETTINGS, per_candidate)  # type: ignore[arg-type]
+    stage = SecondLookStage(SETTINGS, per_candidate, provider_id="local")  # type: ignore[arg-type]
     result = _accept(stage, candidates)
     assert result.automatic_passes == (1,)
     by_index = {item.candidate_index: item for item in result.ranked}
@@ -736,7 +750,9 @@ def test_a_stage_rebuilt_per_accept_shares_the_job_budget_through_the_budgets_ma
     verifier = ScriptedLook()
     budgets: dict[str, SecondLookBudget] = {}
     for index, color in enumerate(("red", "green")):
-        stage = SecondLookStage(_settings(max_calls_per_job=1), verifier, budgets=budgets)
+        stage = SecondLookStage(
+            _settings(max_calls_per_job=1), verifier, budgets=budgets, provider_id="local"
+        )
         _accept(stage, [generation_candidate(index, color)])
     assert len(verifier.calls) == 1
     assert list(budgets) == [JOB_ID]
@@ -774,7 +790,9 @@ def test_a_second_look_slower_than_the_remaining_stage_wall_leaves_the_rows_unve
     # Refrv F1: the first look used the stage wall up (wall end in the past) while the job deadline
     # and the second look's own timer are far away: nothing is asked and the first look is kept.
     verifier = ScriptedLook()
-    stage = SecondLookStage(_settings(), verifier, wall_end=time.monotonic() - 1.0)
+    stage = SecondLookStage(
+        _settings(), verifier, wall_end=time.monotonic() - 1.0, provider_id="local"
+    )
     result = _accept(stage, [generation_candidate(0, "red")])
     assert verifier.calls == []
     assert result.automatic_passes == ()
@@ -784,7 +802,9 @@ def test_a_second_look_slower_than_the_remaining_stage_wall_leaves_the_rows_unve
     assert best.verification is not None and len(result.ranked) == 1
     assert best.violated_count == 0 and best.second_look[0].first_status == "satisfied"
     # With room left in the wall the same stage asks and passes.
-    roomy = SecondLookStage(_settings(), ScriptedLook(), wall_end=time.monotonic() + 600.0)
+    roomy = SecondLookStage(
+        _settings(), ScriptedLook(), wall_end=time.monotonic() + 600.0, provider_id="local"
+    )
     assert _accept(roomy, [generation_candidate(0, "red")]).automatic_passes == (0,)
 
 

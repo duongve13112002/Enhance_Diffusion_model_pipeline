@@ -356,8 +356,15 @@ def route_for(
     settings: GenerationIdentityJudgeSettings | None = None,
     admission: Callable[..., str | None] | None = None,
 ) -> IdentityJudgeRoute:
+    chosen = settings or cloud_settings()
+
+    def admitted(**_: Any) -> None:
+        return None
+
+    if admission is None and chosen.provider_id != "local":
+        admission = admitted
     return IdentityJudgeRoute(
-        settings or cloud_settings(),
+        chosen,
         provider,  # type: ignore[arg-type]
         admission,
     )
@@ -369,12 +376,20 @@ def bind(
     job_id: str = JOB_ID,
     allow_cloud: bool = True,
     remaining: Callable[[], float] | None = None,
+    original_prompt_sha256: str = "1" * 64,
 ) -> BoundIdentityJudge:
+    from tests.support.generation_media import fixture_media_authority
+
+    allowed = tuple(
+        reference_item("fixture", color, ("fixture",)).image.descriptor.sha256
+        for color in (*(f"#11223{index}" for index in range(1, 9)), "#223344")
+    )
     return route.bind(
         job_id=job_id,
         allow_cloud=allow_cloud,
-        original_prompt_sha256="1" * 64,
+        original_prompt_sha256=original_prompt_sha256,
         remaining_seconds=remaining,
+        media_authority=fixture_media_authority(job_id, original_prompt_sha256, allowed),
     )
 
 
@@ -807,15 +822,21 @@ def claude_route(controller: ClaudeControllerDouble) -> IdentityJudgeRoute:
         manifest=FakeManifest(grant.job_manifest_sha256),  # type: ignore[arg-type]
         named_primary_role_cap=4,
     )
-    return IdentityJudgeRoute(cloud_settings(model_id=controller.model_id), verifier)
+    return IdentityJudgeRoute(
+        cloud_settings(model_id=controller.model_id), verifier, verifier.admission_refusal
+    )
 
 
 @pytest.mark.parametrize("keywords", [("k1",), ("k1", "k2")])
 def test_the_identity_judge_passes_the_real_claude_client_setup_with_a_granted_role(
     keywords: Sequence[str],
 ) -> None:
+    from tests.unit.test_claude_primary_rewrite_755 import ORIGINAL_SHA
+
     controller = ClaudeControllerDouble(ClaudeSettings.model_validate(r6e_raw()))
-    evidence = judge(bind(claude_route(controller)), keywords=keywords)
+    evidence = judge(
+        bind(claude_route(controller), original_prompt_sha256=ORIGINAL_SHA), keywords=keywords
+    )
     assert [value for _, value in verdicts(evidence)] == ["match"] * len(keywords)
     (call,) = controller.calls
     request = call["request"]
@@ -833,6 +854,8 @@ def test_the_identity_judge_passes_the_real_claude_client_setup_with_a_granted_r
 def test_the_old_reference_label_with_a_space_was_what_the_live_job_refused_at_setup() -> None:
     # The failure class (decision 945 slfix, live job lr779-gen-vn-01-r34): a label outside the
     # Claude alphabet becomes the closed setup refusal, the keywords stay unknown, no call goes.
+    from tests.unit.test_claude_primary_rewrite_755 import ORIGINAL_SHA
+
     controller = ClaudeControllerDouble(ClaudeSettings.model_validate(r6e_raw()))
     route = claude_route(controller)
     verifier = route.call
@@ -852,7 +875,12 @@ def test_the_old_reference_label_with_a_space_was_what_the_live_job_refused_at_s
         )
         return verifier(images=relabelled, **kwargs)  # type: ignore[call-arg]
 
-    evidence = judge(bind(IdentityJudgeRoute(route.settings, spaced)))
+    evidence = judge(
+        bind(
+            IdentityJudgeRoute(route.settings, spaced, route.admission),
+            original_prompt_sha256=ORIGINAL_SHA,
+        )
+    )
     assert all(item.verdict == "unknown" for item in evidence.items)
     assert evidence.judge is not None
     assert evidence.judge.failures == ("vlm_claude_setup_refused",)

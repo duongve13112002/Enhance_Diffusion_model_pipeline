@@ -1215,6 +1215,7 @@ def test_correction_pipeline_admits_resized_sources_under_bounds_and_preserves_c
         CandidateColorMetadata,
         PreservationStrategy,
     )
+    from image_correction.reference_dispatch import observe_edit_dispatch
     from image_correction.technical_verifier import (
         TechnicalVerificationRequest,
         verify_raw_candidate,
@@ -1241,10 +1242,13 @@ def test_correction_pipeline_admits_resized_sources_under_bounds_and_preserves_c
         mask_dilation_scope="all",
     )
     seen_sizes: list[tuple[int, int]] = []
+    seen_hashes: list[str] = []
 
     def editor(req: EditRequest, _instruction) -> EditorResult:
         size = req.source.descriptor.size
         seen_sizes.append((size.width, size.height))
+        seen_hashes.append(req.source.descriptor.sha256)
+        observe_edit_dispatch(req.references, source_sha256=req.source.descriptor.sha256)
         assert bounds.admits(size.width, size.height)
         cand_buf = io.BytesIO()
         Image.new("RGB", (size.width, size.height), (220, 90, 40)).save(cand_buf, format="PNG")
@@ -1346,6 +1350,10 @@ def test_correction_pipeline_admits_resized_sources_under_bounds_and_preserves_c
     assert seen_sizes == [expected_sent]
     assert result.sent_resize is not None
     assert (result.sent_resize.sent_width, result.sent_resize.sent_height) == expected_sent
+    (receipt,) = result.editor_receipts
+    assert receipt.source_sha256 == seen_hashes[0]
+    assert receipt.source_original_sha256 == hashlib.sha256(_src_png).hexdigest()
+    assert receipt.source_original_sha256 != receipt.source_sha256
     assert result.composite is not None
     assert result.composite.final.descriptor.size == ImageSize(width=width, height=height)
     assert result.composite.provenance.max_pixels == bounds.max_pixels

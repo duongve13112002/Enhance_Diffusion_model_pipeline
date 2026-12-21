@@ -20,7 +20,7 @@ import pytest
 from image_correction.claude_reference_verifier import ClaudeReferenceVerifier
 from image_correction.claude_settings import CLAUDE_REFERENCE_VERIFY_ROLE, ClaudeSettings
 from image_correction.generation_reference_second_look import SecondLookStage
-from tests.unit.test_claude_primary_rewrite_755 import FakeController, FakeManifest
+from tests.unit.test_claude_primary_rewrite_755 import ORIGINAL_SHA, FakeController, FakeManifest
 from tests.unit.test_generation_reference_second_look import SETTINGS, _ask, _row
 from tests.unit.test_named_primary_window_755 import r6e_raw
 
@@ -63,7 +63,9 @@ def test_the_second_look_passes_the_claude_client_setup_with_a_granted_reference
     colors: Sequence[str],
 ) -> None:
     controller = ClaudeControllerDouble(ClaudeSettings.model_validate(r6e_raw()))
-    (reading,) = _ask(SecondLookStage(SETTINGS, _route(controller)), [_row(colors=colors)])
+    route = _route(controller)
+    stage = SecondLookStage(SETTINGS, route, route.admission_refusal, provider_id="claude")
+    (reading,) = _ask(stage, [_row(colors=colors)], original_prompt_sha256=ORIGINAL_SHA)
     assert (reading.outcome, reading.failure) == ("met", None)
     (call,) = controller.calls
     request = call["request"]
@@ -97,7 +99,12 @@ def test_a_reference_label_with_a_space_is_refused_at_setup_as_the_live_job_show
         )
         return spaced(self, images=relabelled, **kwargs)
 
-    stage = SecondLookStage(SETTINGS, lambda **kwargs: with_spaced_label(route, **kwargs))
-    (reading,) = _ask(stage, [_row()])
+    stage = SecondLookStage(
+        SETTINGS,
+        lambda **kwargs: with_spaced_label(route, **kwargs),
+        route.admission_refusal,
+        provider_id="claude",
+    )
+    (reading,) = _ask(stage, [_row()], original_prompt_sha256=ORIGINAL_SHA)
     assert (reading.outcome, reading.failure) == ("unavailable", "vlm_claude_setup_refused")
     assert controller.calls == []

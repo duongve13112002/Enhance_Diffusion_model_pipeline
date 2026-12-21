@@ -12,9 +12,15 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Final
 
+from .generation_media_authority import (
+    CLOUD_MEDIA_NOT_AUTHORIZED,
+    GenerationMediaAuthority,
+    external_media_permitted,
+)
+from .ocr_contracts import CLOUD_OCR_READERS
 from .text_check import ReaderFailure, TextReader, reading_from_response
 
 # Protocol-bound closed reason: a reference's text could not be read completely.
@@ -28,27 +34,80 @@ class ReferenceTextUnreadableError(RuntimeError):
 class ReferenceImageTextReader:
     """The configured ``text_verification`` readers, applied to one reference image at a time."""
 
-    def __init__(self, readers: Sequence[TextReader]) -> None:
+    def __init__(self, readers: Sequence[TextReader], *, cloud_authorized: bool = False) -> None:
         if not readers:
             raise ValueError("a reference text check needs at least one OCR reader")
         ids = [reader.reader_id for reader in readers]
         if len(set(ids)) != len(ids):
             raise ValueError("reference text readers must have distinct reader_id values")
         self._readers = tuple(readers)
+        self._cloud_authorized = cloud_authorized
 
     @property
     def reader_ids(self) -> tuple[str, ...]:
         return tuple(reader.reader_id for reader in self._readers)
 
+    def permitted(
+        self,
+        digests: Iterable[str],
+        *,
+        allow_cloud: bool,
+        media_authority: GenerationMediaAuthority | None,
+        job_id: str,
+        prompt_sha256: str,
+    ) -> bool:
+        if not any(item in CLOUD_OCR_READERS for item in self.reader_ids):
+            return True
+        return (
+            allow_cloud is True
+            and self._cloud_authorized is True
+            and external_media_permitted(
+                media_authority,
+                job_id=job_id,
+                prompt_sha256=prompt_sha256,
+                references=digests,
+            )
+        )
+
     async def texts(
-        self, sha256: str, data: bytes, cache: dict[str, tuple[str, ...]]
+        self,
+        sha256: str,
+        data: bytes,
+        cache: dict[str, tuple[str, ...]],
+        *,
+        allow_cloud: bool = False,
+        media_authority: GenerationMediaAuthority | None = None,
+        job_id: str = "",
+        prompt_sha256: str = "",
     ) -> tuple[str, ...]:
         """One text per reader (its lines joined), cached by ``sha256`` in ``cache``."""
 
+        if hashlib.sha256(data).hexdigest() != sha256:
+            raise ReferenceTextUnreadableError("reference_bytes_changed")
+
+        def permitted() -> bool:
+            return self.permitted(
+                (sha256,),
+                allow_cloud=allow_cloud,
+                media_authority=media_authority,
+                job_id=job_id,
+                prompt_sha256=prompt_sha256,
+            )
+
+        if not permitted():
+            raise ReferenceTextUnreadableError(CLOUD_MEDIA_NOT_AUTHORIZED)
         cached = cache.get(sha256)
         if cached is not None:
             return cached
-        outcomes = await asyncio.gather(*(self._ask(reader, data) for reader in self._readers))
+
+        async def ask(reader: TextReader) -> str:
+            if reader.reader_id in CLOUD_OCR_READERS and not permitted():
+                raise ReferenceTextUnreadableError(CLOUD_MEDIA_NOT_AUTHORIZED)
+            return await self._ask(reader, data)
+
+        outcomes = await asyncio.gather(*(ask(reader) for reader in self._readers))
+        if not permitted():
+            raise ReferenceTextUnreadableError(CLOUD_MEDIA_NOT_AUTHORIZED)
         cache[sha256] = tuple(outcomes)
         return cache[sha256]
 

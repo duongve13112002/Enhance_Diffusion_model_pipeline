@@ -100,8 +100,8 @@ class ApprovedVlmGguf:
     projector_filename: str
     projector_sha256: str
     projector_size_bytes: int
+    quantization_bits: int
     additional_parts: tuple[tuple[str, str, int], ...] = ()
-    quantization_bits: int = 2
 
     @property
     def model_parts(self) -> tuple[tuple[str, str, int], ...]:
@@ -144,6 +144,7 @@ APPROVED_VLM_GGUF_IDENTITIES: dict[str, ApprovedVlmGguf] = {
         projector_filename=APPROVED_QWEN_PROJECTOR_FILENAME,
         projector_sha256=APPROVED_QWEN_PROJECTOR_SHA256,
         projector_size_bytes=APPROVED_QWEN_PROJECTOR_SIZE_BYTES,
+        quantization_bits=2,
     ),
     APPROVED_QWEN38_27B_MODEL_ID: ApprovedVlmGguf(
         model_id=APPROVED_QWEN38_27B_MODEL_ID,
@@ -158,6 +159,7 @@ APPROVED_VLM_GGUF_IDENTITIES: dict[str, ApprovedVlmGguf] = {
         projector_filename="mmproj-F16.gguf",
         projector_sha256="cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e",
         projector_size_bytes=927_607_488,
+        quantization_bits=2,
     ),
     QWEN4_LMF691_MODEL_ID: ApprovedVlmGguf(
         model_id=QWEN4_LMF691_MODEL_ID,

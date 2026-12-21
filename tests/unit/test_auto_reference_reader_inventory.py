@@ -181,6 +181,11 @@ PRODUCER_EXPECTED = Counter(
         ("method_comparison.py", "read_spec", "_resolve"): 1,
         ("method_comparison.py", "_labels", "_resolve"): 1,
         ("method_comparison.py", "load_run", "_resolve"): 2,
+        # Name collision, not a reader: the loop variable ``_read`` that ``_read_ocr`` in
+        # ``generation_acceptance.py`` uses to ignore the OCR reading while it scans the per-reader
+        # outcomes for the first failure; the module imports only ``is_release_refusal`` and
+        # ``AutomaticReferenceImage`` from the access module (RATCHET-1043).
+        ("generation_acceptance.py", "_read_ocr", "_read"): 1,
         # Name collision, not a reader: the SAM count route's own ``_read`` (caller-supplied
         # source and candidate payloads -> counts, run in a worker thread); the module
         # imports no reference access (R3-COUNT-ROUTES, 37f84502).

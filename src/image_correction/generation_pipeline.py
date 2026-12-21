@@ -128,11 +128,13 @@ from image_correction.generation_acceptance import (
     GenerationCandidate,
     GenerationReferenceItem,
     GenerationSelection,
+    SourceTextEvidence,
     attested_violation_rows,
     check_image_candidate_leak,
     count_repair_counts,
     count_shortfall_only,
     has_count_requirement,
+    leak_roster_sha256,
     rank_candidates,
     references_sha256,
     resolve_selection,
@@ -171,6 +173,11 @@ from image_correction.generation_keyword_evidence import (
     no_request_resolution,
     reference_stage_record,
     valid_reference_stage_record,
+)
+from image_correction.generation_media_authority import (
+    CorrectionMediaInputs,
+    GenerationMediaAuthority,
+    frozen_media_authority,
 )
 from image_correction.generation_output_size import (
     OUTPUT_SIZE_REFERENCE_UNREADABLE,
@@ -349,6 +356,7 @@ from image_correction.requirement_ledger import RequirementLedger
 from image_correction.requirement_planner import PlannerImage
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.result_gate import FinalResultStatus
+from image_correction.source_text_attribution import SourceTextScope
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
 from image_correction.text_carriers import occurs_on_unit_boundary
 from image_correction.text_check import TEXT_CHECK_MODES, extract_prompt_excerpt
@@ -994,6 +1002,10 @@ class StageContext:
     user_references: tuple[UserSuppliedReference, ...] = field(default=(), repr=False)
     # The host's raw upload pixel bound, carried into the verifier's edit comparisons.
     edit_request_max_image_pixels: int | None = None
+    media_authority: GenerationMediaAuthority | None = field(default=None, repr=False)
+    # R-262: the job-private source-text evidence of a typed ``input_image`` edit (None for
+    # every other flow); acceptance fills its baseline from the adopted source's leak read.
+    source_text: SourceTextEvidence | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1244,6 +1256,7 @@ class CorrectionOutcome:
     frozen_reused_under_unproven_negation: bool = False
     reference_payload: Mapping[str, object] | None = None
     text_scope: ReviewedTextScope | None = None
+    media_inputs: CorrectionMediaInputs | None = field(default=None, repr=False)
 
 
 class GenerationCorrector(Protocol):
@@ -2319,6 +2332,9 @@ class _Run:
     extra_reference_images: tuple[ImagePayload, ...] = ()
     reference_concepts: tuple[RetrievedConcept, ...] = ()
     reference_ocr_cache: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    media_authority: GenerationMediaAuthority | None = field(default=None, repr=False)
+    # R-262: memory only, never written to ``record``; a restored run starts without it.
+    source_text: SourceTextEvidence | None = field(default=None, repr=False)
 
     @property
     def n(self) -> int:
@@ -2338,6 +2354,8 @@ class _Run:
             planning_source=self.planning_source,
             user_references=self.user_references,
             edit_request_max_image_pixels=self.edit_request_max_image_pixels,
+            media_authority=self.media_authority,
+            source_text=self.source_text,
         )
 
     def _register_cloud_record(self, entry: dict[str, Any]) -> None:
@@ -2385,6 +2403,7 @@ class _Pending:
     # The service bundle ids the correction handoff froze (None until a handoff exists).
     frozen_service_ids: tuple[str | None, str | None] | None = None
     references: tuple[GenerationReferenceItem, ...] = ()
+    correction_media_inputs: CorrectionMediaInputs | None = field(default=None, repr=False)
 
 
 @dataclass(slots=True)
@@ -4467,6 +4486,21 @@ class GenerationPipelineService:
         kb_references: tuple[GenerationReferenceRecord, ...] = (
             () if bundle is None else bundle.references
         )
+        # Rebind the durable freeze on both fresh and resumed jobs. Missing optional cloud
+        # authority does not invalidate the local allocation or require another retrieval.
+        service_bytes = None
+        if (
+            submission.allow_cloud
+            and self._cloud_authorized
+            and bundle is not None
+            and bundle.service_bundle_sha256 is not None
+        ):
+            with suppress(GenerationArtifactError, GenerationJobStoreError):
+                service_bytes, _ = await self._db(
+                    self._store.read_artifact, run.job_id, "service_bundle", 0
+                )
+        run.media_authority = self._media_authority(run, bundle, service_bytes, kb_references)
+        context = run.context()
         previous_payload = run.record.get("reference_payload")
         run.record["reference_payload"] = _generation_reference_payload(bundle, run.record)
         if isinstance(previous_payload, Mapping):
@@ -4523,6 +4557,19 @@ class GenerationPipelineService:
                 run.caps.add(CAP_REFERENCE_SEND_DROPPED)
             if user_records:
                 self._require_user_references_sent(reference_plan, user_records)
+            try:
+                verify_sent_bytes(reference_plan, reference_plan.payloads)
+            except ReferenceSendBindingError:
+                raise StageFailureError("reference_send_binding_mismatch") from None
+            run.media_authority = run.media_authority.with_reference_derivatives(
+                (str(row["original_sha256"]), str(row["sent_sha256"]))
+                for row in reference_plan.sent
+            )
+        if edit_source is not None and edit_source.canvas_sha256 is not None:
+            run.media_authority = run.media_authority.with_candidate_input(
+                edit_source.canvas_sha256, edit_source.sha256, user_source=False
+            )
+        context = run.context()
 
         resumed_prompt = resume is not None and resume.prompt is not None
         prompt: PromptOutcome
@@ -4618,10 +4665,6 @@ class GenerationPipelineService:
         sent_images: tuple[bytes, ...]
         if reference_plan is not None and send:
             sent_images = reference_plan.payloads
-            try:
-                verify_sent_bytes(reference_plan, sent_images)
-            except ReferenceSendBindingError:
-                raise StageFailureError("reference_send_binding_mismatch") from None
         else:
             sent_images = tuple(send_images[item.blob_id] for item in sent_records)
         payload = run.record["reference_payload"]
@@ -4752,10 +4795,23 @@ class GenerationPipelineService:
         await self._model_memory_pass(run, plan, identity_finding, resume)
         run.record["caps"] = sorted(run.caps)
         accept_caps = tuple(sorted(run.caps))
+        if (
+            edit_source is not None
+            and edit_source.kind == "input_image"
+            and settings.acceptance.candidate_leak_check.mode == "ocr"
+        ):
+            scope = self._source_text_scope(
+                run,
+                ledger_sha256=plan.ledger.sha256,
+                original_prompt_sha256=plan.ledger.original_prompt_sha256,
+                references=items,
+            )
+            run.source_text = None if scope is None else SourceTextEvidence(scope)
         accept_context = replace(
             context,
             extra_reference_images=run.extra_reference_images,
             reference_ocr_cache=run.reference_ocr_cache,
+            source_text=run.source_text,
         )
         try:
             result = await self._stage(
@@ -5357,6 +5413,44 @@ class GenerationPipelineService:
             "seed_kind": "none",
             "source": flow.kind,
         }
+
+    @staticmethod
+    def _source_text_scope(
+        run: _Run,
+        *,
+        ledger_sha256: str,
+        original_prompt_sha256: str,
+        references: Sequence[GenerationReferenceItem],
+    ) -> SourceTextScope | None:
+        """R-262: the source-text scope of a typed ``input_image`` edit, rebuilt from job state.
+
+        Only the request's own admitted source qualifies: its one adopted candidate must be the
+        prepared planning source. A generated image, a reference canvas or any other candidate
+        has no scope, so its leak check keeps the unchanged matcher.
+        """
+
+        declared = run.submission.input_image
+        source = run.planning_source
+        if (
+            declared is None
+            or source is None
+            or len(run.candidates) != 1
+            or run.candidates[0].sha256 != source.sha256
+        ):
+            return None
+        try:
+            return SourceTextScope(
+                job_id=run.job_id,
+                original_sha256=declared.sha256,
+                prepared_sha256=source.sha256,
+                original_prompt_sha256=original_prompt_sha256,
+                ledger_sha256=ledger_sha256,
+                reference_roster_sha256=leak_roster_sha256(
+                    references, run.extra_reference_images, run.reference_concepts
+                ),
+            )
+        except ValueError:
+            return None
 
     async def _plan_reference_send(
         self,
@@ -5960,6 +6054,13 @@ class GenerationPipelineService:
         # reply stays as received (digest-bound); correction reuses it only when every member
         # is a kept reference (``_frozen_withheld``).
         images = dict(outcome.images)
+        if run.submission.allow_cloud and self._cloud_authorized:
+            run.media_authority = self._media_authority(
+                run,
+                bundle,
+                outcome.service_bundle_bytes,
+                (*bundle.references, *(item.reference for item in outcome.reserve)),
+            )
         bundle = await self._verify_references(run, plan, bundle, images, outcome.reserve)
         kept = {item.blob_id for item in bundle.references}
         for item in outcome.reserve:
@@ -6092,6 +6193,36 @@ class GenerationPipelineService:
         # Only the kept references go on: enhancement, generation, acceptance and correction
         # never see a reference the verification dropped (R3-REF-VERIFY).
         return bundle, {item.blob_id: images[item.blob_id] for item in bundle.references}
+
+    def _media_authority(
+        self,
+        run: _Run,
+        bundle: GenerationReferenceBundle | None,
+        service_bundle_bytes: bytes | None,
+        records: Sequence[GenerationReferenceRecord],
+    ) -> GenerationMediaAuthority:
+        user_digests = [item.sha256 for item in run.submission.user_references or ()]
+        source = run.submission.input_image
+        prepared = run.planning_source
+        if source is not None and prepared is None:
+            user_digests.append(source.sha256)
+        authority = frozen_media_authority(
+            job_id=run.job_id,
+            prompt_sha256=_sha256_text(run.submission.prompt),
+            deadline_monotonic=run.deadline_monotonic,
+            cancelled=run.cancel.is_set,
+            horizon=self._clock() + timedelta(seconds=bounded_offset(self._remaining(run))),
+            bundle=bundle,
+            service_bundle_bytes=service_bundle_bytes,
+            records=records,
+            user_reference_digests=user_digests,
+        )
+        if source is not None and prepared is not None:
+            # Bind the source before the first reference-verification call as well as acceptance.
+            authority = authority.with_candidate_input(
+                source.sha256, prepared.sha256, user_source=True
+            )
+        return authority
 
     async def _verify_references(
         self,
@@ -6837,8 +6968,10 @@ class GenerationPipelineService:
         if leak_settings.mode != "ocr":
             return decision, correction
         offered = _correction_image(correction)
+        target_source: object
         if claim is not None and decision.passed and decision.deliverable == "correction":
             target_job_id, target_sha256 = claim.correction_job_id, claim.result_sha256
+            target_source = claim.source_sha256
         elif _offered_wins_deliverable(
             decision,
             verdict=verdict,
@@ -6848,6 +6981,7 @@ class GenerationPipelineService:
         ):
             assert offered is not None
             target_job_id, target_sha256 = offered.correction_job_id, offered.sha256
+            target_source = None if correction is None else correction.get("source_sha256")
         else:
             return decision, correction
 
@@ -6879,6 +7013,20 @@ class GenerationPipelineService:
                 target_sha256,
                 max_image_pixels=max_candidate_pixels,
             )
+            inputs = pending.correction_media_inputs
+            media_authority = run.media_authority
+            if (
+                inputs is None
+                or inputs.correction_job_id != target_job_id
+                or stored is None
+                or inputs.source_sha256 != stored.sha256
+                or target_sha256 not in inputs.result_sha256s
+                or media_authority is None
+            ):
+                media_authority = None
+            else:
+                media_authority = media_authority.with_correction_inputs(inputs)
+            source_text = self._corrected_source_text(pending, stored, target_job_id, target_source)
             evidence = await check_image_candidate_leak(
                 candidate=corr_candidate,
                 original_prompt=run.submission.prompt,
@@ -6890,8 +7038,12 @@ class GenerationPipelineService:
                 readers=() if self._leak_readers is None else self._leak_readers,
                 allow_cloud=run.submission.allow_cloud,
                 cloud_authorized=self._cloud_authorized,
+                media_authority=media_authority,
+                job_id=run.job_id,
                 deadline_monotonic=deadline,
                 reference_ocr_cache=run.reference_ocr_cache,
+                source_text=source_text,
+                ledger_sha256=pending.ledger_sha256,
             )
             status, reason = evidence.status, evidence.reason
         except asyncio.CancelledError:
@@ -6935,6 +7087,43 @@ class GenerationPipelineService:
                 correction,
             )
         return decision, correction
+
+    def _corrected_source_text(
+        self,
+        pending: _Pending,
+        stored: _Stored | None,
+        target_job_id: str,
+        target_source: object,
+    ) -> SourceTextEvidence | None:
+        """R-262: source-text evidence for a corrected or offered image of a typed source edit.
+
+        The scope is rebuilt from the pending job, so a baseline captured under another job,
+        prompt, ledger or reference roster no longer binds. The held baseline is used only when
+        the correction edited the adopted source itself; otherwise the check has no baseline and
+        an attributed match is unavailable. Other flows get ``None`` (unchanged matcher).
+        """
+
+        run = pending.run
+        if run.submission.input_image is None:
+            return None
+        scope = self._source_text_scope(
+            run,
+            ledger_sha256=pending.ledger_sha256,
+            original_prompt_sha256=pending.original_prompt_sha256,
+            references=pending.references,
+        )
+        if scope is None:
+            return None
+        held = run.source_text
+        inputs = pending.correction_media_inputs
+        bound = (
+            held is not None
+            and stored is not None
+            and stored.sha256 == scope.prepared_sha256
+            and target_source == scope.prepared_sha256
+            and (inputs is None or inputs.correction_job_id == target_job_id)
+        )
+        return SourceTextEvidence(scope, held.baseline if bound and held is not None else None)
 
     def _verdict_terminal_record(
         self,
@@ -7293,6 +7482,12 @@ class GenerationPipelineService:
         finally:
             entry["finished_at"] = self._monotonic()
         part = self._correction_record(handoff, outcome)
+        if (
+            isinstance(outcome, CorrectionOutcome)
+            and part["status"] != "binding_mismatch"
+            and outcome.correction_job_id == record["correction_job_id"]
+        ):
+            pending.correction_media_inputs = outcome.media_inputs
         return {**record, **part}, self._correction_claim(outcome, part)
 
     def _frozen_withheld(
