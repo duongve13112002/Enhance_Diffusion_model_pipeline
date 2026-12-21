@@ -395,11 +395,22 @@ def _verify_editor_local(resolved: ResolvedRuntimeSettings, hashed: bool) -> str
 
 
 def _verify_vlm_qwen_gguf(resolved: ResolvedRuntimeSettings, hashed: bool) -> str:
-    from .model_artifacts import approved_qwen_manifest, verify_qwen_artifact_pair
+    from .model_artifacts import (
+        QWEN4_LMF691_MODEL_ID,
+        approved_qwen_manifest,
+        verify_qwen_artifact_pair,
+    )
 
     vision = resolved.settings.require_vision()
     if vision.deployment_mode != "managed_local":
         raise NotCheckedError("the Qwen VLM is an external service; its artifacts are remote")
+    if vision.model_alias == QWEN4_LMF691_MODEL_ID:
+        if not hashed:
+            raise ConfigurationError("the split measurement requires full artifact verification")
+        from .qwen_service import verify_qwen_measurement_artifacts
+
+        verify_qwen_measurement_artifacts(resolved)
+        return "Qwen4 measurement shards, projector and launcher verified by hash"
     approved = approved_qwen_manifest(vision.model_alias)
     configured = (
         vision.artifact_repository,

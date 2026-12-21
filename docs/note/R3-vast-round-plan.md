@@ -20,7 +20,16 @@ The [publisher's public metadata](https://huggingface.co/api/models/unsloth/Qwen
 | `UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf` | 11520258240 | `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` |
 | `mmproj-F16.gguf` | 899283200 | `3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6` |
 
-The pinned llama.cpp b10883 [architecture table](https://github.com/ggml-org/llama.cpp/blob/b10883/src/llama-arch.cpp) includes the reported `qwen4exp` identifier. Its [model loader](https://github.com/ggml-org/llama.cpp/blob/b10883/src/llama-model-loader.cpp) reads the split count and derives part names from the first path. The project currently verifies a single checkpoint in `model_artifacts.py` and `vlm_selection.py`. Every shard needs independent acquisition and evidence binding before any service can advertise this additional model. No compatibility, memory or latency claim follows from metadata alone.
+The pinned llama.cpp b10883 [architecture table](https://github.com/ggml-org/llama.cpp/blob/b10883/src/llama-arch.cpp) includes the reported `qwen4exp` identifier. Its [model loader](https://github.com/ggml-org/llama.cpp/blob/b10883/src/llama-model-loader.cpp) reads the split count and derives part names from the first path. The diagnostic binds both parts in order, the F16 projector and the verified native launcher. The first shard is the entry point. Its evidence cannot qualify an ordinary planner, a count verifier or the 27B model. Live compatibility, memory, latency and accuracy remain unmeasured.
+
+With the L40S base already generated, use the project interpreter from the checkout root. The first command writes a new private bootstrap profile only. The second verifies existing artifacts without building or downloading. Acquisition requires separate approval and the existing explicit build inputs.
+
+```text
+python scripts/lmf691_negation.py prepare --profile configs/evaluation/lmf691-negation-l40s-qwen4.example.yaml --project-root . --output configs/evaluation/vast-l40s-qwen4-prepared.local.yaml
+python -m image_correction qwen-bootstrap --project-root . --config configs/evaluation/vast-l40s-qwen4-prepared.local.yaml --verify-only
+```
+
+For an authorized measurement use the Qwen4 example as the `--profile` argument of the 691 runner and keep its run directory and ledger distinct. Use the same frozen cohort and thresholds. Both host verification steps and managed VLM launchers use `--verify-only`. The explicit acquisition script retains its build path.
 
 Read 2026-10-23. Task: [R3_VAST_PREP_TASK](../../tasks/R3_VAST_PREP_TASK.md). Requirements: R-261, R-169. Decisions: 204, 218, 221, 388, 400, 408, 417, 430, 459-461. Nothing here was run: no Vast call, no rental, no download, no paid call. The round waits for the user's explicit go (decision 417). Labels: **hub** = Hugging Face API read today; **kit** = `configs/vast/l40s-host.json` (N079, [runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md) is not copied); **assumption** = planning figure, not measured.
 

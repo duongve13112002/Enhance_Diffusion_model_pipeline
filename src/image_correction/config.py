@@ -174,7 +174,7 @@ from .knowledge_text_projection import (
 )
 from .language_tag import LanguageTag
 from .method_registry import DenseBackend, DiagnosticProvider, FusionAlgorithm, LexicalBackend
-from .model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
+from .model_artifacts import APPROVED_VLM_GGUF_IDENTITIES, QWEN4_LMF691_MODEL_ID
 from .model_memory_pass import MODEL_ID as MODEL_MEMORY_MODEL_ID
 from .model_memory_pass import independence_refusal as model_memory_independence_refusal
 from .model_memory_pass import provider_refusal as model_memory_provider_refusal
@@ -1539,7 +1539,7 @@ class VisionSettings(FrozenConfigModel):
     # llama.cpp serves the 2-bit GGUF; vLLM and SGLang serve the pinned BF16 safetensors
     # identity, optionally with online FP8 (``weight_quantization``) on that server.
     required_weight_format: Literal["gguf", "safetensors"]
-    required_quantization_bits: Literal[2, 16]
+    required_quantization_bits: Literal[2, 3, 16]
     quantization_variant: str | None
     # Optional key: absent means null, the only valid value for llama.cpp.
     weight_quantization: Literal["none", "fp8"] | None = None
@@ -1700,7 +1700,11 @@ class VisionSettings(FrozenConfigModel):
     @field_validator("required_quantization_bits", mode="before")
     @classmethod
     def require_exact_invariants(cls, value: object) -> object:
-        if type(value) is not int or value not in WEIGHT_FORMAT_BITS.values():
+        allowed = {
+            *WEIGHT_FORMAT_BITS.values(),
+            *(identity.quantization_bits for identity in APPROVED_VLM_GGUF_IDENTITIES.values()),
+        }
+        if type(value) is not int or value not in allowed:
             raise ValueError("vision safety invariant has the wrong exact type or value")
         return value
 
@@ -1719,7 +1723,12 @@ class VisionSettings(FrozenConfigModel):
                 f"{self.runtime} cannot serve the GGUF and mmproj identity as a vision model; "
                 "declare the pinned Qwen/Qwen3.5-2B safetensors identity"
             )
-        if self.required_quantization_bits != WEIGHT_FORMAT_BITS[expected_format]:
+        bits = WEIGHT_FORMAT_BITS[expected_format]
+        if self.model_alias == QWEN4_LMF691_MODEL_ID:
+            if self.deployment_mode != "managed_local" or expected_format != "gguf":
+                raise ValueError("the LMF691 Qwen4 arm requires managed local GGUF")
+            bits = APPROVED_VLM_GGUF_IDENTITIES[self.model_alias].quantization_bits
+        if self.required_quantization_bits != bits:
             raise ValueError("vision weight bits do not match the approved weight format")
         if expected_format == "gguf":
             if self.weight_quantization is not None:
@@ -2062,16 +2071,28 @@ class VisionSettings(FrozenConfigModel):
             assert self.mmproj_filename is not None
             model_path = PurePosixPath(self.gguf_model_path.replace("\\", "/"))
             projector_path = PurePosixPath(self.mmproj_path.replace("\\", "/"))
-            if (
-                model_path.name != self.gguf_filename
-                or projector_path.name != self.mmproj_filename
-                or model_path.parent != projector_path.parent
-            ):
-                raise ValueError("managed Qwen paths must identify the pinned pair together")
             assert self.artifact_manifest_path is not None
             marker_path = PurePosixPath(self.artifact_manifest_path.replace("\\", "/"))
-            if marker_path != model_path.parent / ".artifact-manifest.json":
-                raise ValueError("Qwen artifact marker must stay beside the configured pair")
+            if self.model_alias == QWEN4_LMF691_MODEL_ID:
+                approved = APPROVED_VLM_GGUF_IDENTITIES[self.model_alias]
+                directory = marker_path.parent
+                if (
+                    self.gguf_filename != approved.entrypoint_basename
+                    or self.mmproj_filename != approved.projector_filename
+                    or model_path != directory / approved.model_filename
+                    or projector_path != directory / approved.projector_filename
+                    or marker_path.name != ".artifact-manifest.json"
+                ):
+                    raise ValueError("managed Qwen4 paths must match the ordered bundle layout")
+            else:
+                if (
+                    model_path.name != self.gguf_filename
+                    or projector_path.name != self.mmproj_filename
+                    or model_path.parent != projector_path.parent
+                ):
+                    raise ValueError("managed Qwen paths must identify the pinned pair together")
+                if marker_path != model_path.parent / ".artifact-manifest.json":
+                    raise ValueError("Qwen artifact marker must stay beside the configured pair")
         if self.max_total_image_bytes < self.max_image_bytes:
             raise ValueError("total image budget cannot be smaller than one image budget")
         if self.image_transfer.max_transfer_bytes > self.max_image_bytes:
@@ -13805,6 +13826,26 @@ class RuntimeSettings(FrozenConfigModel):
         """Refuse a verifier selection whose provider, model, policy or role disagree."""
 
         selection = self.verification
+        if (
+            self.vision is not None
+            and self.vision.model_alias == QWEN4_LMF691_MODEL_ID
+            and (
+                self.service_profile is not None
+                or self.loopback_test_security is not None
+                or self.policy.allow_cloud
+                or self.policy.change_kind_ceiling
+                or self.correction is not None
+                or (self.generation_pipeline is not None and self.generation_pipeline.enabled)
+                or self.count_verification is not None
+                or selection.attesting_providers
+                or self.named_edit_verification is not None
+                or self.named_generation_verification is not None
+                or (self.merged_vlm is not None and self.merged_vlm.mode == "on")
+                or self.requirement_planner is None
+                or self.requirement_planner.language_fields.authority
+            )
+        ):
+            raise ValueError("the Qwen4 LMF691 arm requires a local measurement-only profile")
         claude = self.claude
         claude_role = claude is not None and claude.roles.verification.enabled
         self._validate_attesting_providers(selection)
@@ -18508,6 +18549,12 @@ def load_runtime_settings(
             "enabled configured-vision planner requires an explicit vision profile"
         )
     if isinstance(vision_profile, dict):
+        if vision_profile.get("model_alias") == QWEN4_LMF691_MODEL_ID and (
+            resolved_config.relative_to(project_paths.root).parent.as_posix()
+            != _VLM_DIAGNOSTIC_PROFILE_DIRECTORY
+            or not resolved_config.name.endswith(".local.yaml")
+        ):
+            raise ConfigurationError("the Qwen4 measurement requires an evaluation local profile")
         required_inference_fields = {
             "runtime",
             "structured_output",

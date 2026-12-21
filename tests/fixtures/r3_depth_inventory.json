@@ -2365,10 +2365,10 @@
   },
   {
     "file": "model_artifacts.py",
-    "function": "load_artifact_manifest",
+    "function": "_load_artifact_manifest",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(raw_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "loads_bounded(raw_bytes, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique_manifest_fields)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
@@ -2398,7 +2398,7 @@
     "function": "_verify_directory",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(marker.read_text(encoding='utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "loads_bounded(marker_bytes, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique_manifest_fields)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."

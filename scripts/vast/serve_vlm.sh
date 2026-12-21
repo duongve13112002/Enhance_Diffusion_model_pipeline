@@ -84,7 +84,7 @@ do_run() {
   SV_SERVER_PORT="${upstream}"
   SV_MODEL_NAME="${alias}"
   SV_MANIFEST="models/${alias}/.artifact-manifest.json"
-  SV_VERIFY_CMD=("${py}" -B -m image_correction qwen-bootstrap --project-root "${ROOT}" --config "${PROFILE_PATH}")
+  SV_VERIFY_CMD=("${py}" -B -m image_correction qwen-bootstrap --project-root "${ROOT}" --config "${PROFILE_PATH}" --verify-only)
   SV_VERIFY_EXTRA=()
   SV_PACKAGES=""
   SV_KEY_REL="${key_rel}"

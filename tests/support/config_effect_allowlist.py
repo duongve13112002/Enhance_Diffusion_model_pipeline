@@ -1142,11 +1142,6 @@ RESOLVED_ENTRIES: tuple[ResolvedRow, ...] = (
         ("config.VisionReasoningEvidenceSettings.output_directory",),
     ),
     *_resolved(
-        "cli.py", "vision_artifact_manifest", ("config.VisionSettings.artifact_manifest_path",)
-    ),
-    *_resolved("cli.py", "vision_gguf", ("config.VisionSettings.gguf_model_path",)),
-    *_resolved("cli.py", "vision_mmproj", ("config.VisionSettings.mmproj_path",)),
-    *_resolved(
         "qwen_service.py",
         "vision_runtime_executable",
         ("config.VisionSettings.runtime_executable_path",),

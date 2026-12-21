@@ -1922,6 +1922,7 @@ def _translator_identity(settings: RuntimeSettings, *, role: str | None = None) 
             "the sam route's English concept is converted by count_verification.local_vlm, "
             "which is not configured"
         )
+    from .model_artifacts import QWEN4_LMF691_MODEL_ID
     from .vlm_backends import local_count_member
 
     role = role or ("count_source" if block.source_counter() == "vlm" else "sam_concept")
@@ -1932,6 +1933,8 @@ def _translator_identity(settings: RuntimeSettings, *, role: str | None = None) 
         raise CountQualificationError(
             "the sam route's translator needs a vision profile"
         ) from error
+    if vision.model_alias == QWEN4_LMF691_MODEL_ID:
+        raise CountQualificationError("the split language measurement cannot qualify count roles")
     parameters = asdict(vision.request_parameters("verification"))
     parameters["stop"] = list(parameters["stop"])
     return {
@@ -2155,6 +2158,7 @@ def vlm_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     verifier (route ``claude``) and the full-payload protocol are refused by name.
     """
 
+    from image_correction.model_artifacts import QWEN4_LMF691_MODEL_ID
     from image_correction.vlm_backends import count_candidate_verifier_role
 
     role = count_candidate_verifier_role(settings)
@@ -2175,6 +2179,8 @@ def vlm_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
         vision = settings.local_verifier_vision(role)
     except ConfigurationError as error:
         raise CountQualificationError("the local verifier route needs a vision profile") from error
+    if vision.model_alias == QWEN4_LMF691_MODEL_ID:
+        raise CountQualificationError("the split language measurement cannot qualify count roles")
     parameters = asdict(vision.request_parameters("verification"))
     parameters["stop"] = list(parameters["stop"])
     return {

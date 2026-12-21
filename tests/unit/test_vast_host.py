@@ -1170,7 +1170,7 @@ def test_registry_refuses_unknown_ids_and_never_reuses_the_2b_identity() -> None
         approved_vlm_gguf_identity("qwen38-27b-q4")
     with pytest.raises(ArtifactManifestError):
         approved_qwen_manifest("not-registered")
-    assert set(APPROVED_VLM_GGUF_IDENTITIES) == {"qwen35-2b", "qwen38-27b"}
+    assert set(APPROVED_VLM_GGUF_IDENTITIES) == {"qwen35-2b", "qwen38-27b", "qwen4-35b-a3b"}
     small, large = (approved_qwen_manifest(key) for key in ("qwen35-2b", "qwen38-27b"))
     assert small.repository != large.repository and small.destination != large.destination
     assert large.destination == "models/qwen38-27b"

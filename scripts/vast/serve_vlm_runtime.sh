@@ -84,7 +84,7 @@ do_run() {
       model_arg="$(vast_host_capture vlm-command --project-root "${ROOT}" --config "${PROFILE_PATH}" --field model)"
     fi
     manifest="models/${served}/.artifact-manifest.json"
-    SV_VERIFY_CMD=("$(venv_python)" -B -m image_correction qwen-bootstrap --project-root "${ROOT}" --config "${PROFILE_PATH}")
+    SV_VERIFY_CMD=("$(venv_python)" -B -m image_correction qwen-bootstrap --project-root "${ROOT}" --config "${PROFILE_PATH}" --verify-only)
     SV_PROBE_KIND="vlm-image"
   fi
   if [ "${DRY_RUN}" = "1" ]; then context="<ctx>"; else

@@ -16,6 +16,7 @@ from typing import Final, Literal
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.model_artifacts import QWEN4_LMF691_MODEL_ID
 from image_correction.paths import ProjectPaths
 from image_correction.prompt_segments import (
     PromptSegment,
@@ -685,6 +686,10 @@ def verify_authority_entries(
 
     listed: list[tuple[str, str]] = []
     for provider_id, model, report_path, expected in entries:
+        if provider_id == PROVIDER_LOCAL and model == QWEN4_LMF691_MODEL_ID:
+            raise LanguageFieldsAuthorityError(
+                "the Qwen4 measurement cannot grant language authority"
+            )
         try:
             location = paths.resolve_authority_report(report_path, require_exists=True)
             data = (

@@ -31,7 +31,9 @@ LABELLED LIVE SCRIPT. ``plan`` (default) loads and checks everything and sends n
 needs ``--live``; it leases the measured provider through the composed runtime (the local arm
 uses the GPU, the Claude arm makes paid calls), counts calls against ``max_calls`` and stops on
 the deadline or after ``max_consecutive_failures``.
-``--smoke-rows N`` runs the first N rows and always writes a ``report_only`` report.
+``--smoke-rows N`` runs the first N rows and always writes a ``report_only`` report. Decision 835's
+Qwen4 arm is diagnostic even when complete. ``prepare`` publishes its validated, isolated bootstrap
+configuration without opening model files or composing a runtime.
 """
 
 from __future__ import annotations
@@ -51,7 +53,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any, Final, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal
 
 import yaml
 from pydantic import (
@@ -63,6 +65,9 @@ from pydantic import (
     StrictStr,
     ValidationError,
 )
+
+if TYPE_CHECKING:
+    from image_correction.qwen_service import QwenMeasurementArtifacts
 
 PROFILE_SCHEMA: Final = "lmf691-negation-profile/1"
 MANIFEST_SCHEMA: Final = "lmf691-manifest/1"
@@ -134,6 +139,12 @@ class Profile(BaseModel):
         from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 
         return self.provider_id != PROVIDER_LOCAL
+
+    @property
+    def split_measurement(self) -> bool:
+        from image_correction.model_artifacts import QWEN4_LMF691_MODEL_ID
+
+        return self.model_id == QWEN4_LMF691_MODEL_ID
 
 
 def inside(root: Path, value: str | Path) -> Path:
@@ -663,7 +674,7 @@ def build_report(
     )
     planner_calls = sum(run.planner_calls for run in runs.values())
     reader_calls = sum(run.reader_calls for run in runs.values())
-    return {
+    report = {
         "schema": REPORT_SCHEMA,
         "kind": REPORT_KIND,
         "measurement": "decision-691-negation",
@@ -704,6 +715,9 @@ def build_report(
             for row in rows
         ],
     }
+    if profile.split_measurement:
+        report.update(report_only=True, passed=False, diagnostic_thresholds_met=passed)
+    return report
 
 
 def encode_report(report: Mapping[str, Any]) -> bytes:
@@ -931,6 +945,11 @@ def live_executor(runtime: Any, profile: Profile) -> RowExecutor:
             ],
         }
         detail["seconds"] = round(time.perf_counter() - started, 3)
+        if profile.split_measurement and judged.model != profile.model_id:
+            detail["reader"]["failure"] = "reader_model_mismatch"
+            return RowRun(
+                row.id, ledger, None, "replied", "failed", planner_calls, judged.calls, detail
+            )
         status = "answered" if judged.verdicts is not None and judged.calls > 0 else "failed"
         return RowRun(
             row.id, ledger, judged.verdicts, "replied", status, planner_calls, judged.calls, detail
@@ -967,6 +986,17 @@ def check_runtime(settings: Any, profile: Profile, *, row_count: int) -> None:
         raise Lmf691Error("the runtime profile has no planner, language_fields or vision section")
     fields = planner.language_fields
     reader = fields.reviewed_second_reader
+    if profile.split_measurement and (
+        profile.cloud
+        or fields.image_reader.mode != "off"
+        or fields.model_text_reader.mode != "off"
+        or settings.execution.resource_residency != "unload_when_idle"
+        or (audit_backend := bound_backend(settings, "audit")) is None
+        or audit_backend.provider != profile.provider_id
+        or audit_backend.model_id != profile.model_id
+        or audit_backend.connection != "vision"
+    ):
+        raise Lmf691Error("the split measurement requires its local on-drain runtime")
     if profile.provider_id == PROVIDER_LOCAL:
         # The executor calls the standalone planner. Its single artifact record hashes
         # only the primary managed connection, even if another endpoint names this model.
@@ -1058,6 +1088,8 @@ def artifact_hashes(
     hashes. A cloud arm has no model file: it records the provider and model only, never a GGUF or
     mmproj key, and opens no file (the C11 verifier refuses a cloud report that has them)."""
 
+    if profile.split_measurement:
+        raise Lmf691Error("the split measurement cannot use a single-file artifact record")
     if profile.cloud:
         return {"provider_id": profile.provider_id, "model_id": profile.model_id}
     vision = settings.vision
@@ -1084,7 +1116,12 @@ def artifact_hashes(
 
 
 def resolve_settings(
-    code_root: Path, project_root: Path, profile: Profile, *, row_count: int
+    code_root: Path,
+    project_root: Path,
+    profile: Profile,
+    *,
+    row_count: int,
+    encoded: bytes | None = None,
 ) -> Any:
     """Merge the base and overlays (read from ``code_root``) into the runtime profile file under
     ``project_root``, load it through ``load_runtime_settings`` and delete it."""
@@ -1092,21 +1129,55 @@ def resolve_settings(
     from image_correction.config import load_runtime_settings
 
     target = inside(project_root, profile.runtime_profile_path)
+    if profile.split_measurement and (
+        target.parent != project_root.resolve() / "configs" / "evaluation"
+        or not target.name.endswith(".local.yaml")
+    ):
+        raise Lmf691Error("the split runtime must be a configs/evaluation/*.local.yaml profile")
     if target.exists():
         raise Lmf691Error(
             f"the runtime profile file already exists: {profile.runtime_profile_path}"
         )
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        yaml.safe_dump(merged_runtime(code_root, profile), sort_keys=False, allow_unicode=True),
-        encoding="utf-8",
-    )
+    write_once(target, _runtime_payload(code_root, profile) if encoded is None else encoded)
     try:
         resolved = load_runtime_settings(profile.runtime_profile_path, project_root)
     finally:
         target.unlink(missing_ok=True)
     check_runtime(resolved.settings, profile, row_count=row_count)
     return resolved
+
+
+def _runtime_payload(code_root: Path, profile: Profile) -> bytes:
+    text: str = yaml.safe_dump(
+        merged_runtime(code_root, profile), sort_keys=False, allow_unicode=True
+    )
+    return text.encode("utf-8")
+
+
+def prepare_split_runtime(
+    code_root: Path, project_root: Path, profile: Profile, output: str
+) -> Path:
+    """Publish the same configuration the split measurement will load, after dry validation."""
+    if not profile.split_measurement:
+        raise Lmf691Error("prepare requires the Qwen4 split measurement profile")
+    if not project_root.is_dir():
+        raise Lmf691Error("prepare requires an existing project root")
+    check_code_origin(code_root)
+    target = inside(project_root, output)
+    evaluation_dir = project_root.resolve() / "configs" / "evaluation"
+    if (
+        target.parent != evaluation_dir
+        or not target.name.endswith(".local.yaml")
+        or target == inside(project_root, profile.runtime_profile_path)
+    ):
+        raise Lmf691Error("prepare output must be a distinct configs/evaluation/*.local.yaml")
+    frozen_set = load_set(code_root, profile, require_frozen=True)
+    encoded = _runtime_payload(code_root, profile)
+    resolve_settings(
+        code_root, project_root, profile, row_count=len(frozen_set.rows), encoded=encoded
+    )
+    write_once(target, encoded)
+    return target
 
 
 def _refuse_local_qwen() -> Any:
@@ -1120,7 +1191,12 @@ def _refuse_local_qwen_async(_deadline: float, _cleanup: float) -> Any:
 
 
 def compose_runtime(
-    project_root: Path, resolved: Any, profile: Profile, *, claude_client_factory: Any = None
+    project_root: Path,
+    resolved: Any,
+    profile: Profile,
+    *,
+    claude_client_factory: Any = None,
+    measurement_artifacts: QwenMeasurementArtifacts | None = None,
 ) -> Any:
     """The composed runtime of the profile's arm. The local arm is composed as before (no
     credential). A cloud arm refuses every local Qwen lease and reads its credential at call time
@@ -1130,6 +1206,17 @@ def compose_runtime(
     from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
     from image_correction.secrets import SecretLoader
 
+    if profile.split_measurement:
+        from image_correction.qwen_service import managed_qwen_supervisor_pool
+
+        if measurement_artifacts is None or profile.cloud:
+            raise Lmf691Error("the split measurement requires a verified local launch proof")
+        pool = managed_qwen_supervisor_pool(resolved, measurement_artifacts=measurement_artifacts)
+        try:
+            return requirement_audit_runtime_from_settings(resolved, managed_pool=pool)
+        except BaseException:
+            pool.stop()
+            raise
     if not profile.cloud:
         return requirement_audit_runtime_from_settings(resolved, secret_loader=None)
     return requirement_audit_runtime_from_settings(
@@ -1139,6 +1226,49 @@ def compose_runtime(
         qwen_planner_client_context=_refuse_local_qwen_async,
         claude_client_factory=claude_client_factory,
     )
+
+
+def split_evidence(resolved: Any, proof: QwenMeasurementArtifacts) -> dict[str, Any]:
+    """Bind the verified ordered artifact set and both production role descriptors."""
+    from image_correction.vlm_selection import role_call_identity
+
+    launcher_platform = proof.launcher.manifest.platform
+    if launcher_platform is None:
+        raise Lmf691Error("the split launch proof lacks its native platform")
+    reader_stage = resolved.settings.requirement_planner.language_fields.reviewed_second_reader.role
+
+    def records(files: Sequence[Any]) -> list[dict[str, Any]]:
+        return [
+            {
+                "role": entry.role.value,
+                "filename": entry.filename,
+                "size_bytes": entry.size_bytes,
+                "pinned_sha256": entry.sha256,
+                "measured_sha256": entry.sha256,
+            }
+            for entry in files
+        ]
+
+    return {
+        "manifest_sha256": proof.weights.manifest_sha256,
+        "artifact_repository": proof.weights.manifest.repository,
+        "artifact_revision": proof.weights.manifest.revision,
+        "ordered_files": records(proof.weights.manifest.files),
+        "launcher": {
+            "manifest_sha256": proof.launcher.manifest_sha256,
+            "artifact_repository": proof.launcher.manifest.repository,
+            "artifact_revision": proof.launcher.manifest.revision,
+            "platform": launcher_platform.as_dict(),
+            "distribution": proof.distribution,
+            "ordered_files": records(proof.launcher.manifest.installed_files),
+        },
+        "roles": {
+            "edit_planner": role_call_identity(resolved, "planner", backend_role="edit_planner"),
+            "reviewed_second_reader": role_call_identity(
+                resolved, reader_stage, backend_role="reviewed_second_reader"
+            ),
+        },
+    }
 
 
 def check_code_origin(code_root: Path) -> None:
@@ -1160,13 +1290,25 @@ async def live_run(
     frozen_set = load_set(code_root, profile, require_frozen=smoke_rows is None)
     rows = frozen_set.rows if smoke_rows is None else frozen_set.rows[:smoke_rows]
     resolved = resolve_settings(code_root, project_root, profile, row_count=len(frozen_set.rows))
-    artifacts = artifact_hashes(project_root, resolved.settings, profile, measure=True)
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     directory = inside(project_root, profile.output_directory) / run_id
-    runtime = compose_runtime(project_root, resolved, profile)
-    if runtime.second_reader is None:
-        raise Lmf691Error("the composed runtime has no second reader")
+    proof: QwenMeasurementArtifacts | None = None
+    if profile.split_measurement:
+        from image_correction.model_artifacts import ArtifactVerificationError
+        from image_correction.qwen_service import verify_qwen_measurement_artifacts
+
+        try:
+            proof = verify_qwen_measurement_artifacts(resolved)
+            artifacts = split_evidence(resolved, proof)
+        except (ArtifactVerificationError, OSError, ValueError) as error:
+            raise Lmf691Error(f"split measurement proof failed: {error}") from None
+        runtime = compose_runtime(project_root, resolved, profile, measurement_artifacts=proof)
+    else:
+        artifacts = artifact_hashes(project_root, resolved.settings, profile, measure=True)
+        runtime = compose_runtime(project_root, resolved, profile)
     try:
+        if runtime.second_reader is None:
+            raise Lmf691Error("the composed runtime has no second reader")
 
         def keep(run: RowRun) -> None:
             body = {"row": run.row_id, "planner": run.planner_status, "reader": run.reader_status}
@@ -1178,6 +1320,15 @@ async def live_run(
         runs, stopped = await run_rows(rows, live_executor(runtime, profile), profile, keep=keep)
     finally:
         await runtime.aclose()
+    if proof is not None:
+        try:
+            if verify_qwen_measurement_artifacts(resolved) != proof:
+                raise Lmf691Error("the split proof changed during measurement")
+        except (ArtifactVerificationError, Lmf691Error, OSError, ValueError):
+            artifacts["final_verification"] = "failed"
+            stopped = "the split proof could not be verified after measurement"
+        else:
+            artifacts["final_verification"] = "verified"
     report = build_report(
         profile=profile,
         frozen_set=frozen_set,
@@ -1218,17 +1369,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         if str(entry) not in sys.path:
             sys.path.insert(0, str(entry))
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("plan", "run"), nargs="?", default="plan")
+    parser.add_argument("command", choices=("plan", "prepare", "run"), nargs="?", default="plan")
     parser.add_argument("--profile", required=True)
     parser.add_argument("--project-root", default=None)
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--smoke-rows", type=int, default=None)
+    parser.add_argument("--output", help="Create this project-local bootstrap configuration")
     args = parser.parse_args(argv)
     try:
         profile = load_profile(inside(root, args.profile))
         if args.command == "plan":
+            if args.output is not None:
+                raise Lmf691Error("--output is only used by prepare")
             print(json.dumps(plan_summary(root, profile), indent=1))
             return 0
+        if args.command == "prepare":
+            if (
+                args.project_root is None
+                or args.output is None
+                or args.live
+                or args.smoke_rows is not None
+            ):
+                raise Lmf691Error(
+                    "prepare needs --project-root and --output, without live or smoke flags"
+                )
+            print(prepare_split_runtime(root, Path(args.project_root), profile, args.output))
+            return 0
+        if args.output is not None:
+            raise Lmf691Error("--output is only used by prepare")
         if args.smoke_rows is not None and args.smoke_rows < 1:
             raise Lmf691Error("--smoke-rows must be at least 1")
         if not args.live:

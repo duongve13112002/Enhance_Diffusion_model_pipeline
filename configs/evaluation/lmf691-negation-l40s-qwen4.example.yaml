@@ -1,0 +1,24 @@
+# Decision 835. A separate, report-only measurement of the same frozen decision-691 cohort.
+schema_version: lmf691-negation-profile/1
+base_profile: configs/evaluation/vast-l40s.local.yaml
+overlays:
+  - configs/overlays/local-2b-lmf691.example.yaml
+  - configs/overlays/local-qwen4-lmf691.example.yaml
+runtime_profile_path: configs/evaluation/zz-lmf691-l40s-qwen4-runtime.local.yaml
+gemini_call_ledger_path: ./.tmp/lmf691-l40s-qwen4/gemini-call-ledger.sqlite3
+output_directory: runs/lmf691-l40s-qwen4
+manifest_path: tests/fixtures/lmf691/manifest.json
+manifest_sha256: b62e0facc131d6c8581eb9e9bc197b3b6d1604bec28dce0612f49fb014eddb98
+provider_id: local
+model_id: qwen4-35b-a3b
+claude_window: null
+thresholds:
+  min_entity_accuracy: 0.90
+  max_admitted_excluded: 0
+max_calls: 222
+planner_attempts: 2
+planner_timeout_seconds: 180.0
+reader_timeout_seconds: 30.0
+max_quote_characters: 64
+deadline_seconds: 3600.0
+max_consecutive_failures: 5

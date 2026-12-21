@@ -98,6 +98,7 @@ from .model_artifacts import (
     APPROVED_LLAMA_CPP_RELEASE_MANIFEST_SHA256,
     APPROVED_LLAMA_CPP_RELEASE_TAG,
     APPROVED_LLAMA_CPP_REVISION,
+    QWEN4_LMF691_MODEL_ID,
     AcceleratorRuntime,
     ArtifactBootstrapError,
     ArtifactBootstrapper,
@@ -111,10 +112,11 @@ from .model_artifacts import (
     OfflineArtifactDownloader,
     RuntimeArchitecture,
     RuntimeOperatingSystem,
-    approved_qwen_manifest,
+    configured_qwen_manifest,
     load_artifact_manifest,
     relocate_artifact_manifest,
-    relocate_manifest_for_files,
+    verify_llama_cpp_runtime,
+    verify_qwen_manifest,
 )
 from .paths import ProjectPathError, ProjectPaths
 from .qwen3_vl_embedding_artifacts import (
@@ -194,6 +196,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--download",
         action="store_true",
         help="Permit network acquisition only when the selected config also permits it",
+    )
+    bootstrap.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="Read the installed model and runtime proofs without adoption or a source build",
     )
     bootstrap.add_argument(
         "--use-hf-token",
@@ -726,6 +733,14 @@ def _require_hf_token_path(setup: ModelSetupSettings | None, requested: bool) ->
 
 def _qwen_bootstrap(args: argparse.Namespace) -> int:
     try:
+        if args.verify_only and (
+            args.download
+            or args.use_hf_token
+            or args.build_jobs is not None
+            or args.build_timeout_seconds is not None
+            or args.cuda_architecture
+        ):
+            raise ConfigurationError("verify-only cannot request download, credentials or a build")
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
         vision = resolved.settings.require_vision()
@@ -739,29 +754,13 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
             raise ConfigurationError("selected config does not authorize artifact download")
         if args.use_hf_token and not args.download:
             raise ConfigurationError("Hugging Face token use requires explicit download mode")
+        if args.use_hf_token and vision.model_alias == QWEN4_LMF691_MODEL_ID:
+            raise ConfigurationError("the public Qwen4 measurement artifacts require no token")
         _require_hf_token_path(setup, bool(args.use_hf_token))
 
-        # The registered identity is selected by the configured canonical model alias; an
-        # unregistered alias raises ArtifactManifestError and the bootstrap refuses.
-        qwen_manifest = approved_qwen_manifest(vision.model_alias)
-        configured_qwen = (
-            vision.artifact_repository,
-            vision.artifact_revision,
-            vision.gguf_filename,
-            vision.gguf_sha256,
-            vision.mmproj_filename,
-            vision.mmproj_sha256,
-        )
-        expected_qwen = (
-            qwen_manifest.repository,
-            qwen_manifest.revision,
-            qwen_manifest.files[0].filename,
-            qwen_manifest.files[0].sha256,
-            qwen_manifest.files[1].filename,
-            qwen_manifest.files[1].sha256,
-        )
-        if configured_qwen != expected_qwen:
-            raise ConfigurationError("Qwen config does not match the approved immutable pair")
+        from .vlm_selection import require_vision_registry_identity
+
+        require_vision_registry_identity(vision, vision.model_alias)
         qwen_model = resolved.component_paths.get("vision_gguf")
         qwen_projector = resolved.component_paths.get("vision_mmproj")
         qwen_marker = resolved.component_paths.get("vision_artifact_manifest")
@@ -770,13 +769,35 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
         assert isinstance(qwen_model, Path)
         assert isinstance(qwen_projector, Path)
         assert isinstance(qwen_marker, Path)
-        if qwen_marker != qwen_model.parent / ".artifact-manifest.json":
-            raise ConfigurationError("Qwen artifact marker must stay beside the configured files")
-        qwen_manifest = relocate_manifest_for_files(
+        assert vision.gguf_model_path is not None
+        assert vision.mmproj_path is not None
+        assert vision.artifact_manifest_path is not None
+        qwen_manifest = configured_qwen_manifest(
             resolved.project_paths,
-            qwen_manifest,
-            (qwen_model, qwen_projector),
+            model_id=vision.model_alias,
+            model_path=vision.gguf_model_path,
+            projector_path=vision.mmproj_path,
+            marker_path=vision.artifact_manifest_path,
         )
+
+        target = _target_platform(resolved)
+        if vision.runtime_revision != APPROVED_LLAMA_CPP_REVISION:
+            raise ConfigurationError("llama.cpp revision does not match the approved pin")
+        if vision.runtime_release != APPROVED_LLAMA_CPP_RELEASE_TAG:
+            raise ConfigurationError("llama.cpp release does not match the approved pin")
+        build_config: LlamaBuildConfig | None = None
+        if not args.verify_only and vision.runtime_distribution == "source_build":
+            if args.build_jobs is None or args.build_timeout_seconds is None:
+                raise ConfigurationError(
+                    "a source build needs explicit --build-jobs and --build-timeout-seconds"
+                )
+            build_config = LlamaBuildConfig(
+                target,
+                allow_network=bool(args.download),
+                parallel_jobs=args.build_jobs,
+                timeout_seconds=args.build_timeout_seconds,
+                cuda_architectures=tuple(args.cuda_architecture),
+            )
 
         authentication = (
             DownloadAuthentication.TOKEN if args.use_hf_token else DownloadAuthentication.ANONYMOUS
@@ -786,23 +807,43 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
             authentication=authentication,
             token_path=(setup.hf_token_file if setup is not None and args.use_hf_token else None),
         )
-        qwen = ArtifactBootstrapper(
-            resolved.project_paths,
-            HuggingFaceHubDownloader(),
-            policy=policy,
-            secret_loader=SecretLoader(resolved.project_paths) if args.use_hf_token else None,
-            stale_lock_seconds=stale_lock_seconds,
-            lock_timeout_seconds=lock_timeout_seconds,
-            lock_poll_seconds=setup.bootstrap_lock_poll_seconds if setup is not None else None,
-            max_extracted_bytes=setup.bootstrap_max_extracted_bytes if setup is not None else None,
-        ).ensure(qwen_manifest)
-
-        target = _target_platform(resolved)
-        if vision.runtime_revision != APPROVED_LLAMA_CPP_REVISION:
-            raise ConfigurationError("llama.cpp revision does not match the approved pin")
-        if vision.runtime_release != APPROVED_LLAMA_CPP_RELEASE_TAG:
-            raise ConfigurationError("llama.cpp release does not match the approved pin")
-        if vision.runtime_distribution == "release_archive":
+        if args.verify_only:
+            runtime_manifest_path = resolved.component_paths.get("vision_runtime_manifest")
+            executable_path = resolved.component_paths.get("vision_runtime_executable")
+            if (
+                runtime_manifest_path is None
+                or executable_path is None
+                or vision.runtime_distribution is None
+            ):
+                raise ConfigurationError("configured runtime proof is incomplete")
+            verified_runtime = verify_llama_cpp_runtime(
+                resolved.project_paths,
+                distribution=vision.runtime_distribution,
+                manifest_path=runtime_manifest_path,
+                executable_path=executable_path,
+                target=target,
+            )
+            qwen = verify_qwen_manifest(resolved.project_paths, qwen_manifest, fresh=True)
+        else:
+            qwen = ArtifactBootstrapper(
+                resolved.project_paths,
+                HuggingFaceHubDownloader(),
+                policy=policy,
+                secret_loader=SecretLoader(resolved.project_paths) if args.use_hf_token else None,
+                stale_lock_seconds=stale_lock_seconds,
+                lock_timeout_seconds=lock_timeout_seconds,
+                lock_poll_seconds=setup.bootstrap_lock_poll_seconds if setup is not None else None,
+                max_extracted_bytes=setup.bootstrap_max_extracted_bytes
+                if setup is not None
+                else None,
+            ).ensure(qwen_manifest)
+        if args.verify_only:
+            runtime_evidence = {
+                "mode": vision.runtime_distribution,
+                "manifest_sha256": verified_runtime.manifest_sha256,
+                "acquired": False,
+            }
+        elif vision.runtime_distribution == "release_archive":
             if vision.runtime_artifact_manifest_path is None:
                 raise ConfigurationError("runtime release manifest is missing")
             runtime_manifest = load_artifact_manifest(
@@ -849,20 +890,8 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
                 "acquired": verified_runtime.downloaded,
             }
         elif vision.runtime_distribution == "source_build":
-            if args.build_jobs is None or args.build_timeout_seconds is None:
-                raise ConfigurationError(
-                    "a source build needs explicit --build-jobs and --build-timeout-seconds"
-                )
-            built_runtime = LlamaSourceBuilder(
-                resolved.project_paths,
-                LlamaBuildConfig(
-                    target,
-                    allow_network=bool(args.download),
-                    parallel_jobs=args.build_jobs,
-                    timeout_seconds=args.build_timeout_seconds,
-                    cuda_architectures=tuple(args.cuda_architecture),
-                ),
-            ).build()
+            assert build_config is not None
+            built_runtime = LlamaSourceBuilder(resolved.project_paths, build_config).build()
             runtime_evidence = {
                 "mode": "source_build",
                 "manifest_sha256": built_runtime.manifest.sha256,

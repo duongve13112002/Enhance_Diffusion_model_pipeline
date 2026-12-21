@@ -1654,6 +1654,8 @@ def render_local_profile(
         identity = approved_vlm_gguf_identity(vlm.model)
     except ValueError as error:
         raise VastRemoteError("the VLM model is not a registered identity") from error
+    if identity.additional_parts:
+        raise VastRemoteError("split VLM measurements cannot use the remote service profile")
     vision = _slice_block(vision_text, "\nvision:\n", "\nrequirement_planner:\n")
     old_vision = _slice_block(base_text, "\nvision:\n", "\nsegmentation:\n")
     text = base_text.replace(old_vision, vision, 1)

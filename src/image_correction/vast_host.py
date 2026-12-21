@@ -1538,6 +1538,8 @@ def registry_weight_bytes(model_id: str) -> tuple[int, int]:
         identity = approved_vlm_gguf_identity(model_id)
     except ArtifactManifestError as error:
         raise VastHostError("VLM model id is not a registered identity") from error
+    if identity.additional_parts:
+        raise VastHostError("split VLM measurements require their own sizing and profile")
     return identity.model_size_bytes, identity.projector_size_bytes
 
 
@@ -1755,6 +1757,8 @@ def render_vast_profile(
         identity = approved_vlm_gguf_identity(chosen)
     except ValueError as error:
         raise VastHostError("VLM model id is not a registered identity") from error
+    if identity.additional_parts:
+        raise VastHostError("split VLM measurements require their own sizing and profile")
     vlm = profile.vlm
     llama_dir = "./models/llama.cpp/linux-x86_64-cuda-b10883"
     model_dir = f"./models/{identity.model_id}"

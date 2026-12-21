@@ -34,6 +34,21 @@ from image_correction.gpu_lease import (
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 from image_correction.linux_process_ownership import LinuxLaunchError, LinuxOwnedProcess
+from image_correction.model_artifacts import (
+    APPROVED_LLAMA_CPP_RELEASE_TAG,
+    APPROVED_LLAMA_CPP_REVISION,
+    QWEN4_LMF691_MODEL_ID,
+    AcceleratorRuntime,
+    ArtifactManifestError,
+    ArtifactPlatform,
+    ArtifactVerificationError,
+    RuntimeArchitecture,
+    RuntimeOperatingSystem,
+    VerifiedArtifactSet,
+    configured_qwen_manifest,
+    verify_llama_cpp_runtime,
+    verify_qwen_manifest,
+)
 from image_correction.paths import ProjectPathError, ProjectPaths, managed_environment_paths
 from image_correction.resource_admission import admit_free
 from image_correction.resource_envelope import (
@@ -77,6 +92,106 @@ class QwenLeaseStrandedError(QwenServiceError):
 
 
 @dataclass(frozen=True, slots=True)
+class QwenMeasurementArtifacts:
+    """Local proof for one decision-835 measurement and its owned launches."""
+
+    weights: VerifiedArtifactSet
+    launcher: VerifiedArtifactSet
+    distribution: str
+    launcher_marker: Path
+
+    def recheck(self, paths: ProjectPaths, config: QwenServerConfig) -> None:
+        platform = self.launcher.manifest.platform
+        if platform is None:
+            raise ArtifactManifestError("the measured llama.cpp launcher lacks a platform")
+        expected = configured_qwen_manifest(
+            paths,
+            model_id=config.model_alias,
+            model_path=config.model_path,
+            projector_path=config.mmproj_path,
+            marker_path=self.weights.directory / ".artifact-manifest.json",
+        )
+        if self.weights.manifest != expected or self.weights.manifest_sha256 != expected.sha256:
+            raise ArtifactManifestError("the Qwen launch does not use the measured split manifest")
+        # Windows ctime is creation time, so its stat signature cannot always show a rewrite.
+        if verify_qwen_manifest(paths, expected, fresh=sys.platform == "win32") != self.weights:
+            raise ArtifactManifestError("the Qwen launch does not use its measured artifact files")
+        launcher = verify_llama_cpp_runtime(
+            paths,
+            distribution=self.distribution,
+            manifest_path=self.launcher_marker,
+            executable_path=config.executable_path,
+            target=platform,
+        )
+        if launcher != self.launcher:
+            raise ArtifactManifestError(
+                "the configured llama.cpp launcher changed after measurement"
+            )
+
+
+def verify_qwen_measurement_artifacts(resolved: object) -> QwenMeasurementArtifacts:
+    """Measure both pinned shards, the projector and the pinned native launcher offline."""
+    paths = getattr(resolved, "project_paths", None)
+    settings = getattr(resolved, "settings", None)
+    vision = getattr(settings, "vision", None)
+    components = getattr(resolved, "component_paths", {})
+    if (
+        not isinstance(paths, ProjectPaths)
+        or vision is None
+        or vision.model_alias != QWEN4_LMF691_MODEL_ID
+        or vision.deployment_mode != "managed_local"
+        or vision.runtime != "llama_cpp"
+        or vision.runtime_release != APPROVED_LLAMA_CPP_RELEASE_TAG
+        or vision.runtime_revision != APPROVED_LLAMA_CPP_REVISION
+    ):
+        raise ArtifactManifestError(
+            "the split measurement needs the pinned managed llama.cpp runtime"
+        )
+    from .vlm_selection import require_vision_registry_identity
+
+    require_vision_registry_identity(vision, vision.model_alias)
+    try:
+        model = components["vision_gguf"]
+        projector = components["vision_mmproj"]
+        marker = components["vision_artifact_manifest"]
+        executable = components["vision_runtime_executable"]
+        launcher_marker = components["vision_runtime_manifest"]
+    except KeyError:
+        raise ArtifactManifestError("the split measurement paths are incomplete") from None
+    target = ArtifactPlatform(
+        RuntimeOperatingSystem(vision.runtime_os),
+        RuntimeArchitecture(vision.runtime_architecture),
+        AcceleratorRuntime(vision.runtime_accelerator),
+    )
+    weights_manifest = configured_qwen_manifest(
+        paths,
+        model_id=vision.model_alias,
+        model_path=vision.gguf_model_path,
+        projector_path=vision.mmproj_path,
+        marker_path=vision.artifact_manifest_path,
+    )
+    if (model, projector, marker) != (
+        paths.root / weights_manifest.destination / weights_manifest.files[0].filename,
+        paths.root / weights_manifest.destination / weights_manifest.files[-1].filename,
+        paths.root / weights_manifest.destination / ".artifact-manifest.json",
+    ):
+        raise ArtifactManifestError("resolved split artifact paths differ from the measured layout")
+    launcher = verify_llama_cpp_runtime(
+        paths,
+        distribution=vision.runtime_distribution,
+        manifest_path=launcher_marker,
+        executable_path=executable,
+        target=target,
+    )
+    return QwenMeasurementArtifacts(
+        verify_qwen_manifest(paths, weights_manifest, fresh=True),
+        launcher,
+        vision.runtime_distribution,
+        launcher_marker,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class QwenServerConfig:
     """Validated llama-server launch settings for one local model process."""
 
@@ -104,10 +219,13 @@ class QwenServerConfig:
     main_gpu: int | None = None
     # ``vision.resources.cpu_threads`` as ``--threads`` (B3); None leaves the llama.cpp default.
     cpu_threads: int | None = None
+    measurement_artifacts: QwenMeasurementArtifacts | None = None
 
     def validate(self, paths: ProjectPaths) -> QwenServerConfig:
         """Return this config after proving its types, bounds and containment."""
 
+        if (self.model_alias == QWEN4_LMF691_MODEL_ID) != (self.measurement_artifacts is not None):
+            raise ValueError("the Qwen4 launcher requires split measurement artifacts")
         for candidate, approved in (
             (self.executable_path, {"build", "models"}),
             (self.model_path, {"models"}),
@@ -204,6 +322,8 @@ class QwenServerConfig:
     def command(self) -> tuple[str, ...]:
         """Build an argument-only command with no network download option."""
 
+        if self.model_alias == QWEN4_LMF691_MODEL_ID and self.measurement_artifacts is None:
+            raise ValueError("the Qwen4 launcher requires split measurement artifacts")
         command = [
             str(self.executable_path),
             "--model",
@@ -582,6 +702,12 @@ class QwenServerSupervisor:
                 except BaseException:
                     emit_failure("model_load", descendant=True, reason="owned_cleanup_failed")
                     raise
+            if self._config.measurement_artifacts is not None:
+                try:
+                    self._recheck_measurement_artifacts(deadline)
+                except QwenServiceError:
+                    emit_failure("configuration", descendant=True)
+                    raise
             try:
                 self._require_available_port()
             except BaseException:
@@ -759,6 +885,7 @@ class QwenServerSupervisor:
                 self._holds_gpu_lease = False
 
     def _launch_process(self, environment: Mapping[str, str], *, deadline: float | None) -> None:
+        self._recheck_measurement_artifacts(deadline)
         command = self._config.command()
         if self._process_factory is not None:
             self._process = self._process_factory(
@@ -809,6 +936,17 @@ class QwenServerSupervisor:
                 raise QwenServiceError("Qwen Linux native process launch failed") from error
         else:
             raise QwenServiceError("Qwen managed process ownership is unsupported on this platform")
+
+    def _recheck_measurement_artifacts(self, deadline: float | None) -> None:
+        proof = self._config.measurement_artifacts
+        if proof is None:
+            return
+        try:
+            proof.recheck(self._paths, self._config)
+        except (ValueError, ArtifactVerificationError, OSError) as error:
+            raise QwenServiceError("Qwen measurement artifact verification failed") from error
+        if deadline is not None and self._clock() >= deadline:
+            raise QwenServiceError("Qwen measurement artifact verification exhausted the deadline")
 
     def _stop_locked(self, *, deadline: float | None = None) -> None:
         try:
@@ -970,6 +1108,16 @@ class QwenSupervisorPool:
     def supervisors(self) -> tuple[QwenServerSupervisor, ...]:
         return self._supervisors
 
+    def require_measurement_configuration(self, resolved: object) -> None:
+        configs = tuple(supervisor._config for supervisor in self._supervisors)
+        proof = configs[0].measurement_artifacts
+        if proof is None or configs != managed_qwen_server_configs(
+            resolved, measurement_artifacts=proof
+        ):
+            raise ValueError("the managed pool does not match the split measurement proof")
+        for supervisor in self._supervisors:
+            proof.recheck(supervisor._paths, supervisor._config)
+
     @property
     def closed(self) -> bool:
         with self._lock:
@@ -1129,6 +1277,7 @@ def managed_qwen_supervisor_pool(
     process_factory: ProcessFactory | None = None,
     readiness_probe: ReadinessProbe = _default_readiness_probe,
     inventory_probe: ResourceInventoryProbe = discover_resource_inventory,
+    measurement_artifacts: QwenMeasurementArtifacts | None = None,
 ) -> QwenSupervisorPool:
     """Build the validated managed topology without starting any process."""
 
@@ -1147,7 +1296,7 @@ def managed_qwen_supervisor_pool(
     cooldown = getattr(vision, "server_failure_cooldown_seconds", None)
     if not isinstance(cooldown, (int, float)) or isinstance(cooldown, bool):
         raise ValueError("managed Qwen failure cooldown is invalid")
-    configs = managed_qwen_server_configs(resolved)
+    configs = managed_qwen_server_configs(resolved, measurement_artifacts=measurement_artifacts)
     execution = getattr(settings, "execution", None)
     pooled = execution is not None and execution.resource_residency == "warm_pool"
     from .host_service_set import lease_participant_label
@@ -1305,7 +1454,9 @@ def managed_qwen_server_config(resolved: object) -> QwenServerConfig:
     return managed_qwen_server_configs(resolved)[0]
 
 
-def managed_qwen_server_configs(resolved: object) -> tuple[QwenServerConfig, ...]:
+def managed_qwen_server_configs(
+    resolved: object, *, measurement_artifacts: QwenMeasurementArtifacts | None = None
+) -> tuple[QwenServerConfig, ...]:
     """Return one config per replica, or one config spanning an explicit shard."""
 
     settings = getattr(resolved, "settings", None)
@@ -1318,7 +1469,7 @@ def managed_qwen_server_configs(resolved: object) -> tuple[QwenServerConfig, ...
         raise ValueError("Qwen vision profile is not configured")
     if vision.deployment_mode != "managed_local":
         raise ValueError("external Qwen endpoints are not managed local processes")
-    base = _managed_qwen_base_config(resolved)
+    base = _managed_qwen_base_config(resolved, measurement_artifacts=measurement_artifacts)
     strategy = vision.server_strategy
     if strategy is None:
         raise ValueError("managed Qwen server strategy is required explicitly")
@@ -1343,7 +1494,9 @@ def managed_qwen_server_configs(resolved: object) -> tuple[QwenServerConfig, ...
     )
 
 
-def _managed_qwen_base_config(resolved: object) -> QwenServerConfig:
+def _managed_qwen_base_config(
+    resolved: object, *, measurement_artifacts: QwenMeasurementArtifacts | None
+) -> QwenServerConfig:
     settings = getattr(resolved, "settings", None)
     components = getattr(resolved, "component_paths", None)
     paths = getattr(resolved, "project_paths", None)
@@ -1388,6 +1541,17 @@ def _managed_qwen_base_config(resolved: object) -> QwenServerConfig:
         raise ValueError("Windows Qwen runtime must use an executable file")
     if expected_os == "linux" and executable.suffix.casefold() == ".exe":
         raise ValueError("Linux Qwen runtime cannot use a Windows executable")
+    if measurement_artifacts is not None:
+        native = measurement_artifacts.launcher.manifest.platform
+        if (
+            native is None
+            or native.operating_system.value != vision.runtime_os
+            or native.architecture.value != vision.runtime_architecture
+            or native.accelerator.value != vision.runtime_accelerator
+            or measurement_artifacts.distribution != vision.runtime_distribution
+            or measurement_artifacts.launcher_marker != components.get("vision_runtime_manifest")
+        ):
+            raise ValueError("configured launcher does not match the measurement runtime proof")
     return QwenServerConfig(
         executable_path=executable,
         model_path=model,
@@ -1410,4 +1574,5 @@ def _managed_qwen_base_config(resolved: object) -> QwenServerConfig:
         probe_timeout_seconds=vision.readiness_probe_timeout_seconds,
         mmproj_offload=vision.mmproj_offload,
         cpu_threads=None if vision.resources is None else vision.resources.cpu_threads,
+        measurement_artifacts=measurement_artifacts,
     ).validate(paths)

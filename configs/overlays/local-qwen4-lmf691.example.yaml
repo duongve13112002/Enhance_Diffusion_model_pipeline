@@ -1,0 +1,55 @@
+# Decision 835. Apply after local-2b-lmf691.example.yaml to the generated L40S base.
+profile: lmf691_l40s_qwen4
+correction: null
+generation_pipeline: null
+count_verification: null
+placement_planning: null
+placement_semantic_guard: null
+policy:
+  allow_partial_result: false
+  allow_pose_change: false
+  allow_layout_change: false
+  allow_global_edit: false
+  change_kind_ceiling: []
+verification:
+  model_id: qwen4-35b-a3b
+  attesting_providers: []
+vision:
+  model_alias: qwen4-35b-a3b
+  required_quantization_bits: 3
+  quantization_variant: UD-IQ3_XXS
+  artifact_repository: unsloth/Qwen4-35B-A3B-GGUF
+  artifact_revision: 3260a77d6f04ad2a5b227b1915b6a1d148140fad
+  gguf_filename: Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf
+  gguf_sha256: baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30
+  mmproj_filename: mmproj-F16.gguf
+  mmproj_sha256: 3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6
+  artifact_manifest_path: ./models/qwen4-35b-a3b/.artifact-manifest.json
+  gguf_model_path: ./models/qwen4-35b-a3b/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf
+  mmproj_path: ./models/qwen4-35b-a3b/mmproj-F16.gguf
+  resources:
+    # Existing L40S VLM admission bounds. Neither value is a measured Qwen4 footprint.
+    gpu_vram_budget_bytes: {0: 45000000000}
+    ram_budget_bytes: 34359738368
+requirement_planner:
+  gemini_call_ledger_path: ./.tmp/lmf691-l40s-qwen4/gemini-call-ledger.sqlite3
+vlm:
+  providers:
+    qwen-requirement-planner:
+      family: qwen4
+      variant: 35b-a3b
+      quantization: UD-IQ3_XXS
+      model_id: qwen4-35b-a3b
+      artifact_repository: unsloth/Qwen4-35B-A3B-GGUF
+      artifact_revision: 3260a77d6f04ad2a5b227b1915b6a1d148140fad
+      artifact_hashes:
+        checkpoint: baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30
+        checkpoint_2: 419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4
+        projector: 3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6
+vlm_backends:
+  local_vlm:
+    model_id: qwen4-35b-a3b
+vlm_role_backends:
+  edit_verifier: null
+  count: null
+  sam_concept: null

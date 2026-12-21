@@ -18,7 +18,7 @@ import sys
 import time
 import zipfile
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -42,13 +42,13 @@ _SAFE_SEGMENT_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 _MANIFEST_FILENAME = ".artifact-manifest.json"
 _HUGGING_FACE_ENVIRONMENT_LOCK = RLock()
 # Process-local memo of offline SHA-256 passes that succeeded, keyed by the resolved file, the
-# expected digest and size, and the file's observed size and mtime_ns. A startup that checks
-# one bundle through several call sites hashes each file once; a file whose size or mtime
-# changed, or that is checked against a different expectation, is hashed again. Never shared
-# across processes, and a first check in a process always reads the file.
+# expected digest and size, and the file's observed identity, size, mtime and ctime. When memo
+# reuse is allowed, a settled file is rehashed if its signature or expected identity changes.
+# Windows exact registered split and native runtime checks always read the full bytes. The memo
+# is never shared across processes, and a first check always reads the file.
 _MEMO_SETTLED_NS = 2_000_000_000
 _VERIFIED_FILE_LOCK = Lock()
-_verified_files: set[tuple[str, str, int | None, int, int]] = set()
+_verified_files: set[tuple[str, str, int | None, tuple[int, int, int, int, int]]] = set()
 _WINDOWS_RESERVED_NAMES = {
     "CON",
     "PRN",
@@ -82,7 +82,7 @@ APPROVED_QWEN_MODEL_SIZE_BYTES = 966_533_376
 
 @dataclass(frozen=True, slots=True)
 class ApprovedVlmGguf:
-    """One immutable llama.cpp VLM GGUF and projector identity (decision 185).
+    """One immutable llama.cpp VLM checkpoint and projector identity (decision 185).
 
     Artifact-bound: every field is a pinned Hub fact. A VLM selection may only name an
     identity registered below, so a configuration cannot swap weights by editing a hash.
@@ -100,6 +100,26 @@ class ApprovedVlmGguf:
     projector_filename: str
     projector_sha256: str
     projector_size_bytes: int
+    additional_parts: tuple[tuple[str, str, int], ...] = ()
+    quantization_bits: int = 2
+
+    @property
+    def model_parts(self) -> tuple[tuple[str, str, int], ...]:
+        return (
+            (self.model_filename, self.model_sha256, self.model_size_bytes),
+            *self.additional_parts,
+        )
+
+    @property
+    def entrypoint_basename(self) -> str:
+        return PurePosixPath(self.model_filename).name
+
+    @property
+    def artifact_hashes(self) -> dict[str, str]:
+        hashes = {"checkpoint": self.model_sha256, "projector": self.projector_sha256}
+        for index, (_, digest, _) in enumerate(self.additional_parts, start=2):
+            hashes[f"checkpoint_{index}"] = digest
+        return hashes
 
 
 # Artifact-bound: Qwen3.8-27B (user decision 218, 2026-10-09; PM-confirmed UD-Q2_K_XL plus
@@ -108,6 +128,8 @@ class ApprovedVlmGguf:
 APPROVED_QWEN38_27B_MODEL_ID = "qwen38-27b"
 APPROVED_QWEN38_27B_REPOSITORY = "unsloth/Qwen3.8-27B-GGUF"
 APPROVED_QWEN38_27B_REVISION = "4ca720788d1e01f1bff70c033e0d0028fd02e502"
+# Decision 835 approves this exact artifact only for the separate L40S measurement.
+QWEN4_LMF691_MODEL_ID = "qwen4-35b-a3b"
 APPROVED_VLM_GGUF_IDENTITIES: dict[str, ApprovedVlmGguf] = {
     APPROVED_QWEN_MODEL_ID: ApprovedVlmGguf(
         model_id=APPROVED_QWEN_MODEL_ID,
@@ -136,6 +158,28 @@ APPROVED_VLM_GGUF_IDENTITIES: dict[str, ApprovedVlmGguf] = {
         projector_filename="mmproj-F16.gguf",
         projector_sha256="cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e",
         projector_size_bytes=927_607_488,
+    ),
+    QWEN4_LMF691_MODEL_ID: ApprovedVlmGguf(
+        model_id=QWEN4_LMF691_MODEL_ID,
+        family="qwen4",
+        variant="35b-a3b",
+        quantization="UD-IQ3_XXS",
+        repository="unsloth/Qwen4-35B-A3B-GGUF",
+        revision="3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+        model_filename="UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+        model_sha256="baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30",
+        model_size_bytes=17_214_963_808,
+        projector_filename="mmproj-F16.gguf",
+        projector_sha256="3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6",
+        projector_size_bytes=899_283_200,
+        additional_parts=(
+            (
+                "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",
+                "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+                11_520_258_240,
+            ),
+        ),
+        quantization_bits=3,
     ),
 }
 
@@ -456,16 +500,33 @@ def load_artifact_manifest(
 ) -> ArtifactManifest:
     """Load one bounded trusted manifest below the project configuration root."""
 
+    return _load_artifact_manifest(paths, configured_path, approved_directory="configs")
+
+
+def _unique_manifest_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ArtifactManifestError("artifact manifest contains duplicate fields")
+    return fields
+
+
+def _load_artifact_manifest(
+    paths: ProjectPaths, configured_path: str | Path, *, approved_directory: str
+) -> ArtifactManifest:
+
     try:
         path = paths.resolve(
             configured_path,
-            approved_directories={"configs"},
+            approved_directories={approved_directory},
             require_exists=True,
         )
-        raw_bytes = path.read_bytes()
+        with path.open("rb") as handle:
+            raw_bytes = handle.read(MAX_ARTIFACT_MANIFEST_BYTES + 1)
         if len(raw_bytes) > MAX_ARTIFACT_MANIFEST_BYTES:
             raise ArtifactManifestError("artifact manifest exceeds its size limit")
-        raw = loads_bounded(raw_bytes, max_depth=MAX_STORED_JSON_DEPTH)
+        raw = loads_bounded(
+            raw_bytes, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique_manifest_fields
+        )
         if not isinstance(raw, dict) or set(raw) - {"weights_variant"} != {
             "schema_version",
             "source",
@@ -477,7 +538,7 @@ def load_artifact_manifest(
             "archives",
         }:
             raise ArtifactManifestError("artifact manifest root is invalid")
-        if raw["schema_version"] != 1:
+        if type(raw["schema_version"]) is not int or raw["schema_version"] != 1:
             raise ArtifactManifestError("artifact manifest schema is unsupported")
         platform_data = raw["platform"]
         platform_value = None
@@ -574,11 +635,7 @@ def approved_vlm_gguf_identity(model_id: str) -> ApprovedVlmGguf:
 
 
 def approved_qwen_manifest(model_id: str = APPROVED_QWEN_MODEL_ID) -> ArtifactManifest:
-    """Build the approved same-revision VLM GGUF and F16 projector manifest.
-
-    The default keeps the Qwen3.5-2B pair; another registered identity (Qwen3.8-27B) is
-    selected only by its own canonical model id.
-    """
+    """Build the ordered same-revision checkpoint and F16 projector manifest."""
 
     identity = approved_vlm_gguf_identity(model_id)
     return ArtifactManifest(
@@ -587,11 +644,9 @@ def approved_qwen_manifest(model_id: str = APPROVED_QWEN_MODEL_ID) -> ArtifactMa
         revision=identity.revision,
         destination=f"models/{identity.model_id}",
         files=(
-            ArtifactFile(
-                role=ArtifactRole.MODEL,
-                filename=identity.model_filename,
-                sha256=identity.model_sha256,
-                size_bytes=identity.model_size_bytes,
+            *(
+                ArtifactFile(ArtifactRole.MODEL, filename, digest, size)
+                for filename, digest, size in identity.model_parts
             ),
             ArtifactFile(
                 role=ArtifactRole.PROJECTOR,
@@ -645,6 +700,44 @@ def relocate_manifest_for_files(
     if tuple(item.name for item in resolved) != tuple(item.filename for item in manifest.files):
         raise ArtifactManifestError("configured artifact filenames do not match the pinned set")
     return relocate_artifact_manifest(paths, manifest, resolved[0].parent)
+
+
+def configured_qwen_manifest(
+    paths: ProjectPaths,
+    *,
+    model_id: str,
+    model_path: str | Path,
+    projector_path: str | Path,
+    marker_path: str | Path,
+) -> ArtifactManifest:
+    """Bind the launch paths to the ordered registry manifest and its bundle root."""
+    manifest = approved_qwen_manifest(model_id)
+    marker = paths.resolve(marker_path, approved_directories={"models"})
+    directory = marker.parent
+    configured = tuple(
+        paths.resolve(value, approved_directories={"models"})
+        for value in (model_path, projector_path)
+    )
+    expected = tuple(
+        directory.joinpath(*PurePosixPath(entry.filename).parts)
+        for entry in (manifest.files[0], manifest.files[-1])
+    )
+    if marker.name != _MANIFEST_FILENAME or tuple(map(str, configured)) != tuple(
+        map(str, expected)
+    ):
+        raise ArtifactManifestError("configured VLM paths do not match the pinned artifact layout")
+    if len(manifest.files) > 2 and tuple(map(str, (marker, *configured))) != tuple(
+        str(paths.root / Path(value)) for value in (marker_path, model_path, projector_path)
+    ):
+        raise ArtifactManifestError("configured split VLM paths must not redirect through links")
+    return relocate_artifact_manifest(paths, manifest, directory)
+
+
+def verify_qwen_manifest(
+    paths: ProjectPaths, manifest: ArtifactManifest, *, fresh: bool = False
+) -> VerifiedArtifactSet:
+    """Verify a configured VLM manifest locally without adoption or acquisition."""
+    return ArtifactBootstrapper(paths, OfflineArtifactDownloader()).verify(manifest, fresh=fresh)
 
 
 class OfflineArtifactDownloader:
@@ -741,6 +834,61 @@ def approved_llama_cpp_manifest(
         files=files,
         archives=archives,
         platform=platform,
+    )
+
+
+def verify_llama_cpp_runtime(
+    paths: ProjectPaths,
+    *,
+    distribution: str,
+    manifest_path: str | Path,
+    executable_path: str | Path,
+    target: ArtifactPlatform,
+) -> VerifiedArtifactSet:
+    """Verify the configured pinned runtime without invoking a builder or downloader."""
+    if distribution == "source_build":
+        manifest = _load_artifact_manifest(paths, manifest_path, approved_directory="models")
+        executable_name = (
+            "llama-server.exe"
+            if target.operating_system is RuntimeOperatingSystem.WINDOWS
+            else "llama-server"
+        )
+        approved = approved_llama_cpp_manifest(
+            manifest.files, target, source=ArtifactSource.GITHUB_SOURCE
+        )
+        if (
+            manifest != approved
+            or len(manifest.files) != 1
+            or manifest.files[0].filename != executable_name
+        ):
+            raise ArtifactManifestError("llama.cpp source-build provenance differs from the pin")
+        marker = paths.resolve(manifest_path, approved_directories={"models"})
+        expected_marker = paths.root / manifest.destination / _MANIFEST_FILENAME
+        if marker != expected_marker:
+            raise ArtifactManifestError(
+                "llama.cpp build marker is outside its pinned runtime directory"
+            )
+    elif distribution == "release_archive":
+        manifest = load_artifact_manifest(paths, manifest_path)
+        platform_key = (
+            target.operating_system.value,
+            target.architecture.value,
+            target.accelerator.value,
+        )
+        if manifest.sha256 != APPROVED_LLAMA_CPP_RELEASE_MANIFEST_SHA256.get(platform_key):
+            raise ArtifactManifestError("llama.cpp release manifest differs from the platform pin")
+    else:
+        raise ArtifactManifestError("llama.cpp runtime distribution is invalid")
+    executable = paths.resolve(executable_path, approved_directories={"models"})
+    (entrypoint,) = (
+        item for item in manifest.installed_files if item.role is ArtifactRole.RUNTIME_EXECUTABLE
+    )
+    if executable != paths.root / manifest.destination / entrypoint.filename:
+        raise ArtifactManifestError(
+            "configured llama.cpp executable differs from its runtime manifest"
+        )
+    return ArtifactBootstrapper(paths, OfflineArtifactDownloader(), target_platform=target).verify(
+        manifest, fresh=True
     )
 
 
@@ -1356,20 +1504,14 @@ class ArtifactBootstrapper:
 
         self._validate_target_platform(manifest)
         destination = self.paths.resolve(manifest.destination, approved_directories={"models"})
-        try:
-            return self.verify(manifest, downloaded=False)
-        except ArtifactVerificationError:
-            try:
-                return self._adopt_exact_local_files(manifest)
-            except ArtifactVerificationError:
-                if not self.policy.enabled:
-                    raise ArtifactDownloadDisabledError(
-                        "Required model artifacts are missing or invalid and download is disabled."
-                    ) from None
-                if self._configured_destination_has_content(manifest):
-                    raise ArtifactBootstrapError(
-                        "Configured local model artifacts are invalid; refusing to replace them."
-                    ) from None
+        existing = self._reuse_local(manifest, destination)
+        if existing is not None:
+            return existing
+        if not self.policy.enabled:
+            raise ArtifactDownloadDisabledError(
+                "Required model artifacts are missing or invalid and download is disabled."
+            )
+        self._require_empty_destination(destination)
 
         bootstrap_root = self.paths.resolve(".tmp/model-bootstrap", approved_directories={".tmp"})
         cache_directory = self.paths.resolve(
@@ -1390,17 +1532,17 @@ class ArtifactBootstrapper:
             poll_interval_seconds=float(self.lock_poll_seconds),
         )
         with lock:
-            try:
-                return self.verify(manifest, downloaded=False)
-            except ArtifactVerificationError:
-                pass
+            self._require_same_destination(manifest, destination)
+            existing = self._reuse_local(manifest, destination)
+            if existing is not None:
+                return existing
+            self._require_empty_destination(destination)
             staging_parent = bootstrap_root / "staging"
             staging_parent.mkdir(parents=True, exist_ok=True)
             if self._cleanup_interrupted(staging_parent, manifest.sha256):
                 shutil.rmtree(cache_directory, ignore_errors=True)
             staging = staging_parent / f"{manifest.sha256}-{uuid4().hex}.part"
             staging.mkdir()
-            backup: Path | None = None
             try:
                 token = self._load_token()
                 for artifact in manifest.files:
@@ -1433,22 +1575,23 @@ class ArtifactBootstrapper:
                 _write_manifest_marker(staging, manifest)
                 _verify_directory(staging, manifest, require_marker=True)
 
-                # Promotion replaces the configured destination; never do it after the
-                # lock may have been taken over by another bootstrap.
+                # A different manifest or a local writer may have occupied the destination
+                # while we staged. Reuse only an exact bundle and never displace its contents.
+                self._require_same_destination(manifest, destination)
+                existing = self._reuse_local(manifest, destination)
+                if existing is not None:
+                    shutil.rmtree(staging)
+                    return existing
+                empty_directory = self._require_empty_destination(destination)
                 lock.ensure_held()
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                if destination.exists():
-                    backup = staging_parent / f"{manifest.sha256}-{uuid4().hex}.previous"
-                    os.replace(destination, backup)
-                try:
-                    os.replace(staging, destination)
-                except BaseException:
-                    if backup is not None and not destination.exists():
-                        os.replace(backup, destination)
-                    raise
-                if backup is not None:
-                    shutil.rmtree(backup, ignore_errors=True)
-                return self.verify(manifest, downloaded=True)
+                self._require_same_destination(manifest, destination)
+                if empty_directory:
+                    # Only an empty directory can be removed. A late file makes this fail.
+                    destination.rmdir()
+                # Directory rename cannot overwrite a nonempty directory or regular file.
+                os.rename(staging, destination)
+                return self._verify_at(manifest, destination, downloaded=True)
             except BaseException as error:
                 if staging.exists():
                     shutil.rmtree(staging, ignore_errors=True)
@@ -1474,12 +1617,24 @@ class ArtifactBootstrapper:
         manifest: ArtifactManifest,
         *,
         downloaded: bool = False,
+        fresh: bool = False,
     ) -> VerifiedArtifactSet:
         """Verify provenance, completeness, sizes, and SHA-256 digests."""
 
         self._validate_target_platform(manifest)
         destination = self.paths.resolve(manifest.destination, approved_directories={"models"})
-        files = _verify_directory(destination, manifest, require_marker=True)
+        return self._verify_at(manifest, destination, downloaded=downloaded, fresh=fresh)
+
+    def _verify_at(
+        self,
+        manifest: ArtifactManifest,
+        destination: Path,
+        *,
+        downloaded: bool = False,
+        fresh: bool = False,
+    ) -> VerifiedArtifactSet:
+        files = _verify_directory(destination, manifest, require_marker=True, fresh=fresh)
+        self._require_same_destination(manifest, destination)
         return VerifiedArtifactSet(
             manifest=manifest,
             manifest_sha256=manifest.sha256,
@@ -1488,6 +1643,27 @@ class ArtifactBootstrapper:
             downloaded=downloaded,
         )
 
+    def _require_same_destination(self, manifest: ArtifactManifest, destination: Path) -> None:
+        try:
+            resolved = self.paths.resolve(manifest.destination, approved_directories={"models"})
+        except ValueError:
+            raise ArtifactBootstrapError(
+                "Configured artifact destination changed during setup."
+            ) from None
+        if resolved != destination:
+            raise ArtifactBootstrapError("Configured artifact destination changed during setup.")
+
+    def _reuse_local(
+        self, manifest: ArtifactManifest, destination: Path
+    ) -> VerifiedArtifactSet | None:
+        try:
+            return self._verify_at(manifest, destination)
+        except ArtifactVerificationError:
+            try:
+                return self._adopt_exact_local_files(manifest, destination)
+            except ArtifactVerificationError:
+                return None
+
     def _load_token(self) -> LoadedSecret | None:
         if self.policy.authentication is DownloadAuthentication.ANONYMOUS:
             return None
@@ -1495,16 +1671,22 @@ class ArtifactBootstrapper:
         assert self.policy.token_path is not None
         return self.secret_loader.load(self.policy.token_path)
 
-    def _adopt_exact_local_files(self, manifest: ArtifactManifest) -> VerifiedArtifactSet:
+    def _adopt_exact_local_files(
+        self, manifest: ArtifactManifest, destination: Path
+    ) -> VerifiedArtifactSet:
         """Record provenance for an exact unmarked allowlist without downloading."""
 
         try:
-            destination = self.paths.resolve(
-                manifest.destination,
-                approved_directories={"models"},
-            )
-            files = _verify_directory(destination, manifest, require_marker=False)
-            _write_manifest_marker(destination, manifest)
+            marker = destination / _MANIFEST_FILENAME
+            if marker.exists() or marker.is_symlink() or marker.is_junction():
+                raise ArtifactVerificationError("an existing artifact marker must verify")
+            _verify_directory(destination, manifest, require_marker=False)
+            self._require_same_destination(manifest, destination)
+            # Another writer may publish provenance after our initial check. Only its
+            # exact verified marker can be used; publication never overwrites it.
+            with suppress(FileExistsError):
+                _write_manifest_marker(destination, manifest)
+            return self._verify_at(manifest, destination)
         except ArtifactVerificationError:
             raise
         except OSError:
@@ -1512,30 +1694,21 @@ class ArtifactBootstrapper:
                 "Exact local artifacts were found but their provenance marker "
                 "could not be recorded."
             ) from None
-        return VerifiedArtifactSet(
-            manifest=manifest,
-            manifest_sha256=manifest.sha256,
-            directory=destination,
-            files=files,
-            downloaded=False,
-        )
 
-    def _configured_destination_has_content(self, manifest: ArtifactManifest) -> bool:
-        destination = self.paths.resolve(
-            manifest.destination,
-            approved_directories={"models"},
-        )
-        if not destination.exists():
-            return False
-        if destination.is_symlink() or not destination.is_dir():
-            return True
+    @staticmethod
+    def _require_empty_destination(destination: Path) -> bool:
+        """Return whether the available destination is an existing empty directory."""
         try:
-            next(destination.iterdir())
-        except StopIteration:
-            return False
+            if not destination.is_symlink() and not destination.is_junction():
+                if not destination.exists():
+                    return False
+                if destination.is_dir() and next(destination.iterdir(), None) is None:
+                    return True
         except OSError:
-            return True
-        return True
+            pass
+        raise ArtifactBootstrapError(
+            "Configured local model artifacts are invalid; refusing to replace them."
+        )
 
     def _download_request(
         self,
@@ -1568,6 +1741,11 @@ class ArtifactBootstrapper:
     def _validate_target_platform(self, manifest: ArtifactManifest) -> None:
         if manifest.platform is None:
             return
+        if manifest.source is ArtifactSource.GITHUB_SOURCE and any(
+            item.role is ArtifactRole.RUNTIME_EXECUTABLE and item.size_bytes is None
+            for item in manifest.installed_files
+        ):
+            raise ArtifactManifestError("source-built runtime executable requires a byte length")
         if self.target_platform is None:
             raise ArtifactManifestError(
                 "native runtime bootstrap requires an explicit target platform"
@@ -1664,21 +1842,33 @@ def _verify_file(
         observed = path.stat()
         if artifact.size_bytes is not None and observed.st_size != artifact.size_bytes:
             raise ArtifactVerificationError(f"artifact size mismatch: {artifact.filename}")
-        memo_key = (
-            str(resolved),
-            artifact.sha256,
-            artifact.size_bytes,
-            observed.st_size,
-            observed.st_mtime_ns,
-        )
+        signature = _file_signature(observed)
+        memo_key = (str(resolved), artifact.sha256, artifact.size_bytes, signature)
         if reuse_verified:
             with _VERIFIED_FILE_LOCK:
                 if memo_key in _verified_files:
                     return
         digest = hashlib.sha256()
         with path.open("rb") as handle:
+            open_stat = os.fstat(handle.fileno())
+            open_signature = _file_signature(open_stat)
+            # Windows path and handle stat calls may expose different identity metadata.
+            # Compare their sizes and verify the stability of each independently there.
+            if open_stat.st_size != observed.st_size or (
+                sys.platform != "win32" and open_signature != signature
+            ):
+                raise ArtifactVerificationError(
+                    f"artifact changed during verification: {artifact.filename}"
+                )
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                 digest.update(chunk)
+            if (
+                _file_signature(os.fstat(handle.fileno())) != open_signature
+                or _file_signature(path.stat()) != signature
+            ):
+                raise ArtifactVerificationError(
+                    f"artifact changed during verification: {artifact.filename}"
+                )
         if digest.hexdigest() != artifact.sha256:
             raise ArtifactVerificationError(f"artifact sha256 mismatch: {artifact.filename}")
         # A file modified inside the timestamp-granularity window could change again without
@@ -1688,6 +1878,16 @@ def _verify_file(
                 _verified_files.add(memo_key)
     except OSError:
         raise ArtifactVerificationError(f"artifact cannot be read: {artifact.filename}") from None
+
+
+def _file_signature(observed: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (
+        observed.st_dev,
+        observed.st_ino,
+        observed.st_size,
+        observed.st_mtime_ns,
+        observed.st_ctime_ns,
+    )
 
 
 def _extract_verified_zip(
@@ -1757,39 +1957,65 @@ def _verify_directory(
     manifest: ArtifactManifest,
     *,
     require_marker: bool,
+    fresh: bool = False,
 ) -> tuple[Path, ...]:
-    if directory.is_symlink() or not directory.is_dir():
+    if directory.is_symlink() or directory.is_junction() or not directory.is_dir():
         raise ArtifactVerificationError("artifact directory is missing or unsafe")
     try:
         marker = directory / _MANIFEST_FILENAME
-        expected_files = {
-            Path(*PurePosixPath(item.filename).parts) for item in manifest.installed_files
-        }
-        expected_files.add(Path(_MANIFEST_FILENAME))
+        expected_files = {PurePosixPath(item.filename) for item in manifest.installed_files}
+        expected_files.add(PurePosixPath(_MANIFEST_FILENAME))
         expected_directories = {
-            parent for item in expected_files for parent in item.parents if parent != Path(".")
+            parent
+            for item in expected_files
+            for parent in item.parents
+            if parent != PurePosixPath(".")
         }
-        for entry in directory.rglob("*"):
-            relative = entry.relative_to(directory)
-            if entry.is_symlink():
-                raise ArtifactVerificationError("artifact directory contains a symlink")
-            if entry.is_dir():
-                if relative not in expected_directories:
+        pending = [directory]
+        while pending:
+            for entry in pending.pop().iterdir():
+                relative = PurePosixPath(entry.relative_to(directory).as_posix())
+                if entry.is_symlink() or entry.is_junction():
+                    raise ArtifactVerificationError("artifact directory contains a link")
+                if entry.is_dir():
+                    if relative not in expected_directories:
+                        raise ArtifactVerificationError(
+                            "artifact directory contains an unexpected directory"
+                        )
+                    pending.append(entry)
+                elif not entry.is_file() or relative not in expected_files:
                     raise ArtifactVerificationError(
-                        "artifact directory contains an unexpected directory"
+                        "artifact directory contains an unexpected file"
                     )
-            elif not entry.is_file() or relative not in expected_files:
-                raise ArtifactVerificationError("artifact directory contains an unexpected file")
         if require_marker:
+            with marker.open("rb") as handle:
+                marker_bytes = handle.read(MAX_ARTIFACT_MANIFEST_BYTES + 1)
+            if len(marker_bytes) > MAX_ARTIFACT_MANIFEST_BYTES:
+                raise ArtifactVerificationError("artifact manifest marker exceeds its size limit")
             marker_data = loads_bounded(
-                marker.read_text(encoding="utf-8"), max_depth=MAX_STORED_JSON_DEPTH
+                marker_bytes,
+                max_depth=MAX_STORED_JSON_DEPTH,
+                object_pairs_hook=_unique_manifest_fields,
             )
-            if marker_data != manifest.as_dict():
+            if _canonical_json(marker_data) != _canonical_json(manifest.as_dict()):
                 raise ArtifactVerificationError("artifact manifest marker does not match")
         paths: list[Path] = []
+        # On Windows ctime records creation rather than modification. Exact native and
+        # registered multipart proofs must read every byte even when timestamps settle.
+        exact_windows_proof = sys.platform == "win32" and (
+            manifest.platform is not None
+            or any(
+                identity.additional_parts
+                and manifest.repository == identity.repository
+                and manifest.revision == identity.revision
+                for identity in APPROVED_VLM_GGUF_IDENTITIES.values()
+            )
+        )
         for artifact in manifest.installed_files:
             path = directory / Path(*PurePosixPath(artifact.filename).parts)
-            _verify_file(path, artifact, directory, reuse_verified=True)
+            _verify_file(
+                path, artifact, directory, reuse_verified=not fresh and not exact_windows_proof
+            )
             paths.append(path)
     except (OSError, UnicodeError, ValueError):
         raise ArtifactVerificationError("artifact manifest marker is missing or invalid") from None
@@ -1799,11 +2025,14 @@ def _verify_directory(
 def _write_manifest_marker(directory: Path, manifest: ArtifactManifest) -> None:
     marker = directory / _MANIFEST_FILENAME
     partial = marker.with_name(f"{marker.name}.{uuid4().hex}.part")
+    created = False
     try:
         with partial.open("xb") as handle:
+            created = True
             handle.write(_canonical_json(manifest.as_dict()))
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(partial, marker)
+        os.link(partial, marker)
     finally:
-        partial.unlink(missing_ok=True)
+        if created:
+            partial.unlink(missing_ok=True)

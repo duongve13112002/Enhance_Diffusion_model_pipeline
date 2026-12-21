@@ -27,6 +27,7 @@ from .model_artifacts import (
     APPROVED_LLAMA_CPP_REVISION,
     APPROVED_QWEN_MODEL_ID,
     APPROVED_VLM_GGUF_IDENTITIES,
+    QWEN4_LMF691_MODEL_ID,
 )
 from .vlm_provider_ids import (
     PROVIDER_CLAUDE,
@@ -93,13 +94,19 @@ def require_vision_registry_identity(vision: Any, model_id: str) -> None:
     declared = (
         (vision.artifact_repository, approved.repository),
         (vision.artifact_revision, approved.revision),
-        (vision.gguf_filename, approved.model_filename),
+        (vision.gguf_filename, approved.entrypoint_basename),
         (vision.gguf_sha256, approved.model_sha256),
         (vision.mmproj_filename, approved.projector_filename),
         (vision.mmproj_sha256, approved.projector_sha256),
     )
     if any(value is not None and value != expected for value, expected in declared):
         raise UnsupportedVlmSetupError("vision_artifact_identity_differs_from_registry")
+    if model_id == QWEN4_LMF691_MODEL_ID and (
+        vision.model_alias != model_id
+        or vision.deployment_mode != "managed_local"
+        or any(value != expected for value, expected in declared)
+    ):
+        raise UnsupportedVlmSetupError("measurement_requires_complete_managed_artifact_identity")
 
 
 class VlmProviderDescriptor(SelectionModel):
@@ -209,10 +216,7 @@ class VlmProviderDescriptor(SelectionModel):
             approved.quantization,
         ):
             raise UnsupportedVlmSetupError("unqualified_model_identity")
-        expected = {
-            "checkpoint": approved.model_sha256,
-            "projector": approved.projector_sha256,
-        }
+        expected = approved.artifact_hashes
         if (
             self.artifact_repository != approved.repository
             or self.artifact_revision != approved.revision
@@ -244,6 +248,10 @@ class VlmProviderDescriptor(SelectionModel):
             )
         ):
             raise UnsupportedVlmSetupError("descriptor_connection_identity_mismatch")
+        if self.model_id == QWEN4_LMF691_MODEL_ID:
+            if self.connection != "vision":
+                raise UnsupportedVlmSetupError("measurement_requires_primary_vision_connection")
+            require_vision_registry_identity(vision, self.model_id)
 
 
 class UnsupportedVlmSetupError(ValueError):

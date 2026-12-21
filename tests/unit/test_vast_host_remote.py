@@ -933,6 +933,20 @@ def test_art_snapshot_verification_precedes_the_start_in_the_lifecycle() -> None
     assert body.index("foreign-credentials") < verify
 
 
+def test_host_offline_vlm_checks_never_build_or_download() -> None:
+    for profile in (HOST_PROFILE, HOST_PROFILE.with_name("rtx5090-host.json")):
+        steps = json.loads(profile.read_text(encoding="utf-8"))["steps"]
+        command = next(step["command"] for step in steps if step["id"] == "plan-qwen-verify")
+        assert command[1:4] == ["-m", "image_correction", "qwen-bootstrap"]
+        assert command[-1] == "--verify-only" and "--download" not in command
+    for script in ("serve_vlm.sh", "serve_vlm_runtime.sh"):
+        lines = _script(script).splitlines()
+        verify = next(
+            line for line in lines if "SV_VERIFY_CMD=(" in line and "qwen-bootstrap" in line
+        )
+        assert "--verify-only" in verify and "--download" not in verify
+
+
 def test_art_vlm_hold_verifies_with_qwen_bootstrap_and_sglang_with_its_manifest() -> None:
     vlm = _script("serve_vlm.sh")
     assert re.search(r"SV_VERIFY_CMD=\(.*-m image_correction qwen-bootstrap", vlm)

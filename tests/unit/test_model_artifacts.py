@@ -10,7 +10,7 @@ import zipfile
 from dataclasses import FrozenInstanceError, replace
 from io import BytesIO
 from pathlib import Path
-from threading import Event, Lock, Thread, current_thread, main_thread
+from threading import Barrier, Event, Lock, Thread, current_thread, main_thread
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -644,6 +644,240 @@ def test_bootstrap_refuses_to_replace_invalid_configured_destination(
     assert not downloader.requests
     assert (destination / "model.gguf").read_bytes() == b"old-invalid"
     assert not list((root / ".tmp" / "model-bootstrap" / "staging").glob("*.previous"))
+
+
+def _install_local_bundle(
+    destination: Path, manifest: ArtifactManifest, payloads: dict[str, bytes], *, marked: bool
+) -> None:
+    destination.mkdir(parents=True, exist_ok=True)
+    for item in manifest.files:
+        target = destination / item.filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payloads[item.filename])
+    if marked:
+        (destination / ".artifact-manifest.json").write_text(
+            json.dumps(manifest.as_dict()), encoding="utf-8"
+        )
+
+
+@pytest.mark.parametrize("arrival", ["incompatible", "exact_unmarked", "exact_marked"])
+def test_bootstrap_rechecks_local_custody_after_waiting_for_lock(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, arrival: str
+) -> None:
+    root = _test_root(project_tmp)
+    payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
+    manifest = _manifest(payloads)
+    destination = root / manifest.destination
+    downloader = RecordingDownloader(payloads)
+    other_manifest = replace(manifest, revision="b" * 40)
+    enter = InterProcessArtifactLock.__enter__
+
+    def acquired(lock: InterProcessArtifactLock) -> InterProcessArtifactLock:
+        result = enter(lock)
+        _install_local_bundle(
+            destination,
+            other_manifest if arrival == "incompatible" else manifest,
+            payloads,
+            marked=arrival != "exact_unmarked",
+        )
+        return result
+
+    monkeypatch.setattr(InterProcessArtifactLock, "__enter__", acquired)
+    bootstrapper = _enabled_bootstrapper(root, downloader)
+    if arrival == "incompatible":
+        with pytest.raises(ArtifactBootstrapError, match="refusing to replace"):
+            bootstrapper.ensure(manifest)
+        assert bootstrapper.verify(other_manifest).manifest == other_manifest
+    else:
+        assert not bootstrapper.ensure(manifest).downloaded
+        assert bootstrapper.verify(manifest).manifest == manifest
+    assert not downloader.requests
+    assert (destination / "model.gguf").read_bytes() == payloads["model.gguf"]
+
+
+@pytest.mark.parametrize("compatible", [False, True])
+def test_bootstrap_rechecks_destination_after_staging(project_tmp: Path, compatible: bool) -> None:
+    root = _test_root(project_tmp)
+    payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
+    manifest = _manifest(payloads)
+    concurrent = manifest if compatible else replace(manifest, revision="b" * 40)
+    destination = root / manifest.destination
+
+    class ArrivalDuringDownload(RecordingDownloader):
+        def download(self, request: ArtifactDownloadRequest) -> Path:
+            downloaded = super().download(request)
+            if len(self.requests) == 1:
+                _install_local_bundle(destination, concurrent, payloads, marked=True)
+            return downloaded
+
+    downloader = ArrivalDuringDownload(payloads)
+    bootstrapper = _enabled_bootstrapper(root, downloader)
+    if compatible:
+        assert not bootstrapper.ensure(manifest).downloaded
+    else:
+        with pytest.raises(ArtifactBootstrapError, match="refusing to replace"):
+            bootstrapper.ensure(manifest)
+    assert bootstrapper.verify(concurrent).manifest == concurrent
+    assert len(downloader.requests) == len(manifest.files)
+    assert not list((root / ".tmp/model-bootstrap/staging").iterdir())
+
+
+@pytest.mark.parametrize("arrival", ["file", "directory"])
+def test_bootstrap_rename_refuses_unrelated_data_arriving_at_promotion(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, arrival: str
+) -> None:
+    root = _test_root(project_tmp)
+    payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
+    manifest = _manifest(payloads)
+    destination = root / manifest.destination
+    prior = b"locally owned synthetic content"
+    rename = os.rename
+
+    def late_writer(source: Path, target: Path) -> None:
+        if target == destination:
+            if arrival == "directory":
+                target.mkdir()
+                (target / "existing.txt").write_bytes(prior)
+            else:
+                target.write_bytes(prior)
+        rename(source, target)
+
+    monkeypatch.setattr(model_artifacts.os, "rename", late_writer)
+    with pytest.raises(ArtifactBootstrapError):
+        _enabled_bootstrapper(root, RecordingDownloader(payloads)).ensure(manifest)
+    retained = destination / "existing.txt" if arrival == "directory" else destination
+    assert retained.read_bytes() == prior
+    assert not list((root / ".tmp/model-bootstrap/staging").iterdir())
+
+
+@pytest.mark.parametrize("boundary", ["custody", "rmdir"])
+def test_bootstrap_preserves_file_arriving_in_preexisting_empty_directory(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    root = _test_root(project_tmp)
+    payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
+    manifest = _manifest(payloads)
+    destination = root / manifest.destination
+    destination.mkdir(parents=True)
+    prior = destination / "existing.txt"
+    remove_empty = Path.rmdir
+    ensure_held = InterProcessArtifactLock.ensure_held
+
+    def late_writer(directory: Path) -> None:
+        if directory == destination:
+            prior.write_bytes(b"locally owned synthetic content")
+        remove_empty(directory)
+
+    def late_custody(lock: InterProcessArtifactLock) -> None:
+        ensure_held(lock)
+        prior.write_bytes(b"locally owned synthetic content")
+
+    if boundary == "custody":
+        monkeypatch.setattr(InterProcessArtifactLock, "ensure_held", late_custody)
+    else:
+        monkeypatch.setattr(Path, "rmdir", late_writer)
+    with pytest.raises(ArtifactBootstrapError):
+        _enabled_bootstrapper(root, RecordingDownloader(payloads)).ensure(manifest)
+    assert prior.read_bytes() == b"locally owned synthetic content"
+    assert not list((root / ".tmp/model-bootstrap/staging").iterdir())
+
+
+def test_bootstrap_can_fill_an_existing_empty_directory(project_tmp: Path) -> None:
+    root = _test_root(project_tmp)
+    payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
+    manifest = _manifest(payloads)
+    (root / manifest.destination).mkdir(parents=True)
+    bootstrapper = _enabled_bootstrapper(root, RecordingDownloader(payloads))
+    assert bootstrapper.ensure(manifest).downloaded
+    assert not bootstrapper.ensure(manifest).downloaded
+
+
+@pytest.mark.parametrize("compatible", [False, True])
+def test_bootstrap_creates_marker_without_overwriting_a_concurrent_writer(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, compatible: bool
+) -> None:
+    root = _test_root(project_tmp)
+    payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
+    manifest = _manifest(payloads)
+    destination = root / manifest.destination
+    marker = destination / ".artifact-manifest.json"
+    concurrent = manifest if compatible else replace(manifest, revision="b" * 40)
+    marker_bytes = json.dumps(concurrent.as_dict()).encode("utf-8")
+    _install_local_bundle(destination, manifest, payloads, marked=False)
+    publish = model_artifacts._write_manifest_marker
+
+    def late_marker(directory: Path, expected: ArtifactManifest) -> None:
+        if directory == destination:
+            marker.write_bytes(marker_bytes)
+        publish(directory, expected)
+
+    monkeypatch.setattr(model_artifacts, "_write_manifest_marker", late_marker)
+    downloader = RecordingDownloader(payloads)
+    bootstrapper = _enabled_bootstrapper(root, downloader)
+    if compatible:
+        assert not bootstrapper.ensure(manifest).downloaded
+    else:
+        with pytest.raises(ArtifactBootstrapError, match="refusing to replace"):
+            bootstrapper.ensure(manifest)
+    assert marker.read_bytes() == marker_bytes
+    assert not downloader.requests
+    assert bootstrapper.verify(concurrent).manifest == concurrent
+
+
+def test_competing_manifests_share_a_destination_without_losing_winner_data(
+    project_tmp: Path,
+) -> None:
+    root = _test_root(project_tmp)
+    first_payload = {"model.gguf": b"first", "projector.gguf": b"projector"}
+    second_payload = {"model.gguf": b"other", "projector.gguf": b"projector"}
+    first_manifest = _manifest(first_payload)
+    second_manifest = replace(_manifest(second_payload), revision="b" * 40)
+    rendezvous = Barrier(2, timeout=4)
+
+    class ConcurrentDownload(RecordingDownloader):
+        def download(self, request: ArtifactDownloadRequest) -> Path:
+            result = super().download(request)
+            if len(self.requests) == 1:
+                rendezvous.wait()
+            return result
+
+    results: dict[ArtifactManifest, object] = {}
+
+    def run(manifest: ArtifactManifest, payload: dict[str, bytes]) -> None:
+        try:
+            results[manifest] = _enabled_bootstrapper(root, ConcurrentDownload(payload)).ensure(
+                manifest
+            )
+        except BaseException as error:
+            results[manifest] = error
+
+    threads = [
+        Thread(target=run, args=(first_manifest, first_payload)),
+        Thread(target=run, args=(second_manifest, second_payload)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=6)
+    assert all(not thread.is_alive() for thread in threads)
+    assert len(results) == 2
+    winners = [
+        manifest for manifest, result in results.items() if not isinstance(result, Exception)
+    ]
+    assert len(winners) == 1
+    winner = winners[0]
+    loser = second_manifest if winner == first_manifest else first_manifest
+    assert isinstance(results[loser], ArtifactBootstrapError)
+    destination = root / winner.destination
+    marker_bytes = (destination / ".artifact-manifest.json").read_bytes()
+    verifier = ArtifactBootstrapper(ProjectPaths(root), FailingDownloader())
+    assert verifier.verify(winner).manifest == winner
+    assert (destination / "model.gguf").read_bytes() == (
+        first_payload if winner == first_manifest else second_payload
+    )["model.gguf"]
+    with pytest.raises(ArtifactBootstrapError):
+        _enabled_bootstrapper(root, FailingDownloader()).ensure(loser)
+    assert (destination / ".artifact-manifest.json").read_bytes() == marker_bytes
 
 
 def test_concurrent_bootstraps_download_only_one_complete_set(project_tmp: Path) -> None:

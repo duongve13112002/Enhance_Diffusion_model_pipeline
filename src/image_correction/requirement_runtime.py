@@ -95,6 +95,7 @@ from image_correction.merged_vlm_service import (
     QwenMergedTransport,
 )
 from image_correction.mixed_span_repair import QwenStageSplitter, SyncSpanSplitter
+from image_correction.model_artifacts import QWEN4_LMF691_MODEL_ID
 from image_correction.model_text_reader import ModelTextReader, ModelTextReadingError
 from image_correction.named_edit_manifest import ReaderSurface
 from image_correction.observation_audit import (
@@ -323,6 +324,27 @@ def requirement_audit_runtime_from_settings(
     settings = resolved.settings
     vision = settings.require_vision()
 
+    if vision.model_alias == QWEN4_LMF691_MODEL_ID:
+        if (
+            managed_pool is None
+            or qwen_client_context is not None
+            or qwen_planner_client_context is not None
+            or managed_client_context_builder is not None
+            or async_managed_client_context_builder is not None
+        ):
+            raise ValueError("the Qwen4 measurement needs its proved managed pool")
+        managed_pool.require_measurement_configuration(resolved)
+        ledger_path = resolved.project_paths.resolve(
+            planner_settings.gemini_call_ledger_path, approved_directories={".tmp", "runs"}
+        )
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            # Claim this local diagnostic's unused ledger before any other runner can use it.
+            with ledger_path.open("xb"):
+                pass
+        except FileExistsError:
+            raise ValueError("the Qwen4 measurement needs an unused isolated ledger") from None
+
     managed_clients: ManagedQwenClientPool | None = None
     async_managed_clients: AsyncManagedQwenClientPool | None = None
     async_merged_managed_clients: AsyncManagedQwenClientPool | None = None
@@ -515,7 +537,11 @@ def requirement_audit_runtime_from_settings(
             for item in language_fields.authority
         ],
         resolved.project_paths,
-        local_artifacts=None if active is None else (active.gguf_sha256, active.mmproj_sha256),
+        local_artifacts=(
+            None
+            if active is None or active.model_alias == QWEN4_LMF691_MODEL_ID
+            else (active.gguf_sha256, active.mmproj_sha256)
+        ),
         gemini_client_pin=GEMINI_API_ORIGIN,
     )
     order_check_timeout = fold_check.timeout_seconds if fold_check.mode == "cross_check" else None
