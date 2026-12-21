@@ -88,6 +88,13 @@ def stage_outcome(stage: Mapping[str, Any]) -> str:
     return str(label)
 
 
+def stage_passed(stage: Mapping[str, Any]) -> bool:
+    """Whether the stage's own outcome is ``passed``. The one reader of the passed token for the
+    run controller (a contradictory label and flag read ``unknown``, so never a pass)."""
+
+    return stage_outcome(stage) == LABEL_PASSED
+
+
 def flow_outcome(state: object, stages: Sequence[Mapping[str, Any]]) -> str:
     """The outcome of the stage that decided the run: the last one that ran. A run that did not
     complete keeps its lifecycle word."""

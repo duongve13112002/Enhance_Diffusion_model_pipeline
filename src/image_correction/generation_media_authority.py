@@ -16,7 +16,6 @@ from datetime import datetime
 from typing import Final
 
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
-from image_correction.gemini_generator import cloud_rights_withhold_reason
 from image_correction.generation_references import (
     GenerationReferenceBundle,
     GenerationReferenceRecord,
@@ -26,6 +25,7 @@ from image_correction.knowledge_auto_bundles import (
     GENERATION_PRINCIPAL_ID,
     AutoBundleEntry,
     AutoReferenceBundle,
+    cloud_rights_withhold_reason,
 )
 from image_correction.rights_classes import RightsClassUse, license_class_permits
 

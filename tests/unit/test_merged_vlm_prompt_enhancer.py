@@ -13,7 +13,11 @@ tokenizer are labelled doubles.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,19 +26,18 @@ from hypothesis import strategies as st
 
 from image_correction.image_references import EnhancerImageReference
 from image_correction.merged_vlm_contract import RetrievedConcept
+from image_correction.merged_vlm_equivalence import CANDIDATE_STAGE
 from image_correction.merged_vlm_generation import (
     REFERENCE_TEXT_LEAK,
     MergedGenerationPlan,
     MergedGenerationStep,
 )
 from image_correction.merged_vlm_service import MERGED_VLM_UNAVAILABLE, MergedStep
-from image_correction.prompt_enhancement import (
-    LEDGER_STAGE,
-    check_structured_edit_candidate,
-)
+from image_correction.prompt_enhancement import check_structured_edit_candidate
 from image_correction.prompts import PromptFormat
 from tests.support.model_text import FIXTURE_WRITER, reading_job
 from tests.unit.merged_vlm_service_doubles import (
+    DESCRIPTOR,
     FAST,
     TARGET,
     TransportDouble,
@@ -60,6 +63,39 @@ NATURAL_ITEMS = (("entity", "fox"), ("attribute", "a red fox"), ("global", "twil
 
 def _run(coro: Any) -> Any:
     return asyncio.run(coro)
+
+
+def check_session_for(harness: GenHarness) -> Any:
+    """Labelled double of the dispatch-bound rewrite-check session (``merged_check_session``).
+
+    A VLM check of a merged candidate runs only inside the session the merged service leases for
+    the job; the enhancer's own client never serves it. The double replays the harness script
+    keyed by the candidate-check stage and records each call as the harness does.
+    """
+
+    @asynccontextmanager
+    async def open_session(_remaining: float) -> AsyncIterator[Any]:
+        harness.entered += 1
+        session = SimpleNamespace(descriptor=DESCRIPTOR, sent=0)
+
+        async def complete(**kwargs: Any) -> Any:
+            harness.calls.append({**kwargs, "images": ()})
+            session.sent += 1
+            content = harness.script[kwargs["stage"]].pop(0)
+            return SimpleNamespace(
+                content=content,
+                sha256=hashlib.sha256(content.encode()).hexdigest(),
+                model_id=DESCRIPTOR.model_id,
+                call_id=None,
+            )
+
+        session.complete = complete
+        try:
+            yield session
+        finally:
+            harness.closed += 1
+
+    return open_session
 
 
 def merged(
@@ -98,6 +134,7 @@ def merged(
                 generator_family="flux2",
                 merged_candidate=candidate,
                 merged_structured_only=structured_only,
+                merged_check_session=None if structured_only else check_session_for(harness),
                 merged_image_references=None if candidate is None else stated,
                 merged_writer_identity=FIXTURE_WRITER,
             )
@@ -191,7 +228,7 @@ def test_the_merged_check_extracts_once_and_refuses_added_requirements() -> None
     # Explicit gold participants: the retained attribute still binds fox; the addition binds collar.
     payload["requirements"][1]["depends_on"] = [0]
     payload["requirements"][4]["depends_on"] = [3]
-    harness = GenHarness({LEDGER_STAGE: [json.dumps(payload)]})
+    harness = GenHarness({CANDIDATE_STAGE: [json.dumps(payload)]})
 
     result, harness = merged(
         NATURAL,
@@ -204,13 +241,13 @@ def test_the_merged_check_extracts_once_and_refuses_added_requirements() -> None
     assert result.enhanced_prompt is None
     assert result.lineage["reason"] == "candidate_requirements_differ"
     assert result.lineage["merged_candidate_check"] == "structured_then_vlm"
-    assert len(harness.calls) == 1 and harness.calls[0]["stage"] == LEDGER_STAGE
+    assert len(harness.calls) == 1 and harness.calls[0]["stage"] == CANDIDATE_STAGE
     assert harness.calls[0]["images"] == () and harness.entered == harness.closed == 1
 
 
 def test_the_vlm_check_still_rejects_a_negation_the_candidate_dropped() -> None:
     original = "a red fox, no hat, twilight"
-    harness = GenHarness({LEDGER_STAGE: [reply((("entity", "fox"), ("global", "twilight")))]})
+    harness = GenHarness({CANDIDATE_STAGE: [reply((("entity", "fox"), ("global", "twilight")))]})
 
     result, harness = merged(
         original,

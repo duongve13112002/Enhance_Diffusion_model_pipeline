@@ -56,10 +56,13 @@ def _labelled(ctx: StageContext, labels: tuple[str, ...]) -> StageContext:
         ("claude", True, False, False),
         ("gemini", False, False, False),
         ("unknown", True, True, False),
+        # An unscoped custom client keeps the ambient grant conservative: no per-sample grant.
+        (None, True, False, False),
+        (None, True, True, True),
     ],
 )
 def test_only_the_current_destination_controls_comparisons(
-    destination: str, cloud: bool, granted: bool, visible: bool
+    destination: str | None, cloud: bool, granted: bool, visible: bool
 ) -> None:
     ctx, candidate = _request(PROMPT, ("red", "gold"), cloud=cloud, opt_in=granted)
     refs = _edit_comparisons(
@@ -107,15 +110,20 @@ async def test_labels_change_the_local_verifier_evidence_and_limit_violation_aut
     assert not attested_violation_rows(first, ledger, required_samples=ctx.user_references)
     assert not attested_violation_rows(second, ledger, required_samples=ctx.user_references[::-1])
 
-    # An unscoped verifier receives only the canvas. Retain its finding as a diagnostic.
-    blind = ScriptedTransport({"r1": DIFFERENT})
-    stages_without_scope, _, _ = stages(transport=blind, count_gate=LISTED_GATE)
-    result = await stages_without_scope.accept(
+    # A single verifier without a per-job source still binds its own current destination
+    # (``local`` here): the canvas and the declared samples reach it, so its finding carries
+    # sample authority. A destination that cannot be bound is refused before any call is made.
+    single = ScriptedTransport({"r1": DIFFERENT})
+    stages_single, _, _ = stages(transport=single, count_gate=LISTED_GATE)
+    result = await stages_single.accept(
         ctx, plan, candidates=(candidate,), references=(), cap_reasons=()
     )
-    assert len(blind.calls[0].images) == 1
+    assert len(single.calls[0].images) == 1 + len(ctx.user_references)
+    assert [item.sha256 for item in single.calls[0].images[1:]] == [
+        ref.sha256 for ref in original.user_references
+    ]
     assert attested_violation_rows(result.best, ledger)
-    assert not attested_violation_rows(result.best, ledger, required_samples=ctx.user_references)
+    assert attested_violation_rows(result.best, ledger, required_samples=ctx.user_references)
 
 
 def test_post_edit_verification_binds_user_labels_to_the_existing_image_order() -> None:

@@ -1414,7 +1414,9 @@ def test_p6_cli_bootstraps_refuse_before_any_credential_or_acquisition(
         project_root=tmp_path,
         download=True,
         use_hf_token=mode != "test_download",
+        verify_only=False,
         build_jobs=1,
+        build_timeout_seconds=60.0,
         cuda_architecture=[],
     )
     handler = {

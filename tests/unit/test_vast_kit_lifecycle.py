@@ -464,7 +464,12 @@ def test_an_unknown_step_id_stops_the_run_instead_of_being_treated_as_not_run(mi
 # --------------------------------------------------------------------------------------
 
 
+# Live L40S steps need the staged rental start marker (7ba741a4); these tests stage a fresh
+# rental so that the behaviour under test, not the missing marker, decides the outcome.
+
+
 def test_only_venv_without_a_recorded_interpreter_is_refused(mini: Path) -> None:
+    _session_start(mini, 1)
     done = _script(mini, "bootstrap.sh", "--only", "venv")
     assert done.returncode == 1
     assert "no recorded Python 3.12" in done.stderr
@@ -472,6 +477,7 @@ def test_only_venv_without_a_recorded_interpreter_is_refused(mini: Path) -> None
 
 
 def test_only_venv_with_a_stale_recorded_interpreter_is_refused(mini: Path) -> None:
+    _session_start(mini, 1)
     state = mini / ".tmp/vast/state"
     state.mkdir(parents=True)
     (state / "python312.path").write_text("/nonexistent/python3.12\n", encoding="utf-8")
@@ -481,6 +487,7 @@ def test_only_venv_with_a_stale_recorded_interpreter_is_refused(mini: Path) -> N
 
 
 def test_fetch_group_reports_not_run_and_failed_steps_with_exit_four(mini: Path) -> None:
+    _session_start(mini, 1)
     done = _script(mini, "bootstrap.sh", "--only", "artifacts-sam3,artifacts-embedding")
     assert done.returncode == 4, (done.stdout, done.stderr)
     assert "not_run steps: artifacts-sam3" in done.stderr
@@ -502,6 +509,7 @@ def test_fetch_group_reports_not_run_and_failed_steps_with_exit_four(mini: Path)
 
 
 def test_a_failing_blocking_fetch_step_stops_the_run_with_exit_one(mini: Path) -> None:
+    _session_start(mini, 1)
     done = _script(mini, "bootstrap.sh", "--only", "artifacts-vlm")
     assert done.returncode == 1
     assert "blocking step artifacts-vlm did not complete" in done.stderr

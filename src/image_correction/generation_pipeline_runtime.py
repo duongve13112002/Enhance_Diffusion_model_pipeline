@@ -81,7 +81,6 @@ from image_correction.gemini_generator import (
     GeminiGeneratorError,
     GeminiProgress,
     GeminiReference,
-    cloud_rights_withhold_reason,
     gemini_generator_identity,
 )
 from image_correction.generation_acceptance import (
@@ -222,7 +221,7 @@ from image_correction.image_references import (
     run_image_reader,
 )
 from image_correction.images_edit_endpoint import build_image_payload
-from image_correction.knowledge_auto_bundles import AutoBundleRights
+from image_correction.knowledge_auto_bundles import AutoBundleRights, cloud_rights_withhold_reason
 from image_correction.merged_vlm_generation import MergedGenerationPlan, MergedGenerationStep
 from image_correction.merged_vlm_service import MergedTarget
 from image_correction.mixed_span_repair import (

@@ -139,10 +139,13 @@ def test_native_tool_sweep_has_no_other_text_transport_to_native_tools() -> None
     # Output-only ASCII readers: `git rev-parse HEAD`, `nvidia-smi` CSV and the Linux Vast host
     # runner (fixed argv, stdin closed, `nvidia-smi` CSV and package-version JSON; no path text),
     # and the GPU preflight gate (e8c8d7eb: fixed `nvidia-smi --format=csv` argv, no input).
+    # The host evidence-pull runner (7d286e85) runs only `git rev-parse HEAD` and the same
+    # `vast_host` nvidia-smi CSV queries, with stdin closed and no path text.
     assert text_mode_readers == {
         "gpu_preflight.py",
         "llama_build.py",
         "qwen_smoke.py",
+        "vast_evidence_pull.py",
         "vast_host.py",
     }
 

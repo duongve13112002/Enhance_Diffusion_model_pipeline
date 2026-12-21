@@ -185,7 +185,10 @@ def test_reference_overlays_and_resolved_profile_require_the_policy() -> None:
     checked = 0
     for path in tracked_configs(ROOT, "*.yaml", subdir="configs/overlays"):
         overlay = yaml.safe_load(path.read_text("utf-8"))
-        reference_override = overlay.get("correction", {}).get("references")
+        # An overlay may disable correction outright (`correction: null`); it overrides no
+        # reference policy then.
+        correction = overlay.get("correction")
+        reference_override = correction.get("references") if isinstance(correction, dict) else None
         if not isinstance(reference_override, dict):
             continue
         checked += 1

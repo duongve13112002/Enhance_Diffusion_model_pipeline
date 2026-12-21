@@ -1592,7 +1592,14 @@ class ArtifactBootstrapper:
                     # Only an empty directory can be removed. A late file makes this fail.
                     destination.rmdir()
                 # Directory rename cannot overwrite a nonempty directory or regular file.
-                os.rename(staging, destination)
+                try:
+                    os.rename(staging, destination)
+                except BaseException:
+                    if empty_directory:
+                        # Restore the empty directory we removed; never displace a newcomer.
+                        with suppress(OSError):
+                            destination.mkdir()
+                    raise
                 return self._verify_at(manifest, destination, downloaded=True)
             except BaseException as error:
                 if staging.exists():
@@ -1680,8 +1687,17 @@ class ArtifactBootstrapper:
 
         try:
             marker = destination / _MANIFEST_FILENAME
-            if marker.exists() or marker.is_symlink() or marker.is_junction():
+            if marker.is_symlink() or marker.is_junction():
                 raise ArtifactVerificationError("an existing artifact marker must verify")
+            if marker.exists():
+                # Only the pre-R3-PREC marker of this same manifest (every field but the
+                # weights variant) may be upgraded, after every file is hashed again.
+                if not _is_pre_variant_marker_of(marker, manifest):
+                    raise ArtifactVerificationError("an existing artifact marker must verify")
+                _verify_directory(destination, manifest, require_marker=False, fresh=True)
+                self._require_same_destination(manifest, destination)
+                _replace_pre_variant_marker(destination, manifest)
+                return self._verify_at(manifest, destination)
             _verify_directory(destination, manifest, require_marker=False)
             self._require_same_destination(manifest, destination)
             # Another writer may publish provenance after our initial check. Only its
@@ -1990,15 +2006,7 @@ def _verify_directory(
                         "artifact directory contains an unexpected file"
                     )
         if require_marker:
-            with marker.open("rb") as handle:
-                marker_bytes = handle.read(MAX_ARTIFACT_MANIFEST_BYTES + 1)
-            if len(marker_bytes) > MAX_ARTIFACT_MANIFEST_BYTES:
-                raise ArtifactVerificationError("artifact manifest marker exceeds its size limit")
-            marker_data = loads_bounded(
-                marker_bytes,
-                max_depth=MAX_STORED_JSON_DEPTH,
-                object_pairs_hook=_unique_manifest_fields,
-            )
+            marker_data = _read_marker_data(marker)
             if _canonical_json(marker_data) != _canonical_json(manifest.as_dict()):
                 raise ArtifactVerificationError("artifact manifest marker does not match")
         paths: list[Path] = []
@@ -2035,6 +2043,49 @@ def _write_manifest_marker(directory: Path, manifest: ArtifactManifest) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.link(partial, marker)
+    finally:
+        if created:
+            partial.unlink(missing_ok=True)
+
+
+def _read_marker_data(marker: Path) -> object:
+    with marker.open("rb") as handle:
+        marker_bytes = handle.read(MAX_ARTIFACT_MANIFEST_BYTES + 1)
+    if len(marker_bytes) > MAX_ARTIFACT_MANIFEST_BYTES:
+        raise ArtifactVerificationError("artifact manifest marker exceeds its size limit")
+    return loads_bounded(
+        marker_bytes, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique_manifest_fields
+    )
+
+
+def _is_pre_variant_marker_of(marker: Path, manifest: ArtifactManifest) -> bool:
+    """Whether the marker is this manifest written before `weights_variant` existed."""
+    if manifest.weights_variant is None:
+        return False
+    try:
+        marker_data = _read_marker_data(marker)
+    except (OSError, UnicodeError, ValueError):
+        return False
+    legacy = {key: value for key, value in manifest.as_dict().items() if key != "weights_variant"}
+    return _canonical_json(marker_data) == _canonical_json(legacy)
+
+
+def _replace_pre_variant_marker(directory: Path, manifest: ArtifactManifest) -> None:
+    """Atomically replace a verified pre-variant marker of the same manifest."""
+    marker = directory / _MANIFEST_FILENAME
+    partial = marker.with_name(f"{marker.name}.{uuid4().hex}.part")
+    created = False
+    try:
+        with partial.open("xb") as handle:
+            created = True
+            handle.write(_canonical_json(manifest.as_dict()))
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Re-check just before the swap: a marker of any other identity is never replaced.
+        if not _is_pre_variant_marker_of(marker, manifest):
+            raise ArtifactVerificationError("an existing artifact marker must verify")
+        os.replace(partial, marker)
+        created = False
     finally:
         if created:
             partial.unlink(missing_ok=True)

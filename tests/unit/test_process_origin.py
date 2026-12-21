@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import importlib
 import io
 import os
@@ -35,9 +36,48 @@ _PINNING_BUILDERS = (
     "project_worker_environment",
     "acquisition_child_environment",
 )
-# Remote host code (``vast_remote`` runs ``vast_host`` over SSH in the remote checkout):
-# another machine and deployment, not a child of this process tree.
-_REMOTE = {"vast_remote": "image_correction.vast_host"}
+# Remote host code (``vast_remote`` and ``vast_remote_session`` run these modules over SSH in
+# the remote checkout): another machine and deployment, not a child of this process tree.
+_REMOTE = {
+    "vast_remote": {"image_correction.vast_host"},
+    "vast_remote_session": {
+        "image_correction.vast_host",
+        "image_correction.vast_transfer_stage",
+        "image_correction.vast_evidence_pull",
+    },
+}
+# Modules that only compare a host-profile step's argv and start no process themselves
+# (``vast_transfer_stage`` validates the place-transfer step that the host plan runs).
+_ARGV_CHECK_ONLY = {"vast_transfer_stage": {"image_correction.vast_flow_profile"}}
+
+
+def _starts_no_process(text: str) -> bool:
+    """No ``subprocess`` import, ``os.exec*``/``os.spawn*``/``os.posix_spawn*`` or
+    ``create_subprocess*`` call."""
+
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Import):
+            if any(alias.name.split(".")[0] == "subprocess" for alias in node.names):
+                return False
+        elif isinstance(node, ast.ImportFrom):
+            if (node.module or "").split(".")[0] == "subprocess":
+                return False
+        elif isinstance(node, ast.Attribute):
+            if node.attr.startswith("create_subprocess"):
+                return False
+            if (
+                isinstance(node.value, ast.Name)
+                and node.value.id == "os"
+                and (
+                    node.attr.startswith("exec")
+                    or node.attr.startswith("spawn")
+                    or node.attr.startswith("posix_spawn")
+                )
+            ):
+                return False
+    return True
+
+
 # Children that refuse another origin by their own launch check (both bind the parent's
 # package root: a launch field, and the exact ``PYTHONPATH`` the launcher set).
 _OWN_CHECK = {
@@ -135,9 +175,15 @@ def test_every_project_child_launcher_pins_the_child_origin() -> None:
         "wp8_live_process",
         "scripts/r3_e2e/generate_count_sets",
     } <= set(launchers)
+    # The argv-check-only exemption below is not vacuous: a real launcher is detected.
+    assert not _starts_no_process(sources["sam3_process"])
     for stem, spawned in launchers.items():
         if stem in _REMOTE:
-            assert set(spawned) == {_REMOTE[stem]}
+            assert set(spawned) == _REMOTE[stem], stem
+            continue
+        if stem in _ARGV_CHECK_ONLY:
+            assert set(spawned) == _ARGV_CHECK_ONLY[stem], stem
+            assert _starts_no_process(sources[stem]), stem
             continue
         assert any(name in sources[stem] for name in _PINNING_BUILDERS), stem
     for builder in ("project_editor_environment", "project_worker_environment"):
@@ -153,7 +199,7 @@ def test_every_spawned_project_module_refuses_another_origin() -> None:
     spawned = {
         module
         for stem, text in sources.items()
-        if stem not in _REMOTE
+        if stem not in _REMOTE and stem not in _ARGV_CHECK_ONLY
         for module in _SPAWN.findall(text)
     }
     assert "image_correction.editor_worker" in spawned

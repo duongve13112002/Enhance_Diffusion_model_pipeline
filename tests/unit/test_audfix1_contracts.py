@@ -211,7 +211,8 @@ async def test_an_untrusted_ledger_records_a_skip_without_attesting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source, ledger, fake, secret, resolved = named_verifier_tests.setup(tmp_path, monkeypatch)
-    built, _, _ = stages()
+    # The profile authorizes the cloud: only the untrusted ledger keeps verification from running.
+    built, _, _ = stages(cloud_authorized=True)
     built._verifier_source = source
     built._count_gate = generation_count_gate(resolved, source=source)
     monkeypatch.setattr(

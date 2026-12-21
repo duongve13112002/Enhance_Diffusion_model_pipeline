@@ -1257,6 +1257,37 @@ def may_send_to_cloud(policy: RightsPolicy, *, require_retention: bool) -> bool:
     return not require_retention or policy.cloud_retention_allowed is True
 
 
+def cloud_rights_withhold_reason(
+    rights: AutoBundleRights, *, require_retention: bool, horizon: datetime
+) -> str | None:
+    """Why a knowledge asset with these frozen rights may not leave for a cloud destination, or
+    ``None``. The one decision for every cloud use of an asset's bytes: a retrieved reference
+    and a ``reference_as_canvas`` source (decision 352) alike. It lives here, not in the Gemini
+    transport module, so provider-neutral callers never import the Gemini SDK."""
+
+    # Rebuild the frozen policy from the bundle's grants so the one shared decision
+    # function (``may_send_to_cloud``) judges it; an omitted grant stays denied.
+    policy = RightsPolicy(
+        policy_id=rights.policy_id,
+        version_id=rights.version_id,
+        permissions=dict.fromkeys(rights.granted_actions, RightsDecision.GRANTED),
+        expires_at=rights.expires_at,
+        cloud_retention_allowed=rights.cloud_retention_allowed,
+    )
+    if RightsAction.SEND_TO_CLOUD not in rights.granted_actions:
+        return "cloud_rights_not_granted"
+    # Transfer alone is not model-input use: the same right local generation requires.
+    # ``CREATE_DERIVATIVE`` is not part of the approved set (decision 240a).
+    if RightsAction.USE_AS_EDITOR_INPUT not in rights.granted_actions:
+        return "model_input_rights_not_granted"
+    if not may_send_to_cloud(policy, require_retention=require_retention):
+        return "cloud_retention_not_granted"
+    # ``AutoBundleRights`` only holds timezone-aware expiries (it refuses a naive one).
+    if rights.expires_at is not None and rights.expires_at <= horizon:
+        return "rights_expiring"
+    return None
+
+
 def derive_auto_projections(
     keywords: Sequence[AutoKeywordResolution],
 ) -> tuple[tuple[AutoProjectionEntry, ...], tuple[AutoProjectionEntry, ...]]:

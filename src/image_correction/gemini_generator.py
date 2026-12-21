@@ -81,10 +81,9 @@ from image_correction.gemini_models import (
 )
 from image_correction.generation_registry import GeminiGeneratorSettings
 from image_correction.image_headers import read_encoded_image_header
-from image_correction.knowledge_auto_bundles import AutoBundleRights, may_send_to_cloud
+from image_correction.knowledge_auto_bundles import AutoBundleRights, cloud_rights_withhold_reason
 from image_correction.reference_dispatch import observe_generation_dispatch
 from image_correction.reference_prompt_compiler import prompt_image_indexes
-from image_correction.references import RightsAction, RightsDecision, RightsPolicy
 from image_correction.resources import wait_non_abandonable_task
 from image_correction.secrets import SecretLoader, SecretLoadError
 from image_correction.wait_limits import bounded_offset, bounded_wait
@@ -146,36 +145,6 @@ class GeminiGeneratorError(RuntimeError):
     ) -> None:
         super().__init__(reason)
         self.reason, self.status, self.record = reason, status, record
-
-
-def cloud_rights_withhold_reason(
-    rights: AutoBundleRights, *, require_retention: bool, horizon: datetime
-) -> str | None:
-    """Why a knowledge asset with these frozen rights may not leave for a cloud destination, or
-    ``None``. The one decision for every cloud use of an asset's bytes: a retrieved reference
-    and a ``reference_as_canvas`` source (decision 352) alike."""
-
-    # Rebuild the frozen policy from the bundle's grants so the one shared decision
-    # function (``may_send_to_cloud``) judges it; an omitted grant stays denied.
-    policy = RightsPolicy(
-        policy_id=rights.policy_id,
-        version_id=rights.version_id,
-        permissions=dict.fromkeys(rights.granted_actions, RightsDecision.GRANTED),
-        expires_at=rights.expires_at,
-        cloud_retention_allowed=rights.cloud_retention_allowed,
-    )
-    if RightsAction.SEND_TO_CLOUD not in rights.granted_actions:
-        return "cloud_rights_not_granted"
-    # Transfer alone is not model-input use: the same right local generation requires.
-    # ``CREATE_DERIVATIVE`` is not part of the approved set (decision 240a).
-    if RightsAction.USE_AS_EDITOR_INPUT not in rights.granted_actions:
-        return "model_input_rights_not_granted"
-    if not may_send_to_cloud(policy, require_retention=require_retention):
-        return "cloud_retention_not_granted"
-    # ``AutoBundleRights`` only holds timezone-aware expiries (it refuses a naive one).
-    if rights.expires_at is not None and rights.expires_at <= horizon:
-        return "rights_expiring"
-    return None
 
 
 @dataclass(frozen=True, slots=True)

@@ -726,18 +726,23 @@ def test_render_all_requires_every_declared_service_document(project_tmp, monkey
     )
     spec = SimpleNamespace(
         flows={"unit": selected},
+        documents={"svc": SimpleNamespace(service_kind="vlm")},
         stages=(
             flow.StageRow(
                 "unit-stage", "on", "unit obligation", (flow.StageCheck("cfg", "enabled", True),)
             ),
         ),
     )
-    # Labelled renderer doubles isolate a missing declared service document.
+    # Labelled renderer doubles isolate a missing declared service document. The flow has no
+    # knowledge consumer, so the knowledge-reader binding of decision 925 selects nothing.
     monkeypatch.setattr(
         flow, "RenderContext", lambda *_args: SimpleNamespace(built={"cfg": {"enabled": True}})
     )
-    monkeypatch.setattr(flow, "render_services", lambda *_args: [{"status": "not_run"}])
-    monkeypatch.setattr(flow, "render_flow", lambda *_args: {"status": "rendered"})
+    monkeypatch.setattr(flow, "_build_flow_runtime", lambda *_args: {"enabled": True})
+    monkeypatch.setattr(flow, "_selected_knowledge_profiles", lambda *_args: {})
+    monkeypatch.setattr(flow, "_knowledge_listener_apis", lambda *_args: ({}, {}))
+    monkeypatch.setattr(flow, "render_services", lambda *_args, **_kwargs: [{"status": "not_run"}])
+    monkeypatch.setattr(flow, "render_flow", lambda *_args, **_kwargs: {"status": "rendered"})
     monkeypatch.setattr(flow, "check_references", lambda *_args: {})
     monkeypatch.setattr(flow, "unmeasured_report", lambda *_args: {})
     report = flow.render_all(

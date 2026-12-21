@@ -75,6 +75,13 @@ def _compose(base: str, overlays: list[str]) -> dict[str, Any]:
             for part in parents:
                 target = target[part]
             target[leaf] = value
+        # Decision 925: the renderer binds the local judge's reader identity from the selected
+        # consumer (vast_flow_profile._bind_knowledge_reader, covered in test_vast_flow_profile).
+        # The committed stack must still leave it unbound; a labelled stand-in completes it here.
+        index = document["knowledge"]["index"]
+        assert index["transfer_reader"]["mode"] == "judge"
+        assert "verification_reader_model_id" not in index
+        index["verification_reader_model_id"] = "fixture-l40s-reader"
     return document
 
 

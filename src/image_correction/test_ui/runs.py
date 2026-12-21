@@ -25,7 +25,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Protocol
 
-from image_correction.deliverable_label import LABEL_PASSED
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.test_ui.display import stage_images
 from image_correction.test_ui.documents import encode_document, has_lone_surrogate, read_document
@@ -38,7 +37,7 @@ from image_correction.test_ui.ids import (
 from image_correction.test_ui.outcome import (
     clean_reason_codes,
     clean_token,
-    stage_outcome,
+    stage_passed,
     stored_label,
     with_outcome,
 )
@@ -533,7 +532,7 @@ class RunManager:
     ) -> None:
         generated = await self._stage(record, "generation", self._generate(profile, record, prompt))
         if (
-            stage_outcome(record.stages[-1]) != LABEL_PASSED
+            not stage_passed(record.stages[-1])
             or generated.final_path is None
             or generated.final_sha256 is None
         ):
@@ -645,9 +644,7 @@ class RunManager:
                 # An image counts as a pass only when the stage's own outcome is ``passed``
                 # (a contradictory label and flag read ``unknown`` and flag no image).
                 stage_view.update(
-                    self._case_view(
-                        stage_run, str(stage.get("kind")), stage_outcome(stage) == "passed"
-                    )
+                    self._case_view(stage_run, str(stage.get("kind")), stage_passed(stage))
                 )
             stages.append(stage_view)
         return with_outcome({**document, "stages": stages})

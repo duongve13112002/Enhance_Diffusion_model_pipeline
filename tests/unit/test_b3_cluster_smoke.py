@@ -901,6 +901,7 @@ def test_qwen_startup_diagnoses_typed_lease_failure_without_child_output(
         startup_timeout_seconds=1.0,
         shutdown_timeout_seconds=1.0,
         command=lambda: ["labelled-no-spawn"],
+        measurement_artifacts=None,
     )
     supervisor = QwenServerSupervisor(ProjectPaths(tmp_path), config)
     monkeypatch.setattr(supervisor, "_require_available_port", lambda: None)
@@ -951,6 +952,7 @@ def test_qwen_unknown_readiness_failure_never_claims_a_deadline_expired(
         base_url="http://127.0.0.1:18080/v1",
         model_alias="labelled-double",
         command=lambda: ["labelled-no-spawn"],
+        measurement_artifacts=None,
     )
 
     def refuse(*args):
@@ -3098,6 +3100,7 @@ def test_descendant_failure_survives_gateway_catch_and_thread(
         startup_timeout_seconds=1.0,
         shutdown_timeout_seconds=1.0,
         command=lambda: ["labelled-child"],
+        measurement_artifacts=None,
     )
     children = []
 
@@ -3185,6 +3188,7 @@ def test_descendant_startup_refusal_keeps_phase_and_cleanup(
         startup_timeout_seconds=1.0,
         shutdown_timeout_seconds=1.0,
         command=lambda: ["labelled-no-spawn"],
+        measurement_artifacts=None,
     )
 
     def refuse(*args, **kwargs):

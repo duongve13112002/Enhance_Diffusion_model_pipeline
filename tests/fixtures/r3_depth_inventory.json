@@ -2415,7 +2415,7 @@
   },
   {
     "file": "model_artifacts.py",
-    "function": "_verify_directory",
+    "function": "_read_marker_data",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(marker_bytes, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique_manifest_fields)",

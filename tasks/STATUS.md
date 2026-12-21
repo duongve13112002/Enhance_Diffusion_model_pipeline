@@ -29,6 +29,8 @@ Q110 A approved the [isolated DINO design](R3_L40S_READINESS.md#isolated-dino-me
 
 ## PM decisions pending user review
 
+- Dec 21, CI repair: `model_artifacts` again upgrades a model marker written before `weights_variant` existed, only for the same manifest and after every file is hashed again (the documented R3_REQUAL_DIAG recovery that afc77d60 had dropped). Alternative: retire that recovery and its test.
+
 - **PM decision pending user review** Keep 439 and G1–G4 live execution paused pending matching current inputs and order. Historical documents disagree about order. Continue offline checks. Keep separate paid or GPU cohorts, including 446, pc_r2, Gemini 480/536, comparisons 799/986, laptop two-call 463/464, index re-embedding and stale proof refresh, outside the current offline work.
 - **PM decision pending user review** Retain current L40S reference policy pending a qualified reader. The [in-memory catalogue contrast](R3_L40S_READINESS.md#reference-admission-experiment-dec-21) identifies a possible combined route. No change to merged mode or evidence requirements.
 - Preserve [earlier dispositions and budget decisions](archive/STATUS-before-1041.md#pm-decisions-pending-user-review), including old previous-job resolutions, c13le removal and OCR limits. Existing hard thresholds stand. The optional external enhancer API remains future work (1039).

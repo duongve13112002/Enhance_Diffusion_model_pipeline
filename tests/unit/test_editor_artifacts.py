@@ -403,7 +403,8 @@ def test_atomic_promotion_failure_restores_previous_destination(
     _patch_manifest(monkeypatch, manifest)
     destination = root / SDXL_INPAINT_MODEL_SNAPSHOT_PATH
     destination.mkdir(parents=True)
-    original_replace = os.replace
+    # Promotion is a directory rename that cannot overwrite a nonempty destination.
+    original_rename = os.rename
     failed = False
 
     def fail_promotion(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
@@ -413,9 +414,9 @@ def test_atomic_promotion_failure_restores_previous_destination(
         if not failed and source_path.is_dir() and source_path.name.endswith(".part"):
             failed = True
             raise OSError("simulated atomic promotion failure")
-        original_replace(source_path, target_path)
+        original_rename(source_path, target_path)
 
-    monkeypatch.setattr(model_artifacts.os, "replace", fail_promotion)
+    monkeypatch.setattr(model_artifacts.os, "rename", fail_promotion)
 
     with pytest.raises(ArtifactBootstrapError, match="failed"):
         bootstrap_sdxl_inpaint_snapshot(

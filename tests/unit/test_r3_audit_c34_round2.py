@@ -147,7 +147,7 @@ def test_managed_qwen_cannot_supply_an_implicit_replica_strategy(project_tmp, mo
     monkeypatch.setattr(
         service,
         "_managed_qwen_base_config",
-        lambda _resolved: make_qwen_server_config(
+        lambda _resolved, *, measurement_artifacts: make_qwen_server_config(
             executable_path=project_tmp / "unit.exe",
             model_path=project_tmp / "unit.gguf",
             mmproj_path=project_tmp / "unit-projector.gguf",
