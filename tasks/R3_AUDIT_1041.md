@@ -23,6 +23,16 @@ At 878b5540, `git ls-tree -r --name-only` lists 520 files under src, 143 scripts
 | Escalation policy | Requirements 236, 240, 243 and decisions 1011, 1015 and 1025 | Document inspection | Earlier escalation rows are explicitly historical. Legacy mirrors must agree with the selected role. | No authority to substitute another model |
 | Evidence retrieval | Supervised host runner and separate remote teardown | Source trace | The planned three completed cohorts alone require at least 369 JSON files. See [evidence volume](R3_L40S_READINESS.md#evidence-volume). | Open |
 
+## What failed in the last live evaluation
+
+The [30-case run](../docs/note/R3-flux-ref-laptop.md#laptop-outcomes-at-ee10dc31-dec-20-2026) failed the end-to-end gate. No case passed every required stage. This does not measure a 100% rendering failure rate.
+
+- **Before diffusion.** Seventeen of 18 submitted edits stopped before FLUX. Two failed size checks, four stopped at planning or binding, five at scope or attribute checks, three at placement and three at segmentation. In R07 the system treated visible wheels as a violation of an instruction to keep them. The records do not isolate planner, segmentation model and orchestration contributions for every stop.
+- **Rendering.** All 16 executed generations received the original prompt. G01 has four eggs where five were requested. The paired ImageGen output has five. Sampling and geometry differed. One successful edit stage in X04 cannot establish general editing quality.
+- **Verification.** G05 contains the requested two coffees and one cake despite an uncertain verdict. A missing verification remains distinct from a visibly wrong result.
+
+[1040](R3_DISPATCH_PLAN.md) addressed upstream causes on CPU. Its effect on these live rates remains unmeasured. Keep the baseline frozen and track dispatch, visible fidelity and verified completion separately.
+
 ## Product findings
 
 | ID | Priority | Trigger and evidence | Disposition |

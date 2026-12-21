@@ -39,19 +39,19 @@ The full L40S host list estimates 456 minutes with the configured parallel fetch
 
 The 691 profile stops admitting rows after 3,600 seconds. Its last admitted row can run past that point. The absolute host deadline must cover that row and cleanup. Two such windows could need 120 minutes before downloads, acquisition checks, 926 or store receipts. Do not promise all arms will fit. Protect the three R-261 flows and finish reserve. No cut has been taken.
 
-### Isolated DINO measurement proposal (924, 926)
+### Isolated DINO measurement (924, 926)
 
 The three scheduled DINO consumers are generation, generate-edit and follow-ups. Replaying all three in a separate diagnostic would add an estimated 90 minutes. The two other DINO sets were cut by 505. No replay or new case has been scheduled.
 
 - Keep all ordinary admission checks intact. Bind the one diagnostic to the original session, actual card, explicit selected inputs and verified model and service proofs. Reject a changed roster or a non-memory failure. Check the real host lease and keep the normal physical and watchdog limits.
 - Record actual DINO activity, time coverage for samples, per-member memory evidence where available, the device peak, release of owned processes and return to idle. An absent sample or a missing release receipt cannot size a new budget. The observed device peak alone cannot justify individual component limits.
-- Keep diagnostic outputs separate from the quality gate. Before execution, agree the bounded workload within the one-rental limit. Never reduce declared reserves to make the test start.
+- Keep diagnostic outputs separate from the quality gate. Verify the available time within the original rental limit before admission. Never reduce declared reserves to make the test start.
 
-**PM proposal for user review, no approval to execute.** Limit the one 926 measurement to the already registered generation jobs `gen-idn-01`, `gen-idn-02`, `gen-idn-03` in that order. Stop on the first complete DINO measurement with verified release or after 30 minutes including cleanup, whichever comes first. The cap is the existing generation step estimate, subject to the earlier rental cutoff. No retry even on failure. Each case needs the ordinary trusted reference path. The identity prompts may yield no usable reference. In that case report inconclusive. A follow-up edit alone gives no proof of DINO work.
+**Design approved under 1042, no approval to execute.** Limit the one 926 measurement to the already registered generation jobs `gen-idn-01`, `gen-idn-02`, `gen-idn-03` in that order. Stop on the first complete DINO measurement with verified release or after 30 minutes including cleanup, whichever comes first. The cap is the existing generation step estimate, subject to the earlier rental cutoff. No retry even on failure. Each case needs the ordinary trusted reference path. The identity prompts may yield no usable reference. In that case report inconclusive. A follow-up edit alone gives no proof of DINO work.
 
 Keep ordinary admission unchanged. The sole exception would be the verified time-shared idle-reserve overflow. Bind a one-use record to the approved subset, original host and controller, epoch, boot, GPU and verified profile. Missing identity, lost state or another admission failure stops launch. Retain the host lease and physical limits. Require measured DINO status and matching service digest for an actual reference, timed device samples, allocator high-water evidence and confirmed return to idle. Exclude these outputs from ordinary quality reports. Review evidence before changing any memory limit. No estimate proves the reference count or geometry of other workloads.
 
-This scope does not authorize cuts. Preserve primary work and teardown. Skip the diagnostic if its maximum cannot fit. Any changes to the schedule or actual spend remain separate from design approval.
+The uncut estimate leaves four minutes. Adding the diagnostic at its cap would require 456 + 30 + 20 = 506 minutes, 26 over the approved limit before other unpriced work. Preserve primary work and teardown. Skip the diagnostic if its maximum cannot fit. Approval does not authorize cuts, schedule changes, rental or spending.
 
 ## Remaining offline dependencies
 
