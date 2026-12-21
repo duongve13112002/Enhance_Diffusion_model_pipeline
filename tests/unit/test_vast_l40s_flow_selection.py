@@ -34,6 +34,7 @@ PROOF_FILES = {
     "requal-flux-images-edit": "flux-images-edit/images-edit-capability.json",
     "plan-qwen-live": "qwen-base/qwen21-qualification.json",
     "plan-qwen-service": "qwen-service/qwen21-service-concurrency.json",
+    "plan-qwen-http": "qwen-http/qwen21-http-qualification.json",
     "requal-qwen-images-edit": "qwen-images-edit/images-edit-capability.json",
     "plan-sdxl-manifest": "sdxl-smoke-request.json",
     "plan-sdxl-live": "sdxl-base/sdxl-editor-qualification.json",
@@ -206,6 +207,29 @@ def test_absent_edit_plan_keeps_unrelated_main_flows_eligible(project: Path) -> 
     assert rows["flow-profiles-followups"].reason == "exit_code_2"
 
 
+@pytest.mark.parametrize("producer_failed", [False, True])
+def test_qwen_http_failure_or_absent_report_only_blocks_its_own_arm(
+    project: Path, producer_failed: bool
+) -> None:
+    producer = "plan-qwen-http"
+    rows = _run_offline_plan(
+        project,
+        failed_steps=frozenset({producer}) if producer_failed else frozenset(),
+        absent_reports=frozenset({producer}),
+    )
+    if producer_failed:
+        assert rows["requal-qwen-images-edit"].reason == "dependency_plan-qwen-http_not_passed"
+        assert rows["flow-profiles-edit-qwen"].reason == (
+            "dependency_requal-qwen-images-edit_not_passed"
+        )
+    else:
+        assert rows["flow-profiles-edit-qwen"].reason == "exit_code_2"
+    assert rows["compare-qwen-image-edit"].outcome == "not_run"
+    assert rows["flow-generation"].outcome == rows["flow-edit"].outcome == "passed"
+    assert rows["compare-sdxl-edit"].outcome == "passed"
+    assert rows["compare-flux-reference-count"].outcome == "passed"
+
+
 def test_failed_transfer_does_not_authorize_preexisting_edit_inputs(project: Path) -> None:
     spec = vast_flow_profile.load_spec(project)
     assert (project / spec.flows["edit"].plan).is_file()
@@ -324,6 +348,7 @@ def test_count_stage_refuses_missing_or_open_cloud_policy(policy: dict[str, bool
                 "plan-flux-service",
                 "requal-flux-images-edit",
                 "plan-qwen-live",
+                "plan-qwen-http",
                 "plan-sdxl-service",
                 "flow-profiles-count-verify",
                 "flow-profiles-edit",
@@ -331,7 +356,9 @@ def test_count_stage_refuses_missing_or_open_cloud_policy(policy: dict[str, bool
             )
         )
     ),
-    cut=st.integers(min_value=0, max_value=13),
+    cut=st.integers(
+        min_value=0, max_value=len(vast_host.load_host_profile(HOST_PROFILE).session.cut_order)
+    ),
 )
 def test_main_gate_dependency_closure_matches_its_evidence(lost: set[str], cut: int) -> None:
     profile = vast_host.load_host_profile(HOST_PROFILE)
@@ -354,21 +381,23 @@ def test_main_gate_dependency_closure_matches_its_evidence(lost: set[str], cut: 
         assert lost.intersection(closure[step_id]) == lost.intersection(expected)
 
 
-def test_render_estimate_and_timeout_are_validated_profile_values() -> None:
+@pytest.mark.parametrize("step_id", ["flow-profiles", "plan-qwen-http"])
+def test_render_estimate_and_timeout_are_validated_profile_values(step_id: str) -> None:
     raw = json.loads(HOST_PROFILE.read_bytes())
     original = vast_host.parse_host_profile(raw)
-    renderer = next(row for row in raw["steps"] if row["id"] == "flow-profiles")
-    renderer.update(minutes=2, timeout_minutes=11)
+    row = next(row for row in raw["steps"] if row["id"] == step_id)
+    timeout_override = row["timeout_minutes"] + 1
+    row.update(minutes=row["minutes"] + 1, timeout_minutes=timeout_override)
     changed = vast_host.parse_host_profile(raw)
-    step = next(row for row in changed.steps if row.step_id == "flow-profiles")
-    assert step.timeout_minutes == 11
+    step = next(step for step in changed.steps if step.step_id == step_id)
+    assert step.timeout_minutes == timeout_override
     assert vast_host.total_minutes(changed.steps, fetch_jobs=changed.fetch_jobs) == (
         vast_host.total_minutes(original.steps, fetch_jobs=original.fetch_jobs) + 1
     )
-    renderer["timeout_minutes"] = 1
+    row["timeout_minutes"] = 1
     with pytest.raises(vast_host.VastHostError, match="timeout_minutes"):
         vast_host.parse_host_profile(raw)
-    renderer.update(minutes=0, timeout_minutes=11)
+    row.update(minutes=0, timeout_minutes=timeout_override)
     with pytest.raises(vast_host.VastHostError, match="minutes"):
         vast_host.parse_host_profile(raw)
 

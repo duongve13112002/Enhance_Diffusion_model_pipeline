@@ -3117,7 +3117,8 @@
     ["protocol-bound","Closed audit call stage identifier, same wire length as AuditCallRecord."],
     ["protocol-bound","Frozen validated audit evidence, forbidden extra fields and redacted validation errors."],
     ["protocol-bound","The holder receipt and launch protocol require a positive PID of at most nine ASCII digits."],
-    ["safety-bound","A watcher must not accept a launch cap above the configured host VRAM budget. The budget itself remains configurable."]
+    ["safety-bound","A watcher must not accept a launch cap above the configured host VRAM budget. The budget itself remains configurable."],
+    ["protocol-bound","The Qwen HTTP qualification reader uses the same bounded capability report wire format as the producer."]
   ],
   "slices": [
     {"id": "4B-existing-01", "cluster": "C13", "rows": [
@@ -4087,6 +4088,7 @@
       ["image_correction/test_ui/settings.py::UiSettings::port::65535",1,163,null,"c04a7681716902058e72d832a3bee3eed09ac65ea4b7a1aa7d6f82bdf537790f","unchanged",1115],
       ["image_correction/vast_host.py::_fraction::number::maximum=1.0",1,299,null,"83d14dfa03398ac43ea7ada27477bb8ff99fa90b2bda1330cc5d5224572aac92","unchanged",1243],
       ["image_correction/vast_host.py::_manifest_files::data::max_bytes=MAX_MANIFEST_BYTES",1,1218,null,"04d2ae2df312e501f2c538f733c21f733ad9410d98116c20d5d311c0e106b975","unchanged",1251],
+      ["image_correction/vast_flow_profile.py::bind_evidence::raw::max_bytes=MAX_CAPABILITY_EVIDENCE_BYTES",1,1253,null,"2340bea5984b133763218542a8bc19860c0837926e48215bff61038e0e1815f6","unchanged",3118],
       ["image_correction/vast_host.py::_cmd_holder_state::pid::maximum=999999999",1,3164,null,"726158e88f95c76e4acd51288733b06c50b8956fadf991ff5a17b0d2123ac72f","unchanged",3116],
       ["image_correction/vast_host.py::_cmd_watch::cap::maximum=profile.vram.budget_bytes",1,3198,null,"4777c4903ab7eac18ffc6c5ff78db8600c846d0fc47218449427188a875ece5c","unchanged",3117],
       ["image_correction/vast_host.py::load_host_profile::-::max_bytes=MAX_PROFILE_BYTES",1,1159,null,"3c362d8bbe3505a897da6dba47fdf7311beff1f4dd1b2e33d0e71ec4818d4f68","unchanged",906],

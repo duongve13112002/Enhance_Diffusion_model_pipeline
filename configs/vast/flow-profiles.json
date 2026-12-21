@@ -63,7 +63,7 @@
       {"id": "qwen-service-capability", "path_key": "editor.local_services.qwen-image.service.capability_evidence_path", "report": "qwen-base/qwen21-qualification.json"},
       {"id": "qwen-service-concurrency", "path_key": "editor.local_services.qwen-image.service.concurrency_evidence_path", "report": "qwen-service/qwen21-service-concurrency.json"},
       {"id": "qwen-images-edit-route", "path_key": "editor.openai_images_routes.qwen-image-images-edit.capability_evidence_path", "report": "qwen-images-edit/images-edit-capability.json"},
-      {"id": "qwen-http", "path_key": "editor.services.qwen-image.http_evidence_path", "report": null}
+      {"id": "qwen-http", "path_key": "editor.services.qwen-image.http_evidence_path", "report": "qwen-http/qwen21-http-qualification.json"}
     ],
     "sdxl": [
       {"id": "sdxl-local-capability", "path_key": "editor.local.service.capability_evidence_path", "report": "sdxl-base/sdxl-editor-qualification.json"},

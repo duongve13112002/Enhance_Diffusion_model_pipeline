@@ -25,7 +25,7 @@ from typing import Any
 
 import pytest
 import yaml
-from hypothesis import given
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from image_correction import vast_flow_profile as vfp
@@ -932,6 +932,296 @@ def test_unbound_evidence_rows_are_listed_not_hidden(project: Path) -> None:
     expected = [r.row_id for r in spec.evidence["flux"] if r.report is None]
     assert report["flows"][0]["unbound_evidence"] == expected
     assert expected, "the spec must keep stating which rows have no producing step"
+
+
+@pytest.mark.parametrize("arm", [False, True])
+def test_qwen_http_uses_the_current_report_and_hashed_output_setting(
+    project: Path, arm: bool
+) -> None:
+    from image_correction.config import load_runtime_settings
+
+    raw = copy.deepcopy(RAW_SPEC)
+    relative = "alternate-http/qwen21-http-qualification.json"
+    next(row for row in raw["evidence"]["qwen"] if row["id"] == "qwen-http")["report"] = relative
+    spec = _spec(raw)
+    _reports(project, spec, skip=relative)
+    historical = project / "runs/vast/earlier" / relative
+    historical.parent.mkdir(parents=True)
+    historical.write_bytes(b"old synthetic report")
+    ctx = vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {})
+    selected = spec.arms["qwen-image-10"] if arm else None
+    result = vfp.render_flow(ctx, "edit-qwen", arm=selected)
+    assert result["status"] == "not_run" and result["missing_evidence"] == ["qwen-http"]
+    config_path = (
+        project / "configs/evaluation/vast-arm-qwen-image-10.local.yaml"
+        if arm
+        else project / spec.documents["edit-qwen-config"].output
+    )
+    assert not config_path.exists()
+    digests = _reports(project, spec)
+    result = vfp.render_flow(ctx, "edit-qwen", arm=selected)
+    assert result["status"] == "rendered"
+    runtime = load_runtime_settings(config_path, project)
+    route = runtime.settings.editor.services["qwen-image"]
+    assert route.http_qualification is not None
+    assert route.http_qualification.output_directory == f"./{RUN_DIR}/alternate-http"
+    assert route.http_evidence_path == f"./{RUN_DIR}/{relative}"
+    assert route.http_evidence_sha256 == digests[relative]
+    assert runtime.component_paths["editor_route:qwen-image:http_output"] == (
+        project / RUN_DIR / "alternate-http"
+    )
+
+
+def test_qwen_http_renderer_refuses_a_hardlinked_historical_report(project: Path) -> None:
+    spec = _spec()
+    row = next(row for row in spec.evidence["qwen"] if row.row_id == "qwen-http")
+    assert row.report is not None
+    _reports(project, spec, skip=row.report)
+    historical = project / "runs/vast/earlier" / row.report
+    historical.parent.mkdir(parents=True)
+    historical.write_bytes(b"historical proof")
+    current = project / RUN_DIR / row.report
+    current.parent.mkdir(parents=True)
+    os.link(historical, current)
+    ctx = vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {})
+    with pytest.raises(FlowProfileError, match="same-rental report is invalid"):
+        vfp.render_flow(ctx, "edit-qwen")
+    assert not (project / spec.documents["edit-qwen-config"].output).exists()
+
+
+@pytest.mark.parametrize("problem", ["foreign-route", "duplicate", "undeclared", "wrong-name"])
+def test_qwen_http_renderer_refuses_a_report_slot_that_differs_from_the_selected_route(
+    project: Path, problem: str
+) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    rows = raw["evidence"]["qwen"]
+    row = next(row for row in rows if row["id"] == "qwen-http")
+    if problem == "foreign-route":
+        row["path_key"] = "editor.services.flux2-klein.http_evidence_path"
+    elif problem == "duplicate":
+        rows.append({**row, "id": "qwen-http-other"})
+    elif problem == "undeclared":
+        rows.remove(row)
+    else:
+        row["report"] = "qwen-http/foreign.json"
+    spec = _spec(raw)
+    _reports(project, spec)
+    ctx = vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {})
+    with pytest.raises(FlowProfileError, match=r"same-rental report|protocol file"):
+        vfp.render_flow(ctx, "edit-qwen")
+    assert not (project / spec.documents["edit-qwen-config"].output).exists()
+
+
+@pytest.mark.parametrize("scope", ["flow", "inherited-arm", "arm-evidence", "arm-service"])
+@pytest.mark.parametrize("evidence", [[], ["flux"]], ids=["empty", "replaced"])
+def test_selected_qwen_reference_editor_requires_current_http_evidence(
+    project: Path, scope: str, evidence: list[str]
+) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    flow = raw["flows"]["edit-qwen"]
+    arm = raw["arms"]["qwen-image-10"]
+    if scope == "arm-evidence":
+        arm["evidence"] = evidence
+    else:
+        flow["evidence"] = evidence
+    if scope == "arm-service":
+        arm["services"] = flow["services"]
+        flow["services"] = ["embedding", "knowledge", "flux"]
+    spec = _spec(raw)
+    _reports(project, spec, skip="qwen-http/qwen21-http-qualification.json")
+    selected = spec.arms["qwen-image-10"] if scope != "flow" else None
+    ctx = vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {})
+    with pytest.raises(FlowProfileError, match="no unique same-rental report"):
+        vfp.render_flow(ctx, "edit-qwen", arm=selected)
+    config_path = (
+        "configs/evaluation/vast-arm-qwen-image-10.local.yaml"
+        if selected
+        else spec.documents["edit-qwen-config"].output
+    )
+    assert not (project / config_path).exists()
+
+
+@pytest.mark.parametrize("scope", ["flow", "arm-evidence", "arm-service"])
+def test_qwen_http_proof_cannot_be_bound_to_an_unselected_editor(project: Path, scope: str) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    flow_id, arm_id = "edit", None
+    if scope == "arm-evidence":
+        arm_id = "flux-ref-1"
+        raw["arms"]["flux-ref-1"]["evidence"] = ["flux", "qwen"]
+    elif scope == "arm-service":
+        flow_id, arm_id = "edit-qwen", "qwen-image-10"
+        raw["arms"][arm_id]["services"] = raw["flows"]["edit"]["services"]
+    else:
+        raw["flows"]["edit"]["evidence"] = ["flux", "qwen"]
+    spec = _spec(raw)
+    _reports(project, spec)
+    ctx = vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {})
+    with pytest.raises(FlowProfileError, match="requires one selected managed Qwen route"):
+        vfp.render_flow(ctx, flow_id, arm=spec.arms[arm_id] if arm_id else None)
+
+
+@pytest.mark.parametrize("arm", [False, True])
+def test_unselected_qwen_reference_listener_does_not_compel_http_evidence(
+    project: Path, arm: bool
+) -> None:
+    spec = _spec()
+    _reports(project, spec, skip="qwen-http/qwen21-http-qualification.json")
+    ctx = vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {})
+    result = vfp.render_flow(ctx, "edit", arm=spec.arms["flux-ref-1"] if arm else None)
+    assert result["status"] == "rendered"
+
+
+def test_selected_qwen_listener_without_references_does_not_need_an_http_row(project: Path) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    # Keep the selected Qwen base, service and Images Edit rows. This test-only profile
+    # disables references on both halves of the managed route.
+    raw["evidence"]["qwen"] = [row for row in raw["evidence"]["qwen"] if row["id"] != "qwen-http"]
+    base_path = project / BASE_CONFIG
+    base = yaml.safe_load(base_path.read_text(encoding="utf-8"))
+    base["editor"]["local_services"]["qwen-image"].update(
+        reference_evaluation_enabled=False,
+        reference_hard_limit=0,
+        reference_soft_limit=0,
+        max_total_reference_pixels=1,
+    )
+    base["editor"]["services"]["qwen-image"]["reference_evaluation_enabled"] = False
+    base["editor"]["openai_images_routes"]["qwen-image-images-edit"]["max_reference_images"] = 0
+    base_path.write_text(yaml.safe_dump(base, sort_keys=False), encoding="utf-8")
+    spec = _spec(raw)
+    _reports(project, spec, skip="qwen-http/qwen21-http-qualification.json")
+    ctx = vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {})
+    assert vfp.render_flow(ctx, "edit-qwen")["status"] == "rendered"
+
+
+@pytest.mark.parametrize("arm", [False, True])
+@pytest.mark.parametrize("missing", ["qwen-service-capability", "qwen-service-concurrency"])
+@pytest.mark.parametrize("problem", ["omitted", "null", "duplicate"])
+def test_selected_qwen_http_proof_requires_its_current_base_and_service_rows(
+    project: Path, arm: bool, missing: str, problem: str
+) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    row = next(row for row in raw["evidence"]["qwen"] if row["id"] == missing)
+    if problem == "omitted":
+        raw["evidence"]["qwen"].remove(row)
+    elif problem == "null":
+        row["report"] = None
+    else:
+        raw["evidence"]["qwen"].append({**row, "id": f"{missing}-duplicate"})
+    spec = _spec(raw)
+    _reports(project, spec)
+    ctx = vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {})
+    with pytest.raises(FlowProfileError, match="no unique same-rental report"):
+        vfp.render_flow(ctx, "edit-qwen", arm=spec.arms["qwen-image-10"] if arm else None)
+
+
+@pytest.mark.parametrize("missing", ["qwen-service-capability", "qwen-service-concurrency"])
+def test_selected_qwen_arm_binds_renamed_group_and_skips_missing_prerequisite(
+    project: Path, missing: str
+) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["evidence"]["renamed-group"] = raw["evidence"]["qwen"]
+    raw["arms"]["qwen-image-10"]["evidence"] = ["renamed-group"]
+    spec = _spec(raw)
+    row = next(row for row in spec.evidence["renamed-group"] if row.row_id == missing)
+    _reports(project, spec, skip=row.report)
+    ctx = vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {})
+    selected = spec.arms["qwen-image-10"]
+    result = vfp.render_flow(ctx, "edit-qwen", arm=selected)
+    assert result["status"] == "not_run" and result["missing_evidence"] == [missing]
+    _reports(project, spec)
+    assert vfp.render_flow(ctx, "edit-qwen", arm=selected)["status"] == "rendered"
+
+
+@settings(
+    max_examples=16, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+@given(
+    arm=st.booleans(),
+    group=st.text(alphabet="abc", min_size=1, max_size=8),
+    selected_rows=st.sets(
+        st.sampled_from(
+            (
+                "qwen-service-capability",
+                "qwen-service-concurrency",
+                "qwen-http",
+                "qwen-images-edit-route",
+            )
+        )
+    ),
+)
+def test_qwen_reference_proof_cannot_be_omitted_by_evidence_selection(
+    project: Path, arm: bool, group: str, selected_rows: set[str]
+) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    name = f"selected-{group}"
+    raw["evidence"][name] = [row for row in raw["evidence"]["qwen"] if row["id"] in selected_rows]
+    if arm:
+        raw["arms"]["qwen-image-10"]["evidence"] = [name]
+    else:
+        raw["flows"]["edit-qwen"]["evidence"] = [name]
+    spec = _spec(raw)
+    ctx = vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {})
+    selected = spec.arms["qwen-image-10"] if arm else None
+    required = {"qwen-service-capability", "qwen-service-concurrency", "qwen-http"}
+    if required <= selected_rows:
+        result = vfp.render_flow(ctx, "edit-qwen", arm=selected)
+        assert result["status"] == "not_run" and required <= set(result["missing_evidence"])
+    else:
+        with pytest.raises(FlowProfileError, match="no unique same-rental report"):
+            vfp.render_flow(ctx, "edit-qwen", arm=selected)
+    config_path = (
+        "configs/evaluation/vast-arm-qwen-image-10.local.yaml"
+        if arm
+        else spec.documents["edit-qwen-config"].output
+    )
+    assert not (project / config_path).exists()
+
+
+@pytest.mark.parametrize("evidence", [[], ["qwen"]], ids=["omitted", "declared"])
+def test_selected_external_qwen_profile_cannot_receive_flow_http_authority(
+    project: Path, evidence: list[str]
+) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["services"]["qwen"]["config"] = BASE_CONFIG
+    raw["flows"]["edit-qwen"]["evidence"] = evidence
+    spec = _spec(raw)
+    _reports(project, spec)
+    ctx = vfp.RenderContext(project, spec, BASE_CONFIG, RUN_DIR, {})
+    with pytest.raises(FlowProfileError, match="requires the rendered flow's editor profile"):
+        vfp.render_flow(ctx, "edit-qwen")
+    assert not (project / spec.documents["edit-qwen-config"].output).exists()
+
+
+@given(
+    route=st.text(alphabet="xyz-", min_size=1, max_size=10),
+    rental=st.text(alphabet="abc./", min_size=1, max_size=20),
+    report=st.text(alphabet="abc./", min_size=1, max_size=20),
+)
+def test_qwen_http_output_projection_cannot_escape_the_named_rental(
+    route: str, rental: str, report: str
+) -> None:
+    original = {
+        "http_qualification": {"output_directory": "./runs/old"},
+        "http_evidence_path": "./runs/old/report.json",
+    }
+    document = {"editor": {"services": {route: original, "other": original}}}
+    row = vfp.EvidenceRow(
+        "qwen-http",
+        f"editor.services.{route}.http_evidence_path",
+        f"{report}/qwen21-http-qualification.json",
+    )
+    try:
+        configured = vfp.bind_qwen_http_output(
+            document, [row], f"runs/vast/{rental}", route_id=route
+        )
+    except FlowProfileError:
+        assert document["editor"]["services"][route] == original
+        return
+    assert configured == f"./runs/vast/{rental}/{report}"
+    assert len(configured.split("/")) == 5
+    assert all(part not in {"", ".", ".."} for part in configured.split("/")[1:])
+    assert document["editor"]["services"]["other"] is original
+    assert original["http_qualification"]["output_directory"] == "./runs/old"
 
 
 # ---------------------------------------------------------------------------------------
@@ -2485,6 +2775,7 @@ def test_the_same_rental_reports_are_produced_before_the_profiles_are_rendered()
         "flux-images-edit": "requal-flux-images-edit",
         "qwen-base": "plan-qwen-live",
         "qwen-service": "plan-qwen-service",
+        "qwen-http": "plan-qwen-http",
         "qwen-images-edit": "requal-qwen-images-edit",
         "sdxl-base": "plan-sdxl-live",
         "sdxl-service": "plan-sdxl-service",

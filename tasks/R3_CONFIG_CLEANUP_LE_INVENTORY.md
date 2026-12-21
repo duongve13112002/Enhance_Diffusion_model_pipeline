@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1091** in 129 files. Classes: protocol-bound 808, artifact-bound 137, safety-bound 146.
+Total caps: **1092** in 130 files. Classes: protocol-bound 809, artifact-bound 137, safety-bound 146.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1110,6 +1110,7 @@ Total caps: **1091** in 129 files. Classes: protocol-bound 808, artifact-bound 1
 | 1089 | `audit_receipt.py` | `AuditImageCall` | `response_artifact_relative_path` | `max_length=2048` | - | safety-bound | keep | R582 |
 | 1090 | `vast_host.py` | `_cmd_holder_state` | `pid` | `maximum=999999999` | - | protocol-bound | keep | R583 |
 | 1091 | `vast_host.py` | `_cmd_watch` | `cap` | `maximum=profile.vram.budget_bytes` | - | safety-bound | keep | R584 |
+| 1092 | `vast_flow_profile.py` | `bind_evidence` | `raw` | `max_bytes=MAX_CAPABILITY_EVIDENCE_BYTES` | - | protocol-bound | keep | R585 |
 
 ## Reasons
 
@@ -1699,6 +1700,7 @@ Total caps: **1091** in 129 files. Classes: protocol-bound 808, artifact-bound 1
 | R582 | safety-bound | 1 | Bounded relative path for the same stored response artifact as AuditCallRecord. |
 | R583 | protocol-bound | 1 | The holder receipt and launch protocol require a positive PID of at most nine ASCII digits. |
 | R584 | safety-bound | 1 | A watcher must not accept a launch cap above the configured host VRAM budget. The budget itself remains configurable. |
+| R585 | protocol-bound | 1 | The Qwen HTTP qualification reader uses the same bounded capability report wire format as the producer. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

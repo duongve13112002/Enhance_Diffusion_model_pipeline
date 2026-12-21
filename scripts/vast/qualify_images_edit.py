@@ -41,6 +41,8 @@ from image_correction.safe_artifact_io import (
 )
 from image_correction.vast_flow_profile import (
     DEFAULT_SPEC,
+    EvidenceRow,
+    bind_qwen_http_output,
     dump_document,
     load_spec,
     lookup,
@@ -181,9 +183,17 @@ def _select_route(
 
 def _bind_reports(
     root: Path, rental: Path, document: dict[str, Any], listener: str, *, needs_http: bool
-) -> None:
+) -> list[EvidenceRow]:
     require_safe_project_artifact_path(root / DEFAULT_SPEC, project_root=root, must_exist=True)
     spec = load_spec(root)
+    rows = [row for group in spec.evidence.values() for row in group]
+    if (
+        needs_http
+        and lookup(document, f"editor.local_services.{listener}.backend") == "qwen_image_2_1"
+    ):
+        bind_qwen_http_output(
+            document, rows, rental.relative_to(root).as_posix(), route_id=listener
+        )
     service = f"editor.local_services.{listener}.service"
     keys = [f"{service}.capability_evidence_path", f"{service}.concurrency_evidence_path"]
     if needs_http:
@@ -191,10 +201,10 @@ def _bind_reports(
 
     selected: dict[str, Path] = {}
     for key in keys:
-        rows = [row for group in spec.evidence.values() for row in group if row.path_key == key]
-        if len(rows) != 1 or rows[0].report is None:
+        matches = [row for row in rows if row.path_key == key]
+        if len(matches) != 1 or matches[0].report is None:
             raise RentalProofError(f"no unique same-rental report is declared for {key}")
-        report = rental / rows[0].report
+        report = rental / matches[0].report
         if report in selected.values():
             raise RentalProofError("distinct evidence slots require distinct reports")
         selected[key] = report
@@ -223,6 +233,7 @@ def _bind_reports(
             node = child
         node[leaf] = f"./{report.relative_to(root).as_posix()}"
         node[sha_key(leaf)] = hashlib.sha256(encoded).hexdigest()
+    return rows
 
 
 @contextmanager
@@ -259,6 +270,16 @@ def _staged_profile(
         )
         ref_proofs.append((path, hashlib.sha256(encoded).hexdigest()))
 
+    with _temporary_profile(root, document, prefix=".vast-images-edit-") as staged:
+        checked = load_runtime_settings(staged, root)
+        checked_name, checked_binding, _ = _select_route(checked.settings, route_id)
+        if checked_name != name or checked_binding != binding:
+            raise RentalProofError("the staged profile changed the selected Images Edit binding")
+        yield staged, output, tuple(ref_proofs)
+
+
+@contextmanager
+def _temporary_profile(root: Path, document: dict[str, Any], *, prefix: str) -> Iterator[Path]:
     directory = _owned_path(root, "configs/evaluation", "configs")
     if not directory.is_dir():
         raise RentalProofError("the evaluation profile directory does not exist")
@@ -269,17 +290,13 @@ def _staged_profile(
             encoding="utf-8",
             newline="\n",
             dir=directory,
-            prefix=".vast-images-edit-",
+            prefix=prefix,
             suffix=".local.yaml",
             delete=False,
         ) as handle:
             staged = Path(handle.name)
             handle.write(dump_document(document))
-        checked = load_runtime_settings(staged, root)
-        checked_name, checked_binding, _ = _select_route(checked.settings, route_id)
-        if checked_name != name or checked_binding != binding:
-            raise RentalProofError("the staged profile changed the selected Images Edit binding")
-        yield staged, output, tuple(ref_proofs)
+        yield staged
     finally:
         if staged is not None:
             staged.unlink(missing_ok=True)

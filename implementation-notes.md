@@ -12,6 +12,8 @@ Decision 835 adds a measurement-only Qwen4 arm. Both shards, projector and nativ
 
 [Registered transfer](docs/note/N079-vast-gpu-host.md#transfer-and-credentials) uses a reviewed pair separate from smoke inputs. The final manifest commits publication. Only matching approval and host evidence exempt this inbound pair from controller pull. Authority, the original deadline and evidence limits stay unchanged.
 
+The selected Qwen reference editor determines whether a current HTTP proof is mandatory. Removing an evidence group cannot remove that obligation. Private qualification writes preserve the logical output path that participates in the digest. [Schedule impact](tasks/R3_L40S_READINESS.md#schedule-sensitivity) is an unmeasured 20 minutes, leaving four spare before additional work.
+
 Decision 925 separates an index reader identity from permission to run it. Bind the active client to the selected service before accepting its policy. The [verification-only profile](docs/note/R3-vast-round-plan.md#11-store-transfer-reader-decision-649) cannot create receipts.
 
 ## Eligible diffusion dispatch (1040, R-206, R-242, R-247, R-260, R-261)

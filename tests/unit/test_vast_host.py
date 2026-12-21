@@ -19,6 +19,7 @@ import sys
 import threading
 import zlib
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, ClassVar
@@ -280,15 +281,29 @@ def test_tracked_host_profiles_keep_the_same_settings_outside_the_l40s_flow_plan
         raw["gpu"].pop("cuda_architecture")
         raw["gpu"].pop("physical_vram_mib")
         raw["session"].pop("deadline_minutes")
-    assert left["session"].pop("cut_order") == [
-        step for step in right["session"].pop("cut_order") if step != "plan-flux-service"
+    expected_cuts = [
+        "plan-qwen-live" if step == "compare-qwen-image-edit" else step
+        for step in right["session"].pop("cut_order")
+        if step not in {"plan-flux-service", "arm-qwen-image-10", "plan-qwen-service"}
     ]
+    assert left["session"].pop("cut_order") == expected_cuts
     left_steps = left.pop("steps")
     right_steps = right.pop("steps")
     assert left == right
-    common_l40s_steps = [step for step in left_steps if not step["id"].startswith("flow-profiles-")]
-    for l40s_step, rtx_step in zip(common_l40s_steps, right_steps, strict=True):
+    common_l40s_steps = [
+        step
+        for step in left_steps
+        if not step["id"].startswith("flow-profiles-") and step["id"] != "plan-qwen-http"
+    ]
+    moved = {"plan-qwen-live", "plan-qwen-service", "requal-qwen-images-edit"}
+    assert [step["id"] for step in common_l40s_steps if step["id"] not in moved] == [
+        step["id"] for step in right_steps if step["id"] not in moved
+    ]
+    by_id = {step["id"]: step for step in right_steps}
+    assert {step["id"] for step in common_l40s_steps} == set(by_id)
+    for l40s_step in common_l40s_steps:
         step_id = l40s_step["id"]
+        rtx_step = by_id[step_id]
         if step_id == "flow-profiles":
             for key in ("title", "command", "requires_files", "depends_on", "fallback"):
                 l40s_step.pop(key)
@@ -318,7 +333,7 @@ def test_tracked_host_profiles_keep_the_same_settings_outside_the_l40s_flow_plan
             rtx_step.pop("depends_on")
         assert l40s_step == rtx_step, step_id
     assert l40s.vram.budget_bytes == b5090.vram.budget_bytes == 45_000_000_000
-    # Decision 505: the one L40S round is 480 min all-in (436 min of estimates, 24 min of slack,
+    # Decision 505: the one L40S round is 480 min all-in (456 min of estimates, 4 min of slack,
     # the last 20 min kept for evidence transfer and teardown); the RTX 5090 file keeps 6 h (221).
     assert (l40s.session.deadline_minutes, b5090.session.deadline_minutes) == (480, 360)
     assert l40s.session.finish_reserve_minutes == b5090.session.finish_reserve_minutes == 20
@@ -1243,7 +1258,7 @@ def test_step_schedule_is_cumulative_and_fits_the_eight_hour_deadline_with_its_r
     # checks, the 2048 requalification, the Qwen-Image and SDXL 30-job flows (they became 10-job
     # arms), the set steps, five experiment arms and the VLM concurrency and SAM 3 smokes; the
     # minutes table of the task file lists every block, what was cut and why.
-    assert total == rows[-1]["end_minute"] == 436
+    assert total == rows[-1]["end_minute"] == 456
     assert profile.session.deadline_minutes - profile.session.finish_reserve_minutes > total
     assert profile.session.deadline_minutes == 480
     # The 8 h round runs no SGLang or vLLM-Omni service: their scripts stay, the steps do not.
@@ -1663,7 +1678,7 @@ def test_batch_d_edit_arms_are_required_never_optional_and_use_their_own_route()
         "arm-flux-ref-1",
         "compare-flux-reference-count",
     ]
-    assert {"arm-qwen-image-10", "arm-sdxl-10"} <= set(cut)
+    assert {"plan-qwen-live", "arm-sdxl-10"} <= set(cut)
 
 
 def test_batch_d_followup_step_reads_the_generate_edit_run_it_depends_on() -> None:
@@ -1678,6 +1693,107 @@ def test_batch_d_followup_step_reads_the_generate_edit_run_it_depends_on() -> No
     assert "scripts/r3_e2e/run_followup_edits.py" in argv
 
 
+def test_optional_qwen_http_chain_is_cut_as_one_group_after_protected_flows(
+    tmp_path: Path,
+) -> None:
+    profile = _profile()
+    chain = (
+        "plan-qwen-live",
+        "plan-qwen-service",
+        "plan-qwen-http",
+        "requal-qwen-images-edit",
+        "flow-profiles-edit-qwen",
+        "arm-qwen-image-10",
+        "compare-qwen-image-edit",
+    )
+    protected = ("flow-generation", "flow-edit", "flow-generate-edit", "flow-followups")
+    by_id = {step.step_id: step for step in profile.steps}
+    order = list(by_id)
+    assert order.index(protected[-1]) < order.index(chain[0])
+    assert [order.index(name) for name in chain] == sorted(order.index(name) for name in chain)
+    for prev, next_step in pairwise(chain):
+        assert prev in by_id[next_step].depends_on
+    http = by_id["plan-qwen-http"]
+    assert not http.blocking and http.gpu and http.heavy == "weellm_qwen"
+    assert (http.minutes, http.timeout_minutes) == (20, 60)
+    assert http.requires_credentials == ()
+    assert http.requires_files == (
+        "{run_dir}/qwen-base/qwen21-qualification.json",
+        "{run_dir}/qwen-service/qwen21-service-concurrency.json",
+    )
+    assert http.command[:4] == ("{python}", "-B", "-m", "scripts.vast.qualify_qwen_http")
+    assert set(chain) & set(profile.session.cut_order) == {chain[0]}
+
+    # Real plan dependency/cut admission with labelled CPU process and input doubles.
+    steps = [
+        replace(
+            step,
+            gpu=False,
+            heavy=None,
+            parallel_group=None,
+            command=(step.step_id,),
+            requires_files=(),
+            requires_credentials=(),
+            requires_source_approvals=(),
+        )
+        for step in profile.steps
+    ]
+
+    class Completed:
+        def __init__(self, code: int):
+            self.code = code
+
+        def wait(self, *, timeout: float) -> int:
+            return self.code
+
+    def popen(*_args: Any, **_kwargs: Any) -> Any:
+        return Completed(0)
+
+    for prefix in range(len(profile.session.cut_order) + 1):
+        cuts = vast_host.select_cut_ids(profile, prefix)
+        directory = tmp_path / str(prefix)
+        directory.mkdir()
+        outcomes = _outcomes(
+            run_plan(
+                profile,
+                tmp_path,
+                directory,
+                steps=steps,
+                context={},
+                physical_mib=46068,
+                dry_run=False,
+                popen=popen,
+                cut_ids=cuts,
+            )
+        )
+        assert all(outcomes[name][0] == "passed" for name in protected)
+        expected = "not_run" if chain[0] in cuts else "passed"
+        assert all(outcomes[name][0] == expected for name in chain)
+        if chain[0] in cuts and "plan-sdxl-service" not in cuts:
+            assert outcomes["plan-sdxl-service"][0] == "passed"
+
+    def failed_http(argv: list[str], **_kwargs: Any) -> Any:
+        return Completed(2 if argv[0] == "plan-qwen-http" else 0)
+
+    directory = tmp_path / "failed-http"
+    directory.mkdir()
+    outcomes = _outcomes(
+        run_plan(
+            profile,
+            tmp_path,
+            directory,
+            steps=steps,
+            context={},
+            physical_mib=46068,
+            dry_run=False,
+            popen=failed_http,
+        )
+    )
+    assert outcomes["plan-qwen-http"] == ("failed", "exit_code_2")
+    assert all(outcomes[name][0] == "not_run" for name in chain[3:])
+    assert all(outcomes[name][0] == "passed" for name in (*protected, "arm-sdxl-10"))
+
+
 def test_batch_d_minutes_table_is_reported_against_the_480_minute_deadline() -> None:
     """Decisions 489, 505: the schedule is the minutes table; every step fits the deadline."""
 
@@ -1690,26 +1806,26 @@ def test_batch_d_minutes_table_is_reported_against_the_480_minute_deadline() -> 
     }
     assert rows["verify"]["end_minute"] == 58
     assert [rows[step_id]["end_minute"] for step_id in ROUND_ORDER[2:]] == [
-        195,
-        229,
-        259,
-        299,
-        319,
-        333,
-        348,
-        365,
-        375,
-        396,
+        138,
+        172,
+        202,
+        242,
+        262,
+        353,
+        368,
+        385,
+        395,
+        416,
     ]
     # Scoped CPU renders add six minutes. Decision 505 keeps the last 20 minutes for teardown.
     deadline = profile.session.deadline_minutes
     reserve = profile.session.finish_reserve_minutes
     late = [step_id for step_id, row in rows.items() if row["end_minute"] > deadline - reserve]
-    assert rows["flow-followups"]["end_minute"] == 319
-    assert rows["compare-sdxl-edit"]["end_minute"] == 349
-    assert rows["compare-flux-reference-count"]["end_minute"] == 436
+    assert rows["flow-followups"]["end_minute"] == 262
+    assert rows["compare-sdxl-edit"]["end_minute"] == 369
+    assert rows["compare-flux-reference-count"]["end_minute"] == 456
     assert late == []
-    assert deadline - reserve - max(row["end_minute"] for row in rows.values()) == 24
+    assert deadline - reserve - max(row["end_minute"] for row in rows.values()) == 4
     # The order is the user's (507): main flows, then the backend arms, then the reference arms.
     assert (
         rows["flow-followups"]["end_minute"]

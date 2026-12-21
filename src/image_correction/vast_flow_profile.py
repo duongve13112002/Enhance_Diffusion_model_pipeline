@@ -1187,6 +1187,45 @@ def sha_key(path_key: str) -> str:
     return path_key[: -len("path")] + "sha256"
 
 
+def bind_qwen_http_output(
+    document: dict[str, Any],
+    rows: Sequence[EvidenceRow],
+    run_dir: str,
+    *,
+    route_id: str,
+) -> str:
+    """Set the selected Qwen route's hashed output setting to its current rental."""
+
+    route_path = f"editor.services.{route_id}"
+    path_key = f"{route_path}.http_evidence_path"
+    matches = [row for row in rows if row.row_id == "qwen-http" or row.path_key == path_key]
+    if (
+        len(matches) != 1
+        or matches[0].row_id != "qwen-http"
+        or matches[0].path_key != path_key
+        or matches[0].report is None
+    ):
+        raise FlowProfileError(f"no unique same-rental report is declared for {path_key}")
+    report = relative_path(matches[0].report, "Qwen HTTP report")
+    parts = report.split("/")
+    # The core validator reads relative candidates from the named, published report directory.
+    if len(parts) != 2 or parts[-1] != "qwen21-http-qualification.json":
+        raise FlowProfileError("Qwen HTTP report must be the protocol file in a rental child")
+    rental = relative_path(run_dir, "Qwen rental", prefixes=("runs/vast",))
+    if len(rental.split("/")) != 3:
+        raise FlowProfileError("Qwen rental must be a direct directory under runs/vast")
+    configured = f"./{rental}/{parts[0]}"
+    key = (*route_path.split("."), "http_qualification", "output_directory")
+    lookup(document, ".".join(key))
+    node = document
+    for part in key[:-1]:
+        child = dict(node[part])
+        node[part] = child
+        node = child
+    node[key[-1]] = configured
+    return configured
+
+
 def bind_evidence(
     document: dict[str, Any], rows: Sequence[EvidenceRow], root: Path, run_dir: str
 ) -> tuple[list[str], list[str]]:
@@ -1204,9 +1243,29 @@ def bind_evidence(
         if not report.is_file():
             missing.append(row.row_id)
             continue
+        if row.row_id == "qwen-http":
+            # Render runs in the project environment. Use the same bounded artifact reader as
+            # the producer, so links into earlier rentals cannot stand in for this report.
+            from .managed_service_server import MAX_CAPABILITY_EVIDENCE_BYTES
+            from .safe_artifact_io import read_bounded_project_file
+
+            try:
+                raw = read_bounded_project_file(
+                    report,
+                    project_root=root,
+                    max_bytes=MAX_CAPABILITY_EVIDENCE_BYTES,
+                    require_single_link=True,
+                )
+            except (OSError, ValueError) as error:
+                raise FlowProfileError("Qwen HTTP same-rental report is invalid") from error
+            if not raw:
+                raise FlowProfileError("Qwen HTTP same-rental report is empty")
+            digest = hashlib.sha256(raw).hexdigest()
+        else:
+            digest = sha256_file(report)
         for key, value in (
             (row.path_key, f"./{run_dir}/{row.report}"),
-            (sha_key(row.path_key), sha256_file(report)),
+            (sha_key(row.path_key), digest),
         ):
             parent_path, _, leaf = key.rpartition(".")
             lookup(document, parent_path)[leaf] = value
@@ -1955,6 +2014,45 @@ def render_flow(
     built = _build_flow_runtime(ctx, flow, arm) if built_config is None else built_config
     if ctx.fold_check:
         result["fold_check"] = "cross_check"
+    # The listener selection, including an arm's overrides, determines whether HTTP proof is
+    # required. An omitted evidence group cannot carry a historical route into a new rental.
+    qwen_routes: list[tuple[str, bool, bool]] = []
+    root = ctx.root.resolve()
+    runtime_path = _resolve_roster_profile(root, config_out)
+    try:
+        for name in _selected_service_ids(flow, arm):
+            service = spec.services[name]
+            if service.serve != "editor-serve":
+                continue
+            profile = _resolve_roster_profile(
+                root, _profile_output(spec, service.config, config_out)
+            )
+            if not profile.is_relative_to(root / "configs"):
+                raise ValueError("editor listener profile is outside configs")
+            in_flow = profile == runtime_path
+            document = built if in_flow else _read_yaml(root, profile.relative_to(root).as_posix())
+            route_id, _ = _editor_listener(document, service.service_name)
+            local = lookup(document, f"editor.local_services.{route_id}")
+            if local["backend"] == "qwen_image_2_1":
+                references = local["reference_evaluation_enabled"]
+                if not isinstance(references, bool):
+                    raise ValueError("Qwen reference setting must be a boolean")
+                qwen_routes.append((route_id, references, in_flow))
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise FlowProfileError("selected editor listener is invalid") from error
+    requires_http = any(references for _, references, _ in qwen_routes)
+    if requires_http or any(row.row_id == "qwen-http" for row in rows):
+        if len(qwen_routes) != 1:
+            raise FlowProfileError("Qwen HTTP evidence requires one selected managed Qwen route")
+        route_id, _, in_flow = qwen_routes[0]
+        if not in_flow:
+            raise FlowProfileError("Qwen HTTP evidence requires the rendered flow's editor profile")
+        bind_qwen_http_output(built, rows, ctx.run_dir, route_id=route_id)
+        for prefix in ("capability", "concurrency"):
+            key = f"editor.local_services.{route_id}.service.{prefix}_evidence_path"
+            selected = [row for row in rows if row.path_key == key]
+            if len(selected) != 1 or selected[0].report is None:
+                raise FlowProfileError(f"no unique same-rental report is declared for {key}")
     missing, unbound = bind_evidence(built, rows, ctx.root, ctx.run_dir)
     result["unbound_evidence"] = unbound
     # The stage table is checked on the built profile even when the flow cannot run yet.

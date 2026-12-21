@@ -13,7 +13,9 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import shutil
+import signal
 import sys
 import threading
 import time
@@ -1767,6 +1769,7 @@ def _fake_http_boundary(
     process: _FakeServedProcess,
     *,
     admission_times: bool = True,
+    adapter_type: type[FakeAdapter] = FakeAdapter,
 ) -> list[_FakeJob]:
     """Replace the child, service-info and multipart client with labelled test doubles."""
 
@@ -1791,7 +1794,7 @@ def _fake_http_boundary(
 
     def service_info(_base_url: str, _timeout: float) -> dict[str, Any]:
         settled = len(completed) >= 2
-        count = 2 if settled else 0
+        count = len(completed) if settled else 0
         return {
             "status": "configured",
             "server_pid": 4242,
@@ -1836,7 +1839,7 @@ def _fake_http_boundary(
 
         def edit(self, request: Any) -> EditorResult:
             with lock:
-                result = FakeAdapter(project_tmp).edit_batch((EditorWorkItem(request),))[0]
+                result = adapter_type(project_tmp).edit_batch((EditorWorkItem(request),))[0]
                 completed.append(request.request_id)
             return result
 
@@ -1855,6 +1858,464 @@ def _fake_http_boundary(
     monkeypatch.setattr(q, "_owned_tree_gone", lambda _pid, _job: True)
     monkeypatch.setattr(editor_client_module, "EditorExternalClient", Client)
     return jobs
+
+
+@pytest.fixture
+def rental_http(
+    project_root: Path,
+    project_tmp: Path,
+    tmp_path: Path,
+    fakes: list[FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Any:
+    """Real L40S profile and current base/service reports, with explicitly doubled inference."""
+
+    from image_correction import vast_host
+    from image_correction.vast_flow_profile import DEFAULT_SPEC
+    from scripts.vast import qualify_qwen_http as adapter
+
+    root = tmp_path.resolve()
+    run = "runs/vast/this-rental"
+    rental = root / run
+    rental.mkdir(parents=True)
+    host = vast_host.load_host_profile(project_root / "configs/vast/l40s-host.json")
+    config = root / "configs/evaluation/vast-l40s.local.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        vast_host.render_vast_profile(
+            (project_root / "configs/dev.yaml").read_text(encoding="utf-8"), host
+        ),
+        encoding="utf-8",
+    )
+    spec = root / DEFAULT_SPEC
+    spec.parent.mkdir(parents=True)
+    shutil.copyfile(project_root / DEFAULT_SPEC, spec)
+    loaded = load_runtime_settings(config, root)
+    local = loaded.settings.editor.local_services["qwen-image"]
+    assert local.transformer_artifact_manifest_path is not None
+    manifest = root / local.transformer_artifact_manifest_path
+    manifest.parent.mkdir(parents=True)
+    shutil.copyfile(project_root / local.transformer_artifact_manifest_path, manifest)
+    resolved = q._route_resolved(loaded, local)
+    source = root / host.inputs["source_image"]
+    source.parent.mkdir(parents=True)
+    source.write_bytes(_png((40, 80, 120), size=_profile_size(resolved)))
+    references = tuple(root / host.inputs[f"reference_image_{i}"] for i in range(2))
+    for index, reference in enumerate(references):
+        reference.parent.mkdir(parents=True, exist_ok=True)
+        reference.write_bytes(_png((200, 30, index), size=512))
+
+    # Resource inventory and GPU readings are synthetic L40S-size values.
+    def probe(_timeout: float, include_gpus: bool) -> ResourceInventory:
+        return ResourceInventory(
+            host=HostMemory(128 * GIB, 120 * GIB),
+            devices=(DeviceMemory(0, 46068 * 2**20, 46068 * 2**20),) if include_gpus else (),
+        )
+
+    def gpu(_ids: Sequence[int]) -> list[dict[str, object]]:
+        return [{**_gpu(_ids)[0], "memory_total_mib": 46068}]
+
+    monkeypatch.setattr(q, "_gpu_memory_snapshot", gpu)
+    monkeypatch.setattr(q, "EditorProcessAdapter", lambda _config: TwoReferenceAdapter(project_tmp))
+    monkeypatch.setattr(
+        q,
+        "_position_budgets",
+        lambda _backend, requests: {
+            request.request_id: q.Qwen21PositionBudgetEvidence.from_budget(
+                TwoReferenceAdapter(project_tmp).qwen_position_budget(request),
+                1 + len(request.references),
+            )
+            for request in requests
+        },
+    )
+    q.run_qwen21_live_qualification(
+        resolved,
+        source,
+        rental / "qwen-base",
+        prompt=host.prompts["qwen_prompt"],
+        seed=7,
+        reference_images=references,
+        reference_prompt=host.prompts["qwen_reference_prompt"],
+        resource_inventory_probe=probe,
+    )
+    base_path = rental / "qwen-base" / q.BASE_REPORT
+    monkeypatch.setattr(
+        q,
+        "editor_service_for_concurrency_qualification_from_settings",
+        _qualification_service(project_tmp, QWEN_IDENTITY),
+    )
+    q.run_qwen21_service_concurrency_qualification(
+        resolved,
+        base_path,
+        rental / "qwen-service",
+        prompts=(host.prompts["qwen_prompt"], host.prompts["qwen_prompt_b"]),
+        seeds=(7, 8),
+        resource_inventory_probe=probe,
+    )
+    service_path = rental / "qwen-service" / q.SERVICE_REPORT
+    # Independently calculate the expected child/report identity from the actual typed profile.
+    payload = loaded.settings.model_dump(mode="python")
+    local_service = payload["editor"]["local_services"]["qwen-image"]["service"]
+    local_service.update(
+        capability_evidence_path=f"./{run}/qwen-base/{q.BASE_REPORT}",
+        capability_evidence_sha256=_sha(base_path),
+        concurrency_evidence_path=f"./{run}/qwen-service/{q.SERVICE_REPORT}",
+        concurrency_evidence_sha256=_sha(service_path),
+    )
+    route = payload["editor"]["services"]["qwen-image"]
+    route["http_qualification"]["output_directory"] = f"./{run}/qwen-http"
+    route["http_evidence_path"] = route["http_evidence_sha256"] = None
+    expected = resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
+    binding = q.load_qwen21_route_binding(expected, "qwen-image")
+    jobs = _fake_http_boundary(
+        monkeypatch,
+        project_tmp,
+        expected,
+        binding,
+        _FakeServedProcess(),
+        adapter_type=TwoReferenceAdapter,
+    )
+    # The synthetic project fixture has no installed virtual environment. The CLI owner
+    # executes from the project's actual venv in production.
+    monkeypatch.setattr(adapter, "_require_project_environment", lambda _resolved: None)
+    step = next(step for step in host.steps if step.step_id == "plan-qwen-http")
+    context = {
+        "python": sys.executable,
+        "root": str(root),
+        "config": str(config),
+        "run_dir": run,
+        "qwen_prompt": host.prompts["qwen_prompt"],
+        "qwen_reference_prompt": host.prompts["qwen_reference_prompt"],
+        "seed_a": "7",
+        "seed_b": "8",
+    }
+    args = vast_host.format_command(step.command, context)[4:]
+    return SimpleNamespace(
+        root=root,
+        rental=rental,
+        config=config,
+        original=config.read_bytes(),
+        args=args,
+        expected=expected,
+        binding=binding,
+        route=route,
+        base_path=base_path,
+        service_path=service_path,
+        references=references,
+        jobs=jobs,
+        payload=payload,
+    )
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "success",
+        "alternate",
+        "cancel",
+        "cancel_commit",
+        "changed",
+        "changed_report",
+        "collision",
+        "cleanup",
+        "late_signal",
+    ],
+)
+def test_vast_qwen_http_publication_and_real_consumers(
+    rental_http: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+) -> None:
+    from image_correction.managed_service_server import (
+        ManagedServiceServerError,
+        serve_editor_service,
+    )
+    from image_correction.vast_flow_profile import DEFAULT_SPEC
+    from scripts.vast import qualify_images_edit
+    from scripts.vast import qualify_qwen_http as adapter
+
+    case = rental_http
+    output = case.rental / "qwen-http"
+    if mode == "alternate":
+        output = case.rental / "approved-alternate"
+        spec_path = case.root / DEFAULT_SPEC
+        spec = json.loads(spec_path.read_bytes())
+        row = next(row for row in spec["evidence"]["qwen"] if row["id"] == "qwen-http")
+        row["report"] = f"approved-alternate/{q.HTTP_REPORT}"
+        spec_path.write_text(json.dumps(spec), encoding="utf-8")
+        case.route["http_qualification"]["output_directory"] = (
+            f"./{output.relative_to(case.root).as_posix()}"
+        )
+        case.expected = resolve_runtime_settings(
+            RuntimeSettings.model_validate(case.payload), case.root
+        )
+    expected_digest = q.http_configuration_sha256(case.expected, case.binding)
+    loaded_children = []
+    owned_spawn = _FakeJob.spawn_project_python
+
+    def spawn(job: _FakeJob, **options: Any) -> _FakeServedProcess:
+        argv = options["argv"]
+        child = load_runtime_settings(argv[argv.index("--config") + 1], case.root)
+        binding = q.load_qwen21_route_binding(child, "qwen-image")
+        assert binding == case.binding
+        assert q.http_configuration_sha256(child, binding) == expected_digest
+        assert child.component_paths["editor_route:qwen-image:http_output"] == output
+        assert child.settings.editor.services["qwen-image"].http_evidence_path is None
+        assert not output.exists()
+        with pytest.raises(q.Qwen21QualificationError, match="HTTP evidence is invalid"):
+            q.validate_qwen21_http_report(child, binding)
+        loaded_children.append(child)
+        return owned_spawn(job, **options)
+
+    monkeypatch.setattr(_FakeJob, "spawn_project_python", spawn)
+    run = q.run_qwen21_http_qualification
+    reports = []
+
+    def exercise(parent: Any, **kwargs: Any) -> q.Qwen21HttpReport:
+        assert q.http_configuration_sha256(parent, case.binding) == expected_digest
+        attempt = parent.component_paths["editor_route:qwen-image:http_output"]
+        assert attempt.parent == output.parent and attempt != output
+        report = run(parent, **kwargs)
+        reports.append(report)
+        assert case.jobs[0].closed and not output.exists()
+        if mode == "cancel":
+            signal.raise_signal(signal.SIGTERM)
+        elif mode == "changed":
+            (attempt / report.candidates[0].output_file).write_bytes(b"changed")
+        elif mode == "collision":
+            output.mkdir()
+            (output / "existing").write_bytes(b"owned by another attempt")
+        return report
+
+    monkeypatch.setattr(q, "run_qwen21_http_qualification", exercise)
+    if mode in {"cancel_commit", "changed_report"}:
+        validate = q.validate_qwen21_http_report
+
+        def then_change(*args: Any) -> q.Qwen21HttpReport:
+            report = validate(*args)
+            if mode == "cancel_commit":
+                signal.raise_signal(signal.SIGTERM)
+            else:
+                parent = args[0]
+                path = parent.component_paths["editor_route:qwen-image:http_evidence"]
+                path.write_bytes(b"changed after reader")
+            return report
+
+        monkeypatch.setattr(q, "validate_qwen21_http_report", then_change)
+    unlink = Path.unlink
+    if mode == "cleanup":
+
+        def refuse_cleanup(path: Path, *args: Any, **kwargs: Any) -> None:
+            if path.name.startswith(".vast-qwen-http-"):
+                raise PermissionError("synthetic staging cleanup failure")
+            unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", refuse_cleanup)
+    if mode == "late_signal":
+        commit = adapter._rename_without_replace
+
+        def then_signal(*args: Any) -> None:
+            commit(*args)
+            signal.raise_signal(signal.SIGTERM)
+
+        monkeypatch.setattr(adapter, "_rename_without_replace", then_signal)
+    status = adapter.main(case.args)
+    assert case.config.read_bytes() == case.original
+    staged = list(case.config.parent.glob(".vast-qwen-http-*.local.yaml"))
+    if mode == "cleanup":
+        assert len(staged) == 1
+        unlink(staged[0])
+    else:
+        assert not staged
+    assert len(loaded_children) == len(reports) == 1
+    if mode in {"cancel", "cancel_commit", "changed", "changed_report", "collision", "cleanup"}:
+        expected = 128 + signal.SIGTERM if mode in {"cancel", "cancel_commit"} else 2
+        assert status == expected
+        assert not (output / q.HTTP_REPORT).exists()
+        assert len(list(case.rental.glob(".qwen-http-attempt-*"))) == 1
+        if mode == "collision":
+            assert (output / "existing").read_bytes() == b"owned by another attempt"
+        return
+
+    assert status == 0
+    assert not list(case.rental.glob(".qwen-http-attempt-*"))
+    report = reports[0]
+    assert report.exercised_reference_count == 2
+    assert report.reference_case is not None
+    assert report.reference_case.reference_sha256s == case.binding.reference_sha256s
+    assert (
+        report.prompt_sha256
+        == hashlib.sha256(case.args[case.args.index("--prompt") + 1].strip().encode()).hexdigest()
+    )
+    assert tuple(candidate.seed for candidate in report.candidates) == (7, 8)
+    assert report.reference_case.seed == 7
+    canonical = output / q.HTTP_REPORT
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["report_sha256"] == _sha(canonical)
+    assert summary["report"] == canonical.relative_to(case.root).as_posix()
+    assert report.configuration_sha256 == expected_digest
+
+    with qualify_images_edit._staged_profile(
+        case.root,
+        case.config,
+        case.rental,
+        case.rental / "qwen-images-edit",
+        "qwen-image-images-edit",
+        case.references,
+    ) as (config, _output, refs):
+        assert len(refs) == 2
+        consumer = load_runtime_settings(config, case.root)
+        binding = q.load_qwen21_route_binding(consumer, "qwen-image")
+        assert binding == case.binding
+        assert q.validate_qwen21_http_report(consumer, binding) == report
+        assert consumer.component_paths["editor_route:qwen-image:http_output"] == output
+        foreign = consumer.settings.model_dump(mode="python")
+        foreign["editor"]["services"]["qwen-image"]["http_qualification"]["output_directory"] = (
+            f"./{case.rental.relative_to(case.root).as_posix()}/foreign"
+        )
+        wrong_output = resolve_runtime_settings(RuntimeSettings.model_validate(foreign), case.root)
+        with pytest.raises(q.Qwen21QualificationError, match="HTTP evidence is invalid"):
+            q.validate_qwen21_http_report(wrong_output, binding)
+
+        if mode in {"success", "alternate"}:
+            _assert_ordinary_flow_reads_current_http_proof(case, report)
+
+        class ReachedServiceFactoryError(Exception):
+            pass
+
+        def factory(*_args: Any) -> Any:
+            raise ReachedServiceFactoryError
+
+        monkeypatch.setattr(q, "qwen21_service_from_settings", factory)
+        # The real ordinary listener's admission must reach the service factory only with proof.
+        with pytest.raises(ReachedServiceFactoryError):
+            serve_editor_service(consumer, service_id=binding.managed_service_id)
+        candidate = canonical.parent / report.reference_case.output_file
+        candidate.write_bytes(b"changed")
+        with pytest.raises(ManagedServiceServerError, match="Qwen-Image route evidence is invalid"):
+            serve_editor_service(consumer, service_id=binding.managed_service_id)
+
+
+def _assert_ordinary_flow_reads_current_http_proof(case: Any, report: q.Qwen21HttpReport) -> None:
+    from image_correction import vast_flow_profile as vfp
+    from image_correction.config import load_profile_yaml
+    from tests.support.generation_polarity import (
+        with_generation_admission,
+        with_renderer_reuse_stand_in,
+    )
+    from tests.support.vlm_backend_profiles import bind_used_roles
+
+    # The test profile lists the same labelled eligibility stand-ins as the renderer tests.
+    # The Qwen route, transport and evidence configuration itself is the committed flow.
+    base = case.config.with_name("test-ordinary-base.local.yaml")
+    raw = load_profile_yaml(case.original.decode("utf-8"))
+    base.write_text(
+        vfp.dump_document(bind_used_roles(with_generation_admission(raw))), encoding="utf-8"
+    )
+    spec = vfp.load_spec(case.root)
+    doc = spec.documents["edit-qwen-config"]
+    repository = Path(__file__).resolve().parents[2]
+    for relative in doc.overlays:
+        path = case.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        overlay = load_profile_yaml((repository / relative).read_text(encoding="utf-8"))
+        if path.name == "vast-edit.yaml":
+            overlay = with_renderer_reuse_stand_in(overlay)
+        path.write_text(vfp.dump_document(overlay), encoding="utf-8")
+    document = vfp.build_document(
+        case.root, doc, base_config=base.relative_to(case.root).as_posix()
+    )
+    rows = spec.evidence["qwen"]
+    run_dir = case.rental.relative_to(case.root).as_posix()
+    vfp.bind_qwen_http_output(document, rows, run_dir, route_id=case.binding.route_id)
+    # The renderer's separately required Images Edit artifact is irrelevant to this HTTP reader.
+    dummy = case.rental / "qwen-images-edit/images-edit-capability.json"
+    dummy.parent.mkdir(parents=True)
+    dummy.write_bytes(b'{"test":"synthetic Images Edit report"}')
+    assert vfp.bind_evidence(document, rows, case.root, run_dir) == ([], [])
+    ordinary = load_runtime_settings(
+        base, case.root, encoded=vfp.dump_document(document).encode("utf-8")
+    )
+    binding = q.load_qwen21_route_binding(ordinary, "qwen-image")
+    assert q.validate_qwen21_http_report(ordinary, binding) == report
+
+
+@pytest.mark.parametrize("problem", ["missing", "linked", "foreign-route", "unbound"])
+def test_vast_qwen_http_refuses_incomplete_or_foreign_rental_proofs(
+    rental_http: Any, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    from image_correction.vast_flow_profile import DEFAULT_SPEC
+    from scripts.vast import qualify_qwen_http as adapter
+
+    case = rental_http
+    original = load_runtime_settings(case.config, case.root)
+    local_service = original.settings.editor.local_services["qwen-image"].service
+    assert local_service is not None and local_service.concurrency_evidence_path is not None
+    historical = case.root / local_service.concurrency_evidence_path
+    assert historical != case.service_path
+    historical.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(case.service_path, historical)
+    if problem in {"missing", "linked"}:
+        case.service_path.unlink()
+        if problem == "linked":
+            os.link(historical, case.service_path)
+    else:
+        spec_path = case.root / DEFAULT_SPEC
+        spec = json.loads(spec_path.read_bytes())
+        row = next(row for row in spec["evidence"]["qwen"] if row["id"] == "qwen-http")
+        if problem == "foreign-route":
+            row["path_key"] = "editor.services.flux2-klein.http_evidence_path"
+        else:
+            row["report"] = None
+        spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    monkeypatch.setattr(
+        q,
+        "run_qwen21_http_qualification",
+        lambda *_args, **_kwargs: pytest.fail("missing current service proof reached the runner"),
+    )
+    assert adapter.main(case.args) == 2
+    assert not (case.rental / "qwen-http").exists()
+    assert not list(case.config.parent.glob(".vast-qwen-http-*.local.yaml"))
+
+
+@pytest.mark.parametrize("problem", ["unconfirmed", "duplicate-confirm", "duplicate-route"])
+def test_vast_qwen_http_cli_refuses_unapproved_or_ambiguous_requests(
+    problem: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.vast import qualify_qwen_http as adapter
+
+    args = [
+        "--project-root",
+        "root",
+        "--config",
+        "config",
+        "--run-dir",
+        "runs/vast/rental",
+        "--route-id",
+        "qwen-image",
+        "--prompt",
+        "prompt",
+        "--reference-prompt",
+        "reference",
+        "--seed-a",
+        "1",
+        "--seed-b",
+        "2",
+        "--confirm-live",
+    ]
+    if problem == "unconfirmed":
+        args.remove("--confirm-live")
+    elif problem == "duplicate-confirm":
+        args.append("--confirm-live")
+    else:
+        args.extend(["--route-id", "another"])
+    monkeypatch.setattr(
+        adapter, "_qualify", lambda *_args: pytest.fail("invalid CLI reached owner")
+    )
+    with pytest.raises(SystemExit) as caught:
+        adapter.main(args)
+    assert caught.value.code == 2
 
 
 @pytest.mark.parametrize("check", ["batch_admission", "rejected"])

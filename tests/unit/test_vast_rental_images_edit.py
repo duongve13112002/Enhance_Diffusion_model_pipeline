@@ -126,7 +126,7 @@ class Rental:
         path.write_bytes(raw)
         return path
 
-    def set_report(self, row_id: str, report: str) -> None:
+    def set_report(self, row_id: str, report: str | None) -> None:
         spec = json.loads(self.spec.read_bytes())
         for group in spec["evidence"].values():
             for row in group:
@@ -186,7 +186,8 @@ def test_host_command_binds_only_selected_listener_for_real_cli_and_child(
         rental.report(name)
     route = ROUTES[family]
     steps = {step.step_id: step for step in rental.host.steps}
-    assert steps[f"requal-{family}-images-edit"].depends_on == (f"plan-{family}-service",)
+    prereq = "plan-qwen-http" if family == "qwen" else "plan-flux-service"
+    assert steps[f"requal-{family}-images-edit"].depends_on == (prereq,)
     assert steps[f"plan-{family}-service"].depends_on == (f"plan-{family}-live",)
     if family == "qwen":
         rental.allow_http_fixture()
@@ -236,8 +237,12 @@ def test_host_command_binds_only_selected_listener_for_real_cli_and_child(
                 child, managed, "http_evidence", component_key=f"editor_route:{route}:http_evidence"
             )
             assert path == rental.directory / QWEN_HTTP and raw == path.read_bytes()
+            assert child.component_paths[f"editor_route:{route}:http_output"] == path.parent
             for key in ("http_evidence_path", "http_evidence_sha256"):
                 after["editor"]["services"][route][key] = before["editor"]["services"][route][key]
+            after["editor"]["services"][route]["http_qualification"]["output_directory"] = before[
+                "editor"
+            ]["services"][route]["http_qualification"]["output_directory"]
         else:
             assert plan.references == ()
         assert after == before
@@ -318,11 +323,18 @@ def test_real_parent_and_managed_child_refuse_unrelated_report_content(
     assert rental.staged() == []
 
 
-def test_qwen_missing_http_refuses_before_staging_even_with_historical_and_current_files(
-    rental: Rental, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("declared", [True, False])
+def test_qwen_missing_http_refuses_before_staging_even_with_historical_proof(
+    rental: Rental,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    declared: bool,
 ) -> None:
-    for name in (*REPORTS["qwen"], QWEN_HTTP):
+    for name in REPORTS["qwen"]:
         rental.report(name)
+    if not declared:
+        rental.report(QWEN_HTTP)
+        rental.set_report("qwen-http", None)
     original = load_profile_yaml(rental.config.read_text(encoding="utf-8"))
     old_http = rental.root / lookup(original, f"editor.services.{QWEN}.http_evidence_path")
     old_http.parent.mkdir(parents=True, exist_ok=True)

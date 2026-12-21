@@ -16,7 +16,7 @@
 | Profiles | Offline CLI `image_correction.vast_host vram-plan` and `profile`, supplied profile figure 46068 MiB, returned success. Both generated runtime and embedding profiles passed `load_runtime_settings`. The local Qwen3.8-27B role-sharing warning is expected. `vast_flow_profile --project-root . vlm-member --member l40s --check` matched the example. |
 | Memory | VLM estimate 15,726,052,960 B, declared cap 45,000,000,000 B. Including idle reserves the DINO roster reaches 49,294,967,296 B against 48,305,799,168 B. Ordinary render and direct prelaunch now both enforce refusal (924). Only the approved isolated measurement under lease (926) can inform a new budget. |
 | Graph | FLOW-1041 passed delta review. Seven scoped renders check their own placement, inputs and producer chain. The FLUX service proof stays protected under every cut. Shared knowledge and DINO files are validated at a sibling path before replacement. A hard process kill can leave a stage file outside the published path. |
-| Timing | Original 430 minutes plus six scoped render minutes, 20 reserved, 24 slack. Other durations are unmeasured. CLOCK-1041 binds the original rental start and charges preparation against the same window. Use the [operator procedure](../docs/note/N079-vast-gpu-host.md#transfer-and-credentials). |
+| Timing | The initial 430-minute estimate grew by six scoped render minutes and 20 Qwen HTTP minutes. The resulting plan leaves four minutes after the 20-minute finish reserve. CLOCK-1041 charges preparation against the original rental start. See the [operator procedure](../docs/note/N079-vast-gpu-host.md#transfer-and-credentials). |
 | Transfer | The knowledge directory alone was 904,087,415 bytes before packing. Smoke inputs remain limited to 268,435,456 bytes per file. The separate registered pair now has a [pinned transfer procedure](../docs/note/N079-vast-gpu-host.md#transfer-and-credentials). No upload. |
 | Qualification | Check base, service and Images Edit report producers and their same-rental consumers. Count qualification is currently a separate 60-image diagnostic. It does not confer authority. Explicit attestation requires eligible verified evidence. A missing or failed result cannot pass. |
 | Actual flow composition | The PM merged each flow over the real generated L40S base and called `load_runtime_settings` in memory, before report binding. All three required flows, follow-ups and both optional editor profiles refused. Only count verification loaded. Generation has no listed language authority and second reader. Edit requests automatic references with a ledger-only judgement that cannot accept a listed authority under 706. A fixture with a stand-in authority does not qualify this deployment. |
@@ -26,9 +26,18 @@
 
 ## Schedule sensitivity
 
-Before adding work, the host plan has 24 estimated spare minutes. The first five entries of the configured cut order recover 53 more by omitting the four optional FLUX reference-count arms and their comparison. Up to 77 minutes would then be available before setup overruns. The first six recover 59, leaving 83. These are arithmetic scenarios using `steps[].minutes`, without changing the plan or assuming a pass for any cut work.
+The full L40S host list estimates 456 minutes with the configured parallel fetches. It leaves four minutes before the 20-minute finish reserve. The estimates below include downstream omissions under the existing cut order. All timings are unmeasured. No cuts are scheduled.
 
-The 691 profile stops admitting rows after 3,600 seconds. Its last admitted row can run past that point. The absolute host deadline must cover that row and cleanup. Two such windows could need 120 minutes before downloads, acquisition checks, 926, store receipts or Qwen HTTP. Do not promise all arms will fit. Protect the three R-261 flows and finish reserve. No cut has been taken.
+| Cut prefix | Remaining work (min) | Available before reserve (min) |
+|---|---:|---:|
+| None | 456 | 4 |
+| First five, through FLUX reference comparison | 403 | 57 |
+| First six, including embedding smoke | 397 | 63 |
+| First nine, through SDXL comparison arm | 368 | 92 |
+| First ten, including all seven Qwen steps | 276 | 184 |
+| All eleven | 265 | 195 |
+
+The 691 profile stops admitting rows after 3,600 seconds. Its last admitted row can run past that point. The absolute host deadline must cover that row and cleanup. Two such windows could need 120 minutes before downloads, acquisition checks, 926 or store receipts. Do not promise all arms will fit. Protect the three R-261 flows and finish reserve. No cut has been taken.
 
 ### Isolated DINO measurement proposal (924, 926)
 
@@ -47,7 +56,7 @@ This scope does not authorize cuts. Preserve primary work and teardown. Skip the
 ## Remaining offline dependencies
 
 1. **Profile sources and lifecycle.** The managed local 27B candidate can be composed from the generated host base with the existing local measurement overlay. The record of a real 691 run must be verified before adding the planner identity. C11 correction cannot accept a planner-only ledger for automatic reference retrieval. Do not import the laptop grant, change merged behavior, disable references, or reuse the decision-712 failed evidence.
-2. **Evidence staging.** The L40S Images Edit adapter now binds the selected managed listener’s base and concurrent service evidence from the same run. Both readers still check content and provenance. FLUX selects its own pair. Qwen needs the two ordered references and a matching HTTP proof. The Qwen HTTP row is still unbound, so that step refuses before staging. Schedule the existing `qwen21-http-qualification` producer and give producer and consumers the same output directory, which participates in its configuration digest.
+2. **Evidence staging.** The Images Edit adapter binds the selected managed listener’s base and concurrent service reports from the same rental. The Qwen-Image reference route also needs a current HTTP qualification with two ordered references. Its producer now follows service qualification. Both consumers use the same canonical output setting in the digest. No current proof exists yet. The independent reference-admission issue below remains open.
 3. **Transport.** The optional edit directory held ten images and two unrelated approval files on Dec 21. No approved 30-source manifest or bound edit plans. Use a clean input tree, review all members and retain the exact approved digest. The packer includes entire registered subtrees. Never pack this checkout wholesale.
 4. **Additional model.** See [source research](../docs/note/R3-vast-round-plan.md#qwen4-artifact-research-dec-21). Verify the complete ordered set for bootstrap, offline preflight, serving, planning, scoring, and reported identity. Preserve single-file profiles and their hashes. A partial set must never present a usable checkpoint. Keep the extra arm distinct and avoid claiming L40S authority from a different model.
 
@@ -177,6 +186,19 @@ Windows CPU tests in `test_vast_transfer_stage.py` and `test_vast_remote_session
 ### JOIN4 fixture isolation
 
 The combined Windows group passed 794 tests, skipped three and failed 15 in the Git fixture before the CLI assertions. The simulated foreign-credential check cleared the process environment. Restoring empty values on Windows can lose entries that Git requires. The fix scopes the empty mapping to the Python lookup. A regression prevents native environment deletion. In one process the regression, original trigger and all 15 Git-dependent cases passed in 19.65 s with unchanged Git settings. Both assemblies had 62 verified inputs. Two Windows symlink cases and one Linux-only case skipped in the original 446.77 s run. No runtime setting or real credential changes.
+
+### Qwen HTTP prerequisite
+
+| Value | Configuration | Validation | Example | Override and refusal evidence | Class |
+|---|---|---|---|---|---|
+| Selected route | Flow and arm editor services, reference flag and evidence rows | Resolve effective listener after overlays. Require unique selected base, service and HTTP proofs. | Qwen reference editor | Empty or replaced groups, missing or duplicate reports and wrong runtime refuse. Disabled and unrelated routes stay independent. | configurable |
+| Evidence location | Flow evidence path and HTTP output directory | Same logical output in child, renderer and Images Edit. Verify exact staged bytes before publication. | Rental child directory | Alternate group, stale proof, changed report, links, output collision and cancellation covered. | configurable |
+| Time, order and release | Host steps, dependencies, timeouts and cut order | Service before HTTP before Images Edit, after protected primary work | L40S 20 min estimate, 60 min timeout | Cut prefixes checked with prerequisite closure. No change to 5090 schedule. | configurable |
+| Model and inference | Existing route, source proof, prompt and seed arguments | Use existing qualification driver and validator. No new authority. | Two-reference protocol | Wrong listener, missing base/service and changed candidates fail. Real GPU results pending. | protocol-bound |
+
+Scoped Windows checks in the renderer, host graph, CLI and proof modules passed 32, 22 and 38 cases in separate runs before review. After the omission fix, 42 regression cases and four property and configuration checks passed. Six initial and four repair mutations were caught. Eleven frozen files passed delta QA.
+
+PM verified the same four overlapping file deltas on the assembled host, renderer and tests. The new C13 occurrence uses the established capability evidence wire limit. The integrated Windows group checked 64 hashes and passed 618 tests in 565.99 s. Two unavailable symlink tests, Linux host and POSIX signal coverage skipped. No new remote or live tests.
 
 ## Handoff
 

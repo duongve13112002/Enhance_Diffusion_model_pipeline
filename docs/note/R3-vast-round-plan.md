@@ -4,7 +4,7 @@ For the Dec 21 offline checks, see [current readiness](../../tasks/R3_L40S_READI
 
 Ordinary rendering and `services --validate-bindings` both check the effective GPU roster (924). A listener added by an arm needs its actual resource claim. The renderer refuses conflicting output owners before any publication. Where historical planning notes below suggest lowering the unmeasured DINO reserve, follow [the current decision](../../tasks/R3_L40S_READINESS.md#baseline-at-b4f27105). Only the isolated measurement in decision 926 may inform new budgets.
 
-The L40S Images Edit steps consume current-rental listener reports through `scripts/vast/qualify_images_edit.py`. Wait for a successful host step before using its output. A private attempt directory is diagnostic only. The complete verified pair becomes available together, after staged profile cleanup. The extra Qwen-Image arm still requires the [HTTP producer](../../tasks/R3_L40S_READINESS.md#remaining-offline-dependencies).
+The L40S Images Edit steps consume current-rental listener reports through `scripts/vast/qualify_images_edit.py`. Wait for a successful host step before using its output. A private attempt directory is diagnostic only. The complete verified pair becomes available together, after staged profile cleanup. On L40S, `plan-qwen-http` uses `scripts/vast/qualify_qwen_http.py` after Qwen service qualification. A reference-enabled selected Qwen editor needs the three current reports even under an arm override. Both consumers use the same logical HTTP output directory. Review [time and evidence limits](../../tasks/R3_L40S_READINESS.md#schedule-sensitivity).
 
 ## L40S measurement inputs, decisions 706 and 835
 
