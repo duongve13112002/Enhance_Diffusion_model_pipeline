@@ -21,9 +21,12 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from image_correction import vast_flow_profile, vast_host
+from tests.unit import test_vast_flow_profile as flow_profile_tests
 from tests.unit.test_vast_flow_profile import BASE_CONFIG, RUN_DIR, _reports
-from tests.unit.test_vast_flow_profile import project as project
 from tests.unit.test_vast_host import L40S_ROW
+
+# Shared fixture, bound by assignment so pyflakes does not report each test argument (F811).
+project = flow_profile_tests.project
 
 ROOT = Path(__file__).resolve().parents[2]
 HOST_PROFILE = ROOT / "configs/vast/l40s-host.json"

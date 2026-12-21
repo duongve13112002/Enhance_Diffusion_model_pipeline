@@ -16,7 +16,9 @@ from hypothesis import strategies as st
 from image_correction import vast_flow_profile as vfp
 from tests.knowledge_curator_support import link_directory, remove_link
 from tests.unit import test_vast_flow_profile as fixture_data
-from tests.unit.test_vast_flow_profile import project as project
+
+# Shared fixture, bound by assignment so pyflakes does not report each test argument (F811).
+project = fixture_data.project
 
 _ARM = "refverify-off"
 _PLACEMENT_ARM = "placement-replan"
