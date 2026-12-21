@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Protocol
 
+from image_correction.deliverable_label import LABEL_PASSED
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.test_ui.display import stage_images
 from image_correction.test_ui.documents import encode_document, has_lone_surrogate, read_document
@@ -531,7 +532,11 @@ class RunManager:
         self, record: RunRecord, profile: ProfileSettings, prompt: str, edit_prompt: str
     ) -> None:
         generated = await self._stage(record, "generation", self._generate(profile, record, prompt))
-        if not generated.passed or generated.final_path is None or generated.final_sha256 is None:
+        if (
+            stage_outcome(record.stages[-1]) != LABEL_PASSED
+            or generated.final_path is None
+            or generated.final_sha256 is None
+        ):
             # Nothing verified was generated: the edit of "the just-generated image" has no input.
             record.stages.append({"kind": "edit", "state": "skipped", "reason": "no_pass"})
             return

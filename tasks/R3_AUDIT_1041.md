@@ -23,6 +23,20 @@ At 878b5540, `git ls-tree -r --name-only` lists 520 files under src, 143 scripts
 | Escalation policy | Requirements 236, 240, 243 and decisions 1011, 1015 and 1025 | Document inspection | Earlier escalation rows are explicitly historical. Legacy mirrors must agree with the selected role. | No authority to substitute another model |
 | Evidence retrieval | Supervised host runner and separate remote teardown | Source trace | The planned three completed cohorts alone require at least 369 JSON files. See [evidence volume](R3_L40S_READINESS.md#evidence-volume). | Open |
 
+## Product findings
+
+| ID | Priority | Trigger and evidence | Disposition |
+|---|---|---|---|
+| PA-1 | P1 | `generation_pipeline_runtime._prepare_prompt` passes data to an optional role whose cloud policy may exceed the job grant. Reference OCR and candidate leak OCR can also lose the provenance of a reference before consumption. | Three synthetic tests reproduced a rewrite reservation and call with a denied job, an OCR reader invoked on a denied reference and an unwarranted pass after processing a sample with no matching grant. No external call was made. Check all seven affected boundaries against the selected roles. |
+| PA-2 | P2 | `generation_acceptance.check_image_candidate_leak` compares candidate OCR against the prompt and references without a supplied-canvas baseline. Text present in both the original and a style sample can be misattributed to copying. | Verify source preservation separately from introduced copies under R-262. Identical words alone cannot settle the origin of a second occurrence. |
+| PA-3 | P2 | On the typed `input_image` route, `GenerationPipelineService._resolve`, `_check_cloud_budget`, `_preflight_request_images` and retrieval consult generator-only limits. A supplied image becomes the candidate without a generator call. | Check the actual receiving editor, store and verifier constraints. This can explain an avoidable refusal. No attribution to a particular laptop case yet. |
+| PA-4 | P2 | The UI can use a raw success flag to continue to editing even if the accompanying label renders as unknown. The adapter and view then disagree on eligibility. | Apply the same stage outcome to source selection and display. Keep the delivered generation evidence and the verified-pass policy in R3_TEST_UI_TASK.md line 175. |
+| PA-5 | P3 | The generation, retrieval and configuration guides still described retired script and digit restrictions. | Updated the three guides from `generation_keyword_gate._refusal`, the config validator, `test_generation_keyword_scripts.py` and `test_generation_retrieval_config.py`. Existing controls cover numeric and mixed-script names and rejected retired keys. No new parser or model behavior. |
+
+### UI eligibility check
+
+The PM updated only `test_ui/runs.py` and `test_test_ui_app.py`. No new operational setting. The shared pass label, stored evidence and skip reason are protocol-bound. The malformed row examples are test-only. Keep path and digest checks on adoption. The Windows app suite passed 99 tests with one unavailable symlink skip. A separate explicit mypy check of the tests exposed a dynamically loaded driver's untyped return. The helper now asserts the expected result type. Its targeted test, scoped mypy and Ruff passed. All three isolated changes to the predicate were detected by the positive and contradictory-label tests. No UI service or generator ran live.
+
 ## Configuration audit
 
 | Value | Key | Validation | Profile | Tests | Class |
@@ -31,7 +45,7 @@ At 878b5540, `git ls-tree -r --name-only` lists 520 files under src, 143 scripts
 
 ## Handoff
 
-- **Current status** Product review underway. No rental readiness claim.
+- **Current status** Stable product review complete. PA-4 passed independent review, PA-5 guides corrected. PA-1 to PA-3 open. No rental readiness claim.
 - **What was already done** PM reconciled 36 historical status rows, checked selected workflow records and traced the host transfer boundary.
-- **What the next agent must do** Reconcile confirmed product findings with current decisions and review subsequent integration deltas.
+- **What the next agent must do** Confirm PA-1 to PA-3 repairs with separate controls for consent, source preservation and actual editor eligibility. Review later integration deltas.
 - **What must not be repeated** Historical paid windows, case-specific laptop changes or prior rejected cleanup.

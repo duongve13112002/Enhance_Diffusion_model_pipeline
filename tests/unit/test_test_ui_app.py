@@ -689,6 +689,27 @@ def test_the_page_prints_the_result_fields_and_never_the_lifecycle_word_alone() 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["unverified", "not_met", "future_label", "Passed", 1])
+async def test_generate_then_edit_requires_a_consistent_generation_verdict(
+    tmp_path: Path, label: object
+) -> None:
+    async with served(tmp_path) as ui:
+        ui.backend.row = {
+            "status": "completed",
+            "pipeline_passed": True,
+            "deliverable_file": "final.png",
+            "deliverable_sha256": hashlib.sha256(ui.backend.image).hexdigest(),
+            "deliverable_label": label,
+        }
+        view = await ui.finish((await ui.generate_edit()).json()["run_id"])
+        generation, edit = view["stages"]
+        assert generation["outcome"] == view["outcome"] == "unknown"
+        assert edit["state"] == "skipped" and edit["reason"] == "no_pass"
+        assert [call[0] for call in ui.backend.calls] == ["generate"]
+        assert not ui.backend.sources
+
+
+@pytest.mark.asyncio
 async def test_generate_then_edit_skips_the_edit_when_the_generation_did_not_pass(
     tmp_path: Path,
 ) -> None:
@@ -1109,7 +1130,9 @@ async def test_selected_plan_details_travel_from_the_service_through_the_driver_
                     sleep=settle,
                 )
                 await backend._store_prompt_text(run_id, case_id, tracked)
-                return backend._outcome(run_id, case_id, code)
+                outcome = backend._outcome(run_id, case_id, code)
+                assert isinstance(outcome, StageOutcome)
+                return outcome
             finally:
                 await client.aclose()
                 await service.aclose()
