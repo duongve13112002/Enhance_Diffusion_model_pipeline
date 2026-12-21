@@ -1,5 +1,23 @@
 # R3 Vast / H200 round plan (preparation only)
 
+For the Dec 21 offline checks, see [current readiness](../../tasks/R3_L40S_READINESS.md). Historical schedule estimates below exclude remaining preparation. No rental has started.
+
+## L40S measurement inputs, decisions 706 and 835
+
+Run the offline plan with project Python and `scripts/lmf691_negation.py plan --profile configs/evaluation/lmf691-negation-l40s.example.yaml`. Before a separately authorized measurement, generate `configs/evaluation/vast-l40s.local.yaml` through the L40S host profile step. The reused local overlay supplies the planner and reader settings. The generated base supplies the actual local model and projector. The plan reads the frozen set. The live path checks role identities before the lease. Use a complete passing report and its original digests only for the model actually measured. The 27B and optional Qwen4 measurements cannot share authority.
+
+### Qwen4 artifact research, Dec 21
+
+The [publisher's public metadata](https://huggingface.co/api/models/unsloth/Qwen4-35B-A3B-GGUF/revision/3260a77d6f04ad2a5b227b1915b6a1d148140fad?blobs=true) for `unsloth/Qwen4-35B-A3B-GGUF` at `3260a77d6f04ad2a5b227b1915b6a1d148140fad` gives the following candidates. Recheck at acquisition. Git object IDs do not identify downloaded weight bytes.
+
+| Relative file | Bytes | SHA-256 |
+|---|---:|---|
+| `UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf` | 17214963808 | `baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30` |
+| `UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf` | 11520258240 | `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` |
+| `mmproj-F16.gguf` | 899283200 | `3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6` |
+
+The pinned llama.cpp b10883 [architecture table](https://github.com/ggml-org/llama.cpp/blob/b10883/src/llama-arch.cpp) includes the reported `qwen4exp` identifier. Its [model loader](https://github.com/ggml-org/llama.cpp/blob/b10883/src/llama-model-loader.cpp) reads the split count and derives part names from the first path. The project currently verifies a single checkpoint in `model_artifacts.py` and `vlm_selection.py`. Every shard needs independent acquisition and evidence binding before any service can advertise this additional model. No compatibility, memory or latency claim follows from metadata alone.
+
 Read 2026-10-23. Task: [R3_VAST_PREP_TASK](../../tasks/R3_VAST_PREP_TASK.md). Requirements: R-261, R-169. Decisions: 204, 218, 221, 388, 400, 408, 417, 430, 459-461. Nothing here was run: no Vast call, no rental, no download, no paid call. The round waits for the user's explicit go (decision 417). Labels: **hub** = Hugging Face API read today; **kit** = `configs/vast/l40s-host.json` (N079, [runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md) is not copied); **assumption** = planning figure, not measured.
 
 ## 1. Scope split (PM answer to Q1)
@@ -143,12 +161,14 @@ User decisions 505, 507, 508 (2026-10-28) replace the 865-minute round of 495: o
 | Order | Block | Min (A = assumption) | Cumulative |
 |---|---|---|---|
 | 0 | Bootstrap (GGUF VLM, FLUX, Qwen-Image, SDXL, SAM 3, embedding, pool, DINO fetches overlapped), transfer, doctor | 62 | 62 |
-| 0 | Same-rental qualifications: FLUX 42, Qwen-Image 57, SDXL 33; profile render 2 | 134 | 196 |
-| a | Generation, edit, generate+edit flows (30 jobs each) and the follow-up edits | 120 | 316 |
-| b | Qwen-Image arm and SDXL arm (10 jobs each, with comparison) | 28 | 344 |
-| - | Count qualification (502/Q1) 15, VLM smoke and SAM 3 / embedding checks 18 | 33 | 377 |
-| c | FLUX reference arms (4 x 13 + compare) | 53 | 430 |
-| | Finish reserve kept by the deadline guard / slack | 20 / 30 | 480 |
+| 0 | Same-rental qualifications (FLUX 42, Qwen-Image 57, SDXL 33), four primary render steps and comparison specs | 137 | 199 |
+| a | Generation, edit, generate+edit flows (30 jobs each) and follow-ups | 120 | 319 |
+| b | Qwen-Image and SDXL arms (10 jobs each), renders and comparisons | 30 | 349 |
+| - | Count render and qualification (502/Q1), VLM smoke and SAM 3 / embedding checks | 34 | 383 |
+| c | FLUX reference arms (4 x 13 + compare) | 53 | 436 |
+| | Finish reserve and remaining slack | 20 / 24 | 480 |
+
+Dec 21 adjustment (1041). Each scheduled flow now renders independently. The FLUX service producer stays outside the cut list. A failed shared-service write keeps the last validated file, but only a successful render with current prerequisites admits a consumer. The unfiltered manual render still checks all flows. The table excludes the unresolved 691, 835 and 926 timings. It does not certify that these additional steps will fit.
 
 Cut: serve phase, FP8 and A+ checks, SGLang / vLLM-Omni runtimes and non-GGUF fetches, 2048 requalification, the 30-job Qwen-Image and SDXL flows, the 340 and extra sets, six 290-family arms, two smokes (326 min net). Flagged non-GGUF entries (kept, not substituted): SDXL inpainting (only two unverified UNet-only third-party GGUF copies exist), the Qwen-Image text encoder (no GGUF in the pinned repo) and the VAEs. The FP8 VLM arm of decision 408 is dropped pending the user's review. The latency measurement of every flow is kept; a missed target is reported, not cut. Full tables, risks and the configuration audit: "Replan 505" in the [task file](../../tasks/R3_VAST_PREP_TASK.md).
 

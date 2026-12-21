@@ -134,7 +134,8 @@
       {"document": "generate-edit-config", "path": "generation_pipeline.correction.mode", "equals": "after_generation"},
       {"document": "generate-edit-config", "path": "generation_pipeline.correction.provider_profile_id", "equals": "flux2-klein-images-edit"}]},
     {"stage": "no cloud call (local models only, decision 455)", "state": "on", "reason": null, "checks": [
-      {"document": "generation-config", "path": "generation_pipeline.admission.default_allow_cloud", "equals": false}]},
+      {"document": "generation-config", "path": "generation_pipeline.admission.default_allow_cloud", "equals": false},
+      {"document": "count-verify-config", "path": "policy.allow_cloud", "equals": false}]},
     {"stage": "generation reference long side downscale (E1, decision 349)", "state": "on", "reason": null, "checks": [
       {"document": "generation-config", "path": "generation_pipeline.reference_send.reference_long_side", "equals": 1536}]},
     {"stage": "request images, canvas, place label and variants (E1, decisions 346, 351, 352, 357)", "state": "off", "reason": "Implemented in src/image_correction/ (generation_request_images.py, variant_selection.py); Vast flows keep request_images.reference_as_canvas, place_identity.mode and variant_selection.mode off.", "checks": []},

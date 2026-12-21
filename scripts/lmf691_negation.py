@@ -959,6 +959,7 @@ def check_runtime(settings: Any, profile: Profile, *, row_count: int) -> None:
     ``row_count`` is the frozen set's size: the Claude arm's role ceilings are derived from it.
     """
 
+    from image_correction.vlm_backends import bound_backend
     from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_LOCAL
 
     planner = settings.requirement_planner
@@ -967,8 +968,21 @@ def check_runtime(settings: Any, profile: Profile, *, row_count: int) -> None:
     fields = planner.language_fields
     reader = fields.reviewed_second_reader
     if profile.provider_id == PROVIDER_LOCAL:
+        # The executor calls the standalone planner. Its single artifact record hashes
+        # only the primary managed connection, even if another endpoint names this model.
+        if settings.merged_vlm is not None and settings.merged_vlm.mode == "on":
+            raise Lmf691Error("the measurement requires the standalone planner")
         arm_matches = (
             planner.planner_provider_id == PROVIDER_LOCAL
+            and settings.vision.deployment_mode == "managed_local"
+            and settings.vision.model_alias == profile.model_id
+            and all(
+                (backend := bound_backend(settings, role)) is not None
+                and backend.provider == profile.provider_id
+                and backend.model_id == profile.model_id
+                and backend.connection == "vision"
+                for role in ("edit_planner", "reviewed_second_reader")
+            )
             and planner.local_attempts == profile.planner_attempts
             and settings.policy.allow_cloud is False
             and profile.claude_window is None

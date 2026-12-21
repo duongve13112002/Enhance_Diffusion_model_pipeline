@@ -1553,30 +1553,10 @@ def test_the_count_flow_renders_with_its_report_file_as_the_preflight_output(
     project: Path,
 ) -> None:
     spec = _spec_with_set_plans(project)
-    _reports(project, spec)
-    # This flow needs declared obligations of its own before it can be verified.
-    with pytest.raises(FlowProfileError, match="no active stage obligations"):
-        vfp.render_all(
-            project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["set-count-verify"]
-        )
-    from dataclasses import replace
-
-    flow_config = spec.flows["set-count-verify"].config_doc
-    spec = replace(
-        spec,
-        stages=(
-            *spec.stages,
-            vfp.StageRow(
-                "unit-count-route",
-                "on",
-                "",
-                (vfp.StageCheck(flow_config, "count_verification.route", "vlm"),),
-            ),
-        ),
-    )
     report = vfp.render_all(
         project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["set-count-verify"]
     )
+    assert report["stages_verified"] and not report["services"]
     row = report["flows"][0]
     flow = spec.flows["set-count-verify"]
     assert row["status"] == "rendered" and flow.output_path
@@ -2127,16 +2107,16 @@ def test_the_count_step_verifies_the_existing_images_and_regenerates_nothing() -
 def test_main_flow_steps_run_through_run_flow_and_wait_for_the_rendered_profiles() -> None:
     steps = _steps()
     spec = _spec()
-    for step_id, flow_id in (
-        ("flow-generation", "generation"),
-        ("flow-edit", "edit"),
-        ("flow-generate-edit", "generate-edit"),
-        ("flow-followups", "followups"),
+    for flow_id, render_id in (
+        ("generation", "flow-profiles"),
+        ("edit", "flow-profiles-edit"),
+        ("generate-edit", "flow-profiles-generate-edit"),
+        ("followups", "flow-profiles-followups"),
     ):
-        step = steps[step_id]
+        step = steps[f"flow-{flow_id}"]
         assert step["command"][:2] == ["bash", "scripts/vast/run_flow.sh"]
         assert step["command"][step["command"].index("--flow") + 1] == flow_id
-        assert "flow-profiles" in step["depends_on"]
+        assert render_id in step["depends_on"]
         assert spec.flows[flow_id].run_id in step["command"]
     # Decision 505: the Qwen-Image and SDXL flows run as 10-case arms, not as 30-job flows.
     for flow_id in DEFERRED_FLOWS:
@@ -2144,7 +2124,8 @@ def test_main_flow_steps_run_through_run_flow_and_wait_for_the_rendered_profiles
 
 
 def test_the_same_rental_reports_are_produced_before_the_profiles_are_rendered() -> None:
-    order = list(_steps())
+    steps = _steps()
+    order = list(steps)
     spec = _spec()
     produced = {
         "flux-base": "plan-flux-live",
@@ -2157,12 +2138,16 @@ def test_the_same_rental_reports_are_produced_before_the_profiles_are_rendered()
         "sdxl-service": "plan-sdxl-service",
         "sdxl-images-edit": "requal-sdxl-images-edit",
     }
-    reports = {
-        row.report.split("/")[0] for rows in spec.evidence.values() for row in rows if row.report
-    }
-    assert reports <= set(produced)
-    for directory in reports:
-        assert order.index(produced[directory]) < order.index("flow-profiles")
+    for step_id, step in steps.items():
+        if not step_id.startswith("flow-profiles"):
+            continue
+        command = step["command"]
+        flow = spec.flows[command[command.index("--flow") + 1]]
+        for backend in flow.evidence:
+            for row in spec.evidence[backend]:
+                if row.report:
+                    producer = produced[row.report.split("/")[0]]
+                    assert order.index(producer) < order.index(step_id)
     assert order.index("flow-profiles") < order.index("flow-generation")
     assert order.index("place-transfer") < order.index("plan-doctor")
 

@@ -8170,6 +8170,7 @@
       ["tests/unit/test_vast_kit_lifecycle.py::FAILING_BODIES",1,165,8,"e8c9651ea550876011d903532379f96a755e4581b5ddaf146a9cb3559fad3ae4","unchanged",2833],
       ["tests/unit/test_vast_kit_lifecycle.py::needs_bash",1,50,1,"refused: BASH: namespace write ([__name__] key); pytest: namespace write ([__name__] key) d809ada41315f2b5f45fcb234f8c9fa9544e7f3ef629bfe55763f7d3e10e68b0","refused",1401],
       ["tests/unit/test_vast_kit_lifecycle.py::needs_linux",1,51,3,"refused: pytest: namespace write ([__name__] key); shutil: namespace write ([__name__] key); sys: namespace write ([__name__] key) d5fa7aba6e2f771f22fa61ce69f9f8f0cd631ce0a34bd472a7a79358819ecb22","refused",1401],
+      ["tests/unit/test_vast_l40s_flow_selection.py::RENDERERS",1,43,3,"989d1415a8af7c05236b9ac3c6d05382de2bb9afd8cf54cefa99838e52fd446e","unchanged",3108],
       ["tests/unit/test_vast_remote.py::_Models.mode",1,938,1,"bc942d57ab26703c3abb469c9b650c520b9f71f0bb2fb691a5220d14bafaea9e","unchanged",2834],
       ["tests/unit/test_vast_remote_session.py::DIRECT",1,56,2,"213fdb8be05820e7f70a632932f176afaf711114e83d8f495c9075d11b61d085","unchanged",2835],
       ["tests/unit/test_vast_remote_session.py::FOOTPRINT_MIB",1,60,2,"1491107c47a8666afca2b9a6bc33a91a292f06309bcb4f0d7ae5ce048154aceb","unchanged",2836],

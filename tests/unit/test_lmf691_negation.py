@@ -1093,6 +1093,110 @@ def composed(test_profile: m.Profile) -> RuntimeSettings:
     return RuntimeSettings.model_validate(m.merged_runtime(ROOT, test_profile))
 
 
+def test_l40s_negation_profile_uses_the_frozen_set_and_actual_host_model(tmp_path: Path) -> None:
+    from image_correction.vast_host import load_host_profile, render_vast_profile
+
+    arm = m.load_profile(ROOT / "configs/evaluation/lmf691-negation-l40s.example.yaml")
+    host = load_host_profile(ROOT / "configs/vast/l40s-host.json")
+    assert arm.model_id == host.vlm.model_id
+    assert arm.thresholds == profile().thresholds
+    frozen = m.load_set(ROOT, arm, require_frozen=True)
+    assert len(frozen.rows) == ROWS
+    base = tmp_path / arm.base_profile
+    base.parent.mkdir(parents=True)
+    base.write_text(
+        render_vast_profile((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"), host),
+        encoding="utf-8",
+    )
+    for overlay in arm.overlays:
+        target = tmp_path / overlay
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / overlay, target)
+    resolved = m.resolve_settings(tmp_path, tmp_path, arm, row_count=ROWS)
+    assert not (tmp_path / arm.runtime_profile_path).exists()
+    assert resolved.settings.policy.allow_cloud is False
+    with pytest.raises(m.Lmf691Error, match="does not match"):
+        m.check_runtime(resolved.settings, profile(), row_count=ROWS)
+
+
+@pytest.mark.parametrize("role", ["edit_planner", "reviewed_second_reader"])
+def test_local_measurement_requires_both_backend_identities(role: str) -> None:
+    arm = profile()
+    runtime = composed(arm)
+    bindings = runtime.vlm_role_backends
+    assert bindings is not None
+    # Simulate one lost binding after validation, before a lease.
+    broken = runtime.model_copy(
+        update={"vlm_role_backends": bindings.model_copy(update={role: None})}
+    )
+    with pytest.raises(m.Lmf691Error, match="does not match"):
+        m.check_runtime(broken, arm, row_count=ROWS)
+
+
+@pytest.mark.parametrize("role", ["edit_planner", "reviewed_second_reader"])
+def test_local_measurement_refuses_a_second_connection_for_the_same_model(role: str) -> None:
+    arm = profile()
+    raw = m.merged_runtime(ROOT, arm)
+    raw["vlm"]["connections"]["remote"] = yaml.safe_load(
+        (ROOT / "configs/external-qwen.example.yaml").read_text(encoding="utf-8")
+    )["vision"]
+    providers = raw["vlm"]["providers"]
+    providers["other"] = {
+        **providers["qwen-requirement-planner"],
+        "provider_id": "other",
+        "endpoint_mode": "external",
+        "connection": "remote",
+    }
+    raw["vlm_backends"]["other"] = {**raw["vlm_backends"]["local_vlm"], "connection": "remote"}
+    raw["vlm_role_backends"][role] = "other"
+    runtime = RuntimeSettings.model_validate(raw)
+    with pytest.raises(m.Lmf691Error, match="does not match"):
+        m.check_runtime(runtime, arm, row_count=ROWS)
+
+
+def test_local_measurement_requires_its_standalone_planner_and_measured_files() -> None:
+    arm = profile()
+    runtime = composed(arm)
+    assert runtime.vision is not None
+    merged = runtime.model_copy(update={"merged_vlm": SimpleNamespace(mode="on")})
+    with pytest.raises(m.Lmf691Error, match="standalone"):
+        m.check_runtime(merged, arm, row_count=ROWS)
+    for override in ({"model_alias": "other"}, {"deployment_mode": "external"}):
+        other = runtime.model_copy(update={"vision": runtime.vision.model_copy(update=override)})
+        with pytest.raises(m.Lmf691Error, match="does not match"):
+            m.check_runtime(other, arm, row_count=ROWS)
+
+
+def test_local_measurement_uses_selected_report_directory_with_cpu_doubles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    arm = profile(output_directory="runs/isolated-probe")
+    runtime = SimpleNamespace(second_reader=object(), aclose=AsyncMock())
+
+    async def failed_row(row: m.Row) -> m.RowRun:
+        return m.RowRun(row.id, None, None, "error", "not_run", 0, 0)
+
+    monkeypatch.setattr(m, "artifact_hashes", lambda *args, **kwargs: {})
+    monkeypatch.setattr(m, "compose_runtime", lambda *args: runtime)
+    monkeypatch.setattr(m, "live_executor", lambda *args: failed_row)
+    report = asyncio.run(m.live_run(ROOT, tmp_path, arm, smoke_rows=1))
+    runtime.aclose.assert_awaited_once()
+    assert report.parent.parent == tmp_path / arm.output_directory
+    assert json.loads(report.read_text(encoding="utf-8"))["passed"] is False
+    with pytest.raises(m.Lmf691Error, match="leaves the project root"):
+        asyncio.run(m.live_run(ROOT, tmp_path, profile(output_directory="../escape"), smoke_rows=1))
+
+
+@settings(max_examples=12, deadline=None)
+@given(suffix=st.text(min_size=1, max_size=12))
+def test_local_measurement_rejects_every_suffix_on_the_model_id(suffix: str) -> None:
+    arm = profile()
+    with pytest.raises(m.Lmf691Error, match="does not match"):
+        m.check_runtime(composed(arm), profile(model_id=arm.model_id + suffix), row_count=ROWS)
+
+
 def test_the_overlay_composes_a_local_only_runtime_that_matches_the_profile() -> None:
     test_profile = profile()
     settings_ = composed(test_profile)
@@ -1576,7 +1680,9 @@ def haiku_settings(**runtime: Any) -> RuntimeSettings:
     return RuntimeSettings.model_validate(deep_merge(m.merged_runtime(ROOT, haiku()), runtime))
 
 
-def test_the_haiku_arm_loads_and_composes_with_a_labelled_double(tmp_path: Path) -> None:
+def test_the_haiku_arm_loads_and_composes_with_a_labelled_double(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The Haiku profile loads through resolve_settings (tmp project root: the window's ledger is
     created there, never under the real runs/) and composes with a labelled Claude client double
     that is never called; the composed runtime refuses every local Qwen lease."""
@@ -1588,13 +1694,21 @@ def test_the_haiku_arm_loads_and_composes_with_a_labelled_double(tmp_path: Path)
         "lmf691-haiku",
     )
     assert real.max_calls == ROWS * real.calls_per_row == 222
+    # Historical ledgers may already exist in the real checkout. Use a clean code root
+    # and working directory so a stray ledger write from this test remains observable.
+    checkout = tmp_path / "checkout"
+    for source in (real.base_profile, *real.overlays):
+        target = checkout / source
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / source, target)
+    monkeypatch.chdir(checkout)
     # A project root holds the committed prompts (164 KB) and the Claude capability snapshot the
     # composed runtime reads; copy them so the run's state (the window's ledger) stays in tmp_path.
     shutil.copytree(ROOT / "prompts", tmp_path / "prompts")
-    snapshot = Path(m.merged_runtime(ROOT, real)["claude"]["capability_snapshot_path"])
+    snapshot = Path(m.merged_runtime(checkout, real)["claude"]["capability_snapshot_path"])
     (tmp_path / snapshot).parent.mkdir(parents=True)
     shutil.copy(ROOT / snapshot, tmp_path / snapshot)
-    resolved = m.resolve_settings(ROOT, tmp_path, real, row_count=ROWS)
+    resolved = m.resolve_settings(checkout, tmp_path, real, row_count=ROWS)
     claude = resolved.settings.claude
     assert claude.ledger.path.endswith("/lmf691-haiku.sqlite3")
     assert claude.ledger.max_successful_calls == 222 and claude.ledger.reader_window is None
@@ -1613,7 +1727,7 @@ def test_the_haiku_arm_loads_and_composes_with_a_labelled_double(tmp_path: Path)
             m._refuse_local_qwen_async(1.0, 1.0)
     finally:
         asyncio.run(runtime.aclose())
-    assert not (ROOT / "runs" / "claude-provider" / "lmf691-haiku.sqlite3").exists()
+    assert not (checkout / "runs" / "claude-provider" / "lmf691-haiku.sqlite3").exists()
     assert not (tmp_path / ".secrets").exists()
 
 

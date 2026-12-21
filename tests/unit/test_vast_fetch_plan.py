@@ -25,12 +25,13 @@ HOSTS = ("l40s-host.json", "rtx5090-host.json")
 EVENT_WAIT_SECONDS = 30
 
 
-@pytest.mark.parametrize("host", HOSTS)
+@pytest.mark.parametrize(("host", "scoped_render_minutes"), [(HOSTS[0], 6), (HOSTS[1], 0)])
 @pytest.mark.parametrize(
     ("jobs", "fetch_minutes", "total"), [(0, 22, 430), (1, 68, 476), (2, 36, 444)]
 )
 def test_committed_fetch_estimate_matches_execution(
     host: str,
+    scoped_render_minutes: int,
     jobs: int,
     fetch_minutes: int,
     total: int,
@@ -88,7 +89,8 @@ def test_committed_fetch_estimate_matches_execution(
 
     assert vast_host.main(["steps", "--host-profile", str(host_path)]) == 0
     assert (
-        f"total estimate: {total} min (deadline {profile.session.deadline_minutes:.0f} min, "
+        f"total estimate: {total + scoped_render_minutes} min "
+        f"(deadline {profile.session.deadline_minutes:.0f} min, "
         f"{profile.session.finish_reserve_minutes:.0f} min kept"
     ) in capsys.readouterr().out
     assert vast_host.total_minutes(steps, fetch_jobs=profile.fetch_jobs) == fetch_minutes

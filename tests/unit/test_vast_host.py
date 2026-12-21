@@ -259,7 +259,7 @@ def test_property_resolved_paths_never_leave_the_root(tmp_path: Path, parts: lis
 # --------------------------------------------------------------------------------------
 
 
-def test_both_tracked_host_profiles_load_and_differ_only_in_the_gpu() -> None:
+def test_tracked_host_profiles_keep_the_same_settings_outside_the_l40s_flow_plan() -> None:
     l40s, b5090 = _profile(), _profile(RTX5090_PROFILE)
     assert (l40s.host_id, l40s.gpu.compute_capability, l40s.gpu.cuda_architecture) == (
         "vast-l40s",
@@ -280,9 +280,37 @@ def test_both_tracked_host_profiles_load_and_differ_only_in_the_gpu() -> None:
         raw["gpu"].pop("cuda_architecture")
         raw["gpu"].pop("physical_vram_mib")
         raw["session"].pop("deadline_minutes")
+    assert left["session"].pop("cut_order") == [
+        step for step in right["session"].pop("cut_order") if step != "plan-flux-service"
+    ]
+    left_steps = left.pop("steps")
+    right_steps = right.pop("steps")
     assert left == right
+    common_l40s_steps = [step for step in left_steps if not step["id"].startswith("flow-profiles-")]
+    for l40s_step, rtx_step in zip(common_l40s_steps, right_steps, strict=True):
+        step_id = l40s_step["id"]
+        if step_id == "flow-profiles":
+            for key in ("title", "command", "requires_files", "depends_on", "fallback"):
+                l40s_step.pop(key)
+                rtx_step.pop(key)
+        elif step_id in {
+            "comparison-specs",
+            "flow-edit",
+            "flow-generate-edit",
+            "flow-followups",
+            "arm-qwen-image-10",
+            "arm-sdxl-10",
+            "set-count-verify",
+            "arm-flux-ref-1",
+            "arm-flux-ref-2",
+            "arm-flux-ref-3",
+            "arm-flux-ref-4",
+        }:
+            l40s_step.pop("depends_on")
+            rtx_step.pop("depends_on")
+        assert l40s_step == rtx_step, step_id
     assert l40s.vram.budget_bytes == b5090.vram.budget_bytes == 45_000_000_000
-    # Decision 505: the one L40S round is 480 min all-in (430 min of estimates, 30 min of slack,
+    # Decision 505: the one L40S round is 480 min all-in (436 min of estimates, 24 min of slack,
     # the last 20 min kept for evidence transfer and teardown); the RTX 5090 file keeps 6 h (221).
     assert (l40s.session.deadline_minutes, b5090.session.deadline_minutes) == (480, 360)
     assert l40s.session.finish_reserve_minutes == b5090.session.finish_reserve_minutes == 20
@@ -1207,8 +1235,8 @@ def test_step_schedule_is_cumulative_and_fits_the_eight_hour_deadline_with_its_r
     # checks, the 2048 requalification, the Qwen-Image and SDXL 30-job flows (they became 10-job
     # arms), the set steps, five experiment arms and the VLM concurrency and SAM 3 smokes; the
     # minutes table of the task file lists every block, what was cut and why.
-    assert total == rows[-1]["end_minute"] == 430
-    assert profile.session.deadline_minutes - profile.session.finish_reserve_minutes > 430
+    assert total == rows[-1]["end_minute"] == 436
+    assert profile.session.deadline_minutes - profile.session.finish_reserve_minutes > total
     assert profile.session.deadline_minutes == 480
     # The 8 h round runs no SGLang or vLLM-Omni service: their scripts stay, the steps do not.
     assert select_steps(profile, phase="serve", only=()) == ()
@@ -1654,27 +1682,25 @@ def test_batch_d_minutes_table_is_reported_against_the_480_minute_deadline() -> 
     assert rows["verify"]["end_minute"] == 58
     assert [rows[step_id]["end_minute"] for step_id in ROUND_ORDER[2:]] == [
         195,
-        226,
-        256,
-        296,
-        316,
-        329,
-        343,
-        359,
-        369,
-        390,
+        229,
+        259,
+        299,
+        319,
+        333,
+        348,
+        365,
+        375,
+        396,
     ]
-    # Decision 505: the three main flows (and the follow-ups) end at minute 316, the Qwen-Image
-    # and SDXL arms at 344, the FLUX reference arms last at 430; the deadline guard stops a step
-    # that would start inside the last 20 min, so the slack is 480 - 20 - 430 = 30 min.
+    # Scoped CPU renders add six minutes. Decision 505 keeps the last 20 minutes for teardown.
     deadline = profile.session.deadline_minutes
     reserve = profile.session.finish_reserve_minutes
     late = [step_id for step_id, row in rows.items() if row["end_minute"] > deadline - reserve]
-    assert rows["flow-followups"]["end_minute"] == 316
-    assert rows["compare-sdxl-edit"]["end_minute"] == 344
-    assert rows["compare-flux-reference-count"]["end_minute"] == 430
+    assert rows["flow-followups"]["end_minute"] == 319
+    assert rows["compare-sdxl-edit"]["end_minute"] == 349
+    assert rows["compare-flux-reference-count"]["end_minute"] == 436
     assert late == []
-    assert deadline - reserve - max(row["end_minute"] for row in rows.values()) == 30
+    assert deadline - reserve - max(row["end_minute"] for row in rows.values()) == 24
     # The order is the user's (507): main flows, then the backend arms, then the reference arms.
     assert (
         rows["flow-followups"]["end_minute"]

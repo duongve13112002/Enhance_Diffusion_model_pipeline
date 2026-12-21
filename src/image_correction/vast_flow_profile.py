@@ -39,6 +39,7 @@ import os
 import re
 import sys
 import tarfile
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -1261,6 +1262,44 @@ def write_document(root: Path, doc: DocumentSpec, built: Mapping[str, Any], outp
         ) from error
 
 
+def _publish_shared_service(root: Path, doc: DocumentSpec, built: Mapping[str, Any]) -> None:
+    """Keep the last validated service profile visible until its replacement is ready."""
+
+    root = root.resolve()
+    output = _generated(doc.output, "shared service output")
+    target = root / output
+    try:
+        if resolve_in_root(root, output) != target:
+            raise VastHostError("path redirects the shared service output")
+    except VastHostError as error:
+        raise FlowProfileError(f"document {doc.doc_id} output path is invalid: {error}") from error
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staged: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=target.parent,
+            prefix=".vast-service-",
+            suffix=".local.yaml",
+            delete=False,
+        ) as handle:
+            staged = Path(handle.name)
+            handle.write(dump_document(built))
+        try:
+            _validate(root, doc, staged.relative_to(root).as_posix())
+        except Exception as error:
+            raise FlowProfileError(
+                f"document {doc.doc_id} was refused by its loader: {error}"
+            ) from error
+        staged.replace(target)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+
+
 # ---------------------------------------------------------------------------------------
 # Stage table
 # ---------------------------------------------------------------------------------------
@@ -1442,7 +1481,7 @@ def render_services(ctx: RenderContext, names: Sequence[str]) -> dict[str, str]:
                 raise FlowProfileError(
                     "knowledge embedding endpoint is missing or ambiguous"
                 ) from error
-        write_document(ctx.root, doc, built, doc.output)
+        _publish_shared_service(ctx.root, doc, built)
         ctx.built[name] = built
         written[name] = doc.output
     return written
