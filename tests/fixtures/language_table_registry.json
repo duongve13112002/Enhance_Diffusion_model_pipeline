@@ -3612,31 +3612,10 @@
    "reason": "wire-vocabulary"
   },
   {
-   "file": "src/image_correction/judging_report_html.py",
-   "name": "FLOW_LABELS",
+   "file": "src/image_correction/judging_report.py",
+   "name": "_REPORT_LABEL_FIELDS",
    "class": "protocol-bound",
-   "entries": 7,
-   "reason": "exports"
-  },
-  {
-   "file": "src/image_correction/judging_report_html.py",
-   "name": "STATE_LABELS",
-   "class": "protocol-bound",
-   "entries": 11,
-   "reason": "Export list or display label; no user-language matching."
-  },
-  {
-   "file": "src/image_correction/judging_report_html.py",
-   "name": "METRIC_LABELS",
-   "class": "protocol-bound",
-   "entries": 7,
-   "reason": "exports"
-  },
-  {
-   "file": "src/image_correction/judging_report_html.py",
-   "name": "T_TITLES",
-   "class": "protocol-bound",
-   "entries": 8,
+   "entries": 34,
    "reason": "Export list or display label; no user-language matching."
   },
   {

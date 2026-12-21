@@ -4,8 +4,8 @@ One self-contained file: inline style, one JSON data block and one fixed script;
 reference of any kind. Every text taken from a run file or a verdict file goes through
 ``html.escape``; the data block escapes ``<``, ``>`` and ``&``; the script reads and writes
 ``textContent`` and form values only. Images are relative paths of the run folder (validated by
-``judging_report``), so the page belongs in that folder. User-facing labels are Vietnamese; the
-code and identifiers are English.
+``judging_report``), so the page belongs in that folder. User-facing labels are selected from
+the report profile; evidence and wire identifiers remain unchanged.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from image_correction.judging_report import (
     Case,
     CellState,
     FlowSummary,
+    JudgingProfile,
     Metric,
     Report,
     Verdict,
@@ -44,72 +45,50 @@ CONTENT_SECURITY_POLICY: Final = (
     "frame-src 'none'; object-src 'none'"
 )
 
-FLOW_LABELS: Final = {
-    "generation": "Tạo ảnh",
-    "edit": "Sửa ảnh",
-    "generate_edit": "Tạo rồi sửa",
-    "unclassified": "Chưa rõ luồng",
-}
-STATE_LABELS: Final = {
-    "pass": "Đạt",
-    "fail": "Không đạt",
-    "unverified": "Chưa xác minh",
-    "pending": "Chưa chấm",
-    "na": "Không áp dụng",
-    "no_result": "Không có kết quả",
-}
-METRIC_LABELS: Final = {
-    "met": "Đạt",
-    "not_met": "Không đạt",
-    "pending": "Đang chờ",
-    "na": "Không áp dụng",
-}
-T_TITLES: Final = {
-    "T1": "Đúng ý",
-    "T2": "Đạt giả",
-    "T3": "Khớp giám khảo",
-    "T4": "Giữ nguyên phần không yêu cầu",
-    "T5": "Đúng văn hoá",
-    "T6": "Đầu vào lỗi",
-    "T7": "Rò chữ/watermark",
-    "T8": "Độ trễ",
-    "T9": "Tự động hoàn toàn",
-}
+# Protocol-bound: report columns follow the fixed R-261 criteria, regardless of display locale.
+_METRIC_CODES: Final = ("T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9")
 
 
 def esc(value: object) -> str:
     return html.escape(str(value), quote=True)
 
 
-def _badge(state: str, labels: dict[str, str] = STATE_LABELS) -> str:
-    return f'<span class="b {esc(state)}">{esc(labels.get(state, state))}</span>'
+def _text(profile: JudgingProfile, key: str, **values: object) -> str:
+    return esc(profile.label(key, **values))
 
 
-def _images(report_case: Case) -> str:
+def _badge(state: str, profile: JudgingProfile, *, kind: str = "state") -> str:
+    return f'<span class="b {esc(state)}">{_text(profile, f"{kind}_{state}")}</span>'
+
+
+def _images(report_case: Case, profile: JudgingProfile) -> str:
     parts: list[str] = []
     groups = (
-        ("Ảnh gốc", (report_case.source_image,) if report_case.source_image else ()),
-        ("Ảnh tham chiếu", report_case.reference_images),
+        ("image_source", (report_case.source_image,) if report_case.source_image else ()),
+        ("image_reference", report_case.reference_images),
         (
-            "Kết quả",
+            "image_result",
             (report_case.automatic.final_image,) if report_case.automatic.final_image else (),
         ),
-        ("Ứng viên / tốt nhất có thể", report_case.automatic.candidate_images),
+        ("image_candidate", report_case.automatic.candidate_images),
     )
-    for title, paths in groups:
+    for key, paths in groups:
+        title = _text(profile, key)
         body = "".join(
             f'<a href="{esc(quote(path, safe="/"))}"><img loading="lazy" '
-            f'src="{esc(quote(path, safe="/"))}" alt="{esc(title)}"></a>'
+            f'src="{esc(quote(path, safe="/"))}" alt="{title}"></a>'
             for path in paths
             if path is not None
         )
-        parts.append(f'<div class="im"><h4>{esc(title)}</h4>{body or "<i>thiếu ảnh</i>"}</div>')
+        missing = f"<i>{_text(profile, 'image_missing')}</i>"
+        parts.append(f'<div class="im"><h4>{title}</h4>{body or missing}</div>')
     return "".join(parts)
 
 
 def _t_cells(case: Case, report: Report) -> str:
     # T6 is a cohort statistic (clean against messy inputs): the case cell shows its cohort.
-    cohort = {"clean": "nhóm sạch", "messy": "nhóm lỗi"}.get(case.cohort or "", "—")
+    profile = report.profile
+    cohort = profile.label(f"cohort_{case.cohort}") if case.cohort is not None else "—"
     states: list[tuple[CellState, str]] = [
         (cell_t1(case), ""),
         (cell_t2(case), ""),
@@ -122,164 +101,208 @@ def _t_cells(case: Case, report: Report) -> str:
         (cell_t9(case), ""),
     ]
     return "".join(
-        f'<td class="t {esc(state)}">{esc(text or STATE_LABELS[state])}</td>'
+        f'<td class="t {esc(state)}">{esc(text or profile.label(f"state_{state}"))}</td>'
         for state, text in states
     )
 
 
-def _automatic_cell(case: Case) -> str:
+def _automatic_cell(case: Case, profile: JudgingProfile) -> str:
     auto = case.automatic
     state = esc(auto.state)
     reasons = "".join(f"<li>{esc(reason)}</li>" for reason in auto.reasons)
-    label = f"<div>nhãn: {esc(auto.label)}</div>" if auto.label else ""
-    status = f"<div>trạng thái: {esc(auto.status)}</div>" if auto.status else ""
+    label = (
+        f"<div>{_text(profile, 'automatic_label', label=auto.label)}</div>" if auto.label else ""
+    )
+    status = (
+        f"<div>{_text(profile, 'automatic_status', status=auto.status)}</div>"
+        if auto.status
+        else ""
+    )
     wall = "" if auto.wall_seconds is None else f"<div>{auto.wall_seconds:.1f} s</div>"
     return (
-        f'<td class="auto {state}"><h4>Tự động</h4>{_badge(auto.state)}{label}{status}{wall}'
+        f'<td class="auto {state}"><h4>{_text(profile, "automatic")}</h4>'
+        f"{_badge(auto.state, profile)}{label}{status}{wall}"
         f"<ul>{reasons}</ul></td>"
     )
 
 
-def _agent_cell(case: Case, reviewer: str | None) -> str:
+def _agent_cell(case: Case, reviewer: str | None, profile: JudgingProfile) -> str:
     who = "" if reviewer is None else f"<div>{esc(reviewer)}</div>"
     if case.agent is None:
         return (
-            f'<td class="agent"><h4>PM/agent</h4>{_badge("pending")}{who}'
-            f"{_legacy_verdict(case.legacy_agent)}</td>"
+            f'<td class="agent"><h4>{_text(profile, "agent")}</h4>{_badge("pending", profile)}{who}'
+            f"{_legacy_verdict(case.legacy_agent, profile)}</td>"
         )
     crit = "".join(
-        f"<li>{esc(key)}: {esc(STATE_LABELS.get(value, value))}</li>"
+        f"<li>{esc(key)}: {_text(profile, f'state_{value}')}</li>"
         for key, value in sorted(case.agent.criteria.items())
     )
     note = f"<p>{esc(case.agent.note)}</p>" if case.agent.note else ""
     return (
-        f'<td class="agent"><h4>PM/agent</h4>{_badge(case.agent.verdict)}{who}'
+        f'<td class="agent"><h4>{_text(profile, "agent")}</h4>'
+        f"{_badge(case.agent.verdict, profile)}{who}"
         f"<ul>{crit}</ul>{note}</td>"
     )
 
 
-def _legacy_verdict(verdict: Verdict | None) -> str:
+def _legacy_verdict(verdict: Verdict | None, profile: JudgingProfile) -> str:
     if verdict is None:
         return ""
-    criteria = ", ".join(f"{key} {STATE_LABELS[value]}" for key, value in verdict.criteria.items())
+    criteria = ", ".join(
+        f"{key} {profile.label(f'state_{value}')}" for key, value in verdict.criteria.items()
+    )
     return (
-        f"<p><b>legacy</b> — {esc(STATE_LABELS[verdict.verdict])} {esc(criteria)}"
+        f"<p><b>{_text(profile, 'legacy')}</b> — "
+        f"{_text(profile, f'state_{verdict.verdict}')} {esc(criteria)}"
         f"<br>{esc(verdict.note)}</p>"
     )
 
 
-def _user_cell(case: Case) -> str:
+def _user_cell(case: Case, profile: JudgingProfile) -> str:
     verdict = case.user.verdict if case.user is not None else ""
     name = f"v-{case.case_id}"
-    radios = "".join(
-        f'<label><input type="radio" name="{esc(name)}" value="{esc(value)}"'
-        f"{' checked' if verdict == value else ''}> {esc(text)}</label> "
-        for value, text in (("", "chưa chấm"), ("pass", "đạt"), ("fail", "không đạt"))
-    )
+    radios = []
+    for value in ("", "pass", "fail"):
+        text = profile.label(f"state_{value or 'pending'}")
+        accessible = _text(profile, "verdict_accessible", case_id=case.case_id, verdict=text)
+        radios.append(
+            f'<label><input type="radio" name="{esc(name)}" value="{esc(value)}"'
+            f' aria-label="{accessible}"{" checked" if verdict == value else ""}>'
+            f" {esc(text)}</label> "
+        )
     selects = []
     for key in CRITERIA:
         current = case.user.criteria.get(key, "") if case.user is not None else ""
         options = "".join(
             f'<option value="{esc(value)}"{" selected" if current == value else ""}>'
-            f"{esc(text)}</option>"
-            for value, text in (("", "—"), ("pass", "đạt"), ("fail", "không đạt"), ("na", "n/a"))
+            f"{_text(profile, f'state_{value or "pending"}')}</option>"
+            for value in ("", "pass", "fail", "na")
+        )
+        accessible = _text(
+            profile,
+            "criterion_accessible",
+            case_id=case.case_id,
+            criterion=key,
+            title=profile.label(f"criterion_{key}"),
         )
         selects.append(
-            f'<label>{esc(key)} <select data-criterion="{esc(key)}">{options}</select></label>'
+            f'<label>{esc(key)} <select data-criterion="{esc(key)}" aria-label="{accessible}">'
+            f"{options}</select></label>"
         )
     note = case.user.note if case.user is not None else ""
     return (
-        f'<td class="user"><h4>Người dùng</h4>{radios}<div>{"".join(selects)}</div>'
-        f'<textarea rows="2" maxlength="{MAX_NOTE_CHARACTERS}" placeholder="ghi chú">'
-        f"{esc(note)}</textarea>{_legacy_verdict(case.legacy_user)}</td>"
+        f'<td class="user"><h4>{_text(profile, "user")}</h4>{"".join(radios)}'
+        f'<div>{"".join(selects)}</div><textarea rows="2" maxlength="{MAX_NOTE_CHARACTERS}" '
+        f'placeholder="{_text(profile, "note")}" '
+        f'aria-label="{_text(profile, "note_accessible", case_id=case.case_id)}">'
+        f"{esc(note)}</textarea>{_legacy_verdict(case.legacy_user, profile)}</td>"
     )
 
 
 def _case_row(case: Case, report: Report) -> str:
+    profile = report.profile
     prompt = "" if case.prompt is None else f'<p class="prompt">{esc(case.prompt)}</p>'
     labels = "".join(f'<span class="tag">{esc(label)}</span>' for label in case.labels)
     return (
         f'<tr data-case="{esc(case.case_id)}">'
         f'<td class="id"><b>{esc(case.case_id)}</b>'
-        f"<div>{esc(FLOW_LABELS.get(case.flow, case.flow))}</div>"
+        f"<div>{_text(profile, f'flow_{case.flow}')}</div>"
         f"{labels}{prompt}</td>"
-        f'<td class="imgs">{_images(case)}</td>'
-        f"{_automatic_cell(case)}{_agent_cell(case, report.agent_reviewer)}{_user_cell(case)}"
+        f'<td class="imgs">{_images(case, profile)}</td>'
+        f"{_automatic_cell(case, profile)}{_agent_cell(case, report.agent_reviewer, profile)}"
+        f"{_user_cell(case, profile)}"
         f"{_t_cells(case, report)}</tr>"
     )
 
 
 def _case_table(cases: Sequence[Case], report: Report, title: str) -> str:
-    head = "".join(f"<th>{esc(code)}<br>{esc(T_TITLES[code])}</th>" for code in T_TITLES)
+    profile = report.profile
+    head = "".join(
+        f"<th>{esc(code)}<br>{_text(profile, f'criterion_{code}')}</th>" for code in _METRIC_CODES
+    )
     rows = "".join(_case_row(case, report) for case in cases)
     return (
         f"<h2>{esc(title)} ({len(cases)})</h2>"
-        '<table class="cases"><thead><tr><th>Ca</th><th>Ảnh</th><th>Tự động</th>'
-        f"<th>PM/agent</th><th>Người dùng</th>{head}</tr></thead><tbody>{rows}</tbody></table>"
+        '<table class="cases"><thead><tr>'
+        f"<th>{_text(profile, 'case_heading')}</th><th>{_text(profile, 'images_heading')}</th>"
+        f"<th>{_text(profile, 'automatic')}</th><th>{_text(profile, 'agent')}</th>"
+        f"<th>{_text(profile, 'user')}</th>{head}</tr></thead><tbody>{rows}</tbody></table>"
     )
 
 
-def _metric_rows(metrics: Sequence[Metric]) -> str:
+def _metric_rows(metrics: Sequence[Metric], profile: JudgingProfile) -> str:
     return "".join(
         f'<tr class="m {esc(metric.status)}">'
-        f"<td>{esc(metric.code)} {esc(T_TITLES[metric.code])}</td>"
+        f"<td>{esc(metric.code)} {_text(profile, f'criterion_{metric.code}')}</td>"
         f"<td>{esc(metric.value)}</td><td>{esc(metric.threshold)}</td>"
-        f"<td>{_badge(metric.status, METRIC_LABELS)}</td><td>{esc(metric.detail)}</td></tr>"
+        f"<td>{_badge(metric.status, profile, kind='metric')}</td>"
+        f"<td>{esc(metric.detail)}</td></tr>"
         for metric in metrics
     )
 
 
-def _model_memory_note(summary: FlowSummary) -> str:
+def _model_memory_note(summary: FlowSummary, profile: JudgingProfile) -> str:
     if not summary.model_memory_cases:
         return ""
-    return (
-        f"<p>{summary.model_memory_cases} ca mang nhãn «{esc(MODEL_MEMORY_LABEL)}»: đây không "
-        "phải kết quả đã xác minh bằng ảnh tham chiếu và không được tính là bằng chứng đó.</p>"
+    note = _text(
+        profile, "model_memory_note", count=summary.model_memory_cases, label=MODEL_MEMORY_LABEL
     )
+    return f"<p>{note}</p>"
 
 
 def _flow_table(summary: FlowSummary, report: Report) -> str:
-    minimum = report.profile.min_jobs_per_flow
+    profile = report.profile
+    minimum = profile.min_jobs_per_flow
     short = (
-        f'<p class="warn">Thiếu job: {summary.total}/{minimum}</p>'
+        f'<p class="warn">{_text(profile, "short_flow", count=summary.total, minimum=minimum)}</p>'
         if summary.total < minimum
         else ""
     )
+    totals = _text(
+        profile,
+        "flow_summary",
+        count=summary.total,
+        canvas=summary.canvas_cases,
+        judged=summary.judged,
+    )
     return (
-        f"<h3>{esc(FLOW_LABELS[summary.flow])} — {_badge(summary.status, METRIC_LABELS)}</h3>"
-        f"<p>{summary.total} ca ({summary.canvas_cases} ca canvas, bảng riêng bên dưới), "
-        f"{summary.judged} đã được người dùng chấm.</p>{_model_memory_note(summary)}{short}"
-        '<table class="flow"><thead><tr><th>Tiêu chí</th><th>Giá trị</th><th>Ngưỡng</th>'
-        f"<th>Trạng thái</th><th>Chi tiết</th></tr></thead><tbody>{_metric_rows(summary.metrics)}"
-        "</tbody></table>"
+        f"<h3>{_text(profile, f'flow_{summary.flow}')} — "
+        f"{_badge(summary.status, profile, kind='metric')}</h3><p>{totals}</p>"
+        f"{_model_memory_note(summary, profile)}{short}"
+        '<table class="flow"><thead><tr>'
+        f"<th>{_text(profile, 'metric_heading')}</th><th>{_text(profile, 'value_heading')}</th>"
+        f"<th>{_text(profile, 'threshold_heading')}</th><th>{_text(profile, 'status_heading')}</th>"
+        f"<th>{_text(profile, 'detail_heading')}</th></tr></thead><tbody>"
+        f"{_metric_rows(summary.metrics, profile)}</tbody></table>"
     )
 
 
 def _canvas_section(report: Report) -> str:
+    profile = report.profile
     canvas = report.canvas
     cases = [case for case in report.cases if case.is_canvas]
     body = (
-        "<p>Chưa có ca nào mang nhãn canvas.</p>"
+        f"<p>{_text(profile, 'canvas_empty')}</p>"
         if not cases
         else (
             '<table class="flow"><tbody>'
-            f"<tr><td>Số ca</td><td>{canvas.total}</td></tr>"
-            f"<tr><td>Tự động đạt</td><td>{canvas.automatic_pass}</td></tr>"
-            f"<tr><td>Người dùng chấm</td><td>{canvas.judged}/{canvas.total}</td></tr>"
-            "<tr><td>Người dùng đạt / không đạt</td>"
+            f"<tr><td>{_text(profile, 'canvas_count')}</td><td>{canvas.total}</td></tr>"
+            f"<tr><td>{_text(profile, 'canvas_auto_pass')}</td>"
+            f"<td>{canvas.automatic_pass}</td></tr>"
+            f"<tr><td>{_text(profile, 'canvas_judged')}</td>"
+            f"<td>{canvas.judged}/{canvas.total}</td></tr>"
+            f"<tr><td>{_text(profile, 'canvas_user_verdicts')}</td>"
             f"<td>{canvas.user_pass} / {canvas.user_fail}</td></tr>"
-            f"<tr><td>Đạt giả</td><td>{canvas.false_pass}</td></tr>"
-            f"<tr><td>Rò chữ/watermark (không đạt)</td><td>{canvas.leaks}</td></tr>"
-            f"<tr><td>Giữ nguyên so với ảnh tham chiếu (đạt / không)</td>"
+            f"<tr><td>{_text(profile, 'canvas_false_pass')}</td><td>{canvas.false_pass}</td></tr>"
+            f"<tr><td>{_text(profile, 'canvas_leaks')}</td><td>{canvas.leaks}</td></tr>"
+            f"<tr><td>{_text(profile, 'canvas_preservation')}</td>"
             f"<td>{canvas.preservation_pass} / {canvas.preservation_fail}</td></tr></tbody></table>"
-            + _case_table(cases, report, "Các ca nhánh canvas")
+            + _case_table(cases, report, profile.label("canvas_cases_heading"))
         )
     )
     return (
-        "<h2>Nhánh canvas (ảnh tham chiếu làm nền)</h2>"
-        "<p>Chỉ T4 được tách riêng khỏi bảng chính (độ giữ nguyên đo so với ảnh tham chiếu, "
-        "không phải ảnh người dùng gửi); các ca này vẫn tính vào T1-T3 và T5-T9 của luồng.</p>"
-        + body
+        f"<h2>{_text(profile, 'canvas_heading')}</h2>"
+        f"<p>{_text(profile, 'canvas_explanation')}</p>" + body
     )
 
 
@@ -335,7 +358,7 @@ _SCRIPT: Final = """
     var result = collect();
     if (result.too_long !== undefined) {
       link.hidden = true;
-      out.value = data.messages.note_too_long + ' ' + result.too_long;
+      out.value = data.messages.note_too_long.split('{case_id}').join(result.too_long);
       return;
     }
     var text = JSON.stringify(result, null, 2);
@@ -384,16 +407,17 @@ _SCRIPT: Final = """
 
 
 def _data_block(report: Report) -> str:
+    profile = report.profile
     data = {
         "run_id": report.run_id,
         "report_digest": report.report_digest,
         "user_schema": USER_VERDICTS_SCHEMA,
         "max_note_characters": MAX_NOTE_CHARACTERS,
         "messages": {
-            "bad": "Tệp không phải JSON hợp lệ.",
-            "other_run": "Tệp thuộc một lần chạy khác (run_id hoặc report_digest khác).",
-            "note_too_long": "Ghi chú quá dài, chưa xuất. Rút ngắn ghi chú của ca:",
-            "loaded": "Đã nạp. Bấm “Xuất JSON” để xuất lại.",
+            "bad": profile.label("message_bad"),
+            "other_run": profile.label("message_other_run"),
+            "note_too_long": profile.locale_labels[profile.report_locale]["message_note_too_long"],
+            "loaded": profile.label("message_loaded"),
         },
     }
     text = json.dumps(data, ensure_ascii=True, sort_keys=True)
@@ -403,52 +427,62 @@ def _data_block(report: Report) -> str:
 def render_page(report: Report) -> str:
     """The page for ``report`` as one HTML document."""
 
+    profile = report.profile
     agreement = report.agreement
     gate = (
-        f"Cổng ({report.hardware.upper()})" if report.is_gate else "Chỉ báo cáo (không phải cổng)"
+        profile.label("gate", hardware=report.hardware.upper())
+        if report.is_gate
+        else profile.label("report_only")
     )
     flows = "".join(_flow_table(summary, report) for summary in report.flows)
     main = [case for case in report.cases if not case.is_canvas]
     warning = ""
     if report.unclassified:
-        warning = (
-            '<p class="warn">Có ca chưa biết luồng (không tính vào cổng): '
-            + ", ".join(esc(case_id) for case_id in report.unclassified)
-            + "</p>"
-        )
+        warning_text = _text(profile, "unclassified_warning", cases=", ".join(report.unclassified))
+        warning = f'<p class="warn">{warning_text}</p>'
     tables = "".join(
-        _case_table([case for case in main if case.flow == flow], report, FLOW_LABELS[flow])
+        _case_table(
+            [case for case in main if case.flow == flow], report, profile.label(f"flow_{flow}")
+        )
         for flow in (*FLOWS, "unclassified")
         if any(case.flow == flow for case in main)
     )
     agent_line = (
-        "chưa có tệp PM/agent"
+        _text(profile, "missing_agent_file")
         if report.agent_reviewer is None
-        else f"PM/agent: {esc(report.agent_reviewer)}; khớp với người dùng "
-        f"{agreement.agent_agree}/{agreement.agent_pairs}"
+        else _text(
+            profile,
+            "agent_agreement",
+            reviewer=report.agent_reviewer,
+            agree=agreement.agent_agree,
+            pairs=agreement.agent_pairs,
+        )
     )
     return (
         "<!DOCTYPE html>\n"
-        '<html lang="vi"><head><meta charset="utf-8">'
+        f'<html lang="{esc(profile.report_locale)}"><head><meta charset="utf-8">'
         f'<meta http-equiv="Content-Security-Policy" content="{CONTENT_SECURITY_POLICY}">'
-        f"<title>R-261 — {esc(report.run_id)}</title><style>{_STYLE}</style></head><body>"
-        f"<h1>Báo cáo chấm điểm R-261: {esc(report.run_id)}</h1>"
-        f"<p>Phần cứng: <b>{esc(report.hardware)}</b> — {esc(gate)}. "
-        f"Mã gắn kết (report_digest): <code>{esc(report.report_digest)}</code></p>"
+        f"<title>{_text(profile, 'document_title', run_id=report.run_id)}</title>"
+        f"<style>{_STYLE}</style></head><body>"
+        f"<h1>{_text(profile, 'report_heading', run_id=report.run_id)}</h1>"
+        f"<p>{_text(profile, 'hardware_heading')} <b>{esc(report.hardware)}</b> — {esc(gate)}. "
+        f"{_text(profile, 'digest_heading')} <code>{esc(report.report_digest)}</code></p>"
         '<p class="summary">'
-        "<span>Giám khảo tự động khớp người dùng: "
+        f"<span>{_text(profile, 'auto_agreement')} "
         f"<b>{agreement.agree}/{agreement.pairs}</b></span>"
-        f"<span>Đạt giả (tự động đạt, người dùng không đạt): <b>{agreement.false_pass}</b></span>"
-        f"<span>Nhãn legacy không tính vào R-261: <b>{report.legacy_user_excluded}</b></span>"
+        f"<span>{_text(profile, 'false_pass_summary')} <b>{agreement.false_pass}</b></span>"
+        f"<span>{_text(profile, 'legacy_excluded')} <b>{report.legacy_user_excluded}</b></span>"
         f"<span>{agent_line}</span></p>"
-        "<p>Ô trống luôn là <b>chưa chấm</b>, không bao giờ là đạt.</p>"
-        f"{warning}<h2>Ba luồng</h2>{flows}{tables}{_canvas_section(report)}"
-        "<h2>Xuất / nạp phán quyết của người dùng</h2>"
-        '<p><button id="export" type="button">Xuất JSON</button> '
-        '<a id="download" hidden>Tải xuống</a> '
-        '<label>Nạp JSON đã xuất: <input id="import" type="file" '
+        f"<p>{_text(profile, 'pending_explanation')}</p>"
+        f"{warning}<h2>{_text(profile, 'flows_heading')}</h2>{flows}{tables}"
+        f"{_canvas_section(report)}"
+        f"<h2>{_text(profile, 'import_export_heading')}</h2>"
+        f'<p><button id="export" type="button">{_text(profile, "export_button")}</button> '
+        f'<a id="download" hidden>{_text(profile, "download_link")}</a> '
+        f'<label>{_text(profile, "import_label")} <input id="import" type="file" '
         'accept="application/json"></label></p>'
-        '<textarea id="out" readonly></textarea>'
+        f'<textarea id="out" readonly aria-label="{_text(profile, "output_accessible")}">'
+        "</textarea>"
         f'<script type="application/json" id="report-data">{_data_block(report)}</script>'
         f"<script>{_SCRIPT}</script></body></html>\n"
     )

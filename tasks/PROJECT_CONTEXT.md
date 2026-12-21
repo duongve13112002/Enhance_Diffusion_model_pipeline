@@ -1,4 +1,4 @@
-# Project context | 2026-12-20
+# Project context | 2026-12-21
 
 Decisions 1011, 1015, 1017–1024. [Current status](STATUS.md), [plan and delivery order](IMPLEMENTATION_PLAN.md), [requirements](REQUIREMENTS.md), [decision index](DECISIONS_INDEX.md), [previous snapshot](archive/PROJECT_CONTEXT-before-1024.md).
 
@@ -11,7 +11,7 @@ Decisions 1011, 1015, 1017–1024. [Current status](STATUS.md), [plan and delive
 ## Delivery
 
 - R1 and R2 closed. R3 continues on `r3-batch-20261011`. The PM keeps the local schedule in `.tmp/pm-state/next-tasks.md` with deadlines and actuals. Use [STATUS](STATUS.md) for evidence and current gaps. Follow the approved sequence in the plan.
-- 1011 and the 1038 batch shipped through CI. [Dispatch plan](R3_DISPATCH_PLAN.md) follows the closed 30-case run. Keep external enhancement optional and independent (1039).
+- 1011 through [1040](R3_DISPATCH_PLAN.md) shipped. Live evidence ends with 1038. [Bilingual reports](R3_LABELS_1008D.md) passed QA. Continue L40S preparation and the project audit autonomously (1041). External enhancement remains a future API option (1039).
 - The current workflow uses native Codex only. CLI and cross-agent support remain available (1026). [PM policy](PM_POLICY.md) owns model selection, effort and review. The lead PM owns priorities, verification, Git and communication. No unrelated calls to provider services. Only approved live windows permit metered inference. [Standing rules](USER_STANDING_RULES.md) govern resources and GPU notices.
 
 ## Assets and environment

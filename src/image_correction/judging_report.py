@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 
 import yaml
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from image_correction.config import load_profile_yaml
 from image_correction.correction_jobs import CorrectionJobState
@@ -135,12 +135,147 @@ class LatencySettings(_Strict):
     hardware: dict[str, LatencyTarget] = Field(min_length=1)
 
 
+# Protocol-bound display slots and their exact named template parameters. The translations are
+# supplied by the profile; the report interprets no language-specific text.
+_REPORT_LABEL_FIELDS: Final[dict[str, tuple[str, ...]]] = {
+    "flow_generation": (),
+    "flow_edit": (),
+    "flow_generate_edit": (),
+    "flow_unclassified": (),
+    "state_pass": (),
+    "state_fail": (),
+    "state_unverified": (),
+    "state_pending": (),
+    "state_na": (),
+    "state_no_result": (),
+    "metric_met": (),
+    "metric_not_met": (),
+    "metric_pending": (),
+    "metric_na": (),
+    "criterion_T1": (),
+    "criterion_T2": (),
+    "criterion_T3": (),
+    "criterion_T4": (),
+    "criterion_T5": (),
+    "criterion_T6": (),
+    "criterion_T7": (),
+    "criterion_T8": (),
+    "criterion_T9": (),
+    "image_source": (),
+    "image_reference": (),
+    "image_result": (),
+    "image_candidate": (),
+    "image_missing": (),
+    "cohort_clean": (),
+    "cohort_messy": (),
+    "automatic": (),
+    "agent": (),
+    "user": (),
+    "automatic_label": ("label",),
+    "automatic_status": ("status",),
+    "legacy": (),
+    "note": (),
+    "note_accessible": ("case_id",),
+    "verdict_accessible": ("case_id", "verdict"),
+    "criterion_accessible": ("case_id", "criterion", "title"),
+    "case_heading": (),
+    "images_heading": (),
+    "metric_heading": (),
+    "value_heading": (),
+    "threshold_heading": (),
+    "status_heading": (),
+    "detail_heading": (),
+    "model_memory_note": ("count", "label"),
+    "short_flow": ("count", "minimum"),
+    "flow_summary": ("count", "canvas", "judged"),
+    "canvas_empty": (),
+    "canvas_count": (),
+    "canvas_auto_pass": (),
+    "canvas_judged": (),
+    "canvas_user_verdicts": (),
+    "canvas_false_pass": (),
+    "canvas_leaks": (),
+    "canvas_preservation": (),
+    "canvas_cases_heading": (),
+    "canvas_heading": (),
+    "canvas_explanation": (),
+    "message_bad": (),
+    "message_other_run": (),
+    "message_note_too_long": ("case_id",),
+    "message_loaded": (),
+    "gate": ("hardware",),
+    "report_only": (),
+    "unclassified_warning": ("cases",),
+    "missing_agent_file": (),
+    "agent_agreement": ("reviewer", "agree", "pairs"),
+    "document_title": ("run_id",),
+    "report_heading": ("run_id",),
+    "hardware_heading": (),
+    "digest_heading": (),
+    "auto_agreement": (),
+    "false_pass_summary": (),
+    "legacy_excluded": (),
+    "pending_explanation": (),
+    "flows_heading": (),
+    "import_export_heading": (),
+    "export_button": (),
+    "download_link": (),
+    "import_label": (),
+    "output_accessible": (),
+    "metric_t2_detail": ("unreasoned", "waiting"),
+    "metric_canvas_excluded": ("count",),
+    "metric_not_applicable": (),
+    "metric_waiting": ("count",),
+    "metric_detail_join": ("first", "second"),
+    "metric_points": ("value",),
+    "metric_short": (),
+    "metric_cohort_missing": ("cohort",),
+    "metric_no_target": (),
+    "metric_unmeasured": ("count",),
+    "metric_overdue": (),
+    "metric_step_timing": ("count", "limit"),
+}
+# A language-tag shape and simple named placeholders are closed display-format grammar.
+_LOCALE_TAG: Final = re.compile(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*")
+_LABEL_FIELD: Final = re.compile(r"\{([a-z][a-z0-9_]*)\}")
+
+
 class JudgingProfile(_Strict):
     schema_id: Literal["r3-judging-report-profile-v1"] = Field(alias="schema")
     min_jobs_per_flow: Annotated[int, Field(ge=1)]
     gate_hardware: list[str]
     targets: TargetSettings
     latency: LatencySettings
+    report_locale: str
+    locale_labels: dict[str, dict[str, str]]
+
+    @model_validator(mode="after")
+    def _validate_locale_labels(self) -> JudgingProfile:
+        if self.report_locale not in self.locale_labels:
+            raise ValueError("the report locale has no configured label table")
+        for locale, labels in self.locale_labels.items():
+            if (
+                _LOCALE_TAG.fullmatch(locale) is None
+                or labels.keys() != _REPORT_LABEL_FIELDS.keys()
+            ):
+                raise ValueError("invalid locale tag or incomplete report label table")
+            for key, text in labels.items():
+                if not text.strip() or any(
+                    ord(char) < 32 or 127 <= ord(char) <= 159 for char in text
+                ):
+                    raise ValueError("report labels must contain nonblank single-line text")
+                text.encode("utf-8")  # Refuse unpaired surrogates from YAML escape sequences.
+                fields = _REPORT_LABEL_FIELDS[key]
+                if fields:
+                    actual = set(_LABEL_FIELD.findall(text))
+                    remaining = _LABEL_FIELD.sub("", text)
+                    if actual != set(fields) or "{" in remaining or "}" in remaining:
+                        raise ValueError("invalid report label template fields")
+        return self
+
+    def label(self, key: str, **values: object) -> str:
+        text = self.locale_labels[self.report_locale][key]
+        return text.format(**values) if _REPORT_LABEL_FIELDS[key] else text
 
 
 def load_profile(data: bytes) -> JudgingProfile:
@@ -822,7 +957,7 @@ def _flow_metrics(
             f"{false_pass}",
             f"≤ {targets.t2_max_false_pass}",
             t2_status,
-            f"{unreasoned} không lý do; {waiting} chờ",
+            profile.label("metric_t2_detail", unreasoned=unreasoned, waiting=waiting),
         )
     )
 
@@ -845,22 +980,24 @@ def _flow_metrics(
         open_cases = sum(1 for value in values if value == "pending")
         value_text = _percent(passed, len(applicable))
         threshold = f"≥ {minimum}%"
-        outside = f"; {canvas_cases} ca canvas tính riêng" if key == "T4" and canvas_cases else ""
+        outside = (
+            profile.label("metric_canvas_excluded", count=canvas_cases)
+            if key == "T4" and canvas_cases
+            else ""
+        )
         if open_cases == 0 and not applicable:
-            metrics.append(Metric(code, "-", threshold, "na", f"không có ca áp dụng{outside}"))
+            detail = _join_detail(profile, profile.label("metric_not_applicable"), outside)
+            metrics.append(Metric(code, "-", threshold, "na", detail))
         elif open_cases > 0 or not enough:
-            metrics.append(
-                Metric(code, value_text, threshold, "pending", f"{open_cases} chờ{outside}")
+            detail = _join_detail(
+                profile, profile.label("metric_waiting", count=open_cases), outside
             )
+            metrics.append(Metric(code, value_text, threshold, "pending", detail))
         else:
             ok = 100 * passed >= minimum * len(applicable)
-            metrics.append(
-                Metric(
-                    code, value_text, threshold, "met" if ok else "not_met", outside.lstrip("; ")
-                )
-            )
+            metrics.append(Metric(code, value_text, threshold, "met" if ok else "not_met", outside))
 
-    metrics.append(_t6(cases, targets.t6_max_messy_drop_points, enough))
+    metrics.append(_t6(cases, profile, enough))
 
     leaks = [cell_criterion(case, "T7") for case in cases]
     leak_count = sum(1 for value in leaks if value == "fail")
@@ -872,7 +1009,13 @@ def _flow_metrics(
     else:
         t7_status = "met"
     metrics.append(
-        Metric("T7", f"{leak_count}", f"≤ {targets.t7_max_leaks}", t7_status, f"{open_leaks} chờ")
+        Metric(
+            "T7",
+            f"{leak_count}",
+            f"≤ {targets.t7_max_leaks}",
+            t7_status,
+            profile.label("metric_waiting", count=open_leaks),
+        )
     )
 
     metrics.append(_t8(cases, profile, hardware, flow, enough))
@@ -887,16 +1030,27 @@ def _flow_metrics(
         t9_status = "met"
     metrics.append(
         Metric(
-            "T9", f"{reviews}", f"≤ {targets.t9_max_review_required}", t9_status, f"{unsettled} chờ"
+            "T9",
+            f"{reviews}",
+            f"≤ {targets.t9_max_review_required}",
+            t9_status,
+            profile.label("metric_waiting", count=unsettled),
         )
     )
     return tuple(metrics)
 
 
-def _t6(cases: tuple[Case, ...], maximum: int, enough: bool) -> Metric:
-    threshold = f"≤ {maximum} điểm"
+def _join_detail(profile: JudgingProfile, first: str, second: str) -> str:
+    if first and second:
+        return profile.label("metric_detail_join", first=first, second=second)
+    return first or second
+
+
+def _t6(cases: tuple[Case, ...], profile: JudgingProfile, enough: bool) -> Metric:
+    maximum = profile.targets.t6_max_messy_drop_points
+    threshold = f"≤ {profile.label('metric_points', value=maximum)}"
     if not enough:
-        return Metric("T6", "-", threshold, "pending", "thiếu job")
+        return Metric("T6", "-", threshold, "pending", profile.label("metric_short"))
     rates: dict[str, tuple[int, int]] = {}
     for cohort in ("clean", "messy"):
         group = [case for case in cases if case.cohort == cohort]
@@ -904,13 +1058,18 @@ def _t6(cases: tuple[Case, ...], maximum: int, enough: bool) -> Metric:
         passed = sum(1 for case in judged if case.user and case.user.verdict == "pass")
         rates[cohort] = (passed, len(group))
         if not group or len(judged) < len(group):
-            return Metric("T6", "-", threshold, "pending", f"nhóm {cohort} chưa đủ")
+            detail = profile.label(
+                "metric_cohort_missing", cohort=profile.label(f"cohort_{cohort}")
+            )
+            return Metric("T6", "-", threshold, "pending", detail)
     drop = 100 * (
         Fraction(rates["clean"][0], rates["clean"][1])
         - Fraction(rates["messy"][0], rates["messy"][1])
     )
     status: Literal["met", "not_met"] = "met" if drop <= maximum else "not_met"
-    return Metric("T6", f"{float(drop):.1f} điểm", threshold, status)
+    return Metric(
+        "T6", profile.label("metric_points", value=f"{float(drop):.1f}"), threshold, status
+    )
 
 
 def _t8(
@@ -919,7 +1078,7 @@ def _t8(
     limit = latency_target(profile, hardware, flow)
     percentile = profile.latency.percentile
     if limit is None:
-        return Metric("T8", "-", "không có mục tiêu", "na")
+        return Metric("T8", "-", profile.label("metric_no_target"), "na")
     threshold = f"p{percentile} ≤ {limit} s"
     walls: list[float] = []
     missing = 0
@@ -933,10 +1092,12 @@ def _t8(
     hard = profile.latency.hardware[hardware].hard_limit_seconds
     over_hard = sum(1 for wall in walls if hard is not None and wall > hard)
     if missing > 0 or not walls:
-        return Metric("T8", "-", threshold, "pending", f"{missing} chưa đo")
+        return Metric(
+            "T8", "-", threshold, "pending", profile.label("metric_unmeasured", count=missing)
+        )
     rank = max(1, math.ceil(Fraction(percentile * len(walls), 100)))
     value = sorted(walls)[rank - 1]
-    shown = "quá hạn" if math.isinf(value) else f"{value:.1f} s"
+    shown = profile.label("metric_overdue") if math.isinf(value) else f"{value:.1f} s"
     hard_note = ""
     status: Literal["met", "not_met", "pending", "na"] = "met" if value <= limit else "not_met"
     if hard is not None and flow != "generate_edit":
@@ -946,12 +1107,12 @@ def _t8(
     elif hard is not None:
         # A flow total at or under the per-step limit proves every step is; a longer total
         # cannot be judged without step times (not in terminal.json), so it stays pending.
-        hard_note = f"{over_hard} job có tổng > {hard} s: cần thời gian từng bước"
+        hard_note = profile.label("metric_step_timing", count=over_hard, limit=hard)
         if over_hard > 0 and status == "met":
             status = "pending"
     if status == "met" and not enough:
         status = "pending"
-        hard_note = f"{hard_note}; thiếu job".lstrip("; ")
+        hard_note = _join_detail(profile, hard_note, profile.label("metric_short"))
     return Metric("T8", shown, threshold, status, hard_note)
 
 

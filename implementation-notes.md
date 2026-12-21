@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Report labels and readiness (1008 D, 1041, R-258, R-261)
+
+[Report labels](tasks/R3_LABELS_1008D.md) are display-only. Changing locale preserves evidence identities. [L40S preparation](tasks/R3_L40S_READINESS.md) separates offline defects from missing user-approved sources and measurements. Prior live results stay frozen.
+
 ## Eligible diffusion dispatch (1040, R-206, R-242, R-247, R-260, R-261)
 
 The [reviewed boundary and evidence](tasks/R3_DISPATCH_PLAN.md) separate permission to call a model from permission to claim success. Keep the selected generator, existing spend limits and an irreversible unverified label for the one eligible original-text send. Other providers lack this response proof. Retain named source constraints, freeze the target before proposal and carry compatible scope through an upstream status override. The first observation can still be wrong. No language lists, new VLM requests, global edit substitution or retrospective qualification. External prompt enhancement remains a future API option (1039).

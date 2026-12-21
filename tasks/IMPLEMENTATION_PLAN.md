@@ -1,6 +1,11 @@
 # Implementation Roadmap and Planning Contract
 
-## Current delivery order (2026-12-19, decisions 1017–1024)
+## Current delivery order (2026-12-21, decisions 1017–1018 and 1041)
+
+1. [EN/VI reports](R3_LABELS_1008D.md) (1008 D, R-258, R-261) passed QA and cross-language browser checks. Include in the next CI batch.
+2. [Prepare L40S](R3_L40S_READINESS.md) against current profiles, role bindings, rental deadline, assets, runtime evidence and all three R-261 flows. Distinguish offline checks from measurements on rented hardware.
+3. Audit project requirements, configuration, model boundaries and old unresolved items. Reconcile earlier schedules with later decisions. Resolve confirmed blockers and report remaining limitations.
+4. Run the single L40S gate last, subject to the user's rental and explicit go. Keep the original live study closed. Earlier roadmap entries below are historical where superseded.
 
 **Dec 20 (1040).** [Eligible diffusion dispatch](R3_DISPATCH_PLAN.md) (R-187, R-188, R-260, R-261). One conditional original-text dispatch, source-bound changes and review evidence. See [release status](STATUS.md). External enhancer integration remains future work (1039).
 

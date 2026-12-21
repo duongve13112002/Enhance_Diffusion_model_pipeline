@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import html
 import json
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,7 @@ import pytest
 import yaml
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from pydantic import ValidationError
 
 from image_correction.generation_pipeline import StageReviewError, _incident_terminal
 from image_correction.judging_report import (
@@ -276,6 +279,9 @@ def test_the_committed_profile_holds_the_r261_values() -> None:
     assert (h200.generation_seconds, h200.edit_seconds, h200.generate_edit_seconds) == (30, 30, 40)
     assert h200.hard_limit_seconds == 60
     assert loaded.latency.hardware["l40s"] == h200
+    assert loaded.report_locale == "vi"
+    assert set(loaded.locale_labels) == {"en", "vi"}
+    assert loaded.locale_labels["vi"].keys() == loaded.locale_labels["en"].keys()
 
 
 def test_hardware_gate_badge_uses_selected_hardware(tmp_path: Path) -> None:
@@ -314,6 +320,11 @@ def _without(path: tuple[str, ...]) -> bytes:
         ("latency", "percentile"),
         ("latency", "hardware", "h200", "generate_edit_seconds"),
         ("latency", "hardware", "h200", "hard_limit_seconds"),
+        ("report_locale",),
+        ("locale_labels",),
+        ("locale_labels", "vi"),
+        ("locale_labels", "vi", "report_heading"),
+        ("locale_labels", "en", "message_bad"),
     ],
 )
 def test_a_profile_missing_a_key_is_refused(path: tuple[str, ...]) -> None:
@@ -345,6 +356,26 @@ def _changed(path: tuple[str, ...], value: Any) -> bytes:
         (("latency", "hardware", "h200", "generation_seconds"), 0),
         (("latency", "hardware", "h200", "extra"), 1),
         (("schema",), "other"),
+        (("report_locale",), "unconfigured"),
+        (("report_locale",), False),
+        (("locale_labels",), {}),
+        (("locale_labels", "vi"), {}),
+        (("locale_labels", "vi", "flow_edit"), False),
+        (("locale_labels", "en", "flow_edit"), ""),
+        (("locale_labels", "en", "flow_edit"), "  "),
+        (("locale_labels", "en", "flow_edit"), "line\nheading"),
+        (("locale_labels", "en", "flow_edit"), "nul\x00heading"),
+        (("locale_labels", "en", "flow_edit"), "\ud800"),
+        (("locale_labels", "en", "unknown_slot"), "heading"),
+        (("locale_labels", "en", "report_heading"), "Missing required field"),
+        (("locale_labels", "en", "report_heading"), "{run_id} {unknown}"),
+        (("locale_labels", "vi", "message_note_too_long"), "{case_id!r}"),
+        (("locale_labels", "vi", "message_note_too_long"), "{case_id.__class__}"),
+        (("locale_labels", "vi", "message_note_too_long"), "{case_id[0]}"),
+        (("locale_labels", "vi", "message_note_too_long"), "{case_id:>10000000}"),
+        (("locale_labels", "vi", "message_note_too_long"), "{case_id:{width}}"),
+        (("locale_labels", "vi", "message_note_too_long"), "{{case_id}}"),
+        (("locale_labels", "vi", "message_note_too_long"), "{} {case_id}"),
     ],
 )
 def test_a_profile_with_an_invalid_value_is_refused(
@@ -353,6 +384,35 @@ def test_a_profile_with_an_invalid_value_is_refused(
     keys = (path,) if isinstance(path, str) else path
     with pytest.raises(ReportError):
         load_profile(_changed(keys, value))
+
+
+def test_a_profile_refuses_even_an_inactive_table_with_an_invalid_language_tag() -> None:
+    labels = profile().locale_labels
+    with pytest.raises(ReportError, match="profile_invalid"):
+        load_profile(_changed(("locale_labels",), {**labels, '"><img src=x>': labels["en"]}))
+
+
+def test_the_selected_locale_is_a_configurable_tag_and_every_override_reaches_the_report() -> None:
+    raw = profile().model_dump(by_alias=True)
+    raw["report_locale"] = "en-CA"
+    raw["locale_labels"]["en-CA"] = {
+        **raw["locale_labels"]["en"],
+        "report_heading": "{run_id} — configured heading",
+        "metric_t2_detail": "Waiting {waiting}, reasons missing {unreasoned}",
+        "export_button": "Configured export",
+        "verdict_accessible": "{verdict} selection for {case_id}",
+        "message_bad": "Configured JSON message",
+    }
+    tuned = load_profile(yaml.safe_dump(raw).encode("utf-8"))
+    report = summarise("r", "h200", "d" * 64, tuned, (_case(0, "pass", None),), None, False)
+    page, parsed = parse(report)
+    assert '<html lang="en-CA">' in page
+    assert "<h1>r — configured heading</h1>" in page
+    assert "Waiting 1, reasons missing 0" in page
+    assert "Configured export" in page
+    assert any(attrs.get("aria-label") == "Pass selection for c0" for _, attrs in parsed.tags)
+    data = json.loads(page.split('id="report-data">')[1].split("</script>")[0])
+    assert data["messages"]["bad"] == "Configured JSON message"
 
 
 def test_a_non_default_profile_value_changes_the_verdict(tmp_path: Path) -> None:
@@ -1059,6 +1119,109 @@ def test_the_export_json_round_trips_through_the_page(tmp_path: Path) -> None:
     assert {"g1", "g3", "e1", "c1"}.isdisjoint(state)
 
 
+def test_english_and_vietnamese_share_scoring_evidence_and_export(tmp_path: Path) -> None:
+    run, cases = three_verdict_run(tmp_path)
+    vi = load_profile(PROFILE_PATH.read_bytes())
+    en = load_profile(_changed(("report_locale",), "en"))
+    base = build_report(run, vi, hardware="l40s", cases_data=cases)
+    wanted = {
+        "g2": Verdict("fail", {"T4": "fail", "T7": "na"}, "ghi chú <đỏ>"),
+        "g4": Verdict("pass", {}, ""),
+        "c1": Verdict("pass", {"T4": "pass"}, "canvas"),
+    }
+    exported = export_document(base, wanted)
+    user_data = json.dumps(exported, ensure_ascii=False).encode("utf-8")
+    agent_data = verdicts_doc(base, "agent", [verdict("g2", "pass", note="agent evidence")])
+
+    def report(tuned: JudgingProfile) -> Report:
+        return build_report(
+            run,
+            tuned,
+            hardware="l40s",
+            cases_data=cases,
+            user_data=user_data,
+            agent_data=agent_data,
+        )
+
+    vietnamese, english = report(vi), report(en)
+    assert vietnamese.report_digest == english.report_digest == base.report_digest
+    assert vietnamese.cases == english.cases
+    assert vietnamese.agreement == english.agreement and vietnamese.canvas == english.canvas
+    for left, right in zip(vietnamese.flows, english.flows, strict=True):
+        assert (left.flow, left.status, left.total, left.judged) == (
+            right.flow,
+            right.status,
+            right.total,
+            right.judged,
+        )
+        assert [(m.code, m.status) for m in left.metrics] == [
+            (m.code, m.status) for m in right.metrics
+        ]
+        assert [(m.value, m.threshold) for m in left.metrics if m.code not in {"T6", "T8"}] == [
+            (m.value, m.threshold) for m in right.metrics if m.code not in {"T6", "T8"}
+        ]
+
+    vi_page, vi_parsed = parse(vietnamese)
+    en_page, en_parsed = parse(english)
+    assert (
+        vi_page.split("<head>")[0].splitlines()[-1],
+        en_page.split("<head>")[0].splitlines()[-1],
+    ) == ('<html lang="vi">', '<html lang="en">')
+    for page, parsed, texts, image_alt, note, accessible in (
+        (
+            vi_page,
+            vi_parsed,
+            ("Ba luồng", "Nhánh canvas", "Xuất JSON", "Cổng (L40S)", "thiếu job"),
+            "Kết quả",
+            "Ghi chú cho ca g2",
+            "Ca g2, T4: Giữ nguyên phần không yêu cầu",
+        ),
+        (
+            en_page,
+            en_parsed,
+            ("Three flows", "Canvas arm", "Export JSON", "Gate (L40S)", "too few jobs"),
+            "Result",
+            "Note for case g2",
+            "Case g2, T4: Preservation of unrequested content",
+        ),
+    ):
+        assert all(text in page for text in texts)
+        assert any(tag == "img" and attrs.get("alt") == image_alt for tag, attrs in parsed.tags)
+        assert any(
+            tag == "textarea" and attrs.get("aria-label") == note for tag, attrs in parsed.tags
+        )
+        assert any(
+            tag == "select" and attrs.get("aria-label") == accessible for tag, attrs in parsed.tags
+        )
+        assert "một con mèo" in page and "agent evidence" in page and "requirement_unmet" in page
+        state = {
+            case_id: Verdict(f["radio"], f["criteria"], f["note"])
+            for case_id, f in parsed.form.items()
+            if f["radio"]
+        }
+        assert export_document(english, state) == exported
+    for text in (
+        "Báo cáo chấm điểm",
+        "Chưa chấm",
+        "Người dùng",
+        "ca canvas tính riêng",
+        " thiếu job",
+    ):
+        assert text not in en_page
+    assert all(
+        text in en_page
+        for text in ("Not judged", "1 canvas case(s) counted separately", "no applicable cases")
+    )
+    en_data = json.loads(en_page.split('id="report-data">')[1].split("</script>")[0])
+    vi_data = json.loads(vi_page.split('id="report-data">')[1].split("</script>")[0])
+    assert en_data["messages"]["bad"] == "The file is not valid JSON."
+    assert vi_data["messages"]["bad"] == "Tệp không phải JSON hợp lệ."
+    assert en_data["messages"].keys() == vi_data["messages"].keys()
+    assert {key: value for key, value in en_data.items() if key != "messages"} == {
+        key: value for key, value in vi_data.items() if key != "messages"
+    }
+
+
 def test_the_page_script_uses_the_same_schema_and_keys_as_the_python_export(tmp_path: Path) -> None:
     report = three_verdict_report(tmp_path)
     page = render_page(report)
@@ -1153,6 +1316,45 @@ def test_a_data_block_cannot_close_its_script() -> None:
     assert hostile not in page
     data = json.loads(page.split('id="report-data">')[1].split("</script>")[0])
     assert data["run_id"] == hostile
+
+
+def test_configured_labels_and_interpolated_values_are_escaped_in_html_and_json() -> None:
+    raw = profile().model_dump(by_alias=True)
+    hostile = '"><img src=x onerror=alert(1)></script><script>alert(2)</script>&'
+    labels = raw["locale_labels"]["vi"]
+    labels.update(
+        {
+            "report_heading": hostile + " {run_id}",
+            "note": hostile,
+            "note_accessible": hostile + " {case_id}",
+            "image_result": hostile,
+            "metric_t2_detail": hostile + " {unreasoned}/{waiting}",
+            "message_bad": hostile,
+            "message_note_too_long": hostile + " {case_id}",
+        }
+    )
+    tuned = load_profile(yaml.safe_dump(raw).encode("utf-8"))
+    case = _case(0, "pass", None)
+    case = replace(case, automatic=replace(case.automatic, final_image="c0/result.png"))
+    report = summarise(hostile, "h200", "d" * 64, tuned, (case,), None, False)
+    page, parsed = parse(report)
+    assert hostile not in page and html.escape(hostile) in page
+    assert page.count("</script>") == 2
+    assert not [name for _, attrs in parsed.tags for name in attrs if name.startswith("on")]
+    assert [attrs.get("src") for tag, attrs in parsed.tags if tag == "img"] == ["c0/result.png"]
+    assert any(tag == "img" and attrs.get("alt") == hostile for tag, attrs in parsed.tags)
+    assert any(
+        tag == "textarea" and attrs.get("placeholder") == hostile for tag, attrs in parsed.tags
+    )
+    assert any(
+        tag == "textarea" and attrs.get("aria-label") == hostile + " c0"
+        for tag, attrs in parsed.tags
+    )
+    assert html.escape(hostile + " 0/1") in page
+    data = json.loads(page.split('id="report-data">')[1].split("</script>")[0])
+    assert data["messages"]["bad"] == hostile
+    assert data["messages"]["note_too_long"] == hostile + " {case_id}"
+    assert "split('{case_id}').join(result.too_long)" in page
 
 
 def test_only_images_inside_the_run_folder_are_linked(tmp_path: Path) -> None:
@@ -1319,7 +1521,7 @@ def test_legacy_label_is_readable_and_excluded_from_acceptance(tmp_path: Path) -
     assert report.legacy_user_excluded == 1 and report.agreement.pairs == 0
     assert report.flows[0].judged == 0 and report.flows[0].status == "pending"
     page = render_page(report)
-    assert "<b>legacy</b>" in page and "historical observation" in page
+    assert "<b>phán quyết cũ</b>" in page and "historical observation" in page
     assert not re.search(r'<input type="radio"[^>]+value="pass" checked', page)
     with pytest.raises(ReportError, match="verdicts_bound_to_other_run"):
         build_report(
@@ -1380,6 +1582,83 @@ def _case(index: int, state: str, user: str | None, flow: str = "generation") ->
         None,
         None if user is None else Verdict(user, {}, ""),
     )  # type: ignore[arg-type]
+
+
+def test_each_configured_display_slot_is_observable_in_the_selected_locale() -> None:
+    raw = profile().model_dump(by_alias=True)
+    labels = raw["locale_labels"]["en"]
+    raw["report_locale"] = "en"
+    raw["locale_labels"]["en"] = {key: f"[slot-{key}] {value}" for key, value in labels.items()}
+    tuned = load_profile(yaml.safe_dump(raw).encode("utf-8"))
+
+    clean = _case(0, "pass", "pass")
+    clean = replace(
+        clean,
+        cohort="clean",
+        automatic=replace(clean.automatic, label="passed"),
+        user=Verdict("pass", {"T4": "pass", "T5": "pass", "T7": "pass"}, ""),
+        labels=(MODEL_MEMORY_LABEL,),
+    )
+    messy = replace(_case(1, "pass", "fail"), cohort="messy")
+    canvas = replace(_case(2, "pass", None), labels=(CANVAS_LABEL,))
+    pending = _case(3, "pass", None)
+    missing = _case(4, "no_result", None, "edit")
+    missing = replace(missing, automatic=replace(missing.automatic, wall_seconds=None))
+    review = _case(5, "unverified", None, "edit")
+    overdue = _case(6, "fail", None, "generate_edit")
+    overdue = replace(overdue, automatic=replace(overdue.automatic, deadline_exceeded=True))
+    unknown = replace(_case(7, "fail", None, "unclassified"), legacy_user=Verdict("fail", {}, ""))
+    cases = (clean, messy, canvas, pending, missing, review, overdue, unknown)
+
+    def rendered(
+        selected: JudgingProfile, hardware: str, rows: tuple[Case, ...], reviewer: str | None
+    ) -> str:
+        return render_page(summarise("r", hardware, "d" * 64, selected, rows, reviewer, False))
+
+    pages = rendered(tuned, "h200", cases, None)
+    enough = tuned.model_copy(update={"min_jobs_per_flow": 1})
+    pages += rendered(enough, "l40s", cases, "reviewer")
+    pages += rendered(enough, "8gb", (clean,), None)
+    assert not [key for key in labels if f"[slot-{key}]" not in pages]
+
+
+@settings(max_examples=30, derandomize=True)
+@given(
+    st.from_regex(r"[a-z][a-z0-9_]{0,12}", fullmatch=True).filter(lambda field: field != "run_id"),
+    st.sampled_from(("unknown", "attribute", "index", "conversion", "format", "nested")),
+)
+def test_property_templates_refuse_every_non_plain_named_field(field: str, form: str) -> None:
+    raw = profile().model_dump(by_alias=True)
+    unsafe = {
+        "unknown": f"{{{field}}}",
+        "attribute": f"{{run_id.{field}}}",
+        "index": f"{{run_id[{field}]}}",
+        "conversion": "{run_id!r}",
+        "format": "{run_id:100000000}",
+        "nested": f"{{run_id:{{{field}}}}}",
+    }
+    raw["locale_labels"]["en"]["report_heading"] = "{run_id}" + unsafe[form]
+    with pytest.raises(ValidationError):
+        JudgingProfile.model_validate(raw)
+
+
+@settings(max_examples=30, derandomize=True)
+@given(st.text(alphabet="<>&\"'abcĐé ", min_size=1, max_size=24), st.booleans())
+def test_property_valid_templates_interpolate_once_and_escape_as_text(
+    prefix: str, reverse: bool
+) -> None:
+    raw = profile().model_dump(by_alias=True)
+    raw["report_locale"] = "en"
+    fields = "{pairs}|{agree}|{reviewer}" if reverse else "{reviewer}|{agree}|{pairs}"
+    raw["locale_labels"]["en"]["agent_agreement"] = prefix + fields
+    tuned = JudgingProfile.model_validate(raw)
+    hostile = "</script><img src=x onerror=alert(1)>{agree}"
+    expected = prefix + ("0|0|" + hostile if reverse else hostile + "|0|0")
+    report = summarise("r", "h200", "d" * 64, tuned, (), hostile, False)
+    page, parsed = parse(report)
+    assert html.escape(expected) in page
+    assert hostile not in page and page.count("</script>") == 2
+    assert not [name for _, attrs in parsed.tags for name in attrs if name.startswith("on")]
 
 
 @settings(max_examples=150, derandomize=True)

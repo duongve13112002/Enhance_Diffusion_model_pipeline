@@ -67,9 +67,9 @@ Read the Rules digest before every task (section 9). Each line is a prevention r
 
 ## Recent entries
 
-- **50606046251** A test spy wrote to the module namespace after separate branch checks, invalidating C25. Instrument a local subclass and verify the merged changes, including test-only inputs.
+- **1041** The PM stopped after a green release with approved work still queued. The release status had been treated as project completion. Check [the active queue](IMPLEMENTATION_PLAN.md) before ending a turn, update the next owner and target, and continue independent work when one step is blocked.
 
-- **1038** A fixture was missing from C25 because the initial scan covered runtime files only. Check changed test tables and helper dependencies too. A text-only verdict also masked absent sample roles. Trace the same ordered media and labels from admission through the actual correction handoff, including the negative case without comparison rights.
+[C25 and role checks](archive/LESSONS_LEARNED-before-1041.md). Use local spies. Scan merged tests and helpers. Check ordered media, permissions and labels at handoff.
 
 [Previous incidents](archive/LESSONS_LEARNED-1038.md).
 
