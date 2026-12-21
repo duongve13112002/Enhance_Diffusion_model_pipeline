@@ -14,7 +14,7 @@ Current state only. Keep one short row per active, blocked or pending item ([cha
 
 | Item | R-IDs / decision | State | Link |
 |---|---|---|---|
-| L40S kit | R-218, R-249, R-250, R-261, R-267 | **Not ready to rent.** Offline host dependencies, all-in clock, measurement, transfer, proofs, source approvals and second VLM. | [Readiness](R3_L40S_READINESS.md) |
+| L40S kit | R-218, R-249, R-250, R-261, R-267 | **Not ready to rent.** Independent flows, ordinary admission, rental clock and edit proof binding passed offline review and integration. Pending store proof, measurement, transfer, Qwen HTTP, source approvals and second VLM. | [Readiness](R3_L40S_READINESS.md) |
 | Rented model authority | 691, 706, 712, 942, R-261 | All three composed flows refused offline without eligible authority. The standalone 27B measurement profile passed CPU checks and QA. A qualifying result still requires real inference. No model run. | [Language evidence](R3_L40S_READINESS.md) |
 | Whole-project audit | 1006, 1008, R-261 | After kit assembly. Review rules, configurable behavior and mission drift, including approved PM memory copies. Prior 953 C1/C2 shipped in 2dbb9cc5, V1 in 858a48ae. K2 launcher and UI now name the general edit config. No live UI result inferred. Check T93 F1, OCR, source marks, reference leaks and proof scopes. | [Plan](IMPLEMENTATION_PLAN.md) |
 | 439 historical benchmark | 861, 867, 478, 491, R-261 | Load-only contrast passed in memory, no file change. Automatic retrieval needs a second reader. The original profile assigns it no calls. Adding a grant on a different ledger is outside 861. The conditional 867 go has not been exercised. Keep 500 cap. | [Original scope](R3_GEN_RERUN_439_TASK.md) |
@@ -28,6 +28,7 @@ No decision blocks current offline work. User-only actions are listed below. Q19
 ## PM decisions pending user review
 
 - **PM decision pending user review** Keep 439 and G1–G4 live execution paused pending matching current inputs and order. Historical documents disagree about order. Continue offline checks. Keep separate paid or GPU cohorts, including 446, pc_r2, Gemini 480/536, comparisons 799/986, laptop two-call 463/464, index re-embedding and stale proof refresh, outside the current offline work.
+- **PM decision pending user review** Retain current L40S reference policy pending a qualified reader. The [in-memory catalogue contrast](R3_L40S_READINESS.md#reference-admission-experiment-dec-21) identifies a possible combined route. No change to merged mode or evidence requirements.
 - Preserve [earlier dispositions and budget decisions](archive/STATUS-before-1041.md#pm-decisions-pending-user-review), including old previous-job resolutions, c13le removal and OCR limits. Existing hard thresholds stand. The optional external enhancer API remains future work (1039).
 
 ## User actions open

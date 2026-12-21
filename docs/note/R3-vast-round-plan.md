@@ -2,6 +2,10 @@
 
 For the Dec 21 offline checks, see [current readiness](../../tasks/R3_L40S_READINESS.md). Historical schedule estimates below exclude remaining preparation. No rental has started.
 
+Ordinary rendering and `services --validate-bindings` both check the effective GPU roster (924). A listener added by an arm needs its actual resource claim. The renderer refuses conflicting output owners before any publication. Where historical planning notes below suggest lowering the unmeasured DINO reserve, follow [the current decision](../../tasks/R3_L40S_READINESS.md#baseline-at-b4f27105). Only the isolated measurement in decision 926 may inform new budgets.
+
+The L40S Images Edit steps consume current-rental listener reports through `scripts/vast/qualify_images_edit.py`. Wait for a successful host step before using its output. A private attempt directory is diagnostic only. The complete verified pair becomes available together, after staged profile cleanup. The extra Qwen-Image arm still requires the [HTTP producer](../../tasks/R3_L40S_READINESS.md#remaining-offline-dependencies).
+
 ## L40S measurement inputs, decisions 706 and 835
 
 Run the offline plan with project Python and `scripts/lmf691_negation.py plan --profile configs/evaluation/lmf691-negation-l40s.example.yaml`. Before a separately authorized measurement, generate `configs/evaluation/vast-l40s.local.yaml` through the L40S host profile step. The reused local overlay supplies the planner and reader settings. The generated base supplies the actual local model and projector. The plan reads the frozen set. The live path checks role identities before the lease. Use a complete passing report and its original digests only for the model actually measured. The 27B and optional Qwen4 measurements cannot share authority.

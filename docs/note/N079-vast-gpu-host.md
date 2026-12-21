@@ -7,11 +7,13 @@
 
 ## Result in one paragraph
 
-`scripts/vast/bootstrap.sh` builds everything from a git bundle: preflight, OS prerequisites, project-root caches, a sha256-pinned `uv` and Python 3.12, `.venv` with torch 2.14.0 cu130, the Qwen3.8-27B VLM pair, a llama.cpp b10883 source build for the host architecture, SAM 3, the embedding model, SDXL inpainting, the FLUX.2 Klein and Qwen-Image-2.1 managed artifacts, and the SGLang and vLLM-Omni runtimes in their own venvs. The downloads and both runtime installs overlap with the llama.cpp build (the `fetch` group). `run_plan.sh` runs the ordered smoke, qualification and serve steps from `configs/vast/<gpu>-host.json` against a rental clock (`--session-start`, `--deadline-minutes`, a cut order); `serve_sglang.sh` and `serve_vllm.sh` serve the external runtimes behind a service key on loopback. Every skip is `not_run` with a reason. The serial estimate is 256 minutes of the 360 minute deadline.
+The following bootstrap inventory describes the earlier full stack. Use [the supervised entry points](#transfer-and-credentials) for the current L40S gate.
+
+`scripts/vast/bootstrap.sh` builds everything from a git bundle: preflight, OS prerequisites, project-root caches, a sha256-pinned `uv` and Python 3.12, `.venv` with torch 2.14.0 cu130, the Qwen3.8-27B VLM pair, a llama.cpp b10883 source build for the host architecture, SAM 3, the embedding model, SDXL inpainting, the FLUX.2 Klein and Qwen-Image-2.1 managed artifacts, and the SGLang and vLLM-Omni runtimes in their own venvs. The downloads and both runtime installs overlap with the llama.cpp build (the `fetch` group). `run_plan.sh` runs the ordered smoke, qualification and serve steps from `configs/vast/<gpu>-host.json` against a rental clock (`--session-start`, `--deadline-minutes`, a cut order); `serve_sglang.sh` and `serve_vllm.sh` serve the external runtimes behind a service key on loopback. Every skip is `not_run` with a reason. The historical serial estimate was 256 minutes of a 360 minute deadline.
 
 ## Current fetch scheduling
 
-`run_plan.sh --phase bootstrap` dispatches the selected `fetch` group using the required host-profile `fetch_jobs` integer. Both committed profiles use `0` to admit all selected members concurrently. Positive values limit active fetches, and `--list` estimates the same dispatch order and capacity. Direct `bootstrap.sh --fetch-jobs` uses the same capacity convention.
+`run_plan.sh --host-profile "$HOST_PROFILE" --phase bootstrap` dispatches the selected `fetch` group using the required host-profile `fetch_jobs` integer. Both committed profiles use `0` to admit all selected members concurrently. Positive values limit active fetches, and `--list` estimates the same dispatch order and capacity. Direct `bootstrap.sh --fetch-jobs` uses the same capacity convention.
 
 Direct `bootstrap.sh` writes a lone fetch to `.tmp/vast/logs/<step>.log` and prints the last 12 lines to the terminal.
 
@@ -138,7 +140,7 @@ Observed on 2026-10-09, unpinned: repository `DogukanUrker/Qwen-Image-2.1-Turbo-
 
 ## Ordered run plan (L40S, serial estimate; times are estimates, not measurements)
 
-Decision 505 (2026-10-28) replaced the schedule in the table below: the live L40S profile now has 51 steps, no serve phase, a 430-minute estimate and `session.deadline_minutes` 480 with `session.finish_reserve_minutes` 20 (the deadline guard keeps the reserve for the evidence transfer and teardown). The table is the earlier serial plan, kept for the SGLang/vLLM-Omni scripts that stay in the repository; the current plan is in [R3-vast-round-plan](R3-vast-round-plan.md) section 10.
+Decision 505 supersedes the serial table below. The current L40S plan omits the serve phase and reserves 20 minutes of its 480-minute limit for evidence transfer and teardown. See [current estimates and dependencies](../../tasks/R3_L40S_READINESS.md#schedule-sensitivity). The earlier table covers optional SGLang and vLLM-Omni scripts.
 
 Source of truth: `configs/vast/l40s-host.json`; print it with `bash scripts/vast/run_plan.sh --list`. `--list --phase <p>` and `--only <id>` narrow the listing. `run_plan.sh --only <id>` reruns exactly that step in any phase: its `depends_on` entries outside the named steps are not checked (they ran earlier), and the run says so (`NOTE` lines, `ignored_dependencies` in `plan-report.json`); a named dependency that fails still blocks its dependent. Teardown: a step's process group gets SIGTERM, then SIGKILL for every member still alive after the grace period (a leader that exits early does not end the wait); the runner waits `2 x terminate_grace_seconds + watch_interval_seconds + 10 s` so that it never kills a serve script in the middle of its own cleanup.
 
@@ -161,9 +163,9 @@ Steps that need input files (`runs/vast-inputs/...`) are `not_run` with `missing
 
 ## Transfer and credentials
 
-1. PM machine: `bash scripts/vast/make_bundle.sh <branch>` creates and verifies a git bundle (committed content only) and prints the head commit and the `scp` lines. The bundle goes with the plan inputs (`runs/vast-inputs`).
-2. Host: `git clone <bundle> -b <branch> image-correction`, then from the PM machine `ssh ... 'bash scripts/vast/unpack_bundle.sh --inputs ... --expect-commit <head> --hf-token-stdin' < <token file>`: the token goes straight to `.secrets/huggingface.token` (mode 600, directory 700), is never an argument, a log line or a second copy, and the script refuses a checkout that is not the expected commit.
-3. Results: `scp -r runs/vast/<id>` back (reports, images, metadata; never `models/` or `.secrets/`).
+1. After the user authorizes the rental, record its original UTC Unix start in seconds at provisioning. Keep the provider destruction deadline visible. Use `bash scripts/vast/make_bundle.sh <branch>` from a clean approved checkout. Run its printed `vast_remote_session stage` command with project Python, the expected branch and commit, pinned connection, selected `--remote-profile` and original `--rental-start-epoch`. The configured host profile, authenticated session and checkout are verified during staging. Only project Python handles the token. Smoke inputs are separate from the approved [data transfer](../../tasks/R3_L40S_READINESS.md#remaining-offline-dependencies).
+2. Use the same explicit host profile for the supervised gate. On the host set `HOST_PROFILE` to the matching project-relative path, e.g. `configs/vast/l40s-host.json`. Run `bash scripts/vast/run_plan.sh --host-profile "$HOST_PROFILE" --phase bootstrap` and then `bash scripts/vast/run_plan.sh --host-profile "$HOST_PROFILE" --phase plan`. Preview each with `--dry-run`. The standalone bootstrap script only guards admission. The supervised paths use the original boot-bound `.cache/vast/rental-origin` receipt. Do not reset after staging, scrub or reconnect. An absent, expired or mismatched receipt stops live work.
+3. For the separate remote controller, keep the original epoch on `run`. The finish reserve must cover two configured stop waits and one SSH command timeout. A failed stop or uncertain release preserves remote runtime evidence. Collect approved artifacts only after verified shutdown. The operator must destroy the instance by the original UTC cutoff even if transfer is incomplete. A client timeout cannot confirm provider destruction.
 
 | Credential file on the host | Needed by | Without it |
 | --- | --- | --- |

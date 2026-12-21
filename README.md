@@ -198,9 +198,9 @@ image-correction-agent-repo/
 |---|---|---|
 | Coding-agent environment | Implementation and lightweight tests | CPU-only, isolated virtual environment, small fixtures, no automatic paid calls or large downloads. |
 | User's development machine | Real integration and quality checks | RTX 5070 with an 8GB VRAM limit; incompatible heavy stages do not coexist, while each active service supports bounded concurrent work. |
-| Later server | Deployment validation and performance | One H200 is the current target; future multi-GPU deployments select all service GPUs through configuration and dynamically dispatch independent batches across them. |
+| Later server | Deployment validation and performance | One Linux L40S is the current R-261 target. Check [rental readiness](tasks/R3_L40S_READINESS.md) and the [operator procedure](docs/note/N079-vast-gpu-host.md#transfer-and-credentials) before provisioning. Future multi-GPU deployments select service GPUs through configuration and dynamically dispatch independent batches. |
 
-The supported operating-system matrix is Windows and Linux. CPU CI covers both; the current dev-GPU live target is Windows and the H200 deployment validation target is Linux unless later deployment details say otherwise.
+CPU CI covers Windows and Linux. The development GPU runs on Windows. The Linux L40S gate has one 480-minute limit including provisioning, staging, model setup, evidence collection and teardown. The operator owns instance destruction.
 
 Do not treat these as interchangeable. A CPU mock is not a SAM inference test; Gemini success does not validate the local editor; an H200 does not repair an unsupported mask interface.
 

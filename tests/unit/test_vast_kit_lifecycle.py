@@ -65,7 +65,16 @@ def mini(tmp_path: Path) -> Path:
     package = root / "src/image_correction"
     package.mkdir(parents=True)
     shutil.copy2(ROOT / "src/image_correction/__init__.py", package / "__init__.py")
-    shutil.copy2(ROOT / "src/image_correction/vast_host.py", package / "vast_host.py")
+    helper = (ROOT / "src/image_correction/vast_host.py").read_text(encoding="utf-8")
+    entry = 'if __name__ == "__main__":'
+    assert helper.count(entry) == 1
+    # The Bash harness is offline and may run on Windows. Its child simulates one boot.
+    helper = helper.replace(
+        entry,
+        '_boot_identity = lambda: "00112233-4455-6677-8899-aabbccddeeff"\n'
+        "_boot_seconds = time.monotonic\n" + entry,
+    )
+    (package / "vast_host.py").write_text(helper, encoding="utf-8", newline="\n")
     shim = root / "shim"
     shim.mkdir()
     launcher = shim / "python3"
@@ -316,9 +325,96 @@ def test_force_only_and_skip_select_what_runs(mini: Path) -> None:
 
 
 def _session_start(mini: Path, minutes_ago: float) -> None:
-    marker = mini / ".tmp/vast/session-start"
+    marker = mini / ".cache/vast/rental-origin"
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(f"{int(time.time() - minutes_ago * 60)}\n", encoding="ascii")
+    epoch = int(time.time() - minutes_ago * 60)
+    boot_ms = int(time.monotonic() * 1000)
+    elapsed_ms = int(minutes_ago * 60 * 1000)
+    boot = "00112233-4455-6677-8899-aabbccddeeff"
+    marker.write_bytes(
+        f"vast-rental-origin-v2 {epoch} {boot} {boot_ms} {elapsed_ms}\n".encode("ascii")
+    )
+
+
+def test_live_shell_startup_requires_a_deliberate_host_profile(mini: Path) -> None:
+    for script, args in (
+        ("run_plan.sh", ["--session-start"]),
+        ("unpack_bundle.sh", ["--expect-commit", "0123456789abcdef"]),
+    ):
+        result = _script(mini, script, *args, HOST_PROFILE="")
+        assert result.returncode == 1
+        assert "HOST_PROFILE is required" in result.stderr
+    chosen = _script(
+        mini,
+        "run_plan.sh",
+        "--session-start",
+        "--host-profile",
+        "configs/vast/rtx5090-host.json",
+        HOST_PROFILE="",
+    )
+    assert chosen.returncode == 0, chosen.stderr
+    assert (mini / ".tmp/vast/session-start").is_file()
+    assert not (mini / ".cache/vast/rental-origin").exists()
+    offline = _script(mini, "run_plan.sh", "--only", "preflight", HOST_PROFILE="", DRY_RUN="1")
+    assert offline.returncode == 0, offline.stderr
+    assert "preflight: dry_run:" in offline.stdout
+    assert not (mini / "runs").exists()
+
+
+def test_live_unpack_refuses_an_expired_matching_origin_before_copying(mini: Path) -> None:
+    _session_start(mini, minutes_ago=460)
+    marker = mini / ".cache/vast/rental-origin"
+    original = marker.read_bytes()
+    epoch = original.decode("ascii").split()[1]
+    commit = "0123456789abcdef"
+    inputs = mini / "inputs"
+    inputs.mkdir()
+    (inputs / "case.json").write_bytes(b"{}")
+
+    result = _bash(
+        mini,
+        "-c",
+        'git() { [ "$1" = -C ] && [ "$3 $4" = "rev-parse HEAD" ] && echo "$FIXTURE_COMMIT"; }\n'
+        'source "$@"',
+        "unpack-fixture",
+        "scripts/vast/unpack_bundle.sh",
+        "--expect-commit",
+        commit,
+        "--host-profile",
+        "configs/vast/l40s-host.json",
+        "--rental-start-epoch",
+        epoch,
+        "--inputs",
+        "inputs",
+        FIXTURE_COMMIT=commit,
+    )
+
+    assert result.returncode == 2 and "cutoff was reached" in result.stderr
+    assert "checkout matches the expected commit" in result.stdout
+    assert marker.read_bytes() == original
+    assert not (mini / "runs/vast-inputs").exists()
+
+
+@pytest.mark.parametrize(
+    ("cutoff", "expected"), [("1700000120", "1700000120"), ("1700000900", "1700000280")]
+)
+def test_holder_deadline_does_not_restart_when_ready(
+    tmp_path: Path, cutoff: str, expected: str
+) -> None:
+    script = tmp_path / "holder-clock.sh"
+    script.write_bytes(
+        b'source "$SOURCE_ROOT/scripts/vast/serve_common.sh"\n'
+        b"SV_HOLD_SECONDS=180\n"
+        b"SV_DEADLINE_MINUTES=20\n"
+        b"SV_KEY_PROVIDED=1\n"
+        b"hold_require_limits\n"
+        b"hold_end_epoch 1700000100\n"
+    )
+    result = _bash(
+        tmp_path, str(script), SOURCE_ROOT=ROOT.as_posix(), VAST_HOLD_CUTOFF_EPOCH=cutoff
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
 
 
 def _real_deadline_snippet(mini: Path, **extra: str) -> subprocess.CompletedProcess[str]:

@@ -296,7 +296,7 @@ remote_get() { vast_host_capture json-get --project-root "${ROOT}" --file "${REM
 host_flag_true() { case "$(host_get "$1")" in true|True) return 0 ;; *) return 1 ;; esac; }
 
 # The rental deadline guard: refuse a step whose profile estimate exceeds the remaining time.
-# A dry run never refuses. Without a recorded session start the elapsed time is zero.
+# A dry run never refuses. Live L40S work requires the staged rental start marker.
 deadline_allows() {
   [ "${DRY_RUN}" = "1" ] && return 0
   local args=(deadline-check --project-root "${ROOT}" --host-profile "${HOST_PROFILE}" --step "$1")

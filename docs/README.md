@@ -1,5 +1,7 @@
 # System Design Index
 
+The [L40S readiness record](../tasks/R3_L40S_READINESS.md) lists unresolved prerequisites for the single R-261 gate. Follow the [operator procedure](note/N079-vast-gpu-host.md#transfer-and-credentials) only after approval.
+
 [Per-role VLM/LLM backends](note/R3-vlm-role-backends.md) documents decision 1011's independent model-role bindings, provider grant and trust constraints, and CPU-only evidence.
 
 [DINO service](note/N065-dino-service.md): standalone image embeddings, deployment/API, local artifact trust and queue-drain lifecycle. Attempt 1 CPU/source scope, merged into the R3 batch branch; GPU/evaluation `not_run`.

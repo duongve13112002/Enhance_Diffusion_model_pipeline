@@ -8,6 +8,7 @@ carry the pre-mortem row they close (``tasks/R3_VAST_B_TASK.md``).
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
 import dataclasses
@@ -20,10 +21,12 @@ import shutil
 import socket
 import subprocess
 import threading
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, ClassVar
 
+import httpx
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -1041,6 +1044,183 @@ def test_identity_fails_when_nothing_listens_on_the_tunnel_port() -> None:
     service = _service_on(port)
     with pytest.raises(vr.VastRemoteError, match="unreachable"):
         vr.verify_endpoint_identity(service, "k", json.dumps(_ready(service, "k")))
+
+
+@pytest.mark.parametrize("mode", ["normal", "keyless_open", "wrong_open", "oversized"])
+def test_strict_endpoint_proof_preserves_auth_and_raw_body_contract(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    service = _service_on(12345)
+    key = "owned-dummy-key"
+    body = json.dumps({"data": [{"id": service.model}]}).encode()
+    requests: list[httpx.Request] = []
+    original_client = httpx.AsyncClient
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.method == "GET" and str(request.url) == "http://127.0.0.1:12345/v1/models"
+        assert request.headers["Accept-Encoding"] == "identity" and "Cookie" not in request.headers
+        authorization = request.headers.get("Authorization")
+        allowed = (
+            authorization == f"Bearer {key}"
+            or (authorization is None and mode == "keyless_open")
+            or (authorization not in (None, f"Bearer {key}") and mode == "wrong_open")
+        )
+        payload = body if allowed else b"{}"
+        if mode == "oversized":
+            payload += b" " * 129
+        return httpx.Response(
+            200 if allowed else 403,
+            headers={"Set-Cookie": "dummy-state=1; Path=/"},
+            stream=httpx.ByteStream(payload),
+        )
+
+    def client(**kwargs: Any) -> httpx.AsyncClient:
+        assert kwargs["trust_env"] is False and kwargs["follow_redirects"] is False
+        return original_client(transport=httpx.MockTransport(reply), **kwargs)
+
+    monkeypatch.setattr(vr.httpx, "AsyncClient", client)
+    monkeypatch.setattr(vr, "MAX_TOOL_JSON_BYTES", 128)
+    record = json.dumps(_ready(service, key))
+
+    def budget(configured: float | None) -> float:
+        return 2 if configured is None else min(configured, 2)
+
+    if mode == "normal":
+        result = vr.verify_endpoint_identity(service, key, record, timeout_budget=budget)
+        assert result["models_sha256"] == hashlib.sha256(body).hexdigest()
+    else:
+        match = "too large" if mode == "oversized" else "did not enforce its key"
+        with pytest.raises(vr.VastRemoteError, match=match) as caught:
+            vr.verify_endpoint_identity(service, key, record, timeout_budget=budget)
+        assert key not in str(caught.value)
+    expected = [f"Bearer {key}", None, f"Bearer {key}", "Bearer " + "x" * 8 + key[::-1]]
+    assert [request.headers.get("Authorization") for request in requests] == (
+        expected[:1] if mode == "oversized" else expected
+    )
+
+
+@pytest.mark.parametrize("slow_request", [1, 4])
+def test_full_response_deadline_aborts_split_model_and_auth_reads(
+    monkeypatch: pytest.MonkeyPatch, slow_request: int
+) -> None:
+    service = _service_on(12345)
+    key = "owned-dummy-key"
+    model_body = json.dumps({"data": [{"id": service.model}]}).encode()
+    reads: list[str] = []
+    requests: list[httpx.Request] = []
+    original_client = httpx.AsyncClient
+
+    class SplitResponse(httpx.AsyncByteStream):
+        def __init__(self, payload: bytes) -> None:
+            self.payload = payload
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            await asyncio.sleep(0.15)
+            reads.append("first")
+            yield self.payload[:1]
+            await asyncio.sleep(0.15)
+            reads.append("second")
+            yield self.payload[1:]
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        allowed = request.headers.get("Authorization") == f"Bearer {key}"
+        payload = model_body if allowed else b"{}"
+        stream: httpx.AsyncByteStream = (
+            SplitResponse(payload) if len(requests) == slow_request else httpx.ByteStream(payload)
+        )
+        return httpx.Response(200 if allowed else 401, stream=stream)
+
+    def client(**kwargs: Any) -> httpx.AsyncClient:
+        return original_client(transport=httpx.MockTransport(reply), **kwargs)
+
+    def budget(configured: float | None) -> float:
+        return 0.25 if configured is None else min(configured, 0.25)
+
+    monkeypatch.setattr(vr.httpx, "AsyncClient", client)
+    with pytest.raises(vr.VastRemoteError, match="proof timed out"):
+        vr.verify_endpoint_identity(
+            service, key, json.dumps(_ready(service, key)), timeout_budget=budget
+        )
+    assert len(requests) == slow_request and reads == ["first"]
+
+
+@pytest.mark.parametrize(
+    ("late_request", "delay_point", "duration"),
+    [
+        (None, "body", 1.5),
+        (1, "body", 2.0),
+        (1, "body", 2.5),
+        (2, "close", 2.0),
+        (3, "body", 2.5),
+        (4, "close", 2.5),
+    ],
+)
+def test_individual_http_proof_rejects_buffered_completion_at_or_after_its_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    late_request: int | None,
+    delay_point: str,
+    duration: float,
+) -> None:
+    service = dataclasses.replace(_service_on(12345), request_timeout_seconds=2.0)
+    key = "owned-dummy-key"
+    model_body = json.dumps({"data": [{"id": service.model}]}).encode()
+    clock = 100.0
+    phase_cutoff = clock + 12.0
+    requests: list[httpx.Request] = []
+
+    class BufferedResponse(httpx.AsyncByteStream):
+        def __init__(self, payload: bytes, body_time: float) -> None:
+            self.payload = payload
+            self.body_time = body_time
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            nonlocal clock
+            yield self.payload[:1]
+            clock += self.body_time
+            yield self.payload[1:]
+
+    class BufferedClient(httpx.AsyncClient):
+        @asynccontextmanager
+        async def stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[httpx.Response]:
+            nonlocal clock
+            async with super().stream(*args, **kwargs) as response:
+                yield response
+            if delay_point == "close" and len(requests) == late_request:
+                clock += duration
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        allowed = request.headers.get("Authorization") == f"Bearer {key}"
+        body_time = duration if late_request in (None, len(requests)) else 1.0
+        if delay_point == "close" and len(requests) == late_request:
+            body_time = 0.0
+        payload = model_body if allowed else b"{}"
+        return httpx.Response(200 if allowed else 401, stream=BufferedResponse(payload, body_time))
+
+    def budget(configured: float | None) -> float:
+        remaining = phase_cutoff - clock
+        assert remaining > 0
+        return remaining if configured is None else min(configured, remaining)
+
+    async def verify() -> bytes:
+        # The body and context exit advance time without yielding to timer callbacks.
+        with monkeypatch.context() as context:
+            context.setattr(asyncio.get_running_loop(), "time", lambda: clock)
+            context.setattr(
+                vr.httpx,
+                "AsyncClient",
+                lambda **kw: BufferedClient(transport=httpx.MockTransport(reply), **kw),
+            )
+            return await vr._verify_endpoint_with_cutoff(service, key, budget)
+
+    if late_request is None:
+        assert asyncio.run(verify()) == model_body and len(requests) == 4
+    else:
+        with pytest.raises(vr.VastRemoteError, match="proof timed out"):
+            asyncio.run(verify())
+        assert len(requests) == late_request
 
 
 # ---------------------------------------------------------------------------------------

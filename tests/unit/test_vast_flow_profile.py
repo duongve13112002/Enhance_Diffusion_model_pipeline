@@ -196,6 +196,10 @@ def project(tmp_path: Path) -> Path:
     for bound, source in BOUND_PLANS.items():
         (root / bound).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / source, root / bound)
+    # Isolated arm and roster tests use the actual shared profile that launch would consume.
+    vfp.render_services(
+        vfp.RenderContext(root, _spec(), BASE_CONFIG, RUN_DIR, {}), ["dino-service"]
+    )
     return root
 
 

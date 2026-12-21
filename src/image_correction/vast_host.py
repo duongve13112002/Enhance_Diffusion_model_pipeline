@@ -2169,14 +2169,16 @@ class _RunningFetch:
         self._stop_ready.set()
 
     def wait(
-        self, halt: Callable[[str | None, BaseException | None], None]
+        self,
+        halt: Callable[[str | None, BaseException | None], None],
+        deadline: DeadlineGuard | None,
     ) -> tuple[int | None, float]:
         self.ready.wait()
         if self.process is None:
             return None, 0.0
         code: int | None
         try:
-            code = self.process.wait(timeout=self.step.timeout_minutes * 60)
+            code = _wait_for_plan_step(self.process, self.step, self.began, deadline)
         except subprocess.TimeoutExpired:
             code = None
         except BaseException as error:
@@ -2298,9 +2300,13 @@ class DeadlineGuard:
     deadline_minutes: float
     clock: Callable[[], float] = time.time
     reserve_minutes: float = 0.0
+    hard_cutoff: bool = False
 
     def elapsed_minutes(self) -> float:
         return (self.clock() - self.started_at_epoch) / 60.0
+
+    def work_remaining_seconds(self) -> float:
+        return (self.deadline_minutes - self.reserve_minutes - self.elapsed_minutes()) * 60.0
 
     def refusal(self, step: StepSpec) -> str | None:
         """Return the ``not_run`` reason when the step estimate exceeds the remaining time."""
@@ -2312,6 +2318,17 @@ class DeadlineGuard:
                 f"deadline:elapsed={elapsed:.1f}m+estimate={step.minutes:.1f}m>limit={limit:.1f}m"
             )
         return None
+
+
+def _wait_for_plan_step(
+    process: subprocess.Popen[bytes], step: StepSpec, began: float, deadline: DeadlineGuard | None
+) -> int:
+    timeout = step.timeout_minutes * 60.0
+    if deadline is not None and deadline.hard_cutoff:
+        timeout = min(timeout - (time.monotonic() - began), deadline.work_remaining_seconds())
+        if timeout <= 0.0:
+            raise subprocess.TimeoutExpired(step.command, 0.0)
+    return process.wait(timeout=timeout)
 
 
 def unselected_dependencies(steps: Sequence[StepSpec]) -> dict[str, tuple[str, ...]]:
@@ -2500,7 +2517,7 @@ def run_plan(
                     with log as output:
                         # Reserve both workers before spawn. Either can be woken without the
                         # coordinator even if it is inside the next member's Popen.
-                        waiter = waiters.submit(child.wait, halt)
+                        waiter = waiters.submit(child.wait, halt, deadline)
                         stopper = stoppers.submit(child.stop, stop, halt)
                         refusal = deadline.refusal(step) if deadline is not None else None
                         with admission:
@@ -2588,6 +2605,11 @@ def run_plan(
         if argv is None:
             return
         finish = partial(record, step.step_id)
+        if deadline is not None and deadline.hard_cutoff:
+            refusal = deadline.refusal(step)
+            if refusal is not None:
+                finish("not_run", refusal)
+                return
         log_path = run_dir / f"{step.step_id}.log"
         started = datetime.now(UTC).isoformat()
         begin = time.monotonic()
@@ -2613,7 +2635,7 @@ def run_plan(
             )
             watcher.start()
         try:
-            code = process.wait(timeout=step.timeout_minutes * 60)
+            code = _wait_for_plan_step(process, step, begin, deadline)
             timed_out = False
         except subprocess.TimeoutExpired:
             stop(process)
@@ -2708,6 +2730,8 @@ def _physical_mib(profile: HostProfile, args: argparse.Namespace) -> int:
     explicit = getattr(args, "physical_mib", None)
     if explicit is not None:
         return int(explicit)
+    if getattr(args, "dry_run", False):
+        return profile.gpu.physical_vram_mib
     try:
         return query_gpus()[0].memory_total_mib
     except VastHostError:
@@ -2841,6 +2865,119 @@ def _plan_context(
     return context
 
 
+# Protocol-bound: the shared marker path and exact on-disk rental origin record.
+SESSION_START_FILE = ".cache/vast/rental-origin"
+_LEGACY_SESSION_START_FILE = ".tmp/vast/session-start"
+_RENTAL_EPOCH_PATTERN = re.compile(r"[1-9][0-9]{8,11}")
+_BOOT_ID_PATTERN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+_RENTAL_ORIGIN_VERSION = "vast-rental-origin-v2"
+_RENTAL_ORIGIN_RECORD = re.compile(
+    rf"{_RENTAL_ORIGIN_VERSION} ([1-9][0-9]{{8,11}}) ({_BOOT_ID_PATTERN}) "
+    r"([0-9]{1,18}) ([0-9]{1,18})\n"
+)
+_MAX_RENTAL_ORIGIN_BYTES = len(_RENTAL_ORIGIN_VERSION) + 1 + 12 + 1 + 36 + 1 + 18 + 1 + 18 + 1
+_MILLISECONDS_PER_SECOND = 1000
+# Safety-bound: the approved L40S gate cannot take the compatibility clock path.
+_L40S_GATE_HOST_ID = "vast-l40s"
+_L40S_GPU_NAME = "l40s"
+
+
+def rental_origin_required(profile: HostProfile) -> bool:
+    return (
+        profile.host_id == _L40S_GATE_HOST_ID
+        or _L40S_GPU_NAME in profile.gpu.name_contains.casefold()
+    )
+
+
+def parse_rental_start_epoch(text: str, *, now: float) -> int:
+    """Validate a canonical decimal Unix epoch supplied by the rental operator."""
+
+    if _RENTAL_EPOCH_PATTERN.fullmatch(text) is None:
+        raise VastHostError("the rental start must be an integer Unix epoch in seconds")
+    started = int(text)
+    if started > now:
+        raise VastHostError("the rental start lies in the future")
+    return started
+
+
+def _boot_identity() -> str:
+    """Read the current Linux boot identifier. Unknown continuity cannot authorize a rental."""
+
+    try:
+        with Path("/proc/sys/kernel/random/boot_id").open("rb") as handle:
+            boot_id = handle.read(38).decode("ascii").removesuffix("\n")
+    except (OSError, UnicodeError) as error:
+        raise VastHostError("the rental host boot identity is unavailable") from error
+    if re.fullmatch(_BOOT_ID_PATTERN, boot_id) is None:
+        raise VastHostError("the rental host boot identity is invalid")
+    return boot_id
+
+
+def _boot_seconds() -> float:
+    try:
+        # CLOCK_BOOTTIME also counts suspend, which consumes rental time.
+        posix_time = vars(time)
+        return float(posix_time["clock_gettime"](posix_time["CLOCK_BOOTTIME"]))
+    except (KeyError, OSError) as error:
+        raise VastHostError("the rental host boot clock is unavailable") from error
+
+
+@dataclass(frozen=True, slots=True)
+class _RentalOrigin:
+    epoch: int
+    boot_id: str
+    boot_ms: int
+    elapsed_ms: int
+
+    def record(self) -> bytes:
+        return (
+            f"{_RENTAL_ORIGIN_VERSION} {self.epoch} {self.boot_id} "
+            f"{self.boot_ms} {self.elapsed_ms}\n"
+        ).encode("ascii")
+
+    def elapsed(self, boot: float) -> float:
+        current_ms = math.floor(boot * _MILLISECONDS_PER_SECOND)
+        if self.boot_id != _boot_identity() or current_ms < self.boot_ms:
+            raise VastHostError("the recorded rental boot continuity could not be verified")
+        return (current_ms - self.boot_ms + self.elapsed_ms) / _MILLISECONDS_PER_SECOND
+
+
+def parse_rental_boot_sample(text: str) -> tuple[str, int]:
+    match = re.fullmatch(rf"({_BOOT_ID_PATTERN}):([0-9]{{1,18}})", text)
+    if match is None:
+        raise VastHostError("the staging rental boot sample is invalid")
+    return match[1], int(match[2])
+
+
+def _cmd_rental_boot_sample(_args: argparse.Namespace) -> int:
+    print(f"{_boot_identity()}:{math.floor(_boot_seconds() * _MILLISECONDS_PER_SECOND)}")
+    return 0
+
+
+def _read_rental_start(path: Path) -> _RentalOrigin:
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(_MAX_RENTAL_ORIGIN_BYTES + 1)
+    except FileNotFoundError as error:
+        raise VastHostError(
+            "the explicit rental start marker is missing; stage the rental first"
+        ) from error
+    except OSError as error:
+        raise VastHostError("the rental start marker could not be read") from error
+    match = _RENTAL_ORIGIN_RECORD.fullmatch(raw.decode("ascii", errors="replace"))
+    if match is None:
+        raise VastHostError("the rental start marker is not a boot-bound rental origin")
+    return _RentalOrigin(int(match[1]), match[2], int(match[3]), int(match[4]))
+
+
+def _rental_marker_path(root: Path) -> Path:
+    path = resolve_in_root(root, SESSION_START_FILE)
+    parts = path.relative_to(root.resolve()).parts
+    if not parts or parts[0].casefold() in SCRUB_ROOTS:
+        raise VastHostError("the rental marker must resolve outside the runtime scrub roots")
+    return path
+
+
 def read_session_start(path: Path, *, now: float) -> float:
     """Epoch seconds of the rental session start; an absent marker means "starts now"."""
 
@@ -2858,6 +2995,34 @@ def read_session_start(path: Path, *, now: float) -> float:
     if started > now + 60:
         raise VastHostError("the session start marker lies in the future")
     return started
+
+
+def _plan_deadline(
+    profile: HostProfile,
+    root: Path,
+    marker: str | None,
+    limit: float,
+    expected_epoch: str | None = None,
+) -> DeadlineGuard:
+    strict = rental_origin_required(profile) or expected_epoch is not None
+    if strict:
+        path = _rental_marker_path(root)
+        if marker is not None and resolve_in_root(root, marker) != path:
+            raise VastHostError("the live rental requires the staged rental start marker")
+        origin = _read_rental_start(path)
+        if expected_epoch is not None and expected_epoch != str(origin.epoch):
+            raise VastHostError("the rental start marker conflicts with the supplied origin")
+        clock = _boot_seconds
+        sample = clock()
+        started = sample - origin.elapsed(sample)
+    else:
+        clock = time.time
+        started = read_session_start(
+            resolve_in_root(root, marker or _LEGACY_SESSION_START_FILE), now=clock()
+        )
+    return DeadlineGuard(
+        started, limit, clock, profile.session.finish_reserve_minutes, hard_cutoff=strict
+    )
 
 
 def select_cut_ids(profile: HostProfile, count: int) -> frozenset[str]:
@@ -2907,14 +3072,15 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         raise VastHostError(
             "--deadline-minutes must be positive and within session.deadline_minutes"
         )
-    deadline = DeadlineGuard(
-        read_session_start(resolve_in_root(root, args.session_start_file), now=time.time()),
-        float(
-            args.deadline_minutes
-            if args.deadline_minutes is not None
-            else profile.session.deadline_minutes
-        ),
-        reserve_minutes=profile.session.finish_reserve_minutes,
+    limit = (
+        args.deadline_minutes
+        if args.deadline_minutes is not None
+        else profile.session.deadline_minutes
+    )
+    deadline = (
+        None
+        if args.dry_run
+        else _plan_deadline(profile, root, args.session_start_file, limit, args.rental_start_epoch)
     )
     cut_ids = select_cut_ids(profile, int(args.cut))
     # --only names the steps to (re)run: dependencies outside the selection ran earlier.
@@ -2939,9 +3105,9 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         "schema_version": "vast-plan-report-v1",
         "host_id": profile.host_id,
         "dry_run": bool(args.dry_run),
-        "deadline_minutes": deadline.deadline_minutes,
-        "finish_reserve_minutes": deadline.reserve_minutes,
-        "elapsed_minutes_at_end": round(deadline.elapsed_minutes(), 1),
+        "deadline_minutes": limit,
+        "finish_reserve_minutes": profile.session.finish_reserve_minutes,
+        "elapsed_minutes_at_end": round(deadline.elapsed_minutes(), 1) if deadline else None,
         "cut_ids": sorted(cut_ids),
         "ignored_dependencies": {key: list(value) for key, value in sorted(ignored.items())},
         "results": [{key: getattr(item, key) for key in item.__slots__} for item in results],
@@ -2957,6 +3123,12 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     if not args.dry_run:
         with (run_dir / "plan-report.json").open("w", encoding="utf-8", newline="\n") as handle:
             handle.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    if (
+        deadline is not None
+        and deadline.hard_cutoff
+        and any(item.reason.startswith("deadline:") for item in results)
+    ):
+        return 3
     return 0 if all(item.outcome != "failed" for item in results) else 3
 
 
@@ -2967,32 +3139,96 @@ def _cmd_gpu_free(args: argparse.Namespace) -> int:
     return 0 if released else 3
 
 
+def _holder_work_deadline(root: Path, cutoff: str) -> float:
+    if _RENTAL_EPOCH_PATTERN.fullmatch(cutoff) is None:
+        raise VastHostError("the holder cutoff must be an integer Unix epoch in seconds")
+    origin = _read_rental_start(_rental_marker_path(root))
+    sample = _boot_seconds()
+    return sample + (int(cutoff) - origin.epoch - origin.elapsed(sample))
+
+
+def _cmd_holder_time(args: argparse.Namespace) -> int:
+    limit = _holder_work_deadline(Path(args.project_root).resolve(), args.hold_deadline_epoch)
+    remaining = math.floor(limit - _boot_seconds())
+    if remaining <= 0:
+        raise VastHostError("the rental holder cutoff reached before service start")
+    print(remaining)
+    return 0
+
+
+def _cmd_holder_state(args: argparse.Namespace) -> int:
+    """Report whether the requested Linux holder has affirmatively exited."""
+
+    if sys.platform != "linux":
+        raise VastHostError("holder process state requires a Linux host")
+    pid = _positive_int(args.pid, "--pid", maximum=999_999_999)
+    state = "running"
+    try:
+        os.kill(pid, 0)
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
+        except FileNotFoundError:
+            # The holder may have exited between the signal probe and the stat read.
+            os.kill(pid, 0)
+            raise VastHostError("the holder state could not be read") from None
+        prefix, separator, suffix = stat.rpartition(")")
+        fields = suffix.split()
+        if not prefix.startswith(f"{pid} (") or not separator or not fields:
+            raise VastHostError("the holder state is malformed")
+        if fields[0] == "Z":
+            state = "exited"
+    except ProcessLookupError:
+        state = "exited"
+    except OSError as error:
+        raise VastHostError("the holder state could not be verified") from error
+    print(f"{pid} {state}")
+    return 0
+
+
 def _cmd_watch(args: argparse.Namespace) -> int:
     """Watch one pid's process group until it exits; kill it when the cap is exceeded."""
 
     profile = load_host_profile(Path(args.host_profile))
-    physical = _physical_mib(profile, args)
-    cap = effective_cap_bytes(profile.vram.budget_bytes, physical, profile.vram.headroom_mib)
+    hold_deadline = None
+    if args.hold_deadline_epoch is not None:
+        hold_deadline = _holder_work_deadline(
+            Path(args.project_root).resolve(), args.hold_deadline_epoch
+        )
+    if args.cap_bytes is not None:
+        cap = _positive_int(args.cap_bytes, "--cap-bytes", maximum=profile.vram.budget_bytes)
+    elif hold_deadline is not None:
+        raise VastHostError("a rental holder watcher requires the preflight VRAM cap")
+    else:
+        physical = _physical_mib(profile, args)
+        cap = effective_cap_bytes(profile.vram.budget_bytes, physical, profile.vram.headroom_mib)
     pid = int(args.pid)
     grace = profile.vram.terminate_grace_seconds
+    interval = profile.vram.watch_interval_seconds
     killed: list[int] = []
+    expired = False
 
     def on_overrun(used: int) -> None:
         killed.append(used)
-        stop_group_by_pid(
-            pid, grace_seconds=grace, poll_seconds=profile.vram.watch_interval_seconds
-        )
+        stop_group_by_pid(pid, grace_seconds=grace, poll_seconds=interval)
 
     watcher = VramWatcher(
         cap_bytes=cap,
-        interval_seconds=profile.vram.watch_interval_seconds,
+        interval_seconds=interval,
         sample=lambda: max(g.memory_used_mib for g in query_gpus()),
         on_overrun=on_overrun,
     )
     watcher.start()
     try:
         while _pid_alive(pid) and not killed:
-            time.sleep(profile.vram.watch_interval_seconds)
+            pause = interval
+            if hold_deadline is not None:
+                remaining = hold_deadline - _boot_seconds()
+                if remaining <= 0.0:
+                    stop_group_by_pid(pid, grace_seconds=grace, poll_seconds=interval)
+                    expired = True
+                    break
+                pause = min(pause, remaining)
+            time.sleep(pause)
     finally:
         watcher.stop()
         watcher.join(timeout=grace)
@@ -3001,7 +3237,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             {"peak_mib": watcher.peak_mib, "overrun_mib": watcher.overrun_mib, "cap_bytes": cap}
         )
     )
-    return 3 if killed else 0
+    return 3 if killed or expired else 0
 
 
 def _pid_alive(pid: int) -> bool:
@@ -3557,7 +3793,11 @@ def probe_vlm(
 
 
 def check_auth_enforced(
-    *, base_url: str, api_key: str, path: str, timeout_seconds: float
+    *,
+    base_url: str,
+    api_key: str,
+    path: str,
+    timeout_seconds: float,
 ) -> dict[str, Any]:
     """Prove a loopback endpoint enforces its service key.
 
@@ -3588,16 +3828,28 @@ def check_auth_enforced(
         except (urllib.error.URLError, TimeoutError, OSError):
             return None
 
-    without_key = status_for({})
-    with_key = status_for({"Authorization": f"Bearer {api_key}"})
-    wrong_key = status_for({"Authorization": "Bearer " + "x" * 8 + api_key[::-1]})
-    ok = without_key in (401, 403) and wrong_key in (401, 403) and with_key == 200
+    without_key, with_key, wrong_key = map(status_for, _auth_probe_headers(api_key))
+    ok = _auth_probe_passed(without_key, with_key, wrong_key)
     return {
         "status": "ok" if ok else "failed",
         "without_key_status": without_key,
         "wrong_key_status": wrong_key,
         "with_key_status": with_key,
     }
+
+
+def _auth_probe_headers(api_key: str) -> tuple[dict[str, str], ...]:
+    return (
+        {},
+        {"Authorization": f"Bearer {api_key}"},
+        {"Authorization": "Bearer " + "x" * 8 + api_key[::-1]},
+    )
+
+
+def _auth_probe_passed(
+    without_key: int | None, with_key: int | None, wrong_key: int | None
+) -> bool:
+    return without_key in (401, 403) and wrong_key in (401, 403) and with_key == 200
 
 
 _HOP_BY_HOP_HEADERS = frozenset(
@@ -3977,11 +4229,7 @@ def _cmd_deadline_check(args: argparse.Namespace) -> int:
         raise VastHostError(
             "--deadline-minutes must be positive and within session.deadline_minutes"
         )
-    guard = DeadlineGuard(
-        read_session_start(resolve_in_root(root, args.session_start_file), now=time.time()),
-        limit,
-        reserve_minutes=profile.session.finish_reserve_minutes,
-    )
+    guard = _plan_deadline(profile, root, args.session_start_file, limit)
     refusal = guard.refusal(step)
     print(
         json.dumps(
@@ -4201,7 +4449,70 @@ def _cmd_session_start(args: argparse.Namespace) -> int:
     """Create the session start marker once (epoch seconds); an existing marker is kept."""
 
     root = Path(args.project_root).resolve()
-    path = resolve_in_root(root, args.file)
+    profile = load_host_profile(Path(args.host_profile)) if args.host_profile is not None else None
+    rental = profile.session if profile is not None and rental_origin_required(profile) else None
+    work_limit = (
+        None if rental is None else (rental.deadline_minutes - rental.finish_reserve_minutes) * 60.0
+    )
+    if args.rental_start_epoch is not None:
+        path = _rental_marker_path(root)
+        if args.file is not None and resolve_in_root(root, args.file) != path:
+            raise VastHostError("an explicit rental origin requires the canonical start marker")
+        age = args.minimum_rental_elapsed_seconds
+        sample = args.rental_boot_sample
+        if (age is None) != (sample is None) or (args.verify and sample is not None):
+            raise VastHostError("a staging rental age must accompany its boot sample")
+        boot_sample = parse_rental_boot_sample(sample) if sample is not None else None
+        if age is not None and re.fullmatch(r"[0-9]{1,12}", age) is None:
+            raise VastHostError("the staging rental age must be a nonnegative integer")
+        if not args.verify and not path.exists():
+            boot_id = _boot_identity()
+            boot_ms = math.floor(_boot_seconds() * _MILLISECONDS_PER_SECOND)
+            now = time.time()
+            started = parse_rental_start_epoch(args.rental_start_epoch, now=now)
+            elapsed_ms = math.ceil((now - started) * _MILLISECONDS_PER_SECOND)
+            if boot_sample is not None and age is not None:
+                sample_boot_id, sampled_ms = boot_sample
+                if sample_boot_id != boot_id or sampled_ms > boot_ms:
+                    raise VastHostError("the staging rental boot continuity could not be verified")
+                elapsed_ms = max(
+                    elapsed_ms, int(age) * _MILLISECONDS_PER_SECOND + boot_ms - sampled_ms
+                )
+            if work_limit is not None and elapsed_ms / _MILLISECONDS_PER_SECOND >= work_limit:
+                raise VastHostError("the rental cutoff was reached before staging")
+            origin = _RentalOrigin(started, boot_id, boot_ms, elapsed_ms)
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("xb") as handle:
+                    handle.write(origin.record())
+            except FileExistsError:
+                pass
+            except OSError as error:
+                raise VastHostError("the rental start marker could not be written") from error
+            else:
+                print(f"rental start written: {started}")
+                return 0
+        origin = _read_rental_start(path)
+        if args.rental_start_epoch != str(origin.epoch):
+            raise VastHostError("the rental start marker conflicts with the supplied origin")
+        elapsed = origin.elapsed(_boot_seconds())
+        if args.verify:
+            print(json.dumps({"rental_start_epoch": origin.epoch, "elapsed_seconds": elapsed}))
+        else:
+            if work_limit is not None and elapsed >= work_limit:
+                raise VastHostError("the rental cutoff was reached before staging")
+            print(f"rental start kept: {origin.epoch}")
+        return 0
+    if (
+        args.verify
+        or rental is not None
+        or args.minimum_rental_elapsed_seconds is not None
+        or args.rental_boot_sample is not None
+    ):
+        raise VastHostError("the L40S rental requires --rental-start-epoch from before staging")
+    path = resolve_in_root(root, args.file or _LEGACY_SESSION_START_FILE)
+    if path == resolve_in_root(root, SESSION_START_FILE):
+        raise VastHostError("the canonical rental origin requires an explicit epoch")
     if path.exists():
         print(f"session start kept: {read_session_start(path, now=time.time()):.0f}")
         return 0
@@ -4863,7 +5174,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     plan.add_argument("--python", default=None)
     plan.add_argument("--deadline-minutes", type=float, default=None)
-    plan.add_argument("--session-start-file", default=".tmp/vast/session-start")
+    plan.add_argument("--session-start-file", default=None)
+    plan.add_argument("--rental-start-epoch", default=None)
     plan.add_argument("--cut", type=int, default=0)
     plan.set_defaults(func=_cmd_run_plan)
     free = sub.add_parser("gpu-free", help="Wait until GPU memory is released")
@@ -4874,7 +5186,16 @@ def build_parser() -> argparse.ArgumentParser:
     watch = sub.add_parser("watch", help="Kill a process group that exceeds the VRAM cap")
     common(watch)
     watch.add_argument("--pid", required=True)
+    watch.add_argument("--cap-bytes", type=int, default=None)
+    watch.add_argument("--hold-deadline-epoch", default=None)
     watch.set_defaults(func=_cmd_watch)
+    holder = sub.add_parser("holder-time", help="Verify the holder has work time before launch")
+    holder.add_argument("--project-root", default=".")
+    holder.add_argument("--hold-deadline-epoch", required=True)
+    holder.set_defaults(func=_cmd_holder_time)
+    holder_state = sub.add_parser("holder-state", help="Verify the state of the given holder PID")
+    holder_state.add_argument("--pid", required=True, type=int)
+    holder_state.set_defaults(func=_cmd_holder_state)
     flux = sub.add_parser("acquire-flux", help="Acquire the FLUX.2 Klein bundle for one route")
     flux.add_argument("--project-root", default=".")
     flux.add_argument("--config", required=True)
@@ -4890,7 +5211,7 @@ def build_parser() -> argparse.ArgumentParser:
     common(deadline, gpu_inputs=False)
     deadline.add_argument("--step", required=True)
     deadline.add_argument("--deadline-minutes", type=float, default=None)
-    deadline.add_argument("--session-start-file", default=".tmp/vast/session-start")
+    deadline.add_argument("--session-start-file", default=None)
     deadline.set_defaults(func=_cmd_deadline_check)
     store = sub.add_parser("store-token", help="Store a one-line secret from stdin (mode 0600)")
     store.add_argument("--project-root", default=".")
@@ -4983,8 +5304,17 @@ def build_parser() -> argparse.ArgumentParser:
     auth.set_defaults(func=_cmd_check_auth)
     session = sub.add_parser("session-start", help="Write the session start marker once")
     session.add_argument("--project-root", default=".")
-    session.add_argument("--file", default=".tmp/vast/session-start")
+    session.add_argument("--file", default=None)
+    session.add_argument("--host-profile", default=None)
+    session.add_argument("--rental-start-epoch", default=None)
+    session.add_argument("--minimum-rental-elapsed-seconds", default=None)
+    session.add_argument("--rental-boot-sample", default=None)
+    session.add_argument(
+        "--verify", action="store_true", help="Require a matching staged rental origin"
+    )
     session.set_defaults(func=_cmd_session_start)
+    sampling = sub.add_parser("rental-boot-sample", help="Read this host's boot clock sample")
+    sampling.set_defaults(func=_cmd_rental_boot_sample)
     record = sub.add_parser("runtime-record", help="Write the record of one served runtime")
     record.add_argument("--project-root", default=".")
     record.add_argument("--runtime", required=True)

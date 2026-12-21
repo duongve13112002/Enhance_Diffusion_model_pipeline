@@ -67,7 +67,8 @@ Read the Rules digest before every task (section 9). Each line is a prevention r
 
 ## Recent entries
 
-- **1041** The PM stopped after a green release with approved work still queued. The release status had been treated as project completion. Check [the active queue](IMPLEMENTATION_PLAN.md) before ending a turn, update the next owner and target, and continue independent work when one step is blocked.
+- **1041** The PM mistook green CI for project completion. Check [the queue](IMPLEMENTATION_PLAN.md), update owner and deadline, and continue independent work across blockers.
+- A cancelled run published valid proof after the last driver check. Test cancellation during teardown and immediately before publication. Publish only a complete verified pair.
 
 [C25 and role checks](archive/LESSONS_LEARNED-before-1041.md). Use local spies. Scan merged tests and helpers. Check ordered media, permissions and labels at handoff.
 

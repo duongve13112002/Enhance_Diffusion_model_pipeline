@@ -45,6 +45,7 @@
 #                    exist and is never generated); mandatory together with a hold
 #   SV_HOLD_SECONDS, SV_DEADLINE_MINUTES  mandatory positive integers in hold mode; the hold ends
 #                    after the smaller of the two (there is no default deadline)
+#   VAST_HOLD_CUTOFF_EPOCH  absolute cutoff sent by a staged rental, in UTC Unix seconds
 #   SV_SERVICE_ID, SV_PROVIDER, SV_MODEL_IDENTITY, SV_RUNTIME_VERSION_CMD  identity written to the
 #                    ready record (the version is observed by running the command, not assumed)
 # shellcheck shell=bash
@@ -169,6 +170,9 @@ hold_require_limits() {
     esac
   done
   [ "${SV_KEY_PROVIDED:-0}" = "1" ] || die "hold mode needs SV_KEY_PROVIDED=1 (the orchestrator pushes the key)"
+  if [ -n "${VAST_HOLD_CUTOFF_EPOCH:-}" ]; then
+    [[ "${VAST_HOLD_CUTOFF_EPOCH}" =~ ^[1-9][0-9]{8,11}$ ]] || die "invalid rental holder cutoff"
+  fi
 }
 
 # Seconds the hold may last: the smaller of the hold limit and the remaining session time.
@@ -181,18 +185,32 @@ hold_budget_seconds() {
   fi
 }
 
+hold_end_epoch() {
+  local now="$1" budget end
+  budget="$(hold_budget_seconds)"
+  end=$((now + budget))
+  if [ -n "${VAST_HOLD_CUTOFF_EPOCH:-}" ] && [ "${VAST_HOLD_CUTOFF_EPOCH}" -lt "${end}" ]; then
+    end="${VAST_HOLD_CUTOFF_EPOCH}"
+  fi
+  printf '%s\n' "${end}"
+}
+
 # Publish the ready record, then wait for a stop file, a dead server or proxy, or the deadline.
 # Sets HOLD_REASON. The record carries the observed runtime version and the key digest.
 lc_hold() {
-  local stop_rel="$1" budget end version
+  local stop_rel="$1" now end version
   if [ "${DRY_RUN}" = "1" ]; then
     printf '+ vast_host write-ready --file %q ; hold until %q appears or the deadline passes\n' \
       "${LC_READY_REL}" "${stop_rel}"
     HOLD_REASON="dry_run"
     return 0
   fi
-  budget="$(hold_budget_seconds)"
-  end=$(($(date +%s) + budget))
+  now="$(date +%s)"
+  end="$(hold_end_epoch "${now}")"
+  if [ "${now}" -ge "${end}" ]; then
+    HOLD_REASON="deadline"
+    return 0
+  fi
   version="$("${SV_RUNTIME_VERSION_CMD[@]}" | tr -d '\r' | head -n 1)"
   if [ -z "${version}" ]; then
     HOLD_REASON="version_unreadable"
@@ -206,7 +224,7 @@ lc_hold() {
     return 0
   fi
   rm -f "${ROOT}/${stop_rel}"
-  log "${SV_RUNTIME}: held on 127.0.0.1:${SV_PORT} for at most ${budget}s (stop file ${stop_rel})"
+  log "${SV_RUNTIME}: held on 127.0.0.1:${SV_PORT} until at most epoch ${end} (stop file ${stop_rel})"
   HOLD_REASON="deadline"
   while [ "$(date +%s)" -lt "${end}" ]; do
     if [ -e "${ROOT}/${stop_rel}" ]; then
@@ -251,7 +269,7 @@ serve_lifecycle() {
   local py stamp out_rel out timeout cap peak=0 code=0 released="false" item cap_check
   local health="failed" bind="not_run" auth="not_run" gen="not_run" edit="not_run"
   local probe_kind="${SV_PROBE_KIND:-images}" image_seen="not_run" gen_name="probe_generation"
-  local -a checks=() labels=() packages=() flag_words=() required=()
+  local -a checks=() labels=() packages=() flag_words=() required=() watch_deadline=()
   if [ "${probe_kind}" != images ]; then gen_name="probe_call_parse"; fi
   py="$(venv_python)"
   stamp="$(date -u +%Y%m%d-%H%M%S)"
@@ -312,6 +330,11 @@ serve_lifecycle() {
     cap="$(vast_host_capture json-get --project-root "${ROOT}" --file "${out_rel}/vram-plan.json" cap_bytes)"
   fi
 
+  if [ "${SV_HOLD:-0}" = "1" ] && [ -n "${VAST_HOLD_CUTOFF_EPOCH:-}" ]; then
+    vast_host_cmd holder-time --project-root "${ROOT}" \
+      --hold-deadline-epoch "${VAST_HOLD_CUTOFF_EPOCH}"
+    watch_deadline+=(--hold-deadline-epoch "${VAST_HOLD_CUTOFF_EPOCH}")
+  fi
   new_service_key "${ROOT}/${SV_KEY_REL}"
   log "starting ${SV_RUNTIME}: clients use 127.0.0.1:${SV_PORT} (log: ${out_rel}/server.log)"
   if [ "${SV_KEY_MODE}" = "env" ]; then
@@ -332,7 +355,8 @@ serve_lifecycle() {
     printf '+ %q -B -m image_correction.vast_host watch --pid <server pid> > %q\n' "${py}" "${out_rel}/watch.json"
   else
     "${py}" -B -m image_correction.vast_host watch --project-root "${ROOT}" \
-      --host-profile "${HOST_PROFILE}" --pid "${LC_PID}" >"${out}/watch.json" 2>&1 &
+      --host-profile "${HOST_PROFILE}" --pid "${LC_PID}" --cap-bytes "${cap}" \
+      "${watch_deadline[@]}" >"${out}/watch.json" 2>&1 &
     LC_WATCH_PID=$!
   fi
 

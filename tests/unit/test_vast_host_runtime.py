@@ -22,6 +22,7 @@ from contextlib import suppress
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest.mock import Mock
 
@@ -835,13 +836,16 @@ def test_run_plan_gates_on_dependencies_unless_the_selection_ignores_them(tmp_pa
     ]
 
 
-def test_cli_only_writes_the_ignored_dependencies_into_the_report(tmp_path: Path) -> None:
+def test_cli_only_writes_the_ignored_dependencies_into_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     raw = _raw()
     raw["session"]["cut_order"] = []
     raw["steps"] = _plan_steps("base", "child")
     raw["steps"][1]["depends_on"] = ["base"]
     host = tmp_path / "host.json"
     host.write_text(json.dumps(raw), encoding="utf-8")
+    _stage_rental_start(tmp_path, int(time.time()), monkeypatch)
     code = vast_host.main(
         [
             "run-plan",
@@ -900,11 +904,10 @@ def test_session_start_marker_is_written_once_and_validated(
 
 
 def test_deadline_check_cli_exits_three_for_a_refused_step(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    marker = tmp_path / ".tmp/vast/session-start"
-    marker.parent.mkdir(parents=True)
-    marker.write_text(str(int(time.time()) - 100 * 60), encoding="ascii")
+    _stage_rental_start(tmp_path, int(time.time()) - 100 * 60, monkeypatch)
+    capsys.readouterr()
     base = [
         "deadline-check",
         "--project-root",
@@ -932,13 +935,12 @@ def test_deadline_check_cli_exits_three_for_a_refused_step(
 
 
 def test_the_command_line_may_narrow_but_never_widen_the_profile_deadline(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Decision 315: no source constant bounds the rental; the profile's own deadline does, so a
     # larger override is a refusal (exit 2) and cannot extend the paid session.
-    marker = tmp_path / ".tmp/vast/session-start"
-    marker.parent.mkdir(parents=True)
-    marker.write_text(str(int(time.time())), encoding="ascii")
+    _stage_rental_start(tmp_path, int(time.time()), monkeypatch)
+    capsys.readouterr()
     profile_deadline = vast_host.load_host_profile(L40S_PROFILE).session.deadline_minutes
     base = [
         "deadline-check",
@@ -953,6 +955,17 @@ def test_the_command_line_may_narrow_but_never_widen_the_profile_deadline(
     capsys.readouterr()
     assert vast_host.main([*base, "--deadline-minutes", str(int(profile_deadline) + 1)]) == 2
     assert "within session.deadline_minutes" in capsys.readouterr().err
+
+
+def _stage_rental_start(root: Path, epoch: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(vast_host, "_boot_identity", lambda: "00112233-4455-6677-8899-aabbccddeeff")
+    monkeypatch.setattr(vast_host, "_boot_seconds", time.monotonic)
+    assert (
+        vast_host.main(
+            ["session-start", "--project-root", str(root), "--rental-start-epoch", str(epoch)]
+        )
+        == 0
+    )
 
 
 # --------------------------------------------------------------------------------------
@@ -2154,3 +2167,54 @@ def test_the_default_group_probes_are_group_wide() -> None:
     assert default is vast_host._group_exists
     source = inspect.getsource(vast_host.terminate_process_group)
     assert "_group_exists(process.pid)" in source and "SIGKILL" in source
+
+
+@pytest.mark.parametrize(
+    ("probe", "stat", "expected"),
+    [
+        ([None], "123 (worker with ) in name) R 1", "running"),
+        ([None], "123 (worker with ) in name) Z 1", "exited"),
+        ([ProcessLookupError()], "", "exited"),
+        ([None, ProcessLookupError()], None, "exited"),
+        ([None, None], None, None),
+        ([PermissionError()], "", None),
+        ([None], "99 (another worker) Z 1", None),
+    ],
+)
+def test_holder_state_reports_only_a_confirmed_linux_process_state(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    probe: list[BaseException | None],
+    stat: str | None,
+    expected: str | None,
+) -> None:
+    monkeypatch.setattr(vast_host, "sys", SimpleNamespace(platform="linux", stderr=sys.stderr))
+    kill = Mock(side_effect=probe)
+    monkeypatch.setattr(vast_host, "os", SimpleNamespace(kill=kill))
+    path = Mock()
+    path.read_text = Mock(
+        return_value=stat, side_effect=FileNotFoundError() if stat is None else None
+    )
+    path_factory = Mock(return_value=path)
+    monkeypatch.setattr(vast_host, "Path", path_factory)
+
+    result = vast_host.main(["holder-state", "--pid", "123"])
+    captured = capsys.readouterr()
+    assert kill.call_args.args == (123, 0)
+    if probe[0] is None:
+        path_factory.assert_called_once_with("/proc/123/stat")
+    if expected is None:
+        assert result == 2 and not captured.out
+    else:
+        assert result == 0 and captured.out == f"123 {expected}\n"
+
+
+@pytest.mark.parametrize(("platform", "pid"), [("win32", "123"), ("linux", "0"), ("linux", "-1")])
+def test_holder_state_rejects_non_linux_or_non_positive_pid_before_probing(
+    monkeypatch: pytest.MonkeyPatch, platform: str, pid: str
+) -> None:
+    monkeypatch.setattr(vast_host, "sys", SimpleNamespace(platform=platform, stderr=sys.stderr))
+    kill = Mock()
+    monkeypatch.setattr(vast_host, "os", SimpleNamespace(kill=kill))
+    assert vast_host.main(["holder-state", "--pid", pid]) == 2
+    kill.assert_not_called()

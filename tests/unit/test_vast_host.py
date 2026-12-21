@@ -293,6 +293,14 @@ def test_tracked_host_profiles_keep_the_same_settings_outside_the_l40s_flow_plan
             for key in ("title", "command", "requires_files", "depends_on", "fallback"):
                 l40s_step.pop(key)
                 rtx_step.pop(key)
+        elif step_id in {"requal-flux-images-edit", "requal-qwen-images-edit"}:
+            assert "scripts/vast/qualify_images_edit.py" in l40s_step.pop("command")
+            assert "image_correction.images_edit_qualification" in rtx_step.pop("command")
+            l40s_step.pop("depends_on")
+            rtx_step.pop("depends_on")
+            if step_id == "requal-qwen-images-edit":
+                l40s_step.pop("requires_files")
+                rtx_step.pop("requires_files")
         elif step_id in {
             "comparison-specs",
             "flow-edit",
@@ -1522,9 +1530,10 @@ def test_batch_c_steps_format_completely_and_name_routes_the_dev_profile_declare
         assert argv[argv.index("--seed") + 1] == profile.prompts["images_edit_seed"]
         assert argv[argv.index("--concurrent-rounds") + 1] == profile.prompts["images_edit_rounds"]
         assert "--confirm-live" not in argv
-        assert format_command(steps[step_id].requires_files, context) == [
-            profile.inputs["source_image"]
-        ]
+        expected_files = [profile.inputs["source_image"]]
+        if step_id == "requal-qwen-images-edit":
+            expected_files.extend(profile.inputs[f"reference_image_{index}"] for index in range(2))
+        assert format_command(steps[step_id].requires_files, context) == expected_files
     for step_id in BATCH_C_FLOWS:
         argv = format_command(steps[step_id].command, context)
         assert "--confirm-live" in argv and "--preflight-profile" in argv

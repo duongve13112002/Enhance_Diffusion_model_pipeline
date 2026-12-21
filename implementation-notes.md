@@ -4,6 +4,10 @@
 
 [Report labels](tasks/R3_LABELS_1008D.md) are display-only. Changing locale preserves evidence identities. [L40S preparation](tasks/R3_L40S_READINESS.md) separates offline defects from missing user-approved sources and measurements. Prior live results stay frozen.
 
+Decision 924 applies at render and direct launch. Bind each selected listener to its effective resource source, including additions from comparison arms. Reject output ownership collisions before publication. [Checks and remaining measurement](tasks/R3_L40S_READINESS.md#configuration-audit-and-tests).
+
+[Rental readiness](tasks/R3_L40S_READINESS.md) uses one boot-bound clock from provisioning through teardown. Endpoint proofs must finish before the original cutoff. An unresolved exit keeps runtime evidence protected. For L40S Images Edit the complete report pair becomes authoritative at a successful no-replace publication after cleanup. Post-publication process status still controls the scheduled dependencies.
+
 ## Eligible diffusion dispatch (1040, R-206, R-242, R-247, R-260, R-261)
 
 The [reviewed boundary and evidence](tasks/R3_DISPATCH_PLAN.md) separate permission to call a model from permission to claim success. Keep the selected generator, existing spend limits and an irreversible unverified label for the one eligible original-text send. Other providers lack this response proof. Retain named source constraints, freeze the target before proposal and carry compatible scope through an upstream status override. The first observation can still be wrong. No language lists, new VLM requests, global edit substitution or retrospective qualification. External prompt enhancement remains a future API option (1039).

@@ -40,7 +40,7 @@ import re
 import sys
 import tarfile
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -1364,42 +1364,164 @@ def check_stages(
     return report
 
 
-def check_gpu_roster(
-    ctx: RenderContext, flow_id: str, flow_document: Mapping[str, Any]
+def _resolve_roster_profile(root: Path, path: str) -> Path:
+    try:
+        return resolve_in_root(root, path)
+    except (OSError, RuntimeError, VastHostError) as error:
+        raise FlowProfileError(f"GPU roster profile path {path} is invalid") from error
+
+
+def _profile_output(spec: FlowProfileSpec, reference: str, runtime_output: str) -> str:
+    if reference == FLOW_CONFIG_REFERENCE:
+        return runtime_output
+    if reference in spec.documents:
+        return spec.documents[reference].output
+    return reference
+
+
+def _runtime_output(spec: FlowProfileSpec, flow: FlowSpec, arm_id: str | None) -> str:
+    return (
+        arm_output(f"vast-arm-{arm_id}", "config")
+        if arm_id is not None
+        else spec.documents[flow.config_doc].output
+    )
+
+
+def _selected_service_ids(flow: FlowSpec, arm: ArmSpec | None) -> tuple[str, ...]:
+    if arm is not None:
+        if arm.flow != flow.flow_id:
+            raise FlowProfileError(f"arm {arm.arm_id} does not belong to flow {flow.flow_id}")
+        if arm.services is not None:
+            return arm.services
+    return flow.services
+
+
+def _editor_listener(document: Mapping[str, Any], service_name: str | None) -> tuple[str, Any]:
+    if service_name is None:
+        raise ValueError("editor service identity is required")
+    services = document["editor"]["local_services"]
+    matches = [
+        (key, local["service"])
+        for key, local in services.items()
+        if local.get("service") is not None and local["service"]["service_id"] == service_name
+    ]
+    if len(matches) != 1:
+        raise ValueError("editor service identity is absent or ambiguous")
+    return matches[0]
+
+
+def _listener_gpu_members(
+    rows: Sequence[Mapping[str, Any]],
+    resource_members: Mapping[tuple[Path, str], Sequence[str]],
+    resolve: Callable[[str], Path],
+    document_at: Callable[[Path], Mapping[str, Any]],
+) -> tuple[str, ...]:
+    """Bind each selected editor or DINO listener to its effective resource source."""
+
+    members: list[str] = []
+    for row in rows:
+        if row["serve"] not in {"editor-serve", "dino-serve"}:
+            continue
+        service_id = row["service_id"]
+        profile = resolve(row["config"])
+        if row["serve"] == "editor-serve":
+            try:
+                key, _ = _editor_listener(document_at(profile), row["service_name"])
+            except (AttributeError, KeyError, TypeError, ValueError) as error:
+                raise FlowProfileError(f"GPU listener {service_id}: {error}") from error
+            path = f"editor.local_services.{key}.resources"
+        else:
+            path = "dino.resources"
+        matches = resource_members.get((profile, path), ())
+        if len(matches) != 1 or matches[0] in members:
+            raise FlowProfileError(
+                f"GPU listener {service_id} needs a unique roster resource source"
+            )
+        members.append(matches[0])
+    return tuple(members)
+
+
+def _admit_flow_roster(
+    root: Path,
+    spec: FlowProfileSpec,
+    flow_id: str,
+    arm_id: str | None,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    staged_runtime: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Admit the flow's GPU members against the card (PERF-002) and report the admitted figures.
 
-    Each byte figure is read from the document or file its roster row points at (a service
-    document that is not rendered yet is built in memory); the declared residency must equal the
-    profile's. A roster over the card, or a member the host file does not declare for its
-    ``host_lease`` handoff, raises ``FlowProfileError``.
+    Each byte figure is read from its configured source. A roster over the card or a member
+    contradicting its configured resources or host handoff raises ``FlowProfileError``.
     """
 
     from .vast_gpu_roster import GpuRosterError, admit_roster
 
-    spec = ctx.spec
+    root = root.resolve()
+    paths: dict[str, Path] = {}
+    documents: dict[Path, Mapping[str, Any]] = {}
+
+    def resolve(path: str) -> Path:
+        if path not in paths:
+            paths[path] = _resolve_roster_profile(root, path)
+        return paths[path]
+
+    def document_at(path: Path) -> Mapping[str, Any]:
+        if path not in documents:
+            documents[path] = _read_yaml(root, path.relative_to(root).as_posix())
+        return documents[path]
+
     flow = spec.flows[flow_id]
-    values: dict[str, object] = {}
-    for member_id in flow.gpu_members:
-        member = spec.gpu_roster.members[member_id]
-        document: Mapping[str, Any]
-        if member.source_doc == FLOW_CONFIG_REFERENCE:
-            document = flow_document
-        elif member.source_doc is not None:
-            document = ctx.built.get(member.source_doc) or build_document(
-                ctx.root, spec.documents[member.source_doc], base_config=ctx.base_config
-            )
+    runtime_output = _runtime_output(spec, flow, arm_id)
+    runtime = resolve(runtime_output)
+    if staged_runtime is not None:
+        documents[runtime] = staged_runtime
+
+    sources: dict[str, tuple[Path, str]] = {}
+    resource_members: dict[tuple[Path, str], list[str]] = {}
+    for member_id, member in spec.gpu_roster.members.items():
+        if member.source_doc is not None:
+            output = _profile_output(spec, member.source_doc, runtime_output)
         else:
             assert member.source_file is not None
-            document = _read_yaml(ctx.root, member.source_file)
+            output = member.source_file
+        source = (resolve(output), member.path)
+        sources[member_id] = source
+        if member.form == "resources":
+            resource_members.setdefault(source, []).append(member_id)
+
+    listeners = _listener_gpu_members(rows, resource_members, resolve, document_at)
+    member_ids = tuple(dict.fromkeys((*flow.gpu_members, *listeners)))
+    if len({sources[member_id] for member_id in member_ids}) != len(member_ids):
+        raise FlowProfileError(f"flow {flow_id} lists the same GPU resource source more than once")
+    values: dict[str, object] = {}
+    for member_id in member_ids:
+        profile, path = sources[member_id]
         try:
-            values[member_id] = lookup(document, member.path)
+            values[member_id] = lookup(document_at(profile), path)
         except FlowProfileError as error:
             raise FlowProfileError(f"GPU member {member_id}: {error}") from error
     try:
-        return admit_roster(ctx.root, spec.gpu_roster, flow_id, flow.gpu_members, values)
+        return admit_roster(root, spec.gpu_roster, flow_id, member_ids, values)
     except GpuRosterError as error:
         raise FlowProfileError(str(error)) from error
+
+
+def check_gpu_roster(
+    ctx: RenderContext,
+    flow_id: str,
+    flow_document: Mapping[str, Any],
+    *,
+    arm: ArmSpec | None = None,
+) -> dict[str, Any]:
+    """Admit a flow's pending runtime against its actual launch dependencies."""
+
+    spec = ctx.spec
+    _require_unique_output_owners(ctx.root, spec)
+    arm_id = arm.arm_id if arm is not None else None
+    rows = flow_service_table(spec, flow_id, arm_id)
+    return _admit_flow_roster(ctx.root, spec, flow_id, arm_id, rows, staged_runtime=flow_document)
 
 
 # ---------------------------------------------------------------------------------------
@@ -1465,6 +1587,7 @@ def derive_plan_variant(registered: Path, variant: PlanVariant) -> dict[str, Any
 def render_services(ctx: RenderContext, names: Sequence[str]) -> dict[str, str]:
     """Render the shared service documents (knowledge, DINO) once."""
 
+    _require_unique_output_owners(ctx.root, ctx.spec)
     written: dict[str, str] = {}
     for name in names:
         doc = ctx.spec.documents[name]
@@ -1495,18 +1618,62 @@ def arm_output(tag: str, kind: str) -> str:
     return f"{directory}/{tag}{suffix}.local.yaml"
 
 
-def render_flow(
-    ctx: RenderContext, flow_id: str, *, arm: ArmSpec | None = None, plan: str | None = None
-) -> dict[str, Any]:
+def _arm_plan_output(spec: FlowProfileSpec, arm: ArmSpec) -> str:
+    return f"{spec.arm_plan_directory}/{arm.arm_id}.json"
+
+
+def _owned_outputs(spec: FlowProfileSpec) -> Iterator[tuple[str, str]]:
+    for doc in spec.documents.values():
+        yield f"document {doc.doc_id}", doc.output
+    for flow in spec.flows.values():
+        if flow.plan_variant is not None:
+            yield f"flow {flow.flow_id} variant plan", flow.plan_variant.output
+    for arm in spec.arms.values():
+        if arm.reuse_flow_run is not None:
+            continue
+        tag = f"vast-arm-{arm.arm_id}"
+        yield f"arm {arm.arm_id} runtime", arm_output(tag, "config")
+        yield f"arm {arm.arm_id} preflight", arm_output(tag, "preflight")
+        if spec.flows[arm.flow].client_doc is not None:
+            yield f"arm {arm.arm_id} client", arm_output(tag, "client")
+        yield f"arm {arm.arm_id} plan", _arm_plan_output(spec, arm)
+
+
+def _require_unique_output_owners(root: Path, spec: FlowProfileSpec) -> None:
+    """Refuse collisions between writers before any output is opened or staged."""
+
+    owners: dict[Path | tuple[int, int], str] = {}
+    for owner, output in _owned_outputs(spec):
+        try:
+            path = resolve_in_root(root, output)
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                stat = None
+        except (OSError, RuntimeError, VastHostError) as error:
+            raise FlowProfileError(f"output destination {output} is invalid") from error
+        identities: list[Path | tuple[int, int]] = [path]
+        if stat is not None and stat.st_ino:
+            identities.append((stat.st_dev, stat.st_ino))
+        for identity in identities:
+            if identity in owners:
+                raise FlowProfileError(
+                    f"output destination {output} is shared by {owners[identity]} and {owner}"
+                )
+            owners[identity] = owner
+
+
+def render_flow(ctx: RenderContext, flow_id: str, *, arm: ArmSpec | None = None) -> dict[str, Any]:
     """Render one flow (or one arm of it); ``not_run`` when a same-rental report is missing."""
 
     spec = ctx.spec
     flow = spec.flows[flow_id]
     tag = f"vast-arm-{arm.arm_id}" if arm else None
     run_id = tag or flow.run_id
-    plan_path = plan or flow.plan
+    plan_path = flow.plan
+    arm_plan = derive_arm_plan(ctx.root, spec, arm) if arm else None
     config_doc = spec.documents[flow.config_doc]
-    config_out = arm_output(tag, "config") if tag else config_doc.output
+    config_out = _runtime_output(spec, flow, arm.arm_id if arm is not None else None)
     result: dict[str, Any] = {"flow": flow_id, "run_id": run_id, "plan": plan_path}
     if arm:
         result["arm"] = arm.arm_id
@@ -1554,11 +1721,15 @@ def render_flow(
         if missing_plan:
             result["missing_plan"] = plan_path
         return result
+    # Refuse an over-card roster before publishing the flow's runtime, plans or preflight.
+    result["gpu_roster"] = check_gpu_roster(ctx, flow_id, built, arm=arm)
+    if arm_plan is not None:
+        plan_path, arm_document = arm_plan
+        write_derived_plan(ctx.root, plan_path, arm_document)
+        result["plan"] = plan_path
     if variant is not None and derived is not None:
         target = ctx.root / variant.output
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("w", encoding="utf-8", newline="\n") as handle:
-            handle.write(json.dumps(derived, indent=2, ensure_ascii=False) + "\n")
+        write_derived_plan(ctx.root, variant.output, derived)
         result.update(
             plan=variant.output,
             registered_plan=plan_path,
@@ -1571,9 +1742,6 @@ def render_flow(
         plan_path = variant.output
     documents = {"config": config_out}
     write_document(ctx.root, config_doc, built, config_out)
-    # PERF-002: a roster over the card is a configuration error, refused once the profile itself
-    # loads; the admitted figures go into the report.
-    result["gpu_roster"] = check_gpu_roster(ctx, flow_id, built)
     if flow.client_doc:
         client_doc = spec.documents[flow.client_doc]
         client_out = arm_output(tag, "client") if tag else client_doc.output
@@ -1688,8 +1856,16 @@ def render_all(
 # ---------------------------------------------------------------------------------------
 
 
-def derive_arm_plan(root: Path, spec: FlowProfileSpec, arm: ArmSpec) -> str:
-    """Write the arm's plan: the first ``arm.cases`` cases of its flow's plan, own output root."""
+def write_derived_plan(root: Path, path: str, document: Mapping[str, Any]) -> None:
+    target = root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("w", encoding="utf-8", newline="\n") as handle:
+        json.dump(document, handle, indent=2, ensure_ascii=False)
+        handle.write("\n")
+
+
+def derive_arm_plan(root: Path, spec: FlowProfileSpec, arm: ArmSpec) -> tuple[str, dict[str, Any]]:
+    """Build the arm's plan: the first ``arm.cases`` cases with the arm's own output root."""
 
     flow = spec.flows[arm.flow]
     try:
@@ -1702,13 +1878,7 @@ def derive_arm_plan(root: Path, spec: FlowProfileSpec, arm: ArmSpec) -> str:
     raw["cases"] = cases[: arm.cases]
     raw["output_root"] = f"runs/r3-vast-arm-{arm.arm_id}"
     raw["registered_set"] = f"{raw['registered_set']} [arm {arm.arm_id}: first {arm.cases} cases]"
-    target = f"{spec.arm_plan_directory}/{arm.arm_id}.json"
-    destination = root / target
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with destination.open("w", encoding="utf-8", newline="\n") as handle:
-        json.dump(raw, handle, indent=2, ensure_ascii=False)
-        handle.write("\n")
-    return target
+    return _arm_plan_output(spec, arm), raw
 
 
 def runnable_arm(spec: FlowProfileSpec, arm_id: str) -> ArmSpec:
@@ -1750,11 +1920,10 @@ def render_arm(
     arm = runnable_arm(spec, arm_id)
     flow = spec.flows[arm.flow]
     ctx = RenderContext(root, spec, base_config, run_dir, {}, fold_check)
-    plan = derive_arm_plan(root, spec, arm)
     # The shared service documents are the flow's own and are rendered by `render`; the arm
     # only changes the runtime profile (and so the listeners the arm names).
-    result = render_flow(ctx, arm.flow, arm=arm, plan=plan)
-    result["services"] = list(arm.services if arm.services is not None else flow.services)
+    result = render_flow(ctx, arm.flow, arm=arm)
+    result["services"] = list(_selected_service_ids(flow, arm))
     return result
 
 
@@ -1836,21 +2005,12 @@ def flow_service_table(
 ) -> list[dict[str, Any]]:
     flow = spec.flows[flow_id]
     arm = runnable_arm(spec, arm_id) if arm_id else None
-    names = arm.services if arm and arm.services is not None else flow.services
-    flow_config = (
-        arm_output(f"vast-arm-{arm_id}", "config")
-        if arm_id
-        else spec.documents[flow.config_doc].output
-    )
+    names = _selected_service_ids(flow, arm)
+    flow_config = _runtime_output(spec, flow, arm_id)
     rows = []
     for service_id in names:
         service = spec.services[service_id]
-        if service.config == FLOW_CONFIG_REFERENCE:
-            config = flow_config
-        elif service.config in spec.documents:
-            config = spec.documents[service.config].output
-        else:
-            config = service.config
+        config = _profile_output(spec, service.config, flow_config)
         port = service.port
         if service.serve == "embedding-serve" and embedding is not None:
             port, config = embedding
@@ -1883,16 +2043,7 @@ def validate_listener_bindings(root: Path, rows: Sequence[Mapping[str, Any]]) ->
             document = documents[config]
             match row["serve"]:
                 case "editor-serve":
-                    services = document["editor"]["local_services"].values()
-                    matches = [
-                        local["service"]
-                        for local in services
-                        if local.get("service") is not None
-                        and local["service"]["service_id"] == row["service_name"]
-                    ]
-                    if len(matches) != 1:
-                        raise ValueError("editor service identity is absent or ambiguous")
-                    api = matches[0]
+                    _, api = _editor_listener(document, row["service_name"])
                 case "correction-serve":
                     api = document["correction"]["service"]
                 case "embedding-serve" | "knowledge-serve" | "dino-serve":
@@ -1915,14 +2066,19 @@ def validate_listener_bindings(root: Path, rows: Sequence[Mapping[str, Any]]) ->
 
 
 def validate_hosted_flow_policy(
-    root: Path, spec: FlowProfileSpec, flow_id: str, arm_id: str | None
+    root: Path,
+    spec: FlowProfileSpec,
+    flow_id: str,
+    arm_id: str | None,
+    rows: Sequence[Mapping[str, Any]],
 ) -> None:
     """Check the rented-host configuration before keys or listeners are created."""
 
+    _require_unique_output_owners(root, spec)
     flow = spec.flows[flow_id]
     runtime = spec.documents[flow.config_doc]
-    path = arm_output(f"vast-arm-{arm_id}", "config") if arm_id else runtime.output
-    documents = [(runtime, path)]
+    runtime_path = _runtime_output(spec, flow, arm_id)
+    documents = [(runtime, runtime_path)]
     documents.extend(
         (spec.documents[name], spec.documents[name].output) for name in flow.service_docs
     )
@@ -1945,6 +2101,7 @@ def validate_hosted_flow_policy(
             raise FlowProfileError(
                 f"{doc.doc_id}: hosted configuration refused: {error}"
             ) from error
+    _admit_flow_roster(root, spec, flow_id, arm_id, rows)
     try:
         findings = foreign_credential_findings(
             root, os.environ, [Path(key).name for key in spec.generated_key_files]
@@ -2300,7 +2457,7 @@ def _run(args: argparse.Namespace, root: Path, spec: FlowProfileSpec) -> int:
             embedding = host.embedding_port, config
         rows = flow_service_table(spec, args.flow, args.arm, embedding=embedding)
         if args.validate_bindings:
-            validate_hosted_flow_policy(root, spec, args.flow, args.arm)
+            validate_hosted_flow_policy(root, spec, args.flow, args.arm, rows)
             validate_listener_bindings(root, rows)
         for row in rows:
             fields = [

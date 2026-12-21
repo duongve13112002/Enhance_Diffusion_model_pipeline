@@ -522,6 +522,8 @@ def test_transfer_scripts_dry_run(tmp_path: Path) -> None:
     assert "Bundle head commit:" in bundle.stdout and "status --porcelain" in bundle.stdout
     assert "vast_remote_session stage --confirm-live --host" in bundle.stdout
     assert "--expect-commit" in bundle.stdout
+    assert "--remote-profile REMOTE_PROFILE" in bundle.stdout
+    assert "--rental-start-epoch RENTAL_START_EPOCH" in bundle.stdout
     assert "scp " not in bundle.stdout and " < " not in bundle.stdout
     outside = _run_script(tmp_path, "make_bundle.sh", "b", "/tmp/elsewhere", "--dry-run")
     assert outside.returncode != 0 and "inside the project root" in outside.stderr

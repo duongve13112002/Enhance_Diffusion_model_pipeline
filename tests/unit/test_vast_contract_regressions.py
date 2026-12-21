@@ -256,20 +256,33 @@ def test_hold_and_stop_pass_selected_profiles_to_real_shell_parser(
     profile = vast_remote.load_remote_profile(ROOT, default_profile)
     service = profile.services[name]
     picked_profile = "configs/vast/contract-alternate.json"
-    session = object.__new__(vast_remote_session.VastSession)
-    session.profile = profile
-    session.remote_profile_path = picked_profile
-    session.holder_pids = {}
-    session.run_id = "contract"
-    monkeypatch.setattr(session, "remaining_seconds", Mock(return_value=60.0))
-    monkeypatch.setattr(session, "remaining_minutes", Mock(return_value=1.0))
-    remote = Mock()
+    timer = Mock(return_value=0.0)
+    runtime = vast_remote_session.Runtime(monotonic=timer, wall=lambda: 1_700_000_000, live=False)
+    connection = vast_remote_session.Connection(
+        endpoints=(
+            vast_remote.make_endpoint("direct", "192.0.2.10", 22, "root"),
+            vast_remote.make_endpoint("proxy", "192.0.2.20", 22, "root"),
+        ),
+        identity=ROOT / "fixture-identity",
+    )
+    session = vast_remote_session.VastSession(
+        ROOT,
+        profile,
+        vast_host.load_host_profile(ROOT / profile.host_profile),
+        connection,
+        remote_profile_path=picked_profile,
+        deadline_minutes=360,
+        run_id="contract",
+        runtime=runtime,
+        rental_start_epoch="1700000000",
+    )
+    session._start_clock()
+    remote = Mock(return_value=(0, "", ""))
     monkeypatch.setattr(session, "remote", remote)
-    monkeypatch.setattr(session, "_require", Mock(side_effect=["", "123"]))
-    monkeypatch.setattr(session, "_remote_raw", Mock())
+    monkeypatch.setattr(session, "_remote_raw", Mock(return_value=(0, "123", "")))
     captured: list[list[str]] = []
 
-    def capture(_root: str, words: list[str], _log: str) -> str:
+    def capture(_root: str, words: list[str], _log: str, **kwargs: Any) -> str:
         captured.append(words)
         return "recorded"
 
@@ -280,16 +293,17 @@ def test_hold_and_stop_pass_selected_profiles_to_real_shell_parser(
     assert hold[hold.index("--host-profile") + 1] == profile.host_profile
     assert _check_shell([*hold[1:], "--check-args"]).returncode == 0
 
-    session.owned_pids = {}
-    session.pre_start = {}
-    session.ready = {}
-    session.last_used = {}
-    session.rt = vast_remote_session.Runtime(monotonic=Mock(side_effect=[0.0, 1000.0]))
-    monkeypatch.setattr(session, "_holder_alive", Mock(return_value=True))
-    monkeypatch.setattr(session, "log", Mock())
-    monkeypatch.setattr(session, "helper", Mock(return_value=(0, "", "")))
+    timer.side_effect = [0.0, 1000.0, 1000.0]
+    helper = Mock(side_effect=[(0, "123 running", ""), (0, "123 exited", ""), (0, "", "")])
+    monkeypatch.setattr(session, "helper", helper)
     session.stop_service(name)
     stop = next(call.args[0] for call in remote.call_args_list if "stop" in call.args[0])
     assert stop[stop.index("--host-profile") + 1] == profile.host_profile
     assert stop[stop.index("--remote-profile") + 1] == picked_profile
     assert _check_shell([*stop[1:], "--check-args"]).returncode == 0
+    assert [call.args[0] for call in helper.call_args_list] == [
+        "holder-state",
+        "holder-state",
+        "gpu-free",
+    ]
+    assert name not in session.holder_pids and not session.issues

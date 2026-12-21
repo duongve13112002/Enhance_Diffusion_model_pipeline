@@ -16,6 +16,7 @@ and a service is usable only after its identity matched the profile.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -30,6 +31,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import httpx
+
 from image_correction.vast_host import (
     FOREIGN_ENV_PREFIXES,
     HF_TOKEN_NAME,
@@ -41,6 +44,8 @@ from image_correction.vast_host import (
     MAX_TOOL_JSON_BYTES,
     HostProfile,
     VastHostError,
+    _auth_probe_headers,
+    _auth_probe_passed,
     _loads_guarded,
     _mapping,
     _port,
@@ -50,6 +55,7 @@ from image_correction.vast_host import (
     _text,
     _text_list,
     check_auth_enforced,
+    rental_origin_required,
     resolve_in_root,
 )
 
@@ -708,6 +714,16 @@ def validate_against_host(profile: RemoteProfile, host: HostProfile) -> None:
     # it; the hard maximum is a local watchdog bound only (user decision U6).
     if profile.session.target_minutes > host.session.deadline_minutes:
         raise VastRemoteError("session.target_minutes exceeds the host profile deadline")
+    if rental_origin_required(host):
+        # Budget a holder-stop interval, the key-scrub command, and operator shutdown.
+        minimum_seconds = (
+            2 * profile.session.stop_wait_seconds + profile.ssh.remote_command_timeout_seconds
+        )
+        if host.session.finish_reserve_minutes * 60 < minimum_seconds:
+            raise VastRemoteError(
+                "host session.finish_reserve_minutes must cover two session.stop_wait_seconds "
+                f"intervals and ssh.remote_command_timeout_seconds ({minimum_seconds} seconds)"
+            )
     known = {item.service_id for item in host.resident_services}
     for entry in profile.residency.unsupported:
         if entry.name not in known:
@@ -1417,8 +1433,74 @@ def fetch_models(service: ServiceSpec, key: str, *, opener: Any = None) -> tuple
     return _loads_guarded(body), body
 
 
+async def _verify_endpoint_with_cutoff(
+    service: ServiceSpec, key: str, timeout_budget: Callable[[float | None], float]
+) -> bytes:
+    """Bound the complete loopback model and auth proof by the caller's phase cutoff."""
+
+    request_limit = service.request_timeout_seconds
+    url = f"http://{LOOPBACK_HOST}:{service.local_port}/v1/models"
+    keyless, keyed, wrong_key = _auth_probe_headers(key)
+    loop = asyncio.get_running_loop()
+
+    async def get(client: httpx.AsyncClient, headers: dict[str, str]) -> tuple[int, bytes]:
+        # Each auth probe starts with only the credentials named by the probe.
+        client.cookies.clear()
+        started_at = loop.time()
+        timeout = timeout_budget(request_limit)
+        deadline_at = started_at + timeout
+        body = bytearray()
+        async with asyncio.timeout_at(deadline_at):
+            async with client.stream("GET", url, headers=headers, timeout=timeout) as response:
+                async for chunk in response.aiter_raw():
+                    if len(chunk) > MAX_TOOL_JSON_BYTES - len(body):
+                        raise VastRemoteError(f"{service.name}: /v1/models response is too large")
+                    body.extend(chunk)
+                status = response.status_code
+        # Buffered reads and stream close can finish before the timer callback runs.
+        if loop.time() >= deadline_at:
+            raise TimeoutError
+        timeout_budget(request_limit)
+        return status, bytes(body)
+
+    try:
+        async with (
+            asyncio.timeout(timeout_budget(None)),
+            httpx.AsyncClient(
+                trust_env=False,
+                follow_redirects=False,
+                headers={"Accept-Encoding": "identity", "Connection": "close"},
+            ) as client,
+        ):
+            status, body = await get(client, keyed)
+            if status != 200:
+                raise VastRemoteError(f"{service.name}: /v1/models answered with status {status}")
+            check_models_payload(_loads_guarded(body), service)
+            without, _ = await get(client, keyless)
+            with_key, _ = await get(client, keyed)
+            wrong, _ = await get(client, wrong_key)
+    except (TimeoutError, httpx.TimeoutException):
+        raise VastRemoteError(f"{service.name}: /v1/models proof timed out") from None
+    except httpx.RequestError:
+        raise VastRemoteError(
+            f"{service.name}: /v1/models is unreachable through the tunnel"
+        ) from None
+    timeout_budget(request_limit)
+    if not _auth_probe_passed(without, with_key, wrong):
+        raise VastRemoteError(
+            f"{service.name}: the endpoint did not enforce its key "
+            f"(keyless {without}, wrong key {wrong}, keyed {with_key})"
+        )
+    return body
+
+
 def verify_endpoint_identity(
-    service: ServiceSpec, key: str, record_text: str, *, opener: Any = None
+    service: ServiceSpec,
+    key: str,
+    record_text: str,
+    *,
+    opener: Any = None,
+    timeout_budget: Callable[[float | None], float] | None = None,
 ) -> dict[str, str]:
     """Ready record, model list, keyless and wrong-key refusals all match; else raise.
 
@@ -1426,20 +1508,23 @@ def verify_endpoint_identity(
     """
 
     check_ready_record(parse_ready_record(record_text), service, key)
-    payload, raw = fetch_models(service, key, opener=opener)
-    check_models_payload(payload, service)
-    auth = check_auth_enforced(
-        base_url=f"http://{LOOPBACK_HOST}:{service.local_port}",
-        api_key=key,
-        path="/v1/models",
-        timeout_seconds=service.request_timeout_seconds,
-    )
-    if auth["status"] != "ok":
-        raise VastRemoteError(
-            f"{service.name}: the endpoint did not enforce its key "
-            f"(keyless {auth['without_key_status']}, wrong key {auth['wrong_key_status']}, "
-            f"keyed {auth['with_key_status']})"
+    if timeout_budget is not None:
+        raw = asyncio.run(_verify_endpoint_with_cutoff(service, key, timeout_budget))
+    else:
+        payload, raw = fetch_models(service, key, opener=opener)
+        check_models_payload(payload, service)
+        auth = check_auth_enforced(
+            base_url=f"http://{LOOPBACK_HOST}:{service.local_port}",
+            api_key=key,
+            path="/v1/models",
+            timeout_seconds=service.request_timeout_seconds,
         )
+        if auth["status"] != "ok":
+            raise VastRemoteError(
+                f"{service.name}: the endpoint did not enforce its key "
+                f"(keyless {auth['without_key_status']}, wrong key {auth['wrong_key_status']}, "
+                f"keyed {auth['with_key_status']})"
+            )
     return {
         "ready_record_sha256": hashlib.sha256(record_text.encode("utf-8")).hexdigest(),
         "models_sha256": hashlib.sha256(raw).hexdigest(),

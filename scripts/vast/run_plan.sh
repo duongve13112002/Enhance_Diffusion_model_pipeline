@@ -10,8 +10,9 @@
 #
 # Usage: scripts/vast/run_plan.sh [--dry-run] [--phase bootstrap|plan|serve] [--only id]...
 #                                  [--run-id ID] [--list] [--host-profile PATH]
-#                                  [--deadline-minutes N] [--cut N] [--session-start]
-#   --session-start       record the rental start once (the clock the deadline counts from)
+#                   [--deadline-minutes N] [--cut N] [--session-start] [--rental-start-epoch SECONDS]
+#   --session-start       record the rental start once using the original epoch for L40S
+#   --host-profile        required for live work unless HOST_PROFILE is set
 #   --cut N               skip the first N entries of the profile's cut order
 #   --only ID             run exactly this step (repeatable, any phase); dependencies that are not
 #                         among the named steps are NOT checked (they ran earlier) and are listed
@@ -25,15 +26,15 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 PHASE=""
 LIST=0
 SESSION_START=0
+RENTAL_START_EPOCH=""
 RUN_ID=""
 DEADLINE=""
 CUT=""
 ONLY_ARGS=()
-EXTRA=()
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --dry-run) DRY_RUN=1; EXTRA+=(--dry-run) ;;
+    --dry-run) DRY_RUN=1 ;;
     --phase) PHASE="${2:?--phase needs a value}"; shift ;;
     --only) ONLY_ARGS+=(--only "${2:?--only needs a step id}"); shift ;;
     --run-id) RUN_ID="${2:?--run-id needs a value}"; shift ;;
@@ -41,13 +42,17 @@ while [ "$#" -gt 0 ]; do
     --deadline-minutes) DEADLINE="${2:?--deadline-minutes needs a number}"; shift ;;
     --cut) CUT="${2:?--cut needs a number}"; shift ;;
     --session-start) SESSION_START=1 ;;
+    --rental-start-epoch) RENTAL_START_EPOCH="${2:?--rental-start-epoch needs seconds}"; shift ;;
     --list) LIST=1 ;;
-    -h|--help) sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
   shift
 done
 
+if [ "${DRY_RUN}" != 1 ] && { [ "${SESSION_START}" = 1 ] || [ "${LIST}" != 1 ]; }; then
+  [ -n "${HOST_PROFILE}" ] || die "--host-profile or HOST_PROFILE is required"
+fi
 export HOST_PROFILE
 export_project_env
 cd "${ROOT}"
@@ -61,21 +66,29 @@ else
 fi
 
 if [ "${SESSION_START}" = 1 ]; then
-  exec "${PY}" -B -m image_correction.vast_host session-start --project-root "${ROOT}"
+  START_ARGS=(session-start --project-root "${ROOT}")
+  [ -z "${HOST_PROFILE}" ] || START_ARGS+=(--host-profile "${HOST_PROFILE}")
+  [ -z "${RENTAL_START_EPOCH}" ] || START_ARGS+=(--rental-start-epoch "${RENTAL_START_EPOCH}")
+  run "${PY}" -B -m image_correction.vast_host "${START_ARGS[@]}"
+  exit $?
 fi
 
 if [ "${LIST}" = 1 ]; then
-  LIST_ARGS=(steps --host-profile "${HOST_PROFILE}")
+  LIST_ARGS=(steps)
+  [ -z "${HOST_PROFILE}" ] || LIST_ARGS+=(--host-profile "${HOST_PROFILE}")
   [ -z "${PHASE}" ] || LIST_ARGS+=(--phase "${PHASE}")
   exec "${PY}" -B -m image_correction.vast_host "${LIST_ARGS[@]}" ${ONLY_ARGS[@]+"${ONLY_ARGS[@]}"}
 fi
 
 # No --phase: the helper runs the plan phase, or exactly the --only ids across phases.
-RUN_ARGS=(run-plan --project-root "${ROOT}" --host-profile "${HOST_PROFILE}"
-  --config "${VAST_PROFILE_OUT}" --embedding-config "${VAST_EMBEDDING_PROFILE_OUT}"
-  --python "${PY}")
+RUN_ARGS=(run-plan --project-root "${ROOT}" --python "${PY}")
+[ -z "${HOST_PROFILE}" ] || RUN_ARGS+=(--host-profile "${HOST_PROFILE}")
+[ -z "${VAST_PROFILE_OUT}" ] || RUN_ARGS+=(--config "${VAST_PROFILE_OUT}")
+[ -z "${VAST_EMBEDDING_PROFILE_OUT}" ] || RUN_ARGS+=(--embedding-config "${VAST_EMBEDDING_PROFILE_OUT}")
+[ "${DRY_RUN}" != 1 ] || RUN_ARGS+=(--dry-run)
 [ -z "${PHASE}" ] || RUN_ARGS+=(--phase "${PHASE}")
 [ -z "${RUN_ID}" ] || RUN_ARGS+=(--run-id "${RUN_ID}")
 [ -z "${DEADLINE}" ] || RUN_ARGS+=(--deadline-minutes "${DEADLINE}")
 [ -z "${CUT}" ] || RUN_ARGS+=(--cut "${CUT}")
-exec "${PY}" -B -m image_correction.vast_host "${RUN_ARGS[@]}" ${ONLY_ARGS[@]+"${ONLY_ARGS[@]}"} ${EXTRA[@]+"${EXTRA[@]}"}
+[ -z "${RENTAL_START_EPOCH}" ] || RUN_ARGS+=(--rental-start-epoch "${RENTAL_START_EPOCH}")
+exec "${PY}" -B -m image_correction.vast_host "${RUN_ARGS[@]}" ${ONLY_ARGS[@]+"${ONLY_ARGS[@]}"}

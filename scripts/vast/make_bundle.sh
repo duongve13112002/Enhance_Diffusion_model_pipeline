@@ -51,6 +51,6 @@ fi
 BUNDLE_REL="${BUNDLE#"${ROOT}"/}"
 printf '%s\n' \
   "Bundle head commit: ${HEAD_SHA}" \
-  "Next, from this machine, in one line (works in PowerShell and bash; replace HOST, PORT, the key file and the fingerprint from the Vast console):" \
-  "  python -m image_correction.vast_remote_session stage --confirm-live --host HOST --port PORT --user root --identity-file .secrets/vast-ssh-key --host-key-fingerprint SHA256:... --bundle ${BUNDLE_REL} --branch ${BRANCH} --expect-commit ${HEAD_SHA} --inputs-dir runs/vast-inputs --hf-token-file .secrets/huggingface.token" \
+  "Use project Python. Replace HOST, PORT, REMOTE_PROFILE, key file, fingerprint and the original rental start (UTC epoch seconds captured before provisioning)." \
+  "  python -m image_correction.vast_remote_session stage --confirm-live --host HOST --port PORT --remote-profile REMOTE_PROFILE --user root --identity-file .secrets/vast-ssh-key --host-key-fingerprint SHA256:... --bundle ${BUNDLE_REL} --branch ${BRANCH} --expect-commit ${HEAD_SHA} --rental-start-epoch RENTAL_START_EPOCH --inputs-dir runs/vast-inputs --hf-token-file .secrets/huggingface.token" \
   "stage uploads the bundle and its checksum over the pinned connection, verifies the checksum, clones the branch, copies the plan inputs and runs unpack_bundle.sh --expect-commit with the token on stdin (gated SAM 3 only; never an argument, never logged)."

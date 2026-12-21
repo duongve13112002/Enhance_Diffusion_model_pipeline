@@ -21,13 +21,14 @@ import shlex
 import shutil
 import sys
 import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import httpx
 import pytest
-from hypothesis import given, settings
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 import image_correction
@@ -53,6 +54,8 @@ PROXY_HOST = "ssh7.vast.ai"
 PROXY_PORT = 24567
 SSH_KEY_TEXT = "dummy-ssh-identity-not-a-real-key"
 HF_TOKEN = "hf_dummyTokenValue123456"
+RENTAL_EPOCH = "1900000000"
+RENTAL_BOOT_SAMPLE = "00112233-4455-6677-8899-aabbccddeeff:30000000"
 DIRECT = vr.make_endpoint("direct", HOST, SSH_PORT, "root")
 PROXY = vr.make_endpoint("proxy", PROXY_HOST, PROXY_PORT, "root")
 # test-only: nvidia-smi totals and per-service GPU footprints the fake host reports (MiB).
@@ -183,6 +186,9 @@ class FakeHost:
         self.credential_reports: list[dict[str, Any]] = []
         self.uploads: dict[str, bytes] = {}
         self.unpack_stdin: list[bytes | None] = []
+        self.staged_epoch: str | None = RENTAL_EPOCH
+        self.staged_elapsed = 0.0
+        self.checkout_has_origin = False
         self.stderr_for: dict[str, str] = {}
         self.on_command: dict[str, Callable[[], None]] = {}
         self.tunnels: list[tuple[list[str], FakeProc]] = []
@@ -334,6 +340,12 @@ class FakeHost:
 
     def _dispatch(self, w: list[str], stdin: bytes | None) -> tuple[int, str | bytes]:
         assert self.profile is not None
+        if w[:2] == ["test", "-e"] and w[-1].endswith(vast_host.SESSION_START_FILE):
+            return (0 if self.checkout_has_origin else 1), ""
+        if w == ["git", "rev-parse", "HEAD"]:
+            return 0, COMMIT + "\n"
+        if w == ["python3", "-B", "-m", "image_correction.vast_host", "rental-boot-sample"]:
+            return 0, RENTAL_BOOT_SAMPLE + "\n"
         if w[:1] == ["nvidia-smi"]:
             return 0, f"0, {self.gpu_name}, 46068, 0, 570.133.20, 8.9\n"
         if w[:4] == [".venv/bin/python", "-B", "-m", "image_correction.vast_host"]:
@@ -361,6 +373,12 @@ class FakeHost:
             self.events.append("unpack")
             self.unpack_stdin.append(stdin)
             self.unpack_words = w
+            if "--rental-start-epoch" in w and not self.exit_codes.get("unpack", 0):
+                epoch = w[w.index("--rental-start-epoch") + 1]
+                if self.staged_epoch is not None and self.staged_epoch != epoch:
+                    return 2, "the rental start conflicts with the staged origin"
+                self.staged_epoch = epoch
+                self.staged_elapsed = float(w[w.index("--minimum-rental-elapsed-seconds") + 1])
             return self.exit_codes.get("unpack", 0), ""
         if w[:1] == ["cat"] and w[1:2] != ["--"]:
             name = self._service_by(ready_name=Path(w[1]).stem)
@@ -375,8 +393,6 @@ class FakeHost:
             if name in self.pid_of:
                 self.alive[self.pid_of[name]] = False
             return 0, ""
-        if w[:2] == ["kill", "-0"]:
-            return (0 if self.alive.get(int(w[2])) else 1), ""
         if w[:1] in (["rm"], ["mkdir"]):
             return 0, ""
         if w[:1] == ["find"]:
@@ -455,15 +471,29 @@ class FakeHost:
             return self.exit_codes.get(sub, 0), "stored\n"
         if sub == "gpu-used":
             return self.exit_codes.get(sub, 0), self.gpu_used_line()
+        if sub == "session-start" and "--verify" in args and sub not in self.exit_codes:
+            expected = args[args.index("--rental-start-epoch") + 1]
+            if self.staged_epoch != expected:
+                return 2, "the staged rental origin is missing or mismatched"
+            return 0, json.dumps(
+                {
+                    "rental_start_epoch": int(expected),
+                    "elapsed_seconds": self.staged_elapsed,
+                }
+            )
         if sub == "probe-references":
             return self._probe_references(args)
+        if sub == "holder-state":
+            pid = int(args[args.index("--pid") + 1])
+            state = "running" if self.alive.get(pid) else "exited"
+            return self.exit_codes.get(sub, 0), f"{pid} {state}\n"
         if sub == "gpu-free":
             code = self.gpu_free_codes.pop(0) if self.gpu_free_codes else 0
             self.events.append("gpu-free")
             return code, f"gpu_used_mib=0 released={str(code == 0).lower()} compute_apps={code}\n"
         if sub == "scrub":
             self.events.append("scrub")
-            if self.host_root is not None:
+            if self.host_root is not None and "--secret" in args:
                 for name in args[args.index("--secret") + 1 :: 2]:
                     (self.host_root / ".secrets" / name).unlink(missing_ok=True)
         return self.exit_codes.get(sub, 0), "{}\n"
@@ -507,6 +537,7 @@ class Lab:
         (self.root / ".secrets").mkdir()
         (self.root / ".secrets" / "vast-ssh-key").write_text(SSH_KEY_TEXT, encoding="utf-8")
         self.clock = Clock()
+        self.clock_reference = self.clock.now()
         self.host = FakeHost(self.root)
         self.host_root = (tmp_path / "host").resolve()
         self.host.host_root = self.host_root
@@ -535,6 +566,7 @@ class Lab:
         fingerprint: str | None = None,
         endpoints: tuple[vr.Endpoint, ...] = (DIRECT, PROXY),
         discard_stale_keys: bool = False,
+        rental_start_epoch: str | None = RENTAL_EPOCH,
     ) -> vs.VastSession:
         profile = self.profile()
         host_profile = load_host_profile(self.root / profile.host_profile)
@@ -543,7 +575,7 @@ class Lab:
             popen=self.host.popen,
             sleep=self.clock.sleep,
             monotonic=self.clock.now,
-            wall=lambda: 1_900_000_000.0,
+            wall=lambda: float(RENTAL_EPOCH) + self.clock.now() - self.clock_reference,
             port_free=port_free,
             connectable=lambda port: True,
             live=live,
@@ -564,6 +596,7 @@ class Lab:
             runtime=runtime,
             log=self.logs.append,
             discard_stale_keys=discard_stale_keys,
+            rental_start_epoch=rental_start_epoch,
         )
 
     def report(self, result: vs.SessionResult) -> dict[str, Any]:
@@ -814,6 +847,7 @@ def _resident_pair(lab: Lab, session: vs.VastSession) -> None:
     """A session mid-run with the VLM and SGLang held (the connect phase is not repeated)."""
 
     host = lab.host
+    session._start_clock()
     session.pin_host_key()
     for name, pid in (("vlm", 901), ("sglang", 902)):
         host.pid_of[name] = pid
@@ -906,10 +940,11 @@ def test_sec_02_session_keys_are_deleted_locally_and_scrubbed_remotely(lab: Lab)
     assert result.exit_code == 0
     assert _key_files(lab) == []
     assert (lab.root / ".secrets" / "vast-ssh-key").read_text(encoding="utf-8") == SSH_KEY_TEXT
-    scrub = next(args for sub, args in lab.host.helper_calls if sub == "scrub")
-    assert scrub[:6] == ["--project-root", ".", "--path", ".tmp", "--path", "runs"]
-    assert scrub[6::2] == ["--secret", "--secret"]
-    assert sorted(scrub[7::2]) == ["qwen-service.api-key", "sglang-diffusion-images.api-key"]
+    keys, paths = [args for sub, args in lab.host.helper_calls if sub == "scrub"]
+    assert keys[:2] == ["--project-root", "."]
+    assert keys[2::2] == ["--secret", "--secret"]
+    assert sorted(keys[3::2]) == ["qwen-service.api-key", "sglang-diffusion-images.api-key"]
+    assert paths == ["--project-root", ".", "--path", ".tmp", "--path", "runs"]
 
 
 def test_net_04_the_tunnel_forwards_only_proxy_ports_and_is_stopped_at_the_end(lab: Lab) -> None:
@@ -1247,7 +1282,7 @@ def test_lif_01_the_deadline_watchdog_aborts_later_steps_and_teardown_still_runs
     session = lab.session(deadline=300)
 
     def expire() -> None:
-        lab.clock.advance_minutes(301)
+        lab.clock.advance_minutes(281)
         assert session.watchdog is not None
         session.watchdog.tick()
 
@@ -1681,7 +1716,7 @@ def test_a_corrupted_transfer_fails_the_hash_check_and_remote_runs_are_kept(lab:
     assert result.exit_code == 4
     assert any("evidence-pull" in issue and "hash check" in issue for issue in result.issues)
     assert "evidence-not-pulled: remote runs/ was kept" in result.issues
-    scrub = next(args for sub, args in lab.host.helper_calls if sub == "scrub")
+    scrub = next(args for sub, args in lab.host.helper_calls if sub == "scrub" and "--path" in args)
     assert "runs" not in scrub and ".tmp" in scrub
     assert not (lab.root / "runs/vast-remote/t1/remote/out/a.png").exists()
 
@@ -1753,6 +1788,424 @@ def _stage(session: vs.VastSession, default_bundle: str, **override: Any) -> Non
     session.stage(**arguments)
 
 
+def test_stage_and_run_charge_earlier_time_to_the_same_origin(lab: Lab) -> None:
+    lab.host.staged_epoch = None
+    origin = str(int(RENTAL_EPOCH) - 50 * 60)
+    staged = lab.session(run_id="stage1", rental_start_epoch=origin)
+    _stage(staged, _bundle(lab))
+    assert staged.elapsed_minutes() == 50
+    assert lab.host.staged_epoch == origin
+
+    lab.clock.advance_minutes(5)
+    run = lab.session(deadline=300, rental_start_epoch=origin)
+    result = run.run()
+    assert result.exit_code == 0
+    assert result.steps[0].started_minute >= 55
+    assert lab.host.helper_calls[0] == (
+        "session-start",
+        ["--project-root", ".", "--verify", "--rental-start-epoch", origin],
+    )
+    for sub, args in lab.host.helper_calls:
+        if sub == "run-plan":
+            assert args[args.index("--rental-start-epoch") + 1] == origin
+            assert args[args.index("--session-start-file") + 1] == vast_host.SESSION_START_FILE
+    first_hold = lab.host.holds[0][1]
+    seconds = int(first_hold[first_hold.index("--hold-seconds") + 1])
+    assert 0 < seconds <= (300 - 55 - 20) * 60
+    held_commands = [command for command in lab.host.raw_commands if "nohup" in command]
+    assert held_commands
+    cutoff = int(origin) + (300 - 20) * 60
+    assert all(f"VAST_HOLD_CUTOFF_EPOCH={cutoff}" in command for command in held_commands)
+
+
+def test_host_continuity_receipt_bounds_preparation_after_controller_restart(lab: Lab) -> None:
+    lab.host.staged_elapsed = 460 * 60 - 1
+    session = lab.session(deadline=480)
+    observed: list[float] = []
+    original = session.rt.execute
+
+    def execute(
+        argv: Sequence[str], stdin: bytes | None, timeout: float
+    ) -> tuple[int, bytes, bytes]:
+        if "nvidia-smi" in argv[-1]:
+            observed.append(timeout)
+            lab.clock.sleep(timeout)
+        return original(argv, stdin, timeout)
+
+    session.rt.execute = execute
+    result = session.run()
+    assert observed == [1.0]
+    assert "no session work time" in _connect_error(lab, result)
+    assert "helper:preflight" not in lab.host.events
+    assert lab.host.pushed == {} and not lab.host.holds
+    assert "Operator must destroy" in lab.logs[0]
+
+
+@pytest.mark.parametrize(
+    ("stop_wait", "finish_minute", "last_attempt"), [(120, 478, 90), (180, 477, 30)]
+)
+def test_finish_bounds_all_evidence_files_and_scrubs_keys_first(
+    lab: Lab, stop_wait: int, finish_minute: int, last_attempt: int
+) -> None:
+    lab.raw["session"]["stop_wait_seconds"] = stop_wait
+    session = lab.session(deadline=480)
+    session.connect()
+    lab.clock.advance_minutes(460)
+    for index in range(6):
+        lab.host.remote_files[f"runs/test-{index}.txt"] = b"synthetic evidence"
+    configured = 110.0
+    observed: list[float] = []
+    order: list[str] = []
+    original = session.rt.execute
+
+    def execute(
+        argv: Sequence[str], stdin: bytes | None, timeout: float
+    ) -> tuple[int, bytes, bytes]:
+        if "scrub" in argv[-1] and "--secret" in argv[-1]:
+            order.append("keys")
+        if "sha256sum -- runs/" in argv[-1] or "cat -- runs/" in argv[-1]:
+            order.append("evidence")
+            observed.append(timeout)
+            lab.clock.sleep(min(timeout, configured))
+            if timeout < configured:
+                raise vr.VastRemoteError("synthetic evidence command timed out")
+        return original(argv, stdin, timeout)
+
+    session.rt.execute = execute
+    session.teardown()
+    assert observed[-1] == last_attempt and len(observed) == 10
+    assert session.elapsed_minutes() == finish_minute
+    assert not session.pull_ok
+    assert _host_secret_names(lab) == ["README.md"]
+    assert order[0] == "keys" and "evidence" in order
+    assert any(issue.startswith("evidence-pull:") for issue in session.issues)
+    assert len(lab.host.remote_files) == 6
+
+
+def test_finish_stop_wait_configuration_refuses_zero() -> None:
+    raw = json.loads((ROOT / "configs/vast/l40s-remote.json").read_bytes())
+    raw["session"]["stop_wait_seconds"] = 0
+    with pytest.raises(VastHostError, match="stop_wait_seconds"):
+        vr.parse_remote_profile(raw)
+
+
+@pytest.mark.parametrize("reserve_minutes", [1, 5, 6])
+def test_strict_finish_reserve_covers_stop_and_key_scrub_at_work_cutoff(
+    lab: Lab, reserve_minutes: int
+) -> None:
+    path = lab.root / lab.raw["host_profile"]
+    host_data = json.loads(path.read_bytes())
+    host_data["session"]["finish_reserve_minutes"] = reserve_minutes
+    path.write_text(json.dumps(host_data), encoding="utf-8")
+    session = lab.session(deadline=480)
+    if reserve_minutes < 6:
+        with pytest.raises(vr.VastRemoteError, match=r"finish_reserve_minutes.*360 seconds"):
+            vr.validate_against_host(session.profile, session.host)
+        assert not lab.host.raw_commands
+        return
+
+    vr.validate_against_host(session.profile, session.host)
+    session.connect()
+    service = session.profile.services["sglang"]
+    session._start_hold(service, False, None)
+    lab.clock.sleep(session.remaining_seconds())
+    observed: list[tuple[str, float]] = []
+    original = session.rt.execute
+
+    def execute(
+        argv: Sequence[str], stdin: bytes | None, timeout: float
+    ) -> tuple[int, bytes, bytes]:
+        command = argv[-1]
+        if "holder-state" in command:
+            observed.append(("stop proof", timeout))
+            lab.clock.sleep(timeout - 1)
+        elif "scrub" in command and "--secret" in command:
+            observed.append(("key scrub", timeout))
+        return original(argv, stdin, timeout)
+
+    session.rt.execute = execute
+    session.teardown()
+
+    assert observed == [("stop proof", 120), ("key scrub", 120)]
+    assert "stop-file:sglang" in lab.host.events and "gpu-free" in lab.host.events
+    assert not session.holder_pids and not session.issues
+    assert _host_secret_names(lab) == ["README.md"] and _key_files(lab) == []
+
+
+@pytest.mark.parametrize("failure", ["transport", "gpu"])
+def test_unproven_stop_keeps_holder_ownership_and_scrubs_only_keys(lab: Lab, failure: str) -> None:
+    session = lab.session()
+    session.connect()
+    service = session.profile.services["sglang"]
+    session._hold_once(service, False, None)
+    pid = session.holder_pids[service.name]
+    owned = session.owned_pids[service.name]
+    assert owned
+    original = session.rt.execute
+    lost_routes: list[str] = []
+    recovered = False
+
+    def execute(
+        argv: Sequence[str], stdin: bytes | None, timeout: float
+    ) -> tuple[int, bytes, bytes]:
+        nonlocal recovered
+        command = argv[-1]
+        if "holder-state" in command and failure == "transport" and not recovered:
+            lost_routes.append(command)
+            return 255, b"", b"synthetic transport loss"
+        if "--secret" in command and "scrub" in command:
+            recovered = True
+        if "gpu-free" in command and failure == "transport" and lab.host.alive[pid]:
+            return 3, b"gpu_used_mib=12000 released=false compute_apps=1", b""
+        result = original(argv, stdin, timeout)
+        if "touch" in command and failure == "transport":
+            lab.host.alive[pid] = True
+        return result
+
+    if failure == "gpu":
+        lab.host.gpu_free_codes = [3]
+    session.rt.execute = execute
+    session.teardown()
+
+    assert recovered
+    if failure == "transport":
+        assert len(lost_routes) == len(session.usable) and lab.host.alive[pid]
+        assert any("no verified process state" in issue for issue in session.issues)
+    else:
+        assert not lab.host.alive[pid] and "gpu-free" in lab.host.events
+        assert any(issue.startswith("gpu-not-released") for issue in session.issues)
+    assert session.holder_pids == {service.name: pid}
+    assert session.owned_pids == {service.name: owned}
+    assert session.issues_block()
+    assert not session.pull_ok
+    assert any("holder cleanup could not be verified" in issue for issue in session.issues)
+    assert not any("find runs" in command for command in lab.host.raw_commands)
+    assert all("--path" not in args for cmd, args in lab.host.helper_calls if cmd == "scrub")
+    assert _host_secret_names(lab) == ["README.md"] and _key_files(lab) == []
+
+
+@pytest.mark.parametrize(
+    "receipt", ["true exited", "", "01 exited", "1 unknown", "1 running\n1 exited"]
+)
+def test_holder_state_receipt_requires_the_exact_pid_and_known_state(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, receipt: str
+) -> None:
+    session = lab.session()
+    monkeypatch.setattr(session, "helper", lambda *args, **kwargs: (0, receipt, ""))
+    with pytest.raises(vr.VastRemoteError, match="invalid process-state receipt"):
+        session._holder_alive(1)
+
+
+@given(receipt_pid=st.integers(min_value=2, max_value=999_999_999))
+@settings(max_examples=20, suppress_health_check=(HealthCheck.function_scoped_fixture,))
+def test_holder_state_cannot_prove_the_exit_of_another_pid(lab: Lab, receipt_pid: int) -> None:
+    session = lab.session()
+    with (
+        mock.patch.object(session, "helper", return_value=(0, f"{receipt_pid} exited", "")),
+        pytest.raises(vr.VastRemoteError, match="invalid process-state receipt"),
+    ):
+        session._holder_alive(1)
+
+
+@pytest.mark.parametrize("late", ["baseline", "launch", "ready"])
+def test_startup_refuses_late_positive_receipts_and_keeps_pid_for_cleanup(
+    lab: Lab, late: str
+) -> None:
+    lab.raw["services"]["sglang"]["start_timeout_seconds"] = 1
+    session = lab.session()
+    session.connect()
+    service = session.profile.services["sglang"]
+    original = session.rt.execute
+    observed: list[tuple[str, float]] = []
+
+    def execute(
+        argv: Sequence[str], stdin: bytes | None, timeout: float
+    ) -> tuple[int, bytes, bytes]:
+        command = argv[-1]
+        result = original(argv, stdin, timeout)
+        step = None
+        if not observed and "gpu-used" in command:
+            step = "baseline"
+        elif "nohup" in command:
+            step = "launch"
+        elif "cat .tmp/vast/ready/" in command:
+            step = "ready"
+        if step:
+            observed.append((step, timeout))
+            assert result[0] == 0
+            lab.clock.sleep(timeout if step == late else 0.25)
+        return result
+
+    session.rt.execute = execute
+    with pytest.raises(vr.VastRemoteError, match=r"deadline was reached|not ready within"):
+        session._hold_once(service, False, None)
+
+    expected = [("baseline", 1)]
+    if late != "baseline":
+        expected.append(("launch", 0.75))
+    if late == "ready":
+        expected.append(("ready", 0.5))
+    assert observed == expected
+    if late == "baseline":
+        assert not lab.host.holds and not session.pre_start
+    else:
+        assert session.holder_pids == {service.name: lab.host.pid_of[service.name]}
+    assert not session._unconfirmed_holder and not session.ready
+    assert not any(entry["name"].endswith("ready-record") for entry in session.ledger.entries)
+    session.teardown()
+    assert not session.holder_pids
+
+
+def test_lost_holder_receipt_preserves_unverified_logs_and_scrubs_keys(lab: Lab) -> None:
+    session = lab.session()
+    session.connect()
+
+    def lost_receipt() -> None:
+        raise vr.VastRemoteError("synthetic SSH timeout after sending hold start")
+
+    lab.host.on_command["run-hold"] = lost_receipt
+    service = session.profile.services["sglang"]
+    with pytest.raises(vr.VastRemoteError, match="synthetic SSH timeout"):
+        session._start_hold(service, False, None)
+    with pytest.raises(vr.VastRemoteError, match="no confirmed process owner"):
+        session._hold_once(service, False, None)
+    session.teardown()
+    assert any("holder cleanup could not be verified" in issue for issue in session.issues)
+    assert not any("find runs" in command for command in lab.host.raw_commands)
+    assert _host_secret_names(lab) == ["README.md"] and _key_files(lab) == []
+
+
+@pytest.mark.parametrize("limiting_phase", ["startup", "work", "reverify"])
+def test_session_http_proof_uses_the_earlier_startup_or_work_deadline(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, limiting_phase: str
+) -> None:
+    if limiting_phase == "startup":
+        lab.raw["services"]["sglang"]["start_timeout_seconds"] = 2
+    session = lab.session()
+    session.connect()
+    service = session.profile.services["sglang"]
+    if limiting_phase == "reverify":
+        session._hold_once(service, False, None)
+    if limiting_phase != "startup":
+        lab.clock.sleep(session.remaining_seconds() - 2)
+    model_body = json.dumps({"data": [{"id": service.model}]}).encode()
+    observed: list[float] = []
+    original_client = httpx.AsyncClient
+
+    class SplitModelList(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            lab.clock.sleep(1)
+            yield model_body[:1]
+            if limiting_phase == "reverify":
+                session._finishing = True
+            lab.clock.sleep(1)
+            yield model_body[1:]
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        observed.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, stream=SplitModelList())
+
+    def client(**kwargs: Any) -> httpx.AsyncClient:
+        return original_client(transport=httpx.MockTransport(reply), **kwargs)
+
+    monkeypatch.setattr(vr.httpx, "AsyncClient", client)
+    with pytest.raises(vr.VastRemoteError, match="operation deadline was reached"):
+        if limiting_phase == "reverify":
+            session.reverify_services()
+        else:
+            session._hold_once(service, False, None)
+
+    assert observed == [2.0]
+    assert service.name in session.holder_pids
+    assert (service.name in session.ready) == (limiting_phase == "reverify")
+    session.teardown()
+    assert not session.holder_pids
+
+
+@pytest.mark.parametrize("staged_epoch", [None, "1899999999"])
+def test_run_refuses_an_unbound_origin_before_model_work(
+    lab: Lab, staged_epoch: str | None
+) -> None:
+    lab.host.staged_epoch = staged_epoch
+    result = lab.session().run()
+    assert result.exit_code == 3 and "staged rental start marker" in _connect_error(lab, result)
+    assert lab.host.holds == [] and lab.host.pushed == {}
+    assert "helper:preflight" not in lab.host.events
+    assert "scrub" not in lab.host.events
+
+
+@pytest.mark.parametrize("epoch", [None, "1899900000"])
+def test_stage_refuses_missing_or_expired_origin_before_ssh(lab: Lab, epoch: str | None) -> None:
+    session = lab.session(rental_start_epoch=epoch)
+    with pytest.raises(vr.VastRemoteError, match=r"rental-start-epoch|no session work time"):
+        _stage(session, _bundle(lab))
+    assert lab.host.events == [] and lab.host.uploads == {}
+
+
+def test_repeat_staging_refuses_before_transfer_after_controller_restart(lab: Lab) -> None:
+    lab.host.checkout_has_origin = True
+    session = lab.session(run_id="repeat-stage")
+    with pytest.raises(vr.VastRemoteError, match="already has a staged rental origin"):
+        _stage(session, _bundle(lab))
+    assert not lab.host.uploads and not lab.host.unpack_stdin
+
+
+def test_stage_upload_retry_uses_the_tighter_remaining_budget(lab: Lab) -> None:
+    lab.raw["session"]["stage_timeout_seconds"] = 40
+    origin = str(int(RENTAL_EPOCH) - 60)
+    lab.host.staged_epoch = None
+    session = lab.session(deadline=22, rental_start_epoch=origin)
+    attempts: list[tuple[bytes | None, float]] = []
+
+    def execute(
+        argv: Sequence[str], stdin: bytes | None, timeout: float
+    ) -> tuple[int, bytes, bytes]:
+        if "dd of=" in argv[-1]:
+            attempts.append((stdin, timeout))
+            if len(attempts) == 1:
+                lab.clock.sleep(35)
+                return vs.SSH_FAILURE_EXIT, b"", b"retry this upload on the other pinned endpoint"
+        return lab.host.execute(argv, stdin, timeout)
+
+    session.rt.execute = execute
+    _stage(session, _bundle(lab))
+    assert attempts[:2] == [(b"bundle-bytes", 40), (b"bundle-bytes", 25)]
+    assert len(attempts) == 3 and attempts[2][1] == 25
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "probe_timeout", "ssh_timeout"), [(10, 120, 180), (19, 60, 60)]
+)
+def test_reference_probe_timeout_respects_the_rental_cutoff(
+    lab: Lab, elapsed: int, probe_timeout: int, ssh_timeout: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lab.raw["reference_qualification"]["timeout_seconds"] = 120
+    session = lab.session(deadline=40)
+    session._start_clock()
+    lab.clock.advance_minutes(elapsed)
+    session.ready["sglang"] = {}
+    calls: list[tuple[tuple[str, ...], float]] = []
+
+    def helper(*args: str, timeout: float, idempotent: bool) -> tuple[int, str, str]:
+        calls.append((args, timeout))
+        return 0, '{"status":"ok","input_images":2}', ""
+
+    monkeypatch.setattr(session, "helper", helper)
+    assert "accepted 2 reference images" in session.run_reference(
+        session.profile.services["sglang"], 2
+    )
+    [(args, timeout)] = calls
+    assert float(args[args.index("--timeout-seconds") + 1]) == probe_timeout
+    assert timeout == ssh_timeout
+
+
+def test_reference_timeout_configuration_refuses_zero() -> None:
+    raw = json.loads((ROOT / "configs/vast/l40s-remote.json").read_bytes())
+    raw["reference_qualification"]["timeout_seconds"] = 0
+    with pytest.raises(VastHostError, match="timeout_seconds"):
+        vr.parse_remote_profile(raw)
+
+
 def test_stage_uploads_checks_clones_and_unpacks_with_the_expected_commit(lab: Lab) -> None:
     bundle = _bundle(lab)
     inputs = lab.root / "runs" / "vast-inputs-src"
@@ -1779,6 +2232,14 @@ def test_stage_uploads_checks_clones_and_unpacks_with_the_expected_commit(lab: L
         "scripts/vast/unpack_bundle.sh",
         "--expect-commit",
         COMMIT,
+        "--host-profile",
+        session.profile.host_profile,
+        "--rental-start-epoch",
+        RENTAL_EPOCH,
+        "--minimum-rental-elapsed-seconds",
+        "0",
+        "--rental-boot-sample",
+        RENTAL_BOOT_SAMPLE,
     ]
     assert lab.host.unpack_stdin == [None]
     ledger = json.loads(
@@ -2373,7 +2834,7 @@ def test_f3_an_unexpected_exception_while_connecting_is_reported_and_cleaned_up(
     assert result.exit_code == 3
     assert "unexpected RuntimeError" in _connect_error(lab, result)
     assert _key_files(lab) == [] and _destroy_lines(lab) == 1
-    assert "scrub" in lab.host.events, "session-start was reached, so the host is scrubbed"
+    assert "scrub" not in lab.host.events, "a failed read-only verification changed no remote state"
 
 
 def test_f3_a_session_that_is_interrupted_twice_still_prints_the_destroy_line_once(

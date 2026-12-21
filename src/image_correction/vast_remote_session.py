@@ -39,11 +39,15 @@ from image_correction.vast_host import (
     FOREIGN_ENV_PREFIXES,
     MIB,
     NVIDIA_SMI_QUERY,
+    SESSION_START_FILE,
     HostProfile,
     VastHostError,
     effective_cap_bytes,
     load_host_profile,
     parse_nvidia_smi_csv,
+    parse_rental_boot_sample,
+    parse_rental_start_epoch,
+    rental_origin_required,
     resolve_in_root,
 )
 from image_correction.vast_remote import (
@@ -103,6 +107,8 @@ _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 _DROPPED_ENV_NAMES = ("SSH_AUTH_SOCK", "SSH_ASKPASS")
 _DROPPED_ENV_PREFIXES = (*FOREIGN_ENV_PREFIXES, "HF_", "HUGGING_FACE", "HUGGINGFACE")
 _SESSION_START_REL = ".tmp/vast/session-start-{run_id}"
+# Protocol-bound: the pinned holder command passes its absolute work cutoff to the host script.
+_HOLD_CUTOFF_ENV = "VAST_HOLD_CUTOFF_EPOCH"
 # protocol-bound: shapes accepted by the stage command (git ref, commit id, upload file names).
 _BRANCH_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 _COMMIT_PATTERN = re.compile(r"^[0-9a-f]{12,40}$")
@@ -233,6 +239,7 @@ class TunnelSupervisor:
         monotonic: Callable[[], float] = time.monotonic,
         port_free: Callable[[int], bool] = port_is_free,
         connectable: Callable[[int], bool] = can_connect,
+        work_deadline: Callable[[], float] | None = None,
     ) -> None:
         if not argvs:
             raise VastRemoteError("a tunnel needs at least one endpoint")
@@ -248,6 +255,7 @@ class TunnelSupervisor:
         self._monotonic = monotonic
         self._port_free = port_free
         self._connectable = connectable
+        self._work_deadline = work_deadline
         self._process: Any = None
         self.reconnects = 0
         # Once closed (teardown began) no ssh child may be spawned again; the lock makes the
@@ -275,10 +283,12 @@ class TunnelSupervisor:
         return self._index
 
     def _spawn_and_wait(self, index: int) -> None:
+        deadline = self._deadline(self._ready_seconds)
         with self._lock:
             self._require_open()
+            if self._monotonic() >= deadline:
+                raise VastRemoteError("no session time remains to open the tunnel")
             process = self._process = self._popen(self._argvs[index])
-        deadline = self._monotonic() + self._ready_seconds
         while True:
             code = process.poll()
             if code is not None:
@@ -287,16 +297,21 @@ class TunnelSupervisor:
             if self._closed:
                 self._kill()
                 raise VastRemoteError("the tunnel supervisor is closed")
+            remaining = deadline - self._monotonic()
+            if remaining <= 0:
+                self._kill()
+                raise VastRemoteError("the tunnel did not listen in time")
             if all(self._connectable(port) for port in self._ports):
                 # ExitOnForwardFailure ends ssh when a port is taken; a live child owns them.
                 if process.poll() is None:
                     self._index = index
                     return
                 continue
-            if self._monotonic() >= deadline:
-                self._kill()
-                raise VastRemoteError("the tunnel did not listen in time")
-            self._sleep(_POLL_SECONDS)
+            self._sleep(min(_POLL_SECONDS, remaining))
+
+    def _deadline(self, seconds: float) -> float:
+        deadline = self._monotonic() + seconds
+        return min(deadline, self._work_deadline()) if self._work_deadline else deadline
 
     def _forget(self, process: Any) -> None:
         with self._lock:
@@ -328,9 +343,13 @@ class TunnelSupervisor:
         self._kill()
         last: VastRemoteError | None = None
         for attempt in range(1, self._max_attempts + 1):
-            self._sleep(self._backoff * attempt)
+            remaining = self._deadline(self._backoff * attempt) - self._monotonic()
+            if remaining > 0:
+                self._sleep(remaining)
             try:
                 self._require_open()
+                if self._work_deadline and self._monotonic() >= self._work_deadline():
+                    raise VastRemoteError("no session time remains to reconnect")
                 self._verify_host()
                 self._require_free_ports()
                 self._spawn_and_wait((self._index + attempt - 1) % len(self._argvs))
@@ -352,7 +371,10 @@ class TunnelSupervisor:
         for _ in range(_STOP_GRACE_POLLS):
             if process.poll() is not None:
                 return
-            self._sleep(_POLL_SECONDS)
+            remaining = self._deadline(_POLL_SECONDS) - self._monotonic()
+            if remaining <= 0:
+                break
+            self._sleep(remaining)
         process.kill()
 
     def close(self) -> None:
@@ -377,6 +399,7 @@ class Watchdog(threading.Thread):
         poll_seconds: float,
         on_reconnected: Callable[[], None],
         monotonic: Callable[[], float] = time.monotonic,
+        halt_deadline: Callable[[], float] | None = None,
     ) -> None:
         super().__init__(name="vast-watchdog", daemon=True)
         self._supervisor = supervisor
@@ -384,6 +407,7 @@ class Watchdog(threading.Thread):
         self._poll = poll_seconds
         self._on_reconnected = on_reconnected
         self._monotonic = monotonic
+        self._halt_deadline = halt_deadline
         self.abort = threading.Event()
         self.reason = ""
         self._halt = threading.Event()
@@ -425,7 +449,10 @@ class Watchdog(threading.Thread):
     def halt(self) -> None:
         self.request_halt()
         if self.is_alive() and threading.current_thread() is not self:
-            self.join(timeout=self._poll * 4 + 5)
+            limit = self._poll * 4 + 5
+            if self._halt_deadline:
+                limit = min(limit, max(0.0, self._halt_deadline() - self._monotonic()))
+            self.join(timeout=limit)
 
 
 # ---------------------------------------------------------------------------------------
@@ -522,6 +549,7 @@ class VastSession:
         evidence: tuple[str, str] | None = None,
         log: Callable[[str], None] = print,
         discard_stale_keys: bool = False,
+        rental_start_epoch: str | None = None,
     ) -> None:
         self.root = root.resolve()
         self.profile = profile
@@ -532,6 +560,8 @@ class VastSession:
         self.host = host_profile
         self.conn = connection
         self.deadline_minutes = deadline_minutes
+        self._rental_start_epoch = rental_start_epoch
+        self._strict_rental = rental_origin_required(host_profile)
         self.run_id = validate_run_id(run_id)
         self.rt = runtime or Runtime()
         self.evidence = evidence
@@ -545,6 +575,7 @@ class VastSession:
         self.written_keys: list[str] = []
         self.ready: dict[str, dict[str, str]] = {}
         self.holder_pids: dict[str, int] = {}
+        self._unconfirmed_holder = False
         self.records: list[StepRecord] = []
         self.issues: list[str] = []
         self.ledger = Ledger()
@@ -574,6 +605,9 @@ class VastSession:
         self.reference_cap: int | None = None
         self.started_at = 0.0
         self.deadline_at = 0.0
+        self._clock_started = False
+        self._finishing = False
+        self._saving_key_cleanup_time = False
         self.session_dir = resolve_in_root(self.root, f"{profile.session.known_hosts_dir}/{run_id}")
         self.known_hosts = self.session_dir / "known_hosts"
         self.evidence_dir = resolve_in_root(self.root, f"{profile.session.evidence_dir}/{run_id}")
@@ -595,7 +629,67 @@ class VastSession:
         return (self.rt.monotonic() - self.started_at) / 60.0
 
     def remaining_seconds(self) -> float:
-        return self.deadline_at - self.rt.monotonic()
+        return self._work_deadline_at() - self.rt.monotonic()
+
+    def _work_deadline_at(self) -> float:
+        reserve = self.host.session.finish_reserve_minutes if self._strict_rental else 0.0
+        return self.deadline_at - reserve * 60.0
+
+    def _start_clock(self) -> None:
+        started = self.rt.monotonic()
+        if self._strict_rental or self._rental_start_epoch is not None:
+            if self._rental_start_epoch is None:
+                raise VastRemoteError(
+                    "the L40S rental requires --rental-start-epoch from before staging"
+                )
+            now = self.rt.wall()
+            origin = parse_rental_start_epoch(self._rental_start_epoch, now=now)
+            started -= now - origin
+        self.started_at = started
+        limit: float = self.deadline_minutes
+        if self._strict_rental:
+            limit = min(limit, self.host.session.deadline_minutes)
+        self.deadline_at = started + limit * 60.0
+        self._clock_started = True
+        if self._rental_start_epoch is not None:
+            cutoff = int(self._rental_start_epoch) + math.floor(limit * 60.0)
+            self.log(
+                f"Operator must destroy the Vast instance by Unix UTC {cutoff}. "
+                "Do not wait for evidence if the cutoff approaches."
+            )
+        self._work_timeout()
+
+    def _phase_deadline_at(self) -> float:
+        if not self._finishing:
+            return self._work_deadline_at()
+        deadline = self._finish_deadline_at()
+        if self._saving_key_cleanup_time:
+            deadline -= self.profile.ssh.remote_command_timeout_seconds
+        return deadline
+
+    def _finish_deadline_at(self) -> float:
+        # Keep the configured stop-wait interval within the finish reserve for final shutdown.
+        return self.deadline_at - min(
+            self.host.session.finish_reserve_minutes * 60.0, self.profile.session.stop_wait_seconds
+        )
+
+    def _work_timeout(
+        self, configured_seconds: float | None = None, *, deadline_at: float | None = None
+    ) -> float:
+        cutoff = self._phase_deadline_at()
+        if deadline_at is not None:
+            cutoff = min(cutoff, deadline_at)
+        remaining = cutoff - self.rt.monotonic()
+        if remaining <= 0:
+            if deadline_at is not None:
+                raise VastRemoteError("the applicable operation deadline was reached")
+            raise VastRemoteError("no session work time remains before the finish reserve")
+        return remaining if configured_seconds is None else min(configured_seconds, remaining)
+
+    def _sleep_in_phase(self, seconds: float) -> None:
+        if self._strict_rental and self._clock_started:
+            seconds = self._work_timeout(seconds)
+        self.rt.sleep(seconds)
 
     def remaining_minutes(self) -> int:
         return max(0, math.ceil(self.remaining_seconds() / 60.0))
@@ -632,6 +726,8 @@ class VastSession:
         stdin: bytes | None = None,
         timeout: float | None = None,
         idempotent: bool = True,
+        work_bound: bool = False,
+        deadline_at: float | None = None,
     ) -> tuple[int, bytes, bytes]:
         """Run one remote command on the current endpoint.
 
@@ -647,10 +743,17 @@ class VastSession:
         )
         tries = len(self.usable) if idempotent else 1
         code, out, err = 255, b"", b""
+        phase_bound = work_bound or (self._strict_rental and self._clock_started)
+        bounded = phase_bound or deadline_at is not None
         for offset in range(tries):
             route = (self.route + offset) % len(self.usable)
             endpoint = self.usable[route]
-            code, out, err = self.rt.execute(self._ssh_argv(endpoint, command), stdin, limit)
+            attempt_timeout = (
+                self._work_timeout(limit, deadline_at=deadline_at) if bounded else limit
+            )
+            code, out, err = self.rt.execute(
+                self._ssh_argv(endpoint, command), stdin, attempt_timeout
+            )
             if code != SSH_FAILURE_EXIT:
                 self.route = route
                 return code, out, err
@@ -665,8 +768,17 @@ class VastSession:
         stdin: bytes | None = None,
         timeout: float | None = None,
         idempotent: bool = True,
+        work_bound: bool = False,
+        deadline_at: float | None = None,
     ) -> tuple[int, str, str]:
-        code, out, err = self._run_ssh(command, stdin=stdin, timeout=timeout, idempotent=idempotent)
+        code, out, err = self._run_ssh(
+            command,
+            stdin=stdin,
+            timeout=timeout,
+            idempotent=idempotent,
+            work_bound=work_bound,
+            deadline_at=deadline_at,
+        )
         return code, self.redact(_text(out)), self.redact(_text(err))
 
     def remote(
@@ -677,18 +789,34 @@ class VastSession:
         stdin: bytes | None = None,
         timeout: float | None = None,
         idempotent: bool = True,
+        work_bound: bool = False,
+        deadline_at: float | None = None,
     ) -> tuple[int, str, str]:
         command = remote_command(self.profile.ssh.remote_project_root, words, env=env)
-        return self._remote_raw(command, stdin=stdin, timeout=timeout, idempotent=idempotent)
+        return self._remote_raw(
+            command,
+            stdin=stdin,
+            timeout=timeout,
+            idempotent=idempotent,
+            work_bound=work_bound,
+            deadline_at=deadline_at,
+        )
 
     def helper(
-        self, *args: str, timeout: float | None = None, idempotent: bool = True
+        self,
+        *args: str,
+        timeout: float | None = None,
+        idempotent: bool = True,
+        work_bound: bool = False,
+        deadline_at: float | None = None,
     ) -> tuple[int, str, str]:
         return self.remote(
             vast_host_argv(self.profile, *args),
             env=remote_env(),
             timeout=timeout,
             idempotent=idempotent,
+            work_bound=work_bound,
+            deadline_at=deadline_at,
         )
 
     def _require(self, result: tuple[int, str, str], what: str) -> str:
@@ -703,13 +831,15 @@ class VastSession:
     def _services_in_order(self) -> list[ServiceSpec]:
         return [self.profile.services[name] for name in sorted(self.profile.services)]
 
-    def _scan(self, endpoint: Endpoint) -> tuple[HostKey, ...]:
+    def _scan(self, endpoint: Endpoint, *, work_bound: bool = False) -> tuple[HostKey, ...]:
         """The host keys one endpoint presents; an unreachable endpoint presents none."""
 
         ssh = self.profile.ssh
         argv = keyscan_argv(ssh, host=endpoint.host, port=endpoint.port)
+        limit = float(ssh.keyscan_timeout_seconds) + 5.0
+        timeout = self._work_timeout(limit) if work_bound else limit
         try:
-            code, out, _ = self.rt.execute(argv, None, float(ssh.keyscan_timeout_seconds) + 5.0)
+            code, out, _ = self.rt.execute(argv, None, timeout)
         except VastRemoteError as error:
             self.log(f"{endpoint.kind}: ssh-keyscan failed ({error})")
             return ()
@@ -718,7 +848,7 @@ class VastSession:
             return ()
         return parse_keyscan_output(_text(out))
 
-    def pin_host_key(self) -> None:
+    def pin_host_key(self, *, work_bound: bool = False) -> None:
         """Pin the host key (user decision U2) and write the session ``known_hosts``.
 
         Without a user fingerprint the key must be presented identically by the direct and the
@@ -726,7 +856,10 @@ class VastSession:
         """
 
         ssh = self.profile.ssh
-        scans = {endpoint.kind: self._scan(endpoint) for endpoint in self.endpoints}
+        scans = {
+            endpoint.kind: self._scan(endpoint, work_bound=work_bound)
+            for endpoint in self.endpoints
+        }
         if self.conn.fingerprint is None:
             pin = pin_from_scans(scans, ssh.host_key_type_preference)
         else:
@@ -750,7 +883,7 @@ class VastSession:
             raise VastRemoteError("the host key is not pinned yet")
         answered = 0
         for endpoint in self.usable:
-            keys = self._scan(endpoint)
+            keys = self._scan(endpoint, work_bound=self._strict_rental and self._clock_started)
             if not keys:
                 continue
             answered += 1
@@ -876,30 +1009,74 @@ class VastSession:
             monotonic=self.rt.monotonic,
             port_free=self.rt.port_free,
             connectable=self.rt.connectable,
+            work_deadline=self._phase_deadline_at if self._strict_rental else None,
         )
         self.supervisor.start()
         self.watchdog = Watchdog(
             self.supervisor,
-            deadline_at=self.deadline_at,
+            deadline_at=self._work_deadline_at(),
             poll_seconds=self.profile.ssh.watchdog_poll_seconds,
             on_reconnected=self.reverify_services,
             monotonic=self.rt.monotonic,
+            halt_deadline=self._phase_deadline_at if self._strict_rental else None,
         )
         self.watchdog.start()
 
     def reverify_services(self) -> None:
         """After a reconnect every held service must still match its profile identity."""
 
+        deadline_at = self._work_deadline_at() if self._strict_rental else None
         for name in list(self.ready):
+            if self._finishing:
+                return
             service = self.profile.services[name]
-            record = self._read_ready(service)
-            verify_endpoint_identity(service, self.keys[name], record, opener=self.rt.opener)
+            record = self._read_ready(service, deadline_at=deadline_at)
+            self._verify_endpoint(service, record, deadline_at=deadline_at)
+
+    def _verify_endpoint(
+        self, service: ServiceSpec, record: str, *, deadline_at: float | None = None
+    ) -> dict[str, str]:
+        budget = functools.partial(self._work_timeout, deadline_at=deadline_at)
+        return verify_endpoint_identity(
+            service,
+            self.keys[service.name],
+            record,
+            opener=self.rt.opener,
+            timeout_budget=budget if self._strict_rental else None,
+        )
 
     def connect(self) -> None:
-        self.started_at = self.rt.monotonic()
-        self.deadline_at = self.started_at + self.deadline_minutes * 60.0
+        self._start_clock()
         self.prepare_local_keys()
-        self.pin_host_key()
+        self.pin_host_key(work_bound=self._strict_rental)
+        if self._rental_start_epoch is not None:
+            requested_at = self.rt.monotonic()
+            receipt = self._require(
+                self.helper(
+                    "session-start",
+                    "--project-root",
+                    ".",
+                    "--verify",
+                    "--rental-start-epoch",
+                    self._rental_start_epoch,
+                    work_bound=True,
+                ),
+                "the staged rental start marker",
+            )
+            proof = _last_json(receipt)
+            age = proof.get("elapsed_seconds")
+            if (
+                proof.get("rental_start_epoch") != int(self._rental_start_epoch)
+                or isinstance(age, bool)
+                or not isinstance(age, (int, float))
+                or not math.isfinite(age)
+                or age < 0
+            ):
+                raise VastRemoteError("the staged rental clock proof is invalid")
+            adjustment = max(0.0, self.started_at - (requested_at - age))
+            self.started_at -= adjustment
+            self.deadline_at -= adjustment
+            self._work_timeout()
         self.check_gpu()
         allowed: list[str] = []
         for service in self._services_in_order():
@@ -914,17 +1091,23 @@ class VastSession:
             ),
             "the remote preflight",
         )
-        marker = _SESSION_START_REL.format(run_id=self.run_id)
         self.remote_dirty = True
-        self._require(
-            self.helper("session-start", "--project-root", ".", "--file", marker),
-            "the session start marker",
-        )
+        if self._rental_start_epoch is None:
+            self._require(
+                self.helper("session-start", "--project-root", ".", "--file", self._marker_path()),
+                "the session start marker",
+            )
         self.render_profile()
         self.ledger.add_file("input", self.root, self.profile.e2e.plan_file)
         self.ledger.add_file("input", self.root, self.profile.e2e.script)
+        self._work_timeout()
         self.push_keys()
         self.start_tunnel()
+
+    def _marker_path(self) -> str:
+        if self._rental_start_epoch is not None:
+            return SESSION_START_FILE
+        return _SESSION_START_REL.format(run_id=self.run_id)
 
     # -- stage ------------------------------------------------------------------------
 
@@ -934,7 +1117,10 @@ class VastSession:
         command = remote_command(parent, ["dd", f"of={name}", "status=none"])
         self._require(
             self._remote_raw(
-                command, stdin=payload, timeout=float(self.profile.session.stage_timeout_seconds)
+                command,
+                stdin=payload,
+                timeout=float(self.profile.session.stage_timeout_seconds),
+                work_bound=self._strict_rental,
             ),
             f"uploading {name}",
         )
@@ -973,6 +1159,7 @@ class VastSession:
         on stdin, the Hugging Face token (gated SAM 3 only) on stdin of the unpack script.
         """
 
+        self._start_clock()
         limits = self.profile.session
         if not _BRANCH_PATTERN.fullmatch(branch) or ".." in branch:
             raise VastRemoteError("--branch is not a plain git branch name")
@@ -1003,10 +1190,18 @@ class VastSession:
                 raise VastRemoteError("the token file must hold one printable token")
             self.keys["hf-token"] = token
 
-        self.started_at = self.rt.monotonic()
-        self.pin_host_key()
+        self.pin_host_key(work_bound=self._strict_rental)
         remote_root = PurePosixPath(self.profile.ssh.remote_project_root)
         parent = remote_root.parent.as_posix()
+        if self._rental_start_epoch is not None:
+            probe = self._remote_raw(
+                remote_command(parent, ["test", "-e", f"{remote_root.name}/{SESSION_START_FILE}"]),
+                work_bound=True,
+            )
+            if probe[0] == 0:
+                raise VastRemoteError("the checkout already has a staged rental origin")
+            if probe[0] != 1:
+                self._require(probe, "checking for an existing rental origin")
         self.ledger.add_bytes("input", bundle_path.name, payload)
         self.ledger.add_bytes("input", sidecar_path.name, sidecar)
         self._upload(parent, bundle_path.name, payload)
@@ -1020,14 +1215,22 @@ class VastSession:
             ),
         ):
             self._require(
-                self._remote_raw(remote_command(parent, words), timeout=stage_timeout), what
+                self._remote_raw(
+                    remote_command(parent, words),
+                    timeout=stage_timeout,
+                    work_bound=self._strict_rental,
+                ),
+                what,
             )
         made: set[str] = set()
         for relative, data in files:
             directory = PurePosixPath(relative).parent.as_posix()
             if directory not in made:
                 self._require(
-                    self.remote(["mkdir", "-p", f"{_STAGE_INPUTS_REL}/{directory}"]),
+                    self.remote(
+                        ["mkdir", "-p", f"{_STAGE_INPUTS_REL}/{directory}"],
+                        work_bound=self._strict_rental,
+                    ),
                     f"creating the input directory {directory}",
                 )
                 made.add(directory)
@@ -1037,7 +1240,37 @@ class VastSession:
                 data,
             )
             self.ledger.add_bytes("input", f"{_STAGE_INPUTS_REL}/{relative}", data)
-        words = ["bash", "scripts/vast/unpack_bundle.sh", "--expect-commit", expect_commit]
+        words = [
+            "bash",
+            "scripts/vast/unpack_bundle.sh",
+            "--expect-commit",
+            expect_commit,
+            "--host-profile",
+            self.profile.host_profile,
+        ]
+        if self._rental_start_epoch is not None:
+            head = self._require(
+                self.remote(["git", "rev-parse", "HEAD"]), "verifying checkout"
+            ).strip()
+            if not _COMMIT_PATTERN.fullmatch(head) or not head.startswith(expect_commit):
+                raise VastRemoteError("the cloned checkout does not match the expected commit")
+            sample = self._require(
+                self.remote(
+                    ["python3", "-B", "-m", "image_correction.vast_host", "rental-boot-sample"],
+                    env=remote_env(),
+                    work_bound=True,
+                ),
+                "sampling the staged host boot clock",
+            ).strip()
+            parse_rental_boot_sample(sample)
+            words += [
+                "--rental-start-epoch",
+                self._rental_start_epoch,
+                "--minimum-rental-elapsed-seconds",
+                str(math.ceil(self.rt.monotonic() - self.started_at)),
+                "--rental-boot-sample",
+                sample,
+            ]
         if token:
             words.append("--hf-token-stdin")
         self._require(
@@ -1045,6 +1278,7 @@ class VastSession:
                 words,
                 stdin=(token + "\n").encode("ascii") if token else None,
                 timeout=stage_timeout,
+                work_bound=self._strict_rental,
             ),
             "the unpack step",
         )
@@ -1063,17 +1297,33 @@ class VastSession:
     def _stop_rel(self, service: ServiceSpec) -> str:
         return f".tmp/vast/hold/{service.ready_name}.stop"
 
-    def _read_ready(self, service: ServiceSpec) -> str:
-        code, out, _ = self.remote(["cat", self._ready_rel(service)])
+    def _read_ready(self, service: ServiceSpec, *, deadline_at: float | None = None) -> str:
+        code, out, _ = self.remote(["cat", self._ready_rel(service)], deadline_at=deadline_at)
+        if deadline_at is not None:
+            self._work_timeout(deadline_at=deadline_at)
         if code != 0:
             raise VastRemoteError(f"{service.name}: the ready record is not readable")
         return out
 
-    def _holder_alive(self, pid: int) -> bool:
-        code, _, _ = self.remote(["kill", "-0", str(pid)])
-        return code == 0
+    def _holder_alive(self, pid: int, *, deadline_at: float | None = None) -> bool:
+        code, out, _ = self.helper("holder-state", "--pid", str(pid), deadline_at=deadline_at)
+        if deadline_at is not None:
+            self._work_timeout(deadline_at=deadline_at)
+        if code != 0:
+            raise VastRemoteError(f"holder {pid}: no verified process state (exit {code})")
+        receipt = re.fullmatch(r"([1-9][0-9]{0,8}) (running|exited)", out.strip())
+        if receipt is None or receipt[1] != str(pid):
+            raise VastRemoteError(f"holder {pid}: invalid process-state receipt")
+        return receipt[2] == "running"
 
-    def _start_hold(self, service: ServiceSpec, probe: bool, weights_format: str | None) -> None:
+    def _start_hold(
+        self,
+        service: ServiceSpec,
+        probe: bool,
+        weights_format: str | None,
+        *,
+        deadline_at: float | None = None,
+    ) -> None:
         seconds = int(self.remaining_seconds())
         if seconds <= 0:
             raise VastRemoteError("no session time is left")
@@ -1094,17 +1344,31 @@ class VastSession:
         if weights_format is not None:
             words += ["--weights-format", weights_format]
         self._require(
-            self.remote(["rm", "-f", self._ready_rel(service), self._stop_rel(service)]),
+            self.remote(
+                ["rm", "-f", self._ready_rel(service), self._stop_rel(service)],
+                deadline_at=deadline_at,
+            ),
             "clearing the previous ready record",
         )
         log_rel = f".tmp/vast/session-{self.run_id}-{service.name}.log"
-        command = remote_background(self.profile.ssh.remote_project_root, words, log_rel)
+        env = None
+        if self._rental_start_epoch is not None:
+            cutoff_epoch = int(self._rental_start_epoch) + math.floor(
+                self._work_deadline_at() - self.started_at
+            )
+            env = {_HOLD_CUTOFF_ENV: str(cutoff_epoch)}
+        command = remote_background(self.profile.ssh.remote_project_root, words, log_rel, env=env)
+        if deadline_at is not None:
+            self._work_timeout(deadline_at=deadline_at)
+        self._unconfirmed_holder = self._strict_rental
         out = self._require(
-            self._remote_raw(command, idempotent=False), f"starting the {service.name} service"
+            self._remote_raw(command, idempotent=False, deadline_at=deadline_at),
+            f"starting the {service.name} service",
         )
-        if not re.fullmatch(r"\d{1,9}", out.strip()):
+        if not re.fullmatch(r"[1-9][0-9]{0,8}", out.strip()):
             raise VastRemoteError(f"{service.name}: the hold script printed no process id")
         self.holder_pids[service.name] = int(out.strip())
+        self._unconfirmed_holder = False
 
     def _hold_profile_args(self) -> list[str]:
         return [
@@ -1116,10 +1380,12 @@ class VastSession:
 
     # -- GPU measurement and the warm pool (user decision U3) --------------------------
 
-    def sample_gpu(self) -> tuple[int, frozenset[int]] | None:
+    def sample_gpu(self, *, deadline_at: float | None = None) -> tuple[int, frozenset[int]] | None:
         """(highest used MiB, compute pids) from the host, or ``None`` when the query failed."""
 
-        code, out, _ = self.helper("gpu-used")
+        code, out, _ = self.helper("gpu-used", deadline_at=deadline_at)
+        if deadline_at is not None:
+            self._work_timeout(deadline_at=deadline_at)
         lines = out.strip().splitlines()
         if code != 0 or not lines:
             return None
@@ -1185,7 +1451,7 @@ class VastSession:
 
     def _wait_pids_gone(
         self, name: str, owned: frozenset[int] | None, baseline_mib: int | None
-    ) -> None:
+    ) -> bool:
         """Partial release check while other services stay resident: the service's own GPU
         processes must be gone from the compute-apps list.
 
@@ -1196,7 +1462,7 @@ class VastSession:
 
         if owned is None or (not owned and baseline_mib is None):
             self.issues.append(f"gpu-not-released: {name}: its GPU processes were not recorded")
-            return
+            return False
         tolerance = self.host.vram.headroom_mib
         end = self.rt.monotonic() + self.profile.session.stop_wait_seconds
         while True:
@@ -1209,12 +1475,13 @@ class VastSession:
                     released = sample[0] <= baseline_mib + tolerance
                 if released:
                     self.log(f"{name}: its GPU memory is released (used {sample[0]} MiB)")
-                    return
+                    return True
             if self.rt.monotonic() >= end:
                 break
-            self.rt.sleep(_POLL_SECONDS * 2)
+            self._sleep_in_phase(_POLL_SECONDS * 2)
         how = "processes are still running" if owned else "memory did not return to its baseline"
         self.issues.append(f"gpu-not-released: {name}: its GPU {how}")
+        return False
 
     def stop_service(self, name: str) -> None:
         """Stop one held service, wait for its exit and verify its GPU memory was released.
@@ -1225,33 +1492,57 @@ class VastSession:
         """
 
         service = self.profile.services[name]
-        pid = self.holder_pids.pop(name, None)
-        owned = self.owned_pids.pop(name, None)
+        pid = self.holder_pids.get(name)
+        owned = self.owned_pids.get(name)
         baseline = self.pre_start.get(name)
         self.ready.pop(name, None)
         self.last_used.pop(name, None)
-        if pid is not None:
-            self.remote(["mkdir", "-p", str(PurePosixPath(self._stop_rel(service)).parent)])
-            self.remote(["touch", self._stop_rel(service)])
-            end = self.rt.monotonic() + self.profile.session.stop_wait_seconds
-            while self._holder_alive(pid) and self.rt.monotonic() < end:
-                self.rt.sleep(_POLL_SECONDS * 2)
-            if self._holder_alive(pid):
-                self.log(f"{name}: the hold did not stop in time; using the stop command")
+        try:
+            if pid is not None:
+                self._stop_holder(service, pid)
+            if any(other != name for other in self.holder_pids):
+                if not self._wait_pids_gone(name, owned, None if baseline is None else baseline[0]):
+                    return
+            else:
+                code, out, _ = self.helper(
+                    "gpu-free", "--project-root", ".", "--host-profile", self.profile.host_profile
+                )
+                if code != 0:
+                    self.issues.append(f"gpu-not-released: {name}: {out.strip()[-200:]}")
+                    return
+                self.log(f"{name}: GPU released ({out.strip()})")
+            if self._strict_rental:
+                self._work_timeout()
+        except (VastHostError, OSError) as error:
+            self.issues.append(f"gpu-not-released: {name}: {self.redact(str(error))[:200]}")
+            raise
+        self.holder_pids.pop(name, None)
+        self.owned_pids.pop(name, None)
+
+    def _stop_holder(self, service: ServiceSpec, pid: int) -> None:
+        name = service.name
+        stop = self._stop_rel(service)
+        self._require(
+            self.remote(["mkdir", "-p", str(PurePosixPath(stop).parent)]),
+            f"creating the {name} holder stop directory",
+        )
+        self._require(self.remote(["touch", stop]), f"signalling {name} stop")
+        end = self.rt.monotonic() + self.profile.session.stop_wait_seconds
+        alive = self._holder_alive(pid)
+        while alive and (remaining := end - self.rt.monotonic()) > 0:
+            self._sleep_in_phase(min(_POLL_SECONDS * 2, remaining))
+            alive = self._holder_alive(pid)
+        if alive:
+            self.log(f"{name}: the hold did not stop in time; using the stop command")
+            self._require(
                 self.remote(
                     ["bash", service.hold_script, "stop", *self._hold_profile_args()],
                     timeout=float(self.profile.session.stop_wait_seconds),
-                )
-        if self.holder_pids:
-            self._wait_pids_gone(name, owned, None if baseline is None else baseline[0])
-            return
-        code, out, _ = self.helper(
-            "gpu-free", "--project-root", ".", "--host-profile", self.profile.host_profile
-        )
-        if code != 0:
-            self.issues.append(f"gpu-not-released: {name}: {out.strip()[-200:]}")
-        else:
-            self.log(f"{name}: GPU released ({out.strip()})")
+                ),
+                f"stopping {name}",
+            )
+            if self._holder_alive(pid):
+                raise VastRemoteError(f"{name}: the hold script did not stop")
 
     def _abandon(self, name: str) -> None:
         """Stop a hold that never became ready; its GPU processes are those new since its start."""
@@ -1294,34 +1585,52 @@ class VastSession:
         """Start the hold script once and wait for ready; returns the highest used MiB sampled."""
 
         name = service.name
-        before = self.sample_gpu()
+        if self._unconfirmed_holder:
+            raise VastRemoteError("a preceding holder launch has no confirmed process owner")
+        if self.issues_block():
+            raise VastRemoteError("an earlier service did not release the GPU")
+        started = self.rt.monotonic()
+        end = min(started + service.start_timeout_seconds, self._work_deadline_at())
+        startup_cutoff = end if self._strict_rental else None
+        before = self.sample_gpu(deadline_at=startup_cutoff)
         if before is not None:
             self.pre_start[name] = before
         peak = 0 if before is None else before[0]
-        self._start_hold(service, probe, weights_format)
+        self._start_hold(service, probe, weights_format, deadline_at=startup_cutoff)
         pid = self.holder_pids[name]
-        limit = min(float(service.start_timeout_seconds), self.remaining_seconds())
-        end = self.rt.monotonic() + limit
+        if startup_cutoff is None:
+            started = self.rt.monotonic()
+            end = min(started + service.start_timeout_seconds, self._work_deadline_at())
+        limit = end - started
         while True:
             if self.aborted:
                 raise VastRemoteError("aborted while waiting for the service")
-            sample = self.sample_gpu()
-            if sample is not None:
-                peak = max(peak, sample[0])
-            code, out, _ = self.remote(["cat", self._ready_rel(service)])
-            if code == 0 and out.strip():
-                break
-            if not self._holder_alive(pid):
-                raise VastRemoteError(f"{name}: the hold script ended before it was ready")
             if self.rt.monotonic() >= end:
                 raise VastRemoteError(f"{name}: not ready within {limit:.0f}s")
-            self.rt.sleep(self.profile.ssh.watchdog_poll_seconds)
-        digests = verify_endpoint_identity(service, self.keys[name], out, opener=self.rt.opener)
-        after = self.sample_gpu()
+            sample = self.sample_gpu(deadline_at=startup_cutoff)
+            if sample is not None:
+                peak = max(peak, sample[0])
+            code, out, _ = self.remote(
+                ["cat", self._ready_rel(service)], deadline_at=startup_cutoff
+            )
+            if startup_cutoff is not None and self.rt.monotonic() >= startup_cutoff:
+                raise VastRemoteError(f"{name}: not ready within {limit:.0f}s")
+            if code == 0 and out.strip():
+                break
+            if not self._holder_alive(pid, deadline_at=startup_cutoff):
+                raise VastRemoteError(f"{name}: the hold script ended before it was ready")
+            remaining = end - self.rt.monotonic()
+            if remaining <= 0:
+                raise VastRemoteError(f"{name}: not ready within {limit:.0f}s")
+            self._sleep_in_phase(min(self.profile.ssh.watchdog_poll_seconds, remaining))
+        digests = self._verify_endpoint(service, out, deadline_at=startup_cutoff)
+        after = self.sample_gpu(deadline_at=startup_cutoff)
         if after is not None:
             peak = max(peak, after[0])
             if before is not None:
                 self.owned_pids[name] = after[1] - before[1]
+        if startup_cutoff is not None:
+            self._work_timeout(deadline_at=startup_cutoff)
         self.ready[name] = digests
         self.last_used[name] = self.rt.monotonic()
         self.ledger.add_bytes("evidence", f"{name}-ready-record", out.encode("utf-8"))
@@ -1359,7 +1668,7 @@ class VastSession:
                     {"service": name, "format": weights_format or "", "outcome": "failed"}
                 )
                 self._abandon(name)
-                if self.aborted or self.remaining_seconds() <= 0:
+                if name in self.holder_pids or self.aborted or self.remaining_seconds() <= 0:
                     break
                 residents = list(self.holder_pids)
                 if service.pool == "diffusion" and residents:
@@ -1395,6 +1704,8 @@ class VastSession:
             if service.pool == "diffusion" and len(members) > 1:
                 for resident in reversed([n for n in members if n != name]):
                     self.stop_service(resident)
+                if self.issues_block():
+                    raise VastRemoteError("resident GPU release could not be verified")
                 suffix += "; the residents were stopped because the set exceeded the cap"
             else:
                 self.stop_service(name)
@@ -1425,6 +1736,7 @@ class VastSession:
         attempts: list[dict[str, Any]] = []
         for field_name in fields:
             output = f"runs/vast-reference-probes/{self.run_id}/c{count}-{_FIELD_SLUG[field_name]}"
+            timeout = self._work_timeout(spec.timeout_seconds)
             code, out, err = self.helper(
                 "probe-references",
                 "--project-root",
@@ -1444,10 +1756,10 @@ class VastSession:
                 "--image-size",
                 spec.image_size,
                 "--timeout-seconds",
-                repr(spec.timeout_seconds),
+                repr(timeout),
                 "--output-dir",
                 output,
-                timeout=spec.timeout_seconds + 60.0,
+                timeout=self._work_timeout(timeout + 60.0),
                 idempotent=False,
             )
             self.remote_dirty = True
@@ -1493,12 +1805,14 @@ class VastSession:
             "--deadline-minutes",
             str(remote_minutes),
             "--session-start-file",
-            _SESSION_START_REL.format(run_id=self.run_id),
+            self._marker_path(),
             "--host-profile",
             self.profile.host_profile,
         ]
+        if self._rental_start_epoch is not None:
+            args += ["--rental-start-epoch", self._rental_start_epoch]
         self.remote_dirty = True
-        timeout = min(self.remaining_seconds(), float(remote_minutes * 60))
+        timeout = self._work_timeout(float(remote_minutes * 60))
         self._require(
             self.helper(*args, timeout=timeout, idempotent=False),
             "the remote plan steps",
@@ -1527,9 +1841,9 @@ class VastSession:
             "--confirm-live",
         ]
         log_path = self.session_dir / "e2e.log"
-        process = self.rt.popen(argv, log_path, local_env())
-        limit = min(profile.e2e.run_timeout_minutes * 60.0, self.remaining_seconds())
+        limit = self._work_timeout(profile.e2e.run_timeout_minutes * 60.0)
         end = self.rt.monotonic() + limit
+        process = self.rt.popen(argv, log_path, local_env())
         reason = ""
         try:
             while process.poll() is None:
@@ -1546,7 +1860,13 @@ class VastSession:
                 for _ in range(_STOP_GRACE_POLLS):
                     if process.poll() is not None:
                         break
-                    self.rt.sleep(_POLL_SECONDS)
+                    remaining = self._finish_deadline_at() - self.rt.monotonic()
+                    if self._strict_rental and remaining <= 0:
+                        process.kill()
+                        break
+                    self.rt.sleep(
+                        min(_POLL_SECONDS, remaining) if self._strict_rental else _POLL_SECONDS
+                    )
                 else:
                     process.kill()
         self.ledger.add_tree("output", self.root, f"runs/{e2e_run_id}")
@@ -1571,13 +1891,15 @@ class VastSession:
         )
         if missing:
             return "not_run", f"required service(s) not ready: {', '.join(missing)}"
-        if self.remaining_minutes() < step.estimate_minutes:
+        if self.remaining_seconds() < step.estimate_minutes * 60.0:
             return "not_run", "the step does not fit before the deadline"
         skip = self.reference_skip(step)
         if skip:
             return "not_run", skip
         try:
             self.reap_idle(keep=self.keep_for(step))
+            if self.issues_block():
+                raise VastRemoteError("an idle service did not release the GPU memory")
             if step.kind == "hold":
                 return "passed", self.run_hold(self.profile.services[step.service], step.probe)
             if step.kind == "stop":
@@ -1620,7 +1942,9 @@ class VastSession:
             self.watchdog.trip(reason)
 
     def issues_block(self) -> bool:
-        return any(issue.startswith("gpu-not-released") for issue in self.issues)
+        return self._unconfirmed_holder or any(
+            issue.startswith("gpu-not-released") for issue in self.issues
+        )
 
     # -- evidence and teardown --------------------------------------------------------
 
@@ -1689,7 +2013,8 @@ class VastSession:
                 text = self.redact(f"{type(error).__name__}: {error}")
                 self.issues.append(f"{label}: unexpected {text[:300]}")
 
-        # No code path may start an ssh child after this point: close the supervisor before the
+        self._finishing = True
+        # No code path may start a tunnel child after this point: close the supervisor before the
         # watchdog is joined, so a reconnect in flight cannot spawn behind the final stop.
         if self.watchdog is not None:
             self.watchdog.request_halt()
@@ -1701,25 +2026,36 @@ class VastSession:
         # The remote steps need only the pinned host key; keys may be pushed before the tunnel.
         if self.pin is not None:
             # Last started, first stopped; the last stop runs the full gpu-free check.
-            for name in reversed(list(self.holder_pids)):
-                attempt(f"stop {name}", functools.partial(self.stop_service, name))
+            self._saving_key_cleanup_time = self.remote_dirty
+            try:
+                for name in reversed(list(self.holder_pids)):
+                    attempt(f"stop {name}", functools.partial(self.stop_service, name))
+            finally:
+                self._saving_key_cleanup_time = False
             if self.remote_dirty:
+                keys = ["scrub", "--project-root", "."]
+                for service in self._services_in_order():
+                    keys += ["--secret", PurePosixPath(service.key_file).name]
+                attempt("remote-key-scrub", lambda: self._require(self.helper(*keys), "key scrub"))
 
                 def pull() -> None:
                     self.pull_evidence()
                     self.pull_ok = True
 
-                attempt("evidence-pull", pull)
-                scrub = ["scrub", "--project-root", ".", "--path", ".tmp"]
-                if self.pull_ok:
-                    scrub += ["--path", "runs"]
+                if self.holder_pids or self._unconfirmed_holder:
+                    # Keep runtime state on the host for owned shutdown and log redaction.
+                    self.issues.append("evidence-not-pulled: holder cleanup could not be verified")
                 else:
-                    self.issues.append("evidence-not-pulled: remote runs/ was kept")
-                for service in self._services_in_order():
-                    scrub += ["--secret", PurePosixPath(service.key_file).name]
-                attempt(
-                    "remote-scrub", lambda: self._require(self.helper(*scrub), "the remote scrub")
-                )
+                    attempt("evidence-pull", pull)
+                    scrub = ["scrub", "--project-root", ".", "--path", ".tmp"]
+                    if self.pull_ok:
+                        scrub += ["--path", "runs"]
+                    else:
+                        self.issues.append("evidence-not-pulled: remote runs/ was kept")
+                    attempt(
+                        "remote-scrub",
+                        lambda: self._require(self.helper(*scrub), "the remote scrub"),
+                    )
         if self.supervisor is not None:
             attempt("tunnel-stop", self.supervisor.stop)
         for relative in list(self.written_keys):
@@ -1785,6 +2121,7 @@ class VastSession:
             except (KeyboardInterrupt, SystemExit) as error:
                 self.interrupt = self.interrupt or error
                 self.issues.append("teardown: interrupted")
+            self.print_destroy_line()
             result = self.finish(connect_error)
         finally:
             self.print_destroy_line()
@@ -2013,8 +2350,9 @@ def _cmd_stage(args: argparse.Namespace) -> int:
         host,
         _connection(args, root),
         remote_profile_path=args.remote_profile,
-        deadline_minutes=1,
+        deadline_minutes=profile.session.max_deadline_minutes,
         run_id=validate_run_id(args.run_id or f"stage-{new_run_id()}"),
+        rental_start_epoch=args.rental_start_epoch,
     )
     try:
         session.stage(
@@ -2047,6 +2385,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         run_id=run_id,
         evidence=evidence,
         discard_stale_keys=args.discard_stale_keys,
+        rental_start_epoch=args.rental_start_epoch,
     )
     try:
         result = session.run()
@@ -2085,6 +2424,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--confirm-live", action="store_true")
     _add_connection_arguments(run)
     run.add_argument("--deadline-minutes", type=int, required=True)
+    run.add_argument("--rental-start-epoch", help="Original Unix rental start in UTC seconds")
     run.add_argument("--run-id", default=None)
     run.add_argument(
         "--discard-stale-keys",
@@ -2105,6 +2445,7 @@ def build_parser() -> argparse.ArgumentParser:
     stage.add_argument("--inputs-dir", default=None)
     stage.add_argument("--hf-token-file", default=None, help="Optional file in .secrets/")
     stage.add_argument("--run-id", default=None)
+    stage.add_argument("--rental-start-epoch", help="Original Unix rental start in UTC seconds")
     stage.set_defaults(func=_cmd_stage)
     return parser
 
