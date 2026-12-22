@@ -9326,10 +9326,40 @@ class CorrectionPlanningDispatchSettings(FrozenConfigModel):
     declares ``best_effort_edit`` declares them, there is no source default, and a missing or
     non-boolean value is refused. ``true`` needs ``correction.review.mode: automatic``
     (``CorrectionSettings``). ``candidate_settings_from_runtime`` maps both to the coordinator.
+
+    Decision 1052 extends path B to an edit of the generation API, one choice per key, each
+    declared and validated the same way. ``unplanned_from_generation`` admits that leg with the
+    user's references and the request's own ``edit_scope``. ``implied_whole_image_scope`` also
+    admits a request that names no scope, recorded as ``implied``. ``after_unplanned_violation``
+    also admits a violation the plan lacks. ``deliver_unplanned_edit`` delivers such an edit
+    instead of the unedited source when both carry the same label. The last three need the first,
+    and the first needs ``unplanned_with_user_scope``.
     """
 
     after_open_questions: StrictBool
     unplanned_with_user_scope: StrictBool
+    unplanned_from_generation: StrictBool
+    implied_whole_image_scope: StrictBool
+    after_unplanned_violation: StrictBool
+    deliver_unplanned_edit: StrictBool
+
+    @model_validator(mode="after")
+    def validate_generation_keys(self) -> CorrectionPlanningDispatchSettings:
+        if self.unplanned_from_generation and not self.unplanned_with_user_scope:
+            raise ValueError(
+                "correction.planning_dispatch.unplanned_from_generation requires "
+                "unplanned_with_user_scope"
+            )
+        for name, value in (
+            ("implied_whole_image_scope", self.implied_whole_image_scope),
+            ("after_unplanned_violation", self.after_unplanned_violation),
+            ("deliver_unplanned_edit", self.deliver_unplanned_edit),
+        ):
+            if value and not self.unplanned_from_generation:
+                raise ValueError(
+                    f"correction.planning_dispatch.{name} requires unplanned_from_generation"
+                )
+        return self
 
     @property
     def any_enabled(self) -> bool:
@@ -12735,6 +12765,33 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "generation_pipeline.correction.permissions.change_kind_ceiling "
                 "exceeds policy.change_kind_ceiling"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_generation_dispatch_can_act(self) -> RuntimeSettings:
+        """Decision 1052: a generation-leg dispatch that could never run is refused at load."""
+
+        if (
+            self.correction is None
+            or not self.correction.planning_dispatch.unplanned_from_generation
+        ):
+            return self
+        pipeline = self.generation_pipeline
+        if (
+            pipeline is None
+            or pipeline.correction is None
+            or pipeline.correction.mode != "after_generation"
+        ):
+            raise ValueError(
+                "correction.planning_dispatch.unplanned_from_generation requires "
+                "generation_pipeline.correction.mode after_generation"
+            )
+        # The generation API carries no mask, so its only scope is the whole image.
+        if not self.policy.allow_global_edit:
+            raise ValueError(
+                "correction.planning_dispatch.unplanned_from_generation requires "
+                "policy.allow_global_edit"
             )
         return self
 
@@ -17510,6 +17567,16 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
         # Decision 1048: both dispatch keys off is today's behaviour; omitted so no digest moves.
         if not settings.correction.planning_dispatch.any_enabled:
             payload["correction"].pop("planning_dispatch", None)
+        elif not settings.correction.planning_dispatch.unplanned_from_generation:
+            # Decision 1052: with the generation key off its three dependants are off too (load
+            # refuses otherwise), so a profile with only the older keys keeps its digest.
+            for name in (
+                "unplanned_from_generation",
+                "implied_whole_image_scope",
+                "after_unplanned_violation",
+                "deliver_unplanned_edit",
+            ):
+                payload["correction"]["planning_dispatch"].pop(name, None)
         # Decision 973: ``all`` keeps the pre-973 mask dilation scope and identity.
         for preservation_payload in payload["correction"]["preservation"].values():
             if preservation_payload.get("mask_dilation_scope") == "all":

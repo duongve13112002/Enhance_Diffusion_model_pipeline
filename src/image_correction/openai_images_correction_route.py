@@ -80,6 +80,7 @@ from image_correction.editor_contracts import (
     EditorResultStatus,
     EditRequest,
     MaskTransport,
+    ReferenceSupport,
     RegionSupportKind,
 )
 from image_correction.editor_placed_exterior import editor_placed_verification
@@ -92,12 +93,15 @@ from image_correction.openai_images_editor import (
     openai_images_capabilities_from_config,
 )
 from image_correction.planning_dispatch import (
+    KEY_UNPLANNED_WITH_USER_SCOPE,
     MAX_EDITOR_DISPATCHES,
     REFUSED_RECORD_INVALID,
     REFUSED_SECOND_DISPATCH,
     REFUSED_SINGLE_DISPATCH_UNSUPPORTED,
     UnplannedEditDispatch,
     build_unplanned_edit_request,
+    enabled_generation_keys,
+    record_keys_enabled,
     unplanned_instruction_fits,
 )
 from image_correction.prompt_budget import (
@@ -108,7 +112,7 @@ from image_correction.prompt_budget import (
 )
 from image_correction.prompt_contract import PROMPT_BUDGET_UNSUPPORTED
 from image_correction.qwen_client import CredentialProvider
-from image_correction.reference_downscale import ReferenceCap
+from image_correction.reference_downscale import ReferenceCap, cap_request_references
 from image_correction.reference_pass_execution import run_reference_passes
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionAuthorization,
@@ -781,12 +785,17 @@ class OpenAIImagesCorrectionRouteExecutor:
         request: CorrectionRequest | CorrectionRequestV06,
         source: bytes,
         user_mask: bytes | None,
+        user_references: tuple[UserSuppliedReference, ...],
     ) -> tuple[EditRequest, bytes]:
         """The reviewed-canvas request of a plan-less dispatch and its support mask.
 
-        The support is the user's own mask, or the full canvas of a whole-image grant.
+        The support is the user's own mask, or the full canvas of a whole-image scope. The user's
+        references follow the source, as uploaded and in request order.
         """
 
+        correction = self._resolved.settings.correction
+        if correction is None:
+            raise ValueError("correction settings are unavailable")
         size = request.source_size
         if user_mask is None:
             full = build_edit_support(
@@ -809,6 +818,8 @@ class OpenAIImagesCorrectionRouteExecutor:
             allow_layout_change=request.policy.allow_layout_change,
             capabilities=self._capabilities,
             max_image_pixels=size.width * size.height,
+            reference_images=tuple(item.data for item in user_references),
+            max_reference_pixels=correction.service.max_image_pixels,
         )
         return built, support
 
@@ -829,6 +840,55 @@ class OpenAIImagesCorrectionRouteExecutor:
             user_mask_png=user_mask,
         ).request
 
+    def unplanned_references_fit(
+        self, descriptor: UnplannedEditDispatch, inputs: UnplannedInputs
+    ) -> bool:
+        """Whether this route sends every user reference exactly as uploaded (zero editor calls).
+
+        It applies the send-time limits: the reference count, the client's byte and pixel limits,
+        the listener's pixel total and the route's reference cap, which must leave the request
+        unchanged. A reference that would be refused, dropped or resized is refused at admission.
+        """
+
+        if not unplanned_instruction_fits(descriptor.instruction):
+            # No request can carry this text, so nothing is decided about the references here:
+            # ``unplanned_prompt_fits`` starts with the same rule and refuses the job by name.
+            return True
+        limit = inputs.request.policy.reference_budget(self._capabilities.max_reference_images)
+        if (
+            not inputs.user_references
+            or self._capabilities.reference_support is ReferenceSupport.NONE
+            or len(inputs.user_references) > limit
+        ):
+            return False
+        try:
+            built, _ = self._unplanned_request(
+                descriptor,
+                request=inputs.request,
+                source=inputs.source,
+                user_mask=inputs.user_mask,
+                user_references=inputs.user_references,
+            )
+            if self._reference_cap is not None:
+                capped, _records = cap_request_references(built, self._reference_cap)
+                if capped != built:
+                    return False
+        except (RuntimeError, TypeError, ValueError):
+            return False
+        sizes = [item.image.descriptor.size for item in built.references]
+        byte_counts = [item.image.descriptor.byte_count for item in built.references]
+        if (
+            max(byte_counts) > self._config.max_input_image_bytes
+            or built.source.descriptor.byte_count + sum(byte_counts)
+            > self._config.max_total_input_bytes
+            or max(size.width * size.height for size in sizes) > self._config.max_input_pixels
+        ):
+            return False
+        return self._listener is None or (
+            sum(size.width * size.height for size in sizes)
+            <= self._listener.max_total_reference_pixels
+        )
+
     def unplanned_prompt_fits(
         self, descriptor: UnplannedEditDispatch, inputs: UnplannedInputs
     ) -> bool:
@@ -846,6 +906,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                 request=inputs.request,
                 source=inputs.source,
                 user_mask=inputs.user_mask,
+                user_references=inputs.user_references,
             )
             sent = self._unplanned_sent(built, inputs.user_mask)
             instruction = self._compile_instruction(sent)
@@ -863,8 +924,9 @@ class OpenAIImagesCorrectionRouteExecutor:
         """Re-verify a plan-less dispatch from the store, and the request about to be sent.
 
         Run at the start of the attempt and twice in ``_send``. Everything is read afresh: the
-        record must be exactly what the stored request, source, mask and policy produce for this
-        route, the permissions must still hold, and ``sent`` must be the request they build.
+        record must be exactly what the stored request, source, mask, references and policy
+        produce for this route, the permissions must still hold, and ``sent`` must be the request
+        they build, so a reference resized on the way is refused here.
         """
 
         settings = self._resolved.settings
@@ -877,6 +939,11 @@ class OpenAIImagesCorrectionRouteExecutor:
             or record is None
             or correction is None
             or not correction.planning_dispatch.unplanned_with_user_scope
+            or not record_keys_enabled(
+                record,
+                enabled_generation_keys(correction.planning_dispatch)
+                | {KEY_UNPLANNED_WITH_USER_SCOPE},
+            )
             or job.candidate_review_mode != "automatic"
             or job.state is not CorrectionJobState.CANDIDATE_RUNNING
             or record.descriptor.plan_id != context.authorization_id
@@ -894,7 +961,8 @@ class OpenAIImagesCorrectionRouteExecutor:
         if (
             hashlib.sha256(assets.source_bytes).hexdigest() != descriptor.source_sha256
             or (self._cloud_editor and not policy.allow_cloud)
-            or assets.user_references
+            or tuple((item.sha256, item.subject) for item in assets.user_references)
+            != tuple((item.sha256, item.subject) for item in descriptor.references)
             or (assets.user_mask is None and not settings.policy.allow_global_edit)
         ):
             raise UnplannedRecordRefusalError("plan-less dispatch inputs or permission changed")
@@ -903,6 +971,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             request=assets.request,
             source=assets.source_bytes,
             user_mask=assets.user_mask,
+            user_references=assets.user_references,
         )
         if sent is not None and sent != self._unplanned_sent(request, assets.user_mask):
             raise UnplannedRecordRefusalError("plan-less dispatch request changed")
@@ -978,6 +1047,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                     edit_request=request,
                     diagnostic_support_mask_png=verified.support_mask_png,
                     user_mask_png=verified.user_mask,
+                    user_reference_ids=tuple(item.reference_id for item in request.references),
                     requirements=tuple(
                         FrozenRequirement(requirement_id=item.requirement_id, mandatory=True)
                         for item in request.requirements

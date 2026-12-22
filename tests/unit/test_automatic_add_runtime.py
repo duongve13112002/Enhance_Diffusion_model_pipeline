@@ -78,7 +78,9 @@ async def test_a_refused_selection_ends_terminal_with_its_own_reason(project_tmp
 
     runtime._automatic_placement_acceptor = refuse
     job = planning_job(runtime, "add-refused")
-    settled = runtime._settle_planning_outcome(job.job_id, needs_review_outcome())
+    settled = runtime._settle_planning_outcome(
+        job.job_id, needs_review_outcome(), generation_leg=False
+    )
     assert settled.state is CorrectionJobState.FAILED
     assert settled.reason_code == REASON_COUNT_MISMATCH
     assert disposition(runtime.store, job.job_id)["gate_id"] == "G02"
@@ -94,7 +96,9 @@ async def test_an_accepted_selection_stores_the_bundle_and_awaits_the_mint(
     bundle = automatic_job(tmp_path).accept()
     runtime._automatic_placement_acceptor = lambda _job, _outcome: bundle
     job = planning_job(runtime, "add-accepted")
-    settled = runtime._settle_planning_outcome(job.job_id, needs_review_outcome())
+    settled = runtime._settle_planning_outcome(
+        job.job_id, needs_review_outcome(), generation_leg=False
+    )
     assert settled.state is CorrectionJobState.AWAITING_PLAN_REVIEW
     stored = [
         item
@@ -114,7 +118,7 @@ async def test_an_acceptor_that_returns_something_else_is_a_runtime_error(
     runtime._automatic_placement_acceptor = lambda _job, _outcome: object()
     job = planning_job(runtime, "add-invalid")
     with pytest.raises(CorrectionRuntimeError):
-        runtime._settle_planning_outcome(job.job_id, needs_review_outcome())
+        runtime._settle_planning_outcome(job.job_id, needs_review_outcome(), generation_leg=False)
     await runtime.close()
 
 
@@ -132,7 +136,7 @@ async def test_a_stop_without_a_proposal_keeps_the_planner_reason(project_tmp: P
         # Decision 1048: the in-process path A refusal (none: the key is off here).
         dispatch_refusal=None,
     )
-    settled = runtime._settle_planning_outcome(job.job_id, outcome)
+    settled = runtime._settle_planning_outcome(job.job_id, outcome, generation_leg=False)
     assert settled.state is CorrectionJobState.FAILED
     assert disposition(runtime.store, job.job_id)["gate_id"] == "G01"
     await runtime.close()

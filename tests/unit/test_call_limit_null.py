@@ -1468,6 +1468,11 @@ def restore_pinned_stack_payload(
     assert payload["correction"].pop("planning_dispatch") == {
         "after_open_questions": False,
         "unplanned_with_user_scope": False,
+        # Decision 1052 added these four required keys to that block, all off as well.
+        "unplanned_from_generation": False,
+        "implied_whole_image_scope": False,
+        "after_unplanned_violation": False,
+        "deliver_unplanned_edit": False,
     }
     # fix1007b added the required ``correction.declared_kind_keys`` table to this full dump.
     restore_pre_1007_declared_kind_keys(payload)

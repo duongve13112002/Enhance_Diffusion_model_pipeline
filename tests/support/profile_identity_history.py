@@ -720,6 +720,21 @@ def pre_1011_t4_base_profile_bytes(data: bytes) -> bytes:
     )
 
 
+# Decision 1052 added four off keys to the decision-1048 block; both leave together.
+_GENERATION_DISPATCH_BYTES = (
+    b"    # Decision 1052: the same dispatch for a generation-API edit. In order: allow that leg\n"
+    b"    # (needs unplanned_with_user_scope); allow it without an edit_scope in the request "
+    b"(scope\n"
+    b"    # recorded as implied); after a violation the plan lacks; deliver the edit, not the "
+    b"source,\n"
+    b"    # when both have the same label.\n"
+    b"    unplanned_from_generation: false\n"
+    b"    implied_whole_image_scope: false\n"
+    b"    after_unplanned_violation: false\n"
+    b"    deliver_unplanned_edit: false\n"
+)
+
+
 def pre_1048_base_profile_bytes(data: bytes) -> bytes:
     """Reverse decision 1048 (T1): the off ``correction.planning_dispatch`` block, byte for byte.
 
@@ -736,7 +751,7 @@ def pre_1048_base_profile_bytes(data: bytes) -> bytes:
         b"  # user's mask or a request-level global grant. Off in every committed profile.\n"
         b"  planning_dispatch:\n"
         b"    after_open_questions: false\n"
-        b"    unplanned_with_user_scope: false\n",
+        b"    unplanned_with_user_scope: false\n" + _GENERATION_DISPATCH_BYTES,
         b"  best_effort_edit:\n    enabled: true\n",
     )
 

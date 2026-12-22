@@ -84,6 +84,12 @@ class GenerationUserReference(GenerationRequestImage):
     allow_cloud_comparison: StrictBool = False
 
 
+class GenerationEditScope(_ApiModel):
+    """The user's own scope of an ``input_image`` edit (decision 1052)."""
+
+    kind: Literal["whole_image"]
+
+
 class GenerationJobRequest(_ApiModel):
     """The only caller-controlled fields (strict types; an unknown field is refused).
 
@@ -108,6 +114,7 @@ class GenerationJobRequest(_ApiModel):
     input_image: GenerationRequestImage | None = None
     # Ordered: the position of a reference is part of the request (and of its digest).
     user_references: list[GenerationUserReference] | None = None
+    edit_scope: GenerationEditScope | None = None
 
     def submission(self) -> GenerationSubmission:
         image = self.input_image
@@ -123,6 +130,7 @@ class GenerationJobRequest(_ApiModel):
             size=self.size,
             text_check=self.text_check,
             expected_text=None if self.expected_text is None else tuple(self.expected_text),
+            edit_scope=None if self.edit_scope is None else self.edit_scope.kind,
             input_image=None if image is None else RequestImage(image.sha256, image.media_type),
             user_references=(
                 None

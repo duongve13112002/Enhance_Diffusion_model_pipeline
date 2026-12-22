@@ -1,9 +1,9 @@
 """``correction.planning_dispatch``: declared, overridable, refused if absent or bad.
 
-Decision 1048.
-Both keys reach ``CandidateCoordinatorSettings``; path A and path B act on them. These tests prove
-the profile contract, the identity digest staying put while both keys are off, and that only the
-two dispatch paths read the keys.
+Decisions 1048 and 1052.
+The path A and path B keys reach ``CandidateCoordinatorSettings``; the four generation-leg keys
+extend path B. These tests prove the profile contract, the combinations refused at load, the
+identity digest staying put while the keys are off, and that only the dispatch paths read them.
 """
 
 from __future__ import annotations
@@ -27,12 +27,24 @@ from image_correction.config import (
     load_runtime_settings,
     runtime_settings_identity_payload,
 )
+from image_correction.generation_pipeline_runtime import _planless_edit_options
+from image_correction.planning_dispatch import GENERATION_DISPATCH_KEYS, enabled_generation_keys
 from tests.support.source_root import source_root
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_partial_overlay
 
 ROOT = Path(__file__).resolve().parents[2]
 KEYS = ("after_open_questions", "unplanned_with_user_scope")
+FROM_GENERATION = "unplanned_from_generation"
+DEPENDENT_KEYS = (
+    "implied_whole_image_scope",
+    "after_unplanned_violation",
+    "deliver_unplanned_edit",
+)
+LEG_KEYS = (FROM_GENERATION, *DEPENDENT_KEYS)
+ALL_KEYS = (*KEYS, *LEG_KEYS)
+# A committed profile that corrects after generation; the generation leg exists only there.
+LEG_PROFILE = "configs/evaluation/r3-gen-8gb-correction.example.yaml"
 
 
 def _correction_blocks() -> dict[str, dict[str, Any]]:
@@ -72,13 +84,24 @@ def human_review(payload: dict[str, Any], mode: str) -> dict[str, Any]:
     return payload
 
 
-def test_every_profile_with_best_effort_declares_both_keys_off() -> None:
+def leg_payload(**keys: bool) -> dict[str, Any]:
+    """``LEG_PROFILE`` with path B, the generation leg and ``keys`` on."""
+
+    payload = load_runtime_settings(LEG_PROFILE, ROOT).settings.model_dump(mode="python")
+    payload["correction"]["planning_dispatch"].update(
+        {"unplanned_with_user_scope": True, FROM_GENERATION: True, **keys}
+    )
+    return payload
+
+
+def test_every_profile_with_best_effort_declares_every_key_off() -> None:
     blocks = _correction_blocks()
     with_best_effort = {name for name, block in blocks.items() if "best_effort_edit" in block}
     with_dispatch = {name for name, block in blocks.items() if "planning_dispatch" in block}
     assert with_best_effort and with_dispatch == with_best_effort
-    for name in with_dispatch:
-        assert blocks[name]["planning_dispatch"] == dict.fromkeys(KEYS, False), name
+    expected = dict.fromkeys(ALL_KEYS, False)
+    other = {name for name in with_dispatch if blocks[name]["planning_dispatch"] != expected}
+    assert sorted(other) == []
 
 
 @pytest.mark.parametrize(
@@ -88,7 +111,7 @@ def test_a_true_key_loads_with_automatic_review_and_reaches_the_coordinator(
     values: tuple[bool, bool],
 ) -> None:
     payload = automatic(dev_payload())
-    payload["correction"]["planning_dispatch"] = dict(zip(KEYS, values, strict=True))
+    payload["correction"]["planning_dispatch"].update(zip(KEYS, values, strict=True))
     settings = RuntimeSettings.model_validate(payload)
     assert settings.correction is not None
     block = settings.correction.planning_dispatch
@@ -103,6 +126,64 @@ def test_the_committed_off_values_reach_the_coordinator() -> None:
     coordinator = candidate_settings_from_runtime(load_runtime_settings("configs/dev.yaml", ROOT))
     assert coordinator.planning_dispatch_after_open_questions is False
     assert coordinator.planning_dispatch_unplanned_with_user_scope is False
+    assert coordinator.planning_dispatch_generation_keys == frozenset()
+
+
+@pytest.mark.parametrize("key", [None, *DEPENDENT_KEYS])
+def test_a_generation_key_loads_and_reaches_its_consumers(key: str | None) -> None:
+    settings = RuntimeSettings.model_validate(leg_payload(**({} if key is None else {key: True})))
+    resolved = replace(load_runtime_settings(LEG_PROFILE, ROOT), settings=settings)
+    names = {FROM_GENERATION} | ({key} if key else set())
+    coordinator = candidate_settings_from_runtime(resolved)
+    assert coordinator.planning_dispatch_generation_keys == {
+        f"correction.planning_dispatch.{name}" for name in names - {"deliver_unplanned_edit"}
+    }
+    assert coordinator.planning_dispatch_generation_keys <= GENERATION_DISPATCH_KEYS
+    options = _planless_edit_options(resolved)
+    assert options.from_generation is True
+    assert options.implied_whole_image_scope is (key == "implied_whole_image_scope")
+    assert options.deliver_edit is (key == "deliver_unplanned_edit")
+
+
+def test_the_generation_key_needs_path_b() -> None:
+    payload = leg_payload(unplanned_with_user_scope=False)
+    with pytest.raises(ValueError, match="unplanned_from_generation requires"):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("key", DEPENDENT_KEYS)
+def test_a_dependent_key_needs_the_generation_key(key: str) -> None:
+    payload = leg_payload(**{FROM_GENERATION: False, key: True})
+    with pytest.raises(ValueError, match=f"{key} requires unplanned_from_generation"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_the_generation_key_needs_a_whole_image_permission() -> None:
+    """The generation API carries no mask, so a deployment that forbids it can never dispatch."""
+
+    payload = leg_payload()
+    policy = payload["policy"]
+    policy["allow_global_edit"] = False
+    policy["change_kind_ceiling"] = [
+        item for item in policy["change_kind_ceiling"] if item["scope"] != "whole_image"
+    ]
+    permissions = payload["generation_pipeline"]["correction"]["permissions"]
+    permissions["global_edit"] = False
+    permissions["change_kind_ceiling"] = [
+        item for item in permissions["change_kind_ceiling"] if item["scope"] != "whole_image"
+    ]
+    with pytest.raises(ValueError, match=r"requires policy\.allow_global_edit"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_the_generation_key_needs_a_correction_after_generation() -> None:
+    payload = automatic(dev_payload())
+    assert payload["generation_pipeline"]["correction"]["mode"] == "off"
+    payload["correction"]["planning_dispatch"].update(
+        {"unplanned_with_user_scope": True, FROM_GENERATION: True}
+    )
+    with pytest.raises(ValueError, match=r"requires generation_pipeline\.correction\.mode"):
+        RuntimeSettings.model_validate(payload)
 
 
 @pytest.mark.parametrize("key", KEYS)
@@ -126,7 +207,7 @@ def test_the_validation_gate_refuses_each_key_without_automatic_review() -> None
         {"after_open_questions": False, "unplanned_with_user_scope": True},
     ):
         correction = human_review(dev_payload(), "always_review")["correction"]
-        correction["planning_dispatch"] = enabled
+        correction["planning_dispatch"].update(enabled)
         with pytest.raises(ValueError, match=r"requires correction\.review\.mode automatic"):
             CorrectionSettings.model_validate(correction)
 
@@ -138,7 +219,7 @@ def test_a_profile_without_the_block_is_refused() -> None:
         RuntimeSettings.model_validate(payload)
 
 
-@pytest.mark.parametrize("key", KEYS)
+@pytest.mark.parametrize("key", ALL_KEYS)
 def test_a_missing_key_is_refused(key: str) -> None:
     payload = dev_payload()
     del payload["correction"]["planning_dispatch"][key]
@@ -146,7 +227,7 @@ def test_a_missing_key_is_refused(key: str) -> None:
         RuntimeSettings.model_validate(payload)
 
 
-@pytest.mark.parametrize("key", KEYS)
+@pytest.mark.parametrize("key", ALL_KEYS)
 @pytest.mark.parametrize("value", ["true", "false", 1, 0, None, "", [], {}, 1.0])
 def test_a_non_boolean_key_is_refused(key: str, value: object) -> None:
     payload = automatic(dev_payload())
@@ -163,15 +244,17 @@ def test_an_extra_key_is_refused() -> None:
 
 
 def test_the_block_model_is_strict_and_frozen() -> None:
-    block = CorrectionPlanningDispatchSettings(
-        after_open_questions=False, unplanned_with_user_scope=False
-    )
+    off = dict.fromkeys(ALL_KEYS, False)
+    block = CorrectionPlanningDispatchSettings(**off)
     assert block.any_enabled is False
+    assert enabled_generation_keys(block) == frozenset()
+    for key in GENERATION_DISPATCH_KEYS:
+        # model_construct: one key alone, which validation refuses for two of them.
+        one = {**off, key.rpartition(".")[2]: True}
+        lone = CorrectionPlanningDispatchSettings.model_construct(**one)
+        assert enabled_generation_keys(lone) == {key}
     with pytest.raises(ValueError):
-        CorrectionPlanningDispatchSettings(
-            after_open_questions="yes",  # type: ignore[arg-type]
-            unplanned_with_user_scope=False,
-        )
+        CorrectionPlanningDispatchSettings.model_validate({**off, "after_open_questions": "yes"})
     with pytest.raises(ValueError):
         setattr(block, "after_open_questions", True)  # noqa: B010 - frozen-model probe
 
@@ -186,8 +269,12 @@ def test_the_identity_digest_moves_only_when_a_key_is_on() -> None:
         changed = automatic(dev_payload())
         changed["correction"]["planning_dispatch"][key] = True
         on = runtime_settings_identity_payload(RuntimeSettings.model_validate(changed))
-        assert on["correction"]["planning_dispatch"][key] is True
-        assert on != off
+        # Exactly the block of a build that knew only the two older keys.
+        assert on["correction"]["planning_dispatch"] == {name: name == key for name in KEYS}
+    leg = RuntimeSettings.model_validate(leg_payload())
+    assert set(runtime_settings_identity_payload(leg)["correction"]["planning_dispatch"]) == set(
+        ALL_KEYS
+    )
 
 
 @pytest.mark.parametrize(
@@ -203,16 +290,27 @@ def test_the_coordinator_refuses_a_non_boolean_setting(field: str, value: object
     assert isinstance(base, CandidateCoordinatorSettings)
 
 
+@pytest.mark.parametrize("value", [None, set(), ("x",), frozenset({"unknown"})])
+def test_the_coordinator_refuses_unknown_generation_keys(value: object) -> None:
+    base = candidate_settings_from_runtime(load_runtime_settings("configs/dev.yaml", ROOT))
+    changes: dict[str, Any] = {"planning_dispatch_generation_keys": value}
+    with pytest.raises(ValueError, match="planning dispatch generation keys are invalid"):
+        replace(base, **changes)
+
+
 def test_only_the_two_dispatch_paths_read_the_keys() -> None:
     """T1 wired both keys into the coordinator; T2 reads path A's key in the runtime (job facts)
     and the gate. T3 reads path B's key in the same two places and again in the Images Edit route,
-    which re-verifies the dispatch right before it sends."""
+    which re-verifies the dispatch right before it sends. The generation-leg keys are read only
+    by the settings model, by ``enabled_generation_keys`` (the set every later reader takes) and
+    by the generation service's wiring (``PlanlessEditOptions``)."""
 
     readers: dict[str, set[str]] = {}
     names = {
         *KEYS,
         "planning_dispatch_after_open_questions",
         "planning_dispatch_unplanned_with_user_scope",
+        *LEG_KEYS,
     }
     package = source_root() / "image_correction"
     for path in sorted(package.rglob("*.py")):
@@ -223,9 +321,13 @@ def test_only_the_two_dispatch_paths_read_the_keys() -> None:
             elif isinstance(node, ast.keyword) and node.arg in names:
                 readers.setdefault(path.name, set()).add(node.arg)
     assert readers == {
-        "config.py": {*KEYS},
-        "candidate_coordinator.py": set(names),
+        "config.py": {*ALL_KEYS},
+        "candidate_coordinator.py": names - set(LEG_KEYS),
         "correction_gate.py": {*KEYS},
-        "correction_runtime.py": set(names),
+        "correction_runtime.py": names - set(LEG_KEYS),
+        # ``PlanlessEditOptions.implied_whole_image_scope``, the option of the same name.
+        "generation_pipeline.py": {"implied_whole_image_scope"},
+        "generation_pipeline_runtime.py": {*LEG_KEYS} - {"after_unplanned_violation"},
         "openai_images_correction_route.py": {"unplanned_with_user_scope"},
+        "planning_dispatch.py": {*LEG_KEYS} - {"deliver_unplanned_edit"},
     }

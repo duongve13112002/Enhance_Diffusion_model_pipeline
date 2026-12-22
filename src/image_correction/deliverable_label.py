@@ -72,11 +72,18 @@ REASON_VERIFIER_VIOLATION_UNPLANNED: Final = "verifier_violation_unplanned"
 REASON_PLANNING_DISPATCH_OPEN_QUESTIONS: Final = "planning_dispatch_open_questions"
 REASON_PLANNING_DISPATCH_UNPLANNED_MASK: Final = "planning_dispatch_unplanned_mask"
 REASON_PLANNING_DISPATCH_UNPLANNED_GLOBAL: Final = "planning_dispatch_unplanned_global"
+# Decision 1052: the whole image, allowed by the profile for a generation-API edit that named no
+# scope. It is never the user's grant.
+REASON_PLANNING_DISPATCH_UNPLANNED_IMPLIED: Final = "planning_dispatch_unplanned_implied"
 # The path B tokens (decision 1050): planning was incomplete, the user's own instruction was sent
-# once within the user's mask or whole-image grant, the kind of change was not checked and nothing
-# verified the result. A candidate record that carries one is never a pass.
+# once within its recorded scope, the kind of change was not checked and nothing verified the
+# result. A candidate record that carries one is never a pass.
 UNPLANNED_DISPATCH_TOKENS: Final = frozenset(
-    {REASON_PLANNING_DISPATCH_UNPLANNED_MASK, REASON_PLANNING_DISPATCH_UNPLANNED_GLOBAL}
+    {
+        REASON_PLANNING_DISPATCH_UNPLANNED_MASK,
+        REASON_PLANNING_DISPATCH_UNPLANNED_GLOBAL,
+        REASON_PLANNING_DISPATCH_UNPLANNED_IMPLIED,
+    }
 )
 # Recorded beside the deliverable (never in a label) when generation and correction tie.
 SELECTION_TIE_GENERATION_WINS: Final = "tie_generation_wins"

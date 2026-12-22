@@ -93,6 +93,8 @@ from image_correction.named_edit_verification import (
     bind_edit_source,
 )
 from image_correction.planning_dispatch import (
+    KEY_AFTER_UNPLANNED_VIOLATION,
+    KEY_UNPLANNED_FROM_GENERATION,
     REFUSED_PLAN_WITHOUT_EDITS,
     REFUSED_REQUEST_UNBOUND,
 )
@@ -1471,12 +1473,12 @@ class DurableCorrectionRuntime:
         job_id: str,
         outcome: PreEditorOutcome,
         *,
-        generation_leg: bool = True,
+        generation_leg: bool,
     ) -> DurableCorrectionJob:
         """Persist the gate evidence and move the job to its post-planning state.
 
-        Safety-bound: a caller that does not say whether the job corrects a generated image is
-        treated as one that does, so path B (decision 1050) refuses it.
+        ``generation_leg`` says whether the gate held prior material of a generation job. It has
+        no default: path B (decisions 1050, 1052) admits the two kinds under different rules.
         """
 
         payload = outcome.model_dump_json().encode("utf-8")
@@ -1572,6 +1574,28 @@ class DurableCorrectionRuntime:
             user_mask=assets.user_mask,
             mask_editable_pixels=editable,
             carries_user_references=bool(assets.user_references),
+            user_references=assets.user_references,
+        )
+
+    def _dispatch_unplanned(
+        self,
+        job_id: str,
+        outcome: PreEditorOutcome,
+        reason_codes: tuple[str, ...],
+        *,
+        generation_leg: bool,
+    ) -> tuple[DurableCorrectionJob | None, tuple[str, ...]]:
+        """Ask the coordinator for the one plan-less request of this stop (decision 1050)."""
+
+        return self._candidates.dispatch_unplanned(
+            job_id,
+            reason_codes=reason_codes,
+            open_questions_without_edits=(outcome.dispatch_refusal == REFUSED_PLAN_WITHOUT_EDITS),
+            generation_leg=generation_leg,
+            whole_image_ceiling_entry=flags_from_pairs(
+                grant_pairs(self._settings.change_kind_ceiling)
+            )[2],
+            load_inputs=lambda: self._load_unplanned_inputs(job_id),
         )
 
     def _settle_planning_outcome(
@@ -1579,7 +1603,7 @@ class DurableCorrectionRuntime:
         job_id: str,
         outcome: PreEditorOutcome,
         *,
-        generation_leg: bool = True,
+        generation_leg: bool,
     ) -> DurableCorrectionJob:
         current = self._store.get_job(job_id)
         if current is None:
@@ -1609,7 +1633,21 @@ class DurableCorrectionRuntime:
                         gate_id="G04",
                         reason_code=REASON_REQUEST_AMBIGUOUS,
                     )
+                # Decision 1052: a generation-API edit may go on to its one plan-less request
+                # from the two stops below, each only with its key on.
+                leg_keys = (
+                    self._candidates.planning_dispatch_generation_keys
+                    if generation_leg
+                    else frozenset()
+                )
+                refused: tuple[str, ...] = ()
                 if REASON_VERIFIER_VIOLATION_UNPLANNED in outcome.reason_codes:
+                    if KEY_AFTER_UNPLANNED_VIOLATION in leg_keys:
+                        queued, refused = self._dispatch_unplanned(
+                            job_id, outcome, outcome.reason_codes, generation_leg=generation_leg
+                        )
+                        if queued is not None:
+                            return queued
                     # Corfix: an attested violation the plan does not carry is its own named
                     # stop (no best-effort source answer, no generic review reason).
                     return settle_automatic_exit(
@@ -1617,6 +1655,7 @@ class DurableCorrectionRuntime:
                         job_id,
                         gate_id="G01",
                         reason_code=REASON_VERIFIER_VIOLATION_UNPLANNED,
+                        extra_reasons=refused,
                     )
                 # The ADD parent needs a human F4 placement attestation that automatic
                 # mode never mints (decision 148), and its publisher needs a resting
@@ -1628,11 +1667,21 @@ class DurableCorrectionRuntime:
                     try:
                         bundle = acceptor(current, outcome)
                     except AutomaticRefusal as refusal:
+                        if KEY_UNPLANNED_FROM_GENERATION in leg_keys:
+                            queued, refused = self._dispatch_unplanned(
+                                job_id,
+                                outcome,
+                                (*outcome.reason_codes, refusal.reason_code),
+                                generation_leg=generation_leg,
+                            )
+                            if queued is not None:
+                                return queued
                         return settle_automatic_exit(
                             self._store,
                             job_id,
                             gate_id=refusal.gate_id,
                             reason_code=refusal.reason_code,
+                            extra_reasons=refused,
                         )
                     if not isinstance(bundle, CorrectionReviewBundle):
                         raise CorrectionRuntimeError("automatic placement acceptor is invalid")
@@ -1647,17 +1696,8 @@ class DurableCorrectionRuntime:
                 # Decision 1050 path B: one editor request inside the user's own mask or
                 # whole-image grant, before the source-only answer below. A refusal keeps
                 # today's outcome and only adds its code; with the key off nothing is read.
-                unplanned_job, unplanned_refusal = self._candidates.dispatch_unplanned(
-                    job_id,
-                    reason_codes=outcome.reason_codes,
-                    open_questions_without_edits=(
-                        outcome.dispatch_refusal == REFUSED_PLAN_WITHOUT_EDITS
-                    ),
-                    generation_leg=generation_leg,
-                    whole_image_ceiling_entry=flags_from_pairs(
-                        grant_pairs(self._settings.change_kind_ceiling)
-                    )[2],
-                    load_inputs=lambda: self._load_unplanned_inputs(job_id),
+                unplanned_job, unplanned_refusal = self._dispatch_unplanned(
+                    job_id, outcome, outcome.reason_codes, generation_leg=generation_leg
                 )
                 if unplanned_job is not None:
                     return unplanned_job

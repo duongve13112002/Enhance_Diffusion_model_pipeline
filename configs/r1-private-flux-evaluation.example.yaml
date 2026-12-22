@@ -1165,6 +1165,14 @@ correction:
   planning_dispatch:
     after_open_questions: false
     unplanned_with_user_scope: false
+    # Decision 1052: the same dispatch for a generation-API edit. In order: allow that leg
+    # (needs unplanned_with_user_scope); allow it without an edit_scope in the request (scope
+    # recorded as implied); after a violation the plan lacks; deliver the edit, not the source,
+    # when both have the same label.
+    unplanned_from_generation: false
+    implied_whole_image_scope: false
+    after_unplanned_violation: false
+    deliver_unplanned_edit: false
   # R-260 (R-070): the planner's optional question; a usable reading continues unverified,
   # none ends failed as request_ambiguous. Declared in every profile.
   clarification:

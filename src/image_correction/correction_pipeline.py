@@ -378,12 +378,13 @@ class CorrectionPipelineInput(PipelineModel):
             or self.object_fit
             or self.relation_envelopes
             or self.auto_reference_assignments
-            or self.user_reference_ids
             or self.dropped_edit_ids
             or self.dropped_requirement_ids
             or self.automatic_placement
         ):
             raise ValueError("a plan-less input carries no planned evidence")
+        if self.user_reference_ids != tuple(item.reference_id for item in request.references):
+            raise ValueError("a plan-less input names exactly the user references it sends")
         mask = self.user_mask_png
         if (None if mask is None else hashlib.sha256(mask).hexdigest()) != (
             descriptor.user_mask_sha256

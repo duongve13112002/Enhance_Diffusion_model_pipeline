@@ -271,6 +271,7 @@ async def test_add_parent_fails_with_the_placement_reason(project_tmp: Path) -> 
     settled = runtime._settle_planning_outcome(
         submission.job.job_id,
         outcome,  # type: ignore[arg-type]
+        generation_leg=False,
     )
     assert settled.state is CorrectionJobState.FAILED
     assert settled.reason_code == "placement_attestation_unavailable_automatic"

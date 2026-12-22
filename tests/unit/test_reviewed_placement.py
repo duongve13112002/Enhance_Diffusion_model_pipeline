@@ -237,7 +237,7 @@ def test_publication_uses_configured_seed_and_original_response_bytes(
         service_id=proposal.service_id,
         capability_id=proposal.capability_id,
     )
-    parent = runtime._persist_planning_outcome(parent.job_id, outcome)
+    parent = runtime._persist_planning_outcome(parent.job_id, outcome, generation_leg=False)
     publication = store.placement_for_parent(parent.job_id)
     assert publication is not None
     frozen = validate_stored_proposal(
@@ -386,7 +386,9 @@ def test_t11_configured_metadata_bound_reaches_pending_write(
         composition.runtime._settings = replace(composition.runtime._settings, max_metadata_bytes=1)
         before = composition.runtime.store.artifacts_for_job(fixture.proposal.parent_job_id)
         with pytest.raises(CorrectionRuntimeError, match="metadata"):
-            composition.runtime._persist_planning_outcome(fixture.proposal.parent_job_id, outcome)
+            composition.runtime._persist_planning_outcome(
+                fixture.proposal.parent_job_id, outcome, generation_leg=False
+            )
         assert composition.runtime.store.artifacts_for_job(fixture.proposal.parent_job_id) == before
         assert not calls
     finally:

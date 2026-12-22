@@ -268,6 +268,7 @@ VALID_OPTIONAL: dict[str, Any] = {
     "expected_text": ("brown mane",),
     "input_image": image(DIGEST_A),
     "user_references": (image(DIGEST_B, label="garment"),),
+    "edit_scope": "whole_image",
 }
 
 
@@ -335,6 +336,7 @@ def test_service_info_lists_the_refused_fields_in_contract_order(tmp_path: Path)
         "text_check",
         "expected_text",
         "user_references",
+        "edit_scope",
     )
     context = SimpleNamespace(
         resolved=SimpleNamespace(
@@ -349,6 +351,7 @@ def test_service_info_lists_the_refused_fields_in_contract_order(tmp_path: Path)
         "text_check",
         "expected_text",
         "user_references",
+        "edit_scope",
     ]
     every = full_service(tmp_path / "all")
     assert _identity(context, every)["unsupported_fields"] == []  # type: ignore[arg-type]

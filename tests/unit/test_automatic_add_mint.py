@@ -223,7 +223,9 @@ class Minted:
     def settle(self) -> Any:
         planning = self.store.get_job(self.job_id)
         assert planning is not None
-        return self.runtime._settle_planning_outcome(self.job_id, self.outcome)
+        return self.runtime._settle_planning_outcome(
+            self.job_id, self.outcome, generation_leg=False
+        )
 
     def mint(self, sam: Any) -> Any:
         return register_automatic_plan(

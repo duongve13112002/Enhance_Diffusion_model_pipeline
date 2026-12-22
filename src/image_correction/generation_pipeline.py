@@ -110,6 +110,7 @@ from image_correction.deliverable_label import (
     LABEL_UNVERIFIED,
     REQUIREMENT_ID,
     SELECTION_TIE_GENERATION_WINS,
+    UNPLANNED_DISPATCH_TOKENS,
     DeliverableLabel,
     GenerationLabelState,
     demote_unbound,
@@ -342,6 +343,7 @@ from image_correction.model_memory_pass import Item as ModelMemoryItem
 from image_correction.model_memory_pass import record_is_intact as model_memory_record_is_intact
 from image_correction.model_memory_stage import CandidateImage as ModelMemoryCandidate
 from image_correction.observation_audit import AttestedViolation, CountRepairFact
+from image_correction.planning_dispatch import EDIT_SCOPE_WHOLE_IMAGE
 from image_correction.prompts import PromptRole
 from image_correction.reference_dispatch import (
     GENERATION_DISPATCH,
@@ -631,11 +633,13 @@ OPTIONAL_REQUEST_FIELDS: Final = (
     "expected_text",
     "input_image",
     "user_references",
+    "edit_scope",
 )
 # The optional fields this build consumes (the production capability set). ``text_check`` and
 # ``expected_text`` have no consumer yet (batch E2, stage E2e) and are refused by name;
 # ``input_image`` and ``user_references`` are consumed by the request-image stages of
-# ``_execute`` (batch E1).
+# ``_execute`` (batch E1). ``edit_scope`` is consumed only while the profile lets an edit reach the
+# editor without a plan (``PlanlessEditOptions.from_generation``).
 SUPPORTED_REQUEST_FIELDS: Final[frozenset[str]] = frozenset(
     {"aspect_ratio", "size", "input_image", "user_references"}
 )
@@ -694,6 +698,13 @@ class GenerationSubmission:
     # Decision 524: verbatim prompt excerpts the final image must show (present polarity
     # only). Left out of the digest documents while None, so no request digest moves.
     expected_text: tuple[str, ...] | None = None
+    # Decision 1052: the user's own scope of an ``input_image`` edit (``whole_image``), used when
+    # the edit is sent without a plan. Left out of the digest documents while None, as above.
+    edit_scope: str | None = None
+
+
+def _edit_scope_document(scope: str | None) -> dict[str, Any]:
+    return {} if scope is None else {"edit_scope": {"kind": scope}}
 
 
 def _expected_text_document(texts: tuple[str, ...] | None) -> dict[str, Any]:
@@ -709,6 +720,7 @@ def _requested_values(submission: GenerationSubmission) -> dict[str, Any]:
         "size": submission.size,
         "text_check": submission.text_check,
         **_expected_text_document(submission.expected_text),
+        **_edit_scope_document(submission.edit_scope),
     }
 
 
@@ -784,6 +796,7 @@ class ResolvedSubmission:
             "size": self.size,
             "text_check": self.text_check,
             **self._expected_text_record(),
+            **_edit_scope_document(self.requested.edit_scope),
             "input_image_sha256": None if self.input_image is None else self.input_image.sha256,
             "user_reference_count": None if references is None else len(references),
             "user_references_sha256": (
@@ -1233,6 +1246,9 @@ class CorrectionHandoff:
     count_repair: tuple[CountRepairFact, ...] = ()
     edit_instruction: bool = False
     user_reference_cloud_sha256s: tuple[str, ...] = ()
+    # Decision 1052: the user's own scope of the edit, or None when the request named none (the
+    # profile never fills it in).
+    edit_scope: str | None = None
 
     def __post_init__(self) -> None:
         facts = self.attested_violations
@@ -1288,6 +1304,24 @@ class CorrectionOutcome:
     reference_payload: Mapping[str, object] | None = None
     text_scope: ReviewedTextScope | None = None
     media_inputs: CorrectionMediaInputs | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class PlanlessEditOptions:
+    """The profile's choices for an ``input_image`` edit sent without a plan (decision 1052).
+
+    Each is the ``correction.planning_dispatch`` key of the same meaning. Safety-bound: absent
+    means none is on; production wiring always passes the profile values.
+    """
+
+    from_generation: bool = False
+    implied_whole_image_scope: bool = False
+    deliver_edit: bool = False
+
+    def __post_init__(self) -> None:
+        values = (self.from_generation, self.implied_whole_image_scope, self.deliver_edit)
+        if any(type(value) is not bool for value in values):
+            raise TypeError("plan-less edit options must be boolean")
 
 
 class GenerationCorrector(Protocol):
@@ -1863,36 +1897,22 @@ def _generation_own_label(
     )
 
 
-def _offered_wins_deliverable(
-    decision: _Decision,
-    *,
-    verdict: CandidateVerdict | _RestoredVerdict | None,
-    stored: _Stored | None,
-    caps: Sequence[str],
-    offered: _CorrectionImage | None,
+def _offered_preferred(
+    own: DeliverableLabel, offered: DeliverableLabel, *, unplanned_edit: bool
 ) -> bool:
-    """True only when ``_choose_deliverable`` would select an unpassed ``offered`` image."""
+    """Whether the offered correction image is delivered instead of the generation candidate.
 
-    if (
-        decision.passed
-        or decision.state is not GenerationJobState.NOT_COMPLETED
-        or verdict is None
-        or stored is None
-        or offered is None
-        or offered.sha256 == stored.sha256
-    ):
-        return False
-    label_state = _LABEL_STATES.get(decision.state)
-    if label_state is None or label_state in {"failed", "awaiting_selection"}:
-        return False
-    own = _generation_own_label(
-        label_state,
-        decision,
-        verdict=verdict,
-        candidate_sha256=stored.sha256,
-        caps=caps,
+    The better label wins and a tie keeps the generation candidate. With ``unplanned_edit``
+    (decision 1052: an ``input_image`` job of a profile with ``deliver_unplanned_edit``) that
+    candidate is the user's unedited source, so an edit whose own record carries a path B token
+    wins the tie. The label stays as recorded: such an edit is never a pass.
+    """
+
+    return prefer_second(own, offered) or (
+        unplanned_edit
+        and label_rank(offered) == label_rank(own)
+        and any(code in UNPLANNED_DISPATCH_TOKENS for code in offered.reason_codes)
     )
-    return prefer_second(own, demote_unbound(offered.label, ()))
 
 
 def _choose_deliverable(
@@ -1905,12 +1925,14 @@ def _choose_deliverable(
     claim: _CorrectionClaim | None = None,
     offered: _CorrectionImage | None = None,
     extra_reasons: Sequence[str] = (),
+    unplanned_edit: bool = False,
 ) -> _Delivery | None:
     """The image a decided job delivers, or ``None`` when it ends without one.
 
     Decision 384(3): generate-then-correct delivers the better label (``passed`` >
     ``unverified`` > ``not_met``) and the generation candidate wins ties, also when both
-    passed; a tie is recorded as ``tie_generation_wins``. Each side's label comes from its
+    passed; a tie is recorded as ``tie_generation_wins``. ``unplanned_edit`` changes one tie only
+    (:func:`_offered_preferred`). Each side's label comes from its
     own record: the generation candidate's from :func:`generation_label_for`, the
     correction's from a bound correction pass or from the correction store's own record with
     a claimed ``passed`` demoted. Both digests are recorded either way. A correction that
@@ -1965,7 +1987,7 @@ def _choose_deliverable(
     recorded = other or offered
     correction_sha256 = None if recorded is None else recorded.sha256
     correction_job_id = None if recorded is None else recorded.correction_job_id
-    if other is not None and prefer_second(own, other.label):
+    if other is not None and _offered_preferred(own, other.label, unplanned_edit=unplanned_edit):
         return _Delivery(
             "correction",
             candidate_index,
@@ -2496,6 +2518,7 @@ class GenerationPipelineService:
             Sequence[BoundOcrReader] | Callable[[], Sequence[BoundOcrReader]] | None
         ) = None,
         cloud_authorized: bool | None = None,
+        planless_edit: PlanlessEditOptions | None = None,
     ) -> None:
         correction = settings.correction
         if correction is not None and correction.mode == "after_generation" and corrector is None:
@@ -2517,6 +2540,9 @@ class GenerationPipelineService:
         self._capabilities = request_capabilities
         if text_checker is not None and text_checker.can_attest:
             self._capabilities |= {"text_check", "expected_text"}
+        self._planless_edit = PlanlessEditOptions() if planless_edit is None else planless_edit
+        if self._planless_edit.from_generation:
+            self._capabilities |= {"edit_scope"}
         self._corrector = corrector
         self._edit_source_envelope = edit_source_envelope
         self._require_edit_source_envelope = require_edit_source_envelope
@@ -2889,6 +2915,11 @@ class GenerationPipelineService:
                 ):
                     raise GenerationPipelineError("text_expectation_limit")
         input_image, user_references = _request_images(submission, label_limit=limit)
+        if submission.edit_scope is not None:
+            if submission.edit_scope != EDIT_SCOPE_WHOLE_IMAGE:
+                raise GenerationPipelineError("edit_scope_invalid")
+            if input_image is None:
+                raise GenerationPipelineError("edit_scope_requires_input_image")
         try:
             generator_id, generator = pipeline.select_generator(submission.generator_id)
             aspect_ratio, size = _resolve_geometry(generator, submission)
@@ -7042,23 +7073,27 @@ class GenerationPipelineService:
         correction: dict[str, Any] | None,
         claim: _CorrectionClaim | None,
     ) -> tuple[_Decision, dict[str, Any] | None]:
+        """Check the correction image this job would deliver; withhold it unless it is clean.
+
+        What is delivered is read from :meth:`_delivery_for`, the decision the terminal record
+        writes, in every state. A bound pass is checked even when the generation image wins its
+        tie, because the pass itself rests on the corrected image.
+        """
+
         leak_settings = self._settings.acceptance.candidate_leak_check
         if leak_settings.mode != "ocr":
             return decision, correction
-        offered = _correction_image(correction)
+        delivery = self._delivery_for(pending.run, verdict, stored, decision, correction, claim)
         target_source: object
         if claim is not None and decision.passed and decision.deliverable == "correction":
             target_job_id, target_sha256 = claim.correction_job_id, claim.result_sha256
             target_source = claim.source_sha256
-        elif _offered_wins_deliverable(
-            decision,
-            verdict=verdict,
-            stored=stored,
-            caps=tuple(sorted(pending.run.caps)),
-            offered=offered,
+        elif (
+            delivery is not None
+            and delivery.kind == "correction"
+            and delivery.correction_job_id is not None
         ):
-            assert offered is not None
-            target_job_id, target_sha256 = offered.correction_job_id, offered.sha256
+            target_job_id, target_sha256 = delivery.correction_job_id, delivery.sha256
             target_source = None if correction is None else correction.get("source_sha256")
         else:
             return decision, correction
@@ -7151,10 +7186,9 @@ class GenerationPipelineService:
             if correction is not None:
                 correction.pop("delivered", None)
                 correction.update(status="not_corrected", reason=CANDIDATE_LEAK_CHECK_UNAVAILABLE)
+            # Only a pass loses its state here; any other job keeps the one it already had.
             next_state = (
-                decision.state
-                if decision.state is GenerationJobState.NOT_COMPLETED
-                else GenerationJobState.COMPLETED_UNVERIFIED
+                GenerationJobState.COMPLETED_UNVERIFIED if decision.passed else decision.state
             )
             return (
                 _Decision(
@@ -7202,6 +7236,44 @@ class GenerationPipelineService:
             and (inputs is None or inputs.correction_job_id == target_job_id)
         )
         return SourceTextEvidence(scope, held.baseline if bound and held is not None else None)
+
+    def _delivery_for(
+        self,
+        run: _Run,
+        verdict: CandidateVerdict | _RestoredVerdict | None,
+        stored: _Stored | None,
+        decision: _Decision,
+        correction: Mapping[str, Any] | None,
+        claim: _CorrectionClaim | None,
+    ) -> _Delivery | None:
+        """The one delivery decision of a concluded verdict.
+
+        The terminal record writes it, and every check that depends on which image is delivered
+        reads it, so no second predicate can disagree with what the user receives.
+        """
+
+        extra_reasons = (
+            (decision.reason,)
+            if not decision.passed
+            and decision.reason
+            in {
+                CANDIDATE_REFERENCE_TEXT_LEAK,
+                CANDIDATE_LEAK_CHECK_UNAVAILABLE,
+                INPUT_REFERENCE_EDIT_UNVERIFIED,
+            }
+            else ()
+        )
+        return _choose_deliverable(
+            decision,
+            verdict=verdict,
+            candidate_index=None if stored is None else stored.index,
+            candidate_sha256=None if stored is None else stored.sha256,
+            caps=tuple(sorted(run.caps)),
+            claim=claim,
+            offered=_correction_image(correction),
+            extra_reasons=extra_reasons,
+            unplanned_edit=self._delivers_unplanned_edit(run),
+        )
 
     def _verdict_terminal_record(
         self,
@@ -7281,27 +7353,7 @@ class GenerationPipelineService:
             _stamp_model_memory_label(update)
         # Every job that has an image delivers it: the label comes from the one label writer,
         # and the record is written in the same terminal write as the state.
-        extra_reasons = (
-            (decision.reason,)
-            if not decision.passed
-            and decision.reason
-            in {
-                CANDIDATE_REFERENCE_TEXT_LEAK,
-                CANDIDATE_LEAK_CHECK_UNAVAILABLE,
-                INPUT_REFERENCE_EDIT_UNVERIFIED,
-            }
-            else ()
-        )
-        delivery = _choose_deliverable(
-            decision,
-            verdict=verdict,
-            candidate_index=None if stored is None else stored.index,
-            candidate_sha256=None if stored is None else stored.sha256,
-            caps=tuple(sorted(run.caps)),
-            claim=claim,
-            offered=_correction_image(correction),
-            extra_reasons=extra_reasons,
-        )
+        delivery = self._delivery_for(run, verdict, stored, decision, correction, claim)
         if delivery is not None:
             update["deliverable"] = delivery.document(state)
             if delivery.kind == "correction" and correction is not None:
@@ -7326,6 +7378,25 @@ class GenerationPipelineService:
         return update
 
     # --- generate-then-correct (GEN-CORRECT) -------------------------------------------
+
+    def _delivers_unplanned_edit(self, run: _Run) -> bool:
+        """Whether a plan-less edit of this job is delivered over its equally labelled source."""
+
+        return self._planless_edit.deliver_edit and run.submission.input_image is not None
+
+    def _planless_dispatch_possible(self, run: _Run) -> bool:
+        """Whether an edit with an untrusted ledger may still be sent without a plan, so its
+        correction is worth starting. The correction's own admission decides."""
+
+        options = self._planless_edit
+        return (
+            options.from_generation
+            and run.submission.input_image is not None
+            and "ledger_untrusted" in run.caps
+            and (
+                run.submission.requested.edit_scope is not None or options.implied_whole_image_scope
+            )
+        )
 
     async def _correct(
         self,
@@ -7373,10 +7444,12 @@ class GenerationPipelineService:
         )
         # Decision 410: nothing but limits a correction cannot lift remains, so it only spends
         # time. ``always`` is the deployment's way to correct such a candidate anyway. An
-        # attested wrong count is an edit target, so a count repair is never skipped here.
+        # attested wrong count is an edit target, so a count repair is never skipped here. Nor is
+        # an edit the plan-less route may still send (decision 1052), here or below.
+        planless = self._planless_dispatch_possible(run)
         limits = (
             correction_limits(verdict.status, run.caps, verdict.reason_codes)
-            if config.correct_when == "not_passed" and not repair_facts
+            if config.correct_when == "not_passed" and not repair_facts and not planless
             else None
         )
         if limits is not None:
@@ -7396,6 +7469,7 @@ class GenerationPipelineService:
         if (
             config.correct_when == "not_passed"
             and not repair_facts
+            and not planless
             and not text_scope_unverified
             and not (run.submission.input_image is not None and run.submission.user_references)
             and nothing_violated(verdict.status, verdict.violated_count)
@@ -7497,6 +7571,7 @@ class GenerationPipelineService:
                 else None
             ),
             count_repair=repair_facts,
+            edit_scope=run.submission.requested.edit_scope,
         )
         pending.frozen_service_ids = handoff.frozen_service_ids
         bundle_id, bundle_sha256 = handoff.frozen_service_ids

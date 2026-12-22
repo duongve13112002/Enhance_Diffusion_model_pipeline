@@ -298,7 +298,7 @@ async def inherited(tmp_path, project_root, monkeypatch, request):
         capability_id=caps.capability_id,
     )
     try:
-        parent = runtime._persist_planning_outcome(parent.job_id, outcome)
+        parent = runtime._persist_planning_outcome(parent.job_id, outcome, generation_leg=False)
         assert runtime.store.auto_reference_purge_state(parent.job_id) == "none"
         publication = runtime.store.placement_for_parent(parent.job_id)
         from image_correction.reviewed_placement import validate_stored_proposal

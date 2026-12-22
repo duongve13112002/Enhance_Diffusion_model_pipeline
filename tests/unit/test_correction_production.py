@@ -581,7 +581,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
         def supports(self, *_args):  # type: ignore[no-untyped-def]
             raise AssertionError("composition must not run a route")
 
-        execute = cancel_and_cleanup = unplanned_prompt_fits = supports
+        execute = cancel_and_cleanup = unplanned_prompt_fits = unplanned_references_fit = supports
 
     monkeypatch.setattr(
         production_module, "OpenAIImagesCorrectionRouteExecutor", FakeImagesExecutor
@@ -1153,7 +1153,7 @@ def _pre_review_budget_check(
         def supports(self, *_args):
             raise AssertionError("pre-review must not execute an editor")
 
-        execute = cancel_and_cleanup = unplanned_prompt_fits = supports
+        execute = cancel_and_cleanup = unplanned_prompt_fits = unplanned_references_fit = supports
 
     def capture_requirement(_resolved, **kwargs):
         captured.update(kwargs)

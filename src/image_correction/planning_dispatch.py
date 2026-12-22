@@ -11,6 +11,12 @@ unverified (gate G40), on one of two paths, each behind its own profile key:
   mask, or a request-level global grant) and is sent once as an ``UnplannedEditDispatch`` built
   from the user's own edit instruction.
 
+Path B also serves the generate-then-correct leg (decision 1052) behind
+``correction.planning_dispatch.unplanned_from_generation``. That leg's policy grants are copied
+from the profile, so they never count: its scope is the generation request's own ``edit_scope``,
+bound by the request digest, or, behind ``implied_whole_image_scope``, a scope recorded as
+``implied``. The user's reference images travel as uploaded, and a few more closed stops qualify.
+
 This module holds only pure decisions and records. Every predicate is a function of typed facts
 and closed reason codes and returns exactly one closed code: the admitted dispatch reason or the
 first refusal. The invariant is fail closed: an editor call may happen only when the predicate
@@ -22,9 +28,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, replace
-from typing import Annotated, Final, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Final, Literal, Self
 
 from pydantic import (
     Field,
@@ -42,8 +49,10 @@ from image_correction.contracts import ContractModel, ImageSize, RegistryId, Sha
 from image_correction.deliverable_label import (
     REASON_PLANNING_DISPATCH_OPEN_QUESTIONS,
     REASON_PLANNING_DISPATCH_UNPLANNED_GLOBAL,
+    REASON_PLANNING_DISPATCH_UNPLANNED_IMPLIED,
     REASON_PLANNING_DISPATCH_UNPLANNED_MASK,
     REASON_TOKEN,
+    REASON_VERIFIER_VIOLATION_UNPLANNED,
 )
 from image_correction.editor_contracts import (
     KEEP_LAYOUT_TEXT,
@@ -53,6 +62,7 @@ from image_correction.editor_contracts import (
     CanvasRequest,
     EditBinding,
     EditorCapabilities,
+    EditorReferenceBinding,
     EditRequest,
     ImageDescriptor,
     ImageMediaType,
@@ -76,12 +86,59 @@ from image_correction.requirement_reconciliation import (
     ReconciliationOutcome,
     reconcile_audit_plan,
 )
+from image_correction.user_supplied_references import (
+    USER_REFERENCE_ROLE,
+    USER_REFERENCE_ROLE_DESCRIPTION,
+    declared_user_references,
+    user_reference_id,
+)
+
+if TYPE_CHECKING:
+    from image_correction.config import CorrectionPlanningDispatchSettings
 
 # Protocol-bound: the automatic gate of every planning dispatch (``automatic_review``).
 PLANNING_DISPATCH_GATE: Final = "G40"
 # Protocol-bound: the profile keys a dispatch record names (``config.CorrectionSettings``).
 KEY_AFTER_OPEN_QUESTIONS: Final = "correction.planning_dispatch.after_open_questions"
 KEY_UNPLANNED_WITH_USER_SCOPE: Final = "correction.planning_dispatch.unplanned_with_user_scope"
+# Decision 1052: the keys a generation-leg dispatch needs beside ``unplanned_with_user_scope``.
+GenerationDispatchKey = Literal[
+    "correction.planning_dispatch.unplanned_from_generation",
+    "correction.planning_dispatch.implied_whole_image_scope",
+    "correction.planning_dispatch.after_unplanned_violation",
+]
+KEY_UNPLANNED_FROM_GENERATION: Final[GenerationDispatchKey] = (
+    "correction.planning_dispatch.unplanned_from_generation"
+)
+KEY_IMPLIED_WHOLE_IMAGE_SCOPE: Final[GenerationDispatchKey] = (
+    "correction.planning_dispatch.implied_whole_image_scope"
+)
+KEY_AFTER_UNPLANNED_VIOLATION: Final[GenerationDispatchKey] = (
+    "correction.planning_dispatch.after_unplanned_violation"
+)
+GENERATION_DISPATCH_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        KEY_UNPLANNED_FROM_GENERATION,
+        KEY_IMPLIED_WHOLE_IMAGE_SCOPE,
+        KEY_AFTER_UNPLANNED_VIOLATION,
+    }
+)
+
+
+def enabled_generation_keys(settings: CorrectionPlanningDispatchSettings) -> frozenset[str]:
+    """The enabled generation-leg keys of a profile, named as a dispatch record names them."""
+
+    return frozenset(
+        key
+        for key, enabled in (
+            (KEY_UNPLANNED_FROM_GENERATION, settings.unplanned_from_generation),
+            (KEY_IMPLIED_WHOLE_IMAGE_SCOPE, settings.implied_whole_image_scope),
+            (KEY_AFTER_UNPLANNED_VIOLATION, settings.after_unplanned_violation),
+        )
+        if enabled
+    )
+
+
 # Safety-bound (decision 1048 Q5): a dispatch reaches the editor at most once (first eligible
 # route, one round, no route fallback, no re-send of an ambiguous call). Not a profile value.
 MAX_EDITOR_DISPATCHES: Final = 1
@@ -91,6 +148,17 @@ PATH_OPEN_QUESTIONS: Final = "open_questions"
 PATH_UNPLANNED: Final = "unplanned_user_scope"
 SCOPE_USER_MASK: Final = "user_mask"
 SCOPE_GLOBAL_EDIT: Final = "global_edit"
+# The generation request named no scope and the profile alone allows the whole image: never a user
+# grant, and recorded as such.
+SCOPE_IMPLIED: Final = "implied"
+
+# Protocol-bound: the reserved id of an in-process correction job (the HTTP entry refuses it), and
+# the digest-bound request metadata that names its generation job and the user's own edit scope.
+IN_PROCESS_JOB_ID: Final = re.compile(r"^gen-[0-9a-f]{24}-correction$")
+IN_PROCESS_JOB_SUFFIX: Final = "-correction"
+GENERATION_JOB_METADATA_KEY: Final = "generation_job_id"
+GENERATION_EDIT_SCOPE_KEY: Final = "generation_edit_scope"
+EDIT_SCOPE_WHOLE_IMAGE: Final = "whole_image"
 # Protocol-bound first-stop stages: whether the job stopped before the audit call was made, or at
 # or after it (set structurally by the correction gate, never derived from a code).
 FirstStopStage = Literal["planner_stage", "audit_stage"]
@@ -109,6 +177,35 @@ UNPLANNED_TRIGGERS: Final[frozenset[str]] = frozenset(
         "audit_execution_failed",
         "audit_execution_invalid",
         "audit_plan_invalid",
+    }
+)
+# Decision 1052, generation leg only: stops where the audit or the placement step could not locate
+# or decide something. Permission refusals, conflicts between requirements, an ambiguous request
+# and an ambiguous reference role are deliberately absent: they keep stopping, as does any code
+# not listed here.
+TRIGGER_PRIOR_LEDGER_UNTRUSTED: Final = "prior_ledger_untrusted"
+TRIGGER_PLACEMENT_REFUSED: Final = "placement_not_permitted"
+GENERATION_STOP_DETAILS: Final[frozenset[str]] = frozenset(
+    {
+        "add_missing_object",
+        "attribute_constraint_unverified",
+        "attribute_grounding_mismatch",
+        "attribute_target_not_visible",
+        "edit_proposal_missing",
+        "edit_scope_or_placement_unsupported",
+        "editor_placement_unresolved",
+        "observation_unresolved",
+        "placement_not_attempted",
+        "placement_relation_unsatisfied",
+        "replacement_target_unresolved",
+        "selector_target_unresolved",
+    }
+)
+_GENERATION_TRIGGERS: Final[frozenset[str]] = frozenset(
+    {
+        TRIGGER_PRIOR_LEDGER_UNTRUSTED,
+        TRIGGER_PLACEMENT_REFUSED,
+        REASON_VERIFIER_VIOLATION_UNPLANNED,
     }
 )
 # Protocol-bound detail prefixes the correction gate adds beside a trigger.
@@ -173,6 +270,9 @@ REFUSED_PROMPT_UNFIT: Final = "planning_dispatch_prompt_unfit"
 # profile and so are not the user's; and a stored record that does not re-verify before a send.
 REFUSED_GENERATION_LEG: Final = "planning_dispatch_generation_leg"
 REFUSED_RECORD_INVALID: Final = "planning_dispatch_record_invalid"
+# Decision 1052: a user reference the route cannot send exactly as uploaded (too many, too large,
+# or it would have to be resized) stops the job; none is dropped or changed.
+REFUSED_REFERENCES_UNFIT: Final = "planning_dispatch_references_unfit"
 # Decision 1060: the prompt of a job not typed ``edit-v1`` describes a picture, not an edit.
 REFUSED_NOT_EDIT_JOB: Final = "planning_dispatch_not_edit_job"
 # Path A (T2): the job request digest the gate was given differs from the stored job's, or none
@@ -234,6 +334,7 @@ UNPLANNED_REFUSALS: Final[frozenset[str]] = frozenset(
         REFUSED_GLOBAL_UNSUPPORTED,
         REFUSED_CLOUD_NOT_ALLOWED,
         REFUSED_CLOUD_BUDGET,
+        REFUSED_REFERENCES_UNFIT,
         REFUSED_PROMPT_UNFIT,
     }
 )
@@ -256,8 +357,14 @@ DISPATCH_REASONS: Final[frozenset[str]] = frozenset(
         REASON_PLANNING_DISPATCH_OPEN_QUESTIONS,
         REASON_PLANNING_DISPATCH_UNPLANNED_MASK,
         REASON_PLANNING_DISPATCH_UNPLANNED_GLOBAL,
+        REASON_PLANNING_DISPATCH_UNPLANNED_IMPLIED,
     }
 )
+_SCOPE_REASONS: Final[Mapping[str, str]] = {
+    SCOPE_USER_MASK: REASON_PLANNING_DISPATCH_UNPLANNED_MASK,
+    SCOPE_GLOBAL_EDIT: REASON_PLANNING_DISPATCH_UNPLANNED_GLOBAL,
+    SCOPE_IMPLIED: REASON_PLANNING_DISPATCH_UNPLANNED_IMPLIED,
+}
 # Protocol-bound domain tag of the descriptor's canonical bytes and the plan id prefix and width.
 UNPLANNED_DESCRIPTOR_SCHEMA: Final = "planning-unplanned-dispatch-v1"
 UNPLANNED_RECORD_SCHEMA: Final = "planning-unplanned-record-v1"
@@ -356,6 +463,64 @@ class UnplannedFacts:
     cloud_editor_calls_remaining: int
     # The instruction fits the route's prompt budget untruncated.
     prompt_fits: bool
+    # Decision 1052, the generation leg. Safety-bound: absent, every fact below refuses.
+    # ``unplanned_from_generation`` and ``after_unplanned_violation`` of the profile.
+    generation_enabled: bool = False
+    violation_enabled: bool = False
+    # Generation material at the gate, the reserved job id and the bound generation job id agree.
+    generation_proven: bool = False
+    # The generation request itself asked for the whole image (digest-bound), or the profile's
+    # ``implied_whole_image_scope`` allows it for a request that named no scope.
+    generation_scope_requested: bool = False
+    generation_scope_implied: bool = False
+    # The user's reference images of a proven generation leg, and whether the route sends every
+    # one of them as uploaded.
+    user_reference_count: int = 0
+    user_references_fit: bool = False
+
+
+def is_generation_leg(job_id: str, metadata: Mapping[str, object]) -> bool:
+    """Whether a stored request is the in-process correction of the generation job it names.
+
+    The HTTP entry refuses the reserved id, so forged metadata alone never qualifies.
+    """
+
+    generation_job = metadata.get(GENERATION_JOB_METADATA_KEY)
+    return (
+        type(generation_job) is str
+        and IN_PROCESS_JOB_ID.fullmatch(job_id) is not None
+        and job_id == generation_job + IN_PROCESS_JOB_SUFFIX
+    )
+
+
+GenerationScope = Literal["global_edit", "implied"]
+
+
+def generation_scope(job_id: str, metadata: Mapping[str, object]) -> GenerationScope | None:
+    """The scope a proven generation leg runs in: the user's own, or ``implied`` when the request
+    named none. ``None`` for any other job and for an unknown value (fail closed)."""
+
+    if not is_generation_leg(job_id, metadata):
+        return None
+    if GENERATION_EDIT_SCOPE_KEY not in metadata:
+        return SCOPE_IMPLIED
+    return (
+        SCOPE_GLOBAL_EDIT if metadata[GENERATION_EDIT_SCOPE_KEY] == EDIT_SCOPE_WHOLE_IMAGE else None
+    )
+
+
+def _generation_keys(scope: str | None, trigger: str) -> tuple[GenerationDispatchKey, ...]:
+    """Exactly the generation keys that admit this scope and trigger, in one fixed order."""
+
+    return (
+        KEY_UNPLANNED_FROM_GENERATION,
+        *((KEY_IMPLIED_WHOLE_IMAGE_SCOPE,) if scope == SCOPE_IMPLIED else ()),
+        *(
+            (KEY_AFTER_UNPLANNED_VIOLATION,)
+            if trigger == REASON_VERIFIER_VIOLATION_UNPLANNED
+            else ()
+        ),
+    )
 
 
 def _typed(facts: OpenQuestionFacts | UnplannedFacts) -> bool:
@@ -497,7 +662,11 @@ def open_questions_need_unplanned(facts: OpenQuestionFacts) -> bool:
 
 
 def unplanned_trigger(
-    reason_codes: Sequence[str], *, open_questions_without_edits: bool
+    reason_codes: Sequence[str],
+    *,
+    open_questions_without_edits: bool,
+    generation_stops: bool = False,
+    violation_stop: bool = False,
 ) -> str | None:
     """The path B trigger of a stop, else ``None`` (fail closed).
 
@@ -506,12 +675,18 @@ def unplanned_trigger(
     optionally paired with one ``audit_reply:<label>`` for ``audit_execution_failed``, and one
     ``merged_vlm_unavailable:<code>`` for the two planner triggers. Duplicates and anything else
     refuse.
+
+    ``generation_stops`` (a proven generation leg with its key on) also takes an untrusted prior
+    ledger, open questions whose details are all in ``GENERATION_STOP_DETAILS``, and a placement
+    refusal with exactly one such detail; ``violation_stop`` adds the unplanned violation.
     """
 
     if (
         type(reason_codes) is not tuple
         or not reason_codes
         or type(open_questions_without_edits) is not bool
+        or type(generation_stops) is not bool
+        or type(violation_stop) is not bool
     ):
         return None
     if not all(type(code) is str and REASON_TOKEN.fullmatch(code) for code in reason_codes):
@@ -520,8 +695,15 @@ def unplanned_trigger(
         return None
     trigger: str = reason_codes[0]
     details: tuple[str, ...] = reason_codes[1:]
+    listed = generation_stops and set(details) <= GENERATION_STOP_DETAILS
     if trigger == PLAN_OPEN_QUESTIONS_REASON:
-        return trigger if open_questions_without_edits and not details else None
+        return trigger if (listed if details else open_questions_without_edits) else None
+    if trigger == TRIGGER_PLACEMENT_REFUSED:
+        return trigger if listed and len(details) == 1 else None
+    if trigger == TRIGGER_PRIOR_LEDGER_UNTRUSTED:
+        return trigger if generation_stops and not details else None
+    if trigger == REASON_VERIFIER_VIOLATION_UNPLANNED:
+        return trigger if generation_stops and violation_stop and not details else None
     if trigger not in UNPLANNED_TRIGGERS:
         return None
     if trigger in _MERGED_DETAIL_TRIGGERS:
@@ -561,8 +743,12 @@ def unplanned_change_kinds_proven(
 
 
 def admit_unplanned(facts: UnplannedFacts) -> DispatchDecision:
-    """Path B admission: a typed edit, one user scope, no references, a proven change kind, one
-    eligible route."""
+    """Path B admission: a typed edit, one scope, no input only a plan can place, a proven change
+    kind, one eligible route.
+
+    A generation leg needs its own key and proof; its policy grant is the profile's and is never
+    read, so its scope is the request's own or, behind a second key, implied.
+    """
 
     if not isinstance(facts, UnplannedFacts) or not _typed(facts):
         return DispatchDecision(REFUSED_FACT_MISSING)
@@ -571,31 +757,42 @@ def admit_unplanned(facts: UnplannedFacts) -> DispatchDecision:
     common = _job_refusal(facts)
     if common is not None:
         return DispatchDecision(common)
+    leg = facts.generation_leg and facts.generation_enabled and facts.generation_proven
     if (
         unplanned_trigger(
-            facts.reason_codes, open_questions_without_edits=facts.open_questions_without_edits
+            facts.reason_codes,
+            open_questions_without_edits=facts.open_questions_without_edits,
+            generation_stops=leg,
+            violation_stop=facts.violation_enabled,
         )
         is None
     ):
         return DispatchDecision(REFUSED_TRIGGER)
     if not facts.request_readable:
         return DispatchDecision(REFUSED_REQUEST_UNREADABLE)
-    if facts.generation_leg:
+    if facts.generation_leg and not leg:
         return DispatchDecision(REFUSED_GENERATION_LEG)
     if not facts.typed_edit_instruction:
         return DispatchDecision(REFUSED_NOT_EDIT_JOB)
     if not facts.semantic_preservation:
         return DispatchDecision(REFUSED_NOT_SEMANTIC)
-    if facts.carries_references:
+    if facts.carries_references or (facts.user_reference_count > 0 and not leg):
         return DispatchDecision(REFUSED_REFERENCES_NEED_PLAN)
     if facts.placement_job:
         return DispatchDecision(REFUSED_PLACEMENT)
     if facts.text_expectation:
         return DispatchDecision(REFUSED_TEXT_EXPECTATION)
     mask = facts.user_mask_count > 0
-    if mask and facts.request_global_grant:
+    if (mask and (leg or facts.request_global_grant)) or (
+        facts.generation_scope_requested and facts.generation_scope_implied
+    ):
         return DispatchDecision(REFUSED_SCOPE_AMBIGUOUS)
-    if not mask and not facts.request_global_grant:
+    granted = (
+        facts.generation_scope_requested or facts.generation_scope_implied
+        if leg
+        else facts.request_global_grant
+    )
+    if not mask and not granted:
         return DispatchDecision(REFUSED_SCOPE_MISSING)
     if mask and (
         facts.user_mask_count != 1
@@ -621,10 +818,14 @@ def admit_unplanned(facts: UnplannedFacts) -> DispatchDecision:
         return DispatchDecision(REFUSED_CLOUD_NOT_ALLOWED)
     if facts.route_cloud_boundary and facts.cloud_editor_calls_remaining < MAX_EDITOR_DISPATCHES:
         return DispatchDecision(REFUSED_CLOUD_BUDGET)
+    if facts.user_reference_count > 0 and not facts.user_references_fit:
+        return DispatchDecision(REFUSED_REFERENCES_UNFIT)
     if not facts.prompt_fits:
         return DispatchDecision(REFUSED_PROMPT_UNFIT)
     if mask:
         return DispatchDecision(REASON_PLANNING_DISPATCH_UNPLANNED_MASK)
+    if leg and facts.generation_scope_implied:
+        return DispatchDecision(REASON_PLANNING_DISPATCH_UNPLANNED_IMPLIED)
     return DispatchDecision(REASON_PLANNING_DISPATCH_UNPLANNED_GLOBAL)
 
 
@@ -673,6 +874,14 @@ class PlanningFirstStop(_RecordModel):
         return self
 
 
+class UnplannedReference(_RecordModel):
+    """One user reference of a plan-less dispatch: its uploaded bytes' digest and its label. The
+    reference id is derived from the digest (``user_reference_id``)."""
+
+    sha256: Sha256Digest
+    subject: StrictStr = Field(min_length=1)
+
+
 class UnplannedEditDispatch(_RecordModel):
     """The path B request identity: what one plan-less editor call is bound to.
 
@@ -682,7 +891,7 @@ class UnplannedEditDispatch(_RecordModel):
     """
 
     trigger: ReasonCode
-    scope: Literal["user_mask", "global_edit"]
+    scope: Literal["user_mask", "global_edit", "implied"]
     request_sha256: Sha256Digest
     source_sha256: Sha256Digest
     instruction: StrictStr = Field(min_length=1)
@@ -691,11 +900,33 @@ class UnplannedEditDispatch(_RecordModel):
     policy_sha256: Sha256Digest
     route_id: RegistryId
     capability_id: RegistryId
+    # Decision 1052: a generation-leg dispatch names the further keys that admitted it and the
+    # user's references in send order. Omitted when empty, so any other dispatch keeps its bytes.
+    generation_keys: tuple[GenerationDispatchKey, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    references: tuple[UnplannedReference, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def validate_binding(self) -> Self:
-        if self.trigger not in UNPLANNED_TRIGGERS and self.trigger != PLAN_OPEN_QUESTIONS_REASON:
+        generation = bool(self.generation_keys)
+        if not (
+            self.trigger in UNPLANNED_TRIGGERS
+            or self.trigger == PLAN_OPEN_QUESTIONS_REASON
+            or (generation and self.trigger in _GENERATION_TRIGGERS)
+        ):
             raise ValueError("unplanned dispatch trigger is not allowlisted")
+        if (
+            self.generation_keys != _generation_keys(self.scope, self.trigger)
+            or self.scope == SCOPE_USER_MASK
+            if generation
+            else self.scope == SCOPE_IMPLIED or self.references
+        ):
+            raise ValueError("a generation-leg dispatch names exactly the keys that admit it")
+        if len({item.sha256 for item in self.references}) != len(self.references):
+            raise ValueError("an unplanned dispatch binds each user reference once")
         try:
             instruction_bytes = self.instruction.encode("utf-8")
         except UnicodeEncodeError:
@@ -747,7 +978,7 @@ class PlanningDispatchEvidence(_RecordModel):
     audit_plan_sha256: Sha256Digest | None
     dispatch_plan_sha256: Sha256Digest
     open_question_count: StrictInt | None = Field(ge=1)
-    scope: Literal["user_mask", "global_edit"] | None
+    scope: Literal["user_mask", "global_edit", "implied"] | None
     user_mask_sha256: Sha256Digest | None
     # Path B names the one route it was admitted for; path A is written at planning time, before
     # the coordinator picks the first eligible route, so it names none (the candidate record
@@ -760,6 +991,10 @@ class PlanningDispatchEvidence(_RecordModel):
     # omitted on path A, whose reviewed edits carry their kinds, so its bytes stay.
     change_kind_checked: StrictBool | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    # Decision 1052: the further keys of a generation-leg dispatch; omitted for any other one.
+    generation_keys: tuple[GenerationDispatchKey, ...] = Field(
+        default=(), exclude_if=lambda value: not value
     )
 
     @model_validator(mode="after")
@@ -786,24 +1021,22 @@ class PlanningDispatchEvidence(_RecordModel):
                 or self.route_id is not None
                 or self.capability_id is not None
                 or self.change_kind_checked is not None
+                or self.generation_keys
             ):
                 raise ValueError("an open-question dispatch record is inconsistent")
             return self
-        expected_reason = (
-            REASON_PLANNING_DISPATCH_UNPLANNED_MASK
-            if self.scope == SCOPE_USER_MASK
-            else REASON_PLANNING_DISPATCH_UNPLANNED_GLOBAL
-        )
         if (
             self.config_key != KEY_UNPLANNED_WITH_USER_SCOPE
             or self.scope is None
-            or self.reason != expected_reason
+            or self.reason != _SCOPE_REASONS[self.scope]
             # The same trigger grammar admission used (closed details, bounded length).
             or unplanned_trigger(
                 self.first_stop_reasons,
                 open_questions_without_edits=(
                     self.first_stop_reasons[0] == PLAN_OPEN_QUESTIONS_REASON
                 ),
+                generation_stops=bool(self.generation_keys),
+                violation_stop=KEY_AFTER_UNPLANNED_VIOLATION in self.generation_keys,
             )
             is None
             or self.ledger_sha256 is not None
@@ -848,6 +1081,7 @@ class UnplannedDispatchRecord(_RecordModel):
             or evidence.user_mask_sha256 != descriptor.user_mask_sha256
             or evidence.route_id != descriptor.route_id
             or evidence.capability_id != descriptor.capability_id
+            or evidence.generation_keys != descriptor.generation_keys
             # Written before the send, so it can never claim one.
             or evidence.editor_logical_calls != 0
         ):
@@ -882,8 +1116,23 @@ def unplanned_record(
             editor_logical_calls=0,
             transport_attempts=0,
             change_kind_checked=False,
+            generation_keys=descriptor.generation_keys,
         ),
         descriptor=descriptor,
+    )
+
+
+def generation_references(
+    job_id: str, metadata: Mapping[str, object]
+) -> tuple[UnplannedReference, ...]:
+    """The user references a generation leg's digest-bound metadata declares, in order (none for
+    any other job, whose references need a plan); ``ValueError`` when the declaration is bad."""
+
+    if not is_generation_leg(job_id, metadata):
+        return ()
+    return tuple(
+        UnplannedReference(sha256=digest, subject=subject)
+        for digest, subject in declared_user_references(metadata)
     )
 
 
@@ -898,14 +1147,22 @@ def unplanned_descriptor(
     policy_sha256: str,
     route_id: str,
     capability_id: str,
+    leg_scope: GenerationScope | None = None,
+    references: tuple[UnplannedReference, ...] = (),
 ) -> UnplannedEditDispatch:
-    """The descriptor of the stored inputs in hand; ``ValueError`` without exactly one scope."""
+    """The descriptor of the stored inputs in hand; ``ValueError`` without exactly one scope.
 
-    if (user_mask is not None) == global_grant:
+    ``leg_scope`` (``generation_scope``) marks a generation leg: it replaces ``global_grant``,
+    which on that leg is the profile's and is not read.
+    """
+
+    granted = global_grant if leg_scope is None else True
+    if (user_mask is not None) == granted:
         raise ValueError("an unplanned dispatch needs exactly one user scope")
+    scope = leg_scope or (SCOPE_GLOBAL_EDIT if user_mask is None else SCOPE_USER_MASK)
     return UnplannedEditDispatch(
         trigger=trigger,
-        scope=SCOPE_GLOBAL_EDIT if user_mask is None else SCOPE_USER_MASK,
+        scope=scope,
         request_sha256=request_sha256,
         source_sha256=hashlib.sha256(source).hexdigest(),
         instruction=instruction,
@@ -915,6 +1172,8 @@ def unplanned_descriptor(
         policy_sha256=policy_sha256,
         route_id=route_id,
         capability_id=capability_id,
+        generation_keys=() if leg_scope is None else _generation_keys(scope, trigger),
+        references=references,
     )
 
 
@@ -929,6 +1188,8 @@ def unplanned_record_matches(
     policy_sha256: str,
     route_id: str,
     capability_id: str,
+    leg_scope: GenerationScope | None = None,
+    references: tuple[UnplannedReference, ...] = (),
 ) -> bool:
     """Whether the record is exactly the one these stored inputs produce (fail closed).
 
@@ -948,10 +1209,18 @@ def unplanned_record_matches(
             policy_sha256=policy_sha256,
             route_id=route_id,
             capability_id=capability_id,
+            leg_scope=leg_scope,
+            references=references,
         )
     except ValueError:
         return False
     return expected == record.descriptor
+
+
+def record_keys_enabled(record: UnplannedDispatchRecord, enabled: frozenset[str]) -> bool:
+    """Whether every key that admitted this record is still on in the running profile."""
+
+    return {record.evidence.config_key, *record.descriptor.generation_keys} <= enabled
 
 
 # Protocol-bound binding ids and region text of a plan-less request: the one requirement, region
@@ -964,7 +1233,11 @@ _UNPLANNED_KEEP_LAYOUT_ID: Final = "unplanned-keep-layout"
 _UNPLANNED_REGION_TEXT: Final = {
     SCOPE_USER_MASK: "The area the user marked for this edit.",
     SCOPE_GLOBAL_EDIT: "The whole image, as the user permitted.",
+    SCOPE_IMPLIED: "The whole image.",
 }
+# Protocol-bound: the transfer scope of every user reference, as on the planned path
+# (``support_assembly._user_reference_binding``); a test pins the two together.
+_UNPLANNED_DO_NOT_TRANSFER: Final = ("all properties not explicitly allowed",)
 
 
 def unplanned_instruction_fits(instruction: str) -> bool:
@@ -984,6 +1257,9 @@ def unplanned_request_is_bound(
 
     kept = {item.preservation_id for item in request.preservation}
     size = request.source.descriptor.size
+    images = tuple(
+        item.image.data for item in request.references if isinstance(item.image, ImagePayload)
+    )
     try:
         expected = build_unplanned_edit_request(
             descriptor,
@@ -994,10 +1270,49 @@ def unplanned_request_is_bound(
             allow_layout_change=_UNPLANNED_KEEP_LAYOUT_ID not in kept,
             capabilities=request.capabilities,
             max_image_pixels=size.width * size.height,
+            reference_images=images,
+            max_reference_pixels=max(
+                (
+                    item.image.descriptor.size.width * item.image.descriptor.size.height
+                    for item in request.references
+                ),
+                default=1,
+            ),
         )
     except ValueError:
         return False
     return expected == request
+
+
+def _unplanned_references(
+    descriptor: UnplannedEditDispatch, images: tuple[bytes, ...], max_reference_pixels: int
+) -> tuple[EditorReferenceBinding, ...]:
+    """Every user reference once, in the descriptor's order, as the bytes it names."""
+
+    if len(images) != len(descriptor.references):
+        raise ValueError("unplanned dispatch references differ from its descriptor")
+    bindings = []
+    for bound, data in zip(descriptor.references, images, strict=True):
+        if hashlib.sha256(data).hexdigest() != bound.sha256:
+            raise ValueError("unplanned dispatch references differ from its descriptor")
+        reference_id = user_reference_id(bound.sha256)
+        bindings.append(
+            EditorReferenceBinding(
+                reference_id=reference_id,
+                image=_payload(
+                    f"{reference_id}-image", ImageRole.REFERENCE, data, max_reference_pixels
+                ),
+                role=USER_REFERENCE_ROLE,
+                role_description=USER_REFERENCE_ROLE_DESCRIPTION,
+                requirement_ids=(_UNPLANNED_REQUIREMENT_ID,),
+                edit_ids=(_UNPLANNED_EDIT_ID,),
+                region_ids=(_UNPLANNED_REGION_ID,),
+                allowed_transfers=(),
+                do_not_transfer=_UNPLANNED_DO_NOT_TRANSFER,
+                subject=bound.subject,
+            )
+        )
+    return tuple(bindings)
 
 
 def _payload(image_id: str, role: ImageRole, data: bytes, max_image_pixels: int) -> ImagePayload:
@@ -1051,11 +1366,14 @@ def build_unplanned_edit_request(
     allow_layout_change: bool,
     capabilities: EditorCapabilities,
     max_image_pixels: int,
+    reference_images: tuple[bytes, ...] = (),
+    max_reference_pixels: int = 1,
 ) -> EditRequest:
     """The one editor request of a plan-less dispatch, or ``ValueError`` (never a changed input).
 
-    It holds the user's exact instruction, one region that is the user's own scope, and the keep
-    lines of the permissions the request does not grant. ``support_mask_png`` is the user mask, or
+    It holds the user's exact instruction, one region that is the dispatch's own scope, every user
+    reference the descriptor names (``reference_images``, in its order), and the keep lines of the
+    permissions the request does not grant. ``support_mask_png`` is the user mask, or
     the full canvas of a global grant. A route without a mask transport may run only the global
     grant, so a user mask is never dropped.
     """
@@ -1073,6 +1391,7 @@ def build_unplanned_edit_request(
     preservation = _unplanned_preservation(
         allow_pose_change=allow_pose_change, allow_layout_change=allow_layout_change
     )
+    references = _unplanned_references(descriptor, reference_images, max_reference_pixels)
     support_id = f"support-{support_sha256[:UNPLANNED_PLAN_ID_DIGEST_CHARS]}"
     regions, edits = (_UNPLANNED_REGION_ID,), (_UNPLANNED_EDIT_ID,)
     native_mask = None
@@ -1120,9 +1439,11 @@ def build_unplanned_edit_request(
                 requirement_ids=(_UNPLANNED_REQUIREMENT_ID,),
                 region_ids=regions,
                 preservation_ids=tuple(item.preservation_id for item in preservation),
+                reference_ids=tuple(item.reference_id for item in references),
                 change_instruction=descriptor.instruction,
             ),
         ),
+        references=references,
         selected_mask_transport=transport,
         region_guide=region_guide,
         native_mask=native_mask,

@@ -129,6 +129,7 @@ from image_correction.generation_pipeline import (
     GeneratorCallError,
     GeneratorLimits,
     OriginalPromptAdmittedError,
+    PlanlessEditOptions,
     PlannerPayloadRejectedError,
     PlanOutcome,
     PromptOutcome,
@@ -3410,6 +3411,21 @@ def generation_service_from_runtime(
         text_checker=candidate_text_from_settings(resolved),
         leak_readers=leak_readers,
         cloud_authorized=cloud_authorized,
+        planless_edit=_planless_edit_options(resolved),
+    )
+
+
+def _planless_edit_options(resolved: ResolvedRuntimeSettings) -> PlanlessEditOptions:
+    """The generation side of ``correction.planning_dispatch`` (decision 1052)."""
+
+    correction = resolved.settings.correction
+    if correction is None:
+        return PlanlessEditOptions()
+    dispatch = correction.planning_dispatch
+    return PlanlessEditOptions(
+        from_generation=dispatch.unplanned_from_generation,
+        implied_whole_image_scope=dispatch.implied_whole_image_scope,
+        deliver_edit=dispatch.deliver_unplanned_edit,
     )
 
 

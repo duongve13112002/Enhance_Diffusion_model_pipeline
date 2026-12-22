@@ -58,6 +58,7 @@ from image_correction.editor_contracts import (
     MaskTransport,
     RawCandidateProvenance,
 )
+from image_correction.planning_dispatch import enabled_generation_keys
 
 WIDTH, HEIGHT = 64, 48
 PROMPT = "Đổi màu áo sang đỏ — keep the text “Sale” as it is."
@@ -162,20 +163,29 @@ class Rig:
         route: dict[str, Any] | None = None,
         settings: dict[str, Any] | None = None,
         mask_encoding: str = "openai_alpha",
+        reference_free: bool = True,
+        generation_keys: tuple[str, ...] = (),
+        auditor: Any = None,
+        more_kinds: tuple[ChangeKindGrant, ...] = (),
         **resolved_options: Any,
     ) -> None:
+        """``generation_keys`` are the generation-leg keys to turn on, by field name.
+
+        ``more_kinds`` widens the runtime's change-kind ceiling (a generation leg asks for some).
+        """
+
         self.editor = EditorDouble()
         resolved = resolved_for(
             project_tmp,
             "http://127.0.0.1:9/v1",
-            reference_free=True,
+            reference_free=reference_free,
             mask_encoding=mask_encoding,
             **resolved_options,
         )
         correction = resolved.settings.correction
         assert correction is not None
         dispatch = correction.planning_dispatch.model_copy(
-            update={"unplanned_with_user_scope": key}
+            update={"unplanned_with_user_scope": key, **dict.fromkeys(generation_keys, True)}
         )
         resolved = replace(
             resolved,
@@ -190,7 +200,10 @@ class Rig:
         )
         self.capabilities = _load_route_capabilities(resolved, ROUTE)
         self.runtime: Any = composed_runtime(
-            project_tmp, change_kind_ceiling=(WHOLE_IMAGE,) if global_edit else ()
+            # A real auditor reads the stored images, which it accepts only below ``runs``.
+            project_tmp if auditor is None else project_tmp / "runs",
+            auditor=auditor,
+            change_kind_ceiling=((WHOLE_IMAGE,) if global_edit else ()) + more_kinds,
         )
         self.runtime._settings = replace(
             self.runtime._settings,
@@ -228,6 +241,7 @@ class Rig:
                 "mask_free": self.capabilities.mask_transport is MaskTransport.NONE,
                 "single_dispatch": True,
                 "unplanned_prompt_fits": self.executor.unplanned_prompt_fits,
+                "unplanned_references_fit": self.executor.unplanned_references_fit,
                 **(route or {}),
             }
         )
@@ -240,6 +254,7 @@ class Rig:
                 "candidate_timeout_seconds": 60.0,
                 "allow_global_edit": global_edit,
                 "planning_dispatch_unplanned_with_user_scope": key,
+                "planning_dispatch_generation_keys": enabled_generation_keys(dispatch),
                 "gpu_ids": resolved.settings.execution.gpu_ids,
                 "max_gpu_workers": resolved.settings.execution.max_gpu_workers,
                 **(settings or {}),

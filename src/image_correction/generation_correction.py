@@ -71,6 +71,12 @@ from image_correction.observation_audit import (
     attested_violations_json,
     attested_violations_sha256,
 )
+from image_correction.planning_dispatch import (
+    EDIT_SCOPE_WHOLE_IMAGE,
+    GENERATION_EDIT_SCOPE_KEY,
+    GENERATION_JOB_METADATA_KEY,
+    IN_PROCESS_JOB_SUFFIX,
+)
 from image_correction.reference_dispatch import (
     EDIT_REFERENCE_PLAN_SHA256,
     EditDispatch,
@@ -101,8 +107,7 @@ _POLL_SECONDS: Final = 0.25
 # Safety-bound: an unreadable cap record counts as a cap (never as "no cap").
 _CAP_RECORD_UNREADABLE: Final = "cap_record_unreadable"
 # Protocol-bound: the correction job id and idempotency key derived from the generation job
-# (the reserved in-process namespace of ``correction_jobs_api.IN_PROCESS_JOB_ID``).
-_JOB_SUFFIX: Final = "-correction"
+# (the reserved in-process namespace of ``planning_dispatch.IN_PROCESS_JOB_ID``).
 _KEY_SUFFIX: Final = "-correction-key"
 # Protocol-bound upstream metadata key: digest of a count repair's verified counts (decision 930).
 COUNT_REPAIR_FACTS_SHA256: Final = "count_repair_facts_sha256"
@@ -125,7 +130,7 @@ class GenerationCorrectionError(RuntimeError):
 
 
 def correction_job_id(generation_job_id: str) -> str:
-    return generation_job_id + _JOB_SUFFIX
+    return generation_job_id + IN_PROCESS_JOB_SUFFIX
 
 
 class InProcessGenerationCorrector:
@@ -237,7 +242,7 @@ class InProcessGenerationCorrector:
         bundle = handoff.bundle
         bundle_id, bundle_sha256 = handoff.frozen_service_ids
         metadata: dict[str, Any] = {
-            "generation_job_id": handoff.job_id,
+            GENERATION_JOB_METADATA_KEY: handoff.job_id,
             "candidate_index": handoff.candidate_index,
             "candidate_sha256": handoff.candidate_sha256,
             "ledger_sha256": handoff.ledger.sha256,
@@ -247,6 +252,12 @@ class InProcessGenerationCorrector:
         }
         if handoff.text_plan_sha256 is not None:
             metadata[TEXT_SCOPE_PLAN_SHA256] = handoff.text_plan_sha256
+        if handoff.edit_scope is not None:
+            # Decision 1052: the user's own scope, bound by the request digest. It never sets the
+            # policy's ``allow_global_edit``, which stays the profile's permission.
+            if handoff.edit_scope != EDIT_SCOPE_WHOLE_IMAGE or not handoff.edit_instruction:
+                raise GenerationCorrectionError("edit_scope_binding_mismatch")
+            metadata[GENERATION_EDIT_SCOPE_KEY] = handoff.edit_scope
         plan = handoff.edit_reference_plan
         if plan is not None:
             if (

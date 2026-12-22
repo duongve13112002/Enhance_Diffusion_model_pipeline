@@ -436,7 +436,9 @@ async def test_planner_failure_cannot_dispatch_without_typed_change_authority(
             submitted.job.job_id, State.PLANNING, expected_etag=submitted.job.etag
         )
         settled = runtime._persist_planning_outcome(
-            job.job_id, _blocked("runtime-job", "planner_execution_failed")
+            job.job_id,
+            _blocked("runtime-job", "planner_execution_failed"),
+            generation_leg=False,
         )
         if settled.state is State.CANDIDATE_QUEUED:
             settled = await runtime.run_candidates(job.job_id, expected_etag=settled.etag)
@@ -466,7 +468,9 @@ async def test_the_real_runtime_refuses_each_planning_trigger_without_reviewed_i
     job = runtime.store.transition(
         submission.job.job_id, State.PLANNING, expected_etag=submission.job.etag
     )
-    settled = runtime._persist_planning_outcome(job.job_id, _blocked("runtime-job", trigger))
+    settled = runtime._persist_planning_outcome(
+        job.job_id, _blocked("runtime-job", trigger), generation_leg=False
+    )
     assert settled.state is State.FAILED
     assert settled.reason_code == "planning_requires_review"
     assert disposition(runtime.store, job.job_id)["reason_codes"] == [
@@ -495,7 +499,9 @@ async def test_the_real_runtime_keeps_g01_for_a_stop_outside_the_allowlist(
         submission.job.job_id, State.PLANNING, expected_etag=submission.job.etag
     )
     settled = runtime._persist_planning_outcome(
-        job.job_id, _blocked("runtime-job", "planner_incomplete", "global_edit_not_permitted")
+        job.job_id,
+        _blocked("runtime-job", "planner_incomplete", "global_edit_not_permitted"),
+        generation_leg=False,
     )
     assert settled.state is State.FAILED and settled.reason_code == "planning_requires_review"
     assert disposition(runtime.store, job.job_id)["gate_id"] == "G01"
@@ -520,7 +526,9 @@ async def test_operation_refusal_stays_at_g01_with_typed_disposition(project_tmp
             submission.job.job_id, State.PLANNING, expected_etag=submission.job.etag
         )
         settled = runtime._persist_planning_outcome(
-            job.job_id, _blocked("runtime-job", "operation_missing_destination")
+            job.job_id,
+            _blocked("runtime-job", "operation_missing_destination"),
+            generation_leg=False,
         )
         assert settled.state is State.FAILED
         assert settled.reason_code == "planning_requires_review"

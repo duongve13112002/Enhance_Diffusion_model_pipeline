@@ -827,6 +827,9 @@ def test_production_composition_wires_qwen_review_guard(
         def unplanned_prompt_fits(self, *_args: object) -> bool:
             return False
 
+        def unplanned_references_fit(self, *_args: object) -> bool:
+            return False
+
         def cancel_and_cleanup(self, *_args: object) -> None:
             pass
 

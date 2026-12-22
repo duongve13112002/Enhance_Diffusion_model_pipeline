@@ -1092,6 +1092,11 @@ def _encode_submission(submission: GenerationSubmission) -> bytes:
                 if submission.expected_text is None
                 else {"expected_text": list(submission.expected_text)}
             ),
+            **(
+                {}
+                if submission.edit_scope is None
+                else {"edit_scope": {"kind": submission.edit_scope}}
+            ),
             "input_image": (
                 None if image is None else {"sha256": image.sha256, "media_type": image.media_type}
             ),

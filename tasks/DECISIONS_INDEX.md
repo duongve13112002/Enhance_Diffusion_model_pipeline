@@ -51,7 +51,7 @@ Closed rows 1046 archived verbatim 2026-12-22 (each cites tracked files): [archi
 
 Closed rows 1043, 1051, 1044, 1042 archived verbatim 2026-12-22 (each cites tracked files): [archive/DECISIONS_INDEX-closed-20261222a.md](archive/DECISIONS_INDEX-closed-20261222a.md).
 
-Rule cells of 5 pending rows condensed by hand 2026-12-22 (every number, limit, negation and scope kept; quoted user words and detail only in the full row); `[full]` links the verbatim row in `archive/DECISIONS_INDEX-full-pending-20261222b.md` to `...20261222e.md`.
+Rule cells of 6 pending rows condensed by hand 2026-12-22 (every number, limit, negation and scope kept; quoted user words and detail only in the full row); `[full]` links the verbatim row in `archive/DECISIONS_INDEX-full-pending-20261222b.md` to `...20261222e.md`.
 
 [full]: archive/DECISIONS_INDEX-full-pending-20261222b.md
 
@@ -109,11 +109,15 @@ Rule cells of 5 pending rows condensed by hand 2026-12-22 (every number, limit, 
 | 930 | 2026-12-10 | Q195 "A nha": when count verification finds a wrong object count after generation, run an edit-based count repair (existing edit flow, configured editor) and re-verify; evidence `runs/isoexp/isoexp-20261210a/pm-verdicts.md` (direct FLUX 0/9 five-egg images = model-bound). | applied: pending | 929, 316 |
 | 931 | 2026-12-10 | Q196 "A": qualify the count route on a human-labelled set: PM generates >= 60 count images on the laptop GPU (~4 h), builds a review page, the user enters the true counts, then the local VLM route runs qualification (no paid call). | applied: pending | 308b, 309, 930 |
 | 934 | 2026-12-11 | Q107 "107 có nha nhưng đặc trưng VN thì bỏ tên riêng nha ... nón là nhưng ảnh có nón khác tui cũng đếm á": qualify the local VLM count route on the user-labelled images (the user then finished all 60 the same day: 58 usable, 2 unsure excluded). The user counted the generic object for VN-specific items (any hat for "nón lá", etc.), so the qualification claim names the generic object for those cases, not the VN-specific name; the unsure label is excluded. | applied: pending | 931, 930 |
-| 1060 | 2026-12-22 | User "2. A": path B requires a typed edit instruction (`edit_job`); another job is refused, never sent with a picture description. | applied: src/image_correction/planning_dispatch.py | 1049 |
-| 1059 | 2026-12-22 | User "1. A": path B may deliver a `native_only` raw image, labelled unverified, with change outside the mask unjudged (review A1). | applied: docs/editors.md | 1049 |
-| 1058 | 2026-12-22 | User "Tui nghĩ B nha": path B also dispatches a job whose audit a provider safety filter blocked (`audit_safety_blocked` stays in the closed set), once, never a pass. | applied: src/image_correction/planning_dispatch.py | 1049 |
-| 1057 | 2026-12-22 | User "Ok làm vậy": Codex guard checks only fields it reads, ignores the rest; protecting rules stay as strict; no version pin on the interactive path; tests prove unknown fields bypass no rule. | applied: tools/agent-workflow/hooks/codex_guard.py | 1056 |
-| 1056 | 2026-12-22 | Q125 A: a worker adapts the Codex hook to Codex 0.179; peer PMs told; once fixed, Codex QA or image generation needs no further go (905). | applied: tools/agent-workflow/hooks/codex_guard.py | 1043 |
+| 1064 | 2026-12-22 | Editor text: user's sentence first; Q1-Q4 yes; Codex image check may replace FLUX.2. [full] | applied: pending | 1053 |
+| 1063 | 2026-12-22 | Codex = second project task: every former role works after the guard fix. [full] | applied: pending | 1056 |
+| 1062 | 2026-12-22 | Order: slice 1, editor text, full-on profile, real round with 1048's 100 calls. [full] | applied: pending | 1050 |
+| 1061 | 2026-12-22 | "1-3 A": implied scope; tie delivers edit; unplanned violation sent. [full] | applied: src/image_correction/planning_dispatch.py | 1052 |
+| 1060 | 2026-12-22 | "2. A": path B needs a typed edit instruction (`edit_job`). [full] | applied: src/image_correction/planning_dispatch.py | 1049 |
+| 1059 | 2026-12-22 | "1. A": path B may deliver a `native_only` raw image, unverified. [full] | applied: docs/editors.md | 1049 |
+| 1058 | 2026-12-22 | "B": path B also sends a safety-blocked audit job, once. [full] | applied: src/image_correction/planning_dispatch.py | 1049 |
+| 1057 | 2026-12-22 | Codex guard checks only the fields it reads; rules stay strict; no version pin. [full] | applied: tools/agent-workflow/hooks/codex_guard.py | 1056 |
+| 1056 | 2026-12-22 | Q125 A: adapt Codex hook to 0.179; then no further go. [full] | applied: tools/agent-workflow/hooks/codex_guard.py | 1043 |
 | 1055 | 2026-12-22 | User: Codex image generation may test any doubted edit/reference case the pipeline supports; the deployed local model is as strong, so "cần mọi thứ đưa vào model chuẩn": judge the pipeline by its inputs to the model. | applied: pending | 1047 |
 | 1054 | 2026-12-22 | User: reference-style editing (source image, optional mask picture as an extra image, text) is the main edit route; native-mask inpainting stays as a selectable backup for pure inpainting models, not deleted. [full] | applied: pending | 1052, 1053 |
 | 1053 | 2026-12-22 | Q124 A: without a plan every user reference goes to the editor as-is, once, inside the mask or grant; stop if the editor cannot take them. Mask-as-image: source = image 1, mask picture = image 2, prompt "In the black region in the image 2 change to kimono to the same region in the image 1". [full] | applied: pending | 1052 |

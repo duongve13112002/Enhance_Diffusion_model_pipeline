@@ -78,6 +78,11 @@ from image_correction.planner_attribution import (
     EditProviderFailure,
     attribute_ledger,
 )
+from image_correction.planning_dispatch import (
+    GENERATION_EDIT_SCOPE_KEY,
+    IN_PROCESS_JOB_ID,
+    generation_scope,
+)
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_SHA256
 from image_correction.requirement_ledger import (
@@ -119,12 +124,6 @@ from image_correction.user_supplied_references import (
 )
 
 _LOGGER = logging.getLogger(__name__)
-
-# Protocol-bound: the reserved job-id namespace of in-process generate-then-correct jobs
-# (``<generation job id>-correction``). The HTTP submit refuses it; a job in it is planned
-# only from the prior ledger and frozen bundle held in memory, so after a restart it fails
-# closed instead of planning or retrieving again.
-IN_PROCESS_JOB_ID = re.compile(r"^gen-[0-9a-f]{24}-correction$")
 
 
 class CorrectionJobsApiModel(BaseModel):
@@ -464,6 +463,8 @@ class DurableCorrectionDispatcher:
             raise ValueError("correction job id is reserved for in-process submissions")
         if EDIT_REFERENCE_PLAN_SHA256 in (envelope.request.upstream_metadata or {}):
             raise ValueError("edit reference plans are supplied by in-process submissions")
+        if GENERATION_EDIT_SCOPE_KEY in (envelope.request.upstream_metadata or {}):
+            raise ValueError("a generation edit scope is supplied by in-process submissions")
         return await self._submit(envelope, source, actor_id, None, user_mask)
 
     async def submit_in_process(
@@ -503,6 +504,11 @@ class DurableCorrectionDispatcher:
             plan is not None and plan.source_sha256 != request.source_sha256
         ):
             raise ValueError("in-process edit reference plan does not match")
+        if GENERATION_EDIT_SCOPE_KEY in metadata and (
+            request.edit_job is None or generation_scope(request.request_id, metadata) is None
+        ):
+            # The user's scope belongs to a typed edit of the generation job this request names.
+            raise ValueError("in-process edit scope is not admissible")
         try:
             declared = declared_user_references(request.upstream_metadata)
         except UserReferenceError:
