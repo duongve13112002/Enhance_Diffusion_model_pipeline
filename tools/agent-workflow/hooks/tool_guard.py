@@ -314,8 +314,11 @@ class Context:
         args: argparse.Namespace,
         root: Path,
         deny: Any = None,
+        file_tools: bool = True,
     ) -> None:
         self.cfg, self.args, self.root = cfg, args, root
+        # False for a worker without Read, Grep and Glob (Codex): advice then names the shell. Wording only.
+        self.file_tools = file_tools
         # deny_paths.DenyPolicy when the deny-path admission is on (interactive workers), else None.
         self.deny = deny
         self.tool = str(event.get("tool_name"))
@@ -1179,6 +1182,12 @@ def check_pytest(ctx: Context) -> list[str]:
 def check_read(ctx: Context) -> list[str]:
     notes: list[str] = []
     walked = ctx.walk()
+    read, search, find = "use the Read tool", "use the Grep tool", "use the Glob tool"
+    part = read + " (offset/limit) or Grep"
+    if not ctx.file_tools:
+        read = part = "the shell is your file reader, so read only the lines you need"
+        search = "keep the path and the pattern narrow"
+        find = "list the smallest folder that answers the question"
     for cmd in walked.cmds:
         if cmd.head is None:
             continue
@@ -1194,16 +1203,14 @@ def check_read(ctx: Context) -> list[str]:
             if not cmd.piped_out or all(
                 r in READ_FILTERS or r.startswith("format-") for r in cmd.readers
             ):
-                notes.append(
-                    f"`{name} {files[0]}` displays a file: use the Read tool (offset/limit) or Grep"
-                )
+                notes.append(f"`{name} {files[0]}` displays a file: {part}")
         elif name in ("select-string", "sls") and not cmd.piped_in:
-            notes.append("Select-String over files: use the Grep tool")
+            notes.append(f"Select-String over files: {search}")
         elif name in LISTING_HEADS and _recursive(name, args, cmd.shell):
-            notes.append(f"`{name}` recursive listing: use the Glob tool")
+            notes.append(f"`{name}` recursive listing: {find}")
     for _raw, masked, shell in walked.texts:
         if shell == "ps" and DOTNET_READ.search(masked) and not DOTNET_READ_CAPTURED.search(masked):
-            notes.append("[IO.File]::ReadAll* displays a file: use the Read tool")
+            notes.append(f"[IO.File]::ReadAll* displays a file: {read}")
             break
     return [f"[read-router] {n}" for n in dict.fromkeys(notes)]
 

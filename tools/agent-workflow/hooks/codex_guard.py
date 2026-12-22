@@ -10,11 +10,19 @@ import json
 import re
 import sys
 import time
+import traceback
 import unicodedata
 from pathlib import Path, PureWindowsPath
+from types import CodeType, FunctionType
 from typing import Any, BinaryIO
 
 PATH_METACHARACTERS = frozenset('<>"|?*$%`')
+# Parser limits of one refusal log line: which names may appear, how many, and the message length.
+LOG_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+MAX_LOG_NAMES = 32
+MAX_LOG_MESSAGE = 400
+# Three words in a row: a phrase, never a program or path name that a command could share with a guard table.
+LOG_PHRASE = re.compile(r"\S+ \S+ \S+")
 
 
 class AdmissionRefusalError(ValueError):
@@ -335,6 +343,7 @@ def check_tool(event: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
             argparse.Namespace(git_mode="worker", worktree=None),
             root,
             deny=deny_policy(policy, cwd),
+            file_tools=False,
         )
         warnings: list[str] = []
         for section, check, _trigger in tg.checks(ctx):
@@ -642,6 +651,94 @@ def run(
     return {}
 
 
+def source_texts(host: Any) -> set[str]:
+    """Every string constant in the functions of the loaded guard modules: text that no worker can have supplied."""
+    trusted = {Path(name).name for name in host.TRUST_FILES}
+    pending: list[CodeType] = []
+    for module in list(sys.modules.values()):
+        members = getattr(module, "__dict__", {})
+        if Path(str(members.get("__file__"))).name not in trusted:
+            continue
+        for value in list(members.values()):
+            owned = vars(value).values() if isinstance(value, type) else (value,)
+            pending += [item.__code__ for item in owned if isinstance(item, FunctionType)]
+    found = {TOOL_NOT_ALLOWED}
+    while pending:
+        for constant in pending.pop().co_consts:
+            if isinstance(constant, CodeType):
+                pending.append(constant)
+            elif isinstance(constant, str):
+                found.add(constant)
+    return found
+
+
+def fixed_message(exc: BaseException, host: Any) -> str:
+    """The guard's own words in an exception text. Shell rules put paths and command words into their reasons, so a
+    text that is not itself a source constant is reduced to the source phrases it contains."""
+    message, texts = str(exc), source_texts(host)
+    if message in texts:
+        return message[:MAX_LOG_MESSAGE]
+    parts = [t for t in texts if t in message and LOG_PHRASE.search(t)]
+    parts = [t for t in parts if not any(t != other and t in other for other in parts)]
+    phrases = [t.strip(" `;:,") for t in sorted(parts, key=message.index)]
+    return " | ".join(phrases)[:MAX_LOG_MESSAGE]
+
+
+def logged_names(value: object) -> list[str] | None:
+    """Key names only; a name that is not a plain identifier could carry a path or command text."""
+    if not isinstance(value, dict):
+        return None
+    return sorted({k if LOG_NAME.fullmatch(k) else "<other>" for k in value})[:MAX_LOG_NAMES]
+
+
+def refusal_record(exc: BaseException, event: object, host: Any) -> dict[str, Any]:
+    """What refused, without any event value except the tool name."""
+    # ``admit`` hides the check behind one fixed text; its cause is the check.
+    if isinstance(exc, AdmissionRefusalError) and exc.__cause__ is not None:
+        exc = exc.__cause__
+    trusted = {Path(name).name for name in host.TRUST_FILES}
+    site = None
+    for frame, line in traceback.walk_tb(exc.__traceback__):
+        source = Path(frame.f_code.co_filename)
+        if source.name in trusted:
+            site = f"{source.stem}.{frame.f_code.co_name}:{line}"
+    fields = event if isinstance(event, dict) else {}
+    tool = fields.get("tool_name")
+    return {
+        "type": "refusal",
+        "event": "PreToolUse",
+        "tool": tool if isinstance(tool, str) and LOG_NAME.fullmatch(tool) else None,
+        "error": type(exc).__name__,
+        "cause": type(exc.__cause__).__name__ if exc.__cause__ is not None else None,
+        "site": site,
+        "message": fixed_message(exc, host),
+        "event_keys": logged_names(event),
+        "input_keys": logged_names(fields.get("tool_input")),
+    }
+
+
+def log_refusal(
+    args: argparse.Namespace, exc: BaseException, event: object, started: float
+) -> None:
+    """Best effort, for the host only. The caller has already decided to deny; nothing here can change that."""
+    try:
+        path, policy = load_policy(args, check_digest=False)
+        import codex_hooks as host
+
+        now = time.monotonic()
+        # Codex kills a hook at the configured timeout and then has no reply to obey, so waiting for the log lock
+        # may use only a quarter of the time that is left.
+        left = started + policy["options"]["timeout_seconds"] - now
+        host.append_receipt(
+            path.parent / (policy["launch_id"] + ".jsonl"),
+            refusal_record(exc, event, host),
+            deadline=now + left / 4,
+        )
+    except BaseException:
+        # Silent on purpose: stderr could reach the worker, whose reply stays the fixed text.
+        return
+
+
 def failure_reply(
     argv: list[str], exc: BaseException, event: Any = None, *, started: float | None = None
 ) -> tuple[dict[str, Any], int]:
@@ -657,6 +754,7 @@ def failure_reply(
             reason = TOOL_NOT_ALLOWED
         elif isinstance(exc, AdmissionRefusalError):
             reason = TOOL_INPUT_REFUSED
+        log_refusal(args, exc, event, started)
         return deny(reason), 0
     try:
         # Definitions may have changed, causing the original failure. The policy

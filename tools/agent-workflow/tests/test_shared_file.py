@@ -431,6 +431,8 @@ def test_bad_receipt_refuses_before_custody(
         "memory_hooks.json",
         "hooks/agent_names.py",
         "hooks/nested_agent.py",
+        "hooks/deny_options.py",
+        "spawn_flags.py",
     ],
 )
 def test_receipt_dependencies_are_bound_to_codex_trust(tmp_path: Path, dependency: str) -> None:

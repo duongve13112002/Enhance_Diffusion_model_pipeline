@@ -37,6 +37,9 @@ def imports(backend: str) -> list[str]:
                 "root": str(TOOLS.parents[1]),
                 "options": runtime["hooks"],
                 "nested_agent": runtime,
+                # As an interactive worker runs, so the deny-path modules load too.
+                "deny_guard": True,
+                "deny": [str(TOOLS.parents[1] / "denied-area")],
             },
         )
     else:

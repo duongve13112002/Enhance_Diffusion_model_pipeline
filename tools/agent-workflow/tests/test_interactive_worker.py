@@ -654,6 +654,27 @@ def started(
     return dict(registry(cfg)["w1"])
 
 
+@pytest.mark.parametrize("backend", ["claude", "codex", "agy"])
+def test_start_gives_the_shell_rule_to_every_codex_worker_only(
+    cfg: dict[str, Any],
+    area: Path,
+    doubles: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+) -> None:
+    prompts: list[str] = []
+    real = iw.turn_argv
+
+    def capture(row: dict[str, Any], prompt: str, *, resume: bool) -> list[str]:
+        prompts.append(prompt)
+        return real(row, prompt, resume=resume)
+
+    monkeypatch.setattr(iw, "turn_argv", capture)
+    started(cfg, area, monkeypatch, backend)
+    assert [iw.codex_shell_rule() in prompt for prompt in prompts] == [backend == "codex"]
+    assert ("Your shell guard" in prompts[0]) is (backend == "codex")
+
+
 def chat_args(message: str = "also check docs", interrupt: bool = False) -> Any:
     return argparse.Namespace(name="w1", message=message, interrupt=interrupt)
 

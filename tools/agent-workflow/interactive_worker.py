@@ -559,16 +559,44 @@ def write_git_context(
     return target
 
 
+def codex_shell_rule(platform: str = sys.platform) -> str:
+    """What codex_guard admits, told before the first command: a refusal shows the worker one fixed text without the
+    reason. No double quotes here: Windows PowerShell breaks them in a native argument."""
+    if platform == "win32":
+        read = "`Get-Content -LiteralPath README.md -TotalCount 40`, `Select-String -LiteralPath README.md -Pattern '^#'`"
+        write = "`Set-Content -LiteralPath '<absolute path>' -Value '<text>'`"
+        never = (
+            "variables (`$x`, `$_`, `$env:X`), `$(...)`, `@(...)`, script blocks `{...}`, file text piped into "
+            "another command, or text piped into `Set-Content`"
+        )
+    else:
+        read = "`head -n 40 README.md`, `grep -n '^#' README.md`"
+        write = "`printf '%s' '<text>' > '<absolute path>'`"
+        never = "variables (`$x`), `$(...)`, or file text piped into another command"
+    return (
+        "Your shell guard refuses a command it cannot read literally (`tool input refused by host policy`). Read "
+        f"files with plain shell commands, you have no other read tool: {read}, `git log -1 --format=%h`. Never use "
+        f"{never}. Write files with the apply_patch tool; if you do not have it, with {write}, single quotes and no "
+        "`$` in the text. "
+    )
+
+
 def brief_prompt(
     brief: Path, cwd: Path, result: Path, backend: str, git_context: Path | None = None
 ) -> str:
     if backend == "agy" and git_context is None:
         raise ValueError("an agy prompt needs its git-context file")
+    writing = (
+        "Use absolute paths for every file you write. " + codex_shell_rule()
+        if backend == "codex"
+        else "Use absolute paths for every file you write, and write files with the file tool or a command that "
+        "names the literal path (never a path held in a shell variable: the guard refuses it). "
+    )
     return (
         f"Read the complete task message at {brief.as_posix()} and do that task. Work in {cwd.as_posix()}. "
         + (AGY_NO_GIT.format(context=git_context.as_posix()) if git_context is not None else "")
-        + "Use absolute paths for every file you write, and write files with the file tool or a command that "
-        "names the literal path (never a path held in a shell variable: the guard refuses it). Keep commands in "
+        + writing
+        + "Keep commands in "
         f"the foreground. Delete scratch folders only with `{delete_command()}`, never with `rm -rf` or "
         f"`Remove-Item -Recurse`. As your very last step write your report to {result.as_posix()}."
     )

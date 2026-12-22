@@ -83,6 +83,7 @@ EVENTS = {
     "PostModelRequest": "post_model_request",
     "PostToolUse": "post_tool_use",
 }
+NO_RECEIPT = "no hook receipt: the host hooks did not run in this turn"
 MODEL_REQUEST_KINDS = ("sampling", "foreground_compaction", "background_compaction")
 HOOK_FAILURE_MESSAGES = {
     "PreToolUse": "host hook failed (PreToolUse)",
@@ -109,6 +110,7 @@ TRUST_FILES = (
     "worktree_acl.py",
     "native_authority.py",
     "owned_process_tree.py",
+    "spawn_flags.py",
     "codex_hooks.py",
     "shared_file.py",
     "memory_hooks_config.py",
@@ -123,6 +125,7 @@ TRUST_FILES = (
     "hooks/nested_agent.py",
     "hooks/tool_health.py",
     "hooks/deny_paths.py",
+    "hooks/deny_options.py",
     "hooks/ctx_nudge.py",
 )
 
@@ -432,7 +435,8 @@ def _receipt_records(receipt: Path, thread: str | None) -> Iterator[dict[str, An
     try:
         fd = shared_file.open_file(receipt, os.O_RDONLY)
     except FileNotFoundError:
-        raise ValueError("no hook receipt: the host hooks did not run in this turn") from None
+        raise ValueError(NO_RECEIPT) from None
+    refused = receipts = 0
     with os.fdopen(fd, "rb") as stream:
         for index, line in enumerate(stream):
             try:
@@ -444,6 +448,11 @@ def _receipt_records(receipt: Path, thread: str | None) -> Iterator[dict[str, An
             if not isinstance(item, dict) or "agent_id" in item or "agent_type" in item:
                 raise ValueError("invalid host hook receipt")
             category = item.get("type")
+            if category == "refusal":
+                # A note for the host about a denied call, which is an ordinary outcome: the receipts stay valid.
+                refused += 1
+                continue
+            receipts += 1
             if category == "hook_failure":
                 event = item.get("event")
                 reason = (
@@ -467,6 +476,9 @@ def _receipt_records(receipt: Path, thread: str | None) -> Iterator[dict[str, An
             elif category not in ("image_expected", "image"):
                 raise ValueError("invalid host hook receipt type")
             yield item
+    if refused and not receipts:
+        # Before refusals were logged, such a turn left no file. It still lacks the evidence a turn needs.
+        raise ValueError(NO_RECEIPT)
 
 
 def read_receipts(
