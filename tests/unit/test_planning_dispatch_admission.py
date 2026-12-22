@@ -69,6 +69,7 @@ def unplanned_facts(**changes: Any) -> pd.UnplannedFacts:
         open_questions_without_edits=False,
         request_readable=True,
         generation_leg=False,
+        typed_edit_instruction=True,
         semantic_preservation=True,
         carries_references=False,
         placement_job=False,
@@ -412,6 +413,9 @@ def test_path_b_takes_every_provider_failure_code() -> None:
         ),
         (unplanned_facts, {"generation_leg": True}, pd.REFUSED_GENERATION_LEG),
         (global_facts, {"generation_leg": True}, pd.REFUSED_GENERATION_LEG),
+        # Decision 1060: a prompt that describes a picture is not an edit instruction.
+        (unplanned_facts, {"typed_edit_instruction": False}, pd.REFUSED_NOT_EDIT_JOB),
+        (global_facts, {"typed_edit_instruction": False}, pd.REFUSED_NOT_EDIT_JOB),
         (unplanned_facts, {"route_mask_free": True}, pd.REFUSED_MASK_UNSUPPORTED),
         (global_facts, {"route_global_eligible": False}, pd.REFUSED_GLOBAL_UNSUPPORTED),
         # Cloud: boundary without permission, or without one editor call left.
@@ -547,6 +551,7 @@ def test_path_b_flipped_facts_never_widen_admission(flips: set[str], factory: An
         assert not facts.cancel_requested and not facts.deadline_expired
         assert facts.request_readable and facts.semantic_preservation
         assert not facts.generation_leg and facts.route_single_dispatch
+        assert facts.typed_edit_instruction
         assert not (facts.carries_references or facts.placement_job or facts.text_expectation)
         assert facts.change_kinds_proven and facts.route_found and facts.prompt_fits
         assert not (facts.route_cloud_boundary and not facts.allow_cloud)

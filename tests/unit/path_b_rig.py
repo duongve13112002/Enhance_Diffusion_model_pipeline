@@ -268,7 +268,7 @@ class Rig:
         policy: dict[str, Any] | None = None,
         **changes: Any,
     ) -> DurableCorrectionJob:
-        """Submit one request through the runtime and move it to PLANNING."""
+        """Submit one typed edit request and move it to PLANNING (``edit_job=None``: untyped)."""
 
         base = request(source)
         with Image.open(io.BytesIO(source)) as opened:
@@ -279,6 +279,7 @@ class Rig:
                     "request_id": job_id,
                     "output_dir": f"runs/{job_id}",
                     "original_prompt": PROMPT,
+                    "edit_job": "edit-v1",
                     "source_size": ImageSize(width=width, height=height),
                     "policy": base.policy.model_copy(update=policy or {}),
                     **changes,

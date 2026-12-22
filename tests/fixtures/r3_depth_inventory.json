@@ -210,7 +210,7 @@
   },
   {
     "file": "automatic_review.py",
-    "function": "read_ranking",
+    "function": "_bound_report",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)",

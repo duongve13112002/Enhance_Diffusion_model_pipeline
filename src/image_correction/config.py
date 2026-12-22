@@ -9320,8 +9320,8 @@ class CorrectionPlanningDispatchSettings(FrozenConfigModel):
     """Whether an automatic edit stopped in planning may reach the editor once (decision 1048).
 
     ``after_open_questions`` (path A): a trusted plan stopped only by the audit's open questions
-    is sent as planned. ``unplanned_with_user_scope`` (path B): a job with no usable plan is sent
-    once, scoped by the user's mask or a request-level global grant. Either result is labelled
+    is sent as planned. ``unplanned_with_user_scope`` (path B): an ``edit-v1`` job with no usable
+    plan is sent once, scoped by the user's mask or a request-level global grant. Either result is
     unverified (gate G40), never passed. Both are deployment choices: every tracked profile that
     declares ``best_effort_edit`` declares them, there is no source default, and a missing or
     non-boolean value is refused. ``true`` needs ``correction.review.mode: automatic``

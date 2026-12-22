@@ -7,8 +7,9 @@ unverified (gate G40), on one of two paths, each behind its own profile key:
   is ``audit_plan_open_questions`` with observed violated rows (branch (a) of the reconciliation),
   an edit set equal to the violated set and at least one planned edit.
 - Path B (``correction.planning_dispatch.unplanned_with_user_scope``): no usable plan; the job
-  carries exactly one user scope (a reverified user mask, or a request-level global grant) and is
-  sent once as an ``UnplannedEditDispatch`` built from the user's own instruction.
+  is a typed edit job (``edit-v1``, decision 1060) with exactly one user scope (a reverified user
+  mask, or a request-level global grant) and is sent once as an ``UnplannedEditDispatch`` built
+  from the user's own edit instruction.
 
 This module holds only pure decisions and records. Every predicate is a function of typed facts
 and closed reason codes and returns exactly one closed code: the admitted dispatch reason or the
@@ -172,6 +173,8 @@ REFUSED_PROMPT_UNFIT: Final = "planning_dispatch_prompt_unfit"
 # profile and so are not the user's; and a stored record that does not re-verify before a send.
 REFUSED_GENERATION_LEG: Final = "planning_dispatch_generation_leg"
 REFUSED_RECORD_INVALID: Final = "planning_dispatch_record_invalid"
+# Decision 1060: the prompt of a job not typed ``edit-v1`` describes a picture, not an edit.
+REFUSED_NOT_EDIT_JOB: Final = "planning_dispatch_not_edit_job"
 # Path A (T2): the job request digest the gate was given differs from the stored job's, or none
 # was given; the gate's automatic-reference stage is on (its synthesis would re-plan the derived
 # plan and re-bind the audit receipt, which a dispatch never does); the route cannot cap its
@@ -215,6 +218,7 @@ UNPLANNED_REFUSALS: Final[frozenset[str]] = frozenset(
         REFUSED_TRIGGER,
         REFUSED_REQUEST_UNREADABLE,
         REFUSED_GENERATION_LEG,
+        REFUSED_NOT_EDIT_JOB,
         REFUSED_NOT_SEMANTIC,
         REFUSED_REFERENCES_NEED_PLAN,
         REFUSED_PLACEMENT,
@@ -320,6 +324,8 @@ class UnplannedFacts:
     # The job comes from the generate-then-correct leg: its grants are the profile's, not the
     # user's, so no scope it carries is a user scope.
     generation_leg: bool
+    # The request is typed ``edit-v1``, so its original prompt is an edit instruction.
+    typed_edit_instruction: bool
     semantic_preservation: bool
     # Explicit reference ids, a reference bundle or user references.
     carries_references: bool
@@ -555,7 +561,8 @@ def unplanned_change_kinds_proven(
 
 
 def admit_unplanned(facts: UnplannedFacts) -> DispatchDecision:
-    """Path B admission: one user scope, no references, a proven change kind, one eligible route."""
+    """Path B admission: a typed edit, one user scope, no references, a proven change kind, one
+    eligible route."""
 
     if not isinstance(facts, UnplannedFacts) or not _typed(facts):
         return DispatchDecision(REFUSED_FACT_MISSING)
@@ -575,6 +582,8 @@ def admit_unplanned(facts: UnplannedFacts) -> DispatchDecision:
         return DispatchDecision(REFUSED_REQUEST_UNREADABLE)
     if facts.generation_leg:
         return DispatchDecision(REFUSED_GENERATION_LEG)
+    if not facts.typed_edit_instruction:
+        return DispatchDecision(REFUSED_NOT_EDIT_JOB)
     if not facts.semantic_preservation:
         return DispatchDecision(REFUSED_NOT_SEMANTIC)
     if facts.carries_references:

@@ -528,8 +528,8 @@ def _frozen_flags(
     )
 
 
-def read_ranking(store: CorrectionJobStore, record: CandidateAttemptRecord) -> CandidateRanking:
-    """Derive ranking inputs from the hash-bound stored report; raises on any mismatch."""
+def _bound_report(store: CorrectionJobStore, record: CandidateAttemptRecord) -> dict[str, Any]:
+    """The attempt's hash-bound stored report; raises on any mismatch."""
     report = store.read_artifact(record.result_artifact_id)
     if (
         len(report) > _MAX_REPORT_BYTES
@@ -542,6 +542,23 @@ def read_ranking(store: CorrectionJobStore, record: CandidateAttemptRecord) -> C
         raise AutomaticReviewError("candidate report is not parseable") from error
     if not isinstance(summary, dict) or summary.get("job_id") != record.job_id:
         raise AutomaticReviewError("candidate report identity mismatch")
+    return summary
+
+
+def _measured_drift(summary: dict[str, Any]) -> float | None:
+    """The outside-support change ratio the technical verifier measured, or None."""
+    metrics = _as_dict(_as_dict(summary.get("technical_report")).get("pixel_metrics"))
+    value = metrics.get("outside_support_change_ratio")
+    return (
+        float(value)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        else None
+    )
+
+
+def read_ranking(store: CorrectionJobStore, record: CandidateAttemptRecord) -> CandidateRanking:
+    """Derive ranking inputs from the hash-bound stored report; raises on any mismatch."""
+    summary = _bound_report(store, record)
     visual = _as_dict(summary.get("visual_report"))
     payload = _as_dict(visual.get("payload"))
     checks = [item for item in payload.get("checks", ()) if isinstance(item, dict)]
@@ -555,16 +572,6 @@ def read_ranking(store: CorrectionJobStore, record: CandidateAttemptRecord) -> C
     mandatory_checks = [
         item for item in applicable if item.get("requirement_id") in mandatory_requirements
     ]
-    technical = _as_dict(summary.get("technical_report"))
-    metrics = _as_dict(technical.get("pixel_metrics"))
-    drift_value = metrics.get("outside_support_change_ratio")
-    drift = (
-        float(drift_value)
-        if isinstance(drift_value, (int, float))
-        and not isinstance(drift_value, bool)
-        and math.isfinite(drift_value)
-        else None
-    )
     violated = _ids(applicable, "violated")
     failed_preservation = _ids(preservation, "failed")
     return CandidateRanking(
@@ -588,7 +595,7 @@ def read_ranking(store: CorrectionJobStore, record: CandidateAttemptRecord) -> C
         preservation_unverifiable=sum(
             item.get("status") == "unverifiable" for item in preservation
         ),
-        outside_support_change_ratio=drift,
+        outside_support_change_ratio=_measured_drift(summary),
         candidate_sha256=_delivered_hash(summary),
         result_artifact_id=record.result_artifact_id,
         result_sha256=record.result_sha256,
@@ -1067,6 +1074,8 @@ def _settle_once(
         # Every record of a delivery names the bytes the store serves, never the verified
         # composite of an attempt whose raw candidate is the one delivered.
         delivered = _delivery_evidence(store, job_id, deliver_ordinal, best)
+        if delivered is not None and unplanned_ordinal is not None:
+            delivered = _with_measured_drift(store, job_id, delivered)
     partial: dict[str, object] | None = None
     if delivered is not None and partial_result_requested(store, job_id):
         partial = partial_result_record(delivered, reasons)
@@ -1164,6 +1173,27 @@ def _delivery_evidence(
     if deliverable is None:
         return ranking
     return _bound_to_served(ranking, record, deliverable.sha256)
+
+
+def _with_measured_drift(
+    store: CorrectionJobStore, job_id: str, delivered: CandidateRanking
+) -> CandidateRanking:
+    """Path B (decision 1060): name the measured change outside the scope in the disposition.
+
+    A diagnostic only: the job is already settled, and the attempt is never ranked. The ratio is
+    copied only from the hash-bound report that describes the served bytes; otherwise the
+    evidence stays as it is, unmeasured.
+    """
+    record = _attempt_record(store, job_id, delivered.ordinal)
+    if record is None or delivered.candidate_sha256 is None:
+        return delivered
+    try:
+        summary = _bound_report(store, record)
+    except (AutomaticReviewError, CorrectionJobStoreError, OSError, ValueError, TypeError):
+        return delivered
+    if _delivered_hash(summary) != delivered.candidate_sha256:
+        return delivered
+    return replace(delivered, outside_support_change_ratio=_measured_drift(summary))
 
 
 def _bound_to_served(

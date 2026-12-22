@@ -3395,6 +3395,7 @@ class CandidateCoordinator:
                     or request is None
                     or _GENERATION_JOB_METADATA_KEY in request.upstream_metadata
                 ),
+                typed_edit_instruction=request is not None and request.edit_instruction,
                 semantic_preservation=(
                     policy is not None
                     and policy.preservation_mode == "semantic"
@@ -4458,7 +4459,8 @@ def read_unplanned_record(
     Read afresh on every call: the coordinator calls it before the run, the route at its start and
     again right before sending. The stored request, source and mask must still hash to the job's
     own request digest, and the descriptor rebuilt from them must equal the recorded one, so a
-    swapped, added, altered or unreadable input, or a second record, refuses.
+    swapped, added, altered or unreadable input, or a second record, refuses. So does a request
+    that is not a typed edit job (decision 1060), whichever build queued it.
     """
 
     found: dict[CorrectionArtifactKind, list[bytes]] = {}
@@ -4490,6 +4492,8 @@ def read_unplanned_record(
             else CorrectionRequest.model_validate(raw)
         )
     except (CorrectionJobStoreError, KeyError, TypeError, ValueError, OSError):
+        return None
+    if not request.edit_instruction:
         return None
     matches = unplanned_record_matches(
         record,
