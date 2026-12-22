@@ -701,6 +701,29 @@ class PlannerAttemptEvidence(LedgerModel):
     provider_refusal_code: ClaudeRefusalCode | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 1050: the local planner's own binding of a refused reply (served model alias and
+    # call identity matched, received bytes re-hashed, configured artifact digest). Omitted while
+    # absent, so stored attempts keep their bytes. It is a local digest, never a third-party proof.
+    local_reply_bound: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    artifact_identity_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_local_reply_binding(self) -> Self:
+        if (self.artifact_identity_sha256 is not None) != self.local_reply_bound:
+            raise ValueError("a local reply binding needs its artifact digest and nothing else")
+        if self.local_reply_bound and (
+            self.provider_id != LOCAL_PLANNER_PROVIDER_ID
+            or self.runtime_revision is None
+            or self.outcome is not PlannerAttemptOutcome.SCHEMA_FAILURE
+            or self.response_sha256 is None
+            or self.schema_error_category != "payload_validation"
+            or self.response_identity_verified
+            or self.qwen_failure_code is not None
+        ):
+            raise ValueError("a local reply binding needs a received local payload refusal")
+        return self
 
     @model_validator(mode="after")
     def validate_detail_evidence(self) -> Self:

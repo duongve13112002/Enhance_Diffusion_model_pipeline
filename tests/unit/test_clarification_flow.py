@@ -279,7 +279,8 @@ def test_the_gate_refuses_an_invalid_limit() -> None:
 def test_no_new_gate_and_no_waiting_state_was_added() -> None:
     """R-070: the question reuses G04 (terminal) and G22 (delivered unverified)."""
 
-    assert sorted(AUTOMATIC_GATES) == [f"G{number:02d}" for number in range(1, 40)]
+    # G40 is decision 1048's planning dispatch, not a clarification gate.
+    assert sorted(AUTOMATIC_GATES) == [f"G{number:02d}" for number in range(1, 41)]
     assert AUTOMATIC_GATES["G04"].outcome is GateOutcome.TERMINAL
     assert AUTOMATIC_GATES["G22"].outcome is GateOutcome.UNVERIFIED_ELSE_TERMINAL
     assert not [state for state in CorrectionJobState if "clarif" in state.value]

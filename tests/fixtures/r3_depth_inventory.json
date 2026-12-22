@@ -381,6 +381,16 @@
   },
   {
     "file": "candidate_coordinator.py",
+    "function": "_planning_dispatch_job",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Decision 1048: stored plan review bundle read behind the store artifact boundary; MAX_STORED_JSON_DEPTH bounds parsing and any unreadable or non-object document fails closed (counted as a planning dispatch)."
+  },
+  {
+    "file": "candidate_coordinator.py",
     "function": "_has_durable_composite_integrity",
     "parser": "loads_bounded",
     "ordinal": 1,

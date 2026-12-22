@@ -116,12 +116,19 @@ from image_correction.generation_media_authority import (
 from image_correction.generation_pipeline import (
     CAP_ENHANCEMENT_TIMEOUT,
     CAP_ENHANCEMENT_UNAVAILABLE,
+    DISPATCH_CAUSE_PAYLOAD_VALIDATION,
+    DISPATCH_CAUSE_PLANNER_FAILED,
+    DISPATCH_PROOF_LOCAL_DIGEST,
+    DISPATCH_PROOF_NONE,
+    DISPATCH_ROUTE_STANDALONE_LOCAL,
+    LOCAL_PLANNER_PAYLOAD_REJECTED,
     PLANNER_UNAVAILABLE,
     GeneratedChunk,
     GenerationCorrector,
     GenerationPipelineService,
     GeneratorCallError,
     GeneratorLimits,
+    OriginalPromptAdmittedError,
     PlannerPayloadRejectedError,
     PlanOutcome,
     PromptOutcome,
@@ -135,6 +142,9 @@ from image_correction.generation_planning import (
     GenerationPlanningError,
     authenticated_payload_rejection,
     is_trusted_generation_ledger,
+    local_payload_rejection,
+    local_planner_overrun_admissible,
+    local_planner_unavailable,
     plan_generation_prompt,
     planner_evidence,
 )
@@ -294,6 +304,7 @@ from image_correction.requirement_planner import (
     PlannerProviderError,
     PlannerSourceImageMissingError,
     RequirementPlannerService,
+    configured_local_reply_artifact,
 )
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.route_a_evidence import RouteAPick
@@ -707,6 +718,10 @@ class ProductionGenerationStages:
         # Per-job cloud material (memory only, dropped in ``release``): the frozen rights of the
         # retrieved records and the references staged for the one generator call.
         self._job_lock = threading.Lock()
+        # Decision 1050 A3 (review F1): the jobs whose standalone planner call a cancellation
+        # interrupted while it was in flight (memory only, consumed by the overrun check and
+        # dropped in ``release``). Tracked only while the A3 switch is on.
+        self._planner_calls_in_flight: set[str] = set()
         self._rights: dict[str, Mapping[str, AutoBundleRights]] = {}
         self._cloud_references: dict[str, tuple[GeminiReference, ...]] = {}
         # The local enhancement attempt's timing, kept when the stage deadline cancels it.
@@ -826,6 +841,119 @@ class ProductionGenerationStages:
 
     # --- stages ----------------------------------------------------------------------
 
+    def _admit_original_prompt(self, context: StageContext, ledger: RequirementLedger) -> None:
+        """Raise the admission of one original-prompt dispatch when a route's switch is on and its
+        whole allowlist holds (decisions 1040 and 1050); otherwise return and keep today's stop.
+
+        The routes are disjoint: 1040 needs a Claude descriptor, A1 and A3 a local one; A1 needs a
+        reply digest on every attempt and A3 none on any.
+        """
+
+        settings = self._settings
+        if not (
+            settings.dispatch_original_on_planner_schema_rejection
+            or settings.dispatch_original_on_local_planner_schema_rejection
+            or settings.dispatch_original_on_planner_unavailable
+        ):
+            return
+        provider = self._planner.primary_provider
+        descriptor = provider.descriptor
+        if descriptor.provider_id != self._planner_settings.planner_provider_id:
+            return
+        submission = context.submission
+        original = original_prompt_envelope(context.job_id, submission.prompt)
+        if settings.dispatch_original_on_planner_schema_rejection and (
+            authenticated_payload_rejection(
+                ledger,
+                original=original,
+                descriptor=descriptor,
+                allow_cloud=submission.allow_cloud and self._cloud_authorized,
+            )
+        ):
+            raise PlannerPayloadRejectedError(_planner_record(ledger))
+        if settings.dispatch_original_on_local_planner_schema_rejection and (
+            local_payload_rejection(
+                ledger,
+                original=original,
+                descriptor=descriptor,
+                artifact_identity_sha256=configured_local_reply_artifact(provider),
+            )
+        ):
+            raise OriginalPromptAdmittedError(
+                _planner_record(ledger),
+                reason=LOCAL_PLANNER_PAYLOAD_REJECTED,
+                dispatch={
+                    "cause": DISPATCH_CAUSE_PAYLOAD_VALIDATION,
+                    "route": DISPATCH_ROUTE_STANDALONE_LOCAL,
+                    "proof": DISPATCH_PROOF_LOCAL_DIGEST,
+                },
+            )
+        if settings.dispatch_original_on_planner_unavailable and (
+            local_planner_unavailable(ledger, original=original, descriptor=descriptor)
+        ):
+            raise OriginalPromptAdmittedError(
+                _planner_record(ledger),
+                reason=PLANNER_UNAVAILABLE,
+                dispatch={
+                    "cause": DISPATCH_CAUSE_PLANNER_FAILED,
+                    "route": DISPATCH_ROUTE_STANDALONE_LOCAL,
+                    "proof": DISPATCH_PROOF_NONE,
+                },
+            )
+
+    def planner_overrun_admits_original(self, job_id: str) -> bool:
+        """Decision 1050 A3: only an overrun that interrupted this job's own planner call.
+
+        A planning-stage overrun anywhere else (the transfer-window check before the planner, a
+        reader or judge after it, a planner that never started) leaves no marker and stays
+        ``planning_timeout`` (review F1). The marker is consumed here.
+        """
+
+        with self._job_lock:
+            interrupted = job_id in self._planner_calls_in_flight
+            self._planner_calls_in_flight.discard(job_id)
+        if (
+            not interrupted
+            or not self._settings.dispatch_original_on_planner_unavailable
+            or self._merged is not None
+        ):
+            return False
+        descriptor = self._planner.primary_provider.descriptor
+        return (
+            descriptor.provider_id == self._planner_settings.planner_provider_id
+            and local_planner_overrun_admissible(descriptor)
+        )
+
+    async def _plan_standalone(self, context: StageContext) -> RequirementLedger:
+        """The standalone planner call, marked in flight for the A3 overrun check.
+
+        The marker is set just before the call and cleared when it returns or raises; only a
+        cancellation (the stage overrun, a job cancel or the job deadline) leaves it set.
+        """
+
+        submission = context.submission
+        track = self._settings.dispatch_original_on_planner_unavailable
+        if track:
+            with self._job_lock:
+                self._planner_calls_in_flight.add(context.job_id)
+        interrupted = False
+        try:
+            return await plan_generation_prompt(
+                self._planner,
+                request_id=context.job_id,
+                original_prompt=submission.prompt,
+                allow_cloud=submission.allow_cloud,
+                escalation_job_id=context.job_id,
+                source_image=context.planning_source,
+            )
+        except asyncio.CancelledError:
+            interrupted = True
+            raise
+        finally:
+            if track and not interrupted:
+                with self._job_lock:
+                    self._planner_calls_in_flight.discard(context.job_id)
+
     async def plan(self, context: StageContext) -> PlanOutcome:
         if self._transfer_window_check is not None:
             try:
@@ -838,14 +966,7 @@ class ProductionGenerationStages:
         merged: MergedGenerationPlan | None = None
         try:
             if self._merged is None:
-                ledger = await plan_generation_prompt(
-                    self._planner,
-                    request_id=context.job_id,
-                    original_prompt=submission.prompt,
-                    allow_cloud=submission.allow_cloud,
-                    escalation_job_id=context.job_id,
-                    source_image=context.planning_source,
-                )
+                ledger = await self._plan_standalone(context)
             else:
                 merged = await self._plan_merged(context)
                 ledger = merged.outcome.ledger
@@ -859,23 +980,8 @@ class ProductionGenerationStages:
             raise StageFailureError(PLANNER_UNAVAILABLE) from None
         except ValueError:
             raise StageFailureError("planner_request_invalid") from None
-        if (
-            merged is None
-            and self._settings.dispatch_original_on_planner_schema_rejection
-            and ledger.planner_attempts
-            and not ledger.requirements
-        ):
-            descriptor = self._planner.primary_provider.descriptor
-            original = original_prompt_envelope(context.job_id, submission.prompt)
-            if descriptor.provider_id == self._planner_settings.planner_provider_id and (
-                authenticated_payload_rejection(
-                    ledger,
-                    original=original,
-                    descriptor=descriptor,
-                    allow_cloud=submission.allow_cloud and self._cloud_authorized,
-                )
-            ):
-                raise PlannerPayloadRejectedError(_planner_record(ledger))
+        if merged is None and ledger.planner_attempts and not ledger.requirements:
+            self._admit_original_prompt(context, ledger)
         # Once, on the final ledger (a planner repair has already settled), before retrieval.
         image_reading = await self._read_image_numbers(context, ledger)
         if merged is None:
@@ -2551,6 +2657,7 @@ class ProductionGenerationStages:
             if self._identity_route is not None:
                 self._identity_route.release(job_id)
             self._concept_records.pop(job_id, None)
+            self._planner_calls_in_flight.discard(job_id)
             if verifier_record is not None:
                 verifier_record.release()
         if self._enhancer is not None:

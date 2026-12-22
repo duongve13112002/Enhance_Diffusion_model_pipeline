@@ -743,6 +743,8 @@ count_verification:
 # pipeline and every generator off until a live qualification.
 generation_pipeline:
   dispatch_original_on_planner_schema_rejection: true
+  dispatch_original_on_local_planner_schema_rejection: false
+  dispatch_original_on_planner_unavailable: false
   enabled: false
   host_class: local
   default_generator: qwen-image-2.1

@@ -129,6 +129,8 @@ async def test_a_stop_without_a_proposal_keeps_the_planner_reason(project_tmp: P
         review_bundle=None,
         reason_codes=(REASON_PROTECTED_OVERLAP,),
         ledger=None,
+        # Decision 1048: the in-process path A refusal (none: the key is off here).
+        dispatch_refusal=None,
     )
     settled = runtime._settle_planning_outcome(job.job_id, outcome)
     assert settled.state is CorrectionJobState.FAILED

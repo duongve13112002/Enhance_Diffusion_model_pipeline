@@ -10,6 +10,20 @@ The job must be plain text with no caller enhancement, source images, required t
 
 The job record's `original_prompt_dispatch` holds the reason and `transport_attempts`. Preparation reserves the one send. An interrupted job cannot resend and leaves the count unknown (`null`). A settled attempt count of zero means local refusal before handoff. One means the SDK observed a handoff, including a possible 429. It does not prove model execution. The owner can inspect the dispatched text within the existing retention window. Persistent text still requires opt-in.
 
+### Local planner rejection and planner unavailable (1050)
+
+Two further required booleans extend the 1040 route to the standalone **local** planner (R-090, R-206, R-260, R-261). Both are `false` in every committed profile. A missing or non-boolean value fails validation. Neither grants cloud access or enables generation. Every 1040 kept stop applies unchanged (supplied image or user reference, caller enhancement, required text check, reference canvas, likeness, more than one dispatch, cloud generator without the grant).
+
+| Key (`generation_pipeline.`) | Admits | Record (`original_prompt_dispatch`) |
+|---|---|---|
+| `dispatch_original_on_local_planner_schema_rejection` | A local planner (managed or external) whose every attempt is a `payload_validation` schema failure with a reply bound to the configured alias, runtime revision and artifact identity | reason `local_planner_payload_rejected`, route `standalone_local`, proof `local_digest` |
+| `dispatch_original_on_planner_unavailable` | A local planner that gave no reply (deadline or provider failure with no reply digest and no Qwen failure code beyond service unavailable), or a planning-stage overrun that interrupted the planner's own call | reason `planner_unavailable`; cause `planner_attempts_failed` with proof `none_no_reply`, or cause `planning_timeout` with proof `none_planner_interrupted` |
+
+- **Proof.** `local_digest` is the project client's digest of the received bytes plus the configured artifact identity. It is not a third-party attestation: in `external` mode the served alias is the endpoint's own claim. `none_*` proofs state that no reply exists to bind.
+- **Stays stopped.** Invalid JSON structure, `RESPONSE_FAILURE`, domain failure, safety block, rate limit, a pre-dispatch refusal, mixed or cloud-first attempt chains, `planner_busy`, a late-window or post-planner overrun (`planning_timeout`), and any failure after a returned reply (a failing lease close included). These end `planner_identity_missing` or `planning_timeout` as before.
+- **Outcome.** `completed_unverified` with retrieval, enhancement, verification and correction skipped; it never passes. The merged route is unchanged: a failed merged reply already sends the plain prompt and ends `ledger_untrusted`.
+- **Known limits.** A work deadline that expires while a reply is normalized records a deadline and is admitted. An overrun while the job waits in the planner service queue carries the in-flight mark and is admitted. The decision-375 continuation (merged `PlannerProviderError`) is not aligned with the 1040 kept stops. VRAM after an admitted overrun is unmeasured. Turning the second key on is a user decision after these are weighed ([notes](../implementation-notes.md)).
+
 ## Gemini dispatch and counted retries
 
 The hosted generator reads cancellation, the shared stop flag and the reference rights horizon again after claiming an attempt in the ledger. A claimed attempt withheld at this gate remains counted. The dispatch receipt and reference lineage reflect SDK invocations, so completed siblings can still be delivered with accurate evidence for R-261 and R-267.

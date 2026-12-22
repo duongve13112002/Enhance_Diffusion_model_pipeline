@@ -354,6 +354,8 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "deliverable_label.py",
     # R3-ALWAYS-IMAGE B3b-2: the plan-less best-effort edit request and its trigger allowlists.
     "best_effort_edit.py",
+    # Decision 1048: the planning-dispatch allowlists and the first-stop record the gate stores.
+    "planning_dispatch.py",
     # R3-ALWAYS-IMAGE B4a/B4b and the concept/merged-VLM modules the import closure reaches.
     "concept_decision.py",
     "concept_mentions.py",

@@ -803,6 +803,12 @@ correction:
   # Declared in every profile; takes effect with R3-ALWAYS-IMAGE B3b-2.
   best_effort_edit:
     enabled: true
+  # Decision 1048: an automatic edit stopped in planning may reach the editor once, unverified
+  # (G40). Path A: a trusted plan stopped only by open questions. Path B: no plan, scoped by the
+  # user's mask or a request-level global grant. Off in every committed profile.
+  planning_dispatch:
+    after_open_questions: false
+    unplanned_with_user_scope: false
   # R-260 (R-070): the planner's optional question; a usable reading continues unverified,
   # none ends failed as request_ambiguous. Declared in every profile.
   clarification:
@@ -1031,6 +1037,8 @@ placement_planning: null
 # pipeline and every generator off until a live qualification.
 generation_pipeline:
   dispatch_original_on_planner_schema_rejection: true
+  dispatch_original_on_local_planner_schema_rejection: false
+  dispatch_original_on_planner_unavailable: false
   enabled: false
   host_class: local
   default_generator: qwen-image-2.1

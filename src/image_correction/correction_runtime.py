@@ -58,6 +58,7 @@ from image_correction.contracts import (
 from image_correction.correction_gate import (
     CorrectionGateInvocation,
     CorrectionReviewBundle,
+    DispatchJobFacts,
     PreEditorOutcome,
     PreEditorStatus,
 )
@@ -89,6 +90,7 @@ from image_correction.named_edit_verification import (
     admit_edit_source,
     bind_edit_source,
 )
+from image_correction.planning_dispatch import REFUSED_REQUEST_UNBOUND
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_pipeline import (
     BoundReferenceContext,
@@ -1323,7 +1325,19 @@ class DurableCorrectionRuntime:
         # B4b: the gate's region re-plan starts an attempt only while this instant is ahead.
         gate_task = asyncio.create_task(
             self._requirements.coordinator.run(
-                replace(invocation, deadline_monotonic=time.monotonic() + timeout_seconds)
+                replace(
+                    invocation,
+                    deadline_monotonic=time.monotonic() + timeout_seconds,
+                    # Decision 1048 path A: the profile key and the stored job facts the gate
+                    # admits an open-question dispatch against.
+                    dispatch_job=DispatchJobFacts(
+                        after_open_questions=(
+                            self._candidates.planning_dispatch_after_open_questions
+                        ),
+                        automatic=job.candidate_review_mode == "automatic",
+                        request_sha256=job.request_sha256,
+                    ),
+                )
             ),
             name=f"correction-planning-gate:{job.job_id}",
         )
@@ -1624,6 +1638,8 @@ class DurableCorrectionRuntime:
                             if code in OPERATION_ISSUE_CODES
                             or code == OPERATION_RETAG_GRANT_REFUSED
                         ),
+                        # Decision 1048: why path A did not take this open-question stop.
+                        *(() if outcome.dispatch_refusal is None else (outcome.dispatch_refusal,)),
                     ),
                 )
             return self._store.transition(
@@ -1638,6 +1654,27 @@ class DurableCorrectionRuntime:
                 CorrectionJobState.FAILED,
                 expected_etag=current.etag,
                 reason_code="planning_review_bundle_missing",
+            )
+        dispatch = outcome.review_bundle.planning_dispatch
+        if dispatch is not None and (
+            current.candidate_review_mode != "automatic"
+            or dispatch.request_sha256 != current.request_sha256
+        ):
+            # Decision 1048 path A: the gate admitted the dispatch for an automatic job with this
+            # very request; a record minted for another job never reaches the editor.
+            if current.candidate_review_mode == "automatic":
+                return settle_automatic_exit(
+                    self._store,
+                    job_id,
+                    gate_id="G01",
+                    reason_code=REFUSED_REQUEST_UNBOUND,
+                    extra_reasons=dispatch.first_stop_reasons,
+                )
+            return self._store.transition(
+                job_id,
+                CorrectionJobState.NEEDS_REVIEW,
+                expected_etag=current.etag,
+                reason_code=REFUSED_REQUEST_UNBOUND,
             )
         return self._await_plan_review(job_id, outcome.review_bundle)
 

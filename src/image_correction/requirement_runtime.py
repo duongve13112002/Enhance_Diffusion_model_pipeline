@@ -441,6 +441,7 @@ def requirement_audit_runtime_from_settings(
         client_context=planner_client_context,
         request_timeout_seconds=vision.request_timeout_seconds,
         cleanup_reserve_seconds=cleanup_reserve_seconds,
+        local_reply_artifact_sha256=qwen_artifact_identity(resolved, backend_role=planner_override),
     )
     named_edit = getattr(settings, "named_edit_verification", None) is not None
     ledger = None if named_edit else gemini_call_ledger_from_runtime(resolved)
@@ -1787,6 +1788,37 @@ def _qwen_descriptor(
         # the client's dispatch (R3 S3) and agree with it on the served model.
         endpoint=vision.endpoints[0].url,
         credential_ref="qwen-service-key",
+    )
+
+
+def qwen_artifact_identity(
+    resolved: ResolvedRuntimeSettings, *, backend_role: str | None = None
+) -> str:
+    """Decision 1050: digest of the planner role's configured artifact and runtime identity.
+
+    The same descriptor lookup as :func:`_qwen_descriptor`. It binds a refused local reply to the
+    configured repository, revision, file hashes and runtime; it is a configuration claim, not a
+    proof that the serving process loaded these files.
+    """
+
+    from image_correction.vlm_selection import backend_descriptor, identity_digest, role_settings
+
+    resolved = role_settings(resolved, "planner", backend_role=backend_role)
+    selected = resolved.settings.vlm
+    assert selected is not None
+    descriptor = (
+        selected.descriptor("planner")
+        if backend_role is None
+        else backend_descriptor(resolved.settings, "planner", backend_role)
+    )
+    return identity_digest(
+        {
+            "artifact_repository": descriptor.artifact_repository,
+            "artifact_revision": descriptor.artifact_revision,
+            "artifact_hashes": descriptor.artifact_hashes,
+            "runtime": descriptor.runtime,
+            "runtime_revision": descriptor.runtime_revision,
+        }
     )
 
 

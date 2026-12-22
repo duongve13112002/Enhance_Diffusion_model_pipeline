@@ -13,8 +13,8 @@ Commands run from the canonical checkout (the scripts derive the project root fr
 | Task | Implementer | Effort (changeable per `send`) |
 |---|---|---|
 | Easy, medium; scouts, checkers | Haiku 5.5 (never reviews) | `low`, `medium` |
-| Moderately hard | Sonnet 5.5 | `medium`, `high` |
-| Hard or high-risk | Opus 5.5 | `high`, `xhigh` |
+| Moderately hard | Sonnet 5.6 | `medium`, `high` |
+| Hard or high-risk | Opus 5.6 | `high`, `xhigh` |
 | Opus fails repeatedly | Fable 5.1 (also the PM's advisor) | `xhigh`, `max` |
 
 - A reviewer is never weaker than the implementer and never the same session. A small worker writes an edge-case list before each implementation.

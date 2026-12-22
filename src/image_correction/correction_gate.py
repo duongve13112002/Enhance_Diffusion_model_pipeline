@@ -37,6 +37,8 @@ from image_correction.add_counts import AuditCountAuthority
 from image_correction.audit_plan import (
     AuditPlan,
     EditOperationKind,
+    KnowledgeApplicability,
+    Recommendation,
     RequirementKind,
     RequirementStatus,
 )
@@ -101,6 +103,7 @@ from image_correction.count_reader_failure_capture import (
     FailedCountReaderReply,
 )
 from image_correction.deliverable_label import (
+    REASON_PLANNING_DISPATCH_OPEN_QUESTIONS,
     REASON_REQUEST_AMBIGUOUS,
     REASON_VERIFIER_VIOLATION_UNPLANNED,
 )
@@ -143,6 +146,23 @@ from image_correction.planner_attribution import (
     EditProviderFailure,
     collect_edit_provider_failures,
 )
+from image_correction.planning_dispatch import (
+    KEY_AFTER_OPEN_QUESTIONS,
+    OPEN_QUESTION_TRIGGER,
+    PATH_OPEN_QUESTIONS,
+    REFUSAL_CODES,
+    REFUSED_AUTO_REFERENCES,
+    REFUSED_FACT_MISSING,
+    REFUSED_PLAN_INVALID,
+    STAGE_AUDIT,
+    STAGE_PLANNER,
+    FirstStopStage,
+    OpenQuestionFacts,
+    PlanningDispatchEvidence,
+    PlanningFirstStop,
+    admit_open_questions,
+    derive_open_question_plan,
+)
 from image_correction.prompt_budget import PromptBudgetFinding, PromptCounterSetupError
 from image_correction.prompt_contract import PROMPT_BUDGET_UNSUPPORTED
 from image_correction.reader_judges import ReaderIdentity, bound_reader_request_policy
@@ -184,8 +204,10 @@ from image_correction.requirement_planner import (
     provider_failure_detail,
 )
 from image_correction.requirement_reconciliation import (
+    PLAN_OPEN_QUESTIONS_REASON,
     ObservationReconciliation,
     ReconciliationOutcome,
+    predicate_only_participants,
     reconcile_audit_plan,
 )
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
@@ -290,6 +312,12 @@ class CorrectionReviewBundle(GateModel):
     # omitted, so the bytes are unchanged) while ``language_fields.image_reader`` is off and for a
     # generate-then-correct job, whose generation job read the request.
     image_reading: ImageReadingEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Decision 1048 path A: the dispatch record of a plan derived from an open-question stop.
+    # Part of the bundle bytes (so every authorization binds it) and the mark that the job's one
+    # candidate is never a pass; absent (and omitted, so the bytes are unchanged) otherwise.
+    planning_dispatch: PlanningDispatchEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     # Process-local verification input when ``qwen_live_receipt`` and ``audit_receipt`` stay None
@@ -466,11 +494,43 @@ class PreEditorOutcome(GateModel):
     prompt_preflight: PromptPreflightEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 1048 (trace option 2): the closed codes and the planner-versus-audit stage of a stop,
+    # set by the gate on every stopped outcome; omitted while absent, so older bytes stay.
+    first_stop: PlanningFirstStop | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Decision 1048 path A: the same dispatch record the review bundle carries; omitted while
+    # absent, so older bytes stay.
+    planning_dispatch: PlanningDispatchEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # In process only: why path A did not take an open-question stop (a closed
+    # ``planning_dispatch_*`` code the runtime keeps beside G01); never stored.
+    dispatch_refusal: StrictStr | None = Field(default=None, exclude=True, repr=False)
 
     @model_validator(mode="after")
     def validate_terminal_shape(self) -> PreEditorOutcome:
         if len(self.reason_codes) != len(set(self.reason_codes)):
             raise ValueError("pre-editor reason codes must be unique")
+        dispatch = self.planning_dispatch
+        if dispatch is not None and (
+            self.status is not PreEditorStatus.AWAITING_REVIEW
+            or self.review_bundle is None
+            or self.review_bundle.planning_dispatch != dispatch
+            or self.audit_plan_sha256 != dispatch.dispatch_plan_sha256
+        ):
+            raise ValueError("a planning dispatch record needs its own review bundle")
+        if self.review_bundle is not None and self.review_bundle.planning_dispatch != dispatch:
+            raise ValueError("review bundle planning dispatch differs from the outcome")
+        if self.dispatch_refusal is not None and (
+            self.status is not PreEditorStatus.NEEDS_REVIEW
+            or self.dispatch_refusal not in REFUSAL_CODES
+        ):
+            raise ValueError("a planning dispatch refusal belongs to a stopped outcome")
+        # The record is bound to the outcome's own codes. Only the gate's stop exits set it; which
+        # stored statuses a reader accepts stays that reader's check (e.g. the fork parent).
+        if self.first_stop is not None and self.first_stop.reasons != self.reason_codes:
+            raise ValueError("pre-editor first stop must name the stopped outcome's reasons")
         if (
             self.ledger is not None
             and self.planner_attempts
@@ -618,6 +678,30 @@ class PriorGenerationMaterial:
 
 
 @dataclass(frozen=True, slots=True)
+class DispatchJobFacts:
+    """The stored job facts a planning dispatch (decision 1048) is admitted against.
+
+    Set by the runtime from the durable job it moved to PLANNING and its validated profile:
+    whether path A is on (``correction.planning_dispatch.after_open_questions``), whether the job
+    is frozen ``automatic``, and the job's request digest, which the dispatch record binds.
+    Absent, no dispatch is admitted (fail closed).
+    """
+
+    after_open_questions: bool
+    automatic: bool
+    request_sha256: str
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.after_open_questions) is not bool
+            or type(self.automatic) is not bool
+            or type(self.request_sha256) is not str
+            or re.fullmatch(r"[0-9a-f]{64}", self.request_sha256) is None
+        ):
+            raise TypeError("gate dispatch job facts are invalid")
+
+
+@dataclass(frozen=True, slots=True)
 class CorrectionGateInvocation:
     """Inputs whose prompt and source identities must agree before planning."""
 
@@ -634,8 +718,13 @@ class CorrectionGateInvocation:
     # B4b: the monotonic instant the planning stage must end (set by the runtime from the
     # planning timeout and the job deadline); None means no region re-plan call is bounded here.
     deadline_monotonic: float | None = None
+    # Decision 1048: the stored job facts a planning dispatch needs (set by the runtime); None
+    # admits none.
+    dispatch_job: DispatchJobFacts | None = None
 
     def __post_init__(self) -> None:
+        if self.dispatch_job is not None and not isinstance(self.dispatch_job, DispatchJobFacts):
+            raise TypeError("gate dispatch job facts are invalid")
         if self.deadline_monotonic is not None and (
             isinstance(self.deadline_monotonic, bool)
             or not isinstance(self.deadline_monotonic, (int, float))
@@ -753,7 +842,9 @@ class RequirementAuditCoordinator:
             try:
                 await run_non_abandonable_thread(self._transfer_window_check)
             except StoreTransferWindowError as error:
-                return _blocked(invocation.request.request_id, error.code)
+                return _with_first_stop(
+                    _blocked(invocation.request.request_id, error.code), STAGE_PLANNER
+                )
         trace = _MergedTrace()
         cancellation = threading.Event()
         with (
@@ -774,7 +865,7 @@ class RequirementAuditCoordinator:
             ),
         ):
             try:
-                outcome = await self._run(invocation, trace)
+                outcome = await self._run(invocation, trace, cancelled=cancellation.is_set)
             except asyncio.CancelledError:
                 cancellation.set()
                 raise
@@ -784,8 +875,13 @@ class RequirementAuditCoordinator:
             and outcome.placement_proposal is not None
         ):
             # A child would need its own plan tied to the new review and request.
-            return _blocked(
-                invocation.request.request_id, "edit_reference_plan_mismatch", ledger=outcome.ledger
+            return _with_first_stop(
+                _blocked(
+                    invocation.request.request_id,
+                    "edit_reference_plan_mismatch",
+                    ledger=outcome.ledger,
+                ),
+                trace.first_stop_stage,
             )
         update: dict[str, object] = {}
         if provider_failures:
@@ -823,7 +919,9 @@ class RequirementAuditCoordinator:
             # An outcome with a bundle already carries it (``_review_outcome``); every other exit
             # of a run that asked reader 2 (stopped, no-op, blocked later) records it here.
             update["image_reading"] = trace.image_reading
-        return outcome.model_copy(update=update) if update else outcome
+        return _with_first_stop(
+            outcome.model_copy(update=update) if update else outcome, trace.first_stop_stage
+        )
 
     def _honoured_clarification(
         self, ledger: RequirementLedger, *, carried_out: bool
@@ -1041,7 +1139,11 @@ class RequirementAuditCoordinator:
         )
 
     async def _run(
-        self, invocation: CorrectionGateInvocation, trace: _MergedTrace
+        self,
+        invocation: CorrectionGateInvocation,
+        trace: _MergedTrace,
+        *,
+        cancelled: Callable[[], bool] = lambda: False,
     ) -> PreEditorOutcome:
         merged_plan: MergedEditPlan | None = None
         if invocation.prior is not None:
@@ -1188,6 +1290,8 @@ class RequirementAuditCoordinator:
                 )
             ),
         )
+        # Decision 1048 (trace option 2): every stop from here on came at or after the audit call.
+        trace.first_stop_stage = STAGE_AUDIT
         try:
             execution = await run_non_abandonable_thread(self._auditor.audit, bound_audit)
         except AuditExecutionError as error:
@@ -1260,6 +1364,7 @@ class RequirementAuditCoordinator:
                 ledger=ledger,
                 audit_plan_sha256=plan_sha256,
             )
+        dispatch_evidence: PlanningDispatchEvidence | None = None
         if reconciliation.outcome is ReconciliationOutcome.NO_OP:
             auto = await self._run_auto_references(invocation, ledger, execution, merged_plan)
             if isinstance(auto, PreEditorOutcome):
@@ -1378,17 +1483,47 @@ class RequirementAuditCoordinator:
                 for code in getattr(execution, "review_reason_codes", ())
                 if isinstance(code, str) and _REASON_DETAIL.fullmatch(code)
             )
-            return _blocked(
-                invocation.request.request_id,
-                *tuple(dict.fromkeys((*reconciliation.reason_codes, *placement_codes)))[
-                    :_MAX_REASON_CODES
-                ],
-                ledger=ledger,
-                audit_plan_sha256=plan_sha256,
+            stop_reasons = tuple(dict.fromkeys((*reconciliation.reason_codes, *placement_codes)))[
+                :_MAX_REASON_CODES
+            ]
+            dispatch = self._open_question_dispatch(
+                invocation,
+                bound_audit,
+                ledger,
+                execution,
+                reconciliation,
+                placement_codes=placement_codes,
+                stop_reasons=stop_reasons,
+                cancelled=cancelled,
             )
-        execution, reconciliation, region_replan = await self._replan_regions(
-            invocation, bound_audit, ledger, execution, reconciliation
-        )
+            if not isinstance(dispatch, _AdmittedDispatch):
+                stopped = _blocked(
+                    invocation.request.request_id,
+                    *stop_reasons,
+                    ledger=ledger,
+                    audit_plan_sha256=plan_sha256,
+                )
+                # The refusal is kept in process for the runtime's G01 record only; the stored
+                # outcome bytes are those of the plain stop.
+                return (
+                    stopped
+                    if dispatch is None
+                    else stopped.model_copy(update={"dispatch_refusal": dispatch})
+                )
+            # Decision 1048 path A: the derived EDIT plan continues down the ordinary tail (prompt
+            # budget, rewrite fit, bundle); the dispatch record rides on the bundle.
+            execution = dispatch.execution
+            reconciliation = dispatch.reconciliation
+            dispatch_evidence = dispatch.evidence
+        if dispatch_evidence is None:
+            execution, reconciliation, region_replan = await self._replan_regions(
+                invocation, bound_audit, ledger, execution, reconciliation
+            )
+        else:
+            # A derived plan is never re-planned: a re-plan is a new model plan with its own
+            # receipt, which the dispatch record does not bind. A derived plan outside the user's
+            # mask is answered by the source at support assembly (decision 384).
+            region_replan = None
         # Every outcome from here names the plan that is now in hand (the accepted re-plan, else
         # the first plan) and carries the attempt records, so a refusal of a re-planned plan is
         # never reported against the first plan.
@@ -1459,6 +1594,7 @@ class RequirementAuditCoordinator:
                 region_replan=region_replan,
                 edit_rewrite=None if trace.result is None else trace.result.binding,
                 image_reading=trace.image_reading,
+                planning_dispatch=dispatch_evidence,
             )
         except ValueError as error:
             # A bundle the validators refuse never reaches the editor and never leaves the job
@@ -1805,6 +1941,7 @@ class RequirementAuditCoordinator:
         region_replan: RegionReplanEvidence | None = None,
         edit_rewrite: EditRewriteBinding | None = None,
         image_reading: ImageReadingEvidence | None = None,
+        planning_dispatch: PlanningDispatchEvidence | None = None,
     ) -> PreEditorOutcome:
         plan_sha256 = canonical_plan_sha256(plan)
         bundle = CorrectionReviewBundle(
@@ -1845,6 +1982,7 @@ class RequirementAuditCoordinator:
             edit_reference_plan=(
                 None if invocation.prior is None else invocation.prior.edit_reference_plan
             ),
+            planning_dispatch=planning_dispatch,
         )
         return PreEditorOutcome(
             status=PreEditorStatus.AWAITING_REVIEW,
@@ -1858,6 +1996,129 @@ class RequirementAuditCoordinator:
             auto_reference_payload=auto,
             region_replan=region_replan,
             image_reading=image_reading,
+            planning_dispatch=planning_dispatch,
+        )
+
+    def _open_question_dispatch(
+        self,
+        invocation: CorrectionGateInvocation,
+        bound_audit: AuditInvocation,
+        ledger: RequirementLedger,
+        execution: AuditExecution,
+        reconciliation: ObservationReconciliation,
+        *,
+        placement_codes: tuple[str, ...],
+        stop_reasons: tuple[str, ...],
+        cancelled: Callable[[], bool],
+    ) -> _AdmittedDispatch | str | None:
+        """Decision 1048 path A: the derived EDIT plan of an open-question stop, a refusal code,
+        or ``None`` when the key is off or the stop names no open question (unchanged stop).
+
+        Every fact is read from the state in hand; ``admit_open_questions`` decides (fail
+        closed), then ``derive_open_question_plan`` must re-validate the plan. Nothing here
+        calls a model or the editor.
+        """
+
+        job = invocation.dispatch_job
+        if (
+            job is None
+            or not job.after_open_questions
+            or PLAN_OPEN_QUESTIONS_REASON not in stop_reasons
+        ):
+            return None
+        plan = execution.plan
+        report = reconciliation.report
+        if report is None:
+            # No observation report: the violated rows are an unknown fact.
+            return REFUSED_FACT_MISSING
+        deadline = invocation.deadline_monotonic
+        facts = OpenQuestionFacts(
+            enabled=job.after_open_questions,
+            automatic=job.automatic,
+            # The runtime runs the gate only for a job it moved to PLANNING; its settle re-reads
+            # the stored state before any transition.
+            planning=True,
+            cancel_requested=cancelled(),
+            deadline_expired=deadline is not None and time.monotonic() >= deadline,
+            ledger_trusted=(
+                ledger.status is LedgerStatus.COMPLETE
+                and ledger.coverage_verdict is CoverageVerdict.TRUSTED
+                and ledger.upgraded_from_version is None
+            ),
+            ledger_bound=(
+                _ledger_matches_invocation(ledger, invocation)
+                if invocation.prior is None
+                else _prior_ledger_matches_request(ledger, invocation.request)
+            ),
+            audit_bound=(
+                execution.reconciliation == reconciliation
+                and _comparison_bound(bound_audit, execution)
+            ),
+            reconciliation_edit=reconciliation.outcome is ReconciliationOutcome.EDIT,
+            reason_codes=stop_reasons,
+            violated_ids=frozenset(
+                item.requirement_id
+                for item in report.observations
+                if item.status is RequirementStatus.VIOLATED
+            ),
+            edit_requirement_ids=frozenset(report.edit_requirement_ids),
+            predicate_only_ids=predicate_only_participants(ledger),
+            recommendation_edit=report.recommendation is Recommendation.EDIT,
+            plan_review=plan.recommendation is Recommendation.REVIEW,
+            plan_edit_count=len(plan.edits),
+            retrieval_request_count=len(plan.retrieval_requests),
+            unverifiable_requirement=any(
+                item.status is RequirementStatus.UNVERIFIABLE for item in plan.requirements
+            ),
+            knowledge_unresolved=any(
+                item.applicability is KnowledgeApplicability.UNRESOLVED
+                for item in plan.knowledge_decisions
+            ),
+            placement_proposal=execution.placement_proposal is not None,
+            placement_review_codes=placement_codes,
+        )
+        decision = admit_open_questions(facts)
+        if not decision.admitted:
+            return decision.code
+        if self._auto_references is not None:
+            return REFUSED_AUTO_REFERENCES
+        derived = derive_open_question_plan(
+            plan,
+            ledger,
+            context=bound_audit.validation_context(),
+            reference_comparison=bool(bound_audit.comparison_references),
+        )
+        if derived is None:
+            return REFUSED_PLAN_INVALID
+        derived_plan, derived_reconciliation = derived
+        try:
+            evidence = PlanningDispatchEvidence(
+                path=PATH_OPEN_QUESTIONS,
+                reason=REASON_PLANNING_DISPATCH_OPEN_QUESTIONS,
+                first_stop_reasons=OPEN_QUESTION_TRIGGER,
+                config_key=KEY_AFTER_OPEN_QUESTIONS,
+                config_value=True,
+                request_sha256=job.request_sha256,
+                source_sha256=invocation.request.source_sha256,
+                policy_sha256=policy_sha256(invocation.request.policy),
+                ledger_sha256=ledger.sha256,
+                audit_plan_sha256=canonical_plan_sha256(plan),
+                dispatch_plan_sha256=canonical_plan_sha256(derived_plan),
+                open_question_count=len(plan.open_questions),
+                scope=None,
+                user_mask_sha256=None,
+                route_id=None,
+                capability_id=None,
+                # Written at planning time: no editor call has been made yet.
+                editor_logical_calls=0,
+                transport_attempts=0,
+            )
+        except ValueError:
+            return REFUSED_FACT_MISSING
+        return _AdmittedDispatch(
+            execution=replace(execution, plan=derived_plan, reconciliation=derived_reconciliation),
+            reconciliation=derived_reconciliation,
+            evidence=evidence,
         )
 
     async def _run_auto_stage_call(
@@ -2377,6 +2638,33 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
     # The Qwen receipt binds the audited plan. Without automatic evidence that is the
     # frozen plan; with it, the plan its synthesis record reverses to (T1).
     audited_plan_sha256 = bundle.audit_plan_sha256
+    dispatch = bundle.planning_dispatch
+    if dispatch is not None:
+        # Decision 1048 path A: the bundle plan is the derived EDIT plan; the receipt binds the
+        # model's REVIEW plan, whose digest the record names. Everything the record restates is
+        # bound to the bundle here; the derivation itself (only ``recommendation`` and
+        # ``open_questions`` changed) is proved in process by the gate, because the
+        # open-question text is never stored and the model plan cannot be rebuilt from storage.
+        model_plan_sha256 = dispatch.audit_plan_sha256
+        if (
+            model_plan_sha256 is None
+            or dispatch.path != PATH_OPEN_QUESTIONS
+            or dispatch.ledger_sha256 != bundle.ledger_sha256
+            or dispatch.source_sha256 != bundle.source_sha256
+            or dispatch.policy_sha256 != bundle.policy_sha256
+            or dispatch.dispatch_plan_sha256 != bundle.audit_plan_sha256
+            or model_plan_sha256 == bundle.audit_plan_sha256
+            or bundle.audit_plan.recommendation is not Recommendation.EDIT
+            or bundle.audit_plan.open_questions
+            or grant is not None
+            or bundle.auto_references is not None
+            or bundle.region_replan is not None
+            or bundle.placement_receipt is not None
+        ):
+            raise BundleRefusalError(
+                "planning_dispatch", "review bundle planning dispatch does not match the bundle"
+            )
+        audited_plan_sha256 = model_plan_sha256
     if bundle.auto_references is not None:
         audited_plan_sha256 = _validate_auto_reference_binding(
             bundle.auto_references, bundle.ledger, bundle.audit_plan
@@ -2577,12 +2865,42 @@ def _validate_auto_reference_binding(
 class _MergedTrace:
     """Per-run scratch of the gate: the merged edit rewrite evidence, set once planning is done."""
 
-    __slots__ = ("image_reading", "result", "seconds")
+    __slots__ = ("first_stop_stage", "image_reading", "result", "seconds")
 
     def __init__(self) -> None:
         self.result: MergedEditRewrite | None = None
         self.seconds: float | None = None
         self.image_reading: ImageReadingEvidence | None = None
+        # Where a stop happened: before the audit call, else at or after it (decision 1048).
+        self.first_stop_stage: FirstStopStage = STAGE_PLANNER
+
+
+@dataclass(frozen=True, slots=True)
+class _AdmittedDispatch:
+    """A path A admission: the audit execution carrying the derived plan, and its record."""
+
+    execution: AuditExecution
+    reconciliation: ObservationReconciliation
+    evidence: PlanningDispatchEvidence
+
+
+def _with_first_stop(outcome: PreEditorOutcome, stage: FirstStopStage) -> PreEditorOutcome:
+    """Record why a stopped outcome stopped (decision 1048, trace option 2); others are unchanged.
+
+    The codes are the outcome's own closed reason codes (no model or user text, no open-question
+    text); the record is evidence only and never changes the outcome a job settles with. A
+    placement proposal is a handoff to the placement acceptor, not a stop, so it is not stamped.
+    """
+
+    if (
+        outcome.status is not PreEditorStatus.NEEDS_REVIEW
+        or outcome.placement_proposal is not None
+        or outcome.first_stop is not None
+    ):
+        return outcome
+    return outcome.model_copy(
+        update={"first_stop": PlanningFirstStop(stage=stage, reasons=outcome.reason_codes)}
+    )
 
 
 def _carries_references(invocation: CorrectionGateInvocation, plan: AuditPlan) -> bool:

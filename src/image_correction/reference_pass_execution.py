@@ -83,13 +83,22 @@ def run_reference_passes(
     deadline_monotonic: float,
     cancelled: Callable[[], bool],
     select_transport_source: Callable[[bytes, float], None],
+    single_pass_refusal: str | None = None,
 ) -> CorrectionPipelineResult | None:
     """Return None for the exact single-pass path; never send a partial refused plan.
 
     The region-drop probe (B4a) is an extra SAM run outside every pipeline attempt, so it is
     timed here and its stage joins the returned chain's timings (decision 386).
+
+    ``single_pass_refusal`` (decision 1048, one editor call per planning dispatch): plan the
+    passes and apply every refusal exactly as above, but where the plan would need more than
+    one pass, refuse with this code before any editor call instead of executing the chain.
     """
 
+    if single_pass_refusal is not None and (
+        type(single_pass_refusal) is not str or not single_pass_refusal
+    ):
+        raise TypeError("single-pass refusal code is invalid")
     probe_timings: list[StageTiming] = []
     result = _run_reference_passes(
         composer=composer,
@@ -103,6 +112,7 @@ def run_reference_passes(
         cancelled=cancelled,
         select_transport_source=select_transport_source,
         probe_timings=probe_timings,
+        single_pass_refusal=single_pass_refusal,
     )
     if result is None or not probe_timings:
         return result
@@ -125,6 +135,7 @@ def _run_reference_passes(
     cancelled: Callable[[], bool],
     select_transport_source: Callable[[bytes, float], None],
     probe_timings: list[StageTiming],
+    single_pass_refusal: str | None = None,
 ) -> CorrectionPipelineResult | None:
 
     correction = resolved.settings.correction
@@ -292,9 +303,16 @@ def _run_reference_passes(
             passes = plan_reference_passes(objects, reference_cap=cap, settings=settings.multipass)
         except ReferencePassRefusalError as error:
             return refusal(error.code)
+        if single_pass_refusal is not None:
+            # Decision 1048: a plan that needs a pass chain is never sent as one request.
+            return refusal(single_pass_refusal)
         pass_timeout = settings.multipass.pass_timeout_seconds
     else:
         assert batching is not None
+        if single_pass_refusal is not None:
+            # Decision 1048: more edits than one request may carry (or several coupled
+            # groups) is never sent as one request, and never split into several.
+            return refusal(single_pass_refusal)
         pass_timeout = batching.pass_timeout_seconds
         # R-248: the pass count has no product cap; a chain whose deadline cannot hold one
         # pass and one verification window per pass is refused before any editor call.

@@ -1415,6 +1415,18 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         + "test_auto_bundle_outlives_job.py::"
         + "test_the_margin_is_a_profile_value_that_moves_the_boundary",
     ),
+    # Decision 1048: path A (``after_open_questions``) is read at runtime since T2 (the runtime
+    # hands it to the gate). Path B's key is wired into ``CandidateCoordinatorSettings`` but no
+    # caller acts on it until T3; its only effect is this gate, which refuses ``true`` at load
+    # (review R1). The row moves to a runtime read when T3 lands.
+    *_gates(
+        "config.CorrectionPlanningDispatchSettings",
+        "unplanned_with_user_scope",
+        "config.py|CorrectionPlanningDispatchSettings.refuse_unbuilt_path",
+        _TESTS
+        + "test_planning_dispatch_config.py::"
+        + "test_path_b_true_is_refused_until_it_is_built",
+    ),
     # Decisions 280, 313(d): a Vast-only generator is refused on a host that is not Vast.
     *_gates(
         "generation_registry.GenerationPipelineSettings",

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import math
-from collections.abc import Callable, Mapping
-from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
 from typing import Any, Final
 
 from image_correction.fold_order_check import ORDER_CHECK_STAGE, RenderedOrderCheck
@@ -23,11 +25,13 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.requirement_planner import (
     PlannerImage,
+    PlannerLocalReplyBinding,
     PlannerProviderCompletion,
     PlannerProviderDescriptor,
     PlannerProviderError,
     RenderedPlannerPrompt,
     RequirementPlanningInvocation,
+    is_sha256_hex,
     require_prompt_source_image,
 )
 
@@ -110,7 +114,15 @@ class QwenRequirementPlannerProvider:
         client_context: AsyncQwenClientContext,
         request_timeout_seconds: float,
         cleanup_reserve_seconds: float = 0.0,
+        local_reply_artifact_sha256: str | None = None,
     ) -> None:
+        if local_reply_artifact_sha256 is not None and not is_sha256_hex(
+            local_reply_artifact_sha256
+        ):
+            raise ValueError("Qwen planner artifact digest is invalid")
+        # Decision 1050: the configured artifact digest a refused reply is bound to; None (a
+        # composition without one) never mints a local reply binding.
+        self.local_reply_artifact_sha256 = local_reply_artifact_sha256
         for name, value, allow_zero in (
             ("request timeout", request_timeout_seconds, False),
             ("cleanup reserve", cleanup_reserve_seconds, True),
@@ -156,9 +168,10 @@ class QwenRequirementPlannerProvider:
         # A text-only prompt (generation, or include_source_image false) sends no image and
         # never dereferences the invocation image.
         image = require_prompt_source_image(invocation, prompt)
+        trace = _LeaseTrace()
         try:
             raw = await run_qwen_inline_completion(
-                self._client_context,
+                _reply_tracking_context(self._client_context, trace),
                 system_text=prompt.system_text,
                 user_text=prompt.user_text,
                 response_schema=prompt.response_schema,
@@ -172,8 +185,10 @@ class QwenRequirementPlannerProvider:
         except asyncio.CancelledError:
             raise
         except TimeoutError as error:
+            _refuse_failure_after_reply(trace, error)
             raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED) from error
         except QwenClientError as error:
+            _refuse_failure_after_reply(trace, error)
             response_sha256 = None
             if error.raw_responses:
                 candidate = error.raw_responses[-1]
@@ -184,13 +199,41 @@ class QwenRequirementPlannerProvider:
                 response_sha256=response_sha256,
                 qwen_failure_code=_redacted_failure_code(error.code, outcome),
             ) from error
-        except QwenServiceError:
+        except QwenServiceError as error:
+            _refuse_failure_after_reply(trace, error)
             raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
         return PlannerProviderCompletion(
             provider_id=self.descriptor.provider_id,
             model_id=self.descriptor.model_id,
             content=raw.content,
             sha256=raw.sha256,
+            local_reply=self._local_reply(raw),
+        )
+
+    def _local_reply(self, raw: OwnedRawResponse) -> PlannerLocalReplyBinding | None:
+        """Decision 1050: bind a received reply only when the client proved what it could.
+
+        ``model_identity`` is set by the client only when its configured call identity exists
+        and the served alias matched ``expected_model``; the digest is recomputed here from the
+        received text. Any missing or different piece mints nothing.
+        """
+
+        artifact = self.local_reply_artifact_sha256
+        revision = self.descriptor.runtime_revision
+        if (
+            artifact is None
+            or revision is None
+            or raw.model_identity is None
+            or raw.model_identity != self.descriptor.model_id
+            or hashlib.sha256(raw.content.encode("utf-8")).hexdigest() != raw.sha256
+        ):
+            return None
+        return PlannerLocalReplyBinding(
+            provider_id=self.descriptor.provider_id,
+            model_id=self.descriptor.model_id,
+            runtime_revision=revision,
+            artifact_identity_sha256=artifact,
+            reply_sha256=raw.sha256,
         )
 
     async def check_order(
@@ -238,6 +281,71 @@ class QwenRequirementPlannerProvider:
             content=raw.content,
             sha256=raw.sha256,
         )
+
+
+@dataclass
+class _LeaseTrace:
+    """What the lease body did before the lease closed (one planner call)."""
+
+    # The request returned a reply.
+    returned: bool = False
+    # The exception the body raised, if any (before the lease close could replace it).
+    body_error: BaseException | None = None
+
+
+# Protocol-bound: the client codes raised before any response object exists (the transport
+# ``try`` of qwen_client.py and the provider's own work-deadline mapping). Every other client
+# code may follow a received reply (normalization, evidence write, model or schema checks).
+_PRE_REPLY_CLIENT_CODES: Final = frozenset({"service_unavailable", "deadline_exceeded"})
+
+
+def _reply_tracking_context(
+    client_context: AsyncQwenClientContext, trace: _LeaseTrace
+) -> AsyncQwenClientContext:
+    """The same lease, noting what the body did before the lease closed.
+
+    The code after ``yield`` runs only when the body ended without an exception, that is when
+    ``request_inline_completion`` returned a reply; a failure raised afterwards comes from the
+    lease close (a managed stop, reap or client-close deadline) and follows that reply. A body
+    exception is kept too, because a failing close raised from the lease's ``finally`` replaces
+    it (review G1).
+    """
+
+    @asynccontextmanager
+    async def context(deadline: float, work_deadline: float) -> AsyncIterator[AsyncQwenClient]:
+        async with client_context(deadline, work_deadline) as client:
+            try:
+                yield client
+            except BaseException as error:
+                trace.body_error = error
+                raise
+            trace.returned = True
+
+    return context
+
+
+def _refuse_failure_after_reply(trace: _LeaseTrace, error: BaseException) -> None:
+    """Decision 1050 review F2 and G1: a failure that follows a reply is never recorded as a
+    reply-less deadline or service failure.
+
+    Two forms: the body returned a reply and the lease close failed; or the body raised a client
+    error that may follow a reply (any code outside ``_PRE_REPLY_CLIENT_CODES``) and a failing
+    close replaced it. Either becomes ``OTHER_QWEN_FAILURE``, which the unavailable-planner
+    dispatch refuses; the reply and the body's own label were lost with the failed close.
+    """
+
+    body = trace.body_error
+    replaced_reply_failure = (
+        body is not None
+        and error is not body
+        and isinstance(body, QwenClientError)
+        and body.code not in _PRE_REPLY_CLIENT_CODES
+    )
+    if trace.returned or replaced_reply_failure:
+        raise PlannerProviderError(
+            PlannerAttemptOutcome.PROVIDER_FAILURE,
+            qwen_failure_code=PlannerQwenFailureCode.OTHER_QWEN_FAILURE,
+        ) from error
 
 
 # The client codes that are a response failure; hoisted from the function with the same members.

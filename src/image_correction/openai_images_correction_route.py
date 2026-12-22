@@ -75,6 +75,11 @@ from image_correction.openai_images_editor import (
     compile_images_edit_instruction,
     openai_images_capabilities_from_config,
 )
+from image_correction.planning_dispatch import (
+    MAX_EDITOR_DISPATCHES,
+    REFUSED_SECOND_DISPATCH,
+    REFUSED_SINGLE_DISPATCH_UNSUPPORTED,
+)
 from image_correction.prompt_budget import (
     PromptBudgetCounter,
     PromptBudgetFinding,
@@ -687,9 +692,24 @@ class OpenAIImagesCorrectionRouteExecutor:
             def cancelled() -> bool:
                 return owned.cancelled.is_set() or context.cancel_requested()
 
+            # Decision 1048 (Q5, safety-bound): a planning dispatch attempt sends at most one
+            # editor request; any later call of the attempt is refused before transport.
+            single_dispatch = context.single_editor_dispatch
+            editor_calls = 0
+
             def edit(request: EditRequest, instruction: CompiledEditorInstruction) -> EditorResult:
+                nonlocal editor_calls
                 if cancelled():
                     return _cancelled_result(request)
+                if single_dispatch:
+                    if editor_calls >= MAX_EDITOR_DISPATCHES:
+                        return EditorResult(
+                            request_id=request.request_id,
+                            capability_id=request.capabilities.capability_id,
+                            status=EditorResultStatus.UNSUPPORTED,
+                            reason_codes=(REFUSED_SECOND_DISPATCH,),
+                        )
+                    editor_calls += 1
                 if request.capabilities != self._capabilities:
                     raise OpenAIImagesCorrectionRouteError("Images Edit capability changed")
                 if request.region_guide is not None or (
@@ -818,6 +838,10 @@ class OpenAIImagesCorrectionRouteExecutor:
                 )
             except UserReferenceError as error:
                 raise OpenAIImagesCorrectionRouteError(error.code) from error
+            # A planning dispatch is one single-pass request. Pass planning still runs, so every
+            # refusal it owns (the per-request edit bound of decision 301d, the user-reference
+            # budget of decision 506) applies unchanged; a plan that would need more than one
+            # pass is refused before any editor call instead of being split or trimmed.
             multipass = run_reference_passes(
                 composer=composer,
                 registry=self._registry,
@@ -829,6 +853,9 @@ class OpenAIImagesCorrectionRouteExecutor:
                 deadline_monotonic=context.deadline_monotonic,
                 cancelled=cancelled,
                 select_transport_source=select_pass_source,
+                single_pass_refusal=REFUSED_SINGLE_DISPATCH_UNSUPPORTED
+                if single_dispatch
+                else None,
             )
             if multipass is not None:
                 return multipass
@@ -879,6 +906,9 @@ class OpenAIImagesCorrectionRouteExecutor:
                 owner_run_id=f"{context.job_id}.auto-reference-identity",
                 deadline_monotonic=context.deadline_monotonic,
             )
+            if single_dispatch:
+                # Decision 1048: one dispatch, so no same-editor round follows the first.
+                return first
             # Decision 282c: same-editor rounds re-edit only the failed edits.
             return run_edit_rounds(
                 first=first,

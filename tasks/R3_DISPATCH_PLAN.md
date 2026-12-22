@@ -78,6 +78,17 @@ The combined Windows integration check ran 17 CPU files. It yielded 1,061 passes
 | Devices, precision, memory, concurrency, inference parameters and paths | Existing service, generator, storage and lifecycle settings | No change to device selection, workers, sampling, ownership or teardown | Existing examples | Config profiles, request size and generation runtime controls. No new operational values | configurable |
 | Objects, language examples, boxes and replies | Tests only | Labelled synthetic inputs | CPU fixtures | Four new test files and the existing sample audit tests | test-only |
 
+## Extensions 1050 and 1048 (R-090, R-206, R-260, R-261)
+
+Contract and limits: [generation](../docs/generation-pipeline.md#local-planner-rejection-and-planner-unavailable-1050), [edit](../docs/editors.md#open-question-dispatch-1048), residuals in [implementation notes](../implementation-notes.md). The row above that says only the standalone Claude path has a response proof now holds for 1040 alone; the local planner has the digest proof of 1050. Both extensions are off in every committed profile and are CPU-only evidence (no live run).
+
+| Key | Validation | Profiles | Override test | Refusal test | Class |
+|---|---|---|---|---|---|
+| `generation_pipeline.dispatch_original_on_local_planner_schema_rejection` | Required strict boolean | `false`, six complete profiles, dev and Linux | `test_generation_original_dispatch_1050.py` (true admits, bound reply only) | missing and wrong type, every kept stop | configurable |
+| `generation_pipeline.dispatch_original_on_planner_unavailable` | Required strict boolean | `false`, same profiles | same file (no reply, in-flight overrun) | missing and wrong type, late overrun, failures after a reply | configurable |
+| `correction.planning_dispatch.after_open_questions` | Required strict boolean, `true` needs automatic review | `false`, 12 committed profiles | `test_planning_dispatch_path_a.py`, `_coordinator.py`, `_executor.py` | `test_planning_dispatch_config.py`, `_admission.py` (every kept stop, zero sends) | configurable |
+| `correction.planning_dispatch.unplanned_with_user_scope` | Required strict boolean, `true` refused at load | `false`, same profiles | `not_run`: path B not built | `test_planning_dispatch_config.py::test_path_b_true_is_refused_until_it_is_built` | configurable |
+
 ## Handoff
 
 - **Current status.** Offline implementation complete. The release runs above record the platform results.

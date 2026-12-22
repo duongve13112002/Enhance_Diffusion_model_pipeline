@@ -17,6 +17,8 @@ needs a human (R-070, R-074). Every former human exit maps to exactly one outcom
   otherwise it stays the refusal. Permission and rights gates never deliver (decision 376a).
   G39 (a plan-less best-effort edit, B3b-2) delivers the one candidate it names, labelled
   unverified with its best-effort token, unranked and never a pass; with none it is a refusal.
+- G40 (decision 1048) is the planning-incomplete edit dispatch: an ``UNVERIFIED_ELSE_TERMINAL``
+  gate whose candidate is never a pass.
 
 This module never grants authority: it only chooses among already-retained candidates and
 records why. Relation, plural, placement, final-count and protected-evidence attestations
@@ -191,6 +193,9 @@ AUTOMATIC_GATES: Final[Mapping[str, AutomaticGate]] = _gates(
     AutomaticGate(
         "G39", GateOutcome.HARD_REFUSAL, "best-effort edit without a trusted plan", best_effort=True
     ),
+    # Decision 1048: an edit stopped in planning reached the editor once (``planning_dispatch``);
+    # its candidate is never a pass, and with none the job ends failed with the editor's reason.
+    AutomaticGate("G40", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "planning-incomplete edit dispatch"),
 )
 
 

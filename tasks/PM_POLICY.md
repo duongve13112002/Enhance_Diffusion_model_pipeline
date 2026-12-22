@@ -4,7 +4,7 @@ Updated 2026-12-19. [Decisions 1021–1022 and 1026](DECISIONS_INDEX.md) govern 
 
 ## Current selection (decision 1043)
 
-Since 2026-12-21 the PM is Claude and workers are Claude Code interactive CLI consoles ([launcher](../docs/note/R3-interactive-cli-workers.md)). Codex is secondary. Map the table below by capability: Luna rows to Haiku 5.5, Terra to Sonnet 5.5 medium, Sol to Sonnet 5.5 high, high-risk Sol work and review to Opus 5.5 high, Astra escalation to Fable 5.2 with the same approval. Tiers, attempt limits, review and evidence rules are unchanged. The Codex text below applies when the user selects Codex again.
+Since 2026-12-21 the PM is Claude and workers are Claude Code interactive CLI consoles ([launcher](../docs/note/R3-interactive-cli-workers.md)). Codex is secondary. Map the table below by capability: Luna rows to Haiku 5.5, Terra to Sonnet 5.6 medium, Sol to Sonnet 5.6 high, high-risk Sol work and review to Opus 5.6 high (decision 1051: launch with `--model claude-sonnet-5-6` or `claude-opus-5-6`), Astra escalation to Fable 5.2 with the same approval. Tiers, attempt limits, review and evidence rules are unchanged. The Codex text below applies when the user selects Codex again.
 
 ## Current assignments on native Codex
 

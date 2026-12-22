@@ -15,10 +15,13 @@ from typing import Any, Final
 from image_correction.planner_attribution import attempt_label, attribute_ledger
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
+    LOCAL_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     LedgerStatus,
+    PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
+    PlannerQwenFailureCode,
     RequirementLedger,
     require_attempt_evidence,
 )
@@ -139,6 +142,177 @@ def authenticated_payload_rejection(
     )
 
 
+# Decision 1050, protocol-bound attempt grammar. After the NORMAL call a payload refusal is
+# repaired or asked fresh (REPAIR, FRESH); a reply-less failure is re-evaluated or asked fresh
+# (REEVALUATION, FRESH), see ``RequirementPlannerService`` (requirement_planner.py).
+_LOCAL_REJECTION_FOLLOW_KINDS: Final = frozenset(
+    {PlannerAttemptKind.REPAIR, PlannerAttemptKind.FRESH}
+)
+_UNAVAILABLE_FOLLOW_KINDS: Final = frozenset(
+    {PlannerAttemptKind.REEVALUATION, PlannerAttemptKind.FRESH}
+)
+# A1 binds the reply to configured artifacts. A managed launch does not re-verify its artifact
+# hashes before serving (qwen_service start), so only an external service is admitted (N1).
+_LOCAL_REJECTION_MODES: Final = frozenset({PlannerDeploymentMode.EXTERNAL})
+_UNAVAILABLE_MODES: Final = frozenset(
+    {PlannerDeploymentMode.MANAGED_LOCAL, PlannerDeploymentMode.EXTERNAL}
+)
+
+
+def _plain_unplanned_ledger(ledger: RequirementLedger, original: PromptEnvelope) -> bool:
+    """C0 and C1: the ledger binds this plain prompt and holds no plan of any kind."""
+
+    return (
+        ledger.original_prompt_id == original.prompt_id
+        and ledger.original_prompt_sha256 == original.sha256
+        and ledger.enhanced_prompt_id is None
+        and ledger.enhanced_prompt_sha256 is None
+        and ledger.status is LedgerStatus.NEEDS_REVIEW
+        and ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+        and ledger.upgraded_from_version is None
+        and not ledger.requirements
+        and ledger.edit_job is None
+    )
+
+
+def _local_descriptor(
+    descriptor: PlannerProviderDescriptor, modes: frozenset[PlannerDeploymentMode]
+) -> bool:
+    """The selected primary is the configured local runtime planner in an admitted mode."""
+
+    return (
+        descriptor.provider_kind is PlannerProviderKind.LOCAL
+        and descriptor.provider_id == LOCAL_PLANNER_PROVIDER_ID
+        and descriptor.deployment_mode in modes
+        and descriptor.local_runtime
+        and not descriptor.cloud_first
+        and descriptor.production_eligible
+        and descriptor.runtime_revision is not None
+    )
+
+
+def _single_route_chain(
+    ledger: RequirementLedger,
+    descriptor: PlannerProviderDescriptor,
+    follow: frozenset[PlannerAttemptKind],
+) -> bool:
+    """C2 and C3: one bounded chain of the descriptor alone, with no refusal or escalation."""
+
+    attempts = ledger.planner_attempts
+    if not attempts or len(attempts) > MAX_EVIDENCE_ATTEMPTS:
+        return False
+    if attempts[0].attempt is not PlannerAttemptKind.NORMAL:
+        return False
+    if any(item.attempt not in follow for item in attempts[1:]):
+        return False
+    return all(
+        item.provider_id == descriptor.provider_id
+        and item.model_id == descriptor.model_id
+        and item.runtime_revision == descriptor.runtime_revision
+        and not item.response_identity_verified
+        and item.escalation_trigger is None
+        and item.escalation_failure_code is None
+        and item.provider_refusal_stage is None
+        and item.provider_refusal_code is None
+        and item.provider_failure_detail is None
+        and item.repair_skip_reason is None
+        and item.no_detail_reason is None
+        and item.detail is None
+        and item.order_check is None
+        and item.operation_retag is None
+        for item in attempts
+    )
+
+
+def local_payload_rejection(
+    ledger: RequirementLedger,
+    *,
+    original: PromptEnvelope,
+    descriptor: PlannerProviderDescriptor,
+    artifact_identity_sha256: str | None,
+) -> bool:
+    """Decision 1050 A1: every attempt is a bound payload refusal by the local planner."""
+
+    if (
+        artifact_identity_sha256 is None
+        or not _plain_unplanned_ledger(ledger, original)
+        or not _local_descriptor(descriptor, _LOCAL_REJECTION_MODES)
+        or not _single_route_chain(ledger, descriptor, _LOCAL_REJECTION_FOLLOW_KINDS)
+    ):
+        return False
+    return all(
+        item.outcome is PlannerAttemptOutcome.SCHEMA_FAILURE
+        and item.schema_error_category == "payload_validation"
+        and bool(item.schema_error_codes)
+        and item.response_sha256 is not None
+        and item.qwen_failure_code is None
+        and item.local_reply_bound is True
+        and item.artifact_identity_sha256 == artifact_identity_sha256
+        for item in ledger.planner_attempts
+    )
+
+
+def _reply_less_failure(item: PlannerAttemptEvidence) -> bool:
+    """A failure that received no reply: a deadline, a service (launcher) failure or no
+    connection.
+
+    A missing digest alone proves nothing: ``OTHER_QWEN_FAILURE`` collapses client codes raised
+    after a reply arrived (``evidence_write_failed``, the provider's lease-close failure) and
+    request-side refusals (``image_*``, ``request_budget_mismatch``), so it is refused (fail
+    closed, decision 1050 review F2). A provider failure is admitted only without a Qwen code.
+    The Qwen provider records a failure that follows a returned reply, or a lease-close error
+    that replaced a reply-bearing client error, as ``OTHER_QWEN_FAILURE`` (review G1), so a
+    code-less provider failure or a deadline here means no completed reply was seen. Known
+    limit: a work deadline that expires while a received reply is being normalized is still
+    recorded as a deadline (the client gives no "response received" signal).
+    """
+
+    if (
+        item.response_sha256 is not None
+        or item.schema_error_category is not None
+        or item.schema_error_locations
+        or item.schema_error_codes
+        or item.schema_failure_capture is not None
+        or item.local_reply_bound
+        or item.artifact_identity_sha256 is not None
+    ):
+        return False
+    code = item.qwen_failure_code
+    if item.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED:
+        return code is None
+    if item.outcome is PlannerAttemptOutcome.PROVIDER_FAILURE:
+        return code is None
+    # The client's ``service_unavailable`` (no connection) is recorded as a response failure.
+    return (
+        item.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
+        and code is PlannerQwenFailureCode.SERVICE_UNAVAILABLE
+    )
+
+
+def local_planner_unavailable(
+    ledger: RequirementLedger,
+    *,
+    original: PromptEnvelope,
+    descriptor: PlannerProviderDescriptor,
+) -> bool:
+    """Decision 1050 A3: every attempt of the local planner ended without any reply."""
+
+    if (
+        not _plain_unplanned_ledger(ledger, original)
+        or not _local_descriptor(descriptor, _UNAVAILABLE_MODES)
+        or not _single_route_chain(ledger, descriptor, _UNAVAILABLE_FOLLOW_KINDS)
+    ):
+        return False
+    return all(_reply_less_failure(item) for item in ledger.planner_attempts)
+
+
+def local_planner_overrun_admissible(descriptor: PlannerProviderDescriptor) -> bool:
+    """Decision 1050 A3: a planning-stage overrun may admit the original prompt only for a local
+    planner. A cloud call cut off by the stage is unsettled (and may still be billed)."""
+
+    return _local_descriptor(descriptor, _UNAVAILABLE_MODES)
+
+
 async def plan_generation_prompt(
     service: RequirementPlannerService,
     *,
@@ -235,6 +409,11 @@ def planner_evidence(ledger: RequirementLedger) -> dict[str, Any]:
         if attempt.response_identity_verified:
             item["response_identity_verified"] = True
             item["runtime_revision"] = attempt.runtime_revision
+        if attempt.local_reply_bound:
+            # Decision 1050: a local digest binding, labelled as such (no third-party proof).
+            item["local_reply_bound"] = True
+            item["runtime_revision"] = attempt.runtime_revision
+            item["artifact_identity_sha256"] = attempt.artifact_identity_sha256
         if attempt.provider_failure_detail is not None:
             item["provider_failure_detail"] = attempt.provider_failure_detail
         if attempt.escalation_trigger is not None:

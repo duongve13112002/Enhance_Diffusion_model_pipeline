@@ -50,6 +50,7 @@ from image_correction.correction_pipeline import (
 )
 from image_correction.deliverable_label import (
     REASON_INTERPRETATION_UNCONFIRMED,
+    REASON_PLANNING_DISPATCH_OPEN_QUESTIONS,
 )
 from image_correction.deterministic_composite import (
     CANDIDATE_ROUTE_UNSUPPORTED,
@@ -83,6 +84,11 @@ from image_correction.json_depth import (
 )
 from image_correction.masking import MaskValidationError, combine_masks
 from image_correction.placement_verification import PLACEMENT_INDEPENDENTLY_VERIFIED
+from image_correction.planning_dispatch import (
+    OPEN_QUESTION_TRIGGER,
+    PLANNING_DISPATCH_GATE,
+    REFUSED_SINGLE_DISPATCH_UNSUPPORTED,
+)
 from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_MISMATCH, unique_edit_dispatches
 from image_correction.reference_prompt_compiler import editor_prompt_record
 from image_correction.requirement_ledger import CLARIFICATION_USABLE
@@ -251,6 +257,10 @@ class CandidateExecutionContext:
     cancel_requested: Callable[[], bool]
     # Safety-bound: unknown admission signal refuses cloud dispatch.
     dispatch_cancel_requested: Callable[[], bool] | None = None
+    # Decision 1048 (Q5, safety-bound): a planning dispatch reaches the editor at most once in
+    # this attempt: no reference passes, no same-editor rounds, and a second editor call is
+    # refused before transport. Only a route with ``single_dispatch`` is given this context.
+    single_editor_dispatch: bool = False
 
 
 CandidateExecutor = Callable[[CandidateExecutionContext], CorrectionPipelineResult]
@@ -283,10 +293,15 @@ class CandidateRoute:
     soft_mask: bool = False
     # Whether the endpoint is operated by a third party.
     cloud_boundary: bool = False
+    # Decision 1048: the executor honours ``CandidateExecutionContext.single_editor_dispatch``
+    # (one editor call per attempt). Absent means a planning dispatch never runs on this route.
+    single_dispatch: bool = False
 
     def __post_init__(self) -> None:
         if type(self.cloud_boundary) is not bool:
             raise TypeError("candidate route cloud boundary fact is invalid")
+        if type(self.single_dispatch) is not bool:
+            raise TypeError("candidate route single-dispatch fact is invalid")
         for label, value in (
             ("service_id", self.service_id),
             ("capability_id", self.capability_id),
@@ -325,10 +340,14 @@ class CandidateRouteCallbacks:
     supports_pixel_exact: bool = False
     mask_free: bool = False
     soft_mask: bool = False
+    # Decision 1048: the executor caps a planning dispatch at one editor call.
+    single_dispatch: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.capability_id, str) or not self.capability_id:
             raise ValueError("candidate route callback capability identity is invalid")
+        if type(self.single_dispatch) is not bool:
+            raise TypeError("candidate route callback single-dispatch fact is invalid")
         if type(self.supports_pixel_exact) is not bool:
             raise TypeError("candidate route callback pixel-exact capability is invalid")
         if type(self.mask_free) is not bool:
@@ -371,6 +390,11 @@ class CandidateCoordinatorSettings:
     # B3b-2 (``correction.best_effort_edit.enabled``). Safety-bound: absent means a job with
     # no trusted plan keeps its refusal; production wiring always passes the profile value.
     best_effort_edit: bool = False
+    # Decision 1048 (``correction.planning_dispatch``): paths A and B of the planning-incomplete
+    # edit dispatch. Safety-bound: absent means a job stopped in planning keeps its stop;
+    # production wiring always passes the profile values (no caller acts on them yet: T2, T3).
+    planning_dispatch_after_open_questions: bool = False
+    planning_dispatch_unplanned_with_user_scope: bool = False
     # Safety-bound: absent means a global edit is never passed automatically (rule 5).
     automatic_global_pass: str | None = None
     # Safety-bound: absent means a final count is never attested by the verifier (G17).
@@ -395,6 +419,11 @@ class CandidateCoordinatorSettings:
     def __post_init__(self) -> None:
         if type(self.allow_global_edit) is not bool:
             raise ValueError("deployment global permission must be boolean")
+        if (
+            type(self.planning_dispatch_after_open_questions) is not bool
+            or type(self.planning_dispatch_unplanned_with_user_scope) is not bool
+        ):
+            raise ValueError("planning dispatch settings must be boolean")
         if self.global_structure is not None and not isinstance(
             self.global_structure, GlobalStructureParameters
         ):
@@ -579,6 +608,12 @@ class CandidateCoordinator:
         """Validated configured choice to freeze into newly admitted jobs."""
         return self._settings.review_mode
 
+    @property
+    def planning_dispatch_after_open_questions(self) -> bool:
+        """``correction.planning_dispatch.after_open_questions``: the runtime hands it to the
+        gate with the job facts (decision 1048 path A)."""
+        return self._settings.planning_dispatch_after_open_questions
+
     async def run_until_pause(self, job_id: str, *, expected_etag: str) -> DurableCorrectionJob:
         """Run safe-to-advance routes until review, terminal state, or ambiguity."""
 
@@ -675,6 +710,8 @@ class CandidateCoordinator:
         global_edit = stored_global is True
         editor_placed = stored_editor_placed is True
         global_removal = self._stored_global_removal(job_id)
+        # Decision 1048: a planning dispatch runs on the first route that can serve it, once.
+        dispatch_job = self._planning_dispatch_job(job_id)
         for ordinal in range(job.candidate_index, len(routes)):
             job = self._store.get_job(job_id)
             if job is None:
@@ -775,6 +812,22 @@ class CandidateCoordinator:
                     expected_etag=job.etag,
                     reason_code="candidate_route_authorization_required",
                     candidate_index=ordinal,
+                )
+            if dispatch_job and not route.single_dispatch:
+                # Decision 1048 (Q5): no route that cannot cap its attempt at one editor call
+                # ever receives a planning dispatch, and none after it is tried instead.
+                if automatic_exits:
+                    return self._automatic_exit(
+                        job_id,
+                        PLANNING_DISPATCH_GATE,
+                        REFUSED_SINGLE_DISPATCH_UNSUPPORTED,
+                        expected_etag=job.etag,
+                    )
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.NEEDS_REVIEW,
+                    expected_etag=job.etag,
+                    reason_code=REFUSED_SINGLE_DISPATCH_UNSUPPORTED,
                 )
             running = self._store.transition(
                 job_id,
@@ -882,6 +935,7 @@ class CandidateCoordinator:
                 max_gpu_workers=self._settings.max_gpu_workers,
                 cancel_requested=cancellation_requested,
                 dispatch_cancel_requested=dispatch_cancellation_requested,
+                single_editor_dispatch=dispatch_job,
             )
             result: CorrectionPipelineResult | None = None
             execution_error = False
@@ -1127,6 +1181,10 @@ class CandidateCoordinator:
             current = self._store.get_job(job_id)
             if current is None:
                 raise CandidateCoordinatorError("candidate job disappeared")
+            # Decision 1048: a planning dispatch candidate goes through every check below like
+            # any candidate (a stricter exit such as G19, G21 or G34 keeps its own outcome); it
+            # is never passed (``_never_passes``), and where an ordinary job would ask for review
+            # or try another route it ends at G40 instead (``_dispatch_exit``).
             # Relation and decision-148 count pauses precede every completion path,
             # including automatic unverified completion, in both modes.
             count_attested = False
@@ -1455,6 +1513,8 @@ class CandidateCoordinator:
                     return self._automatic_exit(
                         job_id, "G38", EDITOR_PLACED_UNVERIFIED_REASON, expected_etag=current.etag
                     )
+                if dispatch_job:
+                    return self._dispatch_exit(job_id, current, result, automatic_exits)
                 if automatic_exits:
                     if (
                         result.status is PipelineStatus.NOT_COMPLETED
@@ -1539,6 +1599,9 @@ class CandidateCoordinator:
                     expected_etag=current.etag,
                     reason_code=reason_code,
                 )
+            if dispatch_job:
+                # One dispatch: no later route is tried after this attempt.
+                return self._dispatch_exit(job_id, current, result, automatic_exits)
             next_index = ordinal + 1
             if next_index >= len(routes):
                 unsupported = _is_eligibility_refusal(result) and self._only_unsupported_records(
@@ -2969,12 +3032,62 @@ class CandidateCoordinator:
         the same rule for the unfrozen mode, which has no exits and would accept them.
         """
 
-        return bool(result.dropped_edit_ids) or (
-            route.soft_mask
-            and route.production_eligible
-            and not route.evaluation_only
-            and self._has_user_mask(job_id)
+        return (
+            bool(result.dropped_edit_ids)
+            or (
+                route.soft_mask
+                and route.production_eligible
+                and not route.evaluation_only
+                and self._has_user_mask(job_id)
+            )
+            # Decision 1048: a planning dispatch is never passed.
+            or self._planning_dispatch_job(job_id)
         )
+
+    def _dispatch_exit(
+        self,
+        job_id: str,
+        current: DurableCorrectionJob,
+        result: CorrectionPipelineResult,
+        automatic_exits: bool,
+    ) -> DurableCorrectionJob:
+        """Decision 1048: the default end of a planning dispatch attempt (G40 when automatic)."""
+
+        if automatic_exits:
+            return self._automatic_exit(
+                job_id,
+                PLANNING_DISPATCH_GATE,
+                REASON_PLANNING_DISPATCH_OPEN_QUESTIONS,
+                expected_etag=current.etag,
+                extra_reasons=(*OPEN_QUESTION_TRIGGER, *result.reason_codes),
+            )
+        return self._store.transition(
+            job_id,
+            CorrectionJobState.NEEDS_REVIEW,
+            expected_etag=current.etag,
+            reason_code=REASON_PLANNING_DISPATCH_OPEN_QUESTIONS,
+        )
+
+    def _planning_dispatch_job(self, job_id: str) -> bool:
+        """Whether the job's stored plan review bundle carries a planning dispatch record.
+
+        Read from the stored bytes the authorization binds (decision 1048). A bundle that cannot
+        be read or parsed counts as a dispatch (fail closed: one route, one call, never a pass);
+        a job with no stored bundle is not one.
+        """
+
+        for item in self._store.artifacts_for_job(job_id):
+            if item.kind is not CorrectionArtifactKind.PLAN_REVIEW_BUNDLE:
+                continue
+            try:
+                raw = loads_bounded(
+                    self._store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+                )
+            except (CorrectionJobStoreError, OSError, ValueError):
+                return True
+            if not isinstance(raw, dict) or raw.get("planning_dispatch") is not None:
+                return True
+        return False
 
     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
         routes = self._routes
@@ -3795,6 +3908,10 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         max_gpu_workers=resolved.settings.execution.max_gpu_workers,
         allow_global_edit=resolved.settings.policy.allow_global_edit,
         best_effort_edit=correction.best_effort_edit.enabled,
+        planning_dispatch_after_open_questions=correction.planning_dispatch.after_open_questions,
+        planning_dispatch_unplanned_with_user_scope=(
+            correction.planning_dispatch.unplanned_with_user_scope
+        ),
         automatic_global_pass=correction.review.automatic_global_pass,
         global_structure=correction.global_structure,
         automatic_count_pass="count_verified" if attest else None,
@@ -3902,6 +4019,7 @@ def candidate_routes_from_runtime(
                 soft_mask=callback.soft_mask,
                 cloud_boundary=resolved.settings.editor.route_uses_cloud_boundary(service_id),
                 editor_placed_only=resolved.settings.route_serves_editor_placed_only(service_id),
+                single_dispatch=callback.single_dispatch,
             )
         )
     return tuple(routes)

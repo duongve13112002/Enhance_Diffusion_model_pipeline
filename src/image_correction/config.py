@@ -9316,6 +9316,36 @@ class CorrectionBestEffortEditSettings(FrozenConfigModel):
     enabled: StrictBool
 
 
+class CorrectionPlanningDispatchSettings(FrozenConfigModel):
+    """Whether an automatic edit stopped in planning may reach the editor once (decision 1048).
+
+    ``after_open_questions`` (path A): a trusted plan stopped only by the audit's open questions
+    is sent as planned. ``unplanned_with_user_scope`` (path B): a job with no usable plan is sent
+    once, scoped by the user's mask or a request-level global grant. Either result is labelled
+    unverified (gate G40), never passed. Both are deployment choices: every tracked profile that
+    declares ``best_effort_edit`` declares them, there is no source default, and a missing or
+    non-boolean value is refused. ``true`` needs ``correction.review.mode: automatic``
+    (``CorrectionSettings``). ``candidate_settings_from_runtime`` maps both to the coordinator.
+    """
+
+    after_open_questions: StrictBool
+    unplanned_with_user_scope: StrictBool
+
+    @model_validator(mode="after")
+    def refuse_unbuilt_path(self) -> CorrectionPlanningDispatchSettings:
+        # Decision 1048 (review R1): path B is not built yet (T3), so nothing would act on
+        # ``true``; it is refused at load rather than silently ignored, until path B lands.
+        if self.unplanned_with_user_scope:
+            raise ValueError(
+                "correction.planning_dispatch.unplanned_with_user_scope is not available yet"
+            )
+        return self
+
+    @property
+    def any_enabled(self) -> bool:
+        return self.after_open_questions or self.unplanned_with_user_scope
+
+
 class CorrectionClarificationSettings(FrozenConfigModel):
     """Whether a planner question is carried next to the result (R-260, R-070).
 
@@ -10309,6 +10339,9 @@ class CorrectionSettings(FrozenConfigModel):
     object_fit: ObjectFitSettings
     # R3-ALWAYS-IMAGE (decision 315): required, never defaulted; a missing block is refused.
     best_effort_edit: CorrectionBestEffortEditSettings
+    # Decision 1048: the planning-incomplete edit dispatch; required, never defaulted, a missing
+    # block is refused. Both ``false`` is inert and left out of the runtime identity payload.
+    planning_dispatch: CorrectionPlanningDispatchSettings
     # R-260 (R-070): the planner question; required, never defaulted, a missing block is refused.
     clarification: CorrectionClarificationSettings
     # R-028 (decision 512): the pixel structure thresholds a global edit must meet next to the VLM
@@ -10398,6 +10431,18 @@ class CorrectionSettings(FrozenConfigModel):
         ):
             raise ValueError(
                 "automatic ADD multi_kind_mode sequential must match edit batching mode sequential"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_planning_dispatch_mode(self) -> CorrectionSettings:
+        # Decision 1048: the dispatch replaces an automatic job's G01 stop; a human-review profile
+        # keeps its review exit, so a key that could never act is refused rather than ignored.
+        dispatch = self.planning_dispatch
+        enabled = dispatch.after_open_questions or dispatch.unplanned_with_user_scope
+        if enabled and self.review.mode != "automatic":
+            raise ValueError(
+                "correction.planning_dispatch requires correction.review.mode automatic"
             )
         return self
 
@@ -11698,6 +11743,11 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     roster_style: GenerationRosterStyleSettings
     # Decision 1040: admit one original-prompt dispatch after an authenticated payload rejection.
     dispatch_original_on_planner_schema_rejection: StrictBool
+    # Decision 1050 A1: the same single dispatch after a bound local-planner payload rejection.
+    dispatch_original_on_local_planner_schema_rejection: StrictBool
+    # Decision 1050 A3: the same single dispatch after a reply-less local planner failure or a
+    # planning-stage overrun of a local planner.
+    dispatch_original_on_planner_unavailable: StrictBool
     # Decision 342: the optional named-person block (required; committed false).
     likeness: GenerationLikenessSettings
     # R3-GEN-REF-DOWNSCALE: how a reference reaches a self-hosted generator (required).
@@ -17467,6 +17517,9 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
         # A disabled object-fit block is inert (nulls only): omit it so OFF digests stay put.
         if not settings.correction.object_fit.enabled:
             payload["correction"].pop("object_fit", None)
+        # Decision 1048: both dispatch keys off is today's behaviour; omitted so no digest moves.
+        if not settings.correction.planning_dispatch.any_enabled:
+            payload["correction"].pop("planning_dispatch", None)
         # Decision 973: ``all`` keeps the pre-973 mask dilation scope and identity.
         for preservation_payload in payload["correction"]["preservation"].values():
             if preservation_payload.get("mask_dilation_scope") == "all":

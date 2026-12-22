@@ -1268,6 +1268,12 @@ def test_each_route_carries_its_qualified_mask_transport(monkeypatch: pytest.Mon
         "native": False,
         "hint": False,
     }
+    # Decision 1048: every Images Edit route caps a planning dispatch at one editor call.
+    assert {sid: item.single_dispatch for sid, item in callbacks.items()} == {
+        "free": True,
+        "native": True,
+        "hint": True,
+    }
 
 
 @pytest.mark.parametrize("family", ["flux", "qwen"])

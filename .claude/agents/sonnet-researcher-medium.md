@@ -1,7 +1,7 @@
 ---
 name: sonnet-researcher-medium
 description: Documentation and source research whose output is a written note under docs/note/.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: medium
 tools: Read, Grep, Glob, Edit, Write, PowerShell, Bash, Skill, ToolSearch, WebSearch, WebFetch
 skills:

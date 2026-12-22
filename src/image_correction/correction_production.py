@@ -370,6 +370,9 @@ def correction_production_from_settings(
             # The same qualified capability the operator reads (``_load_route_capabilities``).
             mask_free=capabilities.mask_transport is MaskTransport.NONE,
             soft_mask=capabilities.mask_transport is MaskTransport.VISUAL_HINT,
+            # Decision 1048: only the Images Edit executor caps an attempt at one editor call
+            # (``CandidateExecutionContext.single_editor_dispatch``); the Gemini route does not.
+            single_dispatch=selected.protocol == "openai_images_edit",
         )
         capability_ids[service_id] = capability_id
     candidates = CandidateCoordinator(

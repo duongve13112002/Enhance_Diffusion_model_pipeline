@@ -187,7 +187,10 @@ def disposition(store: CorrectionJobStore, job_id: str) -> dict[str, Any]:
 
 
 def test_allowlist_is_total_and_only_the_three_continuations_proceed() -> None:
-    assert sorted(AUTOMATIC_GATES) == [f"G{number:02d}" for number in range(1, 40)]
+    assert sorted(AUTOMATIC_GATES) == [f"G{number:02d}" for number in range(1, 41)]
+    # Decision 1048: G40, the planning-incomplete edit dispatch, delivers unverified, else ends.
+    assert AUTOMATIC_GATES["G40"].outcome is GateOutcome.UNVERIFIED_ELSE_TERMINAL
+    assert not AUTOMATIC_GATES["G40"].best_effort and not AUTOMATIC_GATES["G40"].raw_delivery
     # B3b-2: G39 is the plan-less best-effort edit; it alone delivers a candidate that no plan
     # or verifier ever read, and the raw-delivery gates stay exactly the two composite ones.
     assert AUTOMATIC_GATES["G39"].outcome is GateOutcome.HARD_REFUSAL

@@ -1462,6 +1462,13 @@ def restore_pinned_stack_payload(
     record_property: Callable[[str, str], None],
 ) -> dict[str, Any]:
     """Project an ordered stack dump onto the input pinned by the decision-638 witness."""
+    # Decision 1048 added the required ``correction.planning_dispatch`` block after these pins
+    # were frozen; every committed stack declares it off (value checked; the runtime identity
+    # payload omits it while off too).
+    assert payload["correction"].pop("planning_dispatch") == {
+        "after_open_questions": False,
+        "unplanned_with_user_scope": False,
+    }
     # fix1007b added the required ``correction.declared_kind_keys`` table to this full dump.
     restore_pre_1007_declared_kind_keys(payload)
     # n7gen1 (decision 994) renamed the per-family prompt-contract keys; the pins hash the old one.

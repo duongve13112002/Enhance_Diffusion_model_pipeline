@@ -84,6 +84,7 @@ from image_correction.qwen_client import (
 )
 from image_correction.requirement_ledger import (
     ABSENT_NEGATIVE_SCOPE,
+    LOCAL_PLANNER_PROVIDER_ID,
     NEGATIVE_REPAIR_SKIPPED,
     OPERATION_ISSUE_CODES,
     OPERATION_REPAIR_CHANGED,
@@ -429,11 +430,50 @@ def require_prompt_source_image(
     return invocation.source_image
 
 
+class PlannerLocalReplyBinding(PlannerModel):
+    """Decision 1050: what a local planner adapter observed about one received reply.
+
+    Minted only by the local Qwen adapter when the served model alias and the call identity
+    matched its configuration and the received bytes re-hash to the client's digest. The
+    artifact digest is the configured descriptor's, so in every deployment mode it is a
+    configuration claim checked by the project, never a third-party attestation.
+    """
+
+    provider_id: RegistryId
+    model_id: RegistryId
+    runtime_revision: RegistryId
+    artifact_identity_sha256: Sha256Digest
+    reply_sha256: Sha256Digest
+
+
+# Duck-typed attribute of a local planner adapter that carries its configured artifact digest
+# (protocol-bound name; an adapter without it never mints or verifies a local reply binding).
+LOCAL_REPLY_ARTIFACT_ATTRIBUTE: Final = "local_reply_artifact_sha256"
+_SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+
+
+def is_sha256_hex(value: object) -> bool:
+    """Whether ``value`` is a lowercase 64-digit hexadecimal SHA-256 digest string."""
+
+    return type(value) is str and _SHA256_HEX.fullmatch(value) is not None
+
+
+def configured_local_reply_artifact(provider: object) -> str | None:
+    """The artifact digest a local planner adapter was configured with, or ``None``."""
+
+    value = getattr(provider, LOCAL_REPLY_ARTIFACT_ATTRIBUTE, None)
+    return value if is_sha256_hex(value) else None
+
+
 class PlannerProviderCompletion(PlannerModel):
     provider_id: RegistryId
     model_id: RegistryId
     content: Annotated[str, Field(min_length=1, repr=False)]
     sha256: Sha256Digest
+    # Decision 1050: set only by the local Qwen adapter (see ``PlannerLocalReplyBinding``).
+    local_reply: PlannerLocalReplyBinding | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def content_matches_digest(self) -> Self:
@@ -1562,6 +1602,13 @@ class RequirementPlannerService:
                     schema_failure_capture=saved,
                     negative_repair_baseline=repair_baseline,
                     escalation_trigger=escalation_trigger,
+                    **_local_reply_fields(
+                        provider,
+                        completion,
+                        bindable=outcome is PlannerAttemptOutcome.SCHEMA_FAILURE
+                        and category == "payload_validation"
+                        and escalation_trigger is None,
+                    ),
                 ),
             )
             return outcome, None, completion.content, ()
@@ -2491,6 +2538,40 @@ def _provider_items(
         return []
     bound, _ = resolve_planner_payload(original, payload)
     return [item for item in bound if item.provider_authored]
+
+
+def _local_reply_fields(
+    provider: PlannerProvider, completion: PlannerProviderCompletion, *, bindable: bool
+) -> dict[str, Any]:
+    """Decision 1050: the attempt fields of a refused local reply the adapter bound, else none.
+
+    Fail closed: the binding counts only when this is a local-runtime adapter of the local
+    planner id with a runtime revision and a configured artifact digest, and the adapter's
+    binding names the same provider, model, revision, artifact digest and the completion's own
+    (already re-verified) reply digest. Anything else records no binding.
+    """
+
+    binding = completion.local_reply
+    expected = configured_local_reply_artifact(provider)
+    descriptor = provider.descriptor
+    if (
+        not bindable
+        or binding is None
+        or expected is None
+        or descriptor.provider_kind is not PlannerProviderKind.LOCAL
+        or descriptor.provider_id != LOCAL_PLANNER_PROVIDER_ID
+        or not descriptor.local_runtime
+        or descriptor.runtime_revision is None
+        or completion.provider_id != descriptor.provider_id
+        or completion.model_id != descriptor.model_id
+        or binding.provider_id != descriptor.provider_id
+        or binding.model_id != descriptor.model_id
+        or binding.runtime_revision != descriptor.runtime_revision
+        or binding.artifact_identity_sha256 != expected
+        or binding.reply_sha256 != completion.sha256
+    ):
+        return {}
+    return {"local_reply_bound": True, "artifact_identity_sha256": expected}
 
 
 def _record_attempt(

@@ -380,6 +380,18 @@ CAP_ENHANCEMENT_UNAVAILABLE: Final = "enhancement_unavailable"
 # Protocol-bound reasons for planner-less, permanently unverified generation.
 PLANNER_UNAVAILABLE: Final = "planner_unavailable"
 PLANNER_PAYLOAD_REJECTED: Final = "planner_payload_rejected"
+# Decision 1050 A1: the local planner's bound reply was refused by the payload validator.
+LOCAL_PLANNER_PAYLOAD_REJECTED: Final = "local_planner_payload_rejected"
+# Decision 1050, protocol-bound labels of ``original_prompt_dispatch`` (cause, route, proof).
+DISPATCH_CAUSE_PAYLOAD_VALIDATION: Final = "payload_validation"
+DISPATCH_CAUSE_PLANNER_FAILED: Final = "planner_attempts_failed"
+DISPATCH_CAUSE_PLANNING_TIMEOUT: Final = "planning_timeout"
+DISPATCH_ROUTE_STANDALONE_LOCAL: Final = "standalone_local"
+DISPATCH_PROOF_LOCAL_DIGEST: Final = "local_digest"
+DISPATCH_PROOF_NONE: Final = "none_no_reply"
+# An overrun cut the planner call off: no ledger and nothing bound, whether or not an earlier
+# attempt of that call had already received a reply (review F1), so no "no reply" claim.
+DISPATCH_PROOF_INTERRUPTED: Final = "none_planner_interrupted"
 # Evidence-bound record key, persisted with GENERATING before the single dispatch (decision 1040).
 _ORIGINAL_PROMPT_DISPATCH: Final = "original_prompt_dispatch"
 # Protocol-bound non-pass reason for the adopted source of a reference-guided edit.
@@ -446,11 +458,30 @@ class StageFailureError(RuntimeError):
         self.evidence = dict(evidence) if evidence else None
 
 
-class PlannerPayloadRejectedError(StageFailureError):
+class OriginalPromptAdmittedError(StageFailureError):
+    """The planner stage admitted one original-prompt dispatch (decisions 1040, 1050).
+
+    ``code`` is the terminal reason. ``dispatch`` holds the record's closed ``cause``, ``route``
+    and ``proof`` labels (decision 1050); the decision-1040 route keeps its record without them.
+    The orchestrator dispatches only when the route's own profile switch is on.
+    """
+
+    def __init__(
+        self,
+        evidence: Mapping[str, Any] | None,
+        *,
+        reason: str,
+        dispatch: Mapping[str, str] | None = None,
+    ) -> None:
+        super().__init__(reason, evidence)
+        self.dispatch = dict(dispatch) if dispatch is not None else None
+
+
+class PlannerPayloadRejectedError(OriginalPromptAdmittedError):
     """The configured planner's current authenticated response failed payload validation."""
 
     def __init__(self, evidence: Mapping[str, Any]) -> None:
-        super().__init__(PLANNER_PAYLOAD_REJECTED, evidence)
+        super().__init__(evidence, reason=PLANNER_PAYLOAD_REJECTED)
 
 
 class StageReviewError(RuntimeError):
@@ -1314,6 +1345,13 @@ class GenerationStages(Protocol):
     ) -> tuple[GenerationCall, ...]: ...
 
     async def plan(self, context: StageContext) -> PlanOutcome: ...
+
+    def planner_overrun_admits_original(self, job_id: str) -> bool:
+        """Decision 1050 A3: whether a planning-stage overrun may admit one original-prompt
+        dispatch: only when it interrupted the job's own planner call on the standalone route
+        of a local planner. Called only while the profile's
+        ``dispatch_original_on_planner_unavailable`` switch is on."""
+        ...
 
     async def select_concepts(self, context: StageContext, plan: PlanOutcome) -> ConceptSelection:
         """R3-ROUTE-A-W2: the experimental concept picks of the requested keywords. Called only
@@ -2312,6 +2350,8 @@ class _Run:
     cloud_calls: list[dict[str, Any]] = field(default_factory=list)
     # Decision 1040: process-local observations. The durable preparation count is unknown.
     original_prompt_transport_attempts: int | None = None
+    # The reason and decision-1050 labels of that dispatch, written again at the terminal record.
+    original_prompt_dispatch: dict[str, str] | None = None
     # The verified bytes of ``submission.request_images()``, in that order; never converted.
     request_images: tuple[bytes, ...] = ()
     planning_source: PlannerImage | None = field(default=None, repr=False)
@@ -4354,9 +4394,12 @@ class GenerationPipelineService:
             await self._flush_record(run)
             return
         if self._pending.get(run.job_id) is None:
-            if run.original_prompt_transport_attempts is not None:
+            if (
+                run.original_prompt_transport_attempts is not None
+                and run.original_prompt_dispatch is not None
+            ):
                 run.record[_ORIGINAL_PROMPT_DISPATCH] = {
-                    "reason": PLANNER_PAYLOAD_REJECTED,
+                    **run.original_prompt_dispatch,
                     "transport_attempts": run.original_prompt_transport_attempts,
                 }
             await self._finalize_incident(
@@ -4406,13 +4449,31 @@ class GenerationPipelineService:
                     heavy=True,
                 )
             except _StageOverrunError:
-                # No ledger exists, so nothing can be generated or verified: failed (F1).
-                raise StageFailureError("planning_timeout") from None
-            except PlannerPayloadRejectedError as error:
-                if not settings.dispatch_original_on_planner_schema_rejection or not error.evidence:
+                # No ledger exists, so nothing can be verified. Decision 1050 A3 admits the
+                # original prompt only when the overrun interrupted this job's own local
+                # planner call, behind its own switch; otherwise failed (F1).
+                if not (
+                    settings.dispatch_original_on_planner_unavailable
+                    and self._stages.planner_overrun_admits_original(run.job_id)
+                ):
+                    raise StageFailureError("planning_timeout") from None
+                await self._generate_after_payload_rejection(
+                    run,
+                    generator_limits,
+                    reason=PLANNER_UNAVAILABLE,
+                    dispatch={
+                        "cause": DISPATCH_CAUSE_PLANNING_TIMEOUT,
+                        "route": DISPATCH_ROUTE_STANDALONE_LOCAL,
+                        "proof": DISPATCH_PROOF_INTERRUPTED,
+                    },
+                )
+            except OriginalPromptAdmittedError as error:
+                if not self._original_dispatch_enabled(error.code) or not error.evidence:
                     raise
                 run.record["failure_evidence"] = error.evidence
-                await self._generate_after_payload_rejection(run, generator_limits)
+                await self._generate_after_payload_rejection(
+                    run, generator_limits, reason=error.code, dispatch=error.dispatch
+                )
             except StageFailureError as error:
                 if error.code != PLANNER_UNAVAILABLE:
                     raise
@@ -5574,10 +5635,28 @@ class GenerationPipelineService:
         run.record["output_size"] = plan.document
         run.output_geometry = plan.geometry
 
+    def _original_dispatch_enabled(self, reason: str) -> bool:
+        """The profile switch of the route that admitted an original-prompt dispatch."""
+
+        settings = self._settings
+        if reason == PLANNER_PAYLOAD_REJECTED:
+            return settings.dispatch_original_on_planner_schema_rejection
+        if reason == LOCAL_PLANNER_PAYLOAD_REJECTED:
+            return settings.dispatch_original_on_local_planner_schema_rejection
+        if reason == PLANNER_UNAVAILABLE:
+            return settings.dispatch_original_on_planner_unavailable
+        return False
+
     async def _generate_after_payload_rejection(
-        self, run: _Run, limits: GeneratorLimits | None
+        self,
+        run: _Run,
+        limits: GeneratorLimits | None,
+        *,
+        reason: str = PLANNER_PAYLOAD_REJECTED,
+        dispatch: Mapping[str, str] | None = None,
     ) -> NoReturn:
-        """Decision 1040: proceed only when the original text is independently admissible."""
+        """Decisions 1040 and 1050: proceed only when the original text is independently
+        admissible. Every route applies the same request and profile checks."""
 
         submission = run.submission
         if self._settings.likeness.block_named_persons:
@@ -5616,14 +5695,13 @@ class GenerationPipelineService:
             raise StageFailureError("original_prompt_requires_single_dispatch")
         await self._decide_output_size(run, (), None, {}, None)
         run.record["original_prompt_sha256"] = _sha256_text(submission.prompt)
+        run.original_prompt_dispatch = {"reason": reason, **(dispatch or {})}
         run.record[_ORIGINAL_PROMPT_DISPATCH] = {
-            "reason": PLANNER_PAYLOAD_REJECTED,
+            **run.original_prompt_dispatch,
             "transport_attempts": None,
         }
         run.original_prompt_transport_attempts = 0
-        await self._generate_without_planner(
-            run, limits, reason=PLANNER_PAYLOAD_REJECTED, one_call=calls[0]
-        )
+        await self._generate_without_planner(run, limits, reason=reason, one_call=calls[0])
 
     async def _generate_without_planner(
         self,
@@ -8839,6 +8917,7 @@ __all__ = [
     "CAP_REFERENCE_NOT_ASSIGNABLE",
     "CAP_RETRIEVAL_UNAVAILABLE",
     "CAP_VERIFICATION_TIMEOUT",
+    "LOCAL_PLANNER_PAYLOAD_REJECTED",
     "PERSIST_FAILED",
     "PLANNER_UNAVAILABLE",
     "CorrectionHandoff",
@@ -8852,6 +8931,7 @@ __all__ = [
     "GenerationSubmission",
     "GeneratorCallError",
     "GeneratorLimits",
+    "OriginalPromptAdmittedError",
     "PlanOutcome",
     "PromptOutcome",
     "PromptTexts",

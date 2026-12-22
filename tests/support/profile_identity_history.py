@@ -364,6 +364,13 @@ def restore_pre_1011_planner_backend(payload: dict[str, Any]) -> dict[str, Any]:
     # Decision 1040 added one required switch after these identities were frozen.
     # Legacy authorization dumps and a second projection lack this leaf.
     pipeline = payload.get("generation_pipeline")
+    # Decision 1050 added two more switches after 1040; every committed profile keeps them off.
+    for leaf in (
+        "dispatch_original_on_local_planner_schema_rejection",
+        "dispatch_original_on_planner_unavailable",
+    ):
+        if isinstance(pipeline, dict) and leaf in pipeline:
+            assert pipeline.pop(leaf) is False
     if isinstance(pipeline, dict) and "dispatch_original_on_planner_schema_rejection" in pipeline:
         assert pipeline.pop("dispatch_original_on_planner_schema_rejection") is True
     planner = payload.get("requirement_planner")
@@ -713,6 +720,27 @@ def pre_1011_t4_base_profile_bytes(data: bytes) -> bytes:
     )
 
 
+def pre_1048_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse decision 1048 (T1): the off ``correction.planning_dispatch`` block, byte for byte.
+
+    The newest change of the 8 GB base chain: reverse it before every older reversal.
+    """
+
+    return _replace_overlay_bytes(
+        data,
+        b"  best_effort_edit:\n    enabled: true\n"
+        b"  # Decision 1048: an automatic edit stopped in planning may reach the editor once, "
+        b"unverified\n"
+        b"  # (G40). Path A: a trusted plan stopped only by open questions. Path B: no plan, "
+        b"scoped by the\n"
+        b"  # user's mask or a request-level global grant. Off in every committed profile.\n"
+        b"  planning_dispatch:\n"
+        b"    after_open_questions: false\n"
+        b"    unplanned_with_user_scope: false\n",
+        b"  best_effort_edit:\n    enabled: true\n",
+    )
+
+
 def pre_1011_base_profile_bytes(data: bytes) -> bytes:
     """Reverse decision 1011 (T3) on the two 8 GB generation base profiles, byte for byte.
 
@@ -722,6 +750,14 @@ def pre_1011_base_profile_bytes(data: bytes) -> bytes:
     is then off, because the planner escalation was its only enabled role).
     """
 
+    # Decision 1050 first (the newest change), then decision 1040.
+    data = _replace_overlay_bytes(
+        data,
+        b"  dispatch_original_on_planner_schema_rejection: true\n"
+        b"  dispatch_original_on_local_planner_schema_rejection: false\n"
+        b"  dispatch_original_on_planner_unavailable: false\n",
+        b"  dispatch_original_on_planner_schema_rejection: true\n",
+    )
     data = _replace_overlay_bytes(
         data,
         b"generation_pipeline:\n  dispatch_original_on_planner_schema_rejection: true\n",

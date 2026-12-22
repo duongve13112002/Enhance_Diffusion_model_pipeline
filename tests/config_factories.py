@@ -997,6 +997,8 @@ def generation_pipeline_payload(
         "enabled": enabled,
         "host_class": host_class,
         "dispatch_original_on_planner_schema_rejection": True,
+        "dispatch_original_on_local_planner_schema_rejection": False,
+        "dispatch_original_on_planner_unavailable": False,
         "default_generator": generator_id,
         # Decision 929: ``when_count_requirement`` defaults to ``default`` (no raise) in tests.
         "n": {

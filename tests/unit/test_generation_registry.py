@@ -336,6 +336,8 @@ def test_generator_ids_must_match_the_grammar_and_the_registry_is_bounded() -> N
     # This switch belongs to orchestration, outside the registry-only schema.
     registry_only = many.copy()
     assert registry_only.pop("dispatch_original_on_planner_schema_rejection") is True
+    assert registry_only.pop("dispatch_original_on_local_planner_schema_rejection") is False
+    assert registry_only.pop("dispatch_original_on_planner_unavailable") is False
     assert len(Registry.model_validate(registry_only).generators) == 17
     many["generators"] = {}
     with pytest.raises(ValidationError):

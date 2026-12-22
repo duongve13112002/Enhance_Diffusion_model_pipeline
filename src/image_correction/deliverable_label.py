@@ -66,6 +66,12 @@ REASON_INTERPRETATION_UNCONFIRMED: Final = "interpretation_unconfirmed"
 # Corfix: a generation verifier attested a mandatory row violated, but the correction's plan did
 # not carry it as a violated row, so the job is settled explicitly (never as a no-op).
 REASON_VERIFIER_VIOLATION_UNPLANNED: Final = "verifier_violation_unplanned"
+# Decision 1048 (gate G40): an edit stopped in planning reached the editor once without a
+# complete plan, labelled unverified: path A (a trusted plan stopped only by open questions) and
+# path B (no plan; the user's mask or a request-level global grant scoped the edit).
+REASON_PLANNING_DISPATCH_OPEN_QUESTIONS: Final = "planning_dispatch_open_questions"
+REASON_PLANNING_DISPATCH_UNPLANNED_MASK: Final = "planning_dispatch_unplanned_mask"
+REASON_PLANNING_DISPATCH_UNPLANNED_GLOBAL: Final = "planning_dispatch_unplanned_global"
 # Recorded beside the deliverable (never in a label) when generation and correction tie.
 SELECTION_TIE_GENERATION_WINS: Final = "tie_generation_wins"
 
