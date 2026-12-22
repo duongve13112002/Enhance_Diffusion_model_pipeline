@@ -9952,7 +9952,16 @@
   {"file": "tests/unit/test_claude_escalation.py", "name": "RETIRED_FALLBACK_FRAGMENT", "class": "test-only", "entries": 7, "reason": "Fixture input for rejecting retired fallback configuration."},
   {"file": "tests/unit/test_claude_escalation.py", "name": "RETIRED_SWITCHES", "class": "test-only", "entries": 7, "reason": "Fixture input for rejecting retired provider-switch settings."},
   {"file": "tests/unit/test_generation_degraded.py", "name": "_LOCAL_MODEL_FAILURE_REASONS", "class": "test-only", "entries": 1, "reason": "Closed diagnostic vocabulary for a synthetic failed enhancement reply."},
-  {"file": "tests/unit/test_merged_vlm_escalation_config.py", "name": "RETIRED_ROLES", "class": "test-only", "entries": 2, "reason": "Fixture input for refusing removed merged-model fallback roles."}
+  {"file": "tests/unit/test_merged_vlm_escalation_config.py", "name": "RETIRED_ROLES", "class": "test-only", "entries": 2, "reason": "Fixture input for refusing removed merged-model fallback roles."},
+  {"file": "src/image_correction/planning_dispatch.py", "name": "GenerationScope", "class": "protocol-bound", "entries": 1, "reason": "wire-vocabulary"},
+  {"file": "src/image_correction/planning_dispatch.py", "name": "SCOPE_IMPLIED", "class": "protocol-bound", "entries": 1, "reason": "wire-vocabulary"},
+  {"file": "src/image_correction/planning_dispatch.py", "name": "_UNPLANNED_DO_NOT_TRANSFER", "class": "safety-bound", "entries": 1, "reason": "Fixed default-deny sentence of the editor contract, sent with each user reference of a plan-less edit; it is never compared with user text and decides nothing."},
+  {"file": "tests/unit/test_generation_edit_delivery_leak.py", "name": "OFFERS", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_generation_edit_delivery_leak.py", "name": "VERDICTS", "class": "test-only", "entries": 3, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_generation_edit_scope.py", "name": "WHOLE", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_planning_dispatch_generation_leg.py", "name": "GROUPS", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_planning_dispatch_generation_rules.py", "name": "REFERENCE_ROWS", "class": "test-only", "entries": 3, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_planning_dispatch_generation_rules.py", "name": "SHA", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."}
  ],
  "data_files": [],
  "reasons": {
