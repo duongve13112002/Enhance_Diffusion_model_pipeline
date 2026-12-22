@@ -213,6 +213,11 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "Closed provider failure wire evidence projected after job and artifact verification.",
     ),
     (
+        "planning_dispatch.UnplannedDispatchRecord",
+        "Stored job evidence of one plan-less dispatch (decision 1050), re-verified against the "
+        "stored request; its only operational value is the scanned planning_dispatch key.",
+    ),
+    (
         "requirement_ledger.PlannerAttemptEvidence",
         "Durable planner attempt evidence parsed after the job artifact digest is verified.",
     ),
@@ -687,13 +692,6 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         "Generation admission calls the config subclass, which delegates count parsing and "
         "default selection to this base method through super().",
         ("generation_registry.GenerationPipelineSettings.n",),
-    ),
-    *_mapping(
-        "correction_composition.py",
-        "ReviewedCorrectionComposer.compose",
-        "The selected Gemini/OpenAI editor route carries this setting into the composer; "
-        "it selects whether the technical verifier receives the diagnostic support mask.",
-        ("config.EditorServiceSelectionSettings.verify_with_diagnostic_support",),
     ),
     *_mapping(
         "generation_jobs.py",
@@ -1414,18 +1412,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         _TESTS
         + "test_auto_bundle_outlives_job.py::"
         + "test_the_margin_is_a_profile_value_that_moves_the_boundary",
-    ),
-    # Decision 1048: path A (``after_open_questions``) is read at runtime since T2 (the runtime
-    # hands it to the gate). Path B's key is wired into ``CandidateCoordinatorSettings`` but no
-    # caller acts on it until T3; its only effect is this gate, which refuses ``true`` at load
-    # (review R1). The row moves to a runtime read when T3 lands.
-    *_gates(
-        "config.CorrectionPlanningDispatchSettings",
-        "unplanned_with_user_scope",
-        "config.py|CorrectionPlanningDispatchSettings.refuse_unbuilt_path",
-        _TESTS
-        + "test_planning_dispatch_config.py::"
-        + "test_path_b_true_is_refused_until_it_is_built",
     ),
     # Decisions 280, 313(d): a Vast-only generator is refused on a host that is not Vast.
     *_gates(

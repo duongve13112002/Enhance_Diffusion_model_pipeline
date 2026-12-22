@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
@@ -25,10 +25,18 @@ from image_correction.automatic_review import (
     settle_automatic_exit,
     write_disposition,
 )
-from image_correction.candidate_text import own_text_mark_shadow
-from image_correction.contracts import require_supported_cloud_logical_calls
+from image_correction.candidate_text import (
+    TEXT_SCOPE_PLAN_SHA256,
+    own_text_mark_shadow,
+)
+from image_correction.contracts import (
+    CorrectionRequest,
+    CorrectionRequestV06,
+    require_supported_cloud_logical_calls,
+)
 from image_correction.correction_jobs import (
     PLACEMENT_REPLAN_REQUIRED,
+    UNPLANNED_DISPATCH_QUEUED,
     AutoReferenceRevokedError,
     CandidateAttemptRecord,
     CorrectionArtifactKind,
@@ -37,6 +45,7 @@ from image_correction.correction_jobs import (
     CorrectionJobStore,
     CorrectionJobStoreError,
     DurableCorrectionJob,
+    correction_request_digest,
 )
 from image_correction.correction_pipeline import (
     REFERENCE_GEOMETRY_UNSUPPORTED,
@@ -85,15 +94,28 @@ from image_correction.json_depth import (
 from image_correction.masking import MaskValidationError, combine_masks
 from image_correction.placement_verification import PLACEMENT_INDEPENDENTLY_VERIFIED
 from image_correction.planning_dispatch import (
+    CHANGE_KIND_ACCEPTED_UNPROVEN,
     OPEN_QUESTION_TRIGGER,
     PLANNING_DISPATCH_GATE,
+    REFUSED_FACT_MISSING,
+    REFUSED_RECORD_INVALID,
     REFUSED_SINGLE_DISPATCH_UNSUPPORTED,
+    SCOPE_GLOBAL_EDIT,
+    UnplannedDispatchRecord,
+    UnplannedEditDispatch,
+    UnplannedFacts,
+    admit_unplanned,
+    unplanned_descriptor,
+    unplanned_record,
+    unplanned_record_matches,
+    unplanned_trigger,
 )
 from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_MISMATCH, unique_edit_dispatches
 from image_correction.reference_prompt_compiler import editor_prompt_record
 from image_correction.requirement_ledger import CLARIFICATION_USABLE
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.result_gate import EDITOR_PLACED_UNVERIFIED_REASON, FinalResultStatus
+from image_correction.support_assembly import policy_sha256
 from image_correction.technical_verifier import (
     TechnicalCheckId,
     TechnicalCheckStatus,
@@ -145,6 +167,21 @@ PLACEMENT_FALLBACK_NOT_APPLICABLE = "fallback_not_applicable_to_placement"
 # Protocol-bound reason of a zero-call route skip and of a job no route can serve.
 # Candidate records that prove no editor ran and no quality verdict exists.
 _UNSUPPORTED_SKIP_CODES = frozenset({CANDIDATE_ROUTE_UNSUPPORTED}) | ROUTE_ELIGIBILITY_REFUSALS
+
+
+# Protocol-bound: the request metadata key the generation leg stores
+# (``generation_correction``); a request that carries it corrects a generated image.
+_GENERATION_JOB_METADATA_KEY: Final = "generation_job_id"
+# Protocol-bound: the stored artifacts a path B record is re-verified against (decision 1050).
+_UNPLANNED_BOUND_KINDS = frozenset(
+    {
+        CorrectionArtifactKind.UNPLANNED_DISPATCH,
+        CorrectionArtifactKind.REQUEST,
+        CorrectionArtifactKind.SOURCE_IMAGE,
+        CorrectionArtifactKind.REFERENCE_BUNDLE,
+        CorrectionArtifactKind.USER_MASK,
+    }
+)
 
 
 class CandidateCoordinatorError(RuntimeError):
@@ -261,10 +298,30 @@ class CandidateExecutionContext:
     # this attempt: no reference passes, no same-editor rounds, and a second editor call is
     # refused before transport. Only a route with ``single_dispatch`` is given this context.
     single_editor_dispatch: bool = False
+    # Decision 1050 path B: the job has no reviewed plan and no route authorization; the executor
+    # must run its stored, re-verified dispatch record instead (``authorization_id`` is its plan
+    # id). Always together with ``single_editor_dispatch``.
+    unplanned_dispatch: bool = False
 
 
 CandidateExecutor = Callable[[CandidateExecutionContext], CorrectionPipelineResult]
 CandidateCompatibility = Callable[[str], bool]
+
+
+@dataclass(frozen=True, slots=True)
+class UnplannedInputs:
+    """The verified stored inputs of one job, as the runtime's asset loader returned them."""
+
+    request: CorrectionRequest | CorrectionRequestV06
+    source: bytes
+    user_mask: bytes | None
+    # The mask passed ``validate_user_mask`` against the source geometry on this very load.
+    mask_editable_pixels: int | None
+    carries_user_references: bool
+
+
+# Whether the whole instruction fits one route's prompt budget, decided without any editor call.
+UnplannedPromptFit = Callable[[UnplannedEditDispatch, UnplannedInputs], bool]
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,8 +353,12 @@ class CandidateRoute:
     # Decision 1048: the executor honours ``CandidateExecutionContext.single_editor_dispatch``
     # (one editor call per attempt). Absent means a planning dispatch never runs on this route.
     single_dispatch: bool = False
+    # Decision 1050 path B: the route's zero-call prompt check. Absent means it never fits.
+    unplanned_prompt_fits: UnplannedPromptFit | None = None
 
     def __post_init__(self) -> None:
+        if self.unplanned_prompt_fits is not None and not callable(self.unplanned_prompt_fits):
+            raise TypeError("candidate route plan-less prompt check must be callable")
         if type(self.cloud_boundary) is not bool:
             raise TypeError("candidate route cloud boundary fact is invalid")
         if type(self.single_dispatch) is not bool:
@@ -342,8 +403,12 @@ class CandidateRouteCallbacks:
     soft_mask: bool = False
     # Decision 1048: the executor caps a planning dispatch at one editor call.
     single_dispatch: bool = False
+    # Decision 1050 path B: see ``CandidateRoute.unplanned_prompt_fits``.
+    unplanned_prompt_fits: UnplannedPromptFit | None = None
 
     def __post_init__(self) -> None:
+        if self.unplanned_prompt_fits is not None and not callable(self.unplanned_prompt_fits):
+            raise TypeError("candidate route callback plan-less prompt check must be callable")
         if not isinstance(self.capability_id, str) or not self.capability_id:
             raise ValueError("candidate route callback capability identity is invalid")
         if type(self.single_dispatch) is not bool:
@@ -392,7 +457,8 @@ class CandidateCoordinatorSettings:
     best_effort_edit: bool = False
     # Decision 1048 (``correction.planning_dispatch``): paths A and B of the planning-incomplete
     # edit dispatch. Safety-bound: absent means a job stopped in planning keeps its stop;
-    # production wiring always passes the profile values (no caller acts on them yet: T2, T3).
+    # production wiring always passes the profile values. Path A is admitted by the gate, path B
+    # by ``dispatch_unplanned``.
     planning_dispatch_after_open_questions: bool = False
     planning_dispatch_unplanned_with_user_scope: bool = False
     # Safety-bound: absent means a global edit is never passed automatically (rule 5).
@@ -614,6 +680,12 @@ class CandidateCoordinator:
         gate with the job facts (decision 1048 path A)."""
         return self._settings.planning_dispatch_after_open_questions
 
+    @property
+    def planning_dispatch_unplanned_with_user_scope(self) -> bool:
+        """``correction.planning_dispatch.unplanned_with_user_scope``: the runtime reads it
+        before it loads anything for ``dispatch_unplanned`` (decision 1050 path B)."""
+        return self._settings.planning_dispatch_unplanned_with_user_scope
+
     async def run_until_pause(self, job_id: str, *, expected_etag: str) -> DurableCorrectionJob:
         """Run safe-to-advance routes until review, terminal state, or ambiguity."""
 
@@ -712,6 +784,14 @@ class CandidateCoordinator:
         global_removal = self._stored_global_removal(job_id)
         # Decision 1048: a planning dispatch runs on the first route that can serve it, once.
         dispatch_job = self._planning_dispatch_job(job_id)
+        # Decision 1050 path B: no plan and no authorization; the stored record stands in for
+        # both, and only after it re-verifies against the stored inputs.
+        unplanned_job = self._holds_unplanned_record(job_id)
+        unplanned = self._verified_unplanned_record(job) if unplanned_job else None
+        if unplanned_job and (unplanned is None or not automatic_exits or prior):
+            return self._refuse_unplanned(job, automatic_exits)
+        if unplanned is not None:
+            global_edit = unplanned.descriptor.scope == SCOPE_GLOBAL_EDIT
         for ordinal in range(job.candidate_index, len(routes)):
             job = self._store.get_job(job_id)
             if job is None:
@@ -781,7 +861,12 @@ class CandidateCoordinator:
                 job_id,
                 route.service_id,
             )
-            if (
+            if unplanned is not None and (
+                # The admitted route only: never the next one, never beside an authorization.
+                authorization is not None or not _is_unplanned_route(route, unplanned)
+            ):
+                return self._refuse_unplanned(job, automatic_exits)
+            if unplanned is None and (
                 authorization is None
                 or authorization.capability_id != route.capability_id
                 or (
@@ -837,7 +922,9 @@ class CandidateCoordinator:
                 candidate_index=ordinal,
             )
             try:
-                supported = route.supports(job_id)
+                # A route's own probe asks for a registry authorization, which a path B job never
+                # has; its admission fixed the route and capability, re-checked above.
+                supported = unplanned is not None or route.supports(job_id)
                 if type(supported) is not bool:
                     raise TypeError("candidate capability predicate returned a non-boolean value")
             except Exception:
@@ -920,12 +1007,18 @@ class CandidateCoordinator:
                 # Final transport admission cannot read the durable job store.
                 return cancel_event.is_set() or deadline_event.is_set()
 
+            if unplanned is not None:
+                authorization_id = unplanned.descriptor.plan_id
+            elif authorization is not None:
+                authorization_id = authorization.authorization_id
+            else:  # pragma: no cover - the authorization check above already returned
+                raise CandidateCoordinatorError("candidate route has no authorization")
             context = CandidateExecutionContext(
                 job_id=job_id,
                 ordinal=ordinal,
                 service_id=route.service_id,
                 capability_id=route.capability_id,
-                authorization_id=authorization.authorization_id,
+                authorization_id=authorization_id,
                 support_deadline_monotonic=support_deadline,
                 deadline_monotonic=work_deadline,
                 max_logical_calls=self._settings.max_editor_logical_calls,
@@ -936,6 +1029,7 @@ class CandidateCoordinator:
                 cancel_requested=cancellation_requested,
                 dispatch_cancel_requested=dispatch_cancellation_requested,
                 single_editor_dispatch=dispatch_job,
+                unplanned_dispatch=unplanned is not None,
             )
             result: CorrectionPipelineResult | None = None
             execution_error = False
@@ -996,7 +1090,10 @@ class CandidateCoordinator:
             except CandidateRouteRefusalError as error:
                 execution_error = True
                 # Only an allowlisted name is recorded; anything else stays ambiguous.
-                if getattr(error, "code", None) in ROUTE_ELIGIBILITY_REFUSALS:
+                if getattr(error, "code", None) in ROUTE_ELIGIBILITY_REFUSALS or (
+                    # Path B: the route re-verified the record before any send and refused it.
+                    unplanned is not None and getattr(error, "code", None) == REFUSED_RECORD_INVALID
+                ):
                     route_refusal = error.code
             except Exception:
                 execution_error = True
@@ -1181,6 +1278,8 @@ class CandidateCoordinator:
             current = self._store.get_job(job_id)
             if current is None:
                 raise CandidateCoordinatorError("candidate job disappeared")
+            if unplanned is not None:
+                return self._unplanned_exit(current, ordinal, result, unplanned)
             # Decision 1048: a planning dispatch candidate goes through every check below like
             # any candidate (a stricter exit such as G19, G21 or G34 keeps its own outcome); it
             # is never passed (``_never_passes``), and where an ordinary job would ask for review
@@ -2852,25 +2951,38 @@ class CandidateCoordinator:
         expected_etag: str | None = None,
         extra_reasons: tuple[str, ...] = (),
         raw_ordinal: int | None = None,
+        unplanned_ordinal: int | None = None,
     ) -> DurableCorrectionJob:
         """Settle one former human exit of an automatic job (PM rule 1).
 
         ``expected_etag`` is the snapshot the coordinator decided on: a concurrent
         change raises a conflict instead of being overwritten, as on the human path.
         ``extra_reasons`` are the precise stage reason codes kept in the disposition.
-        ``raw_ordinal`` names the attempt whose raw candidate a composite gate delivers.
+        ``raw_ordinal`` names the attempt whose raw candidate a composite gate delivers;
+        ``unplanned_ordinal`` the one path B attempt G40 may deliver unranked. A path A dispatch
+        that ends at a stricter gate also states that it was a dispatch; that adds a reason code
+        only and changes no gate, state or label. A bundle that cannot be read names nothing.
         """
         note = self._placement_route_note(job_id)
+        if note is not None:
+            extra_reasons = (*extra_reasons, note)
+        if (
+            gate_id != PLANNING_DISPATCH_GATE
+            and not self._holds_unplanned_record(job_id)
+            and self._bundle_names_dispatch(job_id) is True
+        ):
+            extra_reasons = (*extra_reasons, REASON_PLANNING_DISPATCH_OPEN_QUESTIONS)
         return settle_automatic_exit(
             self._store,
             job_id,
             gate_id=gate_id,
             reason_code=reason_code,
-            extra_reasons=extra_reasons if note is None else (*extra_reasons, note),
+            extra_reasons=extra_reasons,
             integrity_check=self._candidate_integrity,
             exclude_ordinals=exclude,
             expected_etag=expected_etag,
             raw_ordinal=raw_ordinal,
+            unplanned_ordinal=unplanned_ordinal,
         )
 
     def _candidate_integrity(self, record: CandidateAttemptRecord) -> bool:
@@ -3069,12 +3181,21 @@ class CandidateCoordinator:
         )
 
     def _planning_dispatch_job(self, job_id: str) -> bool:
-        """Whether the job's stored plan review bundle carries a planning dispatch record.
+        """Whether the job's stored plan review bundle carries a planning dispatch record, or the
+        job holds a path B record.
 
         Read from the stored bytes the authorization binds (decision 1048). A bundle that cannot
         be read or parsed counts as a dispatch (fail closed: one route, one call, never a pass);
-        a job with no stored bundle is not one.
+        a job with no stored bundle is not one. A path B record counts by its presence alone,
+        readable or not (decision 1050).
         """
+
+        return (
+            self._holds_unplanned_record(job_id) or self._bundle_names_dispatch(job_id) is not False
+        )
+
+    def _bundle_names_dispatch(self, job_id: str) -> bool | None:
+        """Whether a stored plan review bundle names a planning dispatch; ``None`` if unreadable."""
 
         for item in self._store.artifacts_for_job(job_id):
             if item.kind is not CorrectionArtifactKind.PLAN_REVIEW_BUNDLE:
@@ -3084,10 +3205,263 @@ class CandidateCoordinator:
                     self._store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH
                 )
             except (CorrectionJobStoreError, OSError, ValueError):
-                return True
-            if not isinstance(raw, dict) or raw.get("planning_dispatch") is not None:
+                return None
+            if not isinstance(raw, dict):
+                return None
+            if raw.get("planning_dispatch") is not None:
                 return True
         return False
+
+    def _holds_unplanned_record(self, job_id: str) -> bool:
+        return any(
+            item.kind is CorrectionArtifactKind.UNPLANNED_DISPATCH
+            for item in self._store.artifacts_for_job(job_id)
+        )
+
+    def _verified_unplanned_record(
+        self, job: DurableCorrectionJob
+    ) -> UnplannedDispatchRecord | None:
+        """The job's one path B record, re-verified against its stored inputs, else ``None``.
+
+        The permissions that admitted it must still hold in the running profile: a job queued
+        before a restart never runs under a key or a whole-image permission since turned off.
+        """
+
+        settings = self._settings
+        if not settings.planning_dispatch_unplanned_with_user_scope:
+            return None
+        record = read_unplanned_record(self._store, job)
+        if record is None or (
+            record.descriptor.scope == SCOPE_GLOBAL_EDIT and not settings.allow_global_edit
+        ):
+            return None
+        return record
+
+    def _refuse_unplanned(
+        self, job: DurableCorrectionJob, automatic_exits: bool
+    ) -> DurableCorrectionJob:
+        """End a path B job whose record does not re-verify: zero editor calls, no image."""
+
+        if automatic_exits:
+            return self._automatic_exit(
+                job.job_id,
+                PLANNING_DISPATCH_GATE,
+                REFUSED_RECORD_INVALID,
+                expected_etag=job.etag,
+            )
+        return self._store.transition(
+            job.job_id,
+            CorrectionJobState.FAILED,
+            expected_etag=job.etag,
+            reason_code=REFUSED_RECORD_INVALID,
+        )
+
+    def _unplanned_exit(
+        self,
+        current: DurableCorrectionJob,
+        ordinal: int,
+        result: CorrectionPipelineResult,
+        record: UnplannedDispatchRecord,
+    ) -> DurableCorrectionJob:
+        """Decision 1050: the single end of a path B attempt, delivered unverified or failed.
+
+        A reviewable candidate goes to G40 under its path B token, never as a pass. Everything
+        else ends with its own first reason and no image; the raw candidate of a failed composite
+        is not delivered, because it may differ from the source outside the user's mask.
+        """
+
+        job_id = current.job_id
+        reasons = (*record.evidence.first_stop_reasons, *result.reason_codes)
+        if _is_reviewable(result):
+            return self._automatic_exit(
+                job_id,
+                PLANNING_DISPATCH_GATE,
+                record.evidence.reason,
+                expected_etag=current.etag,
+                extra_reasons=reasons,
+                unplanned_ordinal=ordinal,
+            )
+        return self._automatic_exit(
+            job_id,
+            "G34" if result.status is PipelineStatus.UNSUPPORTED else PLANNING_DISPATCH_GATE,
+            result.reason_codes[0] if result.reason_codes else "candidate_outcome_not_retry_safe",
+            expected_etag=current.etag,
+            exclude=frozenset({ordinal}),
+            extra_reasons=(record.evidence.reason, *reasons),
+        )
+
+    def _unplanned_route(
+        self, job_id: str, *, user_mask: bool, global_edit: bool, preservation_mode: str
+    ) -> CandidateRoute | None:
+        """The first route the run loop would reach for this scope (never a later one).
+
+        The loop's own order and eligibility rule decide, so admission and the run agree. A
+        masked job whose every route is mask-free names that route, which admission then refuses
+        by its mask code.
+        """
+
+        routes = self._eligible_routes(job_id)
+        for route in routes or (self._routes if user_mask else ()):
+            if (
+                route_ineligibility(
+                    strategy=route.preservation_strategy,
+                    supports_pixel_exact=route.supports_pixel_exact,
+                    preservation_mode=preservation_mode,
+                    global_edit=global_edit,
+                    editor_placed=False,
+                    mask_free=route.mask_free,
+                    editor_placed_only=route.editor_placed_only,
+                )
+                is None
+            ):
+                return route
+        return None
+
+    def dispatch_unplanned(
+        self,
+        job_id: str,
+        *,
+        reason_codes: tuple[str, ...],
+        open_questions_without_edits: bool,
+        generation_leg: bool,
+        whole_image_ceiling_entry: bool,
+        load_inputs: Callable[[], UnplannedInputs | None],
+    ) -> tuple[DurableCorrectionJob | None, tuple[str, ...]]:
+        """Decision 1050 path B: queue one plan-less editor request, or name why not.
+
+        Returns the queued job, or ``None`` with the refusal code the caller keeps beside its
+        unchanged outcome. With the key off nothing is read and no code is returned.
+        ``admit_unplanned`` alone decides; every fact below comes from the stored job, its
+        re-verified inputs and the validated configuration, and an unknown one refuses. The
+        record is written before the job is queued, and nothing here calls an editor.
+        """
+
+        if not self._settings.planning_dispatch_unplanned_with_user_scope:
+            return None, ()
+        job = self._store.get_job(job_id)
+        if job is None:
+            return None, (REFUSED_FACT_MISSING,)
+        trigger = unplanned_trigger(
+            reason_codes, open_questions_without_edits=open_questions_without_edits
+        )
+        # Nothing is loaded for a stop path B never takes.
+        inputs = None if trigger is None else load_inputs()
+        request = None if inputs is None else inputs.request
+        policy = None if request is None else request.policy
+        source = b"" if inputs is None else inputs.source
+        mask = None if inputs is None else inputs.user_mask
+        editable = None if inputs is None else inputs.mask_editable_pixels
+        grant = policy is not None and policy.allow_global_edit
+        route = (
+            None
+            if policy is None
+            else self._unplanned_route(
+                job_id,
+                user_mask=mask is not None,
+                global_edit=mask is None and grant,
+                preservation_mode=policy.preservation_mode,
+            )
+        )
+        descriptor: UnplannedEditDispatch | None = None
+        if route is not None and request is not None and trigger is not None:
+            try:
+                descriptor = unplanned_descriptor(
+                    trigger=trigger,
+                    request_sha256=job.request_sha256,
+                    source=source,
+                    instruction=request.original_prompt,
+                    user_mask=mask,
+                    global_grant=grant,
+                    policy_sha256=policy_sha256(request.policy),
+                    route_id=route.service_id,
+                    capability_id=route.capability_id,
+                )
+            except ValueError:
+                descriptor = None
+        decision = admit_unplanned(
+            UnplannedFacts(
+                enabled=self._settings.planning_dispatch_unplanned_with_user_scope,
+                automatic=job.candidate_review_mode == "automatic",
+                planning=job.state is CorrectionJobState.PLANNING,
+                cancel_requested=job.cancel_requested,
+                deadline_expired=job.deadline_expired,
+                reason_codes=reason_codes,
+                open_questions_without_edits=open_questions_without_edits,
+                request_readable=request is not None,
+                # A generation-leg request copies its global grant from the profile, so it is not
+                # the user's; its stored metadata says so even after a restart.
+                generation_leg=(
+                    generation_leg
+                    or request is None
+                    or _GENERATION_JOB_METADATA_KEY in request.upstream_metadata
+                ),
+                semantic_preservation=(
+                    policy is not None
+                    and policy.preservation_mode == "semantic"
+                    and job.effective_preservation_mode in (None, "semantic")
+                ),
+                carries_references=inputs is None or _carries_plan_only_inputs(inputs),
+                placement_job=self._is_placement_job(job_id),
+                text_expectation=(
+                    request is None or TEXT_SCOPE_PLAN_SHA256 in request.upstream_metadata
+                ),
+                user_mask_count=sum(
+                    item.kind is CorrectionArtifactKind.USER_MASK
+                    for item in self._store.artifacts_for_job(job_id)
+                ),
+                user_mask_reverified=mask is not None and editable is not None,
+                user_mask_empty=mask is not None and not editable,
+                user_mask_full_canvas=(
+                    mask is not None
+                    and request is not None
+                    and editable == request.source_size.width * request.source_size.height
+                ),
+                request_global_grant=grant,
+                deployment_global_grant=self._settings.allow_global_edit,
+                whole_image_ceiling_entry=whole_image_ceiling_entry,
+                change_kinds_proven=CHANGE_KIND_ACCEPTED_UNPROVEN,
+                route_found=(
+                    route is not None and route.production_eligible and not route.evaluation_only
+                ),
+                route_single_dispatch=route is not None and route.single_dispatch,
+                route_mask_free=route is not None and route.mask_free,
+                route_global_eligible=(
+                    route is not None
+                    and route.preservation_strategy
+                    is not PreservationStrategyName.DETERMINISTIC_COMPOSITE
+                ),
+                route_cloud_boundary=route is None or route.cloud_boundary,
+                allow_cloud=policy is not None and policy.allow_cloud,
+                cloud_editor_calls_remaining=self._settings.max_editor_logical_calls,
+                prompt_fits=(
+                    route is not None
+                    and route.unplanned_prompt_fits is not None
+                    and descriptor is not None
+                    and inputs is not None
+                    and route.unplanned_prompt_fits(descriptor, inputs)
+                ),
+            )
+        )
+        if not decision.admitted:
+            return None, (decision.code,)
+        if descriptor is None:  # pragma: no cover - an admitted decision needs a fitting one
+            return None, (REFUSED_FACT_MISSING,)
+        record = unplanned_record(descriptor, first_stop_reasons=reason_codes, reason=decision.code)
+        self._store.add_artifact(
+            job_id,
+            CorrectionArtifactKind.UNPLANNED_DISPATCH,
+            "application/json",
+            record.model_dump_json().encode("utf-8"),
+        )
+        return (
+            self._store.transition(
+                job_id,
+                CorrectionJobState.CANDIDATE_QUEUED,
+                expected_etag=job.etag,
+                reason_code=UNPLANNED_DISPATCH_QUEUED,
+            ),
+            (),
+        )
 
     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
         routes = self._routes
@@ -3253,6 +3627,17 @@ class CandidateCoordinator:
             expected_etag=job.etag,
         )
 
+    def _unplanned_tokens(self, job_id: str) -> tuple[str, ...]:
+        """The path B token of a job that holds a record (none for any other job)."""
+
+        if not self._holds_unplanned_record(job_id):
+            return ()
+        job = self._store.get_job(job_id)
+        record = None if job is None else self._verified_unplanned_record(job)
+        if record is None:
+            raise CandidateCoordinatorError("plan-less dispatch record is invalid")
+        return (record.evidence.reason,)
+
     def _recorded_reason_codes(
         self, route: CandidateRoute, result: CorrectionPipelineResult
     ) -> tuple[str, ...]:
@@ -3266,6 +3651,9 @@ class CandidateCoordinator:
 
         soft_guide = route.soft_mask and self._has_user_mask(result.job_id)
         facts = (
+            # Decision 1050: a path B candidate names its token itself, so no exit, label or
+            # accept can read it as a planned result.
+            *self._unplanned_tokens(result.job_id),
             *((OUT_OF_REGION_DROPPED,) if result.dropped_edit_ids else ()),
             *((USER_MASK_SOFT_GUIDE,) if soft_guide else ()),
         )
@@ -4020,9 +4408,102 @@ def candidate_routes_from_runtime(
                 cloud_boundary=resolved.settings.editor.route_uses_cloud_boundary(service_id),
                 editor_placed_only=resolved.settings.route_serves_editor_placed_only(service_id),
                 single_dispatch=callback.single_dispatch,
+                unplanned_prompt_fits=callback.unplanned_prompt_fits,
             )
         )
     return tuple(routes)
+
+
+def _carries_plan_only_inputs(inputs: UnplannedInputs) -> bool:
+    """Whether the request holds an input only a plan can place (it is never dropped).
+
+    Explicit, bundled and user references say nothing about their own use, and structured
+    ``user_selections`` and an ``enhanced_prompt`` (never authoritative beside the original)
+    reach a model only through the planner's prompt.
+    """
+
+    request = inputs.request
+    return (
+        bool(request.explicit_reference_ids)
+        or getattr(request, "reference_bundle", None) is not None
+        or inputs.carries_user_references
+        or bool(request.user_selections)
+        or request.enhanced_prompt is not None
+    )
+
+
+def _is_unplanned_route(route: CandidateRoute, record: UnplannedDispatchRecord) -> bool:
+    """Whether this is the admitted route, still able to run the record's scope."""
+
+    descriptor = record.descriptor
+    return (
+        route.service_id == descriptor.route_id
+        and route.capability_id == descriptor.capability_id
+        and route.production_eligible
+        and not route.evaluation_only
+        and not route.editor_placed_only
+        and (
+            route.preservation_strategy is not PreservationStrategyName.DETERMINISTIC_COMPOSITE
+            if descriptor.scope == SCOPE_GLOBAL_EDIT
+            else not route.mask_free
+        )
+    )
+
+
+def read_unplanned_record(
+    store: CorrectionJobStore, job: DurableCorrectionJob
+) -> UnplannedDispatchRecord | None:
+    """The job's one stored path B record when it re-verifies, else ``None`` (fail closed).
+
+    Read afresh on every call: the coordinator calls it before the run, the route at its start and
+    again right before sending. The stored request, source and mask must still hash to the job's
+    own request digest, and the descriptor rebuilt from them must equal the recorded one, so a
+    swapped, added, altered or unreadable input, or a second record, refuses.
+    """
+
+    found: dict[CorrectionArtifactKind, list[bytes]] = {}
+    try:
+        for item in store.artifacts_for_job(job.job_id):
+            if item.kind in _UNPLANNED_BOUND_KINDS:
+                found.setdefault(item.kind, []).append(store.read_artifact(item.artifact_id))
+        (payload,) = found[CorrectionArtifactKind.UNPLANNED_DISPATCH]
+        (request_bytes,) = found[CorrectionArtifactKind.REQUEST]
+        (source,) = found[CorrectionArtifactKind.SOURCE_IMAGE]
+        masks = found.get(CorrectionArtifactKind.USER_MASK, [])
+        if len(masks) > 1 or CorrectionArtifactKind.REFERENCE_BUNDLE in found:
+            return None
+        mask = masks[0] if masks else None
+        if (
+            correction_request_digest(request_bytes, source, b"", b"" if mask is None else mask)
+            != job.request_sha256
+        ):
+            return None
+        record = validate_json_bounded(
+            UnplannedDispatchRecord, payload, max_depth=MAX_STORED_JSON_DEPTH
+        )
+        raw = loads_bounded(request_bytes, max_depth=MAX_STORED_JSON_DEPTH)
+        if not isinstance(raw, dict):
+            return None
+        request = (
+            CorrectionRequestV06.model_validate(raw)
+            if raw.get("schema_version") == "0.6"
+            else CorrectionRequest.model_validate(raw)
+        )
+    except (CorrectionJobStoreError, KeyError, TypeError, ValueError, OSError):
+        return None
+    matches = unplanned_record_matches(
+        record,
+        request_sha256=job.request_sha256,
+        source=source,
+        instruction=request.original_prompt,
+        user_mask=mask,
+        global_grant=request.policy.allow_global_edit,
+        policy_sha256=policy_sha256(request.policy),
+        # The caller compares the route and capability with the ones it is about to run.
+        route_id=record.descriptor.route_id,
+        capability_id=record.descriptor.capability_id,
+    )
+    return record if matches else None
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

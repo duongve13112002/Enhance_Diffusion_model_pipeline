@@ -48,7 +48,10 @@ from image_correction.correction_jobs import (
     CorrectionJobStoreError,
     DurableCorrectionJob,
 )
-from image_correction.deliverable_label import REASON_COMPOSITE_NOT_CERTIFIED
+from image_correction.deliverable_label import (
+    REASON_COMPOSITE_NOT_CERTIFIED,
+    UNPLANNED_DISPATCH_TOKENS,
+)
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 from image_correction.requirement_ledger import (
     CLARIFICATION_NONE,
@@ -134,6 +137,8 @@ class AutomaticGate:
     raw_delivery: bool = False
     # A hard refusal that delivers the plan-less best-effort candidate it names (G39 only).
     best_effort: bool = False
+    # The gate may deliver the one unranked plan-less candidate it is given (G40 only).
+    unplanned: bool = False
 
 
 def _gates(*items: AutomaticGate) -> Mapping[str, AutomaticGate]:
@@ -195,7 +200,14 @@ AUTOMATIC_GATES: Final[Mapping[str, AutomaticGate]] = _gates(
     ),
     # Decision 1048: an edit stopped in planning reached the editor once (``planning_dispatch``);
     # its candidate is never a pass, and with none the job ends failed with the editor's reason.
-    AutomaticGate("G40", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "planning-incomplete edit dispatch"),
+    # A path B candidate has no plan, so no verifier check can rank it: the gate delivers only the
+    # one attempt it is given (``unplanned_ordinal``), never another.
+    AutomaticGate(
+        "G40",
+        GateOutcome.UNVERIFIED_ELSE_TERMINAL,
+        "planning-incomplete edit dispatch",
+        unplanned=True,
+    ),
 )
 
 
@@ -868,6 +880,7 @@ def settle_automatic_exit(
     expected_etag: str | None = None,
     raw_ordinal: int | None = None,
     best_effort_ordinal: int | None = None,
+    unplanned_ordinal: int | None = None,
 ) -> DurableCorrectionJob:
     """Settle one former human exit of an automatic job into exactly one allowed state.
 
@@ -878,6 +891,8 @@ def settle_automatic_exit(
     of times when a concurrent write wins the race. ``raw_ordinal`` names the attempt
     whose raw candidate a ``raw_delivery`` gate delivers instead of refusing;
     ``best_effort_ordinal`` names the plan-less candidate the best-effort gate delivers.
+    ``unplanned_ordinal`` names the one attempt of a path B planning dispatch (decision 1050)
+    that G40 may deliver unranked; it needs an integrity check and a path B reason code.
     """
     gate = AUTOMATIC_GATES.get(gate_id)
     if gate is None or gate.outcome is GateOutcome.PROCEED:
@@ -893,6 +908,16 @@ def settle_automatic_exit(
         or best_effort_ordinal < 0
     ):
         raise AutomaticReviewError("only the best-effort gate delivers a best-effort candidate")
+    if unplanned_ordinal is not None and (
+        not gate.unplanned
+        or raw_ordinal is not None
+        or best_effort_ordinal is not None
+        or type(unplanned_ordinal) is not int
+        or unplanned_ordinal < 0
+        or integrity_check is None
+        or reason_code not in UNPLANNED_DISPATCH_TOKENS
+    ):
+        raise AutomaticReviewError("only the planning dispatch gate delivers a plan-less candidate")
     reason_code = _reason(reason_code)
     for attempt in range(_MAX_SETTLE_ATTEMPTS):
         current = store.get_job(job_id)
@@ -915,6 +940,7 @@ def settle_automatic_exit(
                 exclude_ordinals=exclude_ordinals,
                 raw_ordinal=raw_ordinal,
                 best_effort_ordinal=best_effort_ordinal,
+                unplanned_ordinal=unplanned_ordinal,
             )
         except CorrectionJobConflictError:
             if expected_etag is not None or attempt == _MAX_SETTLE_ATTEMPTS - 1:
@@ -933,6 +959,7 @@ def _settle_once(
     exclude_ordinals: frozenset[int],
     raw_ordinal: int | None,
     best_effort_ordinal: int | None = None,
+    unplanned_ordinal: int | None = None,
 ) -> DurableCorrectionJob:
     job_id = current.job_id
     reasons = _unique((reason_code, *extra_reasons))
@@ -962,7 +989,12 @@ def _settle_once(
     deliver_ordinal: int | None = None
     raw_delivery = gate.raw_delivery and raw_ordinal is not None
     effort_delivery = gate.best_effort and best_effort_ordinal is not None
-    if gate.outcome is GateOutcome.UNVERIFIED_ELSE_TERMINAL:
+    if gate.unplanned and unplanned_ordinal is not None:
+        if _unplanned_deliverable(store, job_id, unplanned_ordinal, reason_code, integrity_check):
+            deliver_ordinal = unplanned_ordinal
+        else:
+            reasons = _unique((*reasons, CANDIDATE_NOT_DELIVERABLE))
+    elif gate.outcome is GateOutcome.UNVERIFIED_ELSE_TERMINAL:
         pool = rank_candidates(
             store, job_id, integrity_check=integrity_check, exclude_ordinals=exclude_ordinals
         )
@@ -1059,6 +1091,33 @@ def _settle_once(
         partial_result=partial,
     )
     return settled
+
+
+def _unplanned_deliverable(
+    store: CorrectionJobStore,
+    job_id: str,
+    ordinal: int,
+    reason_code: str,
+    integrity_check: Callable[[CandidateAttemptRecord], bool] | None,
+) -> bool:
+    """Whether G40 may deliver this plan-less attempt unranked (fail closed).
+
+    Safety-bound: it must be the job's only reviewable attempt, from a production route, with its
+    durable evidence intact, and its own record must name exactly the one path B token the gate
+    settles with. Anything else ends the job failed with no image.
+    """
+
+    reviewable = [item for item in store.candidates_for_job(job_id) if item.reviewable]
+    if len(reviewable) != 1 or reviewable[0].ordinal != ordinal or integrity_check is None:
+        return False
+    record = reviewable[0]
+    tokens = [item for item in record.reason_codes if item in UNPLANNED_DISPATCH_TOKENS]
+    return (
+        tokens == [reason_code]
+        and record.production_eligible
+        and not record.evaluation_only
+        and integrity_check(record)
+    )
 
 
 # Protocol-bound: the status of served bytes no verifier read (the pipeline status of the

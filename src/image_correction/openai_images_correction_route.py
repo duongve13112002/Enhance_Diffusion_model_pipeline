@@ -25,9 +25,11 @@ from image_correction.auto_reference_execution import (
 from image_correction.candidate_coordinator import (
     CandidateExecutionContext,
     CandidateRouteRefusalError,
+    UnplannedInputs,
+    read_unplanned_record,
 )
 from image_correction.candidate_text import text_scope_plan_digest, text_shadow_from_settings
-from image_correction.composite_transport import is_planned_sent_source
+from image_correction.composite_transport import is_planned_sent_source, plan_sent_edit
 from image_correction.config import (
     EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES,
     LocalEditorSettings,
@@ -36,10 +38,13 @@ from image_correction.config import (
     placement_host_contact_fraction,
 )
 from image_correction.contracts import (
+    CorrectionRequest,
+    CorrectionRequestV06,
     require_supported_cloud_logical_calls,
 )
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
+    PipelineTechnicalVerifier,
     ReviewedCorrectionComposer,
     TechnicalVerificationProfile,
     adapt_external_sam_executor,
@@ -47,7 +52,16 @@ from image_correction.correction_composition import (
     global_structure_parameters_from,
     optional_check_policy_from,
 )
-from image_correction.correction_pipeline import CorrectionPipelineResult, SourceGeometryBounds
+from image_correction.correction_jobs import CorrectionJobState
+from image_correction.correction_pipeline import (
+    CorrectionPipeline,
+    CorrectionPipelineInput,
+    CorrectionPipelineResult,
+    SourceGeometryBounds,
+    SupportStatus,
+    route_capability_preflight,
+    route_size_multiple,
+)
 from image_correction.correction_runtime import DurableCorrectionRuntime
 from image_correction.count_source_counter import editor_count_source_references
 from image_correction.csv_glossary import require_optional_compiled_glossary
@@ -55,6 +69,7 @@ from image_correction.deterministic_composite import (
     CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY,
     EDITOR_ENVELOPE_UNPROVEN,
     VERIFIER_SLOT_UNAVAILABLE,
+    effective_preservation_strategy,
 )
 from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.edit_rewrite_execution import prepare_edit_rewrite_support
@@ -69,6 +84,7 @@ from image_correction.editor_contracts import (
 )
 from image_correction.editor_placed_exterior import editor_placed_verification
 from image_correction.global_edits import attested_global_removal_edit
+from image_correction.masking import CandidateMaskSelection, build_edit_support
 from image_correction.openai_images_editor import (
     AsyncOpenAIImagesEditorAdapter,
     OpenAIImagesEditConfig,
@@ -77,8 +93,12 @@ from image_correction.openai_images_editor import (
 )
 from image_correction.planning_dispatch import (
     MAX_EDITOR_DISPATCHES,
+    REFUSED_RECORD_INVALID,
     REFUSED_SECOND_DISPATCH,
     REFUSED_SINGLE_DISPATCH_UNSUPPORTED,
+    UnplannedEditDispatch,
+    build_unplanned_edit_request,
+    unplanned_instruction_fits,
 )
 from image_correction.prompt_budget import (
     PromptBudgetCounter,
@@ -93,6 +113,7 @@ from image_correction.reference_pass_execution import run_reference_passes
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionAuthorization,
     ReviewedExecutionRegistry,
+    runtime_config_sha256,
 )
 from image_correction.sam3_client import Sam3ExternalClient
 from image_correction.user_supplied_references import (
@@ -101,6 +122,11 @@ from image_correction.user_supplied_references import (
     UserSuppliedReference,
     sendable_user_references,
     user_reference_cloud_allowed,
+)
+from image_correction.verification_contracts import (
+    FrozenPreservationGoal,
+    FrozenRequirement,
+    VerificationReport,
 )
 from image_correction.verifier_attestation import configured_verifier_rule
 from image_correction.visual_composition import visual_pipeline_verifier_from_settings
@@ -157,6 +183,12 @@ class VerifierSlotRefusalError(OpenAIImagesCorrectionRouteError, CandidateRouteR
     """
 
     code = VERIFIER_SLOT_UNAVAILABLE
+
+
+class UnplannedRecordRefusalError(OpenAIImagesCorrectionRouteError, CandidateRouteRefusalError):
+    """A plan-less dispatch did not re-verify against the store; nothing was sent."""
+
+    code = REFUSED_RECORD_INVALID
 
 
 class ImagesEditAdmissionTimeoutError(TimeoutError):
@@ -265,6 +297,40 @@ class _OwnedImagesCall:
     def clear(self) -> None:
         with self.lock:
             self.loop, self.task = None, None
+
+
+@dataclass(slots=True)
+class _EditorAttempt:
+    """What ``_send`` needs from one attempt: its ownership, deadline and own re-verification."""
+
+    owned: _OwnedImagesCall
+    context: CandidateExecutionContext
+    # Re-verifies the stored inputs behind this very request; returns the reviewed source.
+    revalidate: Callable[[EditRequest], bytes]
+    global_removal_job: bool = False
+    # The source a later reference pass sends instead of the reviewed one.
+    pass_source: bytes | None = None
+    editor_calls: int = 0
+
+    def cancelled(self) -> bool:
+        return self.owned.cancelled.is_set() or self.context.cancel_requested()
+
+
+@dataclass(frozen=True, slots=True)
+class _UnplannedWork:
+    """One re-verified plan-less dispatch, rebuilt from the store."""
+
+    descriptor: UnplannedEditDispatch
+    request: EditRequest
+    support_mask_png: bytes
+    source: bytes
+    user_mask: bytes | None
+
+
+def _no_visual_report(*_args: object, **_kwargs: object) -> VerificationReport | None:
+    """A plan-less dispatch has nothing to verify against, so it never has a visual report."""
+
+    return None
 
 
 def _editor_placed_add_plan(plan: AuditPlan) -> bool:
@@ -602,6 +668,337 @@ class OpenAIImagesCorrectionRouteExecutor:
             reason_codes=(PROMPT_BUDGET_UNSUPPORTED,),
         )
 
+    def _send(
+        self,
+        attempt: _EditorAttempt,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+    ) -> EditorResult:
+        """Send one editor request after every check that does not depend on having a plan.
+
+        The one path to the provider, for a planned and a plan-less attempt alike, so no check
+        can live in only one of them. The attempt's own ``revalidate`` runs twice: before the
+        source comparison and again right before the call.
+        """
+
+        context, cancelled = attempt.context, attempt.cancelled
+        if cancelled():
+            return _cancelled_result(request)
+        # Decision 1048 (Q5, safety-bound): a planning dispatch attempt sends at most one
+        # editor request; any later call of the attempt is refused before transport.
+        if context.single_editor_dispatch:
+            if attempt.editor_calls >= MAX_EDITOR_DISPATCHES:
+                return EditorResult(
+                    request_id=request.request_id,
+                    capability_id=request.capabilities.capability_id,
+                    status=EditorResultStatus.UNSUPPORTED,
+                    reason_codes=(REFUSED_SECOND_DISPATCH,),
+                )
+            attempt.editor_calls += 1
+        if request.capabilities != self._capabilities:
+            raise OpenAIImagesCorrectionRouteError("Images Edit capability changed")
+        if request.region_guide is not None or (
+            self._capabilities.mask_transport is MaskTransport.NONE
+            and request.native_mask is not None
+        ):
+            raise OpenAIImagesCorrectionRouteError("Images Edit request gained a mask")
+        if self._editor_placed_only and any(
+            region.support_kind
+            is not (
+                RegionSupportKind.GLOBAL
+                if attempt.global_removal_job
+                else RegionSupportKind.EDITOR_PLACED
+            )
+            for region in request.regions
+        ):
+            raise CapacityOneRouteRefusalError(self._service_id, "request region")
+        assert self._listener is not None
+        if (
+            sum(
+                reference.image.descriptor.size.width * reference.image.descriptor.size.height
+                for reference in request.references
+            )
+            > self._listener.max_total_reference_pixels
+        ):
+            return EditorResult(
+                request_id=request.request_id,
+                capability_id=request.capabilities.capability_id,
+                status=EditorResultStatus.UNSUPPORTED,
+                reason_codes=("reference_pixel_budget_exceeded",),
+            )
+        if not self._transport_slots.acquire(
+            deadline=context.deadline_monotonic, cancelled=cancelled
+        ):
+            if cancelled():
+                return _cancelled_result(request)
+            raise ImagesEditAdmissionTimeoutError(
+                route_id=self._service_id, capacity=self._config.max_concurrent_requests
+            )
+        try:
+            if cancelled():
+                return _cancelled_result(request)
+            reviewed_source = attempt.revalidate(request)
+            self._check_sent_source(
+                request,
+                reviewed_source if attempt.pass_source is None else attempt.pass_source,
+            )
+            bounded = min(
+                self._config.request_timeout_seconds,
+                context.deadline_monotonic - time.monotonic(),
+            )
+            if bounded <= 0:
+                raise TimeoutError("Images Edit deadline expired before transport")
+            budget_refusal = self._prompt_budget_refusal(request, instruction)
+            if budget_refusal is not None:
+                return budget_refusal
+            config = self._config.model_copy(update={"request_timeout_seconds": float(bounded)})
+            if cancelled():
+                return _cancelled_result(request)
+            attempt.revalidate(request)
+            if time.monotonic() >= context.deadline_monotonic:
+                raise TimeoutError("Images Edit deadline expired before dispatch")
+            return asyncio.run(self._run_call(attempt.owned, config, request, instruction))
+        finally:
+            self._transport_slots.release()
+
+    def _controls_changed(self, context: CandidateExecutionContext) -> bool:
+        """Whether the attempt's controls differ from this route's own configuration."""
+
+        execution = self._resolved.settings.execution
+        return (
+            context.service_id != self._service_id
+            or context.capability_id != self._capabilities.capability_id
+            or context.max_safe_transport_attempts < 1
+            or context.retry_ambiguous_outcomes
+            or context.gpu_ids != execution.gpu_ids
+            or context.max_gpu_workers != execution.max_gpu_workers
+        )
+
+    def _unplanned_request(
+        self,
+        descriptor: UnplannedEditDispatch,
+        *,
+        request: CorrectionRequest | CorrectionRequestV06,
+        source: bytes,
+        user_mask: bytes | None,
+    ) -> tuple[EditRequest, bytes]:
+        """The reviewed-canvas request of a plan-less dispatch and its support mask.
+
+        The support is the user's own mask, or the full canvas of a whole-image grant.
+        """
+
+        size = request.source_size
+        if user_mask is None:
+            full = build_edit_support(
+                CandidateMaskSelection("review_required", None, (), "no_candidates"),
+                width=size.width,
+                height=size.height,
+                allow_global=True,
+            ).mask
+            if full is None:
+                raise ValueError("whole-image support is unavailable")
+            support = full.png
+        else:
+            support = user_mask
+        built = build_unplanned_edit_request(
+            descriptor,
+            source_image_id=request.source_image_id,
+            source=source,
+            support_mask_png=support,
+            allow_pose_change=request.policy.allow_pose_change,
+            allow_layout_change=request.policy.allow_layout_change,
+            capabilities=self._capabilities,
+            max_image_pixels=size.width * size.height,
+        )
+        return built, support
+
+    def _unplanned_sent(self, request: EditRequest, user_mask: bytes | None) -> EditRequest:
+        """The request the pipeline sends: itself, or its planned downscale on a composite route."""
+
+        preservation = effective_preservation_strategy(self._technical_profile.preservation, None)
+        if user_mask is None or not preservation.is_composite:
+            return request
+        geometry = self._source_geometry
+        return plan_sent_edit(
+            request,
+            user_mask,
+            preservation,
+            size_multiple=route_size_multiple(geometry),
+            max_resolution=None if geometry is None else geometry.max_side,
+            max_pixels=None if geometry is None else geometry.max_pixels,
+            user_mask_png=user_mask,
+        ).request
+
+    def unplanned_prompt_fits(
+        self, descriptor: UnplannedEditDispatch, inputs: UnplannedInputs
+    ) -> bool:
+        """Whether the user's whole instruction fits this route's prompt (zero editor calls).
+
+        It compiles the exact text that would be sent and runs the send-time budget check on it;
+        an instruction that does not fit is refused at admission, never cut.
+        """
+
+        if not unplanned_instruction_fits(descriptor.instruction):
+            return False
+        try:
+            built, _ = self._unplanned_request(
+                descriptor,
+                request=inputs.request,
+                source=inputs.source,
+                user_mask=inputs.user_mask,
+            )
+            sent = self._unplanned_sent(built, inputs.user_mask)
+            instruction = self._compile_instruction(sent)
+            return (
+                len(instruction.text) <= self._config.max_prompt_characters
+                and self._prompt_budget_refusal(sent, instruction) is None
+            )
+        except (RuntimeError, TypeError, ValueError):
+            # A token counter that cannot be set up (``PromptCounterSetupError``) proves no fit.
+            return False
+
+    def _revalidate_unplanned(
+        self, context: CandidateExecutionContext, sent: EditRequest | None = None
+    ) -> _UnplannedWork:
+        """Re-verify a plan-less dispatch from the store, and the request about to be sent.
+
+        Run at the start of the attempt and twice in ``_send``. Everything is read afresh: the
+        record must be exactly what the stored request, source, mask and policy produce for this
+        route, the permissions must still hold, and ``sent`` must be the request they build.
+        """
+
+        settings = self._resolved.settings
+        correction = settings.correction
+        store = self._registry.store
+        job = store.get_job(context.job_id)
+        record = None if job is None else read_unplanned_record(store, job)
+        if (
+            job is None
+            or record is None
+            or correction is None
+            or not correction.planning_dispatch.unplanned_with_user_scope
+            or job.candidate_review_mode != "automatic"
+            or job.state is not CorrectionJobState.CANDIDATE_RUNNING
+            or record.descriptor.plan_id != context.authorization_id
+            or record.descriptor.route_id != self._service_id
+            or record.descriptor.capability_id != self._capabilities.capability_id
+            or self._registry.for_job_route(context.job_id, self._service_id) is not None
+        ):
+            raise UnplannedRecordRefusalError("plan-less dispatch record does not re-verify")
+        assets = self._runtime_loader().load_request_assets(
+            context.job_id,
+            cloud_editor=self._cloud_editor,
+            evaluated_at=datetime.now(UTC),
+        )
+        descriptor, policy = record.descriptor, assets.request.policy
+        if (
+            hashlib.sha256(assets.source_bytes).hexdigest() != descriptor.source_sha256
+            or (self._cloud_editor and not policy.allow_cloud)
+            or assets.user_references
+            or (assets.user_mask is None and not settings.policy.allow_global_edit)
+        ):
+            raise UnplannedRecordRefusalError("plan-less dispatch inputs or permission changed")
+        request, support = self._unplanned_request(
+            descriptor,
+            request=assets.request,
+            source=assets.source_bytes,
+            user_mask=assets.user_mask,
+        )
+        if sent is not None and sent != self._unplanned_sent(request, assets.user_mask):
+            raise UnplannedRecordRefusalError("plan-less dispatch request changed")
+        return _UnplannedWork(
+            descriptor=descriptor,
+            request=request,
+            support_mask_png=support,
+            source=assets.source_bytes,
+            user_mask=assets.user_mask,
+        )
+
+    def _execute_unplanned(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
+        """Decision 1050 path B: one editor request on the user's own instruction and scope.
+
+        No plan exists, so no SAM, reference pass, edit round or visual verifier runs: with no
+        visual report the result gate can only end this attempt unverified. Preflight, compiler,
+        composite, technical checks, result gate and ``_send`` are the planned path's own.
+        """
+
+        if not context.single_editor_dispatch or self._controls_changed(context):
+            raise OpenAIImagesCorrectionRouteError("Images Edit candidate controls changed")
+        if self._source_geometry is None:
+            raise EditorEnvelopeUnprovenError(EDITOR_ENVELOPE_UNPROVEN)
+        if self._editor_placed_only:
+            raise CapacityOneRouteRefusalError(self._service_id, "plan-less dispatch")
+        if context.cancel_requested() or time.monotonic() >= context.deadline_monotonic:
+            raise OpenAIImagesCorrectionRouteError("Images Edit candidate deadline is unavailable")
+        verified = self._revalidate_unplanned(context)
+        owned = _OwnedImagesCall(wake_waiters=self._transport_slots.wake)
+        with self._lock:
+            if context.job_id in self._calls:
+                raise OpenAIImagesCorrectionRouteError("Images Edit job already owns a call")
+            self._calls[context.job_id] = owned
+        try:
+            attempt = _EditorAttempt(
+                owned=owned,
+                context=context,
+                revalidate=lambda request: self._revalidate_unplanned(context, request).source,
+            )
+            preservation = self._technical_profile.preservation
+            pipeline = CorrectionPipeline(
+                editor=lambda request, instruction: self._send(attempt, request, instruction),
+                compiler=self._compile_instruction,
+                technical_verifier=PipelineTechnicalVerifier(
+                    self._technical_profile,
+                    diagnostic_support_mask_png=(
+                        verified.support_mask_png
+                        if self._resolved.settings.editor.services[
+                            self._service_id
+                        ].verify_with_diagnostic_support
+                        else None
+                    ),
+                ),
+                visual_verifier=_no_visual_report,
+                preservation=preservation,
+                capability_preflight=route_capability_preflight(self._source_geometry),
+                cancel_requested=attempt.cancelled,
+                size_multiple=route_size_multiple(self._source_geometry),
+                reference_cap=self._reference_cap,
+                optional_policy=optional_check_policy_from(self._resolved.settings),
+                global_structure=global_structure_parameters_from(self._resolved.settings),
+                global_structure_decides=global_structure_decides_from(self._resolved.settings),
+                text_mark_shadow=text_shadow_from_settings(self._resolved),
+            )
+            request = verified.request
+            return pipeline.run(
+                CorrectionPipelineInput(
+                    job_id=context.job_id,
+                    reviewed_plan=None,
+                    unplanned_dispatch=verified.descriptor,
+                    config_sha256=runtime_config_sha256(self._resolved),
+                    support_status=SupportStatus.READY,
+                    edit_request=request,
+                    diagnostic_support_mask_png=verified.support_mask_png,
+                    user_mask_png=verified.user_mask,
+                    requirements=tuple(
+                        FrozenRequirement(requirement_id=item.requirement_id, mandatory=True)
+                        for item in request.requirements
+                    ),
+                    preservation_goals=tuple(
+                        FrozenPreservationGoal(preservation_id=item.preservation_id, mandatory=True)
+                        for item in request.preservation
+                    ),
+                    # The only mode admission accepts, re-verified above through the policy digest.
+                    requested_preservation_mode="semantic",
+                    preservation_strategy=preservation.name,
+                    deadline_monotonic=context.deadline_monotonic,
+                )
+            )
+        finally:
+            try:
+                owned.cancel()
+            finally:
+                with self._lock:
+                    self._calls.pop(context.job_id, None)
+
     def execute(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
         try:
             require_supported_cloud_logical_calls(
@@ -609,18 +1006,14 @@ class OpenAIImagesCorrectionRouteExecutor:
             )
         except ValueError as exc:
             raise OpenAIImagesCorrectionRouteError(str(exc)) from exc
+        if context.unplanned_dispatch:
+            return self._execute_unplanned(context)
         authorization = self._registry.for_job_route(context.job_id, self._service_id)
-        execution = self._resolved.settings.execution
         if (
             authorization is None
-            or context.service_id != self._service_id
+            or self._controls_changed(context)
             or authorization.authorization_id != context.authorization_id
             or authorization.capability_id != context.capability_id
-            or context.capability_id != self._capabilities.capability_id
-            or context.max_safe_transport_attempts < 1
-            or context.retry_ambiguous_outcomes
-            or context.gpu_ids != execution.gpu_ids
-            or context.max_gpu_workers != execution.max_gpu_workers
         ):
             raise OpenAIImagesCorrectionRouteError("Images Edit candidate controls changed")
         if self._source_geometry is None:
@@ -680,103 +1073,27 @@ class OpenAIImagesCorrectionRouteExecutor:
             slot_refusal = visual.verification_slot_refusal()
             if slot_refusal is not None:
                 raise VerifierSlotRefusalError(f"{VERIFIER_SLOT_UNAVAILABLE}:{slot_refusal}")
-            pass_source: bytes | None = None
+            single_dispatch = context.single_editor_dispatch
+            attempt = _EditorAttempt(
+                owned=owned,
+                context=context,
+                revalidate=lambda _request: self._revalidate(
+                    authorization, source_sha256=source_sha256
+                ),
+                global_removal_job=global_removal_job,
+            )
+            cancelled = attempt.cancelled
 
             def select_pass_source(source: bytes, deadline: float) -> None:
-                nonlocal pass_source, context
-                pass_source = source
+                nonlocal context
+                attempt.pass_source = source
                 context = replace(
                     context, deadline_monotonic=deadline, support_deadline_monotonic=deadline
                 )
-
-            def cancelled() -> bool:
-                return owned.cancelled.is_set() or context.cancel_requested()
-
-            # Decision 1048 (Q5, safety-bound): a planning dispatch attempt sends at most one
-            # editor request; any later call of the attempt is refused before transport.
-            single_dispatch = context.single_editor_dispatch
-            editor_calls = 0
+                attempt.context = context
 
             def edit(request: EditRequest, instruction: CompiledEditorInstruction) -> EditorResult:
-                nonlocal editor_calls
-                if cancelled():
-                    return _cancelled_result(request)
-                if single_dispatch:
-                    if editor_calls >= MAX_EDITOR_DISPATCHES:
-                        return EditorResult(
-                            request_id=request.request_id,
-                            capability_id=request.capabilities.capability_id,
-                            status=EditorResultStatus.UNSUPPORTED,
-                            reason_codes=(REFUSED_SECOND_DISPATCH,),
-                        )
-                    editor_calls += 1
-                if request.capabilities != self._capabilities:
-                    raise OpenAIImagesCorrectionRouteError("Images Edit capability changed")
-                if request.region_guide is not None or (
-                    self._capabilities.mask_transport is MaskTransport.NONE
-                    and request.native_mask is not None
-                ):
-                    raise OpenAIImagesCorrectionRouteError("Images Edit request gained a mask")
-                if self._editor_placed_only and any(
-                    region.support_kind
-                    is not (
-                        RegionSupportKind.GLOBAL
-                        if global_removal_job
-                        else RegionSupportKind.EDITOR_PLACED
-                    )
-                    for region in request.regions
-                ):
-                    raise CapacityOneRouteRefusalError(self._service_id, "request region")
-                assert self._listener is not None
-                if (
-                    sum(
-                        reference.image.descriptor.size.width
-                        * reference.image.descriptor.size.height
-                        for reference in request.references
-                    )
-                    > self._listener.max_total_reference_pixels
-                ):
-                    return EditorResult(
-                        request_id=request.request_id,
-                        capability_id=request.capabilities.capability_id,
-                        status=EditorResultStatus.UNSUPPORTED,
-                        reason_codes=("reference_pixel_budget_exceeded",),
-                    )
-                if not self._transport_slots.acquire(
-                    deadline=context.deadline_monotonic, cancelled=cancelled
-                ):
-                    if cancelled():
-                        return _cancelled_result(request)
-                    raise ImagesEditAdmissionTimeoutError(
-                        route_id=self._service_id, capacity=self._config.max_concurrent_requests
-                    )
-                try:
-                    if cancelled():
-                        return _cancelled_result(request)
-                    reviewed_source = self._revalidate(authorization, source_sha256=source_sha256)
-                    self._check_sent_source(
-                        request, reviewed_source if pass_source is None else pass_source
-                    )
-                    bounded = min(
-                        self._config.request_timeout_seconds,
-                        context.deadline_monotonic - time.monotonic(),
-                    )
-                    if bounded <= 0:
-                        raise TimeoutError("Images Edit deadline expired before transport")
-                    budget_refusal = self._prompt_budget_refusal(request, instruction)
-                    if budget_refusal is not None:
-                        return budget_refusal
-                    config = self._config.model_copy(
-                        update={"request_timeout_seconds": float(bounded)}
-                    )
-                    if cancelled():
-                        return _cancelled_result(request)
-                    self._revalidate(authorization, source_sha256=source_sha256)
-                    if time.monotonic() >= context.deadline_monotonic:
-                        raise TimeoutError("Images Edit deadline expired before dispatch")
-                    return asyncio.run(self._run_call(owned, config, request, instruction))
-                finally:
-                    self._transport_slots.release()
+                return self._send(attempt, request, instruction)
 
             composer = ReviewedCorrectionComposer(
                 route_resolver=lambda capabilities: (

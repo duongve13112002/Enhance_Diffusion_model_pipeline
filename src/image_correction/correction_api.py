@@ -764,6 +764,9 @@ def _validate_reviewed_binding(
     if binding.execution_id != envelope.execution_id:
         raise ValueError("reviewed execution registry identity changed")
     work = binding.work
+    if work.reviewed_plan is None:
+        # A plan-less dispatch (decision 1050) runs only through its own job, never this API.
+        raise ValueError("reviewed execution has no reviewed plan")
     provenance = work.reviewed_plan.provenance
     expected = (
         work.job_id,

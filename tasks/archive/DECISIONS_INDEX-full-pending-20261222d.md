@@ -1,0 +1,7 @@
+# Decisions Index: full text of condensed pending rows 2026-12-22
+
+Verbatim copies of rows of [DECISIONS_INDEX.md](../DECISIONS_INDEX.md) whose rule cell was condensed (decisions 165, 263). Not read by `decision_rows.py`; searchable with `recall.py`.
+
+| Id | Date | Rule (one line) | Where it lives now |
+|---|---|---|---|
+| 1049 | 2026-12-22 | User answers: Q116 B (path B: a user mask or a global-edit grant suffices, one dispatch, unverified, report says the change kind was not checked). Q117 A ("tại cũng chậm ý"): if step 07 still misses 180 s the PM may raise the startup limit to 300 s in the uncommitted evaluation profile only, labelled. Comparison of 1048: cap 100 Haiku calls ("cho hẳn 100 call"). Q118 A: after the smoke, 5 jobs per flow (15 jobs), cap 75 Haiku calls, Codex control. Q119 yes: separate profile keys for service readiness and worker model load, phase reported at timeout. Q121 yes ("Ok bạn xóa nha"): remove the old worktrees fully merged into 7148cee8, archive cited reports first; keep r3-edit1008, measure1041 and worktrees in use. Q115: no antivirus exclusion ("an toàn là không thêm"), use the 300 s limit. Q120 yes: build the edit-path text check after the dispatch. User: "pipeline nó đang hơi call nhiều quá ý kiểu qua vlm hay mấy AI nên tu nghĩ time dưới 60s rất khó ý, nên xem xét lại": review the number of VLM/AI calls per job against the latency target, numbers first. | applied: pending | 1046, 1048, 386, 461 |

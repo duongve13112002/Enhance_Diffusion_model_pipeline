@@ -679,6 +679,7 @@ def resolved_for(
     reference_long_side_unset: bool = False,
     reference_free: bool = False,
     max_prompt_characters: int | None = None,
+    mask_encoding: str = "none",
 ) -> Any:
     """Resolve the vLLM-Omni example against a mock; ``reference_free`` drops references.
 
@@ -696,6 +697,16 @@ def resolved_for(
         if reference_free
         else {}
     )
+    mask_fields: dict[str, Any] = (
+        {}
+        if mask_encoding == "none"
+        else {
+            "mask_transport": "native_mask",
+            "mask_encoding": mask_encoding,
+            "mask_empty_full_partial_tested": True,
+            "mask_source_canvas_tested": True,
+        }
+    )
     document = evidence_document(
         base_url,
         data_boundary=data_boundary,
@@ -703,6 +714,7 @@ def resolved_for(
         production_qualified=production_qualified,
         model_variant=model_variant,
         **reference_fields,
+        **mask_fields,
     )
     encoded = json.dumps(document, separators=(",", ":")).encode()
     (project_tmp / "runs").mkdir(exist_ok=True)
@@ -718,6 +730,7 @@ def resolved_for(
     images["production_qualification"] = "live_endpoint" if production_qualified else "none"
     images["model_variant"] = model_variant
     images["model_license_acknowledgement"] = model_license_acknowledgement
+    images["mask_encoding"] = mask_encoding
     if max_prompt_characters is not None:
         images["max_prompt_characters"] = max_prompt_characters
     if max_input_pixels is not None:

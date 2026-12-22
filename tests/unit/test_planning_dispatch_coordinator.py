@@ -175,8 +175,15 @@ async def test_an_ambiguous_dispatch_is_never_sent_again(project_tmp) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_stricter_existing_exit_keeps_its_outcome_on_a_dispatch(project_tmp) -> None:
-    """Review F1 sweep: the attempt's own refusal (G34, a hard refusal) is not relabelled G40."""
+@pytest.mark.parametrize("payload", [None, b"not json", b"[]"], ids=["named", "bad-json", "list"])
+async def test_a_stricter_existing_exit_keeps_its_outcome_on_a_dispatch(
+    project_tmp, payload
+) -> None:
+    """Review F1 sweep: the attempt's own refusal (G34, a hard refusal) is not relabelled G40.
+
+    Only a bundle that names a dispatch adds the dispatch reason: with both keys off an unreadable
+    bundle keeps the stored disposition it had before.
+    """
 
     from test_candidate_coordinator import technical_failure
 
@@ -195,7 +202,7 @@ async def test_a_stricter_existing_exit_keeps_its_outcome_on_a_dispatch(project_
         )
 
     job = queue_candidate(store, "pd-strict", "route0", "route1", candidate_review_mode="automatic")
-    _store_dispatch_bundle(store, job.job_id)
+    _store_dispatch_bundle(store, job.job_id, payload)
     coordinator = CandidateCoordinator(
         store=store,
         routes=(
@@ -212,6 +219,9 @@ async def test_a_stricter_existing_exit_keeps_its_outcome_on_a_dispatch(project_
     record = disposition(store, job.job_id)
     assert record["gate_id"] == "G34"
     assert "edit_batch_size_exceeded" in record["reason_codes"]
+    # Decision 1050 (review residual R6): the stricter exit still says it was a dispatch.
+    assert ("planning_dispatch_open_questions" in record["reason_codes"]) is (payload is None)
+    assert payload is not None or record["reason_codes"][-1] == "planning_dispatch_open_questions"
 
 
 def test_the_review_mode_setting_is_untouched() -> None:

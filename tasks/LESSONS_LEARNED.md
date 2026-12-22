@@ -68,9 +68,9 @@ Read the Rules digest before every task (section 9). Each line is a prevention r
 ## Recent entries
 
 - **1041** The PM mistook green CI for project completion. Check [the queue](IMPLEMENTATION_PLAN.md), update owner and deadline, and continue independent work across blockers.
-- A cancelled run published valid proof after the last driver check. Test cancellation during teardown and immediately before publication. Publish only a complete verified pair.
+- **1049** A new bound executor method and a new failure exit broke 68 tests late. After adding either, search the tests for doubles of that class (also tests skipped locally) and the audit tables.
 
-[C25 and role checks](archive/LESSONS_LEARNED-before-1041.md). Use local spies. Scan merged tests and helpers. Check ordered media, permissions and labels at handoff.
+[C25, role checks, cancelled-run proof](archive/LESSONS_LEARNED-before-1041.md). Use local spies. Scan merged tests and helpers. Check ordered media, permissions and labels at handoff.
 
 [Previous incidents](archive/LESSONS_LEARNED-1038.md).
 

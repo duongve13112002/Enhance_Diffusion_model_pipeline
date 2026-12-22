@@ -303,8 +303,11 @@ def test_revocation_leaves_no_derived_candidate_bytes(
         revoke(attempt.stored)
 
     # The stand-in carries the real reason-code recorder (decisions 384, 397); this local route
-    # is not a soft-guide route, so the recorder never reads a user mask.
+    # is not a soft-guide route, so the recorder never reads a user mask. The job holds no plan-less
+    # dispatch record (decision 1050), which the real readers below find in the store.
     coordinator = SimpleNamespace(_store=store)
+    for reader in ("_holds_unplanned_record", "_unplanned_tokens"):
+        setattr(coordinator, reader, partial(getattr(CandidateCoordinator, reader), coordinator))
     coordinator._recorded_reason_codes = partial(
         CandidateCoordinator._recorded_reason_codes, coordinator
     )

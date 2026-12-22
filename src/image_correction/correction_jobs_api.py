@@ -41,6 +41,7 @@ from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, 
 from image_correction.correction_api import CorrectionApiLimits, _read_multipart
 from image_correction.correction_gate import CorrectionGateInvocation, PriorGenerationMaterial
 from image_correction.correction_jobs import (
+    UNPLANNED_DISPATCH_QUEUED,
     AutoReferencePurgeError,
     AutoReferencePurgeNotCommittedError,
     AutoReferencePurgeStateUnknownError,
@@ -948,9 +949,10 @@ class DurableCorrectionDispatcher:
         elif (
             job.state is CorrectionJobState.CANDIDATE_QUEUED
             and job.candidate_review_mode == "automatic"
-            and job.reason_code == BEST_EFFORT_QUEUED
+            and job.reason_code in {BEST_EFFORT_QUEUED, UNPLANNED_DISPATCH_QUEUED}
         ):
-            # Older versions could queue a fallback without a reviewed authorization.
+            # Older versions could queue a fallback without a reviewed authorization; a path B
+            # planning dispatch (decision 1050) runs on its stored record instead of one.
             await self._runtime.run_candidates(job.job_id, expected_etag=job.etag)
 
     def _start_candidates_locked(self, job: DurableCorrectionJob) -> None:

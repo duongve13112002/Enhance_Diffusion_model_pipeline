@@ -37,13 +37,37 @@ from pydantic import (
 
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext, Recommendation
 from image_correction.best_effort_edit import PROVIDER_FAILURE_AUDIT_CODES
-from image_correction.contracts import ContractModel, RegistryId, Sha256Digest
+from image_correction.contracts import ContractModel, ImageSize, RegistryId, Sha256Digest
 from image_correction.deliverable_label import (
     REASON_PLANNING_DISPATCH_OPEN_QUESTIONS,
     REASON_PLANNING_DISPATCH_UNPLANNED_GLOBAL,
     REASON_PLANNING_DISPATCH_UNPLANNED_MASK,
     REASON_TOKEN,
 )
+from image_correction.editor_contracts import (
+    KEEP_LAYOUT_TEXT,
+    KEEP_POSE_TEXT,
+    MAX_TEXT,
+    CanvasMode,
+    CanvasRequest,
+    EditBinding,
+    EditorCapabilities,
+    EditRequest,
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+    MaskTransport,
+    NativeMaskBinding,
+    PreservationBinding,
+    PreservationMode,
+    RegionBinding,
+    RegionGuideBinding,
+    RegionSupportKind,
+    RequirementBinding,
+    RequirementDisposition,
+)
+from image_correction.image_headers import read_encoded_image_header
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.requirement_reconciliation import (
     PLAN_OPEN_QUESTIONS_REASON,
@@ -144,6 +168,10 @@ REFUSED_GLOBAL_UNSUPPORTED: Final = "planning_dispatch_global_unsupported"
 REFUSED_CLOUD_NOT_ALLOWED: Final = "planning_dispatch_cloud_not_allowed"
 REFUSED_CLOUD_BUDGET: Final = "planning_dispatch_cloud_budget_exhausted"
 REFUSED_PROMPT_UNFIT: Final = "planning_dispatch_prompt_unfit"
+# Path B (T3): a job of the generate-then-correct leg, whose policy grants are copied from the
+# profile and so are not the user's; and a stored record that does not re-verify before a send.
+REFUSED_GENERATION_LEG: Final = "planning_dispatch_generation_leg"
+REFUSED_RECORD_INVALID: Final = "planning_dispatch_record_invalid"
 # Path A (T2): the job request digest the gate was given differs from the stored job's, or none
 # was given; the gate's automatic-reference stage is on (its synthesis would re-plan the derived
 # plan and re-bind the audit receipt, which a dispatch never does); the route cannot cap its
@@ -186,6 +214,7 @@ UNPLANNED_REFUSALS: Final[frozenset[str]] = frozenset(
         REFUSED_DEADLINE,
         REFUSED_TRIGGER,
         REFUSED_REQUEST_UNREADABLE,
+        REFUSED_GENERATION_LEG,
         REFUSED_NOT_SEMANTIC,
         REFUSED_REFERENCES_NEED_PLAN,
         REFUSED_PLACEMENT,
@@ -196,6 +225,7 @@ UNPLANNED_REFUSALS: Final[frozenset[str]] = frozenset(
         REFUSED_GLOBAL_NOT_PERMITTED,
         REFUSED_CHANGE_KIND_UNPROVEN,
         REFUSED_NO_ROUTE,
+        REFUSED_SINGLE_DISPATCH_UNSUPPORTED,
         REFUSED_MASK_UNSUPPORTED,
         REFUSED_GLOBAL_UNSUPPORTED,
         REFUSED_CLOUD_NOT_ALLOWED,
@@ -214,6 +244,7 @@ REFUSAL_CODES: Final[frozenset[str]] = (
         REFUSED_AUTO_REFERENCES,
         REFUSED_SINGLE_DISPATCH_UNSUPPORTED,
         REFUSED_SECOND_DISPATCH,
+        REFUSED_RECORD_INVALID,
     }
 )
 DISPATCH_REASONS: Final[frozenset[str]] = frozenset(
@@ -225,6 +256,7 @@ DISPATCH_REASONS: Final[frozenset[str]] = frozenset(
 )
 # Protocol-bound domain tag of the descriptor's canonical bytes and the plan id prefix and width.
 UNPLANNED_DESCRIPTOR_SCHEMA: Final = "planning-unplanned-dispatch-v1"
+UNPLANNED_RECORD_SCHEMA: Final = "planning-unplanned-record-v1"
 UNPLANNED_PLAN_ID_PREFIX: Final = "unplanned-"
 UNPLANNED_PLAN_ID_DIGEST_CHARS: Final = 24
 
@@ -285,6 +317,9 @@ class UnplannedFacts:
     # Path A's facts show branch (a) with an empty edit set (``open_questions_need_unplanned``).
     open_questions_without_edits: bool
     request_readable: bool
+    # The job comes from the generate-then-correct leg: its grants are the profile's, not the
+    # user's, so no scope it carries is a user scope.
+    generation_leg: bool
     semantic_preservation: bool
     # Explicit reference ids, a reference bundle or user references.
     carries_references: bool
@@ -298,13 +333,16 @@ class UnplannedFacts:
     request_global_grant: bool
     deployment_global_grant: bool
     whole_image_ceiling_entry: bool
-    # Q3 (still with the user): the one named input of the change-kind rule. The caller computes
-    # it with ``unplanned_change_kinds_proven`` (the fail-closed form) unless the user decides
-    # otherwise; swapping the rule changes only how this fact is computed.
+    # The one named input of the change-kind rule. Decision 1049 (Q116 B) accepts a plan-less
+    # edit whose kind of change nothing proved, so the caller states that acceptance here
+    # (``CHANGE_KIND_ACCEPTED_UNPROVEN``) and the record says ``change_kind_checked: false``.
+    # ``unplanned_change_kinds_proven`` is the stricter rule, should the user return to it.
     change_kinds_proven: bool
     # The first eligible route of the chain: production, not evaluation-only, not editor-placed
     # only, qualified for the dispatch's mask transport.
     route_found: bool
+    # The route caps one attempt at one editor call (decision 1048 Q5).
+    route_single_dispatch: bool
     route_mask_free: bool
     route_global_eligible: bool
     route_cloud_boundary: bool
@@ -434,12 +472,22 @@ def open_questions_need_unplanned(facts: OpenQuestionFacts) -> bool:
     """Whether path A's facts show branch (a) whose plan has no edit to send (Q2).
 
     Read with path A's key treated as on, so the two keys stay independent: only the empty edit
-    set keeps path A from admitting the stop, and path B may then take it with a user scope.
+    set keeps path A from admitting the stop, and path B may then take it with a user scope. The
+    edit ids come from the plan's own edits, so an empty plan names none; path A's predicate is
+    asked again as if one edit carried the violated rows, and every other condition must hold.
     """
 
-    if not isinstance(facts, OpenQuestionFacts):
+    if (
+        not isinstance(facts, OpenQuestionFacts)
+        or not _typed(facts)
+        or facts.plan_edit_count != 0
+        or facts.edit_requirement_ids not in (frozenset(), facts.violated_ids)
+    ):
         return False
-    return admit_open_questions(replace(facts, enabled=True)).code == REFUSED_PLAN_WITHOUT_EDITS
+    with_edits = replace(
+        facts, enabled=True, edit_requirement_ids=facts.violated_ids, plan_edit_count=1
+    )
+    return admit_open_questions(with_edits).admitted
 
 
 def unplanned_trigger(
@@ -525,6 +573,8 @@ def admit_unplanned(facts: UnplannedFacts) -> DispatchDecision:
         return DispatchDecision(REFUSED_TRIGGER)
     if not facts.request_readable:
         return DispatchDecision(REFUSED_REQUEST_UNREADABLE)
+    if facts.generation_leg:
+        return DispatchDecision(REFUSED_GENERATION_LEG)
     if not facts.semantic_preservation:
         return DispatchDecision(REFUSED_NOT_SEMANTIC)
     if facts.carries_references:
@@ -551,6 +601,8 @@ def admit_unplanned(facts: UnplannedFacts) -> DispatchDecision:
         return DispatchDecision(REFUSED_CHANGE_KIND_UNPROVEN)
     if not facts.route_found:
         return DispatchDecision(REFUSED_NO_ROUTE)
+    if not facts.route_single_dispatch:
+        return DispatchDecision(REFUSED_SINGLE_DISPATCH_UNSUPPORTED)
     if mask and facts.route_mask_free:
         # Never drop the user's mask to fit a mask-free route.
         return DispatchDecision(REFUSED_MASK_UNSUPPORTED)
@@ -695,6 +747,11 @@ class PlanningDispatchEvidence(_RecordModel):
     capability_id: RegistryId | None
     editor_logical_calls: StrictInt = Field(ge=0)
     transport_attempts: StrictInt = Field(ge=0)
+    # Path B states that nothing proved which kind of change the edit makes (decision 1049);
+    # omitted on path A, whose reviewed edits carry their kinds, so its bytes stay.
+    change_kind_checked: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_path(self) -> Self:
@@ -719,6 +776,7 @@ class PlanningDispatchEvidence(_RecordModel):
                 or self.user_mask_sha256 is not None
                 or self.route_id is not None
                 or self.capability_id is not None
+                or self.change_kind_checked is not None
             ):
                 raise ValueError("an open-question dispatch record is inconsistent")
             return self
@@ -744,6 +802,323 @@ class PlanningDispatchEvidence(_RecordModel):
             or (self.scope == SCOPE_USER_MASK) != (self.user_mask_sha256 is not None)
             or self.route_id is None
             or self.capability_id is None
+            or self.change_kind_checked is not False
         ):
             raise ValueError("an unplanned dispatch record is inconsistent")
         return self
+
+
+# Protocol-bound: decision 1049 (Q116 B) lets a plan-less edit run although nothing proved its
+# kind of change; every path B record says so (``change_kind_checked: false``).
+CHANGE_KIND_ACCEPTED_UNPROVEN: Final = True
+
+
+class UnplannedDispatchRecord(_RecordModel):
+    """The stored path B record: the evidence and the descriptor of one admitted dispatch.
+
+    Written before the job is queued. It authorises nothing alone: the coordinator and the route
+    each re-read it and call ``unplanned_record_matches`` with digests recomputed from the stored
+    inputs, the route once more right before sending.
+    """
+
+    schema_version: Literal["planning-unplanned-record-v1"]
+    evidence: PlanningDispatchEvidence
+    descriptor: UnplannedEditDispatch
+
+    @model_validator(mode="after")
+    def validate_parts_agree(self) -> Self:
+        evidence, descriptor = self.evidence, self.descriptor
+        if (
+            evidence.path != PATH_UNPLANNED
+            or evidence.dispatch_plan_sha256 != descriptor.plan_sha256
+            or evidence.first_stop_reasons[0] != descriptor.trigger
+            or evidence.scope != descriptor.scope
+            or evidence.request_sha256 != descriptor.request_sha256
+            or evidence.source_sha256 != descriptor.source_sha256
+            or evidence.policy_sha256 != descriptor.policy_sha256
+            or evidence.user_mask_sha256 != descriptor.user_mask_sha256
+            or evidence.route_id != descriptor.route_id
+            or evidence.capability_id != descriptor.capability_id
+            # Written before the send, so it can never claim one.
+            or evidence.editor_logical_calls != 0
+        ):
+            raise ValueError("an unplanned dispatch record's parts disagree")
+        return self
+
+
+def unplanned_record(
+    descriptor: UnplannedEditDispatch, *, first_stop_reasons: tuple[str, ...], reason: str
+) -> UnplannedDispatchRecord:
+    """The record of one admitted plan-less dispatch, before any editor call."""
+
+    return UnplannedDispatchRecord(
+        schema_version=UNPLANNED_RECORD_SCHEMA,
+        evidence=PlanningDispatchEvidence(
+            path=PATH_UNPLANNED,
+            reason=reason,
+            first_stop_reasons=first_stop_reasons,
+            config_key=KEY_UNPLANNED_WITH_USER_SCOPE,
+            config_value=True,
+            request_sha256=descriptor.request_sha256,
+            source_sha256=descriptor.source_sha256,
+            policy_sha256=descriptor.policy_sha256,
+            ledger_sha256=None,
+            audit_plan_sha256=None,
+            dispatch_plan_sha256=descriptor.plan_sha256,
+            open_question_count=None,
+            scope=descriptor.scope,
+            user_mask_sha256=descriptor.user_mask_sha256,
+            route_id=descriptor.route_id,
+            capability_id=descriptor.capability_id,
+            editor_logical_calls=0,
+            transport_attempts=0,
+            change_kind_checked=False,
+        ),
+        descriptor=descriptor,
+    )
+
+
+def unplanned_descriptor(
+    *,
+    trigger: str,
+    request_sha256: str,
+    source: bytes,
+    instruction: str,
+    user_mask: bytes | None,
+    global_grant: bool,
+    policy_sha256: str,
+    route_id: str,
+    capability_id: str,
+) -> UnplannedEditDispatch:
+    """The descriptor of the stored inputs in hand; ``ValueError`` without exactly one scope."""
+
+    if (user_mask is not None) == global_grant:
+        raise ValueError("an unplanned dispatch needs exactly one user scope")
+    return UnplannedEditDispatch(
+        trigger=trigger,
+        scope=SCOPE_GLOBAL_EDIT if user_mask is None else SCOPE_USER_MASK,
+        request_sha256=request_sha256,
+        source_sha256=hashlib.sha256(source).hexdigest(),
+        instruction=instruction,
+        # A lone surrogate raises ``UnicodeEncodeError`` (a ``ValueError``): refused, never fixed.
+        instruction_sha256=hashlib.sha256(instruction.encode("utf-8")).hexdigest(),
+        user_mask_sha256=None if user_mask is None else hashlib.sha256(user_mask).hexdigest(),
+        policy_sha256=policy_sha256,
+        route_id=route_id,
+        capability_id=capability_id,
+    )
+
+
+def unplanned_record_matches(
+    record: UnplannedDispatchRecord,
+    *,
+    request_sha256: str,
+    source: bytes,
+    instruction: str,
+    user_mask: bytes | None,
+    global_grant: bool,
+    policy_sha256: str,
+    route_id: str,
+    capability_id: str,
+) -> bool:
+    """Whether the record is exactly the one these stored inputs produce (fail closed).
+
+    The descriptor is rebuilt whole and compared, so no field can be left unchecked.
+    """
+
+    if not isinstance(record, UnplannedDispatchRecord):
+        return False
+    try:
+        expected = unplanned_descriptor(
+            trigger=record.descriptor.trigger,
+            request_sha256=request_sha256,
+            source=source,
+            instruction=instruction,
+            user_mask=user_mask,
+            global_grant=global_grant,
+            policy_sha256=policy_sha256,
+            route_id=route_id,
+            capability_id=capability_id,
+        )
+    except ValueError:
+        return False
+    return expected == record.descriptor
+
+
+# Protocol-bound binding ids and region text of a plan-less request: the one requirement, region
+# and edit it carries, and its two permission-derived preservation items.
+_UNPLANNED_REQUIREMENT_ID: Final = "unplanned-requirement"
+_UNPLANNED_REGION_ID: Final = "unplanned-region"
+_UNPLANNED_EDIT_ID: Final = "unplanned-edit"
+_UNPLANNED_KEEP_POSE_ID: Final = "unplanned-keep-pose"
+_UNPLANNED_KEEP_LAYOUT_ID: Final = "unplanned-keep-layout"
+_UNPLANNED_REGION_TEXT: Final = {
+    SCOPE_USER_MASK: "The area the user marked for this edit.",
+    SCOPE_GLOBAL_EDIT: "The whole image, as the user permitted.",
+}
+
+
+def unplanned_instruction_fits(instruction: str) -> bool:
+    """Whether the request contract can carry the instruction whole (it is never cut)."""
+
+    return bool(instruction.strip()) and len(instruction) <= MAX_TEXT
+
+
+def unplanned_request_is_bound(
+    descriptor: UnplannedEditDispatch, request: EditRequest, *, support_mask_png: bytes
+) -> bool:
+    """Whether the request is exactly the one this descriptor and support build (fail closed).
+
+    It is rebuilt whole and compared, so no field can be left unchecked. The keep lines are the
+    ones the request carries; the route compares them with the stored permissions itself.
+    """
+
+    kept = {item.preservation_id for item in request.preservation}
+    size = request.source.descriptor.size
+    try:
+        expected = build_unplanned_edit_request(
+            descriptor,
+            source_image_id=request.source.descriptor.image_id,
+            source=request.source.data,
+            support_mask_png=support_mask_png,
+            allow_pose_change=_UNPLANNED_KEEP_POSE_ID not in kept,
+            allow_layout_change=_UNPLANNED_KEEP_LAYOUT_ID not in kept,
+            capabilities=request.capabilities,
+            max_image_pixels=size.width * size.height,
+        )
+    except ValueError:
+        return False
+    return expected == request
+
+
+def _payload(image_id: str, role: ImageRole, data: bytes, max_image_pixels: int) -> ImagePayload:
+    header = read_encoded_image_header(data, max_image_pixels=max_image_pixels)
+    return ImagePayload(
+        descriptor=ImageDescriptor(
+            image_id=image_id,
+            role=role,
+            sha256=hashlib.sha256(data).hexdigest(),
+            media_type=ImageMediaType(header.media_type),
+            size=ImageSize(width=header.width, height=header.height),
+            byte_count=len(data),
+        ),
+        data=data,
+    )
+
+
+def _unplanned_preservation(
+    *, allow_pose_change: bool, allow_layout_change: bool
+) -> tuple[PreservationBinding, ...]:
+    """The keep lines of the permissions the request does not grant."""
+
+    items = (
+        (allow_pose_change, _UNPLANNED_KEEP_POSE_ID, KEEP_POSE_TEXT),
+        (allow_layout_change, _UNPLANNED_KEEP_LAYOUT_ID, KEEP_LAYOUT_TEXT),
+    )
+    return tuple(
+        PreservationBinding(preservation_id=identifier, text=text, mandatory=True)
+        for allowed, identifier, text in items
+        if not allowed
+    )
+
+
+def _unplanned_canvas(capabilities: EditorCapabilities, size: ImageSize) -> CanvasRequest:
+    """The canvas a planned job would use on this route (``support_assembly._canvas_request``)."""
+
+    if CanvasMode.SOURCE_SIZE in capabilities.canvas_modes:
+        return CanvasRequest(mode=CanvasMode.SOURCE_SIZE)
+    if CanvasMode.FIXED_SIZE in capabilities.canvas_modes:
+        return CanvasRequest(mode=CanvasMode.FIXED_SIZE)
+    return CanvasRequest(mode=CanvasMode.EXPLICIT_SIZE, size=size)
+
+
+def build_unplanned_edit_request(
+    descriptor: UnplannedEditDispatch,
+    *,
+    source_image_id: str,
+    source: bytes,
+    support_mask_png: bytes,
+    allow_pose_change: bool,
+    allow_layout_change: bool,
+    capabilities: EditorCapabilities,
+    max_image_pixels: int,
+) -> EditRequest:
+    """The one editor request of a plan-less dispatch, or ``ValueError`` (never a changed input).
+
+    It holds the user's exact instruction, one region that is the user's own scope, and the keep
+    lines of the permissions the request does not grant. ``support_mask_png`` is the user mask, or
+    the full canvas of a global grant. A route without a mask transport may run only the global
+    grant, so a user mask is never dropped.
+    """
+
+    if hashlib.sha256(source).hexdigest() != descriptor.source_sha256:
+        raise ValueError("unplanned dispatch source differs from its descriptor")
+    mask_scope = descriptor.scope == SCOPE_USER_MASK
+    transport = capabilities.mask_transport
+    support_sha256 = hashlib.sha256(support_mask_png).hexdigest()
+    if mask_scope and (
+        transport is MaskTransport.NONE or support_sha256 != descriptor.user_mask_sha256
+    ):
+        raise ValueError("unplanned dispatch user mask cannot be sent as given")
+    source_payload = _payload(source_image_id, ImageRole.SOURCE, source, max_image_pixels)
+    preservation = _unplanned_preservation(
+        allow_pose_change=allow_pose_change, allow_layout_change=allow_layout_change
+    )
+    support_id = f"support-{support_sha256[:UNPLANNED_PLAN_ID_DIGEST_CHARS]}"
+    regions, edits = (_UNPLANNED_REGION_ID,), (_UNPLANNED_EDIT_ID,)
+    native_mask = None
+    region_guide = None
+    if transport is MaskTransport.NATIVE_MASK:
+        native_mask = NativeMaskBinding(
+            image=_payload(support_id, ImageRole.NATIVE_MASK, support_mask_png, max_image_pixels),
+            region_ids=regions,
+            edit_ids=edits,
+        )
+    elif transport is MaskTransport.VISUAL_HINT:
+        region_guide = RegionGuideBinding(
+            image=_payload(support_id, ImageRole.REGION_GUIDE, support_mask_png, max_image_pixels),
+            region_ids=regions,
+            edit_ids=edits,
+        )
+    return EditRequest(
+        schema_version="0.1",
+        request_id=f"edit-{descriptor.plan_sha256[:UNPLANNED_PLAN_ID_DIGEST_CHARS]}",
+        plan_id=descriptor.plan_id,
+        plan_sha256=descriptor.plan_sha256,
+        source=source_payload,
+        requirements=(
+            RequirementBinding(
+                requirement_id=_UNPLANNED_REQUIREMENT_ID,
+                text=descriptor.instruction,
+                disposition=RequirementDisposition.REPAIR,
+                mandatory=True,
+            ),
+        ),
+        preservation=preservation,
+        regions=(
+            RegionBinding(
+                region_id=_UNPLANNED_REGION_ID,
+                support_kind=RegionSupportKind.VISIBLE if mask_scope else RegionSupportKind.GLOBAL,
+                requirement_ids=(_UNPLANNED_REQUIREMENT_ID,),
+                edit_ids=edits,
+                source_sha256=descriptor.source_sha256,
+                description=_UNPLANNED_REGION_TEXT[descriptor.scope],
+            ),
+        ),
+        edits=(
+            EditBinding(
+                edit_id=_UNPLANNED_EDIT_ID,
+                requirement_ids=(_UNPLANNED_REQUIREMENT_ID,),
+                region_ids=regions,
+                preservation_ids=tuple(item.preservation_id for item in preservation),
+                change_instruction=descriptor.instruction,
+            ),
+        ),
+        selected_mask_transport=transport,
+        region_guide=region_guide,
+        native_mask=native_mask,
+        # Admission requires semantic preservation; a composite route certifies outside itself.
+        preservation_mode=PreservationMode.SEMANTIC,
+        canvas=_unplanned_canvas(capabilities, source_payload.descriptor.size),
+        capabilities=capabilities,
+    )

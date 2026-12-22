@@ -1,9 +1,9 @@
 """``correction.planning_dispatch``: declared, overridable, refused if absent or bad.
 
 Decision 1048.
-T1 declares the two keys and wires them into ``CandidateCoordinatorSettings``; no caller acts on
-them yet (T2 path A, T3 path B). These tests prove the profile contract, the identity digest
-staying put while both keys are off, and that no editor path reads the keys.
+Both keys reach ``CandidateCoordinatorSettings``; path A and path B act on them. These tests prove
+the profile contract, the identity digest staying put while both keys are off, and that only the
+two dispatch paths read the keys.
 """
 
 from __future__ import annotations
@@ -81,7 +81,9 @@ def test_every_profile_with_best_effort_declares_both_keys_off() -> None:
         assert blocks[name]["planning_dispatch"] == dict.fromkeys(KEYS, False), name
 
 
-@pytest.mark.parametrize("values", [(True, False)], ids=["path-a"])
+@pytest.mark.parametrize(
+    "values", [(True, False), (False, True), (True, True)], ids=["path-a", "path-b", "both"]
+)
 def test_a_true_key_loads_with_automatic_review_and_reaches_the_coordinator(
     values: tuple[bool, bool],
 ) -> None:
@@ -97,35 +99,13 @@ def test_a_true_key_loads_with_automatic_review_and_reaches_the_coordinator(
     assert coordinator.planning_dispatch_unplanned_with_user_scope is values[1]
 
 
-@pytest.mark.parametrize("after_open_questions", [False, True])
-@pytest.mark.parametrize("mode", ["automatic", "always_review", "policy_selectable"])
-def test_path_b_true_is_refused_until_it_is_built(after_open_questions: bool, mode: str) -> None:
-    """Review R1: path B (T3) has no runtime reader yet, so ``true`` is refused at load in every
-    review mode, alone or beside path A, instead of being silently ignored."""
-
-    payload = dev_payload()
-    correction = (automatic(payload) if mode == "automatic" else human_review(payload, mode))[
-        "correction"
-    ]
-    correction["planning_dispatch"] = {
-        "after_open_questions": after_open_questions and mode == "automatic",
-        "unplanned_with_user_scope": True,
-    }
-    with pytest.raises(ValueError, match=r"unplanned_with_user_scope is not available yet"):
-        CorrectionSettings.model_validate(correction)
-    with pytest.raises(ValueError, match=r"unplanned_with_user_scope is not available yet"):
-        CorrectionPlanningDispatchSettings(
-            after_open_questions=after_open_questions, unplanned_with_user_scope=True
-        )
-
-
 def test_the_committed_off_values_reach_the_coordinator() -> None:
     coordinator = candidate_settings_from_runtime(load_runtime_settings("configs/dev.yaml", ROOT))
     assert coordinator.planning_dispatch_after_open_questions is False
     assert coordinator.planning_dispatch_unplanned_with_user_scope is False
 
 
-@pytest.mark.parametrize("key", KEYS[:1])
+@pytest.mark.parametrize("key", KEYS)
 @pytest.mark.parametrize("mode", ["always_review", "policy_selectable"])
 def test_a_true_key_without_automatic_review_is_refused(key: str, mode: str) -> None:
     # The correction block alone: runtime-level rules elsewhere also tie other settings (the
@@ -139,21 +119,15 @@ def test_a_true_key_without_automatic_review_is_refused(key: str, mode: str) -> 
 
 
 def test_the_validation_gate_refuses_each_key_without_automatic_review() -> None:
-    """Path A's key needs automatic review; path B's is refused before that rule (R1)."""
+    """Either key needs automatic review: elsewhere nothing would act on it."""
 
-    for enabled, message in (
-        (
-            {"after_open_questions": True, "unplanned_with_user_scope": False},
-            r"requires correction\.review\.mode automatic",
-        ),
-        (
-            {"after_open_questions": False, "unplanned_with_user_scope": True},
-            r"unplanned_with_user_scope is not available yet",
-        ),
+    for enabled in (
+        {"after_open_questions": True, "unplanned_with_user_scope": False},
+        {"after_open_questions": False, "unplanned_with_user_scope": True},
     ):
         correction = human_review(dev_payload(), "always_review")["correction"]
         correction["planning_dispatch"] = enabled
-        with pytest.raises(ValueError, match=message):
+        with pytest.raises(ValueError, match=r"requires correction\.review\.mode automatic"):
             CorrectionSettings.model_validate(correction)
 
 
@@ -208,7 +182,7 @@ def test_the_identity_digest_moves_only_when_a_key_is_on() -> None:
     payload = automatic(dev_payload())
     off = runtime_settings_identity_payload(RuntimeSettings.model_validate(payload))
     assert "planning_dispatch" not in off["correction"]
-    for key in KEYS[:1]:  # path B's ``true`` does not load yet (R1)
+    for key in KEYS:
         changed = automatic(dev_payload())
         changed["correction"]["planning_dispatch"][key] = True
         on = runtime_settings_identity_payload(RuntimeSettings.model_validate(changed))
@@ -229,9 +203,10 @@ def test_the_coordinator_refuses_a_non_boolean_setting(field: str, value: object
     assert isinstance(base, CandidateCoordinatorSettings)
 
 
-def test_only_the_path_a_wiring_reads_the_keys() -> None:
+def test_only_the_two_dispatch_paths_read_the_keys() -> None:
     """T1 wired both keys into the coordinator; T2 reads path A's key in the runtime (job facts)
-    and the gate. Path B's key still has no reader beyond the model and the coordinator wiring."""
+    and the gate. T3 reads path B's key in the same two places and again in the Images Edit route,
+    which re-verifies the dispatch right before it sends."""
 
     readers: dict[str, set[str]] = {}
     names = {
@@ -250,6 +225,7 @@ def test_only_the_path_a_wiring_reads_the_keys() -> None:
     assert readers == {
         "config.py": {*KEYS},
         "candidate_coordinator.py": set(names),
-        "correction_gate.py": {"after_open_questions"},
-        "correction_runtime.py": {"after_open_questions", "planning_dispatch_after_open_questions"},
+        "correction_gate.py": {*KEYS},
+        "correction_runtime.py": set(names),
+        "openai_images_correction_route.py": {"unplanned_with_user_scope"},
     }

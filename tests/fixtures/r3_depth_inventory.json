@@ -381,7 +381,7 @@
   },
   {
     "file": "candidate_coordinator.py",
-    "function": "_planning_dispatch_job",
+    "function": "_bundle_names_dispatch",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(self._store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
@@ -398,6 +398,26 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "candidate_coordinator.py",
+    "function": "read_unplanned_record",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(UnplannedDispatchRecord, payload, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Decision-1050 stored plan-less dispatch record; shared bounded guard on hash-verified store bytes; any parse or depth refusal refuses the dispatch."
+  },
+  {
+    "file": "candidate_coordinator.py",
+    "function": "read_unplanned_record",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(request_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored correction request, first compared with the job's request digest; shared bounded guard; any parse or depth refusal refuses the plan-less dispatch."
   },
   {
     "file": "candidate_coordinator.py",

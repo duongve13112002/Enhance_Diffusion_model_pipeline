@@ -68,6 +68,7 @@ def unplanned_facts(**changes: Any) -> pd.UnplannedFacts:
         reason_codes=("planner_execution_failed",),
         open_questions_without_edits=False,
         request_readable=True,
+        generation_leg=False,
         semantic_preservation=True,
         carries_references=False,
         placement_job=False,
@@ -81,6 +82,7 @@ def unplanned_facts(**changes: Any) -> pd.UnplannedFacts:
         whole_image_ceiling_entry=False,
         change_kinds_proven=True,
         route_found=True,
+        route_single_dispatch=True,
         route_mask_free=False,
         route_global_eligible=False,
         route_cloud_boundary=False,
@@ -230,7 +232,36 @@ def test_open_questions_without_edits_reads_branch_a_independent_of_path_a_key()
     assert pd.open_questions_need_unplanned(object()) is False  # type: ignore[arg-type]
 
 
-# --- path B: triggers ----------------------------------------------------------------------------
+def test_only_the_empty_edit_set_hands_an_open_question_stop_to_path_b() -> None:
+    """Real facts: the edit ids come from the plan's edits, so an empty plan names none."""
+
+    empty: dict[str, Any] = {"plan_edit_count": 0, "edit_requirement_ids": frozenset()}
+    assert pd.open_questions_need_unplanned(open_facts(**empty)) is True
+    kept: tuple[dict[str, Any], ...] = (
+        {"automatic": False},
+        {"cancel_requested": True},
+        {"deadline_expired": True},
+        {"ledger_bound": False},
+        {"audit_bound": False},
+        {"violated_ids": frozenset()},
+        {"predicate_only_ids": frozenset({"r2"})},
+        {"plan_review": False},
+        {"retrieval_request_count": 1},
+        {"unverifiable_requirement": True},
+        {"knowledge_unresolved": True},
+        {"placement_proposal": True},
+        {"placement_review_codes": ("placement_not_permitted",)},
+        {"reason_codes": (OPEN, "audit_plan_retrieval_requested")},
+        {"edit_requirement_ids": frozenset({"r1"})},
+        # ``False`` equals 0 but is not a count.
+        {"plan_edit_count": False},
+    )
+    for change in kept:
+        facts = open_facts(**{**empty, **change})
+        assert pd.open_questions_need_unplanned(facts) is False, change
+
+
+# --- path B: triggers----------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -332,6 +363,15 @@ def test_the_reply_failure_codes_match_the_audit_service_pairing() -> None:
     assert pd.REPLY_FAILURE_AUDIT_CODES.isdisjoint(PROVIDER_FAILURE_AUDIT_CODES)
 
 
+def test_path_b_takes_every_provider_failure_code() -> None:
+    """Decision 1058: an audit a provider's safety filter blocked is one of them."""
+
+    assert "audit_safety_blocked" in PROVIDER_FAILURE_AUDIT_CODES
+    for code in PROVIDER_FAILURE_AUDIT_CODES:
+        codes = ("audit_execution_failed", f"audit_error:{code}")
+        assert pd.unplanned_trigger(codes, open_questions_without_edits=False) == codes[0]
+
+
 # --- path B: explicit negatives per class --------------------------------------------------------
 
 
@@ -364,6 +404,14 @@ def test_the_reply_failure_codes_match_the_audit_service_pairing() -> None:
         (global_facts, {"change_kinds_proven": False}, pd.REFUSED_CHANGE_KIND_UNPROVEN),
         # Route: none, a mask-free route for a mask job, a route not qualified for global.
         (unplanned_facts, {"route_found": False}, pd.REFUSED_NO_ROUTE),
+        # T3: a route that cannot cap its attempt, and grants copied from the profile.
+        (
+            unplanned_facts,
+            {"route_single_dispatch": False},
+            pd.REFUSED_SINGLE_DISPATCH_UNSUPPORTED,
+        ),
+        (unplanned_facts, {"generation_leg": True}, pd.REFUSED_GENERATION_LEG),
+        (global_facts, {"generation_leg": True}, pd.REFUSED_GENERATION_LEG),
         (unplanned_facts, {"route_mask_free": True}, pd.REFUSED_MASK_UNSUPPORTED),
         (global_facts, {"route_global_eligible": False}, pd.REFUSED_GLOBAL_UNSUPPORTED),
         # Cloud: boundary without permission, or without one editor call left.
@@ -498,6 +546,7 @@ def test_path_b_flipped_facts_never_widen_admission(flips: set[str], factory: An
         assert facts.enabled and facts.automatic and facts.planning
         assert not facts.cancel_requested and not facts.deadline_expired
         assert facts.request_readable and facts.semantic_preservation
+        assert not facts.generation_leg and facts.route_single_dispatch
         assert not (facts.carries_references or facts.placement_job or facts.text_expectation)
         assert facts.change_kinds_proven and facts.route_found and facts.prompt_fits
         assert not (facts.route_cloud_boundary and not facts.allow_cloud)

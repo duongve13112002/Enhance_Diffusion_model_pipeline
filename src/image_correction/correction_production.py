@@ -23,6 +23,7 @@ from image_correction.automatic_review import AutomaticAuthorizationResult
 from image_correction.candidate_coordinator import (
     CandidateCoordinator,
     CandidateRouteCallbacks,
+    UnplannedPromptFit,
     candidate_routes_from_runtime,
     candidate_settings_from_runtime,
 )
@@ -316,6 +317,8 @@ def correction_production_from_settings(
         capabilities = _load_route_capabilities(resolved, service_id)
         capability_id = capabilities.capability_id
         executor: GeminiCorrectionRouteExecutor | OpenAIImagesCorrectionRouteExecutor
+        # Decision 1050 path B: only a route that can run a plan-less dispatch checks its prompt.
+        unplanned_prompt_fits: UnplannedPromptFit | None = None
         if selected.protocol == "openai_images_edit":
             images = settings.editor.openai_images_for_route(service_id)
             if images is None:
@@ -350,6 +353,7 @@ def correction_production_from_settings(
                 credential_provider=openai_images_credential_provider(resolved, images),
                 prompt_token_counter=token_counter,
             )
+            unplanned_prompt_fits = executor.unplanned_prompt_fits
         else:
             # The refusal above admits only the two protocols this loop builds.
             executor = GeminiCorrectionRouteExecutor(
@@ -373,6 +377,7 @@ def correction_production_from_settings(
             # Decision 1048: only the Images Edit executor caps an attempt at one editor call
             # (``CandidateExecutionContext.single_editor_dispatch``); the Gemini route does not.
             single_dispatch=selected.protocol == "openai_images_edit",
+            unplanned_prompt_fits=unplanned_prompt_fits,
         )
         capability_ids[service_id] = capability_id
     candidates = CandidateCoordinator(

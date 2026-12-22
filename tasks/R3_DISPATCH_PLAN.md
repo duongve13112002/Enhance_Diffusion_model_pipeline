@@ -87,7 +87,7 @@ Contract and limits: [generation](../docs/generation-pipeline.md#local-planner-r
 | `generation_pipeline.dispatch_original_on_local_planner_schema_rejection` | Required strict boolean | `false`, six complete profiles, dev and Linux | `test_generation_original_dispatch_1050.py` (true admits, bound reply only) | missing and wrong type, every kept stop | configurable |
 | `generation_pipeline.dispatch_original_on_planner_unavailable` | Required strict boolean | `false`, same profiles | same file (no reply, in-flight overrun) | missing and wrong type, late overrun, failures after a reply | configurable |
 | `correction.planning_dispatch.after_open_questions` | Required strict boolean, `true` needs automatic review | `false`, 12 committed profiles | `test_planning_dispatch_path_a.py`, `_coordinator.py`, `_executor.py` | `test_planning_dispatch_config.py`, `_admission.py` (every kept stop, zero sends) | configurable |
-| `correction.planning_dispatch.unplanned_with_user_scope` | Required strict boolean, `true` refused at load | `false`, same profiles | `not_run`: path B not built | `test_planning_dispatch_config.py::test_path_b_true_is_refused_until_it_is_built` | configurable |
+| `correction.planning_dispatch.unplanned_with_user_scope` | Required strict boolean, `true` needs automatic review | `false`, same profiles | `test_planning_dispatch_path_b.py`, `test_a_true_key_loads_with_automatic_review_and_reaches_the_coordinator` | `test_a_missing_key_is_refused`, `test_a_non_boolean_key_is_refused`, `test_a_true_key_without_automatic_review_is_refused`, `test_planning_dispatch_path_b_refusals.py` | configurable |
 
 ## Handoff
 

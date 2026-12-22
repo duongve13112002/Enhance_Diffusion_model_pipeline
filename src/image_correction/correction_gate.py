@@ -154,6 +154,7 @@ from image_correction.planning_dispatch import (
     REFUSED_AUTO_REFERENCES,
     REFUSED_FACT_MISSING,
     REFUSED_PLAN_INVALID,
+    REFUSED_PLAN_WITHOUT_EDITS,
     STAGE_AUDIT,
     STAGE_PLANNER,
     FirstStopStage,
@@ -162,6 +163,7 @@ from image_correction.planning_dispatch import (
     PlanningFirstStop,
     admit_open_questions,
     derive_open_question_plan,
+    open_questions_need_unplanned,
 )
 from image_correction.prompt_budget import PromptBudgetFinding, PromptCounterSetupError
 from image_correction.prompt_contract import PROMPT_BUDGET_UNSUPPORTED
@@ -690,10 +692,14 @@ class DispatchJobFacts:
     after_open_questions: bool
     automatic: bool
     request_sha256: str
+    # Path B (``correction.planning_dispatch.unplanned_with_user_scope``): with path A off, the
+    # gate still names an open-question stop whose plan has no edit, the one form path B takes.
+    unplanned_with_user_scope: bool = False
 
     def __post_init__(self) -> None:
         if (
             type(self.after_open_questions) is not bool
+            or type(self.unplanned_with_user_scope) is not bool
             or type(self.automatic) is not bool
             or type(self.request_sha256) is not str
             or re.fullmatch(r"[0-9a-f]{64}", self.request_sha256) is None
@@ -2012,7 +2018,8 @@ class RequirementAuditCoordinator:
         cancelled: Callable[[], bool],
     ) -> _AdmittedDispatch | str | None:
         """Decision 1048 path A: the derived EDIT plan of an open-question stop, a refusal code,
-        or ``None`` when the key is off or the stop names no open question (unchanged stop).
+        or ``None`` when both keys are off or the stop names no open question (unchanged stop).
+        With path B's key on, an open-question stop whose plan has no edit is named for it.
 
         Every fact is read from the state in hand; ``admit_open_questions`` decides (fail
         closed), then ``derive_open_question_plan`` must re-validate the plan. Nothing here
@@ -2022,7 +2029,7 @@ class RequirementAuditCoordinator:
         job = invocation.dispatch_job
         if (
             job is None
-            or not job.after_open_questions
+            or not (job.after_open_questions or job.unplanned_with_user_scope)
             or PLAN_OPEN_QUESTIONS_REASON not in stop_reasons
         ):
             return None
@@ -2030,7 +2037,7 @@ class RequirementAuditCoordinator:
         report = reconciliation.report
         if report is None:
             # No observation report: the violated rows are an unknown fact.
-            return REFUSED_FACT_MISSING
+            return REFUSED_FACT_MISSING if job.after_open_questions else None
         deadline = invocation.deadline_monotonic
         facts = OpenQuestionFacts(
             enabled=job.after_open_questions,
@@ -2077,6 +2084,11 @@ class RequirementAuditCoordinator:
             placement_proposal=execution.placement_proposal is not None,
             placement_review_codes=placement_codes,
         )
+        if job.unplanned_with_user_scope and open_questions_need_unplanned(facts):
+            # Path B may take this one stop; path A alone keeps its own refusal code for it.
+            return REFUSED_PLAN_WITHOUT_EDITS
+        if not job.after_open_questions:
+            return None
         decision = admit_open_questions(facts)
         if not decision.admitted:
             return decision.code

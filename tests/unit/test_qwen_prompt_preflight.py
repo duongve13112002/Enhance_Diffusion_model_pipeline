@@ -824,6 +824,9 @@ def test_production_composition_wires_qwen_review_guard(
         def execute(self, *_args: object) -> None:
             raise AssertionError("no candidate may execute")
 
+        def unplanned_prompt_fits(self, *_args: object) -> bool:
+            return False
+
         def cancel_and_cleanup(self, *_args: object) -> None:
             pass
 

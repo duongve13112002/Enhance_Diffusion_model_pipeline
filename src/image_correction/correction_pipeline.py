@@ -111,6 +111,10 @@ from image_correction.planner_attribution import (
     EditProviderFailure,
     collect_edit_provider_failures,
 )
+from image_correction.planning_dispatch import (
+    UnplannedEditDispatch,
+    unplanned_request_is_bound,
+)
 from image_correction.reference_dispatch import (
     EDIT_DISPATCH,
     EDIT_REFERENCE_PLAN,
@@ -277,7 +281,12 @@ class CorrectionPipelineInput(PipelineModel):
     _text_regions: dict[str, Box] = PrivateAttr(default_factory=dict)
 
     job_id: RegistryId
-    reviewed_plan: SkipValidation[ReviewedPlanReplay]
+    # Exactly one of the reviewed plan and the plan-less dispatch (decision 1050 path B), which
+    # carries the user's own instruction and scope and is never presented as a reviewed plan.
+    reviewed_plan: SkipValidation[ReviewedPlanReplay] | None
+    unplanned_dispatch: SkipValidation[UnplannedEditDispatch] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     config_sha256: Sha256Digest
     support_status: SupportStatus
     support_reason_code: RegistryId | None = None
@@ -349,8 +358,53 @@ class CorrectionPipelineInput(PipelineModel):
             raise ValueError("deadline must be finite")
         return value
 
+    def _validate_unplanned_shape(self, descriptor: object) -> Self:
+        """A plan-less input: ready support, the descriptor's own request and nothing else."""
+
+        request = self.edit_request
+        support = self.diagnostic_support_mask_png
+        if (
+            not isinstance(descriptor, UnplannedEditDispatch)
+            or not isinstance(request, EditRequest)
+            or support is None
+            or self.support_status is not SupportStatus.READY
+            or self.support_reason_code is not None
+            or self.requested_preservation_mode != "semantic"
+        ):
+            raise ValueError("a plan-less input needs its descriptor, request and ready support")
+        if (
+            self.support_envelopes
+            or self.support_preview_sha256 is not None
+            or self.object_fit
+            or self.relation_envelopes
+            or self.auto_reference_assignments
+            or self.user_reference_ids
+            or self.dropped_edit_ids
+            or self.dropped_requirement_ids
+            or self.automatic_placement
+        ):
+            raise ValueError("a plan-less input carries no planned evidence")
+        mask = self.user_mask_png
+        if (None if mask is None else hashlib.sha256(mask).hexdigest()) != (
+            descriptor.user_mask_sha256
+        ) or (mask is not None and mask != support):
+            raise ValueError("a plan-less input is limited to exactly the user's own mask")
+        if self.requirements != tuple(
+            FrozenRequirement(requirement_id=item.requirement_id, mandatory=True)
+            for item in request.requirements
+        ) or self.preservation_goals != tuple(
+            FrozenPreservationGoal(preservation_id=item.preservation_id, mandatory=True)
+            for item in request.preservation
+        ):
+            raise ValueError("a plan-less input freezes every obligation it sends")
+        return self
+
     @model_validator(mode="after")
     def validate_frozen_input_shape(self) -> Self:
+        if self.reviewed_plan is None:
+            return self._validate_unplanned_shape(self.unplanned_dispatch)
+        if self.unplanned_dispatch is not None:
+            raise ValueError("a pipeline input holds a reviewed plan or a plan-less dispatch")
         if not isinstance(self.reviewed_plan, ReviewedPlanReplay):
             raise ValueError("reviewed_plan must be an imported ReviewedPlanReplay")
         if self.edit_request is not None and not isinstance(self.edit_request, EditRequest):
@@ -1353,8 +1407,11 @@ class CorrectionPipeline:
         if stop is not None:
             return stop
 
-        plan = work.reviewed_plan.plan
-        if plan.recommendation is Recommendation.UNCHANGED:
+        # A plan-less dispatch has no recommendation; its one request is all it can run.
+        recommendation = (
+            None if work.reviewed_plan is None else work.reviewed_plan.plan.recommendation
+        )
+        if recommendation is Recommendation.UNCHANGED:
             hit = _replay_hit(replay, base_key)
             if hit is not None:
                 return hit
@@ -1366,7 +1423,7 @@ class CorrectionPipeline:
                 base_key,
                 disposition,
             )
-        if plan.recommendation is Recommendation.REVIEW:
+        if recommendation is Recommendation.REVIEW:
             return _result(
                 work,
                 PipelineStatus.NEEDS_REVIEW,
@@ -2613,7 +2670,9 @@ class CorrectionPipeline:
     def _effective_preservation(self, work: CorrectionPipelineInput) -> PreservationStrategy:
         return effective_preservation_strategy(
             self._preservation,
-            work.reviewed_plan.plan,
+            # No plan: a selective dilation scope then gives 0, and an ``all`` scope is clipped
+            # back to the user's own mask (``plan_sent_edit``).
+            None if work.reviewed_plan is None else work.reviewed_plan.plan,
             work,
             object_fit_active=bool(work.object_fit),
         )
@@ -3018,6 +3077,17 @@ def _request_binding_problem(
     work: CorrectionPipelineInput,
     request: EditRequest,
 ) -> RegistryId | None:
+    if work.reviewed_plan is None:
+        descriptor, support = work.unplanned_dispatch, work.diagnostic_support_mask_png
+        if (
+            descriptor is None
+            or support is None
+            or work._reference_pass is not None
+            or work._edit_reference_plan is not None
+            or not unplanned_request_is_bound(descriptor, request, support_mask_png=support)
+        ):
+            return "edit_request_plan_mismatch"
+        return None
     provenance = work.reviewed_plan.provenance
     if request.plan_id != provenance.plan_id or request.plan_sha256 != provenance.plan_sha256:
         return "edit_request_plan_mismatch"
@@ -3205,13 +3275,22 @@ def _replay_key(
     request: EditRequest | None = None,
     compiled: CompiledEditorInstruction | None = None,
 ) -> PipelineReplayKey:
-    provenance = work.reviewed_plan.provenance
+    if work.reviewed_plan is not None:
+        provenance = work.reviewed_plan.provenance
+        prompt_sha256, source_sha256 = provenance.prompt_sha256, provenance.source_sha256
+        plan_sha256, prompt_revision = provenance.plan_sha256, provenance.prompt_revision
+    else:
+        descriptor, own_request = work.unplanned_dispatch, work.edit_request
+        if descriptor is None or own_request is None:
+            raise ValueError("a pipeline input has neither a plan nor a plan-less dispatch")
+        prompt_sha256, source_sha256 = descriptor.instruction_sha256, descriptor.source_sha256
+        plan_sha256, prompt_revision = descriptor.plan_sha256, own_request.prompt_revision
     return PipelineReplayKey(
         job_id=work.job_id,
-        prompt_sha256=provenance.prompt_sha256,
-        source_sha256=provenance.source_sha256,
-        plan_sha256=provenance.plan_sha256,
-        prompt_revision=provenance.prompt_revision,
+        prompt_sha256=prompt_sha256,
+        source_sha256=source_sha256,
+        plan_sha256=plan_sha256,
+        prompt_revision=prompt_revision,
         config_sha256=work.config_sha256,
         capability_id=None if request is None else request.capabilities.capability_id,
         compiler_template_sha256=(None if compiled is None else compiled.template_sha256),

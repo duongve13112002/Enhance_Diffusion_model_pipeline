@@ -202,6 +202,7 @@ def unplanned_record(**changes: Any) -> dict[str, Any]:
         user_mask_sha256=A,
         route_id="flux2-klein-images-edit",
         capability_id="flux2-klein-native-mask",
+        change_kind_checked=False,
     )
     fields.update(changes)
     return fields
@@ -250,6 +251,10 @@ def test_valid_dispatch_records_round_trip() -> None:
         (open_record, {"capability_id": "flux2-klein-native-mask"}),
         (unplanned_record, {"route_id": None}),
         (unplanned_record, {"capability_id": None}),
+        # T3: path B says the change kind was not checked; path A never carries the field.
+        (unplanned_record, {"change_kind_checked": None}),
+        (unplanned_record, {"change_kind_checked": True}),
+        (open_record, {"change_kind_checked": False}),
         # Path B: a scope, the matching reason and mask, no ledger, an allowlisted trigger.
         (unplanned_record, {"scope": None, "user_mask_sha256": None}),
         (unplanned_record, {"user_mask_sha256": None}),

@@ -46,6 +46,7 @@ from image_correction.deliverable_label import (
     REASON_TOKEN,
     REASON_USER_MASK_SOFT_GUIDE,
     SHA256_HEX,
+    UNPLANNED_DISPATCH_TOKENS,
     DeliverableLabel,
     EditLabelState,
     edit_label_for,
@@ -281,6 +282,9 @@ class CorrectionArtifactKind(StrEnum):
     # R-260: the planner's advisory question (usable reading) or the result of a prompt with no
     # usable reading, written once when planning settles. Evidence only; it grants nothing.
     CLARIFICATION = "clarification"
+    # Decision 1050 path B: the frozen record of the one plan-less editor request of an
+    # automatic job, written before the job is queued and re-verified before the send.
+    UNPLANNED_DISPATCH = "unplanned_dispatch"
 
 
 # Protocol-bound DELIVERABLE artifact identity and the three image roles it may name.
@@ -700,6 +704,31 @@ _AUTOMATIC_FORBIDDEN_TARGETS = frozenset(
 # 287a): a re-planning ADD job waits there, at fallback route k >= 1, only until the runtime
 # mints route k's own re-planned selection; no human action is ever requested.
 PLACEMENT_REPLAN_REQUIRED: Final = "placement_replan_required"
+# Protocol-bound reason of an automatic job queued for its one plan-less editor request
+# (decision 1050 path B). It goes together with exactly one ``UNPLANNED_DISPATCH`` record.
+UNPLANNED_DISPATCH_QUEUED: Final = "planning_dispatch_unplanned_queued"
+
+
+def _unplanned_queue_mismatch(
+    from_state: CorrectionJobState,
+    to_state: CorrectionJobState,
+    reason_code: str | None,
+    record_count: int,
+) -> bool:
+    """Whether leaving PLANNING for the candidate queue breaks the path B pairing.
+
+    Safety-bound: the path B reason needs exactly one stored record, and a job that holds a
+    record leaves PLANNING for the queue only with that reason.
+    """
+
+    if (
+        from_state is not CorrectionJobState.PLANNING
+        or to_state is not CorrectionJobState.CANDIDATE_QUEUED
+    ):
+        return reason_code == UNPLANNED_DISPATCH_QUEUED
+    if reason_code == UNPLANNED_DISPATCH_QUEUED:
+        return record_count != 1
+    return record_count != 0
 
 
 def _is_placement_replan_rest(
@@ -1817,6 +1846,15 @@ class CorrectionJobStore:
                     f"cannot transition correction job from {current.state.value} "
                     f"to {to_state.value}"
                 )
+            if to_state is CorrectionJobState.CANDIDATE_QUEUED:
+                records = connection.execute(
+                    "SELECT COUNT(*) FROM correction_artifacts WHERE job_id = ? AND kind = ?",
+                    (job_id, CorrectionArtifactKind.UNPLANNED_DISPATCH.value),
+                ).fetchone()[0]
+                if _unplanned_queue_mismatch(current.state, to_state, reason_code, int(records)):
+                    raise CorrectionJobConflictError(
+                        "a plan-less dispatch is queued only from planning with its one record"
+                    )
             next_index = current.candidate_index if candidate_index is None else candidate_index
             if (
                 automatic
@@ -2108,6 +2146,23 @@ class CorrectionJobStore:
             # A plan-less result is delivered only by an automatic job, and only when its own
             # candidate record names exactly one best-effort token.
             return None
+        unplanned_tokens = tuple(
+            item
+            for item in (() if record is None else record.reason_codes)
+            if item in UNPLANNED_DISPATCH_TOKENS
+        )
+        if unplanned_tokens and (
+            unplanned_tokens != (reason_code,)
+            or raw_unreviewed
+            or to_state is not CorrectionJobState.COMPLETED_UNVERIFIED
+            or current.candidate_review_mode != "automatic"
+        ):
+            # Safety-bound (decision 1050 path B), fail closed as above: a plan-less dispatch is
+            # delivered only as unverified, by its own gate reason, and never raw in place of a
+            # composite.
+            raise CorrectionJobConflictError(
+                "a plan-less dispatch candidate is delivered only by its own unverified exit"
+            )
         if record is None or not (
             (record.reviewable or raw_unreviewed)
             and record.production_eligible
@@ -2134,6 +2189,9 @@ class CorrectionJobStore:
         certified = not uncertified_composite and (
             composite is not None or not isinstance(summary.get("composite"), dict)
         )
+        if unplanned_tokens and not certified:
+            # The raw candidate of a composite route may change pixels outside the user's mask.
+            return None
         if composite is not None:
             kind, artifact = DELIVERABLE_KIND_COMPOSITE, composite
         else:

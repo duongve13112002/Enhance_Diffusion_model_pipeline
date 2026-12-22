@@ -9331,16 +9331,6 @@ class CorrectionPlanningDispatchSettings(FrozenConfigModel):
     after_open_questions: StrictBool
     unplanned_with_user_scope: StrictBool
 
-    @model_validator(mode="after")
-    def refuse_unbuilt_path(self) -> CorrectionPlanningDispatchSettings:
-        # Decision 1048 (review R1): path B is not built yet (T3), so nothing would act on
-        # ``true``; it is refused at load rather than silently ignored, until path B lands.
-        if self.unplanned_with_user_scope:
-            raise ValueError(
-                "correction.planning_dispatch.unplanned_with_user_scope is not available yet"
-            )
-        return self
-
     @property
     def any_enabled(self) -> bool:
         return self.after_open_questions or self.unplanned_with_user_scope

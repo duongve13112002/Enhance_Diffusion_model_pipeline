@@ -72,6 +72,12 @@ REASON_VERIFIER_VIOLATION_UNPLANNED: Final = "verifier_violation_unplanned"
 REASON_PLANNING_DISPATCH_OPEN_QUESTIONS: Final = "planning_dispatch_open_questions"
 REASON_PLANNING_DISPATCH_UNPLANNED_MASK: Final = "planning_dispatch_unplanned_mask"
 REASON_PLANNING_DISPATCH_UNPLANNED_GLOBAL: Final = "planning_dispatch_unplanned_global"
+# The path B tokens (decision 1050): planning was incomplete, the user's own instruction was sent
+# once within the user's mask or whole-image grant, the kind of change was not checked and nothing
+# verified the result. A candidate record that carries one is never a pass.
+UNPLANNED_DISPATCH_TOKENS: Final = frozenset(
+    {REASON_PLANNING_DISPATCH_UNPLANNED_MASK, REASON_PLANNING_DISPATCH_UNPLANNED_GLOBAL}
+)
 # Recorded beside the deliverable (never in a label) when generation and correction tie.
 SELECTION_TIE_GENERATION_WINS: Final = "tie_generation_wins"
 
@@ -259,8 +265,11 @@ def edit_label_for(
         return DeliverableLabel(LABEL_AWAITING_REVIEW, reasons or (REASON_REASON_NOT_RECORDED,))
     if state == "completed":
         # B3b-2: a plan-less best-effort result was never checked against a plan, so its token
-        # contradicts a pass wherever it appears (the store also never completes one).
-        best_effort = any(item in BEST_EFFORT_TOKENS for item in reasons)
+        # contradicts a pass wherever it appears (the store also never completes one). A path B
+        # planning dispatch is the same: no plan, no verifier.
+        best_effort = any(
+            item in BEST_EFFORT_TOKENS or item in UNPLANNED_DISPATCH_TOKENS for item in reasons
+        )
         if not (
             defect_reasons
             or violated_requirement_ids
@@ -484,6 +493,7 @@ __all__ = [
     "REQUIREMENT_ID",
     "SELECTION_TIE_GENERATION_WINS",
     "SHA256_HEX",
+    "UNPLANNED_DISPATCH_TOKENS",
     "DeliverableLabel",
     "DeliverableLabelName",
     "EditLabelState",

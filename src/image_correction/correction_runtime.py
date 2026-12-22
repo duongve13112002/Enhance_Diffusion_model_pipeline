@@ -40,10 +40,12 @@ from image_correction.candidate_coordinator import (
     CandidateCoordinator,
     CandidateReviewDecision,
     RelationCandidateAttestation,
+    UnplannedInputs,
 )
 from image_correction.change_kinds import (
     CHANGE_KIND_ABOVE_CEILING,
     ChangeKindGrant,
+    flags_from_pairs,
     grant_pairs,
     validate_grants,
 )
@@ -90,7 +92,10 @@ from image_correction.named_edit_verification import (
     admit_edit_source,
     bind_edit_source,
 )
-from image_correction.planning_dispatch import REFUSED_REQUEST_UNBOUND
+from image_correction.planning_dispatch import (
+    REFUSED_PLAN_WITHOUT_EDITS,
+    REFUSED_REQUEST_UNBOUND,
+)
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_pipeline import (
     BoundReferenceContext,
@@ -1336,6 +1341,10 @@ class DurableCorrectionRuntime:
                         ),
                         automatic=job.candidate_review_mode == "automatic",
                         request_sha256=job.request_sha256,
+                        # Path B alone: the gate only names the open-question stop it may take.
+                        unplanned_with_user_scope=(
+                            self._candidates.planning_dispatch_unplanned_with_user_scope
+                        ),
                     ),
                 )
             ),
@@ -1389,6 +1398,8 @@ class DurableCorrectionRuntime:
                 self._persist_planning_outcome,
                 job.job_id,
                 outcome,
+                # Decision 1050: generation material means the global grant came from the profile.
+                generation_leg=invocation.prior is not None,
             ),
             outcome,
         )
@@ -1459,8 +1470,14 @@ class DurableCorrectionRuntime:
         self,
         job_id: str,
         outcome: PreEditorOutcome,
+        *,
+        generation_leg: bool = True,
     ) -> DurableCorrectionJob:
-        """Persist the gate evidence and move the job to its post-planning state."""
+        """Persist the gate evidence and move the job to its post-planning state.
+
+        Safety-bound: a caller that does not say whether the job corrects a generated image is
+        treated as one that does, so path B (decision 1050) refuses it.
+        """
 
         payload = outcome.model_dump_json().encode("utf-8")
         if (
@@ -1505,7 +1522,7 @@ class DurableCorrectionRuntime:
                 question=outcome.clarification.question,
             )
         try:
-            settled = self._settle_planning_outcome(job_id, outcome)
+            settled = self._settle_planning_outcome(job_id, outcome, generation_leg=generation_leg)
             if (
                 outcome.placement_proposal is not None
                 and settled.state is CorrectionJobState.NEEDS_REVIEW
@@ -1530,10 +1547,39 @@ class DurableCorrectionRuntime:
                 reason_code="cancellation_acknowledged",
             )
 
+    def _load_unplanned_inputs(self, job_id: str) -> UnplannedInputs | None:
+        """The re-verified stored inputs of a path B candidate job, else ``None``."""
+
+        try:
+            assets = self.load_request_assets(
+                job_id, cloud_editor=False, evaluated_at=datetime.now(UTC)
+            )
+            editable = (
+                None
+                if assets.user_mask is None
+                else validate_user_mask(
+                    assets.user_mask,
+                    source_width=assets.request.source_size.width,
+                    source_height=assets.request.source_size.height,
+                    max_image_pixels=self._settings.max_source_image_pixels,
+                ).editable_pixels
+            )
+        except (CorrectionRuntimeError, CorrectionJobStoreError, OSError, ValueError):
+            return None
+        return UnplannedInputs(
+            request=assets.request,
+            source=assets.source_bytes,
+            user_mask=assets.user_mask,
+            mask_editable_pixels=editable,
+            carries_user_references=bool(assets.user_references),
+        )
+
     def _settle_planning_outcome(
         self,
         job_id: str,
         outcome: PreEditorOutcome,
+        *,
+        generation_leg: bool = True,
     ) -> DurableCorrectionJob:
         current = self._store.get_job(job_id)
         if current is None:
@@ -1598,6 +1644,23 @@ class DurableCorrectionRuntime:
                         gate_id="G02",
                         reason_code=AUTOMATIC_ADD_PARENT_UNAVAILABLE,
                     )
+                # Decision 1050 path B: one editor request inside the user's own mask or
+                # whole-image grant, before the source-only answer below. A refusal keeps
+                # today's outcome and only adds its code; with the key off nothing is read.
+                unplanned_job, unplanned_refusal = self._candidates.dispatch_unplanned(
+                    job_id,
+                    reason_codes=outcome.reason_codes,
+                    open_questions_without_edits=(
+                        outcome.dispatch_refusal == REFUSED_PLAN_WITHOUT_EDITS
+                    ),
+                    generation_leg=generation_leg,
+                    whole_image_ceiling_entry=flags_from_pairs(
+                        grant_pairs(self._settings.change_kind_ceiling)
+                    )[2],
+                    load_inputs=lambda: self._load_unplanned_inputs(job_id),
+                )
+                if unplanned_job is not None:
+                    return unplanned_job
                 # R3-ALWAYS-IMAGE E5: no trusted plan (planner or audit down) may still be
                 # answered by one plan-less edit; any other stop, or the setting off, keeps G01.
                 best_effort_job, effort_refusal = self._candidates.settle_without_plan(
@@ -1640,6 +1703,8 @@ class DurableCorrectionRuntime:
                         ),
                         # Decision 1048: why path A did not take this open-question stop.
                         *(() if outcome.dispatch_refusal is None else (outcome.dispatch_refusal,)),
+                        # Decision 1050: why path B did not take it either.
+                        *unplanned_refusal,
                     ),
                 )
             return self._store.transition(
