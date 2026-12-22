@@ -44,7 +44,9 @@ def prompt(backend: str, **more: Any) -> str:
     return iw.brief_prompt(Path("C:/b.md"), Path("C:/wt"), Path("C:/r.md"), backend, **more)
 
 
-def admit(command: str, role: str, monkeypatch: pytest.MonkeyPatch, platform: str) -> str:
+def admit(
+    command: str, role: str, monkeypatch: pytest.MonkeyPatch, platform: str, tool: str = "Bash"
+) -> str:
     """The note of an admitted call of an interactive worker whose work tree is this checkout."""
     runtime = PROFILES["runtime"]
     policy = {
@@ -58,18 +60,49 @@ def admit(command: str, role: str, monkeypatch: pytest.MonkeyPatch, platform: st
     }
     # Platform double: selects the shell grammar only.
     monkeypatch.setattr(guard, "sys", SimpleNamespace(platform=platform))
-    event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(ROOT)}
+    event = {"tool_name": tool, "tool_input": {"command": command}, "cwd": str(ROOT)}
     reply = guard.admit(event, policy)
     return str(reply.get("hookSpecificOutput", {}).get("additionalContext", ""))
 
 
-def test_the_codex_prompt_holds_the_shell_rule() -> None:
-    """The prompt has no role part, so every Codex role gets this text."""
-    text = prompt("codex")
+def recommended(role: str, platform: str) -> list[str]:
+    """The example commands a role is shown. The other quoted phrases name what it must not use."""
+    text = iw.codex_shell_rule(platform) + iw.codex_write_rule(role_tools(role), platform)
+    named = (SHELL_REFUSAL, "python -c", "node -e")
+    return [item for item in re.findall(r"`([^`]+)`", text) if " " in item and item not in named]
+
+
+def started_prompt(role: str) -> str:
+    """The prompt argument of a new Codex console, built by the launcher's own argv function."""
+    row = {
+        "backend": "codex",
+        "argv": ["codex"],
+        "cwd": "C:/wt",
+        "codex": {"hook_allowed_tools": role_tools(role)},
+    }
+    return iw.turn_argv(row, prompt("codex"), resume=False)[-1]
+
+
+@pytest.mark.parametrize("role", sorted(PROFILES["roles"]))
+def test_a_new_codex_worker_is_told_the_write_tool_of_its_role(role: str) -> None:
+    text = started_prompt(role)
+    assert text == f"{prompt('codex')} {iw.codex_write_rule(role_tools(role))}"
     assert iw.codex_shell_rule() in text and SHELL_REFUSAL in text
-    assert "Write files with the apply_patch tool; if you do not have it" in text
+    assert ("Write files with the apply_patch tool." in text) is ("apply_patch" in role_tools(role))
+    assert ("You have no patch tool" in text) is ("apply_patch" not in role_tools(role))
+    assert "(`python -c`, `node -e`) or a here-document" in text
     assert "file tool" not in text and '"' not in text
-    assert text.endswith("As your very last step write your report to C:/r.md.")
+
+
+def test_the_write_tool_comes_from_the_tool_list_not_the_role_name() -> None:
+    assert "apply_patch tool." in iw.codex_write_rule(["apply_patch"])
+    assert "no patch tool" in iw.codex_write_rule(["Bash", "view_image"])
+
+
+def test_a_resumed_worker_gets_the_message_alone() -> None:
+    """The thread already holds the start prompt."""
+    row = {"backend": "codex", "argv": ["codex"], "cwd": "C:/wt", "thread": "th-123456789"}
+    assert iw.turn_argv(row, "more", resume=True)[-1] == "more"
 
 
 def test_the_other_backends_keep_their_prompt() -> None:
@@ -91,13 +124,68 @@ def test_the_other_backends_keep_their_prompt() -> None:
 def test_the_guard_admits_every_command_the_prompt_recommends(
     role: str, platform: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    quoted = re.findall(r"`([^`]+)`", iw.codex_shell_rule(platform))
-    commands = [item for item in quoted if " " in item and item != SHELL_REFUSAL]
-    assert len(commands) == 4
+    commands = recommended(role, platform)
+    patch_tool = "apply_patch" in role_tools(role)
+    assert len(commands) == (3 if patch_tool else 5)
+    appends = [item for item in commands if item.startswith("Add-Content ") or " >> " in item]
+    assert len(appends) == (0 if patch_tool else 1)
+    # The write tool is named by the role rule alone.
+    assert "apply_patch" not in iw.codex_shell_rule(platform)
     target = (ROOT / ".tmp" / "start-prompt-example.md").as_posix()
     for command in commands:
-        literal = command.replace("<absolute path>", target).replace("<text>", "DONE\nline two")
-        admit(literal, role, monkeypatch, platform)
+        admit(command.replace("<absolute path>", target), role, monkeypatch, platform)
+    patch = f"*** Begin Patch\n*** Add File: {target}\n+line 1\n+line 2\n*** End Patch"
+    if patch_tool:
+        admit(patch, role, monkeypatch, platform, "apply_patch")
+    else:
+        with pytest.raises(guard.ToolNotAllowedError):
+            admit(patch, role, monkeypatch, platform, "apply_patch")
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_the_guard_refuses_the_words_the_prompt_names(
+    platform: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both write forms, first and append, with one named word or sign in the text."""
+    forms = [item for item in recommended("codex-scout", platform) if "<absolute path>" in item]
+    assert len(forms) == 2
+    target = (ROOT / ".tmp" / "start-prompt-example.md").as_posix()
+    words = [
+        "a * b",
+        "about ~100",
+        "codex",
+        "claude",
+        "agy",
+        "gemini",
+        "read .secrets",
+        "plan B: skip",
+    ]
+    if platform == "linux":
+        words.append("a ` tick")
+    for form in forms:
+        command = form.replace("<absolute path>", target)
+        for word in words:
+            text = command.replace("line 1", word).replace("line 3", word)
+            assert text != command
+            with pytest.raises(guard.AdmissionRefusalError, match=SHELL_REFUSAL):
+                admit(text, "codex-scout", monkeypatch, platform)
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python -c 'x = 1\ny = 2'",
+        "python -c '" + "x = 1; " * 40 + "'",
+        "node -e 'let x = 1\nlet y = 2'",
+        "node -e '" + "x = 1; " * 40 + "'",
+    ],
+)
+def test_the_guard_refuses_the_inline_code_the_prompt_names(
+    command: str, platform: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(guard.AdmissionRefusalError, match=SHELL_REFUSAL):
+        admit(command, "codex-scout", monkeypatch, platform)
 
 
 @pytest.mark.parametrize(
@@ -112,6 +200,9 @@ def test_the_guard_admits_every_command_the_prompt_recommends(
         ("linux", "cat $NOTES"),
         ("linux", "cat $(git ls-files)"),
         ("linux", "cat README.md | xargs cat"),
+        ("win32", "@'\nprint(1)\n'@ | python -"),
+        ("linux", "python <<'EOF'\nprint(1)\nEOF"),
+        ("linux", "node <<'EOF'\n1\nEOF"),
     ],
 )
 def test_the_guard_refuses_what_the_prompt_forbids(

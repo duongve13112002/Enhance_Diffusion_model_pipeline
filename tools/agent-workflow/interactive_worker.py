@@ -564,20 +564,43 @@ def codex_shell_rule(platform: str = sys.platform) -> str:
     reason. No double quotes here: Windows PowerShell breaks them in a native argument."""
     if platform == "win32":
         read = "`Get-Content -LiteralPath README.md -TotalCount 40`, `Select-String -LiteralPath README.md -Pattern '^#'`"
-        write = "`Set-Content -LiteralPath '<absolute path>' -Value '<text>'`"
         never = (
             "variables (`$x`, `$_`, `$env:X`), `$(...)`, `@(...)`, script blocks `{...}`, file text piped into "
             "another command, or text piped into `Set-Content`"
         )
     else:
         read = "`head -n 40 README.md`, `grep -n '^#' README.md`"
-        write = "`printf '%s' '<text>' > '<absolute path>'`"
         never = "variables (`$x`), `$(...)`, or file text piped into another command"
     return (
         "Your shell guard refuses a command it cannot read literally (`tool input refused by host policy`). Read "
         f"files with plain shell commands, you have no other read tool: {read}, `git log -1 --format=%h`. Never use "
-        f"{never}. Write files with the apply_patch tool; if you do not have it, with {write}, single quotes and no "
-        "`$` in the text. "
+        f"{never}. "
+    )
+
+
+def codex_write_rule(allowed_tools: Sequence[str], platform: str = sys.platform) -> str:
+    """How this role writes files, from the tool list codex_guard admits by. Same quoting limit as above."""
+    if "apply_patch" in allowed_tools:
+        how = "Write files with the apply_patch tool."
+    else:
+        if platform == "win32":
+            first = "`Set-Content -LiteralPath '<absolute path>' -Value 'line 1','line 2'`"
+            more = "`Add-Content -LiteralPath '<absolute path>' -Value 'line 3','line 4'`"
+        else:
+            first = "`printf '%s\\n' 'line 1' 'line 2' > '<absolute path>'`"
+            more = "`printf '%s\\n' 'line 3' 'line 4' >> '<absolute path>'`"
+        how = (
+            f"You have no patch tool: apply_patch is refused for your role. Write files only with {first}, one "
+            "single-quoted item per line, with no `$` or apostrophe in the text. Write a few lines at a time: that "
+            f"command first, then {more} for each next part. A refusal of either form usually comes from a word or "
+            "sign in the text, so use plain words: for example no `*`, `~` or backtick, no agent program name (codex, "
+            "claude, agy, gemini), no `.secrets` and no single letter before a colon. Reword the refused part and try "
+            "again."
+        )
+    return (
+        f"{how} Do not write files with inline interpreter code (`python -c`, `node -e`) or a here-document. The "
+        "guard refuses a program that has several lines, is long, or reaches the interpreter through a pipe or "
+        "here-document."
     )
 
 
@@ -1317,6 +1340,8 @@ def turn_argv(row: Mapping[str, Any], prompt: str, *, resume: bool) -> list[str]
             refuse(
                 "no Codex thread id has been captured yet (no hook receipt); the worker cannot be resumed"
             )
+        if not resume:  # the role's part joins here: this row holds its tools, and start()'s body is frozen (C25)
+            prompt = f"{prompt} {codex_write_rule(row['codex']['hook_allowed_tools'])}"
         return codex_turn(argv, Path(row["cwd"]), thread, prompt)
     conversation = row.get("conversation") if resume else None
     if resume and not conversation:

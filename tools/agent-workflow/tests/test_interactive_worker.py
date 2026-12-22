@@ -88,7 +88,11 @@ def fake_plan(backend: str) -> Any:
             row.update(session="sess-0001", state_file=str(job / "state.json"), cache_ttl="5m")
         if backend == "codex":
             row.update(
-                receipts=str(job / "r.jsonl"), mailbox=None, thread=None, policy=str(job / "p.json")
+                receipts=str(job / "r.jsonl"),
+                mailbox=None,
+                thread=None,
+                policy=str(job / "p.json"),
+                codex={"hook_allowed_tools": ["Bash", "view_image"]},
             )
         if backend == "agy":
             row.update(
