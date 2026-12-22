@@ -343,14 +343,10 @@ def test_mapping_cannot_be_approved_by_a_store_or_keyword_label(body):
 
 def test_only_real_consumer_rows_replace_obsolete_wp8_exemptions():
     rows = {row[0]: row for row in allow.CONSUMER_MAPPINGS}
-    assert {
-        "config.EditorServiceSelectionSettings.verify_with_diagnostic_support",
-        "config.GenerationStoreSettings.max_resumes_bound",
-    } <= rows.keys()
-    assert rows["config.EditorServiceSelectionSettings.verify_with_diagnostic_support"][1:3] == (
-        "correction_composition.py",
-        "ReviewedCorrectionComposer.compose",
-    )
+    assert "config.GenerationStoreSettings.max_resumes_bound" in rows
+    # The plan-less dispatch (decision 1049) reads this setting by name in the Images route, so
+    # the scan finds the consumer itself and the mapping row is gone.
+    assert "config.EditorServiceSelectionSettings.verify_with_diagnostic_support" not in rows
     assert rows["config.GenerationStoreSettings.max_resumes_bound"][1:3] == (
         "generation_jobs.py",
         "GenerationStoreLimits.__post_init__",
