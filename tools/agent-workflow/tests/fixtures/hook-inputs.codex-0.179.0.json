@@ -1,0 +1,15 @@
+{
+  "_provenance": "Property and required lists of the command-hook input schemas embedded in the installed codex-cli 0.179.0 win32-x64 binary (vendor/x86_64-pc-windows-msvc/bin/codex.exe), transcribed by hand on 2026-12-22. All three schemas set additionalProperties=false and tool_input/tool_response to true (any). This is the declared contract, not a captured payload, and not byte-exact upstream text.",
+  "PreToolUse": {
+    "required": ["cwd", "hook_event_name", "model", "permission_mode", "session_id", "tool_input", "tool_name", "tool_use_id", "transcript_path", "turn_id"],
+    "properties": ["agent_id", "agent_type", "cwd", "hook_event_name", "model", "parent_tool_use_id", "permission_mode", "review_only", "session_id", "tool_input", "tool_name", "tool_target_is_remote", "tool_use_id", "transcript_path", "turn_id", "workspace_cwd", "workspace_roots"]
+  },
+  "PostToolUse": {
+    "required": ["cwd", "hook_event_name", "model", "permission_mode", "session_id", "tool_input", "tool_name", "tool_response", "tool_use_id", "transcript_path", "turn_id"],
+    "properties": ["agent_id", "agent_type", "cwd", "hook_event_name", "model", "parent_tool_use_id", "permission_mode", "session_id", "tool_input", "tool_name", "tool_response", "tool_target_is_remote", "tool_use_id", "transcript_path", "turn_id", "workspace_cwd", "workspace_roots"]
+  },
+  "Stop": {
+    "required": ["cwd", "hook_event_name", "last_assistant_message", "model", "permission_mode", "session_id", "stop_hook_active", "transcript_path", "turn_id"],
+    "properties": ["cwd", "hook_event_name", "last_assistant_message", "model", "permission_mode", "session_id", "stop_hook_active", "transcript_path", "turn_id", "workspace_roots"]
+  }
+}

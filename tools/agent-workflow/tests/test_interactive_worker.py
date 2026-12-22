@@ -453,6 +453,47 @@ def test_codex_needs_go_and_config(
         iw.codex_plan(cfg, start_args(area, "codex", codex_go="go ahead"), area, iw.ROOT)
 
 
+@pytest.mark.parametrize("pinned", ["0.0.1", "installed"])
+def test_codex_console_plan_never_reads_or_compares_the_codex_version(
+    cfg: dict[str, Any], area: Path, monkeypatch: pytest.MonkeyPatch, pinned: str
+) -> None:
+    """Only the print path (cli_worker) holds the version pin; every side effect here is a labelled double."""
+    cb = cw.sibling("codex_backend")
+    policy = area / "policy.json"
+    policy.write_text(json.dumps({"launch_id": "1" * 32}), encoding="utf-8")
+    cx = {
+        "codex_version": pinned,
+        "deny": [],
+        "command": ["codex"],
+        "install_dirs": [],
+        "web_search": "disabled",
+        "disabled_features": [],
+        "venv_dir": str(area / ".venv"),
+        "timeout_minutes": 30,
+    }
+    hooks = argparse.Namespace(
+        prepare=lambda worker: policy, declaration=lambda *a: {}, toml=lambda table: "{}"
+    )
+
+    def no_version(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the console path must not read the Codex version")
+
+    for name in ("identify_installed", "binary_gate"):
+        monkeypatch.setattr(cb, name, no_version)
+    role = {"wait_idle_minutes": 3}
+    monkeypatch.setattr(cb, "load_codex_config", lambda path: {"roles": {"dev": role}})
+    monkeypatch.setattr(cb, "resolve_worker", lambda *a: (dict(cx), "m-test", "high"))
+    monkeypatch.setattr(cb, "hook_module", lambda: hooks)
+    monkeypatch.setattr(cb, "child_env", lambda *a: {"PATH": "x"})
+    monkeypatch.setattr(iw, "check_model", lambda cfg, backend, model: model)
+    monkeypatch.setattr(
+        iw, "native_binary", lambda *a, **k: {"path": "C:/c/codex.exe", "sha256": "1" * 64}
+    )
+    args = start_args(area, "codex", codex_go="go ahead", codex_config=str(area / "c.json"))
+    plan = iw.codex_plan(cfg, args, area / "job", iw.ROOT)
+    assert plan["argv"][0] == "C:/c/codex.exe" and "features.hooks=true" in plan["argv"]
+
+
 # --- Claude plan ---------------------------------------------------------------------------------------------------
 
 

@@ -1351,12 +1351,12 @@ def test_a_bare_name_is_resolved_on_the_path_only_and_never_falls_back(
 def test_committed_profile_pins_the_probed_codex_version_and_refuses_another(
     world: World,
 ) -> None:
-    """Decisions 647, 650: the tracked profile pins 0.171.0 (the version the host probe tests); an installed
-    0.167.0 (the fake CLI) is refused before any registry change or Codex turn."""
+    """Decisions 647, 650, 1056: the tracked profile pins 0.179.0 (the hook contract the adapter follows); an
+    installed 0.167.0 (the fake CLI) is refused before any registry change or Codex turn."""
     committed = json.loads((TOOLS / "codex_profiles.json").read_text(encoding="utf-8"))["runtime"]
-    assert committed["codex_version"] == "0.171.0" and committed["codex_home"] == DEFAULT_HOME
+    assert committed["codex_version"] == "0.179.0" and committed["codex_home"] == DEFAULT_HOME
     world.write_config(put(RUNTIME + ["codex_version"], committed["codex_version"]))
-    with pytest.raises(SystemExit, match=r"pins 0\.171\.0 but the installed codex is 0\.167\.0"):
+    with pytest.raises(SystemExit, match=r"pins 0\.179\.0 but the installed codex is 0\.167\.0"):
         world.start()
     assert not cw.REGISTRY.exists() and not world.execs()
 

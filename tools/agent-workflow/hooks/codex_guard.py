@@ -185,64 +185,52 @@ def shape(value: object, required: set[str], optional: set[str] | None = None) -
 def validate_model_request(event: dict[str, Any]) -> None:
     import codex_hooks as host
 
-    if type(event["attempt_number"]) is not int or event["attempt_number"] < 1:
-        raise ValueError("invalid one-based model request attempt")
     if event["kind"] not in host.MODEL_REQUEST_KINDS:
         raise ValueError("unknown model request kind")
     if event["status"] not in ("completed", "failed", "cancelled"):
         raise ValueError("unknown model request status")
-    if not text(event["request_id"]).strip() or not text(event["thread_id"]).strip():
-        raise ValueError("blank model request or thread identity")
+    if not text(event["thread_id"]).strip():
+        raise ValueError("blank thread identity")
     if event["thread_id"] != event["session_id"]:
         raise ValueError("model request thread differs from session")
-    text(event["transcript_path"])
-    for field in ("error", "response_id"):
-        if event[field] is not None and not isinstance(event[field], str):
-            raise ValueError("invalid model request response metadata")
     usage = event["token_usage"]
-    if usage is not None:
-        counts = shape(
-            usage,
-            {
-                "cached_input_tokens",
-                "input_tokens",
-                "output_tokens",
-                "reasoning_output_tokens",
-                "total_tokens",
-            },
-            {"cache_write_input_tokens"},
-        )
-        if any(type(value) is not int or value < 0 for value in counts.values()):
+    # Only a completed request's input count is ever recorded (see ``observe``).
+    if usage is not None and event["status"] == "completed":
+        count = usage.get("input_tokens") if isinstance(usage, dict) else None
+        if type(count) is not int or count < 0:
             raise ValueError("invalid model request token count")
 
 
 def identity(event: dict[str, Any], policy: dict[str, Any], kind: str) -> None:
-    common = {"session_id", "turn_id", "transcript_path", "cwd", "hook_event_name", "model"}
-    extra = {
-        "PreToolUse": {"permission_mode", "tool_name", "tool_input", "tool_use_id"},
-        "PostToolUse": {
-            "permission_mode",
-            "tool_name",
-            "tool_input",
-            "tool_use_id",
-            "tool_response",
-        },
-        "Stop": {"permission_mode", "stop_hook_active", "last_assistant_message"},
-        "PostModelRequest": {
-            "attempt_number",
-            "kind",
-            "request_id",
-            "thread_id",
-            "status",
-            "error",
-            "response_id",
-            "token_usage",
-        },
+    """Require and check only what this adapter reads. Every other field is ignored, so a Codex release that adds,
+    drops or renames unread fields does not stop the guard. ``tool_input`` is judged by ``check_tool``, whose exact
+    shapes stay: an unread key there could change what the tool does."""
+    import codex_hooks as host
+
+    if not isinstance(event, dict):
+        raise ValueError("hook input is not an object")
+    # Codex marks a sub-agent's hook input with these fields; their presence is the refusal.
+    if "agent_id" in event or "agent_type" in event:
+        raise ValueError("sub-agent hook input")
+    # What this adapter reads besides the session, the cwd and the event name.
+    read = {
+        "PreToolUse": ("tool_name", "tool_input"),
+        "PostToolUse": ("tool_name",),
+        "Stop": ("turn_id", "stop_hook_active"),
+        "PostModelRequest": ("turn_id", "thread_id", "kind", "status", "token_usage"),
     }[kind]
-    # The optional upstream subagent markers are outside the exact root event shape.
-    shape(event, common | extra)
-    for key in ("session_id", "turn_id", "cwd", "model"):
-        text(event[key])
+    required = {"session_id", "cwd", "hook_event_name", *read}
+    # An image tool call is also tied to its receipt.
+    if event.get("tool_name") == host.IMAGE_TOOL:
+        if kind == "PreToolUse":
+            required |= {"turn_id", "tool_use_id"}
+        elif kind == "PostToolUse":
+            required |= {"turn_id", "tool_use_id", "tool_response"}
+    if not required <= event.keys():
+        raise ValueError("hook input lacks a field the guard reads")
+    for key in ("session_id", "cwd", "turn_id", "tool_use_id"):
+        if key in required:
+            text(event[key])
     if event["hook_event_name"] != kind:
         raise ValueError("unexpected event type")
     cwd = Path(event["cwd"]).resolve()
@@ -254,20 +242,19 @@ def identity(event: dict[str, Any], policy: dict[str, Any], kind: str) -> None:
         raise ValueError("event cwd escaped worker")
     if policy["thread_id"] is not None and event["session_id"] != policy["thread_id"]:
         raise ValueError("unexpected session")
+    if kind in ("PreToolUse", "PostToolUse"):
+        # Read when present: the deny table and write roots judge local paths from the event cwd, so a remote target
+        # or a second working directory would make that judgement about other files.
+        if event.get("tool_target_is_remote", False) is not False:
+            raise ValueError("remote tool target")
+        if "workspace_cwd" in event:
+            other = Path(text(event["workspace_cwd"]))
+            if not other.is_absolute() or other.resolve() != cwd:
+                raise ValueError("workspace_cwd differs from the event cwd")
+    if kind == "PostToolUse":
+        text(event["tool_name"])
     if kind == "PostModelRequest":
         validate_model_request(event)
-    elif event["transcript_path"] is not None:
-        text(event["transcript_path"])  # validate only, never open a transcript
-    if "permission_mode" in event:
-        text(event["permission_mode"])
-    if "tool_use_id" in event:
-        text(event["tool_use_id"])
-    if (
-        "last_assistant_message" in event
-        and event["last_assistant_message"] is not None
-        and not isinstance(event["last_assistant_message"], str)
-    ):
-        raise ValueError("invalid assistant message metadata")
 
 
 def deny_policy(policy: dict[str, Any], cwd: Path) -> Any:

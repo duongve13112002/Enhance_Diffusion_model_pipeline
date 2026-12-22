@@ -1,3 +1,7 @@
+## Codex 0.179.0 tool and Stop inputs
+
+`hook-inputs.codex-0.179.0.json` lists the required and declared fields of the `PreToolUse`, `PostToolUse` and `Stop` input schemas embedded in the installed 0.179.0 binary. It is a hand transcription, not a captured payload. No `model-request` input schema is embedded there, so `PostModelRequest` stays on the 0.171.0 schema below.
+
 ## Codex model-request schema
 
 The `.json.b64` fixture encodes the upstream bytes verbatim. Base64 preserves the absence of a trailing newline through editors that insert one.

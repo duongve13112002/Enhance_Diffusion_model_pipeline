@@ -62,6 +62,36 @@ MODEL_REQUEST_FIELDS_ADDED_IN_0171 = {
 Admission = tuple[dict[str, Any], Path, dict[str, Any]]
 
 
+def read_cases() -> dict[tuple[str, bool], tuple[str, ...]]:
+    """What the adapter reads, by (event, image tool call); every other field is ignored."""
+    base = ("session_id", "cwd", "hook_event_name")
+    return {
+        key: (*base, *fields)
+        for key, fields in (
+            (("PreToolUse", False), ("tool_name", "tool_input")),
+            (("PreToolUse", True), ("tool_name", "tool_input", "turn_id", "tool_use_id")),
+            (("PostToolUse", False), ("tool_name",)),
+            (("PostToolUse", True), ("tool_name", "turn_id", "tool_use_id", "tool_response")),
+            (("Stop", False), ("turn_id", "stop_hook_active")),
+            (
+                ("PostModelRequest", False),
+                ("turn_id", "thread_id", "kind", "status", "token_usage"),
+            ),
+        )
+    }
+
+
+def unread() -> dict[str, object]:
+    """New, unread and wrong-looking fields that a later Codex release might send."""
+    return {
+        "future_field": {"nested": [True]},
+        "permission_mode": 7,
+        "sandbox_override": "danger-full-access",
+        "workspace_roots": ["/elsewhere"],
+        "command": "cat .secrets/key",
+    }
+
+
 def model_request(worker: dict[str, Any], **overrides: object) -> dict[str, Any]:
     model_event = {
         "hook_event_name": "PostModelRequest",
@@ -114,22 +144,26 @@ def test_model_request_schema_matrix(
 
 
 @given(st.sampled_from(sorted(POST_MODEL_REQUIRED)), st.booleans())
-def test_model_request_exact_required_shape(field: str, add: bool) -> None:
+def test_model_request_requires_only_the_fields_it_reads(field: str, add: bool) -> None:
     cwd = str(TOOLS)
     payload = model_request({"cwd": cwd})
     if add:
         payload["unexpected_" + field] = payload[field]
     else:
         del payload[field]
-    with pytest.raises(ValueError, match="shape"):
-        guard.identity(payload, {"cwd": cwd, "thread_id": THREAD_A}, "PostModelRequest")
+    policy = {"cwd": cwd, "thread_id": THREAD_A}
+    if not add and field in read_cases()["PostModelRequest", False]:
+        with pytest.raises(ValueError, match="lacks a field"):
+            guard.identity(payload, policy, "PostModelRequest")
+    else:
+        guard.identity(payload, policy, "PostModelRequest")
 
 
 def test_model_request_0169_shape_refused(admitted: Admission) -> None:
     payload = model_request(admitted[0])
     for key in MODEL_REQUEST_FIELDS_ADDED_IN_0171:
         del payload[key]
-    with pytest.raises(ValueError, match="shape"):
+    with pytest.raises(ValueError, match="lacks a field"):
         invoke(admitted, payload, "PostModelRequest")
 
 
@@ -137,20 +171,26 @@ def test_model_request_0169_shape_refused(admitted: Admission) -> None:
     "overrides",
     [
         {"attempt_number": True},
-        {"attempt_number": 0},
-        {"attempt_number": -1},
-        {"attempt_number": 1.0},
-        {"attempt_number": None},
+        {"error": {}},
+        {"response_id": 42},
+        {"transcript_path": None},
+        {"request_id": "bad\x00id"},
+        {"model": None},
+    ],
+)
+def test_model_request_unread_values_are_ignored(
+    admitted: Admission, overrides: dict[str, object]
+) -> None:
+    assert invoke(admitted, model_request(admitted[0], **overrides), "PostModelRequest") == {}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
         {"kind": "sample"},
         {"kind": ""},
         {"status": "unknown"},
         {"status": None},
-        {"error": {}},
-        {"response_id": 42},
-        {"transcript_path": None},
-        {"request_id": None},
-        {"request_id": "   "},
-        {"request_id": "bad\x00id"},
         {"thread_id": ""},
         {"thread_id": None},
         {"agent_id": None},
@@ -162,15 +202,19 @@ def test_model_request_strict_values(admitted: Admission, overrides: dict[str, o
         invoke(admitted, model_request(admitted[0], **overrides), "PostModelRequest")
 
 
-@pytest.mark.parametrize("field", MODEL_REQUEST_DEFS["TokenUsage"]["required"])
-@pytest.mark.parametrize("bad", [True, -1, "1", None])
-def test_model_request_usage_refuses_non_counts(
-    admitted: Admission, field: str, bad: object
+@pytest.mark.parametrize("usage", [{"input_tokens": True}, {"input_tokens": -1}, {}, "301", 0])
+def test_model_request_usage_refuses_a_bad_recorded_count(
+    admitted: Admission, usage: object
 ) -> None:
-    payload = model_request(admitted[0], status="failed")
-    payload["token_usage"][field] = bad
-    with pytest.raises(ValueError):
-        invoke(admitted, payload, "PostModelRequest")
+    with pytest.raises(ValueError, match="token count"):
+        invoke(admitted, model_request(admitted[0], token_usage=usage), "PostModelRequest")
+
+
+def test_model_request_unread_counters_are_ignored(admitted: Admission) -> None:
+    usage = {"input_tokens": 5, "output_tokens": "many", "new_counter": None}
+    payload = model_request(admitted[0], token_usage=usage)
+    assert invoke(admitted, payload, "PostModelRequest") == {}
+    assert host.read_receipts(admitted[0], admitted[1], THREAD_A) == (5, [])
 
 
 @pytest.mark.parametrize(
@@ -267,7 +311,7 @@ def test_review_shell_policy_denial_does_not_echo_exception_text(
     )
 
 
-@pytest.mark.parametrize("overrides", [{"response_id": []}, {"transcript_path": None}])
+@pytest.mark.parametrize("overrides", [{"status": "unknown"}, {"thread_id": None}])
 def test_review_observer_failure_reason_is_a_fixed_literal(
     admitted: Admission, capsys: pytest.CaptureFixture[str], overrides: dict[str, object]
 ) -> None:
@@ -297,7 +341,7 @@ def test_model_request_invalid_input_leaves_only_failure_receipt(
     admitted: Admission, capsys: pytest.CaptureFixture[str], bad_utf8: bool
 ) -> None:
     worker, policy, body = admitted
-    bad = b"\xff" if bad_utf8 else model_request(worker, attempt_number=True)
+    bad = b"\xff" if bad_utf8 else model_request(worker, kind="sample")
     code, reply = main_reply(admitted, bad, "PostModelRequest", capsys)
     assert code == 1 and "systemMessage" in reply
     receipt = policy.parent / (body["launch_id"] + ".jsonl")
@@ -1454,3 +1498,186 @@ def test_lost_image_receipt_failure_cannot_return_success_without_pending_record
     assert code == 0 and reply["decision"] == "block"
     with pytest.raises(ValueError, match=r"host hook failed.*PostToolUse"):
         host.read_receipts(worker, policy, THREAD_A)
+
+
+def hook_event(admitted: Admission, kind: str, image: bool = False) -> dict[str, Any]:
+    """A complete synthetic event of one kind, in the shape Codex declares it."""
+    worker, _policy, body = admitted
+    if kind == "PostModelRequest":
+        return model_request(worker)
+    call = event(worker, host.IMAGE_TOOL, {"prompt": "a square"}) if image else event(worker)
+    call["hook_event_name"] = kind
+    if kind == "PostToolUse":
+        call["tool_response"] = "synthetic output"
+        if image:
+            source = host.image_path(Path(body["home"]), THREAD_A, "call_1")
+            line = f"Generated images are saved to {source.parent} as {source} by default."
+            call["tool_response"] = [{"type": "input_text", "text": line}]
+    if kind == "Stop":
+        for key in ("tool_name", "tool_input", "tool_use_id"):
+            del call[key]
+        call.update(stop_hook_active=False, last_assistant_message=None)
+    return call
+
+
+@pytest.mark.parametrize("kind,image", sorted(read_cases()))
+def test_unread_fields_are_ignored_present_absent_or_new(
+    admitted: Admission, kind: str, image: bool
+) -> None:
+    worker = admitted[0]
+    call = hook_event(admitted, kind, image)
+    bare = {key: call[key] for key in read_cases()[kind, image]}
+    policy = {"cwd": worker["cwd"], "thread_id": THREAD_A}
+    for seen in (call, bare, {**call, **unread()}):
+        guard.identity(seen, policy, kind)
+
+
+@pytest.mark.parametrize("kind", ["PreToolUse", "PostToolUse", "Stop", "PostModelRequest"])
+def test_an_event_with_unknown_fields_runs_like_one_without(admitted: Admission, kind: str) -> None:
+    reply = invoke(admitted, {**hook_event(admitted, kind), **unread()}, kind)
+    if kind == "Stop":
+        assert reply["decision"] == "block"  # the one checklist continuation, as without them
+    else:
+        assert reply == {}
+
+
+@pytest.mark.parametrize(
+    "kind,image,field",
+    [(*case, field) for case, fields in sorted(read_cases().items()) for field in fields],
+)
+def test_a_read_field_missing_or_wrong_typed_is_refused(
+    admitted: Admission, kind: str, image: bool, field: str
+) -> None:
+    _worker, path, body = admitted
+    if image:
+        body["allowed_tools"] = [*body["allowed_tools"], host.IMAGE_TOOL]
+        path.write_text(json.dumps(body), encoding="utf-8")
+    call = hook_event(admitted, kind, image)
+    missing = {key: value for key, value in call.items() if key != field}
+    for bad in (missing, {**call, field: 0 if field == "stop_hook_active" else 7}):
+        with pytest.raises(ValueError):
+            invoke(admitted, {**bad, "future_field": True}, kind)
+    invoke(admitted, call, kind)  # control: the untouched event passes
+
+
+def shell(worker: dict, command: str, **more: object) -> dict:
+    return event(worker, "Bash", {"command": command, **more})
+
+
+def patch_of(worker: dict, path: str) -> dict:
+    patch = f"*** Begin Patch\n*** Add File: {path}\n+x\n*** End Patch"
+    return event(worker, args={"command": patch})
+
+
+def rule_breaker(rule: str, w: dict, lease: Path) -> dict:
+    """One call that the named protecting rule must refuse."""
+    safe = shell(w, "echo safe")
+    stop = "taskkill /F /IM python.exe" if sys.platform == "win32" else "pkill python"
+    match rule:
+        case "secrets-read":
+            return shell(w, "cat .secrets/key")
+        case "deny-path-table":
+            return shell(w, f'cat "{(lease / "t.json").as_posix()}"')
+        case "git-write":
+            return shell(w, "git commit -m x")
+        case "write-outside":
+            return patch_of(w, "../out.txt")
+        case "write-git-dir":
+            return patch_of(w, ".git/config")
+        case "process-stop":
+            return shell(w, stop)
+        case "tool-allowlist":
+            return event(w, "spawn_agent", {})
+        case "unread-tool-input-key":
+            return shell(w, "echo safe", workdir="/")
+        case "session-binding":
+            return {**safe, "session_id": "another"}
+        case "cwd-binding":
+            return {**safe, "cwd": str(Path(w["cwd"]).parent)}
+        case "subagent-id":
+            return {**safe, "agent_id": "a1"}
+        case "subagent-type":
+            return {**safe, "agent_type": None}
+    raise AssertionError(rule)
+
+
+def make_interactive(admitted: Admission, lease: Path) -> None:
+    """The deny table an interactive worker's host policy carries (no sandbox runs there)."""
+    _worker, path, body = admitted
+    body.update(interactive=True, deny_guard=True, deny=[str(lease)], mailbox=None)
+    path.write_text(json.dumps(body), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "secrets-read",
+        "deny-path-table",
+        "git-write",
+        "write-outside",
+        "write-git-dir",
+        "process-stop",
+        "tool-allowlist",
+        "unread-tool-input-key",
+        "session-binding",
+        "cwd-binding",
+        "subagent-id",
+        "subagent-type",
+    ],
+)
+def test_protecting_rules_refuse_the_same_with_unknown_fields(
+    admitted: Admission, capsys: pytest.CaptureFixture[str], rule: str
+) -> None:
+    worker = admitted[0]
+    lease = Path(worker["cwd"]).parent / "lease"
+    make_interactive(admitted, lease)
+    call = rule_breaker(rule, worker, lease)
+    replies = []
+    for seen in (call, {**call, **unread()}):
+        code, reply = main_reply(admitted, seen, "PreToolUse", capsys)
+        assert code == 0 and reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+        replies.append(reply)
+    assert replies[0] == replies[1]
+    control = invoke(admitted, {**shell(worker, "echo safe"), **unread()})
+    assert "permissionDecision" not in control.get("hookSpecificOutput", {})
+
+
+def test_an_internal_error_still_denies_an_event_with_unknown_fields(
+    admitted: Admission, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object) -> dict:
+        raise RuntimeError("broken check")
+
+    monkeypatch.setattr(guard, "check_tool", broken)
+    code, reply = main_reply(admitted, {**event(admitted[0]), **unread()}, "PreToolUse", capsys)
+    assert code == 0 and reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert reply["hookSpecificOutput"]["permissionDecisionReason"] == guard.INVALID_STATE
+
+
+@pytest.mark.parametrize("kind", ["PreToolUse", "PostToolUse"])
+@pytest.mark.parametrize(
+    "field,bad",
+    [
+        ("tool_target_is_remote", True),
+        ("tool_target_is_remote", 0),
+        ("tool_target_is_remote", None),
+        ("tool_target_is_remote", "false"),
+        ("workspace_cwd", ""),
+        ("workspace_cwd", None),
+        ("workspace_cwd", "."),
+        # A directory below the event cwd: a relative patch path there names another file than the one judged.
+        ("workspace_cwd", str(TOOLS / ".git")),
+        ("workspace_cwd", str(TOOLS / "hooks")),
+        ("workspace_cwd", str(TOOLS.parent)),
+    ],
+)
+def test_a_remote_target_or_another_working_directory_is_refused(
+    kind: str, field: str, bad: object
+) -> None:
+    cwd = str(TOOLS)
+    call = event({"cwd": cwd})
+    call["hook_event_name"] = kind
+    policy = {"cwd": cwd, "thread_id": THREAD_A}
+    guard.identity(call, policy, kind)
+    with pytest.raises(ValueError, match=r"remote|workspace_cwd|plain text"):
+        guard.identity({**call, field: bad}, policy, kind)
