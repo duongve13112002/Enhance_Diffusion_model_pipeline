@@ -898,6 +898,10 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         "user_references",
         # AUD-036: restored per attempt from the request-bound review bundle.
         "edit_reference_plan",
+        # EDITTEXT (decision 1064): omitted when None so earlier authorization bytes stay
+        # unchanged; when set it is stored and the registry rebuilds it from the profile and the
+        # stored request (tests/unit/test_editor_text_direct.py).
+        "editor_text",
     }
     assert {field.name for field in fields(SupportAssemblyEvidence)} == set(_EVIDENCE_FIELDS) | {
         "evidence_id",

@@ -20,6 +20,10 @@ Plan identifiers, asset identifiers and a reference's appearance never enter the
 Fail-closed invariant: the compiler owns its exact reserved image tags. Plan text containing
 one of those tags is refused; other prose index statements require structured model readings.
 The reserved indexes in compiled text must equal the set of sent positions.
+
+A request that carries the user's own sentence (``EditRequest.user_sentence``) is compiled in the
+direct form: the sentence first, byte for byte, then only lines this module owns. The index rule
+covers those lines alone; the sentence may name "image 2" and is never interpreted or changed.
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ from image_correction.editor_contracts import (
     RegionSupportKind,
     RequirementDisposition,
     editor_rewrite_lines,
+    request_user_sentence,
     requirement_is_absence,
     requirement_is_positive_repair,
     rewritten_intent_lines,
@@ -67,6 +72,10 @@ FLUX_REFERENCE_PROMPT_ID: Final = "FLUX_REFERENCE_COMPACT_V2"
 QWEN_INDEXED_PROMPT_ID: Final = "QWEN_IMAGE_INDEXED_V1"
 GEMINI_INDEXED_PROMPT_ID: Final = "GEMINI_INDEXED_V1"
 SDXL_CLIP_PROMPT_ID: Final = "SDXL_CLIP_V1"
+# The direct forms (decision 1064): the user's sentence first. Artifact-bound revision names.
+FLUX_DIRECT_PROMPT_ID: Final = "FLUX_REFERENCE_DIRECT_V1"
+QWEN_DIRECT_PROMPT_ID: Final = "QWEN_IMAGE_DIRECT_V1"
+GEMINI_DIRECT_PROMPT_ID: Final = "GEMINI_DIRECT_V1"
 # Every prompt a correction route may compile. The first two predate R3-A1.
 ROUTE_PROMPT_IDS: Final = frozenset(
     {
@@ -76,6 +85,9 @@ ROUTE_PROMPT_IDS: Final = frozenset(
         QWEN_INDEXED_PROMPT_ID,
         GEMINI_INDEXED_PROMPT_ID,
         SDXL_CLIP_PROMPT_ID,
+        FLUX_DIRECT_PROMPT_ID,
+        QWEN_DIRECT_PROMPT_ID,
+        GEMINI_DIRECT_PROMPT_ID,
     }
 )
 # Prompts whose exact sent text is recorded in the correction evidence summary. The two
@@ -193,6 +205,32 @@ _GEMINI_TEMPLATE: Final = (
     *_SHARED_TEMPLATE,
 )
 
+# Fixed template text of the direct forms (artifact-bound: the text of these prompt revisions,
+# hashed into the record). The first entry stands for the sentence in the template hash; the
+# sentence itself is joined in, never formatted.
+_DIRECT_SENTENCE: Final = "{{user_sentence}}"
+_DIRECT_CANVAS: Final = "{CANVAS} is the image to edit."
+_DIRECT_KEEP: Final = "Keep everything else in {CANVAS} unchanged."
+_DIRECT_PLAIN_KEEP: Final = "Keep everything else in the image unchanged."
+_DIRECT_TEMPLATE: Final = (
+    _DIRECT_SENTENCE,
+    _DIRECT_CANVAS,
+    _ROSTER_LINE,
+    _TRANSFER,
+    _DISCRIMINATOR,
+    *_ROLE_PHRASES.values(),
+    _GEMINI_GUIDE_LINE,
+    _MASK_LINE,
+    _KEEP_ABSENT,
+    _DIRECT_KEEP,
+    _DIRECT_PLAIN_KEEP,
+    _INDEXED_RETURN,
+    _PLAIN_RETURN,
+    _GEMINI_CAPTION_SOURCE,
+    _GEMINI_CAPTION_REFERENCE,
+    _GEMINI_CAPTION_GUIDE,
+)
+
 
 class ReferencePromptError(ValueError):
     """A request this compiler cannot express truthfully; ``code`` is a fixed reason."""
@@ -304,6 +342,16 @@ def compile_qwen_indexed_instruction(
             "reference_tag_style_invalid", "the Qwen route has no supported reference tag style"
         )
     assert reference_tag_style is not None
+    if request_user_sentence(request) is not None:
+        return compiled_instruction_for_text(
+            request,
+            prompt_id=QWEN_DIRECT_PROMPT_ID,
+            text=_render_direct(request, style=reference_tag_style, glossary=glossary),
+            template_source=_template_source(
+                QWEN_DIRECT_PROMPT_ID, reference_tag_style, _DIRECT_TEMPLATE
+            ),
+            reference_tag_style=reference_tag_style,
+        )
     text = _render_indexed(
         request,
         style=reference_tag_style,
@@ -326,6 +374,8 @@ def compile_flux_reference_text(
 ) -> str:
     """Return the FLUX.2 Klein reference projection text ("image N", positive wording)."""
 
+    if request_user_sentence(request) is not None:
+        return _render_direct(request, style="image_n", glossary=glossary)
     return _render_indexed(
         request, style="image_n", plain_without_references=False, glossary=glossary
     )
@@ -336,6 +386,13 @@ def compile_flux_reference_edit_instruction(
 ) -> CompiledEditorInstruction:
     """Bind the exact FLUX.2 Klein reference text as the route's compiled instruction."""
 
+    if request_user_sentence(request) is not None:
+        return compiled_instruction_for_text(
+            request,
+            prompt_id=FLUX_DIRECT_PROMPT_ID,
+            text=compile_flux_reference_text(request, glossary=glossary),
+            template_source=_template_source(FLUX_DIRECT_PROMPT_ID, "image_n", _DIRECT_TEMPLATE),
+        )
     return compiled_instruction_for_text(
         request,
         prompt_id=FLUX_REFERENCE_PROMPT_ID,
@@ -363,6 +420,14 @@ def compile_gemini_instruction(
     if (request.region_guide is None) != (request.selected_mask_transport is MaskTransport.NONE):
         raise ReferencePromptError(
             "prompt_mask_transport_unsupported", "Gemini guide and mask transport disagree"
+        )
+    if request_user_sentence(request) is not None:
+        return compiled_instruction_for_text(
+            request,
+            prompt_id=GEMINI_DIRECT_PROMPT_ID,
+            text=_render_direct(request, style="image_n", glossary=glossary, guide_allowed=True),
+            template_source=_template_source(GEMINI_DIRECT_PROMPT_ID, "image_n", _DIRECT_TEMPLATE),
+            captions=_direct_captions(request, glossary=glossary),
         )
     _require_plan_texts_unindexed(request)
     named = _named_references(request, glossary=glossary)
@@ -555,6 +620,71 @@ def _render_indexed(
     return text
 
 
+def _render_direct(
+    request: EditRequest,
+    *,
+    style: str,
+    glossary: CompiledGlossary | None = None,
+    guide_allowed: bool = False,
+) -> str:
+    """Render the direct form: the user's sentence, then the lines this module owns.
+
+    The plan's change, outcome and keep rows are left out because the sentence already states
+    the edit. The keep-absent rows stay: they protect a removal the sentence may state once.
+    The glossary never touches the sentence, which is sent as written in any language.
+    """
+
+    if not guide_allowed and (
+        request.region_guide is not None
+        or request.selected_mask_transport is MaskTransport.VISUAL_HINT
+    ):
+        raise ReferencePromptError(
+            "prompt_mask_transport_unsupported", "this projection has no region-guide form"
+        )
+    _require_plan_texts_unindexed(request)
+    named = _named_references(request, glossary=glossary)
+    guide_index = 2 + len(named) if request.region_guide is not None else None
+    total = 1 + len(named) + (guide_index is not None)
+    canvas = _tag(style, 1)
+    lines: list[str] = []
+    if total > 1:
+        lines.append(_DIRECT_CANVAS.format(CANVAS=_tag(style, 1, start=True)))
+        lines.extend(_roster_lines(named, style))
+    if guide_index is not None:
+        lines.append(_GEMINI_GUIDE_LINE.format(GUIDE=guide_index))
+    if request.selected_mask_transport is MaskTransport.NATIVE_MASK:
+        lines.append(_MASK_LINE)
+    lines.extend(_constraint_lines(request, glossary=glossary))
+    lines.append(_DIRECT_KEEP.format(CANVAS=canvas) if total > 1 else _DIRECT_PLAIN_KEEP)
+    lines.append(_INDEXED_RETURN.format(CANVAS=canvas) if total > 1 else _PLAIN_RETURN)
+    owned = "\n".join(lines)
+    expected = frozenset(range(1, total + 1)) if total > 1 else frozenset()
+    if compiled_image_indexes(owned) != expected:
+        raise ReferencePromptError(
+            "prompt_index_set_invalid", "compiled text does not name exactly the sent images"
+        )
+    return f"{request_user_sentence(request)}\n{owned}"
+
+
+def _direct_captions(
+    request: EditRequest, *, glossary: CompiledGlossary | None = None
+) -> tuple[str | None, ...]:
+    """The caption before each image of a Gemini direct call; a lone image has none."""
+
+    named = _named_references(request, glossary=glossary)
+    total = 1 + len(named) + (request.region_guide is not None)
+    if total == 1:
+        return (None,)
+    captions = [_GEMINI_CAPTION_SOURCE.format(TOTAL=total)]
+    captions.extend(
+        _GEMINI_CAPTION_REFERENCE.format(INDEX=item.index, TOTAL=total, NAME=item.name)
+        for item in named
+    )
+    if request.region_guide is not None:
+        captions.append(_GEMINI_CAPTION_GUIDE.format(INDEX=total, TOTAL=total))
+    return tuple(captions)
+
+
 def _tag(style: str, index: int, *, start: bool = False) -> str:
     if style == "qwen_angle":
         return f"<image{index}>"
@@ -720,10 +850,18 @@ def _keep_lines(
 def _require_plan_texts_unindexed(request: EditRequest) -> None:
     """Refuse plan text that already names an image index; only the compiler assigns one."""
 
-    texts: list[str] = [item.text for item in request.requirements]
-    texts.extend(item.text for item in request.preservation)
-    texts.extend(item.change_instruction for item in request.edits)
-    texts.extend(item.description for item in request.regions)
+    if request_user_sentence(request) is not None:
+        # The direct form prints only the keep-absent rows of the plan.
+        texts = [
+            item.text
+            for item in request.requirements
+            if item.disposition is RequirementDisposition.CONSTRAINT
+        ]
+    else:
+        texts = [item.text for item in request.requirements]
+        texts.extend(item.text for item in request.preservation)
+        texts.extend(item.change_instruction for item in request.edits)
+        texts.extend(item.description for item in request.regions)
     if request.rewritten_intent is not None:
         texts.append(request.rewritten_intent.text)
     for reference in request.references:
@@ -833,9 +971,12 @@ def _join(items: Sequence[str]) -> str:
 
 
 __all__ = [
+    "FLUX_DIRECT_PROMPT_ID",
     "FLUX_REFERENCE_COMPACT_V2",
     "FLUX_REFERENCE_PROMPT_ID",
+    "GEMINI_DIRECT_PROMPT_ID",
     "GEMINI_INDEXED_PROMPT_ID",
+    "QWEN_DIRECT_PROMPT_ID",
     "QWEN_IMAGE_INDEXED_V1",
     "QWEN_INDEXED_PROMPT_ID",
     "RECORDED_PROMPT_IDS",

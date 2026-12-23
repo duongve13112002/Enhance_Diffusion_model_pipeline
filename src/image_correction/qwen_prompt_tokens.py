@@ -300,6 +300,7 @@ class QwenPromptCounter:
         support_request: Any,
         rewritten_intent: Any,
         glossary: Any,
+        editor_text: Any = None,
     ) -> PromptBudgetFinding | None:
         """Check the final indexed text and the sent condition geometry before authority.
 
@@ -353,6 +354,8 @@ class QwenPromptCounter:
                 reference_tag_style=route.reference_tag_style,
                 rewritten_intent=rewritten_intent,
                 glossary=glossary,
+                editor_text=editor_text,
+                max_reference_images=route.max_reference_images,
             )
             # Route input limits are enforced again by the adapter and managed admission; the
             # plan here carries no geometry bound of its own (no source constant stands in for a

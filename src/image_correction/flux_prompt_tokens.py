@@ -62,6 +62,7 @@ from .model_artifacts import (
 )
 from .paths import ProjectPathError, ProjectPaths
 from .prompt_budget import (
+    PROMPT_RESERVED_TOKEN_CODE,
     PROMPT_TOKENIZER_SETUP_CODE,
     PROMPT_TOO_LONG_CODE,
     CounterAdapter,
@@ -186,6 +187,11 @@ class FluxPromptTokenCounter:
             raise FluxPromptTokenizerError("FLUX reserved tokens are unavailable")
         return tokens
 
+    def has_reserved_token(self, prompt: str) -> bool:
+        """Whether the encoder would read part of ``prompt`` as a chat control token."""
+
+        return any(token in prompt for token in self.reserved_tokens())
+
     def fits(self, prompt: str) -> bool:
         """Return whether ``prompt`` reaches the text encoder without truncation."""
 
@@ -217,6 +223,8 @@ class FluxPromptTokenCounter:
         if len(prompt) > max_prompt_characters:
             return PromptBudgetFinding("characters_exceeded", PROMPT_TOO_LONG_CODE)
         try:
+            if self.has_reserved_token(prompt):
+                return PromptBudgetFinding("budget_unsupported", PROMPT_RESERVED_TOKEN_CODE)
             if self.fits(prompt):
                 return None
         except FluxPromptTokenizerError:
@@ -233,12 +241,13 @@ class FluxPromptTokenCounter:
         support_request: Any,
         rewritten_intent: Any,
         glossary: Any,
+        editor_text: Any = None,
     ) -> PromptBudgetFinding | None:
         """Measure the compiled prompt against the route's limits (``None``: it fits).
 
-        The finding names which of the three failures happened (too many characters, too many
-        tokens, a compiler or tokenizer error) with the measured values, so a refusal can be
-        replayed without the plan.
+        The finding names which failure happened (too many characters, too many tokens, a
+        compiler or tokenizer error) with the measured values, so a refusal can be replayed
+        without the plan. A chat control token in the text is refused by its code alone.
         """
 
         del source_size, support_request
@@ -255,6 +264,8 @@ class FluxPromptTokenCounter:
                 references=references,
                 rewritten_intent=rewritten_intent,
                 glossary=glossary,
+                editor_text=editor_text,
+                max_reference_images=route.max_reference_images,
             )
             characters = len(prompt)
             if characters > route.max_prompt_characters:
@@ -263,6 +274,8 @@ class FluxPromptTokenCounter:
                     PROMPT_TOO_LONG_CODE,
                     prompt_characters=characters,
                 )
+            if self.has_reserved_token(prompt):
+                return PromptBudgetFinding("budget_unsupported", PROMPT_RESERVED_TOKEN_CODE)
             if self.fits(prompt):
                 return None
             # ``fits`` decides; the count only measures the refusal for its evidence.

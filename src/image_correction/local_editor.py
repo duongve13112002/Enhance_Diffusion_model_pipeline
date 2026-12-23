@@ -40,6 +40,7 @@ from .editor_contracts import (
     RawCandidateProvenance,
     ReferenceSupport,
     TorchExecutionPrecision,
+    request_user_sentence,
     requirement_is_positive_repair,
 )
 from .editor_progress import pipeline_step_total, report_denoise_step
@@ -827,6 +828,10 @@ def compile_sdxl_clip_instruction(
         # The 77-token CLIP string omits preservation text; a rewrite section cannot be added.
         raise ReferencePromptError(
             "route_has_no_rewrite_form", "the SDXL CLIP projection has no rewrite form"
+        )
+    if request_user_sentence(request) is not None:
+        raise ReferencePromptError(
+            "prompt_direct_form_unavailable", "the SDXL CLIP projection has no direct form"
         )
     return compiled_instruction_for_text(
         request,

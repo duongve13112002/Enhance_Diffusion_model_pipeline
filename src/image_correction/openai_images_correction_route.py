@@ -90,6 +90,7 @@ from image_correction.openai_images_editor import (
     AsyncOpenAIImagesEditorAdapter,
     OpenAIImagesEditConfig,
     compile_images_edit_instruction,
+    encode_route_mask,
     openai_images_capabilities_from_config,
 )
 from image_correction.planning_dispatch import (
@@ -100,6 +101,7 @@ from image_correction.planning_dispatch import (
     REFUSED_SINGLE_DISPATCH_UNSUPPORTED,
     UnplannedEditDispatch,
     build_unplanned_edit_request,
+    enabled_extension_keys,
     enabled_generation_keys,
     record_keys_enabled,
     unplanned_instruction_fits,
@@ -843,11 +845,13 @@ class OpenAIImagesCorrectionRouteExecutor:
     def unplanned_references_fit(
         self, descriptor: UnplannedEditDispatch, inputs: UnplannedInputs
     ) -> bool:
-        """Whether this route sends every user reference exactly as uploaded (zero editor calls).
+        """Whether this route sends the job's images within its limits, every user reference
+        exactly as uploaded (zero editor calls; a job without references is checked too).
 
-        It applies the send-time limits: the reference count, the client's byte and pixel limits,
-        the listener's pixel total and the route's reference cap, which must leave the request
-        unchanged. A reference that would be refused, dropped or resized is refused at admission.
+        It applies the send-time limits: the reference count, the client's byte and pixel limits
+        for the source, the references and the encoded mask, the listener's pixel total and the
+        route's reference cap, which must leave the request unchanged. A job whose images would be
+        refused, dropped or resized on the way is refused at admission.
         """
 
         if not unplanned_instruction_fits(descriptor.instruction):
@@ -855,9 +859,8 @@ class OpenAIImagesCorrectionRouteExecutor:
             # ``unplanned_prompt_fits`` starts with the same rule and refuses the job by name.
             return True
         limit = inputs.request.policy.reference_budget(self._capabilities.max_reference_images)
-        if (
-            not inputs.user_references
-            or self._capabilities.reference_support is ReferenceSupport.NONE
+        if inputs.user_references and (
+            self._capabilities.reference_support is ReferenceSupport.NONE
             or len(inputs.user_references) > limit
         ):
             return False
@@ -873,19 +876,45 @@ class OpenAIImagesCorrectionRouteExecutor:
                 capped, _records = cap_request_references(built, self._reference_cap)
                 if capped != built:
                     return False
+            # A composite route may send a planned downscale of the source and the mask.
+            sent = self._unplanned_sent(built, inputs.user_mask)
         except (RuntimeError, TypeError, ValueError):
-            return False
-        sizes = [item.image.descriptor.size for item in built.references]
-        byte_counts = [item.image.descriptor.byte_count for item in built.references]
+            # Without references ``unplanned_prompt_fits`` builds the same request and refuses
+            # the job by name, so only a job with references is refused here.
+            return not inputs.user_references
+        return self._sent_images_fit(sent)
+
+    def _sent_images_fit(self, sent: EditRequest) -> bool:
+        """The client's own image limits (``AsyncOpenAIImagesEditorAdapter``) on ``sent``."""
+
+        config = self._config
+        references = [item.image.descriptor for item in sent.references]
+        images = [sent.source.descriptor, *references]
+        total = sum(item.byte_count for item in images)
+        if sent.native_mask is not None:
+            mask = sent.native_mask.image
+            images.append(mask.descriptor)
+            try:
+                encoded = encode_route_mask(
+                    mask.data,
+                    encoding=config.mask_encoding,
+                    width=mask.descriptor.size.width,
+                    height=mask.descriptor.size.height,
+                )
+            except ValueError:
+                return False
+            if len(encoded) > config.max_input_image_bytes:
+                return False
+            # The client counts the encoded mask, never the project mask it was made from.
+            total += len(encoded)
         if (
-            max(byte_counts) > self._config.max_input_image_bytes
-            or built.source.descriptor.byte_count + sum(byte_counts)
-            > self._config.max_total_input_bytes
-            or max(size.width * size.height for size in sizes) > self._config.max_input_pixels
+            total > config.max_total_input_bytes
+            or any(item.byte_count > config.max_input_image_bytes for item in images)
+            or any(item.size.width * item.size.height > config.max_input_pixels for item in images)
         ):
             return False
         return self._listener is None or (
-            sum(size.width * size.height for size in sizes)
+            sum(item.size.width * item.size.height for item in references)
             <= self._listener.max_total_reference_pixels
         )
 
@@ -942,6 +971,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             or not record_keys_enabled(
                 record,
                 enabled_generation_keys(correction.planning_dispatch)
+                | enabled_extension_keys(correction.planning_dispatch)
                 | {KEY_UNPLANNED_WITH_USER_SCOPE},
             )
             or job.candidate_review_mode != "automatic"

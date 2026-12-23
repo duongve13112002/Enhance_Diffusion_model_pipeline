@@ -44,14 +44,28 @@ from image_correction.verification_contracts import FrozenRequirement
 class Harness:
     """The raw global candidate of ``test_semantic_default`` with a rewritable final decision."""
 
-    def __init__(self) -> None:
-        binding, _, _ = _compose(_strategy(), kind="global")
+    def __init__(
+        self,
+        support: Any = None,
+        *,
+        service_id: str = "sdxl",
+        resolved: Any = None,
+        strategy: Any = None,
+    ) -> None:
+        binding, _, _ = _compose(strategy or _strategy(), kind="global")
         self.result = binding.runner(binding.work)
-        self.store, _registry, self.authorization, _ = _stored_review_probe(_request("global"))
+        self.store, _registry, self.authorization, _ = _stored_review_probe(
+            support or _request("global")
+        )
+        if service_id != self.authorization.service_id:
+            self.authorization = self.store.bind(
+                replace(self.authorization, service_id=service_id), self.store.payloads["review"]
+            )
         self.coordinator = CandidateCoordinator(
             store=self.store,
-            routes=(route("sdxl", lambda context: self.result, lambda: None),),
-            settings=replace(settings("sdxl"), allow_global_edit=True),
+            routes=(route(service_id, lambda context: self.result, lambda: None),),
+            settings=replace(settings(service_id), allow_global_edit=True),
+            resolved=resolved,
         )
         self.route = replace(
             self.coordinator._routes[0], capability_id=self.result.replay_key.capability_id
@@ -62,7 +76,7 @@ class Harness:
             ordinal=0,
             raw_candidate_artifact_id="raw",
             result_artifact_id="report",
-            service_id="sdxl",
+            service_id=service_id,
             production_eligible=self.route.production_eligible,
             evaluation_only=self.route.evaluation_only,
             reviewable=True,

@@ -142,6 +142,7 @@ from image_correction.generation_pipeline import (
 from image_correction.generation_planning import (
     GenerationPlanningError,
     authenticated_payload_rejection,
+    edit_reply_unusable,
     is_trusted_generation_ledger,
     local_payload_rejection,
     local_planner_overrun_admissible,
@@ -234,7 +235,7 @@ from image_correction.image_references import (
 from image_correction.images_edit_endpoint import build_image_payload
 from image_correction.knowledge_auto_bundles import AutoBundleRights, cloud_rights_withhold_reason
 from image_correction.merged_vlm_generation import MergedGenerationPlan, MergedGenerationStep
-from image_correction.merged_vlm_service import MergedTarget
+from image_correction.merged_vlm_service import STAGE_DEADLINE, MergedTarget
 from image_correction.mixed_span_repair import (
     ADMISSION_MIXED_SPAN_UNREPAIRED,
     SPLIT_BUDGET_EXHAUSTED,
@@ -280,6 +281,7 @@ from image_correction.model_memory_stage import (
     StageLimits,
 )
 from image_correction.ocr_client import text_readers_from_settings
+from image_correction.planning_dispatch import PLANNER_STOP_UNUSABLE_REPLY
 from image_correction.prompt_enhancement import (
     ENHANCEMENT_OVERRUN_REASONS,
     ENHANCEMENT_SKIPPED_REASONS,
@@ -981,10 +983,33 @@ class ProductionGenerationStages:
             raise StageFailureError(PLANNER_UNAVAILABLE) from None
         except ValueError:
             raise StageFailureError("planner_request_invalid") from None
-        if merged is None and ledger.planner_attempts and not ledger.requirements:
+        # A merged call the stage deadline cut off records no attempt and no ledger diagnostic; only
+        # the outcome names it, so a refused earlier reply must not speak for it (decision 1066).
+        unusable_reply = (
+            context.unusable_reply_dispatch
+            and (merged is None or merged.outcome.failure != STAGE_DEADLINE)
+            and edit_reply_unusable(
+                ledger, original_prompt_envelope(context.job_id, submission.prompt)
+            )
+        )
+        no_plan = bool(ledger.planner_attempts) and not ledger.requirements
+        if merged is None and no_plan and not unusable_reply:
             self._admit_original_prompt(context, ledger)
         # Once, on the final ledger (a planner repair has already settled), before retrieval.
         image_reading = await self._read_image_numbers(context, ledger)
+        if unusable_reply:
+            # Decision 1066: no reply built a ledger, so the identity is the last one asked.
+            last = ledger.planner_attempts[-1]
+            return PlanOutcome(
+                ledger,
+                None,
+                last.provider_id,
+                last.model_id,
+                _planner_record(ledger),
+                merged,
+                image_reading=image_reading,
+                planner_stop=PLANNER_STOP_UNUSABLE_REPLY,
+            )
         if merged is None:
             provider_id, model_id = _planner_identity(ledger)
         else:
@@ -3416,7 +3441,7 @@ def generation_service_from_runtime(
 
 
 def _planless_edit_options(resolved: ResolvedRuntimeSettings) -> PlanlessEditOptions:
-    """The generation side of ``correction.planning_dispatch`` (decision 1052)."""
+    """The generation side of ``correction.planning_dispatch`` (decisions 1052, 1066)."""
 
     correction = resolved.settings.correction
     if correction is None:
@@ -3426,6 +3451,8 @@ def _planless_edit_options(resolved: ResolvedRuntimeSettings) -> PlanlessEditOpt
         from_generation=dispatch.unplanned_from_generation,
         implied_whole_image_scope=dispatch.implied_whole_image_scope,
         deliver_edit=dispatch.deliver_unplanned_edit,
+        after_unusable_reply=dispatch.after_unusable_planner_reply,
+        carry_unsent_inputs=dispatch.carry_unsent_inputs,
     )
 
 

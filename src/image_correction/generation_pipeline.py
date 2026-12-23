@@ -193,6 +193,7 @@ from image_correction.generation_output_size import (
     select_first_reference,
 )
 from image_correction.generation_planning import (
+    edit_reply_unusable,
     generation_prompt_envelope,
     is_trusted_generation_ledger,
 )
@@ -343,7 +344,11 @@ from image_correction.model_memory_pass import Item as ModelMemoryItem
 from image_correction.model_memory_pass import record_is_intact as model_memory_record_is_intact
 from image_correction.model_memory_stage import CandidateImage as ModelMemoryCandidate
 from image_correction.observation_audit import AttestedViolation, CountRepairFact
-from image_correction.planning_dispatch import EDIT_SCOPE_WHOLE_IMAGE
+from image_correction.planning_dispatch import (
+    EDIT_SCOPE_WHOLE_IMAGE,
+    INPUT_ENHANCED_PROMPT,
+    PLANNER_STOP_UNUSABLE_REPLY,
+)
 from image_correction.prompts import PromptRole
 from image_correction.reference_dispatch import (
     GENERATION_DISPATCH,
@@ -396,6 +401,8 @@ DISPATCH_PROOF_NONE: Final = "none_no_reply"
 DISPATCH_PROOF_INTERRUPTED: Final = "none_planner_interrupted"
 # Evidence-bound record key, persisted with GENERATING before the single dispatch (decision 1040).
 _ORIGINAL_PROMPT_DISPATCH: Final = "original_prompt_dispatch"
+# Decision 1066: the job-record key of ``PlanOutcome.planner_stop``.
+_PLANNER_STOP: Final = "planner_stop"
 # Protocol-bound non-pass reason for the adopted source of a reference-guided edit.
 INPUT_REFERENCE_EDIT_UNVERIFIED: Final = "input_reference_edit_unverified"
 CAP_VERIFICATION_TIMEOUT: Final = "verification_timeout"
@@ -1050,6 +1057,9 @@ class StageContext:
     # R-262: the job-private source-text evidence of a typed ``input_image`` edit (None for
     # every other flow); acceptance fills its baseline from the adopted source's leak read.
     source_text: SourceTextEvidence | None = field(default=None, repr=False)
+    # Decision 1066: an edit whose planner reply is unusable may go on without a plan
+    # (``_unusable_reply_dispatch``). Safety-bound: absent, today's stop stands.
+    unusable_reply_dispatch: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1115,6 +1125,9 @@ class PlanOutcome:
     mixed_span_record: Mapping[str, Any] | None = None
     restored_likeness_intent: IntentReading | None = None
     count_receipt: CountReaderReceipt | None = None
+    # Decision 1066: why the ledger holds no plan at all, set only for an edit that may still be
+    # sent without one (``PLANNER_STOP_UNUSABLE_REPLY``).
+    planner_stop: str | None = None
 
     @property
     def ledger_trusted(self) -> bool:
@@ -1249,6 +1262,8 @@ class CorrectionHandoff:
     # Decision 1052: the user's own scope of the edit, or None when the request named none (the
     # profile never fills it in).
     edit_scope: str | None = None
+    # Decision 1066: ``PlanOutcome.planner_stop``; the ledger then holds no plan and no edit job.
+    planner_stop: str | None = None
 
     def __post_init__(self) -> None:
         facts = self.attested_violations
@@ -1308,7 +1323,7 @@ class CorrectionOutcome:
 
 @dataclass(frozen=True, slots=True)
 class PlanlessEditOptions:
-    """The profile's choices for an ``input_image`` edit sent without a plan (decision 1052).
+    """The profile's choices for an ``input_image`` edit sent without a plan (1052, 1066).
 
     Each is the ``correction.planning_dispatch`` key of the same meaning. Safety-bound: absent
     means none is on; production wiring always passes the profile values.
@@ -1317,9 +1332,17 @@ class PlanlessEditOptions:
     from_generation: bool = False
     implied_whole_image_scope: bool = False
     deliver_edit: bool = False
+    after_unusable_reply: bool = False
+    carry_unsent_inputs: bool = False
 
     def __post_init__(self) -> None:
-        values = (self.from_generation, self.implied_whole_image_scope, self.deliver_edit)
+        values = (
+            self.from_generation,
+            self.implied_whole_image_scope,
+            self.deliver_edit,
+            self.after_unusable_reply,
+            self.carry_unsent_inputs,
+        )
         if any(type(value) is not bool for value in values):
             raise TypeError("plan-less edit options must be boolean")
 
@@ -2397,6 +2420,8 @@ class _Run:
     media_authority: GenerationMediaAuthority | None = field(default=None, repr=False)
     # R-262: memory only, never written to ``record``; a restored run starts without it.
     source_text: SourceTextEvidence | None = field(default=None, repr=False)
+    # Decision 1066: decided from the request and the profile before the planner is asked.
+    unusable_reply_dispatch: bool = False
 
     @property
     def n(self) -> int:
@@ -2418,6 +2443,7 @@ class _Run:
             edit_request_max_image_pixels=self.edit_request_max_image_pixels,
             media_authority=self.media_authority,
             source_text=self.source_text,
+            unusable_reply_dispatch=self.unusable_reply_dispatch,
         )
 
     def _register_cloud_record(self, entry: dict[str, Any]) -> None:
@@ -4022,6 +4048,15 @@ class GenerationPipelineService:
             ):
                 raise ResumeRefusedError(PLAN_UNAVAILABLE)
             run.count_receipt = receipt
+        planner_stop = record.get(_PLANNER_STOP)
+        if planner_stop is not None and not (
+            planner_stop == PLANNER_STOP_UNUSABLE_REPLY
+            and self._unusable_reply_dispatch(run.submission)
+            and edit_reply_unusable(
+                ledger, original_prompt_envelope(run.job_id, run.submission.prompt)
+            )
+        ):
+            raise ResumeRefusedError(PLAN_UNAVAILABLE)
         # The keyword set only feeds retrieval, which is never re-run from here on.
         return (
             PlanOutcome(
@@ -4031,6 +4066,7 @@ class GenerationPipelineService:
                 planner_model_id=model,
                 restored_likeness_intent=intent,
                 count_receipt=receipt,
+                planner_stop=planner_stop,
             ),
             ledger_digest,
         )
@@ -4471,6 +4507,7 @@ class GenerationPipelineService:
             self._require_likeness_intent(plan)
         else:
             await self._advance(run, GenerationJobState.PLANNING)
+            run.unusable_reply_dispatch = self._unusable_reply_dispatch(submission)
             try:
                 plan = await self._stage(
                     run,
@@ -4528,6 +4565,8 @@ class GenerationPipelineService:
                 run.record["planner_evidence"] = dict(plan.evidence)
                 # Decision 296e: who authored the final ledger and, if untrusted, why.
                 run.record["planner_attribution"] = plan.evidence.get("attribution")
+            if plan.planner_stop is not None:
+                run.record[_PLANNER_STOP] = plan.planner_stop
             if plan.image_reading is not None:
                 run.record[IMAGE_READING_RECORD_KEY] = dict(plan.image_reading)
             if plan.merged is not None:
@@ -5678,6 +5717,15 @@ class GenerationPipelineService:
             return settings.dispatch_original_on_planner_unavailable
         return False
 
+    def _text_check_requested(self, submission: ResolvedSubmission) -> bool:
+        """Whether the request, or the checker's default, asks for an exact-text check."""
+
+        checker = self._text_checker
+        mode = submission.text_check
+        if mode is None and checker is not None and checker.can_attest:
+            mode = checker.settings.default_mode
+        return submission.expected_text is not None or mode in {"strict", "lenient"}
+
     async def _generate_after_payload_rejection(
         self,
         run: _Run,
@@ -5696,11 +5744,7 @@ class GenerationPipelineService:
             raise StageFailureError("request_images_need_planner")
         if submission.enhanced_prompt is not None:
             raise StageFailureError("caller_enhancement_needs_planner")
-        checker = self._text_checker
-        text_mode = submission.text_check
-        if text_mode is None and checker is not None and checker.can_attest:
-            text_mode = checker.settings.default_mode
-        if submission.expected_text is not None or text_mode in {"strict", "lenient"}:
+        if self._text_check_requested(submission):
             raise StageFailureError("text_check_needs_planner")
         request_images = self._settings.request_images
         if request_images is not None and request_images.reference_as_canvas == "on":
@@ -7384,19 +7428,38 @@ class GenerationPipelineService:
 
         return self._planless_edit.deliver_edit and run.submission.input_image is not None
 
-    def _planless_dispatch_possible(self, run: _Run) -> bool:
-        """Whether an edit with an untrusted ledger may still be sent without a plan, so its
-        correction is worth starting. The correction's own admission decides."""
+    def _planless_edit_scoped(self, submission: ResolvedSubmission) -> bool:
+        """Whether the profile lets this request's edit go without a plan, inside a scope the
+        request named or the profile implies."""
 
         options = self._planless_edit
         return (
             options.from_generation
-            and run.submission.input_image is not None
-            and "ledger_untrusted" in run.caps
-            and (
-                run.submission.requested.edit_scope is not None or options.implied_whole_image_scope
-            )
+            and submission.input_image is not None
+            and (submission.requested.edit_scope is not None or options.implied_whole_image_scope)
         )
+
+    def _unusable_reply_dispatch(self, submission: ResolvedSubmission) -> bool:
+        """Decision 1066: whether this edit may go on when its planner reply is unusable.
+
+        A likeness block, an exact-text check or an enhanced prompt nobody may leave out (the
+        last without ``carry_unsent_inputs``) needs the planner, so such a job keeps its stop.
+        """
+
+        options = self._planless_edit
+        return (
+            options.after_unusable_reply
+            and self._planless_edit_scoped(submission)
+            and not self._settings.likeness.block_named_persons
+            and not self._text_check_requested(submission)
+            and (submission.enhanced_prompt is None or options.carry_unsent_inputs)
+        )
+
+    def _planless_dispatch_possible(self, run: _Run) -> bool:
+        """Whether an edit with an untrusted ledger may still be sent without a plan, so its
+        correction is worth starting. The correction's own admission decides."""
+
+        return "ledger_untrusted" in run.caps and self._planless_edit_scoped(run.submission)
 
     async def _correct(
         self,
@@ -7572,6 +7635,7 @@ class GenerationPipelineService:
             ),
             count_repair=repair_facts,
             edit_scope=run.submission.requested.edit_scope,
+            planner_stop=run.record.get(_PLANNER_STOP),
         )
         pending.frozen_service_ids = handoff.frozen_service_ids
         bundle_id, bundle_sha256 = handoff.frozen_service_ids
@@ -7588,6 +7652,14 @@ class GenerationPipelineService:
         }
         if withheld is not None:
             record["frozen_bundle_withheld"] = withheld
+        if (
+            planless
+            and self._planless_edit.carry_unsent_inputs
+            and run.submission.enhanced_prompt is not None
+        ):
+            # Decision 1066: the editor gets the typed instruction alone; the job says what it
+            # carried and did not send.
+            record["unsent_inputs"] = [INPUT_ENHANCED_PROMPT]
         if repair.enabled:
             # The correction's own re-verification decides the result (never this record).
             record["count_repair"] = {

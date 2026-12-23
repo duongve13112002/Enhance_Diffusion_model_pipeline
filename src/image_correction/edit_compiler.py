@@ -14,6 +14,7 @@ from image_correction.editor_contracts import (
     MaskTransport,
     RequirementDisposition,
     editor_rewrite_lines,
+    request_user_sentence,
     requirement_is_absence,
     rewritten_intent_lines,
 )
@@ -121,6 +122,8 @@ def compile_edit_instruction(
 ) -> CompiledEditorInstruction:
     """Compile one validated plan without inference, normalization or new edits."""
 
+    if request_user_sentence(request) is not None:
+        raise ValueError("EDIT_INSTRUCTION_V06 has no direct form for a user sentence")
     values = {
         "REQUIRED_OUTCOMES_TEXT": _render_requirements(request, glossary),
         "VALIDATED_EDITS_TEXT": _render_edits(request, glossary),

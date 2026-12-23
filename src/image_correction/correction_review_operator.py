@@ -161,6 +161,7 @@ from image_correction.deterministic_composite import (
     first_eligible_route_index,
 )
 from image_correction.editor_contracts import EditorCapabilities, MaskTransport
+from image_correction.editor_projection import editor_text_plan
 from image_correction.evaluation_replay import (
     ReviewedPlanProvenance,
     ReviewedPlanReplay,
@@ -1739,6 +1740,12 @@ def register_human_reviewed_plan(
             count_removal_settings.tie_break_policy
             if automatic and count_removal_settings is not None and count_removal_settings.enabled
             else None
+        ),
+        editor_text=editor_text_plan(
+            settings,
+            service_id=decision.service_id,
+            plan=replay.plan,
+            request=request,
         ),
     )
     if evidence.preview_artifact_id is not None:

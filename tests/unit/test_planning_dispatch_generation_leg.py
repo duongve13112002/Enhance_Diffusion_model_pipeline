@@ -24,7 +24,7 @@ from generation_leg_rig import (
     LegRig,
     reference,
 )
-from path_b_rig import HEIGHT, SOURCE, WIDTH
+from path_b_rig import HEIGHT, SOURCE, WIDTH, mask_png
 from test_automatic_mode import disposition
 
 from image_correction import audit_service, correction_gate
@@ -36,6 +36,7 @@ from image_correction.deliverable_label import REASON_VERIFIER_VIOLATION_UNPLANN
 from image_correction.editor_contracts import MAX_TEXT
 from image_correction.generation_correction import GenerationCorrectionError
 from image_correction.openai_images_correction_route import OpenAIImagesCorrectionRouteExecutor
+from image_correction.openai_images_editor import encode_route_mask
 from image_correction.planning_dispatch import UnplannedDispatchRecord
 from image_correction.requirement_ledger import CoverageVerdict
 from image_correction.requirement_reconciliation import PLAN_OPEN_QUESTIONS_REASON
@@ -403,14 +404,22 @@ async def test_references_over_the_listener_pixel_total_stop_the_job(
     await rig.close()
 
 
-SENT_BYTES = len(SOURCE) + sum(len(item.data) for item in REFERENCES)
+# The route has a native mask transport, so a whole-image edit sends a full-canvas mask, and the
+# client counts it as encoded for the wire.
+FULL_MASK = encode_route_mask(
+    mask_png((0, 0, WIDTH, HEIGHT)), encoding="openai_alpha", width=WIDTH, height=HEIGHT
+)
+SENT_BYTES = len(SOURCE) + sum(len(item.data) for item in REFERENCES) + len(FULL_MASK)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("max_input_image_bytes", max(len(item.data) for item in REFERENCES)),
+        (
+            "max_input_image_bytes",
+            max(len(SOURCE), len(FULL_MASK), *(len(item.data) for item in REFERENCES)),
+        ),
         ("max_input_pixels", WIDTH * HEIGHT),
         ("max_total_input_bytes", SENT_BYTES),
     ],

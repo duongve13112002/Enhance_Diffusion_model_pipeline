@@ -24,12 +24,14 @@ if TYPE_CHECKING:
     from .audit_plan import AuditPlan
     from .csv_glossary import CompiledGlossary
     from .editor_contracts import MaskTransport, RewrittenIntent
+    from .editor_projection import EditorTextPlan
     from .paths import ProjectPaths
     from .reference_pipeline import BoundReferenceContext
     from .support_assembly import SupportAssemblyRequest
 
 # Stable wire refusal and setup codes (protocol-bound), shared with the managed listener.
 PROMPT_TOO_LONG_CODE: Final = "prompt_too_long"
+PROMPT_RESERVED_TOKEN_CODE: Final = "prompt_reserved_token"
 PROMPT_TOKENIZER_SETUP_CODE: Final = "prompt_tokenizer_setup_required"
 # Protocol-bound outcome names of a prompt that does not fit a route's budget.
 PromptBudgetOutcome = Literal[
@@ -118,8 +120,12 @@ class PromptBudgetCounter(Protocol):
         support_request: SupportAssemblyRequest | None,
         rewritten_intent: RewrittenIntent | None,
         glossary: CompiledGlossary | None,
+        editor_text: EditorTextPlan | None = None,
     ) -> PromptBudgetFinding | None:
-        """Plan-time check before authority; ``None`` means the compiled prompt fits."""
+        """Plan-time check before authority; ``None`` means the compiled prompt fits.
+
+        ``editor_text`` selects the counted form (decision 1064); ``None`` is the plain checklist.
+        """
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +191,7 @@ def counter_matches(counter: object, contract: PromptContract | None, model_vari
 
 
 __all__ = [
+    "PROMPT_RESERVED_TOKEN_CODE",
     "PROMPT_TOKENIZER_SETUP_CODE",
     "PROMPT_TOO_LONG_CODE",
     "CounterAdapter",

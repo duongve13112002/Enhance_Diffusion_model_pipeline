@@ -439,7 +439,9 @@ def command_stages(args: argparse.Namespace) -> int:
     )
 
     registry = ReviewedExecutionRegistry(
-        correction_store_from_runtime(resolved), config_sha256=runtime_config_sha256(resolved)
+        correction_store_from_runtime(resolved),
+        config_sha256=runtime_config_sha256(resolved),
+        resolved=resolved,
     )
     evidence_root = resolved.component_paths["vision_reasoning_evidence"]
     run_token = uuid4().hex[:12]

@@ -73,12 +73,17 @@ from .editor_contracts import (
     RewrittenIntent,
 )
 from .editor_projection import (
+    SENTENCE_TOO_LONG,
+    EditorTextPlan,
     UnboundPreservationError,
     bound_requirement_ids,
+    direct_sentence,
     editor_preservation,
     editor_requirements,
+    membership_excluded_ids,
     membership_targets,
     preservation_bindings,
+    sentence_problem,
 )
 from .evaluation_replay import ReviewedPlanReplay
 from .image_headers import read_encoded_image_header
@@ -419,10 +424,15 @@ class SupportAssemblyRequest:
     # RC-5 (decision 315): ``correction.review.automatic_count_removal.tie_break_policy``.
     # ``None`` when automatic count removal is disabled/manual; refused when a count region runs.
     count_removal_tie_break_policy: CountRemovalTieBreakPolicy | None = None
+    # EDITTEXT (decision 1064): the profile's ``correction.editor_text`` for this job and route,
+    # set by the review operator and re-derived by the registry. ``None`` is today's checklist.
+    editor_text: EditorTextPlan | None = None
 
     def __post_init__(self) -> None:
         if not self.job_id or not self.source_image_id:
             raise ValueError("support assembly identities must not be empty")
+        if self.editor_text is not None and not isinstance(self.editor_text, EditorTextPlan):
+            raise ValueError("support assembly editor text plan is invalid")
         if (
             self.count_removal_tie_break_policy is not None
             and self.count_removal_tie_break_policy not in COUNT_REMOVAL_TIE_BREAK_POLICIES
@@ -1044,6 +1054,15 @@ def _preflight(
         or evidence.reviewed_by != provenance.reviewed_by
     ):
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_evidence_stale")
+    refused = sentence_problem(request.editor_text, provenance.prompt_sha256)
+    if refused is not None:
+        # A sentence that is not the bound prompt is never replaced, and a long one never cut.
+        return _SupportFailure(
+            SupportStatus.UNSUPPORTED
+            if refused == SENTENCE_TOO_LONG
+            else SupportStatus.NEEDS_REVIEW,
+            refused,
+        )
     if not evidence.protected_evidence_complete:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "protected_evidence_incomplete")
     if not request.policy.allow_layout_change and any(
@@ -2103,9 +2122,16 @@ def _reference_bindings(
     # The reference rows name requirements the editor request binds, so they use the same
     # excluded set as `_edit_request` (the withheld ids plus every replaced or inapplicable id).
     try:
-        _, excluded = editor_requirements(effective_plan, plan.edits, withheld=withheld)
+        _, excluded = editor_requirements(
+            effective_plan,
+            plan.edits,
+            withheld=withheld,
+            exclude_changed=request.editor_text is not None,
+        )
     except ValueError:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "edit_request_binding_invalid")
+    # The edited object has no keep row in the cleaned checklist, but it still names its image.
+    unnameable = membership_excluded_ids(effective_plan, plan.edits, withheld=withheld)
     assert request.capabilities is not None
     capabilities = request.capabilities
     if capabilities.reference_support is ReferenceSupport.NONE:
@@ -2248,7 +2274,14 @@ def _reference_bindings(
                     image_evidence.subject
                     if isinstance(image_evidence, AutomaticReferenceEvidence)
                     and image_evidence.subject is not None
-                    else reference_subject(plan.requirements, requirement_ids)
+                    else reference_subject(
+                        plan.requirements,
+                        tuple(
+                            item.id
+                            for item in plan.requirements
+                            if item.id in accepted_requirement_ids and item.id not in unnameable
+                        ),
+                    )
                 ),
             )
         )
@@ -2332,10 +2365,21 @@ def _edit_request(
             }
         )
     assert request.capabilities is not None
-    requirements, excluded = editor_requirements(effective_plan, plan.edits, withheld=withheld)
+    exclude_changed = request.editor_text is not None
+    requirements, excluded = editor_requirements(
+        effective_plan, plan.edits, withheld=withheld, exclude_changed=exclude_changed
+    )
     # The editor gets the property-scoped subject instruction. The frozen plan still
     # supplies the raw goal to final verification, where SOURCE and CANDIDATE are compared.
-    preservation = editor_preservation(preservation, excluded, effective_plan, plan.edits)
+    preservation = editor_preservation(
+        preservation, excluded, effective_plan, plan.edits, exclude_changed=exclude_changed
+    )
+    sentence = direct_sentence(
+        request.editor_text,
+        full_plan,
+        whole_plan=reference_pass is None and not dropped,
+        sent_reference_ids=tuple(item.reference_id for item in references),
+    )
     retained_preservation = {item.preservation_id for item in preservation}
     regions = tuple(
         RegionBinding(
@@ -2447,7 +2491,9 @@ def _edit_request(
         canvas=_canvas_request(request.capabilities, source.descriptor.size),
         capabilities=request.capabilities,
         seed=request.editor_seed,
-        rewritten_intent=request.rewritten_intent,
+        # The user's own words replace the model-written rewrite; both would say the edit twice.
+        rewritten_intent=request.rewritten_intent if sentence is None else None,
+        user_sentence=sentence,
     )
 
 
@@ -2892,4 +2938,5 @@ def _pipeline_input(
     )
     work._auto_reference_use = request.auto_reference_use
     work._edit_reference_plan = request.edit_reference_plan
+    work._editor_text = request.editor_text
     return work

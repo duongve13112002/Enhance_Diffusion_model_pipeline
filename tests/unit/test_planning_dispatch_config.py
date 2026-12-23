@@ -1,9 +1,10 @@
 """``correction.planning_dispatch``: declared, overridable, refused if absent or bad.
 
-Decisions 1048 and 1052.
+Decisions 1048, 1052, 1065 and 1066.
 The path A and path B keys reach ``CandidateCoordinatorSettings``; the four generation-leg keys
-extend path B. These tests prove the profile contract, the combinations refused at load, the
-identity digest staying put while the keys are off, and that only the dispatch paths read them.
+and the three extension keys extend path B. These tests prove the profile contract, the
+combinations refused at load, the identity digest staying put while the keys are off, and that
+only the dispatch paths read them.
 """
 
 from __future__ import annotations
@@ -28,7 +29,12 @@ from image_correction.config import (
     runtime_settings_identity_payload,
 )
 from image_correction.generation_pipeline_runtime import _planless_edit_options
-from image_correction.planning_dispatch import GENERATION_DISPATCH_KEYS, enabled_generation_keys
+from image_correction.planning_dispatch import (
+    EXTENSION_DISPATCH_KEYS,
+    GENERATION_DISPATCH_KEYS,
+    enabled_extension_keys,
+    enabled_generation_keys,
+)
 from tests.support.source_root import source_root
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_partial_overlay
@@ -42,7 +48,14 @@ DEPENDENT_KEYS = (
     "deliver_unplanned_edit",
 )
 LEG_KEYS = (FROM_GENERATION, *DEPENDENT_KEYS)
-ALL_KEYS = (*KEYS, *LEG_KEYS)
+# Each extension key and the key it extends.
+EXTENSION_KEYS = {
+    "after_unobserved_target": "unplanned_with_user_scope",
+    "carry_unsent_inputs": "unplanned_with_user_scope",
+    "after_unusable_planner_reply": FROM_GENERATION,
+}
+OLDER_KEYS = (*KEYS, *LEG_KEYS)
+ALL_KEYS = (*OLDER_KEYS, *EXTENSION_KEYS)
 # A committed profile that corrects after generation; the generation leg exists only there.
 LEG_PROFILE = "configs/evaluation/r3-gen-8gb-correction.example.yaml"
 
@@ -127,6 +140,55 @@ def test_the_committed_off_values_reach_the_coordinator() -> None:
     assert coordinator.planning_dispatch_after_open_questions is False
     assert coordinator.planning_dispatch_unplanned_with_user_scope is False
     assert coordinator.planning_dispatch_generation_keys == frozenset()
+    assert coordinator.planning_dispatch_extension_keys == frozenset()
+
+
+@pytest.mark.parametrize("key", EXTENSION_KEYS)
+def test_an_extension_key_loads_and_reaches_its_consumers(key: str) -> None:
+    settings = RuntimeSettings.model_validate(leg_payload(**{key: True}))
+    resolved = replace(load_runtime_settings(LEG_PROFILE, ROOT), settings=settings)
+    coordinator = candidate_settings_from_runtime(resolved)
+    assert coordinator.planning_dispatch_extension_keys == {f"correction.planning_dispatch.{key}"}
+    options = _planless_edit_options(resolved)
+    assert options.after_unusable_reply is (key == "after_unusable_planner_reply")
+    assert options.carry_unsent_inputs is (key == "carry_unsent_inputs")
+    on = runtime_settings_identity_payload(settings)["correction"]["planning_dispatch"]
+    assert on == {
+        **dict.fromkeys(OLDER_KEYS, False),
+        "unplanned_with_user_scope": True,
+        FROM_GENERATION: True,
+        key: True,
+    }
+
+
+@pytest.mark.parametrize(("key", "needs"), EXTENSION_KEYS.items())
+def test_an_extension_key_needs_the_key_it_extends(key: str, needs: str) -> None:
+    payload = automatic(dev_payload())
+    payload["correction"]["planning_dispatch"][key] = True
+    with pytest.raises(ValueError, match=f"{key} requires {needs}"):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("key", ["after_unobserved_target", "carry_unsent_inputs"])
+def test_a_path_b_extension_works_without_the_generation_leg(key: str) -> None:
+    payload = automatic(dev_payload())
+    payload["correction"]["planning_dispatch"].update(
+        {"unplanned_with_user_scope": True, key: True}
+    )
+    correction = RuntimeSettings.model_validate(payload).correction
+    assert correction is not None
+    assert enabled_extension_keys(correction.planning_dispatch) == {
+        f"correction.planning_dispatch.{key}"
+    }
+
+
+def test_the_unusable_reply_key_cannot_run_beside_a_likeness_block() -> None:
+    """Without a usable reply nothing reads the likeness intent, so such a job always stops."""
+
+    payload = leg_payload(after_unusable_planner_reply=True)
+    payload["generation_pipeline"]["likeness"]["block_named_persons"] = True
+    with pytest.raises(ValueError, match=r"likeness\.block_named_persons false"):
+        RuntimeSettings.model_validate(payload)
 
 
 @pytest.mark.parametrize("key", [None, *DEPENDENT_KEYS])
@@ -253,6 +315,14 @@ def test_the_block_model_is_strict_and_frozen() -> None:
         one = {**off, key.rpartition(".")[2]: True}
         lone = CorrectionPlanningDispatchSettings.model_construct(**one)
         assert enabled_generation_keys(lone) == {key}
+        assert enabled_extension_keys(lone) == frozenset()
+    assert enabled_extension_keys(block) == frozenset()
+    for key in EXTENSION_DISPATCH_KEYS:
+        lone = CorrectionPlanningDispatchSettings.model_construct(
+            **{**off, key.rpartition(".")[2]: True}
+        )
+        assert enabled_extension_keys(lone) == {key}
+        assert enabled_generation_keys(lone) == frozenset()
     with pytest.raises(ValueError):
         CorrectionPlanningDispatchSettings.model_validate({**off, "after_open_questions": "yes"})
     with pytest.raises(ValueError):
@@ -272,8 +342,9 @@ def test_the_identity_digest_moves_only_when_a_key_is_on() -> None:
         # Exactly the block of a build that knew only the two older keys.
         assert on["correction"]["planning_dispatch"] == {name: name == key for name in KEYS}
     leg = RuntimeSettings.model_validate(leg_payload())
+    # A build that knew no extension key has this same digest: they are left out while off.
     assert set(runtime_settings_identity_payload(leg)["correction"]["planning_dispatch"]) == set(
-        ALL_KEYS
+        OLDER_KEYS
     )
 
 
@@ -296,6 +367,9 @@ def test_the_coordinator_refuses_unknown_generation_keys(value: object) -> None:
     changes: dict[str, Any] = {"planning_dispatch_generation_keys": value}
     with pytest.raises(ValueError, match="planning dispatch generation keys are invalid"):
         replace(base, **changes)
+    changes = {"planning_dispatch_extension_keys": value}
+    with pytest.raises(ValueError, match="planning dispatch extension keys are invalid"):
+        replace(base, **changes)
 
 
 def test_only_the_two_dispatch_paths_read_the_keys() -> None:
@@ -303,7 +377,8 @@ def test_only_the_two_dispatch_paths_read_the_keys() -> None:
     and the gate. T3 reads path B's key in the same two places and again in the Images Edit route,
     which re-verifies the dispatch right before it sends. The generation-leg keys are read only
     by the settings model, by ``enabled_generation_keys`` (the set every later reader takes) and
-    by the generation service's wiring (``PlanlessEditOptions``)."""
+    by the generation service's wiring (``PlanlessEditOptions``); the extension keys likewise,
+    through ``enabled_extension_keys``."""
 
     readers: dict[str, set[str]] = {}
     names = {
@@ -311,6 +386,7 @@ def test_only_the_two_dispatch_paths_read_the_keys() -> None:
         "planning_dispatch_after_open_questions",
         "planning_dispatch_unplanned_with_user_scope",
         *LEG_KEYS,
+        *EXTENSION_KEYS,
     }
     package = source_root() / "image_correction"
     for path in sorted(package.rglob("*.py")):
@@ -322,12 +398,15 @@ def test_only_the_two_dispatch_paths_read_the_keys() -> None:
                 readers.setdefault(path.name, set()).add(node.arg)
     assert readers == {
         "config.py": {*ALL_KEYS},
-        "candidate_coordinator.py": names - set(LEG_KEYS),
+        "candidate_coordinator.py": names - {*LEG_KEYS, *EXTENSION_KEYS},
         "correction_gate.py": {*KEYS},
-        "correction_runtime.py": names - set(LEG_KEYS),
-        # ``PlanlessEditOptions.implied_whole_image_scope``, the option of the same name.
-        "generation_pipeline.py": {"implied_whole_image_scope"},
-        "generation_pipeline_runtime.py": {*LEG_KEYS} - {"after_unplanned_violation"},
+        "correction_runtime.py": names - {*LEG_KEYS, *EXTENSION_KEYS},
+        # The ``PlanlessEditOptions`` of the same names.
+        "generation_pipeline.py": {"implied_whole_image_scope", "carry_unsent_inputs"},
+        "generation_pipeline_runtime.py": (
+            {*LEG_KEYS, "carry_unsent_inputs", "after_unusable_planner_reply"}
+            - {"after_unplanned_violation"}
+        ),
         "openai_images_correction_route.py": {"unplanned_with_user_scope"},
-        "planning_dispatch.py": {*LEG_KEYS} - {"deliver_unplanned_edit"},
+        "planning_dispatch.py": {*LEG_KEYS, *EXTENSION_KEYS} - {"deliver_unplanned_edit"},
     }

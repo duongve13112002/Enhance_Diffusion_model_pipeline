@@ -12,7 +12,11 @@ from __future__ import annotations
 
 from typing import Any, Final
 
-from image_correction.planner_attribution import attempt_label, attribute_ledger
+from image_correction.planner_attribution import (
+    DEADLINE_DIAGNOSTIC,
+    attempt_label,
+    attribute_ledger,
+)
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
     LOCAL_PLANNER_PROVIDER_ID,
@@ -23,6 +27,7 @@ from image_correction.requirement_ledger import (
     PlannerAttemptOutcome,
     PlannerQwenFailureCode,
     RequirementLedger,
+    operation_issue_from_attempts,
     require_attempt_evidence,
 )
 from image_correction.requirement_planner import (
@@ -304,6 +309,50 @@ def local_planner_unavailable(
     ):
         return False
     return all(_reply_less_failure(item) for item in ledger.planner_attempts)
+
+
+# Decision 1066, protocol-bound: how an attempt that received a reply may end without a usable plan
+# (``PROVIDER_FAILURE``: the Qwen client refused the reply itself, for example text of another
+# runtime). A deadline or a rate limit judges no reply, and a safety refusal is the provider's
+# answer to the request, so none of them is in this list.
+_UNUSABLE_OUTCOMES: Final = frozenset(
+    {
+        PlannerAttemptOutcome.RESPONSE_FAILURE,
+        PlannerAttemptOutcome.SCHEMA_FAILURE,
+        PlannerAttemptOutcome.DOMAIN_FAILURE,
+        PlannerAttemptOutcome.INCOMPLETE_COVERAGE,
+        PlannerAttemptOutcome.PROVIDER_FAILURE,
+    }
+)
+
+
+def edit_reply_unusable(ledger: RequirementLedger, original: PromptEnvelope) -> bool:
+    """Decision 1066: the planner replied to this exact prompt and no reply holds a usable plan.
+
+    Fail closed: an attempt must exist, every attempt must have received a reply and ended in a
+    listed way with no provider refusal, and the reply must hold no question for the user and no
+    operation the planner refused. An outage returns a ledger too, with a reply-less attempt, so
+    one such attempt anywhere in the chain keeps the planner's own stop. A call the overall
+    deadline cut off records no attempt, only the ledger's deadline diagnostic, so that refuses
+    too (the merged planner names it in its outcome, which its caller checks). It proves only
+    that no plan exists, never what the user asked for.
+    """
+
+    attempts = ledger.planner_attempts
+    return (
+        _plain_unplanned_ledger(ledger, original)
+        and all(item.code != DEADLINE_DIAGNOSTIC for item in ledger.diagnostics)
+        and 0 < len(attempts) <= MAX_EVIDENCE_ATTEMPTS
+        and all(
+            item.outcome in _UNUSABLE_OUTCOMES
+            and item.response_sha256 is not None
+            and item.provider_refusal_stage is None
+            and item.provider_refusal_code is None
+            for item in attempts
+        )
+        and ledger.clarification is None
+        and operation_issue_from_attempts(attempts) is None
+    )
 
 
 def local_planner_overrun_admissible(descriptor: PlannerProviderDescriptor) -> bool:

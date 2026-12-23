@@ -9334,6 +9334,15 @@ class CorrectionPlanningDispatchSettings(FrozenConfigModel):
     also admits a violation the plan lacks. ``deliver_unplanned_edit`` delivers such an edit
     instead of the unedited source when both carry the same label. The last three need the first,
     and the first needs ``unplanned_with_user_scope``.
+
+    Decisions 1065 and 1066 extend path B by one behaviour per key, declared and validated the same
+    way. ``after_unobserved_target`` admits a stop where the audit could not observe a required
+    row. ``carry_unsent_inputs`` admits a request that holds an ``enhanced_prompt`` or
+    ``user_selections``: the editor still gets only the typed instruction, and the record names
+    what was not sent. Both need ``unplanned_with_user_scope``.
+    ``after_unusable_planner_reply`` sends a generation-API edit whose planner replied, but
+    unusably, so it needs ``unplanned_from_generation``. A planner that did not answer (outage,
+    deadline, rate limit) in any attempt keeps its own stop.
     """
 
     after_open_questions: StrictBool
@@ -9342,6 +9351,35 @@ class CorrectionPlanningDispatchSettings(FrozenConfigModel):
     implied_whole_image_scope: StrictBool
     after_unplanned_violation: StrictBool
     deliver_unplanned_edit: StrictBool
+    after_unobserved_target: StrictBool
+    carry_unsent_inputs: StrictBool
+    after_unusable_planner_reply: StrictBool
+
+    @model_validator(mode="after")
+    def validate_extension_keys(self) -> CorrectionPlanningDispatchSettings:
+        for name, value, needs, present in (
+            (
+                "after_unobserved_target",
+                self.after_unobserved_target,
+                "unplanned_with_user_scope",
+                self.unplanned_with_user_scope,
+            ),
+            (
+                "carry_unsent_inputs",
+                self.carry_unsent_inputs,
+                "unplanned_with_user_scope",
+                self.unplanned_with_user_scope,
+            ),
+            (
+                "after_unusable_planner_reply",
+                self.after_unusable_planner_reply,
+                "unplanned_from_generation",
+                self.unplanned_from_generation,
+            ),
+        ):
+            if value and not present:
+                raise ValueError(f"correction.planning_dispatch.{name} requires {needs}")
+        return self
 
     @model_validator(mode="after")
     def validate_generation_keys(self) -> CorrectionPlanningDispatchSettings:
@@ -9364,6 +9402,36 @@ class CorrectionPlanningDispatchSettings(FrozenConfigModel):
     @property
     def any_enabled(self) -> bool:
         return self.after_open_questions or self.unplanned_with_user_scope
+
+
+# Protocol-bound: the prompt projections whose compiler has a direct form, one that can open with
+# the user's own sentence. Every other projection refuses a request that carries a sentence.
+DIRECT_EDITOR_TEXT_PROJECTIONS: Final = frozenset(
+    {"flux_reference_compact_v2", "qwen_image_indexed_v1"}
+)
+
+
+class CorrectionEditorTextSettings(FrozenConfigModel):
+    """How the text sent to an editor is written (decision 1064).
+
+    ``form: checklist`` sends the plan's rows. ``form: direct`` sends the user's own sentence
+    first, byte for byte, for an Images Edit job whose whole plan one call performs; every other
+    call keeps the checklist. ``exclude_changed_from_keep: true`` leaves a requirement the edit
+    changes, and any repeated line, out of the keep list. Both are deployment choices with no
+    source default: a missing or invalid value is refused. ``direct`` needs the exclusion, since
+    its fallback is the checklist, and an ordered route that has a direct form.
+    """
+
+    form: Literal["checklist", "direct"]
+    exclude_changed_from_keep: StrictBool
+
+    @model_validator(mode="after")
+    def validate_direct_form(self) -> CorrectionEditorTextSettings:
+        if self.form == "direct" and not self.exclude_changed_from_keep:
+            raise ValueError(
+                "correction.editor_text.form direct requires exclude_changed_from_keep"
+            )
+        return self
 
 
 class CorrectionClarificationSettings(FrozenConfigModel):
@@ -10362,6 +10430,9 @@ class CorrectionSettings(FrozenConfigModel):
     # Decision 1048: the planning-incomplete edit dispatch; required, never defaulted, a missing
     # block is refused. Both ``false`` is inert and left out of the runtime identity payload.
     planning_dispatch: CorrectionPlanningDispatchSettings
+    # Decision 1064: the editor text; required, never defaulted, a missing block is refused.
+    # Today's values are inert and left out of the runtime identity payload.
+    editor_text: CorrectionEditorTextSettings
     # R-260 (R-070): the planner question; required, never defaulted, a missing block is refused.
     clarification: CorrectionClarificationSettings
     # R-028 (decision 512): the pixel structure thresholds a global edit must meet next to the VLM
@@ -12792,6 +12863,31 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "correction.planning_dispatch.unplanned_from_generation requires "
                 "policy.allow_global_edit"
+            )
+        # Without a usable planner reply nothing reads the likeness intent, so such a job stops.
+        if (
+            self.correction.planning_dispatch.after_unusable_planner_reply
+            and pipeline.likeness.block_named_persons
+        ):
+            raise ValueError(
+                "correction.planning_dispatch.after_unusable_planner_reply requires "
+                "generation_pipeline.likeness.block_named_persons false"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_direct_editor_text_can_act(self) -> RuntimeSettings:
+        """Decision 1064: a direct form that no ordered route could send is refused at load."""
+
+        if self.correction is None or self.correction.editor_text.form != "direct":
+            return self
+        if not any(
+            self.route_has_direct_editor_text(route_id)
+            for route_id in self.correction.candidate_policy.route_chain
+        ):
+            raise ValueError(
+                "correction.editor_text.form direct needs a Gemini route, or an Images Edit "
+                "route whose prompt_projection has a direct form, in correction.candidate_policy"
             )
         return self
 
@@ -16164,6 +16260,17 @@ class RuntimeSettings(FrozenConfigModel):
             )
         return self
 
+    def route_has_direct_editor_text(self, route_id: str) -> bool:
+        """Whether a route's prompt compiler can open with the user's own sentence."""
+
+        route = self.editor.services.get(route_id)
+        if route is None:
+            return False
+        if route.protocol == "gemini_interactions":
+            return True
+        images = self.editor.openai_images_for_route(route_id)
+        return images is not None and images.prompt_projection in DIRECT_EDITOR_TEXT_PROJECTIONS
+
     def route_serves_editor_placed_only(self, route_id: str) -> bool:
         """Whether a route may serve only an editor-placed ADD job (decision 300).
 
@@ -17577,6 +17684,19 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
                 "deliver_unplanned_edit",
             ):
                 payload["correction"]["planning_dispatch"].pop(name, None)
+        # Decisions 1065 and 1066: each extension key is inert while off, so it is left out then
+        # and a profile with only the older keys keeps its digest.
+        dispatch_payload = payload["correction"].get("planning_dispatch", {})
+        for name in (
+            "after_unobserved_target",
+            "carry_unsent_inputs",
+            "after_unusable_planner_reply",
+        ):
+            if dispatch_payload.get(name) is False:
+                dispatch_payload.pop(name)
+        # Decision 1064: ``direct`` requires the exclusion, so ``false`` alone is today's text.
+        if not settings.correction.editor_text.exclude_changed_from_keep:
+            payload["correction"].pop("editor_text", None)
         # Decision 973: ``all`` keeps the pre-973 mask dilation scope and identity.
         for preservation_payload in payload["correction"]["preservation"].values():
             if preservation_payload.get("mask_dilation_scope") == "all":

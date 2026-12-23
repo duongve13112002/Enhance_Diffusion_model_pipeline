@@ -95,9 +95,14 @@ from image_correction.masking import MaskValidationError, combine_masks
 from image_correction.placement_verification import PLACEMENT_INDEPENDENTLY_VERIFIED
 from image_correction.planning_dispatch import (
     CHANGE_KIND_ACCEPTED_UNPROVEN,
+    EXTENSION_DISPATCH_KEYS,
     GENERATION_DISPATCH_KEYS,
     GENERATION_JOB_METADATA_KEY,
+    GENERATION_PLANNER_STOP_KEY,
+    KEY_AFTER_UNOBSERVED_TARGET,
     KEY_AFTER_UNPLANNED_VIOLATION,
+    KEY_AFTER_UNUSABLE_PLANNER_REPLY,
+    KEY_CARRY_UNSENT_INPUTS,
     KEY_IMPLIED_WHOLE_IMAGE_SCOPE,
     KEY_UNPLANNED_FROM_GENERATION,
     KEY_UNPLANNED_WITH_USER_SCOPE,
@@ -113,7 +118,9 @@ from image_correction.planning_dispatch import (
     UnplannedEditDispatch,
     UnplannedFacts,
     admit_unplanned,
+    enabled_extension_keys,
     enabled_generation_keys,
+    generation_planner_stop,
     generation_references,
     generation_scope,
     is_generation_leg,
@@ -122,6 +129,7 @@ from image_correction.planning_dispatch import (
     unplanned_record,
     unplanned_record_matches,
     unplanned_trigger,
+    unsent_request_inputs,
 )
 from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_MISMATCH, unique_edit_dispatches
 from image_correction.reference_prompt_compiler import editor_prompt_record
@@ -144,6 +152,7 @@ from image_correction.user_mask import (
 from image_correction.user_supplied_references import UserSuppliedReference
 
 if TYPE_CHECKING:
+    from image_correction.config import ResolvedRuntimeSettings
     from image_correction.count_observation import CountObservation
     from image_correction.count_qualification import QualifiedCountRoute
     from image_correction.count_removal import CountBinding
@@ -369,8 +378,8 @@ class CandidateRoute:
     single_dispatch: bool = False
     # Decision 1050 path B: the route's zero-call prompt check. Absent means it never fits.
     unplanned_prompt_fits: UnplannedPromptFit | None = None
-    # Decision 1052: the route's zero-call check that it sends every user reference exactly as
-    # uploaded. Absent means it does not.
+    # Decision 1052: the route's zero-call check that it sends the source, the mask and every user
+    # reference exactly as uploaded within its limits. Absent means it does not.
     unplanned_references_fit: UnplannedPromptFit | None = None
 
     def __post_init__(self) -> None:
@@ -491,6 +500,9 @@ class CandidateCoordinatorSettings:
     # Decision 1052: the enabled generation-leg keys (``GENERATION_DISPATCH_KEYS``). Safety-bound:
     # absent means path B refuses every job of the generate-then-correct leg.
     planning_dispatch_generation_keys: frozenset[str] = frozenset()
+    # Decisions 1065, 1066: the enabled path B extensions (``EXTENSION_DISPATCH_KEYS``).
+    # Safety-bound: absent means each of those stops stands.
+    planning_dispatch_extension_keys: frozenset[str] = frozenset()
     # Safety-bound: absent means a global edit is never passed automatically (rule 5).
     automatic_global_pass: str | None = None
     # Safety-bound: absent means a final count is never attested by the verifier (G17).
@@ -525,6 +537,11 @@ class CandidateCoordinatorSettings:
             or not self.planning_dispatch_generation_keys <= GENERATION_DISPATCH_KEYS
         ):
             raise ValueError("planning dispatch generation keys are invalid")
+        if (
+            type(self.planning_dispatch_extension_keys) is not frozenset
+            or not self.planning_dispatch_extension_keys <= EXTENSION_DISPATCH_KEYS
+        ):
+            raise ValueError("planning dispatch extension keys are invalid")
         if self.global_structure is not None and not isinstance(
             self.global_structure, GlobalStructureParameters
         ):
@@ -661,6 +678,7 @@ class CandidateCoordinator:
         settings: CandidateCoordinatorSettings,
         count_reader: CountRouteReader | None = None,
         observe_source_marks: bool = False,
+        resolved: ResolvedRuntimeSettings | None = None,
     ) -> None:
         if not isinstance(store, CorrectionJobStore):
             raise TypeError("candidate coordinator store is invalid")
@@ -703,6 +721,7 @@ class CandidateCoordinator:
         self._active_routes: dict[str, CandidateRoute] = {}
         self._count_reader = count_reader
         self._observe_source_marks = observe_source_marks
+        self._resolved = resolved
 
     @property
     def review_mode(self) -> CandidateReviewMode:
@@ -3277,7 +3296,9 @@ class CandidateCoordinator:
             or (record.descriptor.scope != SCOPE_USER_MASK and not settings.allow_global_edit)
             or not record_keys_enabled(
                 record,
-                settings.planning_dispatch_generation_keys | {KEY_UNPLANNED_WITH_USER_SCOPE},
+                settings.planning_dispatch_generation_keys
+                | settings.planning_dispatch_extension_keys
+                | {KEY_UNPLANNED_WITH_USER_SCOPE},
             )
         ):
             return None
@@ -3390,11 +3411,14 @@ class CandidateCoordinator:
         keys = self._settings.planning_dispatch_generation_keys
         leg_enabled = generation_leg and KEY_UNPLANNED_FROM_GENERATION in keys
         violation_enabled = KEY_AFTER_UNPLANNED_VIOLATION in keys
+        extensions = self._settings.planning_dispatch_extension_keys
+        unobserved_enabled = KEY_AFTER_UNOBSERVED_TARGET in extensions
         trigger = unplanned_trigger(
             reason_codes,
             open_questions_without_edits=open_questions_without_edits,
             generation_stops=leg_enabled,
             violation_stop=violation_enabled,
+            unobserved_stop=unobserved_enabled,
         )
         # Nothing is loaded for a stop path B never takes.
         inputs = None if trigger is None else load_inputs()
@@ -3413,6 +3437,16 @@ class CandidateCoordinator:
         requested = leg_scope == SCOPE_GLOBAL_EDIT
         user_references = inputs.user_references if inputs is not None and leg else ()
         grant = (implied or requested) if leg else policy is not None and policy.allow_global_edit
+        unsent = (
+            ()
+            if request is None
+            else unsent_request_inputs(request.enhanced_prompt, request.user_selections)
+        )
+        # User references outside a proven leg, and references only a plan can place.
+        placed_by_plan = inputs is None or (
+            _carries_plan_only_references(inputs)
+            or (inputs.carries_user_references and not user_references)
+        )
         route = (
             None
             if policy is None
@@ -3438,6 +3472,8 @@ class CandidateCoordinator:
                     capability_id=route.capability_id,
                     leg_scope=leg_scope,
                     references=generation_references(job_id, metadata) if leg else (),
+                    unsent_inputs=unsent,
+                    planner_stop=generation_planner_stop(job_id, metadata),
                 )
             except ValueError:
                 descriptor = None
@@ -3465,24 +3501,25 @@ class CandidateCoordinator:
                 generation_scope_implied=implied,
                 user_reference_count=len(user_references),
                 user_references_fit=(
-                    bool(user_references)
-                    and route is not None
-                    and route.unplanned_references_fit is not None
-                    and descriptor is not None
-                    and inputs is not None
+                    # Nothing can be built: ``prompt_fits`` below refuses the job by name.
+                    not user_references
+                    if route is None or descriptor is None or inputs is None
+                    else route.unplanned_references_fit is not None
                     and route.unplanned_references_fit(descriptor, inputs)
                 ),
+                unobserved_enabled=unobserved_enabled,
+                unsent_inputs_enabled=KEY_CARRY_UNSENT_INPUTS in extensions,
+                only_unsent_inputs=bool(unsent) and not placed_by_plan,
+                unusable_reply_enabled=KEY_AFTER_UNUSABLE_PLANNER_REPLY in extensions,
+                # The bare metadata key counts, so a value this build does not know refuses too.
+                unusable_reply_stop=GENERATION_PLANNER_STOP_KEY in metadata,
                 typed_edit_instruction=request is not None and request.edit_instruction,
                 semantic_preservation=(
                     policy is not None
                     and policy.preservation_mode == "semantic"
                     and job.effective_preservation_mode in (None, "semantic")
                 ),
-                carries_references=(
-                    inputs is None
-                    or _carries_plan_only_inputs(inputs)
-                    or (inputs.carries_user_references and not user_references)
-                ),
+                carries_references=placed_by_plan or bool(unsent),
                 placement_job=self._is_placement_job(job_id),
                 text_expectation=(
                     request is None or TEXT_SCOPE_PLAN_SHA256 in request.upstream_metadata
@@ -3900,8 +3937,12 @@ class CandidateCoordinator:
             job = self._store.get_job(result.job_id)
             if job is None:
                 return False
+            # The profile rebuilds the stored editor text; without one, only the plain
+            # checklist is admitted.
             registry = ReviewedExecutionRegistry(
-                self._store, config_sha256=result.replay_key.config_sha256
+                self._store,
+                config_sha256=result.replay_key.config_sha256,
+                resolved=self._resolved,
             )
             authorization = registry.for_job_route(result.job_id, route.service_id)
             if authorization is None or authorization.actor_id != job.actor_id:
@@ -4383,6 +4424,7 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
             correction.planning_dispatch.unplanned_with_user_scope
         ),
         planning_dispatch_generation_keys=enabled_generation_keys(correction.planning_dispatch),
+        planning_dispatch_extension_keys=enabled_extension_keys(correction.planning_dispatch),
         automatic_global_pass=correction.review.automatic_global_pass,
         global_structure=correction.global_structure,
         automatic_count_pass="count_verified" if attest else None,
@@ -4498,20 +4540,18 @@ def candidate_routes_from_runtime(
     return tuple(routes)
 
 
-def _carries_plan_only_inputs(inputs: UnplannedInputs) -> bool:
-    """Whether the request holds an input only a plan can place (it is never dropped).
+def _carries_plan_only_references(inputs: UnplannedInputs) -> bool:
+    """Whether the request holds a reference only a plan can place (it is never dropped).
 
-    Explicit and bundled references say nothing about their own use, and structured
-    ``user_selections`` and an ``enhanced_prompt`` (never authoritative beside the original)
-    reach a model only through the planner's prompt. The caller decides on user references.
+    Explicit and bundled references say nothing about their own use. The caller decides on user
+    references, and on the two text inputs of ``unsent_request_inputs``, which stop the job
+    unless ``carry_unsent_inputs`` is on.
     """
 
     request = inputs.request
     return (
         bool(request.explicit_reference_ids)
         or getattr(request, "reference_bundle", None) is not None
-        or bool(request.user_selections)
-        or request.enhanced_prompt is not None
     )
 
 
@@ -4585,6 +4625,7 @@ def read_unplanned_record(
         return None
     try:
         references = generation_references(job.job_id, metadata)
+        planner_stop = generation_planner_stop(job.job_id, metadata)
     except ValueError:
         return None
     stored = sorted(
@@ -4606,6 +4647,8 @@ def read_unplanned_record(
         capability_id=record.descriptor.capability_id,
         leg_scope=leg_scope,
         references=references,
+        unsent_inputs=unsent_request_inputs(request.enhanced_prompt, request.user_selections),
+        planner_stop=planner_stop,
     )
     return record if matches else None
 

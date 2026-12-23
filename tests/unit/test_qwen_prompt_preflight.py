@@ -26,6 +26,7 @@ from test_flux_correction_prompt_budget import (
 
 from image_correction.config import (
     QWEN21_METADATA_MANIFEST_PATH,
+    CorrectionEditorTextSettings,
     RuntimeSettings,
     load_runtime_settings,
 )
@@ -55,6 +56,7 @@ from tests.support.artifact_presence import artifact_absent
 
 ROOT = Path(__file__).resolve().parents[2]
 PROCESSOR = ROOT / "models/editors/qwen-image-2.1/official/processor"
+EDITOR_TEXT_OFF = CorrectionEditorTextSettings(form="checklist", exclude_changed_from_keep=False)
 
 
 def _assert_source_origin() -> None:
@@ -515,7 +517,9 @@ def test_qwen_route_budget_counts_every_ordered_reference() -> None:
         "reference-2": _evidence("reference-2", second),
     }
     support = SimpleNamespace(
-        evidence=SimpleNamespace(reference_images=images), max_image_pixels=4_000_000
+        evidence=SimpleNamespace(reference_images=images),
+        max_image_pixels=4_000_000,
+        editor_text=None,
     )
     recorded: list[tuple[tuple[int, int], ...]] = []
     refuse = {"over": False}
@@ -559,18 +563,22 @@ def test_qwen_route_budget_counts_every_ordered_reference() -> None:
             reference_images={**images, "reference-2": _evidence("reference-2", first)}
         ),
         max_image_pixels=4_000_000,
+        editor_text=None,
     )
     assert not fits(plan, source, route, bound, swapped)
     missing = SimpleNamespace(
         evidence=SimpleNamespace(reference_images={"reference-1": images["reference-1"]}),
         max_image_pixels=4_000_000,
+        editor_text=None,
     )
     assert not fits(plan, source, route, bound, missing)
-    absent = SimpleNamespace(evidence=None, max_image_pixels=4_000_000)
+    absent = SimpleNamespace(evidence=None, max_image_pixels=4_000_000, editor_text=None)
     assert not fits(plan, source, route, bound, absent)
     assert not fits(plan, source, route, None, support)
     # A reference over the configured pixel bound is refused by the bounded header read.
-    tight = SimpleNamespace(evidence=support.evidence, max_image_pixels=640 * 320 - 1)
+    tight = SimpleNamespace(
+        evidence=support.evidence, max_image_pixels=640 * 320 - 1, editor_text=None
+    )
     assert not fits(plan, source, route, bound, tight)
     assert recorded == []
     # The counter's refusal (frames or text over the RoPE table) is a refusal here.
@@ -593,7 +601,7 @@ def test_selected_registration_and_import_refuse_before_registry(
         job_id="job-1",
         service_id="qwen",
         capability_id="capability-1",
-        support_request=SimpleNamespace(reviewed_plan=SimpleNamespace(plan=plan)),
+        support_request=SimpleNamespace(reviewed_plan=SimpleNamespace(plan=plan), editor_text=None),
     )
     settings = SimpleNamespace(
         editor=SimpleNamespace(
@@ -678,6 +686,7 @@ def test_registration_and_import_count_the_exact_reference_sizes(
             }
         ),
         max_image_pixels=4_000_000,
+        editor_text=None,
     )
     authorization = SimpleNamespace(
         actor_id="actor-1",
@@ -793,6 +802,7 @@ def test_production_composition_wires_qwen_review_guard(
         preservation={"qwen": SimpleNamespace(max_resolution=None)},
         review=SimpleNamespace(automatic_add=None),
         region_replan_max_attempts=1,
+        editor_text=EDITOR_TEXT_OFF,
     )
     resolved = SimpleNamespace(
         settings=SimpleNamespace(

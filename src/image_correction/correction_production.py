@@ -76,6 +76,7 @@ from image_correction.editor_package_identity import (
     PackageIdentityError,
     configured_package_identity,
 )
+from image_correction.editor_projection import EditorTextPlan, editor_text_plan
 from image_correction.external_openai_services import (
     ExternalServiceConfigurationError,
     openai_images_config_from_settings,
@@ -390,6 +391,7 @@ def correction_production_from_settings(
         count_reader=_count_route_reader(resolved),
         # Shadow and enforce (decision 840) both need the job-owned reader lifecycle.
         observe_source_marks=correction.source_marks.mode != "off",
+        resolved=resolved,
     )
 
     glossary = _resolved_glossary(resolved)
@@ -418,6 +420,9 @@ def correction_production_from_settings(
                     assets.request.source_size,
                     assets.references,
                     glossary=glossary,
+                    editor_text=editor_text_plan(
+                        settings, service_id=route_id, plan=plan, request=assets.request
+                    ),
                 )
                 if finding is None:
                     return True
@@ -498,6 +503,9 @@ def correction_production_from_settings(
                     None,
                     intent,
                     glossary=glossary,
+                    editor_text=editor_text_plan(
+                        settings, service_id=route_id, plan=plan, request=assets.request
+                    ),
                 )
                 is not None
             ):
@@ -1434,8 +1442,13 @@ def _route_budget_finding(
     rewritten_intent: RewrittenIntent | None = None,
     *,
     glossary: CompiledGlossary | None = None,
+    editor_text: EditorTextPlan | None = None,
 ) -> PromptBudgetFinding | None:
-    """Ask the route's counter whether the compiled plan fits (``None``: it does, or no guard)."""
+    """Ask the route's counter whether the compiled plan fits (``None``: it does, or no guard).
+
+    A support request already carries its editor text plan; ``editor_text`` is for the checks
+    that run before one exists.
+    """
 
     route = routes.get(route_id)
     if route is None:
@@ -1448,6 +1461,7 @@ def _route_budget_finding(
         support_request=support_request,
         rewritten_intent=rewritten_intent,
         glossary=glossary,
+        editor_text=editor_text if support_request is None else support_request.editor_text,
     )
 
 

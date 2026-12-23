@@ -128,8 +128,8 @@ def test_property_a_generation_leg_is_admitted_only_with_every_condition(
     decision = pd.admit_unplanned(facts)
     proven = leg and facts.generation_enabled and facts.generation_proven
     one_scope = facts.generation_scope_requested is not facts.generation_scope_implied
-    expected = proven and one_scope and (count == 0 or facts.user_references_fit)
-    assert decision.admitted is expected
+    # Decision 1066: a job without references needs the image limits proven as well.
+    assert decision.admitted is (proven and one_scope and facts.user_references_fit)
 
 
 @given(value=st.sampled_from([1, None, "true", 0]), name=st.sampled_from(NEW_FACTS))

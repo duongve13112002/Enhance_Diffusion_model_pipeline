@@ -90,6 +90,8 @@ def unplanned_facts(**changes: Any) -> pd.UnplannedFacts:
         allow_cloud=False,
         cloud_editor_calls_remaining=0,
         prompt_fits=True,
+        # The source and the encoded mask fit the route's image limits (no reference here).
+        user_references_fit=True,
     )
     return replace(base, **changes)
 

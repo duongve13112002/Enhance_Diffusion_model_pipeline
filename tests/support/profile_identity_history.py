@@ -720,7 +720,8 @@ def pre_1011_t4_base_profile_bytes(data: bytes) -> bytes:
     )
 
 
-# Decision 1052 added four off keys to the decision-1048 block; both leave together.
+# Decision 1052 added four off keys to the decision-1048 block and decisions 1065 and 1066 three
+# more; all leave together.
 _GENERATION_DISPATCH_BYTES = (
     b"    # Decision 1052: the same dispatch for a generation-API edit. In order: allow that leg\n"
     b"    # (needs unplanned_with_user_scope); allow it without an edit_scope in the request "
@@ -732,13 +733,46 @@ _GENERATION_DISPATCH_BYTES = (
     b"    implied_whole_image_scope: false\n"
     b"    after_unplanned_violation: false\n"
     b"    deliver_unplanned_edit: false\n"
+    b"    # Decisions 1065, 1066: path B also takes, in order: a target the audit could not "
+    b"observe; a\n"
+    b"    # request with an enhanced prompt or user selections (recorded, never sent); a "
+    b"generation-API\n"
+    b"    # edit whose planner reply is unusable (needs unplanned_from_generation).\n"
+    b"    after_unobserved_target: false\n"
+    b"    carry_unsent_inputs: false\n"
+    b"    after_unusable_planner_reply: false\n"
 )
+
+
+def pre_1064_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse decision 1064: the ``correction.editor_text`` block at its earlier-text values.
+
+    With the decision-1065/1066 keys, which leave with the 1048 block, the newest change of the
+    8 GB base chain: reverse both before every older reversal. The two byte ranges do not overlap;
+    this one is applied first.
+    """
+
+    return _replace_overlay_bytes(
+        data,
+        b"  # Decision 1064: the text sent to an editor. form: checklist (the plan's rows) or "
+        b"direct (the\n"
+        b"  # user's own sentence first, for an edit job one call performs whole; needs the key "
+        b"below and\n"
+        b"  # a route with a direct form). exclude_changed_from_keep: true leaves what the edit "
+        b"changes,\n"
+        b"  # and repeated lines, out of the keep list. Committed values are the earlier text.\n"
+        b"  editor_text:\n"
+        b"    form: checklist\n"
+        b"    exclude_changed_from_keep: false\n",
+        b"",
+    )
 
 
 def pre_1048_base_profile_bytes(data: bytes) -> bytes:
     """Reverse decision 1048 (T1): the off ``correction.planning_dispatch`` block, byte for byte.
 
-    The newest change of the 8 GB base chain: reverse it before every older reversal.
+    The block also holds the keys of decisions 1052, 1065 and 1066. Reverse it right after
+    ``pre_1064_base_profile_bytes``, before every older reversal.
     """
 
     return _replace_overlay_bytes(

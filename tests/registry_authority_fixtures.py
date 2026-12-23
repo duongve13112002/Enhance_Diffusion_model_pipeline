@@ -115,6 +115,8 @@ def review_bundle(plan: ReviewedPlanReplay, context=None):
             "status": "complete",
             "coverage_verdict": "trusted",
             "model_coverage_complete": True,
+            # As in production, the ledger and the plan of an edit job carry the same marker.
+            **({} if plan.plan.edit_job is None else {"edit_job": plan.plan.edit_job}),
             "requirements": [
                 {
                     "id": item.id,

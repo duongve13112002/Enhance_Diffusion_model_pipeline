@@ -53,7 +53,7 @@ MAX_TRANSPORT_PROMPT = 65_536
 # Optional request fields set only by a served transport (R2 WP12-A2) or by a bound edit rewrite
 # (R3-MERGED-VLM M3b). They are omitted from serialization while unset, so every existing
 # request dump and hash is unchanged.
-_TRANSPORT_FIELDS = ("strength", "transport_prompt", "rewritten_intent")
+_TRANSPORT_FIELDS = ("strength", "transport_prompt", "rewritten_intent", "user_sentence")
 
 # Artifact-bound template text of the additive rewrite section (hashed into the compiled prompt's
 # template digest). The keep lines are decision 409: a pose or layout permission that is false
@@ -697,6 +697,18 @@ def editor_rewrite_lines(request: EditRequest) -> list[str]:
     )
 
 
+def verbatim_text_is_sendable(value: str) -> bool:
+    """Whether text can be sent byte for byte: visible content and no NUL (never repaired)."""
+
+    return bool(value.strip()) and "\x00" not in value
+
+
+def request_user_sentence(request: EditRequest) -> str | None:
+    """The sentence a direct prompt form opens with; a text-only request view may lack it."""
+
+    return getattr(request, "user_sentence", None)
+
+
 class EditRequest(EditorContractModel):
     """One validated, capability-bound edit request with ordered image roles."""
 
@@ -736,12 +748,16 @@ class EditRequest(EditorContractModel):
     # R3-MERGED-VLM M3b: the bound edit rewrite, set only on a route attempt's first full-plan
     # pass; ``None`` leaves every compiled byte and request digest as before.
     rewritten_intent: RewrittenIntent | None = None
+    # EDITTEXT (decision 1064): the user's own edit sentence, byte for byte. When set, a direct
+    # prompt form sends it first instead of the checklist; the pipeline refuses one whose hash
+    # differs from the reviewed plan's ``prompt_sha256``. ``None`` leaves every digest as before.
+    user_sentence: str | None = Field(default=None, min_length=1, max_length=MAX_TRANSPORT_PROMPT)
 
-    @field_validator("transport_prompt")
+    @field_validator("transport_prompt", "user_sentence")
     @classmethod
-    def transport_prompt_is_not_blank(cls, value: str | None) -> str | None:
-        if value is not None and (not value.strip() or "\x00" in value):
-            raise ValueError("transport prompt must be non-blank text")
+    def verbatim_text_is_not_blank(cls, value: str | None) -> str | None:
+        if value is not None and not verbatim_text_is_sendable(value):
+            raise ValueError("a verbatim prompt must be non-blank text")
         return value
 
     @model_serializer(mode="wrap")
@@ -757,6 +773,10 @@ class EditRequest(EditorContractModel):
     def validate_bindings_and_capabilities(self) -> Self:
         if self.source.descriptor.role is not ImageRole.SOURCE:
             raise ValueError("source requires source-role image bytes")
+        if self.user_sentence is not None and (
+            self.transport_prompt is not None or self.rewritten_intent is not None
+        ):
+            raise ValueError("a request states the edit once: sentence, rewrite or transport")
         self._require_unique_namespaces()
         self._validate_assignments()
         issues = editor_support_issues(self)

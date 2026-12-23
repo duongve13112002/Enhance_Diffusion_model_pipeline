@@ -15,7 +15,11 @@ from test_support_assembly import _capabilities
 import image_correction.correction_production as production_module
 import image_correction.managed_service_server as managed_server_module
 from image_correction.candidate_coordinator import CandidateRouteCallbacks
-from image_correction.config import MarkInventorySettings, SourceMarkSettings
+from image_correction.config import (
+    CorrectionEditorTextSettings,
+    MarkInventorySettings,
+    SourceMarkSettings,
+)
 from image_correction.correction_gate import PromptPreflightEvidence
 from image_correction.correction_production import (
     EDITOR_BACKEND_ADAPTER_MISSING,
@@ -115,6 +119,9 @@ def _patch_compile(monkeypatch: pytest.MonkeyPatch, function: object) -> None:
 SOURCE_MARKS_OFF = SourceMarkSettings(
     mode="off", mark_inventory=MarkInventorySettings(enabled=False)
 )
+
+# Decision 1064: the committed editor text values (test-only literal).
+EDITOR_TEXT_OFF = CorrectionEditorTextSettings(form="checklist", exclude_changed_from_keep=False)
 
 
 class Closeable:
@@ -453,6 +460,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
                 service=service,
                 region_replan_max_attempts=2,
                 source_marks=SOURCE_MARKS_OFF,
+                editor_text=EDITOR_TEXT_OFF,
                 candidate_policy=SimpleNamespace(
                     ordered_service_ids=("sdxl",), route_chain=("sdxl",)
                 ),
@@ -540,7 +548,10 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     monkeypatch.setattr(
         production_module,
         "CandidateCoordinator",
-        lambda **kwargs: candidates if kwargs["store"] is store else None,
+        # The coordinator reloads stored authorizations, so it gets the same store and profile.
+        lambda **kwargs: (
+            candidates if kwargs["store"] is store and kwargs["resolved"] is resolved else None
+        ),
     )
     monkeypatch.setattr(
         production_module,
@@ -1096,7 +1107,7 @@ def test_qwen_budget_measures_a_reference_free_plan_without_reference_evidence()
     route = _budget_route(_qwen_double(lambda _prompt, **kwargs: checked.append(kwargs)))
     # Registration and import pass the support request; without references it may carry
     # no evidence, which must not be read as a budget refusal.
-    support_request = SimpleNamespace(evidence=None, max_image_pixels=1)
+    support_request = SimpleNamespace(evidence=None, max_image_pixels=1, editor_text=None)
     fits = _fits(plan, ImageSize(width=256, height=256), route, None, support_request)
     assert fits is True
     assert [item["condition_sizes"] for item in checked] == [((256, 256),)]
@@ -1176,6 +1187,7 @@ def _pre_review_budget_check(
                 review=SimpleNamespace(automatic_add=None),
                 region_replan_max_attempts=1,
                 source_marks=SOURCE_MARKS_OFF,
+                editor_text=EDITOR_TEXT_OFF,
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=False, gateway_actor_id=None
                 ),
@@ -1377,7 +1389,7 @@ def test_compiler_refusal_surfaces_before_review_and_authorization(
         job_id="job-1",
         service_id="selected",
         capability_id="capability-1",
-        support_request=SimpleNamespace(reviewed_plan=SimpleNamespace(plan=plan)),
+        support_request=SimpleNamespace(reviewed_plan=SimpleNamespace(plan=plan), editor_text=None),
     )
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
@@ -1668,6 +1680,7 @@ def test_check_a_budget_routes_propagate_resolved_glossary(
                 evidence=None,
                 max_image_pixels=1,
                 reviewed_plan=SimpleNamespace(plan=plan),
+                editor_text=None,
             ),
         )
         resolved = SimpleNamespace(

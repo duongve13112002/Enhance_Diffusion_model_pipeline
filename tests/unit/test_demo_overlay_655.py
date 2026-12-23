@@ -44,6 +44,7 @@ from tests.support.profile_identity_history import (
     pre_1007_1008_base_profile_bytes,
     pre_1011_base_profile_bytes,
     pre_1048_base_profile_bytes,
+    pre_1064_base_profile_bytes,
     pre_aud009_base_profile_bytes,
     pre_b1fix_base_profile_bytes,
     pre_b1reader_base_profile_bytes,
@@ -140,9 +141,11 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
                                 pre_n7gen1_base_profile_bytes(
                                     # fix1007b and edf1008 are newer still: reversed before n7gen1.
                                     pre_1007_1008_base_profile_bytes(
-                                        # Decision 1011 (T3), then 1048 (T1), the newest.
+                                        # 1011 (T3), then 1048 (T1) with 1065/1066, and 1064.
                                         pre_1011_base_profile_bytes(
-                                            pre_1048_base_profile_bytes(path.read_bytes())
+                                            pre_1048_base_profile_bytes(
+                                                pre_1064_base_profile_bytes(path.read_bytes())
+                                            )
                                         )
                                     )
                                 )

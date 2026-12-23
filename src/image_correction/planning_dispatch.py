@@ -17,6 +17,12 @@ from the profile, so they never count: its scope is the generation request's own
 bound by the request digest, or, behind ``implied_whole_image_scope``, a scope recorded as
 ``implied``. The user's reference images travel as uploaded, and a few more closed stops qualify.
 
+Three further keys extend path B (decisions 1065, 1066), each named in the record it admitted:
+``after_unobserved_target`` (the audit could not observe a required row), ``carry_unsent_inputs``
+(the request holds an enhanced prompt or user selections, which are recorded and never sent) and
+``after_unusable_planner_reply`` (a generation-API edit whose planner replied, but unusably; a
+planner that did not answer keeps its own stop).
+
 This module holds only pure decisions and records. Every predicate is a function of typed facts
 and closed reason codes and returns exactly one closed code: the admitted dispatch reason or the
 first refusal. The invariant is fail closed: an editor call may happen only when the predicate
@@ -123,6 +129,39 @@ GENERATION_DISPATCH_KEYS: Final[frozenset[str]] = frozenset(
         KEY_AFTER_UNPLANNED_VIOLATION,
     }
 )
+# Decisions 1065 and 1066: the keys that extend path B. The first two serve a correction-API job
+# as well as a generation leg; the third serves a generation leg only.
+ExtensionDispatchKey = Literal[
+    "correction.planning_dispatch.after_unobserved_target",
+    "correction.planning_dispatch.carry_unsent_inputs",
+    "correction.planning_dispatch.after_unusable_planner_reply",
+]
+KEY_AFTER_UNOBSERVED_TARGET: Final[ExtensionDispatchKey] = (
+    "correction.planning_dispatch.after_unobserved_target"
+)
+KEY_CARRY_UNSENT_INPUTS: Final[ExtensionDispatchKey] = (
+    "correction.planning_dispatch.carry_unsent_inputs"
+)
+KEY_AFTER_UNUSABLE_PLANNER_REPLY: Final[ExtensionDispatchKey] = (
+    "correction.planning_dispatch.after_unusable_planner_reply"
+)
+EXTENSION_DISPATCH_KEYS: Final[frozenset[str]] = frozenset(
+    {KEY_AFTER_UNOBSERVED_TARGET, KEY_CARRY_UNSENT_INPUTS, KEY_AFTER_UNUSABLE_PLANNER_REPLY}
+)
+
+
+def enabled_extension_keys(settings: CorrectionPlanningDispatchSettings) -> frozenset[str]:
+    """The enabled path B extension keys of a profile, named as a dispatch record names them."""
+
+    return frozenset(
+        key
+        for key, enabled in (
+            (KEY_AFTER_UNOBSERVED_TARGET, settings.after_unobserved_target),
+            (KEY_CARRY_UNSENT_INPUTS, settings.carry_unsent_inputs),
+            (KEY_AFTER_UNUSABLE_PLANNER_REPLY, settings.after_unusable_planner_reply),
+        )
+        if enabled
+    )
 
 
 def enabled_generation_keys(settings: CorrectionPlanningDispatchSettings) -> frozenset[str]:
@@ -159,6 +198,16 @@ IN_PROCESS_JOB_SUFFIX: Final = "-correction"
 GENERATION_JOB_METADATA_KEY: Final = "generation_job_id"
 GENERATION_EDIT_SCOPE_KEY: Final = "generation_edit_scope"
 EDIT_SCOPE_WHOLE_IMAGE: Final = "whole_image"
+# Protocol-bound (decision 1066): digest-bound metadata of a generation leg whose planner reply was
+# unusable, so its ledger is empty and names no edit job.
+GENERATION_PLANNER_STOP_KEY: Final = "generation_planner_stop"
+PLANNER_STOP_UNUSABLE_REPLY: Final = "planner_reply_unusable"
+# Protocol-bound names of the request inputs a plan-less edit may carry but never sends. An
+# enhanced prompt is never authoritative beside the user's own text, and ``user_selections`` is
+# free JSON whose only reader is the audit prompt, so neither has a safe meaning without a plan.
+UnsentInput = Literal["enhanced_prompt", "user_selections"]
+INPUT_ENHANCED_PROMPT: Final[UnsentInput] = "enhanced_prompt"
+INPUT_USER_SELECTIONS: Final[UnsentInput] = "user_selections"
 # Protocol-bound first-stop stages: whether the job stopped before the audit call was made, or at
 # or after it (set structurally by the correction gate, never derived from a code).
 FirstStopStage = Literal["planner_stage", "audit_stage"]
@@ -179,10 +228,13 @@ UNPLANNED_TRIGGERS: Final[frozenset[str]] = frozenset(
         "audit_plan_invalid",
     }
 )
-# Decision 1052, generation leg only: stops where the audit or the placement step could not locate
-# or decide something. Permission refusals, conflicts between requirements, an ambiguous request
-# and an ambiguous reference role are deliberately absent: they keep stopping, as does any code
-# not listed here.
+# Decision 1065: the audit could not observe a required row. A trigger only behind its own key, for
+# either kind of path B job, with details from ``_UNOBSERVED_STOP_DETAILS`` alone.
+TRIGGER_TARGET_UNOBSERVED: Final = "observation_unresolved"
+# Decision 1052, generation leg (and the details of ``TRIGGER_TARGET_UNOBSERVED``): stops where
+# the audit or the placement step could not locate or decide something. Permission refusals,
+# conflicts between requirements, an ambiguous request and an ambiguous reference role are
+# deliberately absent: they keep stopping, as does any code not listed here.
 TRIGGER_PRIOR_LEDGER_UNTRUSTED: Final = "prior_ledger_untrusted"
 TRIGGER_PLACEMENT_REFUSED: Final = "placement_not_permitted"
 GENERATION_STOP_DETAILS: Final[frozenset[str]] = frozenset(
@@ -201,6 +253,13 @@ GENERATION_STOP_DETAILS: Final[frozenset[str]] = frozenset(
         "selector_target_unresolved",
     }
 )
+# Decision 1065: the reconciliation also reports a row read as satisfied although a row it depends
+# on is not. That is usually the unseen row, but it can be a violated row unrelated to it. Accepted
+# as a detail of this trigger alone, because the trigger comes first: a required row really was
+# unseen. With the conflict code first, the stop stands.
+_UNOBSERVED_STOP_DETAILS: Final[frozenset[str]] = GENERATION_STOP_DETAILS | {
+    "observation_dependency_conflict"
+}
 _GENERATION_TRIGGERS: Final[frozenset[str]] = frozenset(
     {
         TRIGGER_PRIOR_LEDGER_UNTRUSTED,
@@ -271,7 +330,8 @@ REFUSED_PROMPT_UNFIT: Final = "planning_dispatch_prompt_unfit"
 REFUSED_GENERATION_LEG: Final = "planning_dispatch_generation_leg"
 REFUSED_RECORD_INVALID: Final = "planning_dispatch_record_invalid"
 # Decision 1052: a user reference the route cannot send exactly as uploaded (too many, too large,
-# or it would have to be resized) stops the job; none is dropped or changed.
+# or it would have to be resized) stops the job; none is dropped or changed. So does a source or
+# an encoded mask that puts the request over the client's image limits.
 REFUSED_REFERENCES_UNFIT: Final = "planning_dispatch_references_unfit"
 # Decision 1060: the prompt of a job not typed ``edit-v1`` describes a picture, not an edit.
 REFUSED_NOT_EDIT_JOB: Final = "planning_dispatch_not_edit_job"
@@ -474,9 +534,19 @@ class UnplannedFacts:
     generation_scope_requested: bool = False
     generation_scope_implied: bool = False
     # The user's reference images of a proven generation leg, and whether the route sends every
-    # one of them as uploaded.
+    # one of them as uploaded, with the source and the encoded mask, inside its image limits. A
+    # job without references needs the same proof for its source and mask.
     user_reference_count: int = 0
     user_references_fit: bool = False
+    # Decisions 1065 and 1066. Safety-bound: absent, each one refuses. The three ``*_enabled``
+    # facts are the profile's keys.
+    unobserved_enabled: bool = False
+    unsent_inputs_enabled: bool = False
+    # ``carries_references`` is true only because of an enhanced prompt or user selections.
+    only_unsent_inputs: bool = False
+    unusable_reply_enabled: bool = False
+    # The stored request of a proven leg says its planner reply was unusable.
+    unusable_reply_stop: bool = False
 
 
 def is_generation_leg(job_id: str, metadata: Mapping[str, object]) -> bool:
@@ -506,6 +576,40 @@ def generation_scope(job_id: str, metadata: Mapping[str, object]) -> GenerationS
         return SCOPE_IMPLIED
     return (
         SCOPE_GLOBAL_EDIT if metadata[GENERATION_EDIT_SCOPE_KEY] == EDIT_SCOPE_WHOLE_IMAGE else None
+    )
+
+
+def generation_planner_stop(job_id: str, metadata: Mapping[str, object]) -> str | None:
+    """The planner stop a proven generation leg declares, else ``None``; ``ValueError`` for a
+    value this build does not know (the job then keeps its stop)."""
+
+    if GENERATION_PLANNER_STOP_KEY not in metadata or not is_generation_leg(job_id, metadata):
+        return None
+    if metadata[GENERATION_PLANNER_STOP_KEY] != PLANNER_STOP_UNUSABLE_REPLY:
+        raise ValueError("generation planner stop is unknown")
+    return PLANNER_STOP_UNUSABLE_REPLY
+
+
+def unsent_request_inputs(
+    enhanced_prompt: str | None, user_selections: Mapping[str, object]
+) -> tuple[UnsentInput, ...]:
+    """The inputs of a request that a plan-less edit records and never sends, in fixed order."""
+
+    return (
+        *((INPUT_ENHANCED_PROMPT,) if enhanced_prompt is not None else ()),
+        *((INPUT_USER_SELECTIONS,) if user_selections else ()),
+    )
+
+
+def _extension_keys(
+    trigger: str, unsent_inputs: tuple[UnsentInput, ...], *, unusable_reply: bool
+) -> tuple[ExtensionDispatchKey, ...]:
+    """Exactly the extension keys that admit this dispatch, in one fixed order."""
+
+    return (
+        *((KEY_AFTER_UNOBSERVED_TARGET,) if trigger == TRIGGER_TARGET_UNOBSERVED else ()),
+        *((KEY_CARRY_UNSENT_INPUTS,) if unsent_inputs else ()),
+        *((KEY_AFTER_UNUSABLE_PLANNER_REPLY,) if unusable_reply else ()),
     )
 
 
@@ -667,6 +771,7 @@ def unplanned_trigger(
     open_questions_without_edits: bool,
     generation_stops: bool = False,
     violation_stop: bool = False,
+    unobserved_stop: bool = False,
 ) -> str | None:
     """The path B trigger of a stop, else ``None`` (fail closed).
 
@@ -679,6 +784,8 @@ def unplanned_trigger(
     ``generation_stops`` (a proven generation leg with its key on) also takes an untrusted prior
     ledger, open questions whose details are all in ``GENERATION_STOP_DETAILS``, and a placement
     refusal with exactly one such detail; ``violation_stop`` adds the unplanned violation.
+    ``unobserved_stop`` (its key on, any path B job) takes a row the audit could not observe when
+    every other code is in ``_UNOBSERVED_STOP_DETAILS``, so a conflict in the request still refuses.
     """
 
     if (
@@ -687,6 +794,7 @@ def unplanned_trigger(
         or type(open_questions_without_edits) is not bool
         or type(generation_stops) is not bool
         or type(violation_stop) is not bool
+        or type(unobserved_stop) is not bool
     ):
         return None
     if not all(type(code) is str and REASON_TOKEN.fullmatch(code) for code in reason_codes):
@@ -696,6 +804,8 @@ def unplanned_trigger(
     trigger: str = reason_codes[0]
     details: tuple[str, ...] = reason_codes[1:]
     listed = generation_stops and set(details) <= GENERATION_STOP_DETAILS
+    if trigger == TRIGGER_TARGET_UNOBSERVED:
+        return trigger if unobserved_stop and set(details) <= _UNOBSERVED_STOP_DETAILS else None
     if trigger == PLAN_OPEN_QUESTIONS_REASON:
         return trigger if (listed if details else open_questions_without_edits) else None
     if trigger == TRIGGER_PLACEMENT_REFUSED:
@@ -764,8 +874,15 @@ def admit_unplanned(facts: UnplannedFacts) -> DispatchDecision:
             open_questions_without_edits=facts.open_questions_without_edits,
             generation_stops=leg,
             violation_stop=facts.violation_enabled,
+            unobserved_stop=facts.unobserved_enabled,
         )
         is None
+    ):
+        return DispatchDecision(REFUSED_TRIGGER)
+    if facts.unusable_reply_stop and not (
+        leg
+        and facts.unusable_reply_enabled
+        and facts.reason_codes == (TRIGGER_PRIOR_LEDGER_UNTRUSTED,)
     ):
         return DispatchDecision(REFUSED_TRIGGER)
     if not facts.request_readable:
@@ -776,7 +893,10 @@ def admit_unplanned(facts: UnplannedFacts) -> DispatchDecision:
         return DispatchDecision(REFUSED_NOT_EDIT_JOB)
     if not facts.semantic_preservation:
         return DispatchDecision(REFUSED_NOT_SEMANTIC)
-    if facts.carries_references or (facts.user_reference_count > 0 and not leg):
+    unsent_only = facts.unsent_inputs_enabled and facts.only_unsent_inputs
+    if (facts.carries_references and not unsent_only) or (
+        facts.user_reference_count > 0 and not leg
+    ):
         return DispatchDecision(REFUSED_REFERENCES_NEED_PLAN)
     if facts.placement_job:
         return DispatchDecision(REFUSED_PLACEMENT)
@@ -818,7 +938,7 @@ def admit_unplanned(facts: UnplannedFacts) -> DispatchDecision:
         return DispatchDecision(REFUSED_CLOUD_NOT_ALLOWED)
     if facts.route_cloud_boundary and facts.cloud_editor_calls_remaining < MAX_EDITOR_DISPATCHES:
         return DispatchDecision(REFUSED_CLOUD_BUDGET)
-    if facts.user_reference_count > 0 and not facts.user_references_fit:
+    if not facts.user_references_fit:
         return DispatchDecision(REFUSED_REFERENCES_UNFIT)
     if not facts.prompt_fits:
         return DispatchDecision(REFUSED_PROMPT_UNFIT)
@@ -908,13 +1028,29 @@ class UnplannedEditDispatch(_RecordModel):
     references: tuple[UnplannedReference, ...] = Field(
         default=(), exclude_if=lambda value: not value
     )
+    # Decisions 1065 and 1066: the extension keys that admitted it, and the request inputs that
+    # were not sent. Omitted when empty, like the two fields above.
+    extension_keys: tuple[ExtensionDispatchKey, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    unsent_inputs: tuple[UnsentInput, ...] = Field(default=(), exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def validate_binding(self) -> Self:
         generation = bool(self.generation_keys)
+        unusable_reply = KEY_AFTER_UNUSABLE_PLANNER_REPLY in self.extension_keys
+        if self.extension_keys != _extension_keys(
+            self.trigger, self.unsent_inputs, unusable_reply=unusable_reply
+        ) or (
+            unusable_reply and not (generation and self.trigger == TRIGGER_PRIOR_LEDGER_UNTRUSTED)
+        ):
+            raise ValueError("an unplanned dispatch names exactly the extension keys it needs")
+        if len(set(self.unsent_inputs)) != len(self.unsent_inputs):
+            raise ValueError("an unplanned dispatch names each unsent input once")
         if not (
             self.trigger in UNPLANNED_TRIGGERS
             or self.trigger == PLAN_OPEN_QUESTIONS_REASON
+            or self.trigger == TRIGGER_TARGET_UNOBSERVED
             or (generation and self.trigger in _GENERATION_TRIGGERS)
         ):
             raise ValueError("unplanned dispatch trigger is not allowlisted")
@@ -996,6 +1132,10 @@ class PlanningDispatchEvidence(_RecordModel):
     generation_keys: tuple[GenerationDispatchKey, ...] = Field(
         default=(), exclude_if=lambda value: not value
     )
+    # Decisions 1065 and 1066: the extension keys of a path B dispatch; omitted when none.
+    extension_keys: tuple[ExtensionDispatchKey, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def validate_path(self) -> Self:
@@ -1022,6 +1162,7 @@ class PlanningDispatchEvidence(_RecordModel):
                 or self.capability_id is not None
                 or self.change_kind_checked is not None
                 or self.generation_keys
+                or self.extension_keys
             ):
                 raise ValueError("an open-question dispatch record is inconsistent")
             return self
@@ -1037,6 +1178,7 @@ class PlanningDispatchEvidence(_RecordModel):
                 ),
                 generation_stops=bool(self.generation_keys),
                 violation_stop=KEY_AFTER_UNPLANNED_VIOLATION in self.generation_keys,
+                unobserved_stop=KEY_AFTER_UNOBSERVED_TARGET in self.extension_keys,
             )
             is None
             or self.ledger_sha256 is not None
@@ -1082,6 +1224,7 @@ class UnplannedDispatchRecord(_RecordModel):
             or evidence.route_id != descriptor.route_id
             or evidence.capability_id != descriptor.capability_id
             or evidence.generation_keys != descriptor.generation_keys
+            or evidence.extension_keys != descriptor.extension_keys
             # Written before the send, so it can never claim one.
             or evidence.editor_logical_calls != 0
         ):
@@ -1117,6 +1260,7 @@ def unplanned_record(
             transport_attempts=0,
             change_kind_checked=False,
             generation_keys=descriptor.generation_keys,
+            extension_keys=descriptor.extension_keys,
         ),
         descriptor=descriptor,
     )
@@ -1149,11 +1293,14 @@ def unplanned_descriptor(
     capability_id: str,
     leg_scope: GenerationScope | None = None,
     references: tuple[UnplannedReference, ...] = (),
+    unsent_inputs: tuple[UnsentInput, ...] = (),
+    planner_stop: str | None = None,
 ) -> UnplannedEditDispatch:
     """The descriptor of the stored inputs in hand; ``ValueError`` without exactly one scope.
 
     ``leg_scope`` (``generation_scope``) marks a generation leg: it replaces ``global_grant``,
-    which on that leg is the profile's and is not read.
+    which on that leg is the profile's and is not read. ``unsent_inputs`` and ``planner_stop``
+    come from the stored request; the keys that admit them are named in the descriptor.
     """
 
     granted = global_grant if leg_scope is None else True
@@ -1174,6 +1321,10 @@ def unplanned_descriptor(
         capability_id=capability_id,
         generation_keys=() if leg_scope is None else _generation_keys(scope, trigger),
         references=references,
+        extension_keys=_extension_keys(
+            trigger, unsent_inputs, unusable_reply=planner_stop is not None
+        ),
+        unsent_inputs=unsent_inputs,
     )
 
 
@@ -1190,6 +1341,8 @@ def unplanned_record_matches(
     capability_id: str,
     leg_scope: GenerationScope | None = None,
     references: tuple[UnplannedReference, ...] = (),
+    unsent_inputs: tuple[UnsentInput, ...] = (),
+    planner_stop: str | None = None,
 ) -> bool:
     """Whether the record is exactly the one these stored inputs produce (fail closed).
 
@@ -1211,6 +1364,8 @@ def unplanned_record_matches(
             capability_id=capability_id,
             leg_scope=leg_scope,
             references=references,
+            unsent_inputs=unsent_inputs,
+            planner_stop=planner_stop,
         )
     except ValueError:
         return False
@@ -1220,7 +1375,12 @@ def unplanned_record_matches(
 def record_keys_enabled(record: UnplannedDispatchRecord, enabled: frozenset[str]) -> bool:
     """Whether every key that admitted this record is still on in the running profile."""
 
-    return {record.evidence.config_key, *record.descriptor.generation_keys} <= enabled
+    descriptor = record.descriptor
+    return {
+        record.evidence.config_key,
+        *descriptor.generation_keys,
+        *descriptor.extension_keys,
+    } <= enabled
 
 
 # Protocol-bound binding ids and region text of a plan-less request: the one requirement, region

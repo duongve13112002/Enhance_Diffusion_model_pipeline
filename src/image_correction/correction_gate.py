@@ -83,6 +83,7 @@ from image_correction.config import (
 from image_correction.contracts import (
     PLANNER_ATTEMPT_PROTOCOL_LIMIT,
     CorrectionRequest,
+    CorrectionRequestV06,
     ExtraVlmCallsUnresolvedError,
     RegistryId,
     Sha256Digest,
@@ -163,6 +164,7 @@ from image_correction.planning_dispatch import (
     PlanningFirstStop,
     admit_open_questions,
     derive_open_question_plan,
+    generation_planner_stop,
     open_questions_need_unplanned,
 )
 from image_correction.prompt_budget import PromptBudgetFinding, PromptCounterSetupError
@@ -751,7 +753,7 @@ class CorrectionGateInvocation:
         if not isinstance(self.planning, RequirementPlanningInvocation):
             raise TypeError("gate planning invocation is invalid")
         if self.prior is not None and (
-            self.request.edit_job != self.prior.ledger.edit_job
+            not prior_edit_intent_matches(self.request, self.prior.ledger)
             or self.planning.edit_instruction is not self.request.edit_instruction
         ):
             raise ValueError("gate prior edit intent does not match")
@@ -2469,6 +2471,32 @@ def _prior_receipt_covers_targets(
         if not covered_by_gen_abstention:
             return False
     return True
+
+
+def prior_edit_intent_matches(
+    request: CorrectionRequest | CorrectionRequestV06, ledger: RequirementLedger
+) -> bool:
+    """The prior ledger is of the request's own kind (an edit, or a picture prompt).
+
+    The in-process submission and the gate both apply this one rule.
+
+    Decision 1066: a generation-API edit whose planner gave no usable plan declares that in its
+    digest-bound metadata and brings the empty ledger, which names no edit job. Only a ledger
+    with no requirement that is not trusted passes that way, so it always ends
+    ``prior_ledger_untrusted`` before anything reads it.
+    """
+
+    if generation_planner_stop(request.request_id, request.upstream_metadata or {}) is None:
+        return request.edit_job == ledger.edit_job
+    return (
+        request.edit_job is not None
+        and ledger.edit_job is None
+        and not ledger.requirements
+        and (
+            ledger.status is not LedgerStatus.COMPLETE
+            or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+        )
+    )
 
 
 def _prior_ledger_matches_request(ledger: RequirementLedger, request: CorrectionRequest) -> bool:

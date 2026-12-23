@@ -61,6 +61,7 @@ from image_correction.generation_pipeline import (
     CorrectionOutcome,
     StageFailureError,
 )
+from image_correction.generation_planning import is_trusted_generation_ledger
 from image_correction.generation_references import frozen_bundle_withheld, frozen_member_bindings
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
@@ -75,7 +76,9 @@ from image_correction.planning_dispatch import (
     EDIT_SCOPE_WHOLE_IMAGE,
     GENERATION_EDIT_SCOPE_KEY,
     GENERATION_JOB_METADATA_KEY,
+    GENERATION_PLANNER_STOP_KEY,
     IN_PROCESS_JOB_SUFFIX,
+    PLANNER_STOP_UNUSABLE_REPLY,
 )
 from image_correction.reference_dispatch import (
     EDIT_REFERENCE_PLAN_SHA256,
@@ -233,10 +236,23 @@ class InProcessGenerationCorrector:
     ) -> tuple[CorrectionJobSubmissionEnvelope, PriorGenerationMaterial]:
         if hashlib.sha256(handoff.candidate_bytes).hexdigest() != handoff.candidate_sha256:
             raise GenerationCorrectionError("source_byte_hash_mismatch")
-        if (
-            type(handoff.edit_instruction) is not bool
-            or (handoff.ledger.edit_job is not None) != handoff.edit_instruction
-        ):
+        # Decision 1066: a planner that gave no usable plan leaves an empty ledger that names no
+        # edit job. Only the handoff's own label admits one, and never one that holds a plan.
+        planner_stop = handoff.planner_stop
+        if planner_stop is not None:
+            bound = (
+                planner_stop == PLANNER_STOP_UNUSABLE_REPLY
+                and handoff.edit_instruction is True
+                and handoff.ledger.edit_job is None
+                and not handoff.ledger.requirements
+                and not is_trusted_generation_ledger(handoff.ledger)
+            )
+        else:
+            bound = (
+                type(handoff.edit_instruction) is bool
+                and (handoff.ledger.edit_job is not None) == handoff.edit_instruction
+            )
+        if not bound:
             raise GenerationCorrectionError("edit_instruction_binding_mismatch")
         settings = self._settings
         bundle = handoff.bundle
@@ -258,6 +274,9 @@ class InProcessGenerationCorrector:
             if handoff.edit_scope != EDIT_SCOPE_WHOLE_IMAGE or not handoff.edit_instruction:
                 raise GenerationCorrectionError("edit_scope_binding_mismatch")
             metadata[GENERATION_EDIT_SCOPE_KEY] = handoff.edit_scope
+        if planner_stop is not None:
+            # Bound by the request digest: path B then needs ``after_unusable_planner_reply``.
+            metadata[GENERATION_PLANNER_STOP_KEY] = planner_stop
         plan = handoff.edit_reference_plan
         if plan is not None:
             if (

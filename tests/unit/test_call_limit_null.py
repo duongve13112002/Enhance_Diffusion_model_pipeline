@@ -1462,6 +1462,11 @@ def restore_pinned_stack_payload(
     record_property: Callable[[str, str], None],
 ) -> dict[str, Any]:
     """Project an ordered stack dump onto the input pinned by the decision-638 witness."""
+    # Decision 1064 added the required ``correction.editor_text`` block at its earlier-text values.
+    assert payload["correction"].pop("editor_text") == {
+        "form": "checklist",
+        "exclude_changed_from_keep": False,
+    }
     # Decision 1048 added the required ``correction.planning_dispatch`` block after these pins
     # were frozen; every committed stack declares it off (value checked; the runtime identity
     # payload omits it while off too).
@@ -1473,6 +1478,10 @@ def restore_pinned_stack_payload(
         "implied_whole_image_scope": False,
         "after_unplanned_violation": False,
         "deliver_unplanned_edit": False,
+        # Decisions 1065 and 1066 added these three, also off.
+        "after_unobserved_target": False,
+        "carry_unsent_inputs": False,
+        "after_unusable_planner_reply": False,
     }
     # fix1007b added the required ``correction.declared_kind_keys`` table to this full dump.
     restore_pre_1007_declared_kind_keys(payload)

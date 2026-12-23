@@ -8932,6 +8932,13 @@
   {"file": "tests/unit/test_stale_evidence_638.py", "name": "ENTRY_KEYS", "class": "test-only", "entries": 8, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-16.md:71."},
   {"file": "tests/unit/test_store_instance.py", "name": "STATEFUL_PROFILES", "class": "test-only", "entries": 8, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-16.md:72."},
   {"file": "tests/unit/test_store_transfer_reader_off.py", "name": "FAMILIES", "class": "test-only", "entries": 3, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-16.md:73."},
+  {"file": "tests/unit/test_correction_production.py", "name": "EDITOR_TEXT_OFF", "class": "test-only", "entries": 1, "reason": "The committed correction.editor_text values given to labelled support doubles."},
+  {"file": "tests/unit/test_qwen_prompt_preflight.py", "name": "EDITOR_TEXT_OFF", "class": "test-only", "entries": 1, "reason": "The committed correction.editor_text values given to labelled support doubles."},
+  {"file": "tests/unit/test_editor_text_config.py", "name": "TODAY", "class": "test-only", "entries": 2, "reason": "The committed correction.editor_text block every profile is compared with."},
+  {"file": "tests/unit/test_editor_text_checklist.py", "name": "RECOLOUR", "class": "test-only", "entries": 9, "reason": "Hand-built edit prompts in three languages for the real assembler; no source code reads them."},
+  {"file": "tests/unit/test_editor_text_checklist.py", "name": "NFC_NAME", "class": "test-only", "entries": 1, "reason": "One requirement text whose NFC and NFD spellings must count as the same row."},
+  {"file": "tests/unit/test_editor_text_checklist.py", "name": "TEXTS", "class": "test-only", "entries": 6, "reason": "The small text pool of the Hypothesis plan strategy; repeats are the point."},
+  {"file": "tests/unit/test_editor_text_direct.py", "name": "SENTENCES", "class": "test-only", "entries": 1, "reason": "User sentences that must reach the editor byte for byte in any language."},
   {"file": "tests/unit/test_support_assembly.py", "name": "CONFIG_SHA", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-16.md:74."},
   {"file": "tests/unit/test_support_assembly.py", "name": "PROMPT", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-16.md:75."},
   {"file": "tests/unit/test_support_deadline_completion.py", "name": "KINDS", "class": "test-only", "entries": 5, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-16.md:76."},
@@ -9961,7 +9968,8 @@
   {"file": "tests/unit/test_generation_edit_scope.py", "name": "WHOLE", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_planning_dispatch_generation_leg.py", "name": "GROUPS", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_planning_dispatch_generation_rules.py", "name": "REFERENCE_ROWS", "class": "test-only", "entries": 3, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
-  {"file": "tests/unit/test_planning_dispatch_generation_rules.py", "name": "SHA", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."}
+  {"file": "tests/unit/test_planning_dispatch_generation_rules.py", "name": "SHA", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/test_editor_text_global_evidence.py", "name": "DIRECT", "class": "test-only", "entries": 2, "reason": "The correction.editor_text values of the direct form used by the global-evidence tests."}
  ],
  "data_files": [],
  "reasons": {

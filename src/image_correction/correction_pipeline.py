@@ -91,13 +91,16 @@ from image_correction.editor_placed_exterior import (
     judge_exterior,
 )
 from image_correction.editor_projection import (
+    EditorTextPlan,
     UnboundPreservationError,
     bound_requirement_ids,
+    direct_sentence,
     editor_preservation,
     editor_requirements,
     membership_targets,
     preservation_bindings,
     scope_preservation,
+    sentence_problem,
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay
 from image_correction.global_structure_metrics import (
@@ -273,6 +276,8 @@ class CorrectionPipelineInput(PipelineModel):
     _auto_reference_use: AutoReferenceUse | None = PrivateAttr(None)
     _reference_pass: ReferencePassExecution | None = PrivateAttr(None)
     _edit_reference_plan: EditReferencePlan | None = PrivateAttr(None)
+    # EDITTEXT: the authorization's editor text plan; the request binding is rebuilt from it.
+    _editor_text: EditorTextPlan | None = PrivateAttr(None)
     _text_shadow_source: ShadowSource | None = PrivateAttr(None)
     # Decision 840: the edit-time source-mark source (exact editor bytes and support mask) the
     # enforced gate reads; never serialized.
@@ -3108,13 +3113,31 @@ def _request_binding_problem(
         edit.id for edit in selected_edits
     }:
         return "multipass_edit_scope_invalid"
+    # EDITTEXT: only the bound prompt itself, for the whole job, may lead the editor text.
+    if sentence_problem(work._editor_text, provenance.prompt_sha256) is not None:
+        return "edit_request_user_sentence_mismatch"
+    if request.user_sentence != direct_sentence(
+        work._editor_text,
+        plan,
+        whole_plan=execution is None and not work.dropped_edit_ids,
+        sent_reference_ids=tuple(item.reference_id for item in request.references),
+    ):
+        return "edit_request_user_sentence_mismatch"
+    exclude_changed = work._editor_text is not None
     try:
         requirements, excluded = editor_requirements(
-            effective_plan, selected_edits, withheld=work.dropped_requirement_ids
+            effective_plan,
+            selected_edits,
+            withheld=work.dropped_requirement_ids,
+            exclude_changed=exclude_changed,
         )
         all_preservation, preservation_by_text = preservation_bindings(kept_edits)
         preservation = editor_preservation(
-            all_preservation, excluded, effective_plan, selected_edits
+            all_preservation,
+            excluded,
+            effective_plan,
+            selected_edits,
+            exclude_changed=exclude_changed,
         )
         if execution is not None:
             scope_preservation(preservation, execution.pending_requirement_ids)
@@ -3126,7 +3149,10 @@ def _request_binding_problem(
     if {item.requirement_id for item in request.requirements} != expected_requirements.keys():
         return "edit_request_requirement_mismatch"
     expected_preservation = {item.preservation_id: item for item in preservation}
-    legacy_preservation = all(item.bound_requirement_ids is None for item in all_preservation)
+    # The cleaned checklist refuses an unbound goal, so it never takes the legacy comparison.
+    legacy_preservation = not exclude_changed and all(
+        item.bound_requirement_ids is None for item in all_preservation
+    )
     expected_preservation_ids = (
         {item.preservation_id for item in work.preservation_goals}
         if legacy_preservation

@@ -95,6 +95,7 @@ from image_correction.correction_jobs import (
 from image_correction.correction_pipeline import SupportStatus
 from image_correction.count_reading_carrier import CountReadingApproval
 from image_correction.count_source import CountSourceRecord
+from image_correction.editor_projection import editor_text_plan
 from image_correction.evaluation_replay import (
     PlannerEvidenceSource,
     ReviewedPlanProvenance,
@@ -2040,11 +2041,38 @@ class ReviewedExecutionRegistry:
             or deep_thaw(visual.applicable_knowledge) != expected_knowledge
         ):
             raise ReviewedAuthorizationError("authorization visual binding changed")
+        self._validate_editor_text(authorization, review_binding)
         self._validate_support_evidence(authorization, review_binding)
         plan = review_binding["edit_reference_plan"]
         if plan is not None and not isinstance(plan, EditReferencePlan):
             raise ReviewedAuthorizationError("stored edit reference plan is invalid")
         return plan
+
+    def _validate_editor_text(
+        self, authorization: ReviewedExecutionAuthorization, binding: dict[str, Any]
+    ) -> None:
+        """Rebuild the editor text plan from the profile and the stored request, and compare.
+
+        A stored sentence is never trusted: a changed, added or removed one refuses here.
+        """
+
+        support = authorization.support_request
+        if not isinstance(self._resolved, ResolvedRuntimeSettings):
+            # Without the profile nothing can be rebuilt, so only the plain checklist is admitted.
+            if support.editor_text is not None:
+                raise ReviewedAuthorizationError("editor text configuration is unavailable")
+            return
+        try:
+            expected = editor_text_plan(
+                self._resolved.settings,
+                service_id=authorization.service_id,
+                plan=support.reviewed_plan.plan,
+                request=binding["request"],
+            )
+        except ValueError as error:
+            raise ReviewedAuthorizationError("authorization editor text changed") from error
+        if support.editor_text != expected:
+            raise ReviewedAuthorizationError("authorization editor text changed")
 
     def _validate_support_evidence(
         self, authorization: ReviewedExecutionAuthorization, binding: dict[str, Any]
@@ -3172,6 +3200,9 @@ def _encode_authorization(
     if support.get("count_removal_tie_break_policy") is None:
         # T19: absent policy leaves legacy v2/v3 authorization bytes unchanged.
         support.pop("count_removal_tie_break_policy", None)
+    if support.get("editor_text") is None:
+        # EDITTEXT: today's checklist leaves the stored bytes unchanged.
+        support.pop("editor_text", None)
     encoded_support = _encode_bytes(support)
     encoded_evidence = encoded_support.get("evidence")
     if isinstance(encoded_evidence, dict) and relation:

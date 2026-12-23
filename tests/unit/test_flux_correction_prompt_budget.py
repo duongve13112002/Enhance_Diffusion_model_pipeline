@@ -467,7 +467,7 @@ def test_trusted_character_cap_refuses_registration_and_import(
         job_id="job-1",
         service_id="selected",
         capability_id="capability-1",
-        support_request=SimpleNamespace(reviewed_plan=SimpleNamespace(plan=plan)),
+        support_request=SimpleNamespace(reviewed_plan=SimpleNamespace(plan=plan), editor_text=None),
     )
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
@@ -706,7 +706,7 @@ def test_trusted_reference_registration_and_import_refuse_before_registry(
         job_id="job-1",
         service_id="reference",
         capability_id="capability-1",
-        support_request=SimpleNamespace(reviewed_plan=SimpleNamespace(plan=plan)),
+        support_request=SimpleNamespace(reviewed_plan=SimpleNamespace(plan=plan), editor_text=None),
     )
     counter = fake_counter(limit=512)
     assert (
@@ -1423,6 +1423,9 @@ def _compile_all_routes(request: Any) -> dict[str, str]:
     from image_correction.local_editor import compile_sdxl_clip_instruction
     from image_correction.openai_images_editor import compile_images_edit_instruction
     from image_correction.reference_prompt_compiler import (
+        FLUX_DIRECT_PROMPT_ID,
+        GEMINI_DIRECT_PROMPT_ID,
+        QWEN_DIRECT_PROMPT_ID,
         ROUTE_PROMPT_IDS,
         compile_gemini_instruction,
     )
@@ -1454,7 +1457,10 @@ def _compile_all_routes(request: Any) -> dict[str, str]:
         "EDIT_INSTRUCTION_V06": compile_edit_instruction(masked).text,
         "SDXL_CLIP_V1": compile_sdxl_clip_instruction(masked).text,
     }
-    assert frozenset(compiled) == ROUTE_PROMPT_IDS
+    # The direct forms need a user sentence and print no plan row (test_editor_text_direct.py).
+    direct = {FLUX_DIRECT_PROMPT_ID, QWEN_DIRECT_PROMPT_ID, GEMINI_DIRECT_PROMPT_ID}
+    assert direct < ROUTE_PROMPT_IDS
+    assert frozenset(compiled) == ROUTE_PROMPT_IDS - direct
     return compiled
 
 

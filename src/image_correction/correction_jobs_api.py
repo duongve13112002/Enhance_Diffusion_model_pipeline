@@ -39,7 +39,11 @@ from image_correction.candidate_coordinator import (
 )
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, RegistryId
 from image_correction.correction_api import CorrectionApiLimits, _read_multipart
-from image_correction.correction_gate import CorrectionGateInvocation, PriorGenerationMaterial
+from image_correction.correction_gate import (
+    CorrectionGateInvocation,
+    PriorGenerationMaterial,
+    prior_edit_intent_matches,
+)
 from image_correction.correction_jobs import (
     UNPLANNED_DISPATCH_QUEUED,
     AutoReferencePurgeError,
@@ -481,7 +485,8 @@ class DurableCorrectionDispatcher:
 
         Only a job in the reserved id namespace is admitted, and never together with a curator
         bundle or explicit references (those keep the standalone path). The edit marker must
-        agree with the trusted prior ledger, including a typed input-canvas E1c edit.
+        agree with the trusted prior ledger, including a typed input-canvas E1c edit; the one
+        exception is the empty ledger of a declared planner stop (``prior_edit_intent_matches``).
         ``user_references``
         (E1c, decision 497) are the user-supplied reference class: the request metadata must
         declare exactly these digests, subjects and order, so the request digest binds them; the
@@ -493,7 +498,7 @@ class DurableCorrectionDispatcher:
         request = envelope.request
         if (
             IN_PROCESS_JOB_ID.fullmatch(request.request_id) is None
-            or request.edit_job != prior.ledger.edit_job
+            or not prior_edit_intent_matches(request, prior.ledger)
             or envelope.reference_bundle is not None
             or request.explicit_reference_ids
         ):

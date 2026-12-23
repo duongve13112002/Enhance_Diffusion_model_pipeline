@@ -558,6 +558,19 @@ correction:
     implied_whole_image_scope: false
     after_unplanned_violation: false
     deliver_unplanned_edit: false
+    # Decisions 1065, 1066: path B also takes, in order: a target the audit could not observe; a
+    # request with an enhanced prompt or user selections (recorded, never sent); a generation-API
+    # edit whose planner reply is unusable (needs unplanned_from_generation).
+    after_unobserved_target: false
+    carry_unsent_inputs: false
+    after_unusable_planner_reply: false
+  # Decision 1064: the text sent to an editor. form: checklist (the plan's rows) or direct (the
+  # user's own sentence first, for an edit job one call performs whole; needs the key below and
+  # a route with a direct form). exclude_changed_from_keep: true leaves what the edit changes,
+  # and repeated lines, out of the keep list. Committed values are the earlier text.
+  editor_text:
+    form: checklist
+    exclude_changed_from_keep: false
   # R-260 (R-070): the planner's optional question; a usable reading continues unverified,
   # none ends failed as request_ambiguous. Declared in every profile.
   clarification:

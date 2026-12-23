@@ -17,6 +17,7 @@ from image_correction.editor_contracts import (
     MaskTransport,
     RequirementDisposition,
     editor_rewrite_lines,
+    request_user_sentence,
     requirement_is_absence,
     requirement_is_positive_repair,
     rewritten_intent_lines,
@@ -182,6 +183,8 @@ def compile_flux_correction_instruction(
 
     if request.references or request.region_guide is not None:
         raise ValueError("the FLUX correction projection requires a reference-free native mask")
+    if request_user_sentence(request) is not None:
+        raise ValueError("the FLUX correction projection has no direct form for a user sentence")
     regions = {
         region.region_id: (
             f"{region.support_kind.value}: {render_glossary_text(region.description, glossary)}"

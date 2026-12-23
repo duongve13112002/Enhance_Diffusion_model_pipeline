@@ -58,7 +58,7 @@ from image_correction.editor_contracts import (
     MaskTransport,
     RawCandidateProvenance,
 )
-from image_correction.planning_dispatch import enabled_generation_keys
+from image_correction.planning_dispatch import enabled_extension_keys, enabled_generation_keys
 
 WIDTH, HEIGHT = 64, 48
 PROMPT = "Đổi màu áo sang đỏ — keep the text “Sale” as it is."
@@ -169,7 +169,7 @@ class Rig:
         more_kinds: tuple[ChangeKindGrant, ...] = (),
         **resolved_options: Any,
     ) -> None:
-        """``generation_keys`` are the generation-leg keys to turn on, by field name.
+        """``generation_keys`` are the generation-leg and extension keys to turn on, by field name.
 
         ``more_kinds`` widens the runtime's change-kind ceiling (a generation leg asks for some).
         """
@@ -255,6 +255,7 @@ class Rig:
                 "allow_global_edit": global_edit,
                 "planning_dispatch_unplanned_with_user_scope": key,
                 "planning_dispatch_generation_keys": enabled_generation_keys(dispatch),
+                "planning_dispatch_extension_keys": enabled_extension_keys(dispatch),
                 "gpu_ids": resolved.settings.execution.gpu_ids,
                 "max_gpu_workers": resolved.settings.execution.max_gpu_workers,
                 **(settings or {}),

@@ -18,6 +18,8 @@ from image_correction.prompt_contract import PromptContract
 
 # The fixed wrapper adds exactly two tokens around the user's words.
 WRAPPER_TOKENS = 2
+# The fake's own control strings; the real ones come from the approved tokenizer files.
+RESERVED_TOKENS = ("<|im_start|>", "<|im_end|>")
 
 
 def fake_contract(max_tokens: int = 512) -> PromptContract:
@@ -27,10 +29,13 @@ def fake_contract(max_tokens: int = 512) -> PromptContract:
 
 
 class WordTokenizer:
-    """Deterministic fake with the two calls the counter makes."""
+    """Deterministic fake with the three calls the counter makes."""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
+
+    def reserved_tokens(self) -> tuple[str, ...]:
+        return RESERVED_TOKENS
 
     def apply_chat_template(
         self,
