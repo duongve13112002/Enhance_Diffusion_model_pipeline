@@ -1,12 +1,29 @@
 # Implementation Notes
 
+## Plan-less dispatch for unobserved targets, unsent inputs and unusable replies (1065, 1066; R-090, R-206, R-260, R-261)
+
+CPU tests with doubles only; live runs are `not_run`. Contract: [editors](docs/editors.md#unusable-planner-reply-1066).
+
+- **Decided:** three keys under `correction.planning_dispatch`, all `false` in committed profiles; each sends at most one unverified request, never a pass.
+- **Fail closed:** only a planner reply received on every attempt and unusable counts. An outage, deadline, rate limit, launcher failure, cut-off call or a mixed chain keeps the planner's stop.
+- **Also:** admission counts source, references and encoded mask against the client's image limits for every job, keys on or off; it newly refuses only what the client would refuse. This closes the residual P3 under 1052/1061.
+- **Risk:** a cloud reply cut off or malformed before its text is read has no digest and stops; frequency unmeasured.
+
+## Correction editor text form (1064; R-260, R-261)
+
+CPU tests with doubles only; live runs are `not_run`. Contract: [editors](docs/editors.md#editor-text-1064).
+
+- **Decided:** `correction.editor_text` (`form`, `exclude_changed_from_keep`), committed `checklist` and `false`.
+- **Behaviour change with keys off:** a FLUX edit prompt holding a reserved tokenizer string is refused (`prompt_reserved_token`).
+- **Residual:** prompt preflight cannot foresee pass splits, edit rounds or dropped edits; the route's own check can still refuse late. Live reports of the changed path need a new recording.
+
 ## Plan-less dispatch for generation-API edits, slice 1 (1052, 1061; R-261)
 
 Accepted after two review rounds; CPU doubles only, no live image. Contract: [editors](docs/editors.md#generation-api-edits-without-a-plan-1052-1061).
 
 - **Configurable** (all `false` in committed profiles): `unplanned_from_generation`, `implied_whole_image_scope`, `after_unplanned_violation`, `deliver_unplanned_edit` in `correction.planning_dispatch`.
 - **Rejected:** a second delivery predicate beside `_delivery_for`; delivery and the text-leak check read the same one decision.
-- **Residual P3:** the admission byte total leaves out the encoded mask (`openai_images_correction_route.py:882`), which the client adds later. Only a request within one mask of `max_total_input_bytes` differs: its record is written and the attempt used, but nothing is sent.
+- **Residual P3, closed by 1065/1066:** admission now counts the encoded mask.
 
 ## Dispatch after a failed planner (1050, 1048; R-090, R-206, R-260, R-261)
 

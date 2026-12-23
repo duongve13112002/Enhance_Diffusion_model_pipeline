@@ -1,5 +1,7 @@
 # FLUX.2 Klein masked edits with two references
 
+**Needs a new recording (decision 1064).** The live results below predate the FLUX reserved-token refusal and the editor-text keys, so they do not qualify the changed source ([editor text](../editors.md#editor-text-1064)). Nothing was rerun.
+
 ## What the offline changes address (1040)
 
 The [laptop outcomes](#laptop-outcomes-at-ee10dc31-dec-20-2026) remain the last live measurement. G02, G03, X01 generation and X09 generation stopped before FLUX. The planner response failed schema validation. Its selected provider, model and response digest matched the historical evidence, but those records cannot retroactively issue the new call-specific proof. No extra successes are counted.
