@@ -12,8 +12,9 @@ from typing import Any
 
 import pytest
 import yaml
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
+import image_correction.editor_concurrency_smoke as editor_concurrency_smoke
 import image_correction.editor_smoke as editor_smoke
 import image_correction.flux2_private_http as flux_http
 import image_correction.flux2_smoke as flux2_smoke
@@ -128,6 +129,33 @@ def test_every_committed_profile_states_todays_rule() -> None:
             # A fragment is merged over a profile; restating the limit would undo its choice.
             assert KEY not in raw["qualification"], path
     assert stated == 28
+
+
+_COUNTER_FIELDS: dict[type[BaseModel], tuple[str, ...]] = {
+    flux_http.FluxHttpReport: ("missed_gpu_samples", "missed_process_tree_samples"),
+    flux2_smoke.Flux2QualificationReport: ("missed_gpu_samples",),
+    editor_smoke.ResourceEvidence: ("missed_board_samples",),
+    editor_concurrency_smoke.ServiceResourceEvidence: ("missed_board_samples",),
+    qwen21.Qwen21QualificationReport: ("missed_boundary_gpu_samples",),
+    qwen21.Qwen21ServiceResourceEvidence: ("missed_boundary_gpu_samples",),
+    qwen21.Qwen21HttpReport: ("missed_gpu_samples", "missed_process_tree_samples"),
+}
+
+
+@pytest.mark.parametrize("mode", ["python", "json"])
+@pytest.mark.parametrize("model", _COUNTER_FIELDS, ids=lambda model: model.__name__)
+def test_only_a_record_that_counted_misses_dumps_the_counters(
+    model: type[BaseModel], mode: str
+) -> None:
+    """A record older than the counters keeps exactly its keys, so its recorded digest holds."""
+
+    names = _COUNTER_FIELDS[model]
+    assert names == tuple(name for name in model.model_fields if name.startswith("missed_"))
+    # Labelled shortcut: model_construct skips validation; only serialisation is under test.
+    older = model.model_construct().model_dump(mode=mode)
+    assert not set(names) & older.keys()
+    counted = model.model_construct(**dict.fromkeys(names, 0)).model_dump(mode=mode)
+    assert {name: counted[name] for name in names} == dict.fromkeys(names, 0)
 
 
 def test_profile_override_reaches_the_samplers(project_root: Path) -> None:

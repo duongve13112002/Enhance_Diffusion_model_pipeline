@@ -1,0 +1,27 @@
+{
+  "schema": "unplanned-checklist-golden-v1",
+  "commit": "fbce9545",
+  "digests": {
+    "dispatch": {
+      "user_mask": "e7fd20ec1411aeb694d9d83ccfb80688fb9d0a75eeedbf17d4f2365972765782",
+      "global_edit": "e0f831da68d68670584c7a6e7283a65c683dedc78f8f2c32b0261b2df240ecad",
+      "open_questions_without_edits": "282b1cf8a0077ace9e40cd49e1ad0440bd1a5d1759c5e07ce06d1e56aceea0d0",
+      "after_unobserved_target": "62942b395d0a7615879dc6905c2961cef8c12d4f907dde0146bdfeb7cf4e5335",
+      "carry_unsent_inputs": "16790f9e5d421cd5a6eb03eba44a481dd53a0bfb7228ac51bdd2468531bb86ea",
+      "unplanned_from_generation": "88a34617c685d01d7399d6d041352f57234dbc0159c074fde6c0881389ceb687",
+      "implied_whole_image_scope": "058084e5e76a6671295f6c4a5bda5396c2a369e0c62a5bd9cc82103c53d1a82d",
+      "after_unplanned_violation": "cb61f61223bc1e9e517b14f07538d252fd6d1b2b3b96a500b9e857a50152a711",
+      "after_unusable_planner_reply": "3570f11198cb0cb70790a51e9f8d3fa5e031ee6f248965df4da08c28595bfc77"
+    },
+    "form": {
+      "flux": "998418e90df15954c22d8f564f032489daa38b49c07d08efcd163f87049c4493",
+      "flux-native-mask": "3bdd92b1b18742f98a10c5203d5b25f34e1b4b9f53699d323cb79ab4824b1cd5",
+      "qwen-angle": "05fd776df1c3fb99374bfda55d55b43c53452b4bd71ae608915aed7e2c4a152c",
+      "qwen-picture": "c42bb1a4b4bfd63bb2be66c97d0194c2f435dddf68102ab2d4f517746319258e",
+      "flux-compact": "b1c6f6e83902fe80e0be570244deb34b3556b23a4dbfe5ed949f7e610301b01b",
+      "sdxl": "51384895cc61c890ce496b6d5a5cd38a7d9ba5a5d7bf339ac0cec8beba3afe6f",
+      "v06": "f4f3557faad8e2da5171f9b0d9ebf916d07e53dc95779dd137abead4bf39f61a",
+      "gemini": "01b7b846923ea324efd104ccba149e3f8a590727d2bfffd0d28b0e79a3c75b3b"
+    }
+  }
+}

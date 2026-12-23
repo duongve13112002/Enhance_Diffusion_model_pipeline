@@ -198,7 +198,9 @@ class ServiceResourceEvidence(_EvidenceModel):
     service_closed: Literal[True]
     resource_returned: Literal[True]
     # Board samples that did not answer; None in a record written before they were counted.
-    missed_board_samples: StrictInt | None = Field(default=None, ge=0)
+    missed_board_samples: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_resource_samples(self) -> Self:

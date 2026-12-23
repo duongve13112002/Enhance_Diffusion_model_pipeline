@@ -9415,11 +9415,11 @@ class CorrectionEditorTextSettings(FrozenConfigModel):
     """How the text sent to an editor is written (decision 1064).
 
     ``form: checklist`` sends the plan's rows. ``form: direct`` sends the user's own sentence
-    first, byte for byte, for an Images Edit job whose whole plan one call performs; every other
-    call keeps the checklist. ``exclude_changed_from_keep: true`` leaves a requirement the edit
-    changes, and any repeated line, out of the keep list. Both are deployment choices with no
-    source default: a missing or invalid value is refused. ``direct`` needs the exclusion, since
-    its fallback is the checklist, and an ordered route that has a direct form.
+    first, byte for byte, for an Images Edit job whose whole plan one call performs and for an
+    edit dispatched without a plan; every other call keeps the checklist.
+    ``exclude_changed_from_keep: true`` leaves a requirement the edit changes, and any repeated
+    line, out of the keep list. Both are deployment choices with no source default. ``direct``
+    needs the exclusion (its fallback is the checklist) and an ordered route with a direct form.
     """
 
     form: Literal["checklist", "direct"]

@@ -217,7 +217,11 @@ def test_the_attest_different_model_overlay_loads_and_changes_only_the_trust_sco
     assert overlay["verification"]["independence_scope"] == "model"
     raw = edit_window_raw()
     before = load(raw)
-    raw["qualification"] = overlay["qualification"]
+    # A fragment never states the missed-sample limit (HARNESS-1): the merge keeps the base's.
+    assert set(overlay["qualification"]) == set(raw["qualification"]) - {
+        "max_consecutive_missed_samples"
+    }
+    raw["qualification"].update(overlay["qualification"])
     raw["verification"].update(overlay["verification"])
     after = load(raw)
     assert after.verification.independence_scope == "model"

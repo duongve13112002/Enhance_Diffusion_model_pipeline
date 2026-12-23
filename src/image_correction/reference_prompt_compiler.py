@@ -210,6 +210,12 @@ _GEMINI_TEMPLATE: Final = (
 # sentence itself is joined in, never formatted.
 _DIRECT_SENTENCE: Final = "{{user_sentence}}"
 _DIRECT_CANVAS: Final = "{CANVAS} is the image to edit."
+# The role line of a mask picture on the FLUX and Qwen forms; Gemini has ``_GEMINI_GUIDE_LINE``.
+# White is the editable region of every project mask, so the line names the picture as drawn.
+_DIRECT_MASK_PICTURE: Final = (
+    "{TAG} is a mask picture, not content to copy: its white region marks the area of {CANVAS} "
+    "to change and its black region marks the area to keep."
+)
 _DIRECT_KEEP: Final = "Keep everything else in {CANVAS} unchanged."
 _DIRECT_PLAIN_KEEP: Final = "Keep everything else in the image unchanged."
 _DIRECT_TEMPLATE: Final = (
@@ -230,6 +236,8 @@ _DIRECT_TEMPLATE: Final = (
     _GEMINI_CAPTION_REFERENCE,
     _GEMINI_CAPTION_GUIDE,
 )
+# Hashed only for a request that sends a mask picture, so every other direct text keeps its hash.
+_DIRECT_MASK_PICTURE_TEMPLATE: Final = (*_DIRECT_TEMPLATE, _DIRECT_MASK_PICTURE)
 
 
 class ReferencePromptError(ValueError):
@@ -348,7 +356,7 @@ def compile_qwen_indexed_instruction(
             prompt_id=QWEN_DIRECT_PROMPT_ID,
             text=_render_direct(request, style=reference_tag_style, glossary=glossary),
             template_source=_template_source(
-                QWEN_DIRECT_PROMPT_ID, reference_tag_style, _DIRECT_TEMPLATE
+                QWEN_DIRECT_PROMPT_ID, reference_tag_style, _direct_template(request)
             ),
             reference_tag_style=reference_tag_style,
         )
@@ -391,7 +399,9 @@ def compile_flux_reference_edit_instruction(
             request,
             prompt_id=FLUX_DIRECT_PROMPT_ID,
             text=compile_flux_reference_text(request, glossary=glossary),
-            template_source=_template_source(FLUX_DIRECT_PROMPT_ID, "image_n", _DIRECT_TEMPLATE),
+            template_source=_template_source(
+                FLUX_DIRECT_PROMPT_ID, "image_n", _direct_template(request)
+            ),
         )
     return compiled_instruction_for_text(
         request,
@@ -425,7 +435,9 @@ def compile_gemini_instruction(
         return compiled_instruction_for_text(
             request,
             prompt_id=GEMINI_DIRECT_PROMPT_ID,
-            text=_render_direct(request, style="image_n", glossary=glossary, guide_allowed=True),
+            text=_render_direct(
+                request, style="image_n", glossary=glossary, mask_picture_line=_GEMINI_GUIDE_LINE
+            ),
             template_source=_template_source(GEMINI_DIRECT_PROMPT_ID, "image_n", _DIRECT_TEMPLATE),
             captions=_direct_captions(request, glossary=glossary),
         )
@@ -625,21 +637,21 @@ def _render_direct(
     *,
     style: str,
     glossary: CompiledGlossary | None = None,
-    guide_allowed: bool = False,
+    mask_picture_line: str = _DIRECT_MASK_PICTURE,
 ) -> str:
     """Render the direct form: the user's sentence, then the lines this module owns.
 
-    The plan's change, outcome and keep rows are left out because the sentence already states
-    the edit. The keep-absent rows stay: they protect a removal the sentence may state once.
+    The change, outcome and keep rows are left out because the sentence already states the edit.
+    The keep-absent rows stay: they protect a removal the sentence may state once.
     The glossary never touches the sentence, which is sent as written in any language.
+    A mask picture is the last image and gets ``mask_picture_line`` as its one role line.
     """
 
-    if not guide_allowed and (
-        request.region_guide is not None
-        or request.selected_mask_transport is MaskTransport.VISUAL_HINT
+    if (request.region_guide is not None) != (
+        request.selected_mask_transport is MaskTransport.VISUAL_HINT
     ):
         raise ReferencePromptError(
-            "prompt_mask_transport_unsupported", "this projection has no region-guide form"
+            "prompt_mask_transport_unsupported", "the mask picture and mask transport disagree"
         )
     _require_plan_texts_unindexed(request)
     named = _named_references(request, glossary=glossary)
@@ -651,7 +663,11 @@ def _render_direct(
         lines.append(_DIRECT_CANVAS.format(CANVAS=_tag(style, 1, start=True)))
         lines.extend(_roster_lines(named, style))
     if guide_index is not None:
-        lines.append(_GEMINI_GUIDE_LINE.format(GUIDE=guide_index))
+        lines.append(
+            mask_picture_line.format(
+                GUIDE=guide_index, TAG=_tag(style, guide_index, start=True), CANVAS=canvas
+            )
+        )
     if request.selected_mask_transport is MaskTransport.NATIVE_MASK:
         lines.append(_MASK_LINE)
     lines.extend(_constraint_lines(request, glossary=glossary))
@@ -664,6 +680,10 @@ def _render_direct(
             "prompt_index_set_invalid", "compiled text does not name exactly the sent images"
         )
     return f"{request_user_sentence(request)}\n{owned}"
+
+
+def _direct_template(request: EditRequest) -> tuple[str, ...]:
+    return _DIRECT_TEMPLATE if request.region_guide is None else _DIRECT_MASK_PICTURE_TEMPLATE
 
 
 def _direct_captions(

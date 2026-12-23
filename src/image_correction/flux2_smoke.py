@@ -271,7 +271,9 @@ class Flux2QualificationReport(_Model):
     after_gpu: GpuSample
     child_peak_rss_bytes: StrictInt = Field(ge=1)
     # Board samples that did not answer; None in a record written before they were counted.
-    missed_gpu_samples: StrictInt | None = Field(default=None, ge=0)
+    missed_gpu_samples: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     process_reaped: Literal[True]
     resource_returned: Literal[True]
     process_teardown_complete: Literal[True]

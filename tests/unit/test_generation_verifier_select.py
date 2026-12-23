@@ -159,6 +159,8 @@ def test_the_arm_profile_with_the_claude_verifier_loads_and_the_arm_table_names_
 def test_the_tracked_verifier_overlay_on_the_arm_profile_loads_and_names_window_439() -> None:
     import yaml
 
+    from tests.support.profile_identity_history import restore_pre_harness1_missed_samples
+
     raw = arm_overlaid("dev")
     overlay = yaml.safe_load(
         (ROOT / "configs/overlays/claude-haiku-primary-verifier.example.yaml").read_text(
@@ -167,7 +169,9 @@ def test_the_tracked_verifier_overlay_on_the_arm_profile_loads_and_names_window_
     )
     assert "schema_version" not in overlay and "profile" not in overlay
     assert set(overlay) == {"verification", "claude", "count_verification", "qualification"}
-    assert overlay["qualification"] == raw["qualification"]
+    # A fragment never states the missed-sample limit (HARNESS-1): the merge keeps the base's.
+    repeated = restore_pre_harness1_missed_samples({"qualification": dict(raw["qualification"])})
+    assert overlay["qualification"] == repeated["qualification"]
     # The overlay is byte-pinned and its 439 window cannot grant sam_concept: method B is off.
     raw = relative_unverified(merged(raw, overlay))
     pipeline = raw["generation_pipeline"]

@@ -932,7 +932,9 @@ class Qwen21QualificationReport(_Model):
     after_gpu: GpuSample
     peak_process_tree_rss_bytes: StrictInt = Field(ge=1)
     # Baseline and after-run samples that did not answer; None in an older record.
-    missed_boundary_gpu_samples: StrictInt | None = Field(default=None, ge=0)
+    missed_boundary_gpu_samples: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     process_reaped: Literal[True]
     resource_returned: Literal[True]
     cloud_called: Literal[False]
@@ -990,7 +992,9 @@ class Qwen21ServiceResourceEvidence(_Model):
     cleanup_verified: Literal[True]
     resource_returned: Literal[True]
     # Baseline and after-run samples that did not answer; None in an older record.
-    missed_boundary_gpu_samples: StrictInt | None = Field(default=None, ge=0)
+    missed_boundary_gpu_samples: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     workers: tuple[ServiceWorkerCleanupEvidence, ...] = Field(min_length=1, max_length=32)
 
 
@@ -1156,8 +1160,12 @@ class Qwen21HttpReport(_Model):
     after_gpu: GpuSample
     process_tree_peak_rss_bytes: StrictInt = Field(ge=1)
     # Samples that did not answer; None in a record written before they were counted.
-    missed_gpu_samples: StrictInt | None = Field(default=None, ge=0)
-    missed_process_tree_samples: StrictInt | None = Field(default=None, ge=0)
+    missed_gpu_samples: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
+    missed_process_tree_samples: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     process_reaped: Literal[True]
     process_tree_reaped: Literal[True]
     resource_returned: Literal[True]

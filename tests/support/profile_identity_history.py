@@ -763,11 +763,13 @@ def pre_1064_base_profile_bytes(data: bytes) -> bytes:
         data,
         b"  # Decision 1064: the text sent to an editor. form: checklist (the plan's rows) or "
         b"direct (the\n"
-        b"  # user's own sentence first, for an edit job one call performs whole; needs the key "
-        b"below and\n"
-        b"  # a route with a direct form). exclude_changed_from_keep: true leaves what the edit "
-        b"changes,\n"
-        b"  # and repeated lines, out of the keep list. Committed values are the earlier text.\n"
+        b"  # user's own sentence first, for an edit job one call performs whole or an edit sent "
+        b"without\n"
+        b"  # a plan; needs the key below and a route with a direct form). "
+        b"exclude_changed_from_keep: true\n"
+        b"  # leaves what the edit changes, and repeated lines, out of the keep list. Committed "
+        b"values are\n"
+        b"  # the earlier text.\n"
         b"  editor_text:\n"
         b"    form: checklist\n"
         b"    exclude_changed_from_keep: false\n",

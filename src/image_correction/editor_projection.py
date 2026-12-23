@@ -55,7 +55,8 @@ class EditorTextPlan(EditorContractModel):
     Its presence selects the cleaned checklist. ``sentence`` is the user's own prompt, set only
     for a typed edit job on a route with a direct form; ``user_image_ids`` are the images that
     prompt may name by number, in the user's order. ``None`` in place of the record is today's
-    text (``correction.editor_text.exclude_changed_from_keep: false``).
+    text (``correction.editor_text.exclude_changed_from_keep: false``). A plan-less dispatch
+    takes its record from ``unplanned_editor_text``.
     """
 
     sentence: str | None = Field(repr=False)
@@ -89,6 +90,26 @@ def editor_text_plan(
             for digest, _ in declared_user_references(request.upstream_metadata)
         ),
     )
+
+
+def unplanned_editor_text(
+    settings: RuntimeSettings, *, service_id: str, instruction: str, reference_ids: tuple[str, ...]
+) -> EditorTextPlan | None:
+    """The record of a plan-less edit: its instruction leads, or ``None`` for the checklist.
+
+    ``instruction`` is the typed edit instruction the dispatch was admitted with, sent whole, and
+    ``reference_ids`` are its user images. Without a plan there is no kept object to clean, so
+    ``exclude_changed_from_keep`` changes nothing here and any other profile keeps its text.
+    """
+
+    correction = settings.correction
+    if (
+        correction is None
+        or correction.editor_text.form != "direct"
+        or not settings.route_has_direct_editor_text(service_id)
+    ):
+        return None
+    return EditorTextPlan(sentence=instruction, user_image_ids=reference_ids)
 
 
 def sentence_problem(text: EditorTextPlan | None, prompt_sha256: str) -> str | None:

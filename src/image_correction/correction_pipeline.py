@@ -276,7 +276,8 @@ class CorrectionPipelineInput(PipelineModel):
     _auto_reference_use: AutoReferenceUse | None = PrivateAttr(None)
     _reference_pass: ReferencePassExecution | None = PrivateAttr(None)
     _edit_reference_plan: EditReferencePlan | None = PrivateAttr(None)
-    # EDITTEXT: the authorization's editor text plan; the request binding is rebuilt from it.
+    # EDITTEXT: the editor text plan of the authorization, or of the profile for a plan-less
+    # dispatch; the request binding is rebuilt from it.
     _editor_text: EditorTextPlan | None = PrivateAttr(None)
     _text_shadow_source: ShadowSource | None = PrivateAttr(None)
     # Decision 840: the edit-time source-mark source (exact editor bytes and support mask) the
@@ -3090,7 +3091,10 @@ def _request_binding_problem(
             or support is None
             or work._reference_pass is not None
             or work._edit_reference_plan is not None
-            or not unplanned_request_is_bound(descriptor, request, support_mask_png=support)
+            # EDITTEXT: the route set the text record from the profile, as assembly does for a plan.
+            or not unplanned_request_is_bound(
+                descriptor, request, support_mask_png=support, editor_text=work._editor_text
+            )
         ):
             return "edit_request_plan_mismatch"
         return None

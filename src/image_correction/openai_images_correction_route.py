@@ -84,6 +84,7 @@ from image_correction.editor_contracts import (
     RegionSupportKind,
 )
 from image_correction.editor_placed_exterior import editor_placed_verification
+from image_correction.editor_projection import EditorTextPlan, unplanned_editor_text
 from image_correction.global_edits import attested_global_removal_edit
 from image_correction.masking import CandidateMaskSelection, build_edit_support
 from image_correction.openai_images_editor import (
@@ -128,6 +129,7 @@ from image_correction.user_supplied_references import (
     UserSuppliedReference,
     sendable_user_references,
     user_reference_cloud_allowed,
+    user_reference_id,
 )
 from image_correction.verification_contracts import (
     FrozenPreservationGoal,
@@ -331,6 +333,7 @@ class _UnplannedWork:
     support_mask_png: bytes
     source: bytes
     user_mask: bytes | None
+    editor_text: EditorTextPlan | None
 
 
 def _no_visual_report(*_args: object, **_kwargs: object) -> VerificationReport | None:
@@ -780,6 +783,16 @@ class OpenAIImagesCorrectionRouteExecutor:
             or context.max_gpu_workers != execution.max_gpu_workers
         )
 
+    def _unplanned_editor_text(self, descriptor: UnplannedEditDispatch) -> EditorTextPlan | None:
+        """The text record of a plan-less dispatch, from this route's profile (decision 1064)."""
+
+        return unplanned_editor_text(
+            self._resolved.settings,
+            service_id=self._service_id,
+            instruction=descriptor.instruction,
+            reference_ids=tuple(user_reference_id(item.sha256) for item in descriptor.references),
+        )
+
     def _unplanned_request(
         self,
         descriptor: UnplannedEditDispatch,
@@ -816,6 +829,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             source_image_id=request.source_image_id,
             source=source,
             support_mask_png=support,
+            editor_text=self._unplanned_editor_text(descriptor),
             allow_pose_change=request.policy.allow_pose_change,
             allow_layout_change=request.policy.allow_layout_change,
             capabilities=self._capabilities,
@@ -1011,6 +1025,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             support_mask_png=support,
             source=assets.source_bytes,
             user_mask=assets.user_mask,
+            editor_text=self._unplanned_editor_text(descriptor),
         )
 
     def _execute_unplanned(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
@@ -1067,31 +1082,31 @@ class OpenAIImagesCorrectionRouteExecutor:
                 text_mark_shadow=text_shadow_from_settings(self._resolved),
             )
             request = verified.request
-            return pipeline.run(
-                CorrectionPipelineInput(
-                    job_id=context.job_id,
-                    reviewed_plan=None,
-                    unplanned_dispatch=verified.descriptor,
-                    config_sha256=runtime_config_sha256(self._resolved),
-                    support_status=SupportStatus.READY,
-                    edit_request=request,
-                    diagnostic_support_mask_png=verified.support_mask_png,
-                    user_mask_png=verified.user_mask,
-                    user_reference_ids=tuple(item.reference_id for item in request.references),
-                    requirements=tuple(
-                        FrozenRequirement(requirement_id=item.requirement_id, mandatory=True)
-                        for item in request.requirements
-                    ),
-                    preservation_goals=tuple(
-                        FrozenPreservationGoal(preservation_id=item.preservation_id, mandatory=True)
-                        for item in request.preservation
-                    ),
-                    # The only mode admission accepts, re-verified above through the policy digest.
-                    requested_preservation_mode="semantic",
-                    preservation_strategy=preservation.name,
-                    deadline_monotonic=context.deadline_monotonic,
-                )
+            work = CorrectionPipelineInput(
+                job_id=context.job_id,
+                reviewed_plan=None,
+                unplanned_dispatch=verified.descriptor,
+                config_sha256=runtime_config_sha256(self._resolved),
+                support_status=SupportStatus.READY,
+                edit_request=request,
+                diagnostic_support_mask_png=verified.support_mask_png,
+                user_mask_png=verified.user_mask,
+                user_reference_ids=tuple(item.reference_id for item in request.references),
+                requirements=tuple(
+                    FrozenRequirement(requirement_id=item.requirement_id, mandatory=True)
+                    for item in request.requirements
+                ),
+                preservation_goals=tuple(
+                    FrozenPreservationGoal(preservation_id=item.preservation_id, mandatory=True)
+                    for item in request.preservation
+                ),
+                # The only mode admission accepts, re-verified above through the policy digest.
+                requested_preservation_mode="semantic",
+                preservation_strategy=preservation.name,
+                deadline_monotonic=context.deadline_monotonic,
             )
+            work._editor_text = verified.editor_text
+            return pipeline.run(work)
         finally:
             try:
                 owned.cancel()

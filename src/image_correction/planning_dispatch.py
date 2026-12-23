@@ -84,6 +84,7 @@ from image_correction.editor_contracts import (
     RequirementBinding,
     RequirementDisposition,
 )
+from image_correction.editor_projection import EditorTextPlan, sentence_problem
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.requirement_reconciliation import (
@@ -1408,12 +1409,18 @@ def unplanned_instruction_fits(instruction: str) -> bool:
 
 
 def unplanned_request_is_bound(
-    descriptor: UnplannedEditDispatch, request: EditRequest, *, support_mask_png: bytes
+    descriptor: UnplannedEditDispatch,
+    request: EditRequest,
+    *,
+    support_mask_png: bytes,
+    editor_text: EditorTextPlan | None,
 ) -> bool:
     """Whether the request is exactly the one this descriptor and support build (fail closed).
 
-    It is rebuilt whole and compared, so no field can be left unchecked. The keep lines are the
-    ones the request carries; the route compares them with the stored permissions itself.
+    It is rebuilt whole and compared, so no field can be left unchecked. ``editor_text`` comes
+    from the profile, never from the request, so an added or dropped sentence refuses. The keep
+    lines are the ones the request carries; the route compares them with the stored permissions
+    itself.
     """
 
     kept = {item.preservation_id for item in request.preservation}
@@ -1427,6 +1434,7 @@ def unplanned_request_is_bound(
             source_image_id=request.source.descriptor.image_id,
             source=request.source.data,
             support_mask_png=support_mask_png,
+            editor_text=editor_text,
             allow_pose_change=_UNPLANNED_KEEP_POSE_ID not in kept,
             allow_layout_change=_UNPLANNED_KEEP_LAYOUT_ID not in kept,
             capabilities=request.capabilities,
@@ -1507,6 +1515,23 @@ def _unplanned_preservation(
     )
 
 
+def _unplanned_sentence(
+    descriptor: UnplannedEditDispatch, editor_text: EditorTextPlan | None
+) -> str | None:
+    """The sentence a direct prompt form opens with: the dispatch's own instruction or nothing."""
+
+    if editor_text is None or editor_text.sentence is None:
+        return None
+    if sentence_problem(editor_text, descriptor.instruction_sha256) is not None:
+        raise ValueError("unplanned dispatch sentence is not its own sendable instruction")
+    # Every user image is sent, first and in order, so the numbers the sentence names stay true.
+    if editor_text.user_image_ids != tuple(
+        user_reference_id(item.sha256) for item in descriptor.references
+    ):
+        raise ValueError("unplanned dispatch sentence names other user images")
+    return editor_text.sentence
+
+
 def _unplanned_canvas(capabilities: EditorCapabilities, size: ImageSize) -> CanvasRequest:
     """The canvas a planned job would use on this route (``support_assembly._canvas_request``)."""
 
@@ -1523,6 +1548,7 @@ def build_unplanned_edit_request(
     source_image_id: str,
     source: bytes,
     support_mask_png: bytes,
+    editor_text: EditorTextPlan | None,
     allow_pose_change: bool,
     allow_layout_change: bool,
     capabilities: EditorCapabilities,
@@ -1536,7 +1562,9 @@ def build_unplanned_edit_request(
     reference the descriptor names (``reference_images``, in its order), and the keep lines of the
     permissions the request does not grant. ``support_mask_png`` is the user mask, or
     the full canvas of a global grant. A route without a mask transport may run only the global
-    grant, so a user mask is never dropped.
+    grant, so a user mask is never dropped. ``editor_text`` (``unplanned_editor_text``) selects the
+    prompt form: with a sentence the compiler prints the instruction once, first; ``None`` is the
+    checklist. The obligations are the same in both forms.
     """
 
     if hashlib.sha256(source).hexdigest() != descriptor.source_sha256:
@@ -1612,4 +1640,5 @@ def build_unplanned_edit_request(
         preservation_mode=PreservationMode.SEMANTIC,
         canvas=_unplanned_canvas(capabilities, source_payload.descriptor.size),
         capabilities=capabilities,
+        user_sentence=_unplanned_sentence(descriptor, editor_text),
     )

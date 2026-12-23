@@ -1,5 +1,18 @@
 # Implementation Notes
 
+## Sample-miss counters stay out of older reports (R-260)
+
+- The eight `missed_*_samples` report fields are dumped only when set (`exclude_if`), so a record written before they existed keeps its keys and digest; a counter of 0 is kept. CPU tests only.
+- Limit: a report that embeds the `qualification` block without `max_consecutive_missed_samples` no longer validates (required setting); it needs re-qualification (reasoned from code, not tested).
+
+## Direct editor text for plan-less edits and the mask picture line (1064; R-090, R-206, R-260)
+
+CPU tests with doubles only; live runs are `not_run`. Contract: [editors](docs/editors.md#editor-text-1064).
+
+- **Decided:** with `form: direct` and a route with a direct form, a plan-less edit also sends the user's sentence first; otherwise it sends what it sent before.
+- **Mask picture:** the line is compiled and tested, but no route sends a mask picture yet. The project mask is white = change; the example in decision 1053 says "black region", to settle before the mask-in-contract task.
+- **Accepted limit (1064):** pose and layout keep lines are not printed in the direct form; they stay obligations of the request.
+
 ## Live harness: failure cause and missed resource samples (HARNESS-1; R-206, R-260)
 
 CPU tests with doubles only; live GPU runs are `not_run`. Contracts: [key](configs/README.md#explicit-settings-in-every-profile-r-255-r3-explicit-config), [`failure_cause` line](scripts/README.md).

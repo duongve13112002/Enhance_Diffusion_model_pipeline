@@ -814,8 +814,12 @@ class FluxHttpReport(_Evidence):
     after_gpu: GpuSample
     process_tree_peak_rss_bytes: StrictInt = Field(ge=1)
     # Samples that did not answer; None in a record written before they were counted.
-    missed_gpu_samples: StrictInt | None = Field(default=None, ge=0)
-    missed_process_tree_samples: StrictInt | None = Field(default=None, ge=0)
+    missed_gpu_samples: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
+    missed_process_tree_samples: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     process_reaped: Literal[True]
     process_tree_reaped: Literal[True]
     resource_returned: Literal[True]

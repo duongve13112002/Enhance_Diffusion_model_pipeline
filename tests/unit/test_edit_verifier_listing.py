@@ -173,16 +173,16 @@ def test_the_claude_edit_attest_overlay_changes_only_the_list_and_makes_the_appr
 ):
     import yaml
 
+    from tests.support.profile_identity_history import restore_pre_harness1_missed_samples
     from tests.unit.test_edit_window_profiles import edit_window_raw
 
     overlay = yaml.safe_load(
         (ROOT / "configs/overlays/claude-edit-attest.example.yaml").read_text(encoding="utf-8")
     )
     raw = edit_window_raw(attesting=["local"])
-    assert overlay == {
-        "verification": {"attesting_providers": ["local", "claude"]},
-        "qualification": raw["qualification"],
-    }
+    # A fragment never states the missed-sample limit (HARNESS-1): the merge keeps the base's.
+    repeated = restore_pre_harness1_missed_samples({"qualification": dict(raw["qualification"])})
+    assert overlay == {"verification": {"attesting_providers": ["local", "claude"]}, **repeated}
     with pytest.raises(Exception, match="vlm_backend_attest_unlisted"):
         load(raw)
     raw["verification"].update(overlay["verification"])
