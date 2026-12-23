@@ -37,8 +37,9 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal, Self
 
@@ -49,7 +50,12 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, va
 from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
 from .auto_reference_access import explicit_bytes
-from .concurrency import QualificationCheck, QualificationCheckError, qualification_failed_check
+from .concurrency import (
+    QualificationCheck,
+    QualificationCheckError,
+    failure_cause,
+    qualification_failed_check,
+)
 from .config import (
     FLUX2_KLEIN_MAX_REFERENCE_IMAGES,
     FLUX_REFERENCE_MAX_PIXELS,
@@ -116,8 +122,12 @@ from .private_flux_evaluation import (
     load_flux_route_binding,
 )
 from .process_origin import child_origin_refusal
-from .qualification_settings import QualificationFixturePlan, qualification_from_runtime
-from .qwen_smoke import _gpu_memory_snapshot
+from .qualification_settings import (
+    QualificationCriteria,
+    QualificationFixturePlan,
+    qualification_from_runtime,
+)
+from .qwen_smoke import MissedSamples, _gpu_memory_snapshot, required_sample, sample_or_miss
 from .reference_downscale import (
     ReferenceCap,
     ReferenceDownscaleError,
@@ -803,6 +813,9 @@ class FluxHttpReport(_Evidence):
     peak_gpu_used_mib: StrictInt = Field(ge=0)
     after_gpu: GpuSample
     process_tree_peak_rss_bytes: StrictInt = Field(ge=1)
+    # Samples that did not answer; None in a record written before they were counted.
+    missed_gpu_samples: StrictInt | None = Field(default=None, ge=0)
+    missed_process_tree_samples: StrictInt | None = Field(default=None, ge=0)
     process_reaped: Literal[True]
     process_tree_reaped: Literal[True]
     resource_returned: Literal[True]
@@ -1220,7 +1233,11 @@ def run_flux_http_qualification(
         approved_directories={"configs"},
         require_exists=True,
     )
-    baseline = _gpu_sample(gpu_id)
+    poll_seconds = milliseconds_to_seconds(route.http_qualification.readiness_poll_milliseconds)
+    misses = OwnedSampleMisses.from_qualification(qualification)
+    baseline = required_sample(
+        lambda: _gpu_sample(gpu_id), misses.gpu, FluxHttpError, poll_seconds=poll_seconds
+    )
     capacity_sha256, transport_sha256 = _wire_config_digests(resolved, binding)
     output.mkdir(parents=True, exist_ok=False)
     samples = [baseline]
@@ -1291,9 +1308,13 @@ def run_flux_http_qualification(
             else time.monotonic() + route.http_qualification.startup_timeout_seconds
         )
         while True:
-            _sample_owned(process, job, local, samples, rss_samples)
+            # First: an exited server has no process memory left to sample.
             if process.poll() is not None:
-                raise FluxHttpError("FLUX HTTP server exited before readiness")
+                raise FluxHttpError(
+                    "FLUX HTTP server exited before readiness",
+                    failed_check=QualificationCheck.SERVER_EXITED,
+                )
+            _sample_owned(process, job, local, samples, rss_samples, misses=misses)
             try:
                 before = _service_info(
                     binding.base_url,
@@ -1302,7 +1323,10 @@ def run_flux_http_qualification(
                 break
             except (httpx.HTTPError, ValueError) as error:
                 if time.monotonic() >= start_deadline:
-                    raise FluxHttpError("FLUX HTTP server readiness expired") from error
+                    raise FluxHttpError(
+                        "FLUX HTTP server readiness expired",
+                        failed_check=QualificationCheck.SERVICE_READINESS,
+                    ) from error
                 time.sleep(
                     bounded_wait(
                         milliseconds_to_seconds(
@@ -1326,12 +1350,12 @@ def run_flux_http_qualification(
             job,
             samples,
             rss_samples,
-            poll_seconds=milliseconds_to_seconds(
-                route.http_qualification.readiness_poll_milliseconds
-            ),
+            misses=misses,
+            poll_seconds=poll_seconds,
             reference_request=reference_request,
             fixture_plan=qualification.fixture_plan,
         )
+        misses.require_measured_run(samples, rss_samples)
         expected_requests = 2 + (reference_request is not None)
         # The cap probe is refused before admission, so it adds no scheduler request.
         after_info = _settled_service_info(
@@ -1417,33 +1441,34 @@ def run_flux_http_qualification(
                     log.close()
                 except BaseException as error:
                     failure = failure or error
-    after_gpu = _gpu_sample(gpu_id)
-    samples.append(after_gpu)
-    return_deadline = time.monotonic() + route.http_qualification.teardown_timeout_seconds
-    while (
-        not _resources_returned(
-            baseline,
-            after_gpu,
-            qualification=qualification_from_runtime(resolved),
+    after_gpu: GpuSample | None = None
+    try:
+        after_gpu = required_sample(
+            lambda: _gpu_sample(gpu_id), misses.gpu, FluxHttpError, poll_seconds=poll_seconds
         )
-        and time.monotonic() < return_deadline
-    ):
-        time.sleep(
-            bounded_wait(
-                milliseconds_to_seconds(route.http_qualification.readiness_poll_milliseconds)
-            )
-        )
-        after_gpu = _gpu_sample(gpu_id)
         samples.append(after_gpu)
+        return_deadline = time.monotonic() + route.http_qualification.teardown_timeout_seconds
+        while (
+            not _resources_returned(baseline, after_gpu, qualification=qualification)
+            and time.monotonic() < return_deadline
+        ):
+            time.sleep(bounded_wait(poll_seconds))
+            newer = sample_or_miss(lambda: _gpu_sample(gpu_id), misses.gpu, FluxHttpError)
+            if newer is not None:
+                after_gpu = newer
+                samples.append(after_gpu)
+    except FluxHttpError as error:
+        # A silent sampler must not replace the run's own failure or cost its record.
+        failure = failure or error
+    resource_returned = after_gpu is not None and _resources_returned(
+        baseline, after_gpu, qualification=qualification
+    )
     if (
         failure is not None
+        or after_gpu is None
         or not reaped
         or not tree_reaped
-        or not _resources_returned(
-            baseline,
-            after_gpu,
-            qualification=qualification_from_runtime(resolved),
-        )
+        or not resource_returned
     ):
         _write_exclusive(
             output / "http-failure.json",
@@ -1457,16 +1482,18 @@ def run_flux_http_qualification(
                 # Only this module's fixed FluxHttpError literals are recorded; other
                 # exception text may carry request or host detail and stays out.
                 "error_reason": str(failure)[:160] if isinstance(failure, FluxHttpError) else None,
+                "failure_cause": failure_cause(failure),
+                "missed_gpu_samples": misses.gpu.total,
+                "missed_process_tree_samples": misses.process_tree.total,
                 "process_reaped": reaped,
                 "process_tree_reaped": tree_reaped,
-                "resource_returned": _resources_returned(
-                    baseline,
-                    after_gpu,
-                    qualification=qualification_from_runtime(resolved),
-                ),
+                "resource_returned": resource_returned,
             },
         )
-        raise FluxHttpError("FLUX HTTP qualification failed") from failure
+        raise FluxHttpError(
+            "FLUX HTTP qualification failed",
+            failed_check=QualificationCheck(qualification_failed_check(failure)),
+        ) from failure
     vram_limit_mib, ram_limit_bytes = _memory_limits(local, baseline.memory_used_mib)
     payload = {
         "schema_version": REPORT_SCHEMA_VERSION,
@@ -1530,6 +1557,8 @@ def run_flux_http_qualification(
         "peak_gpu_used_mib": max(sample.memory_used_mib for sample in samples),
         "after_gpu": after_gpu,
         "process_tree_peak_rss_bytes": max(rss_samples),
+        "missed_gpu_samples": misses.gpu.total,
+        "missed_process_tree_samples": misses.process_tree.total,
         "process_reaped": True,
         "process_tree_reaped": True,
         "resource_returned": True,
@@ -1589,12 +1618,16 @@ def run_flux_http_qualification(
                 "passed": False,
                 "failed_check": qualification_failed_check(error),
                 "error_type": type(error).__name__,
+                "failure_cause": failure_cause(error),
                 "process_reaped": reaped,
                 "process_tree_reaped": tree_reaped,
                 "resource_returned": True,
             },
         )
-        raise FluxHttpError("FLUX HTTP report publication failed") from error
+        raise FluxHttpError(
+            "FLUX HTTP report publication failed",
+            failed_check=QualificationCheck.REPORT_VALIDATION,
+        ) from error
     return report
 
 
@@ -1616,7 +1649,10 @@ def _read_input(path: Path, expected_sha256: str, max_bytes: int, *, project_roo
 def _gpu_sample(gpu_id: int) -> GpuSample:
     samples = _gpu_memory_snapshot((gpu_id,))
     if len(samples) != 1:
-        raise FluxHttpError("FLUX HTTP GPU sample is unavailable")
+        raise FluxHttpError(
+            "FLUX HTTP GPU sample is unavailable",
+            failed_check=QualificationCheck.RESOURCE_SAMPLING,
+        )
     return GpuSample.model_validate(samples[0])
 
 
@@ -1661,26 +1697,95 @@ def _memory_limits(local: LocalEditorSettings, baseline_mib: int) -> tuple[float
     )
 
 
+@dataclass(frozen=True, slots=True)
+class OwnedSampleMisses:
+    """Misses of the two samplers of one owned service; each has its own run of misses."""
+
+    gpu: MissedSamples
+    process_tree: MissedSamples
+
+    @classmethod
+    def from_qualification(cls, qualification: QualificationCriteria) -> OwnedSampleMisses:
+        limit = qualification.max_consecutive_missed_samples
+        return cls(gpu=MissedSamples(limit), process_tree=MissedSamples(limit))
+
+    def begin_phase(self, samples: list[GpuSample], rss_samples: list[int]) -> Callable[[], None]:
+        """Mark the start of one caller phase; the returned check refuses it if it was blind.
+
+        A sampler that missed must also have answered inside the phase. An older answer (the
+        baseline, the readiness loop, an earlier phase) was read without this phase's inference,
+        so it measures nothing about it. The caller runs the check after its own errors. When in
+        the phase the served model loads is not visible here.
+        """
+
+        gpu_missed, gpu_answered = self.gpu.total, len(samples)
+        tree_missed, tree_answered = self.process_tree.total, len(rss_samples)
+
+        def require_measured() -> None:
+            blind_gpu = self.gpu.total > gpu_missed and len(samples) == gpu_answered
+            blind_tree = self.process_tree.total > tree_missed and len(rss_samples) == tree_answered
+            if blind_gpu or blind_tree:
+                raise FluxHttpError(
+                    "FLUX HTTP resource samples never answered while callers ran",
+                    failed_check=QualificationCheck.RESOURCE_SAMPLING,
+                )
+
+        return require_measured
+
+    def require_measured_run(self, samples: list[GpuSample], rss_samples: list[int]) -> None:
+        """Refuse a run without one answered sample; ``samples`` starts with the baseline.
+
+        This covers misses outside the caller phases; ``begin_phase`` covers each phase.
+        """
+
+        if (self.gpu.total and len(samples) < 2) or (self.process_tree.total and not rss_samples):
+            raise FluxHttpError(
+                "FLUX HTTP resource samples never answered during the run",
+                failed_check=QualificationCheck.RESOURCE_SAMPLING,
+            )
+
+
+def _process_tree_rss(ids: tuple[int, ...]) -> int:
+    rss = _process_tree_rss_bytes(ids)
+    if rss is None:
+        raise FluxHttpError(
+            "FLUX HTTP process-tree RAM sample is unavailable",
+            failed_check=QualificationCheck.RESOURCE_SAMPLING,
+        )
+    return rss
+
+
 def _sample_owned(
     process: subprocess.Popen[bytes] | WindowsOwnedProcess | LinuxOwnedProcess,
     job: WindowsJob | None,
     local: LocalEditorSettings,
     samples: list[GpuSample],
     rss_samples: list[int],
+    *,
+    misses: OwnedSampleMisses,
 ) -> None:
+    """Hold every answered sample to its budget; a tolerated miss is only counted."""
+
     ids = _owned_ids(process, job)
-    rss = _process_tree_rss_bytes(ids)
-    if rss is None:
-        raise FluxHttpError("FLUX HTTP process-tree RAM sample is unavailable")
+    rss = sample_or_miss(lambda: _process_tree_rss(ids), misses.process_tree, FluxHttpError)
     assert local.gpu_ids is not None
+    gpu_id = local.gpu_ids[0]
     vram_limit_mib, ram_limit_bytes = _memory_limits(local, samples[0].memory_used_mib)
-    if rss > ram_limit_bytes:
-        raise FluxHttpError("FLUX HTTP process tree exceeded RAM budget")
-    rss_samples.append(rss)
-    sample = _gpu_sample(local.gpu_ids[0])
-    if sample.memory_used_mib > vram_limit_mib:
-        raise FluxHttpError("FLUX HTTP GPU exceeded VRAM budget")
-    samples.append(sample)
+    if rss is not None:
+        if rss > ram_limit_bytes:
+            raise FluxHttpError(
+                "FLUX HTTP process tree exceeded RAM budget",
+                failed_check=QualificationCheck.MEMORY_BUDGET,
+            )
+        rss_samples.append(rss)
+    sample = sample_or_miss(lambda: _gpu_sample(gpu_id), misses.gpu, FluxHttpError)
+    if sample is not None:
+        if sample.memory_used_mib > vram_limit_mib:
+            raise FluxHttpError(
+                "FLUX HTTP GPU exceeded VRAM budget",
+                failed_check=QualificationCheck.MEMORY_BUDGET,
+            )
+        samples.append(sample)
 
 
 def _service_info(base_url: str, timeout: float) -> dict[str, Any]:
@@ -1775,6 +1880,7 @@ def _exercise_http_callers(
     samples: list[GpuSample],
     rss_samples: list[int],
     *,
+    misses: OwnedSampleMisses,
     poll_seconds: float,
     fixture_plan: QualificationFixturePlan,
     reference_request: _CappedReferenceRequest | None = None,
@@ -1833,6 +1939,7 @@ def _exercise_http_callers(
             for request_id in sorted(CALLER_IDS)
         ]
         assert local.batch_window_milliseconds is not None
+        require_measured = misses.begin_phase(samples, rss_samples)
         for thread in threads:
             thread.start()
         deadline = (
@@ -1842,9 +1949,15 @@ def _exercise_http_callers(
         )
         try:
             while any(thread.is_alive() for thread in threads):
-                if time.monotonic() >= deadline or process.poll() is not None:
-                    raise FluxHttpError("FLUX HTTP callers exceeded bounded deadline")
-                _sample_owned(process, job, local, samples, rss_samples)
+                exited = process.poll() is not None
+                if exited or time.monotonic() >= deadline:
+                    raise FluxHttpError(
+                        "FLUX HTTP callers exceeded bounded deadline",
+                        failed_check=QualificationCheck.SERVER_EXITED
+                        if exited
+                        else QualificationCheck.CALLER_DEADLINE,
+                    )
+                _sample_owned(process, job, local, samples, rss_samples, misses=misses)
                 for thread in threads:
                     thread.join(timeout=bounded_wait(poll_seconds))
         finally:
@@ -1862,6 +1975,7 @@ def _exercise_http_callers(
                     raise FluxHttpError("FLUX HTTP caller cleanup is unverified")
         if errors or len(result) != 2:
             raise FluxHttpError("FLUX HTTP callers failed") from (errors[0] if errors else None)
+        require_measured()
         reference_case = (
             None
             if reference_request is None
@@ -1874,6 +1988,7 @@ def _exercise_http_callers(
                 local,
                 samples,
                 rss_samples,
+                misses=misses,
                 poll_seconds=poll_seconds,
             )
         )
@@ -2107,6 +2222,7 @@ def _exercise_reference_request(
     samples: list[GpuSample],
     rss_samples: list[int],
     *,
+    misses: OwnedSampleMisses,
     poll_seconds: float,
 ) -> HttpReferenceCase:
     """Send the reference request through the same owned service and retain its evidence."""
@@ -2124,13 +2240,20 @@ def _exercise_reference_request(
             errors.append(error)
 
     thread = threading.Thread(target=call, daemon=False)
+    require_measured = misses.begin_phase(samples, rss_samples)
     thread.start()
     deadline = time.monotonic() + local.end_to_end_deadline_seconds
     try:
         while thread.is_alive():
-            if time.monotonic() >= deadline or process.poll() is not None:
-                raise FluxHttpError("FLUX HTTP reference request exceeded its deadline")
-            _sample_owned(process, job, local, samples, rss_samples)
+            exited = process.poll() is not None
+            if exited or time.monotonic() >= deadline:
+                raise FluxHttpError(
+                    "FLUX HTTP reference request exceeded its deadline",
+                    failed_check=QualificationCheck.SERVER_EXITED
+                    if exited
+                    else QualificationCheck.CALLER_DEADLINE,
+                )
+            _sample_owned(process, job, local, samples, rss_samples, misses=misses)
             thread.join(timeout=bounded_wait(poll_seconds))
     finally:
         if thread.is_alive():
@@ -2146,6 +2269,7 @@ def _exercise_reference_request(
         raise FluxHttpError("FLUX HTTP reference request failed") from (
             errors[0] if errors else None
         )
+    require_measured()
     started, ended, reply = outcome[0]
     if (
         reply.status is not EditorResultStatus.COMPLETED

@@ -26,6 +26,8 @@ def without_store_transfer_reader(payload):
 def without_fixture_plan(payload):
     """Undo approved fixture/reader/poll leaves only for historical identity assertions."""
     without_store_transfer_reader(payload)
+    # HARNESS-1 states today's rule (no missed resource sample allowed) in every profile.
+    assert payload["qualification"].pop("max_consecutive_missed_samples", 0) == 0
     assert payload["qualification"].pop("fixture_plan") == TEST_FIXTURE_PLAN.model_dump(mode="json")
     fields = payload.get("requirement_planner", {}).get("language_fields")
     if fields is not None:
@@ -46,6 +48,12 @@ def without_fixture_plan(payload):
 def without_fixture_plan_bytes(data):
     """Remove the exact added YAML block; every other historical byte stays checked."""
     lines = data.splitlines(keepends=True)
+    missed = [line for line in lines if line.startswith(b"  max_consecutive_missed_samples:")]
+    assert [line.rstrip(b"\r\n") for line in missed] in (
+        [],
+        [b"  max_consecutive_missed_samples: 0"],
+    )
+    lines = [line for line in lines if line not in missed]
     starts = [
         index for index, line in enumerate(lines) if line.rstrip(b"\r\n") == b"    transfer_reader:"
     ]

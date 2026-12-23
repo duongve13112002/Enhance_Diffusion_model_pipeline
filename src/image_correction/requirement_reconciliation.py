@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -37,6 +37,8 @@ from image_correction.requirement_ledger import (
 # Application-owned evidence for an inapplicable carrier row in a frozen edit plan.
 NEGATIVE_CARRIER_EVIDENCE = "Row describes the target of a typed negative requirement."
 NEGATIVE_EDIT_CARRIER_PREFIX = "Source observation of a typed negative edit target: "
+# Protocol-bound reason code of a row read as satisfied although a row it depends on is not.
+OBSERVATION_DEPENDENCY_CONFLICT: Final = "observation_dependency_conflict"
 
 
 class ReconciliationModel(BaseModel):
@@ -500,7 +502,7 @@ def reconcile_qwen_observations(
                 if requirement.kind is not RequirementKind.NEGATIVE or dependency not in carriers
             )
         ):
-            reasons.append("observation_dependency_conflict")
+            reasons.append(OBSERVATION_DEPENDENCY_CONFLICT)
     if reasons:
         return _review(tuple(dict.fromkeys(reasons)), covered=expected, report=report)
 

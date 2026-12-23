@@ -1,0 +1,8 @@
+# Decisions Index: full text of condensed pending rows 2026-12-23
+
+Verbatim copies of rows of [DECISIONS_INDEX.md](../DECISIONS_INDEX.md) whose rule cell was condensed (decisions 165, 263). Not read by `decision_rows.py`; searchable with `recall.py`.
+
+| Id | Date | Rule (one line) | Where it lives now |
+|---|---|---|---|
+| 1047 | 2026-12-21 | User, then away: "nếu có j làm dc thì làm nha lưu ý có thể dùng codex image generator làm diffusion để xem do model hay do pipeline nha (vc hiểu prompt, edit ảnh chẳng hạn)". The PM continues every item that needs no new grant. The Codex image generator may serve as the matched diffusion control (same effective prompt and inputs) to separate model faults from pipeline faults, as in 668/1023/1036. No new Haiku count, GPU window or rental beyond 1046. Also: at most 4 busy agents and 2 test runs; the Prompt_enhancer_pipeline agent may be integrated later, not started (1039). | applied: pending | 668, 1023, 1031, 1036, 1039, 1046 |
+| 1012 | 2026-12-18 | User "Ok nha C đi nhưng nếu ko đạt thì sao ?" on PM options for "lỗi fix ko bh xong": C = (A) remove self-verification overhead that breaks on unrelated edits (tests pinning line numbers or whole-file hashes; keep behaviour tests), then (B) one fix per root-cause class of the 12-18 edit failures: planner choosing needs_human/incomplete_coverage although a global-edit route exists, FLUX removal residue, add-to-background. Stop rule (PM answer): each class gets one fix and one rerun; still failing = accepted model limit (996) with numbers, then try another backend per role via 1011, never per-case patches. | applied: pending | 996, 1011, 878 |

@@ -12,6 +12,7 @@ import struct
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from contextlib import nullcontext
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from image_correction.audit_service import (
     AuditInvocation,
     QwenAuditService,
 )
+from image_correction.concurrency import failure_cause
 from image_correction.config import ResolvedRuntimeSettings
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
 from image_correction.paths import resolve_project_path
@@ -288,6 +290,7 @@ def run_qwen_concurrency_smoke(
                 "test": "qwen_concurrency",
                 "passed": False,
                 "error_type": type(error).__name__,
+                "failure_cause": failure_cause(error),
                 "parallel_slots": parallel_slots,
                 "max_active_leases": max_active_leases,
                 "startup_to_both_leases_seconds": startup_to_both_leases_seconds,
@@ -443,6 +446,7 @@ def run_qwen_image_dependence_smoke(
                 "test": "qwen_image_dependence",
                 "passed": False,
                 "error_code": error.code,
+                "failure_cause": failure_cause(error),
                 "service_stopped": _pool_stopped(pool),
                 "responses": [
                     {
@@ -590,6 +594,7 @@ def run_qwen_audit_smoke(
                 "test": "qwen_audit_plan",
                 "passed": False,
                 "error_code": error.code,
+                "failure_cause": failure_cause(error),
                 "raw_response_artifact_count": len(error.artifacts),
                 "service_stopped": _pool_stopped(pool),
             },
@@ -880,6 +885,63 @@ def _process_rss_bytes(pid: int | None) -> int | None:
         return int(counters.WorkingSetSize)
     finally:
         close_handle(handle)
+
+
+class MissedSamples:
+    """Count unanswered resource samples against the configured run of misses.
+
+    One answered sample ends a run of misses, so only a sampler that stays blind for longer
+    than the profile allows (``qualification.max_consecutive_missed_samples``) fails its run.
+    """
+
+    def __init__(self, max_consecutive: int) -> None:
+        if type(max_consecutive) is not int or max_consecutive < 0:
+            raise ValueError("missed sample limit must be a nonnegative integer")
+        self._max_consecutive = max_consecutive
+        self._consecutive = 0
+        self.total = 0
+
+    def answered(self) -> None:
+        self._consecutive = 0
+
+    def missed(self) -> bool:
+        """Record one miss; return whether the run may go on."""
+
+        self.total += 1
+        self._consecutive += 1
+        return self._consecutive <= self._max_consecutive
+
+
+def sample_or_miss[Sample](
+    sample: Callable[[], Sample], misses: MissedSamples, miss: type[Exception]
+) -> Sample | None:
+    """Return one sample, or None for a tolerated miss; ``miss`` is what an unanswered one raises.
+
+    The error of the miss that exceeds the limit propagates unchanged.
+    """
+
+    try:
+        value = sample()
+    except miss:
+        if not misses.missed():
+            raise
+        return None
+    misses.answered()
+    return value
+
+
+def required_sample[Sample](
+    sample: Callable[[], Sample],
+    misses: MissedSamples,
+    miss: type[Exception],
+    *,
+    poll_seconds: float,
+) -> Sample:
+    """Repeat a sample the run cannot do without until it answers or the limit is exceeded."""
+
+    while (value := sample_or_miss(sample, misses, miss)) is None:
+        time.sleep(bounded_wait(poll_seconds))
+    return value
 
 
 def _gpu_memory_snapshot(gpu_ids: tuple[int, ...]) -> list[dict[str, object]]:

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import math
+import re
 import threading
 import time
 from collections.abc import Callable, Hashable, Sequence
@@ -10,6 +12,8 @@ from concurrent.futures import Future, TimeoutError
 from dataclasses import dataclass
 from enum import StrEnum
 from math import isfinite
+
+from pydantic import ValidationError
 
 from image_correction.wait_limits import bounded_wait
 
@@ -37,6 +41,11 @@ class QualificationCheck(StrEnum):
     BATCH_COUNT = "batch_count"
     BATCH_REQUESTS = "batch_requests"
     BATCH_ADMISSION = "batch_admission"
+    SERVICE_READINESS = "service_readiness"
+    SERVER_EXITED = "server_exited"
+    CALLER_DEADLINE = "caller_deadline"
+    RESOURCE_SAMPLING = "resource_sampling"
+    MEMORY_BUDGET = "memory_budget"
 
 
 class QualificationCheckError(RuntimeError):
@@ -59,6 +68,96 @@ def qualification_failed_check(failure: BaseException | None) -> str:
     return (
         QualificationCheck.TEARDOWN.value if failure is None else QualificationCheck.EXECUTION.value
     )
+
+
+# Protocol-bound shape of the failure-cause line; none of these limits a run.
+_MAX_CAUSE_LINKS = 6
+_MAX_CAUSE_CODES = 6
+_MAX_CAUSE_NAME_CHARACTERS = 64
+# Lower-case words joined by underscores: the form of every project code. A key, token, path,
+# digest or sentence does not fit it.
+_CAUSE_CODE = re.compile(r"[a-z]{1,24}[0-9]{0,2}(?:_(?:[a-z]{1,24}[0-9]{0,2}|[0-9]{1,3}))*")
+_CAUSE_ATTRIBUTES = ("code", "reason", "failed_check")
+_PROJECT_PACKAGE = __name__.partition(".")[0]
+
+
+def failure_cause(error: BaseException | None) -> tuple[str, ...]:
+    """Name each error of a cause chain, outermost first, without any of its text.
+
+    A link holds the class name, the error's own stable code and the project source line that
+    raised it. Exception text, arguments, file names and input values can carry credentials,
+    prompts, provider replies or outside paths, so they are never read here.
+    """
+
+    links: list[str] = []
+    seen: set[int] = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        links.append(_cause_link(error))
+        if error.__cause__ is not None or error.__suppress_context__:
+            error = error.__cause__
+        else:
+            error = error.__context__
+    if len(links) > _MAX_CAUSE_LINKS:
+        # The outermost error names the step and the innermost ones the root cause.
+        links = [links[0], *links[1 - _MAX_CAUSE_LINKS :]]
+    return tuple(links)
+
+
+def _cause_link(error: BaseException) -> str:
+    codes = ",".join(_cause_codes(error))
+    place = _cause_place(error)
+    return (
+        _cause_name(type(error).__name__)
+        + (f"({codes})" if codes else "")
+        + (f" at {place}" if place else "")
+    )
+
+
+def _cause_name(name: str) -> str:
+    """Return a source identifier, or a fixed word for anything that is not one."""
+
+    plain = name.isascii() and name.isidentifier() and len(name) <= _MAX_CAUSE_NAME_CHARACTERS
+    return name if plain else "unnamed"
+
+
+def _cause_code(value: str) -> str:
+    fits = len(value) <= _MAX_CAUSE_NAME_CHARACTERS and _CAUSE_CODE.fullmatch(value)
+    return value if fits else "code_withheld"
+
+
+def _cause_codes(error: BaseException) -> list[str]:
+    codes: list[str] = []
+    if isinstance(error, ValidationError):
+        for issue in error.errors(include_url=False, include_context=False, include_input=False):
+            code = _cause_code(issue["type"])
+            location = issue["loc"]
+            # Only a missing field's own name is always a schema literal; every other location
+            # part can be a key the profile's author typed.
+            if code == "missing" and location and isinstance(location[-1], str):
+                code = f"missing:{_cause_name(location[-1])}"
+            codes.append(code)
+    if isinstance(error, OSError) and (number := error.errno) is not None:
+        # An OSError keeps whatever object it was built with, also one that cannot be a key.
+        known = errno.errorcode.get(number) if type(number) is int else None
+        codes.append(known or "code_withheld")
+    if type(error).__module__.partition(".")[0] == _PROJECT_PACKAGE:
+        values = (getattr(error, name, None) for name in _CAUSE_ATTRIBUTES)
+        codes.extend(_cause_code(value) for value in values if isinstance(value, str))
+    return list(dict.fromkeys(codes))[:_MAX_CAUSE_CODES]
+
+
+def _cause_place(error: BaseException) -> str | None:
+    """Return ``module:line`` of the innermost project frame, or None when there is none."""
+
+    place = None
+    trace = error.__traceback__
+    while trace is not None:
+        module = trace.tb_frame.f_globals.get("__name__")
+        if isinstance(module, str) and module.startswith(f"{_PROJECT_PACKAGE}."):
+            place = f"{_cause_name(module.rpartition('.')[2])}:{trace.tb_lineno}"
+        trace = trace.tb_next
+    return place
 
 
 class ServiceBusyError(RuntimeError):

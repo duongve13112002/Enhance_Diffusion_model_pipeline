@@ -354,7 +354,7 @@ def test_sdxl_smoke_identity_refuses_an_unpinned_diffusers(
     checked = _install_unpinned_runtime(monkeypatch, editor_smoke_module)
 
     with pytest.raises(EditorLiveSmokeError, match="not the pinned identity"):
-        editor_smoke_module._runtime_identity(backend_config(project_tmp))
+        editor_smoke_module._runtime_identity(backend_config(project_tmp), 0)
 
     assert checked == ["diffusers"]
 
@@ -365,6 +365,6 @@ def test_flux_smoke_identity_refuses_an_unpinned_diffusers(
     checked = _install_unpinned_runtime(monkeypatch, flux2_smoke_module)
 
     with pytest.raises(Flux2QualificationError, match="not the pinned identity"):
-        flux2_smoke_module._runtime_identity(flux_backend_config(project_tmp))
+        flux2_smoke_module._runtime_identity(flux_backend_config(project_tmp), 0)
 
     assert checked == ["diffusers"]

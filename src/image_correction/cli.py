@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.safe_artifact_io import read_at_most
 
+from .concurrency import failure_cause
 from .config import (
     OFFLINE_ARTIFACT_LOADING,
     SAM3_ARTIFACT_MANIFEST_PATH,
@@ -1131,6 +1132,12 @@ def _report_embedding_bootstrap(
     return 0
 
 
+def _print_failure_cause(error: BaseException) -> None:
+    """Name a failed live step's cause on stderr; stdout keeps its fixed machine-read message."""
+
+    print("failure_cause: " + " <- ".join(failure_cause(error)), file=sys.stderr)
+
+
 def _qwen_live_smoke(args: argparse.Namespace) -> int:
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
@@ -1147,8 +1154,9 @@ def _qwen_live_smoke(args: argparse.Namespace) -> int:
         QwenLiveSmokeError,
         QwenServiceError,
         ValueError,
-    ):
+    ) as error:
         print(json.dumps({"status": "failed", "reason": "qwen_live_smoke"}))
+        _print_failure_cause(error)
         return 2
     print(
         json.dumps(
@@ -1182,8 +1190,9 @@ def _qwen_audit_smoke(args: argparse.Namespace) -> int:
         QwenLiveSmokeError,
         QwenServiceError,
         ValueError,
-    ):
+    ) as error:
         print(json.dumps({"status": "failed", "reason": "qwen_audit_smoke"}))
+        _print_failure_cause(error)
         return 2
     print(
         json.dumps(
@@ -1210,8 +1219,9 @@ def _qwen_concurrency_smoke(args: argparse.Namespace) -> int:
             second_image=args.second_image,
             output_directory=args.output_dir,
         )
-    except (ConfigurationError, OSError, QwenLiveSmokeError, QwenServiceError, ValueError):
+    except (ConfigurationError, OSError, QwenLiveSmokeError, QwenServiceError, ValueError) as error:
         print(json.dumps({"status": "failed", "reason": "qwen_concurrency_smoke"}))
+        _print_failure_cause(error)
         return 2
     print(
         json.dumps(
@@ -1239,8 +1249,9 @@ def _sam3_live_smoke(args: argparse.Namespace) -> int:
             output_directory=args.output_dir,
             resource_cadence_seconds=args.resource_cadence_seconds,
         )
-    except (ConfigurationError, OSError, Sam3LiveSmokeError, ValueError):
+    except (ConfigurationError, OSError, Sam3LiveSmokeError, ValueError) as error:
         print(json.dumps({"status": "failed", "reason": "sam3_live_smoke"}))
+        _print_failure_cause(error)
         return 2
     print(
         json.dumps(
@@ -1492,8 +1503,15 @@ def _editor_live_smoke(args: argparse.Namespace) -> int:
                 source_image=manifest.source.path,
                 output_directory=output_directory,
             )
-    except (ConfigurationError, EditorLiveSmokeError, OSError, R1ManifestError, ValueError):
+    except (
+        ConfigurationError,
+        EditorLiveSmokeError,
+        OSError,
+        R1ManifestError,
+        ValueError,
+    ) as error:
         print(json.dumps({"status": "failed", "reason": "editor_live_smoke"}))
+        _print_failure_cause(error)
         return 2
     print(
         json.dumps(
@@ -1522,8 +1540,9 @@ def _editor_live_smoke_manifest(args: argparse.Namespace) -> int:
             source_path=args.source_image,
             manifest_path=args.manifest,
         )
-    except (ConfigurationError, OSError, R1ManifestError, ValueError):
+    except (ConfigurationError, OSError, R1ManifestError, ValueError) as error:
         print(json.dumps({"status": "failed", "reason": "editor_live_smoke_manifest"}))
+        _print_failure_cause(error)
         return 2
     print(
         json.dumps(
@@ -1565,8 +1584,9 @@ def _sdxl_service_qualification(args: argparse.Namespace) -> int:
         SdxlArtifactError,
         OSError,
         ValueError,
-    ):
+    ) as error:
         print(json.dumps({"status": "failed", "reason": "sdxl_service_qualification"}))
+        _print_failure_cause(error)
         return 2
     print(
         json.dumps(
@@ -1635,8 +1655,9 @@ def _flux2_live_qualification(args: argparse.Namespace) -> int:
             output_directory=args.output_dir,
             prompt=args.prompt,
         )
-    except (ConfigurationError, Flux2QualificationError, OSError, ValueError):
+    except (ConfigurationError, Flux2QualificationError, OSError, ValueError) as error:
         print(json.dumps({"status": "failed", "reason": "flux2_live_qualification"}))
+        _print_failure_cause(error)
         return 2
     print(
         json.dumps(
@@ -1663,8 +1684,9 @@ def _flux2_service_qualification(args: argparse.Namespace) -> int:
         report = run_flux2_service_concurrency_qualification(
             resolved, args.base_report, args.output_dir
         )
-    except (ConfigurationError, Flux2ServiceConcurrencyError, OSError, ValueError):
+    except (ConfigurationError, Flux2ServiceConcurrencyError, OSError, ValueError) as error:
         print(json.dumps({"status": "failed", "reason": "flux2_service_qualification"}))
+        _print_failure_cause(error)
         return 2
     print(
         json.dumps(
@@ -1693,8 +1715,9 @@ def _flux2_http_qualification(args: argparse.Namespace) -> int:
             seed_a=args.seed_a,
             seed_b=args.seed_b,
         )
-    except (ConfigurationError, FluxHttpError, OSError, ValueError):
+    except (ConfigurationError, FluxHttpError, OSError, ValueError) as error:
         print(json.dumps({"status": "failed", "reason": "flux2_http_qualification"}))
+        _print_failure_cause(error)
         return 2
     print(
         json.dumps(
@@ -1727,8 +1750,9 @@ def _qwen21_live_qualification(args: argparse.Namespace) -> int:
             reference_images=tuple(args.reference_image),
             reference_prompt=args.reference_prompt,
         )
-    except (ConfigurationError, Qwen21QualificationError, OSError, ValueError):
+    except (ConfigurationError, Qwen21QualificationError, OSError, ValueError) as error:
         print(json.dumps({"status": "failed", "reason": "qwen21_live_qualification"}))
+        _print_failure_cause(error)
         return 2
     print(
         json.dumps(
@@ -1759,8 +1783,9 @@ def _qwen21_service_qualification(args: argparse.Namespace) -> int:
             prompts=(args.prompt_a, args.prompt_b),
             seeds=(args.seed_a, args.seed_b),
         )
-    except (ConfigurationError, Qwen21QualificationError, OSError, ValueError):
+    except (ConfigurationError, Qwen21QualificationError, OSError, ValueError) as error:
         print(json.dumps({"status": "failed", "reason": "qwen21_service_qualification"}))
+        _print_failure_cause(error)
         return 2
     print(
         json.dumps(
@@ -1790,8 +1815,9 @@ def _qwen21_http_qualification(args: argparse.Namespace) -> int:
             seed_a=args.seed_a,
             seed_b=args.seed_b,
         )
-    except (ConfigurationError, Qwen21QualificationError, OSError, ValueError, KeyError):
+    except (ConfigurationError, Qwen21QualificationError, OSError, ValueError, KeyError) as error:
         print(json.dumps({"status": "failed", "reason": "qwen21_http_qualification"}))
+        _print_failure_cause(error)
         return 2
     print(
         json.dumps(
@@ -1882,8 +1908,9 @@ def _embedding_probe(args: argparse.Namespace) -> int:
     except EmbeddingProbeError as error:
         print(json.dumps({"status": "failed", "reason": error.code, "detail": error.detail}))
         return 2
-    except (ConfigurationError, KnowledgeRuntimeConfigurationError, OSError, ValueError):
+    except (ConfigurationError, KnowledgeRuntimeConfigurationError, OSError, ValueError) as error:
         print(json.dumps({"status": "failed", "reason": "embedding_probe_setup"}))
+        _print_failure_cause(error)
         return 2
     print(
         json.dumps(
@@ -1920,8 +1947,9 @@ def _embedding_live_smoke(args: argparse.Namespace) -> int:
         KnowledgeRuntimeConfigurationError,
         OSError,
         ValueError,
-    ):
+    ) as error:
         print(json.dumps({"status": "failed", "reason": "embedding_live_smoke"}))
+        _print_failure_cause(error)
         return 2
     print(
         json.dumps(
@@ -2479,6 +2507,7 @@ def main(
                     {"status": "failed", "reason": getattr(error, "code", "embedding_live_smoke")}
                 )
             )
+            _print_failure_cause(error)
             return 2
     if args.command == "doctor":
         return _doctor(args.project_root, args.config)

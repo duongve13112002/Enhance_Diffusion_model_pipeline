@@ -39,6 +39,7 @@ TEST_FIXTURE_PLAN = QualificationFixturePlan.model_validate(
 
 TEST_QUALIFICATION = QualificationCriteria(
     vram_return_tolerance_mib=64,
+    max_consecutive_missed_samples=0,
     empty_mask_max_mae=12.0,
     outside_mask_max_mae=12.0,
     edit_region_min_mae=0.5,

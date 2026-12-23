@@ -1,5 +1,17 @@
 # Implementation Notes
 
+## Live harness: failure cause and missed resource samples (HARNESS-1; R-206, R-260)
+
+CPU tests with doubles only; live GPU runs are `not_run`. Contracts: [key](configs/README.md#explicit-settings-in-every-profile-r-255-r3-explicit-config), [`failure_cause` line](scripts/README.md).
+
+- **Decided:** a failed live command names its cause (class, safe code, module:line), never message text.
+- **Decided:** `qualification.max_consecutive_missed_samples` is required, `0` in committed profiles; a caller phase that missed and got no answer is refused at any value.
+- **R1:** the FLUX base and FLUX reference smokes keep the per-child rule (one answer before model load passes). Acceptable from 0 to 3, not above 3; make base, service and HTTP reports with one value.
+- **R2:** inside one HTTP phase, one answer from before the load still counts. Acceptable up to 3.
+- **R3:** samplers the key does not govern accept any number of misses (SDXL in-run/after-run reads, background samplers of Qwen-Image base/service, Images Edit and SAM 3, Qwen VLM smokes, in-run process-memory reads of the FLUX smokes); a Qwen-Image base/service report can show GPU peak 0. Separate task.
+- **R4:** the Qwen-Image service qualification names `resource_sampling` before a wrong counter.
+- **Effects:** ignored `*.local.yaml` profiles without the key are refused at load; earlier live reports are stale because edited modules are part of their hashes. On the laptop use at most 3 and quote missed-sample counts next to peaks.
+
 ## Plan-less dispatch for unobserved targets, unsent inputs and unusable replies (1065, 1066; R-090, R-206, R-260, R-261)
 
 CPU tests with doubles only; live runs are `not_run`. Contract: [editors](docs/editors.md#unusable-planner-reply-1066).

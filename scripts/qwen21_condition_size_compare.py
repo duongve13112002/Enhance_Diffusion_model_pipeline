@@ -44,10 +44,10 @@ from image_correction.qwen21_qualification import (
     _base_capabilities,
     _base_config_sha256,
     _files_sha256,
-    _gpu_sample,
     _package_identity,
     _process_config,
     _prove_closure,
+    _required_gpu_sample,
     _ResourceSampler,
     _route_resolved,
     qualification_environment,
@@ -58,6 +58,7 @@ from image_correction.qwen_condition_size import (
     QwenSizingError,
     exact_condition_scalar,
 )
+from image_correction.qwen_smoke import MissedSamples
 from image_correction.resource_envelope import _run_bounded_probe_process
 from image_correction.safe_artifact_io import (
     read_bounded_project_file,
@@ -238,7 +239,10 @@ def compare(arguments: argparse.Namespace) -> dict[str, Any]:
                 adapter = QwenDiagnosticProcess(process)
                 adapter._validate_batch((EditorWorkItem(request),))
                 assert isinstance(adapter._admission, Qwen21ReferenceEditBackend)
-                baseline = _gpu_sample(selected.gpu_ids[0])
+                misses = MissedSamples(
+                    resolved.settings.qualification.max_consecutive_missed_samples
+                )
+                baseline = _required_gpu_sample(selected.gpu_ids[0], misses)
                 before_ports = _listeners()
                 assert local.resource_probe_timeout_seconds is not None
                 before_board = _board_state(local.resource_probe_timeout_seconds)
@@ -299,6 +303,7 @@ def compare(arguments: argparse.Namespace) -> dict[str, Any]:
                     baseline,
                     process,
                     qualification=resolved.settings.qualification,
+                    misses=misses,
                 )
                 after_ports = _listeners()
                 after_board = _board_state(local.resource_probe_timeout_seconds)

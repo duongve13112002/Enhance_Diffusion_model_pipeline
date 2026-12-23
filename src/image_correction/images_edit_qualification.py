@@ -81,7 +81,12 @@ from PIL import Image, ImageChops, ImageStat
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
-from .concurrency import QualificationCheck, QualificationCheckError, qualification_failed_check
+from .concurrency import (
+    QualificationCheck,
+    QualificationCheckError,
+    failure_cause,
+    qualification_failed_check,
+)
 from .config import (
     APPROVAL_DECISION_PATTERN,
     OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY,
@@ -198,7 +203,13 @@ from .qualification_settings import (
     qualification_from_runtime,
 )
 from .qwen_client import validate_base_url
-from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
+from .qwen_smoke import (
+    MissedSamples,
+    _gpu_memory_snapshot,
+    _process_rss_bytes,
+    required_sample,
+    sample_or_miss,
+)
 from .r1_cli_manifests import runtime_settings_sha256
 from .reference_downscale import (
     ReferenceGeometryMismatchError,
@@ -3763,7 +3774,9 @@ class _Sampler:
 def _gpu_boards(gpu_ids: tuple[int, ...]) -> list[dict[str, Any]]:
     boards = _gpu_memory_snapshot(gpu_ids)
     if len(boards) != len(gpu_ids):
-        raise ImagesEditQualificationError("GPU sample is unavailable")
+        raise ImagesEditQualificationError(
+            "GPU sample is unavailable", failed_check=QualificationCheck.RESOURCE_SAMPLING
+        )
     return boards
 
 
@@ -4012,7 +4025,13 @@ def run_images_edit_qualification(
     listener_budget = managed_listener_budget(local)
     started_utc = datetime.now(UTC).isoformat()
     started = time.monotonic()
-    baseline = _gpu_boards(plan.gpu_ids)
+    misses = MissedSamples(plan.qualification.max_consecutive_missed_samples)
+    baseline = required_sample(
+        lambda: _gpu_boards(plan.gpu_ids),
+        misses,
+        ImagesEditQualificationError,
+        poll_seconds=plan.probe.poll_seconds,
+    )
     plan.output_directory.mkdir(parents=False, exist_ok=False)
     output = plan.output_directory
     job: WindowsJob | None = None
@@ -4096,7 +4115,10 @@ def run_images_edit_qualification(
                 if refusal is not None:
                     reason, startup_phase = refusal
                     raise ImagesEditQualificationError(reason)
-                raise ImagesEditQualificationError("the owned editor-serve exited")
+                raise ImagesEditQualificationError(
+                    "the owned editor-serve exited",
+                    failed_check=QualificationCheck.SERVER_EXITED,
+                )
 
         def fetch() -> dict[str, Any]:
             check_alive()
@@ -4121,7 +4143,10 @@ def run_images_edit_qualification(
                 raise
             except (httpx.HTTPError, ValueError) as error:
                 if time.monotonic() >= deadline:
-                    raise ImagesEditQualificationError("editor-serve readiness expired") from error
+                    raise ImagesEditQualificationError(
+                        "editor-serve readiness expired",
+                        failed_check=QualificationCheck.SERVICE_READINESS,
+                    ) from error
                 time.sleep(bounded_wait(plan.probe.poll_seconds))
         mode.exercise(
             plan.probe,
@@ -4170,19 +4195,32 @@ def run_images_edit_qualification(
         plan.probe.poll_seconds,
         host=local.service.bind_host,
     )
-    after_gpu = _gpu_boards(plan.gpu_ids)
-    return_deadline = time.monotonic() + plan.teardown_timeout_seconds
-    while (
-        not _gpu_returned(
-            baseline,
-            after_gpu,
-            qualification=qualification_from_runtime(resolved),
+    after_gpu: list[dict[str, Any]] | None = None
+    try:
+        after_gpu = required_sample(
+            lambda: _gpu_boards(plan.gpu_ids),
+            misses,
+            ImagesEditQualificationError,
+            poll_seconds=plan.probe.poll_seconds,
         )
-        and time.monotonic() < return_deadline
-    ):
-        time.sleep(bounded_wait(plan.probe.poll_seconds))
-        after_gpu = _gpu_boards(plan.gpu_ids)
-    returned = _gpu_returned(
+        return_deadline = time.monotonic() + plan.teardown_timeout_seconds
+        while (
+            not _gpu_returned(
+                baseline,
+                after_gpu,
+                qualification=qualification_from_runtime(resolved),
+            )
+            and time.monotonic() < return_deadline
+        ):
+            time.sleep(bounded_wait(plan.probe.poll_seconds))
+            newer = sample_or_miss(
+                lambda: _gpu_boards(plan.gpu_ids), misses, ImagesEditQualificationError
+            )
+            after_gpu = after_gpu if newer is None else newer
+    except ImagesEditQualificationError as error:
+        # A silent sampler must not replace the run's own failure or cost its record.
+        failure = failure or error
+    returned = after_gpu is not None and _gpu_returned(
         baseline,
         after_gpu,
         qualification=qualification_from_runtime(resolved),
@@ -4209,6 +4247,8 @@ def run_images_edit_qualification(
                         if isinstance(failure, ImagesEditQualificationError)
                         else None
                     ),
+                    "failure_cause": failure_cause(failure),
+                    "missed_gpu_samples": misses.total,
                     "process_reaped": reaped,
                     "process_tree_reaped": tree_reaped,
                     "endpoint_gone": endpoint_gone,
@@ -4332,6 +4372,7 @@ def run_images_edit_qualification(
             "after": after_gpu,
             "samples": sampler.samples,
             "sample_errors": sampler.errors,
+            "missed_boundary_samples": misses.total,
         },
         "process_tree_peak_rss_bytes": sampler.rss_peak_bytes,
         "host_cpu": sampler.cpu_summary(),

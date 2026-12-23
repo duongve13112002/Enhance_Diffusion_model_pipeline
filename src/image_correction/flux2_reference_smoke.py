@@ -24,6 +24,7 @@ from PIL import Image, ImageChops, ImageStat
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.wait_limits import bounded_wait
 
+from .concurrency import failure_cause
 from .config import load_runtime_settings
 from .editor_process import (
     _process_tree_rss_bytes,
@@ -34,6 +35,7 @@ from .editor_service import editor_resource_envelope_from_settings
 from .flux2_artifacts import verify_flux2_artifact_bundle
 from .flux2_editor import Flux2BackendConfig, Flux2KleinNativeMaskBackend, Flux2RawInferenceItem
 from .flux2_smoke import (
+    Flux2QualificationError,
     _backend_config,
     _gpu_sample,
     _process_config,
@@ -45,6 +47,7 @@ from .image_headers import read_encoded_image_header
 from .paths import resolve_project_path, resolve_project_root
 from .process_origin import child_origin_refusal
 from .qualification_settings import qualification_from_runtime
+from .qwen_smoke import MissedSamples, required_sample, sample_or_miss
 from .resources import initialize_owned_torch_precision
 from .sam3_process_ownership import WindowsJob, WindowsOwnedProcess
 
@@ -221,6 +224,7 @@ def _run_case(
     process: Any,
     backend: Flux2BackendConfig,
     baseline: Any,
+    misses: MissedSamples,
 ) -> dict[str, Any]:
     launch_path = output / f"launch-{case}.json"
     _write_new_json(launch_path, launch)
@@ -266,15 +270,16 @@ def _run_case(
                     peak_rss = max(peak_rss, rss)
                     if rss > backend.ram_budget_bytes:
                         raise FluxReferenceProbeError("probe child exceeded configured RAM budget")
-                gpu = _gpu_sample(backend)
-                peak_gpu = max(peak_gpu, gpu.memory_used_mib)
-                # The board may hold the streaming budget plus the reserve (pre-B3 total).
-                assert backend.vram_budget_bytes is not None
-                if (gpu.memory_used_mib - baseline.memory_used_mib) * (1 << 20) > (
-                    backend.vram_budget_bytes + backend.vram_reserve_bytes
-                ):
-                    raise FluxReferenceProbeError("probe child exceeded configured VRAM budget")
-                samples += 1
+                gpu = sample_or_miss(lambda: _gpu_sample(backend), misses, Flux2QualificationError)
+                if gpu is not None:
+                    peak_gpu = max(peak_gpu, gpu.memory_used_mib)
+                    # The board may hold the streaming budget plus the reserve (pre-B3 total).
+                    assert backend.vram_budget_bytes is not None
+                    if (gpu.memory_used_mib - baseline.memory_used_mib) * (1 << 20) > (
+                        backend.vram_budget_bytes + backend.vram_reserve_bytes
+                    ):
+                        raise FluxReferenceProbeError("probe child exceeded configured VRAM budget")
+                    samples += 1
                 time.sleep(_POLL_SECONDS)
             if child.wait(timeout=bounded_wait(process.kill_seconds)) != 0:
                 raise FluxReferenceProbeError(f"probe child failed in case {case}")
@@ -285,6 +290,8 @@ def _run_case(
         data = image_path.read_bytes()
         if _digest(data) != child_report["raw_output_sha256"]:
             raise FluxReferenceProbeError("probe output digest mismatch")
+        # The case child is the only phase visible here: it reports once, after its inference.
+        # One answer from before the model loads therefore passes.
         if samples == 0 or peak_rss == 0:
             raise FluxReferenceProbeError("probe resource sampling was unavailable")
         completed = {
@@ -358,7 +365,7 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
     if not args.confirm_live:
         raise FluxReferenceProbeError("reference probe requires --confirm-live")
     resolved = load_runtime_settings(args.config, args.project_root)
-    qualification_from_runtime(resolved)
+    misses = MissedSamples(qualification_from_runtime(resolved).max_consecutive_missed_samples)
     root = resolved.project_paths.root
     if Path(sys.prefix).resolve() != (root / ".venv").resolve() or sys.prefix == sys.base_prefix:
         raise FluxReferenceProbeError("probe requires the project .venv")
@@ -438,7 +445,9 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
     raw_backend = {
         key: str(value) if isinstance(value, Path) else value for key, value in raw_backend.items()
     }
-    baseline = _gpu_sample(backend)
+    baseline = required_sample(
+        lambda: _gpu_sample(backend), misses, Flux2QualificationError, poll_seconds=_POLL_SECONDS
+    )
     cases: list[dict[str, Any]] = []
     try:
         for case, order in _CASES:
@@ -454,8 +463,13 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
                 "prompt": args.prompt,
                 "seed": args.seed,
             }
-            cases.append(_run_case(root, output, case, launch, process, backend, baseline))
-            after_case = _gpu_sample(backend)
+            cases.append(_run_case(root, output, case, launch, process, backend, baseline, misses))
+            after_case = required_sample(
+                lambda: _gpu_sample(backend),
+                misses,
+                Flux2QualificationError,
+                poll_seconds=_POLL_SECONDS,
+            )
             deadline = time.monotonic() + process.shutdown_seconds + process.kill_seconds
             while (
                 not _resources_returned(
@@ -466,7 +480,10 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
                 and time.monotonic() < deadline
             ):
                 time.sleep(_POLL_SECONDS)
-                after_case = _gpu_sample(backend)
+                newer = sample_or_miss(
+                    lambda: _gpu_sample(backend), misses, Flux2QualificationError
+                )
+                after_case = after_case if newer is None else newer
             if (
                 not _resources_returned(
                     baseline,
@@ -476,7 +493,12 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
                 or not cases[-1]["process_reaped"]
             ):
                 raise FluxReferenceProbeError("probe resources did not return after a case")
-        after = _gpu_sample(backend)
+        after = required_sample(
+            lambda: _gpu_sample(backend),
+            misses,
+            Flux2QualificationError,
+            poll_seconds=_POLL_SECONDS,
+        )
         report = {
             "schema_version": "0.1",
             "evidence_type": "gpu_live",
@@ -518,6 +540,7 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
                 after,
                 qualification=qualification_from_runtime(resolved),
             ),
+            "missed_gpu_samples": misses.total,
             "all_children_reaped": all(item["process_reaped"] for item in cases),
             "cloud_called": False,
             "credential_loaded": False,
@@ -527,7 +550,10 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
         return report
     except BaseException as error:
         with suppress(Exception):
-            failure_gpu = _gpu_sample(backend)
+            # A sampler that does not answer here must not cost the record of the failure.
+            failure_gpu = None
+            with suppress(Flux2QualificationError):
+                failure_gpu = _gpu_sample(backend)
             _write_new_json(
                 output / "flux2-multiref-live-failure.json",
                 {
@@ -535,9 +561,14 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
                     "passed": False,
                     "error_type": type(error).__name__[:128],
                     "error_code": getattr(error, "code", "probe_failed"),
+                    "failure_cause": failure_cause(error),
                     "completed_cases": [item["case"] for item in cases],
-                    "after_gpu": failure_gpu.model_dump(mode="json"),
-                    "resource_returned": _resources_returned(
+                    "missed_gpu_samples": misses.total,
+                    "after_gpu": None
+                    if failure_gpu is None
+                    else failure_gpu.model_dump(mode="json"),
+                    "resource_returned": failure_gpu is not None
+                    and _resources_returned(
                         baseline,
                         failure_gpu,
                         qualification=qualification_from_runtime(resolved),

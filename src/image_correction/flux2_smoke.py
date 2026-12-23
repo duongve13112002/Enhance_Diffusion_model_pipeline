@@ -35,6 +35,7 @@ from pydantic import (
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.wait_limits import bounded_wait
 
+from .concurrency import failure_cause
 from .editor_model_packages import EditorModelPackageError
 from .editor_package_identity import (
     EditorPackageIdentity,
@@ -68,7 +69,13 @@ from .local_editor import LocalEditorError
 from .paths import ProjectPathError, resolve_project_path
 from .process_origin import child_origin_refusal
 from .qualification_settings import QualificationCriteria, qualification_from_runtime
-from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
+from .qwen_smoke import (
+    MissedSamples,
+    _gpu_memory_snapshot,
+    _process_rss_bytes,
+    required_sample,
+    sample_or_miss,
+)
 from .resource_envelope import (
     DeviceMemory,
     HostMemory,
@@ -263,6 +270,8 @@ class Flux2QualificationReport(_Model):
     peak_gpu_used_mib: StrictInt = Field(ge=0)
     after_gpu: GpuSample
     child_peak_rss_bytes: StrictInt = Field(ge=1)
+    # Board samples that did not answer; None in a record written before they were counted.
+    missed_gpu_samples: StrictInt | None = Field(default=None, ge=0)
     process_reaped: Literal[True]
     resource_returned: Literal[True]
     process_teardown_complete: Literal[True]
@@ -337,6 +346,7 @@ class Flux2QualificationProcessEvidence:
     child_peak_rss_bytes: int
     process_reaped: bool
     resource_returned: bool
+    missed_gpu_samples: int
 
 
 class QualificationRunner(Protocol):
@@ -354,6 +364,7 @@ class SubprocessFlux2QualificationRunner:
     def __init__(self, plan: Flux2QualificationPlan, process: EditorProcessConfig) -> None:
         self.plan = plan
         self.process = process
+        self._misses = MissedSamples(plan.qualification.max_consecutive_missed_samples)
         self._child: subprocess.Popen[bytes] | WindowsOwnedProcess | None = None
         self._job: WindowsJob | None = None
         self._log: Any | None = None
@@ -366,7 +377,7 @@ class SubprocessFlux2QualificationRunner:
     def run(self) -> Flux2QualificationProcessEvidence:
         if self._closed or self._child is not None:
             raise Flux2QualificationError("FLUX qualification runner cannot be reused")
-        baseline = _gpu_sample(self.plan.backend)
+        baseline = self._required_gpu_sample()
         samples = [baseline]
         rss: list[int] = []
         generations: list[Flux2GenerationEvidence] = []
@@ -384,7 +395,7 @@ class SubprocessFlux2QualificationRunner:
                 all_returned = all_returned and returned
         finally:
             self.close()
-        after = _gpu_sample(self.plan.backend)
+        after = self._required_gpu_sample()
         samples.append(after)
         deadline = time.monotonic() + self.process.shutdown_seconds + self.process.kill_seconds
         while (
@@ -396,8 +407,10 @@ class SubprocessFlux2QualificationRunner:
             and time.monotonic() < deadline
         ):
             time.sleep(0.2)
-            after = _gpu_sample(self.plan.backend)
-            samples.append(after)
+            newer = self._gpu_sample_or_miss()
+            if newer is not None:
+                after = newer
+                samples.append(after)
         runtimes = {generation.runtime for generation in generations}
         if len(runtimes) != 1:
             raise Flux2QualificationError("FLUX transient children used different runtimes")
@@ -425,6 +438,20 @@ class SubprocessFlux2QualificationRunner:
                 )
                 and all_reaped
             ),
+            missed_gpu_samples=self._misses.total,
+        )
+
+    def _gpu_sample_or_miss(self) -> GpuSample | None:
+        return sample_or_miss(
+            lambda: _gpu_sample(self.plan.backend), self._misses, Flux2QualificationError
+        )
+
+    def _required_gpu_sample(self) -> GpuSample:
+        return required_sample(
+            lambda: _gpu_sample(self.plan.backend),
+            self._misses,
+            Flux2QualificationError,
+            poll_seconds=0.2,
         )
 
     def _run_generation(
@@ -435,6 +462,7 @@ class SubprocessFlux2QualificationRunner:
         _write_new_json(launch, _launch_payload(self.plan, case_names))
         self._log = (self.plan.output_directory / f"flux2-child-{suffix}.log").open("xb")
         samples: list[GpuSample] = []
+        missed_before = self._misses.total
         rss: list[int] = []
         pid: int | None = None
         try:
@@ -506,7 +534,9 @@ class SubprocessFlux2QualificationRunner:
                             },
                         )
                         raise Flux2QualificationError("FLUX qualification exceeded its RAM budget")
-                samples.append(_gpu_sample(self.plan.backend))
+                current_gpu = self._gpu_sample_or_miss()
+                if current_gpu is not None:
+                    samples.append(current_gpu)
                 time.sleep(0.2)
             if self._child.wait(timeout=bounded_wait(self.process.kill_seconds)) != 0:
                 raise Flux2QualificationError(f"FLUX qualification child failed at {suffix}")
@@ -523,7 +553,11 @@ class SubprocessFlux2QualificationRunner:
                 )
         finally:
             self._reap_active_child()
-        after = _gpu_sample(self.plan.backend)
+        # The child is the only phase visible here: it loads, runs its one inference call and
+        # reports once at the end. One answer from before the model loads therefore passes.
+        if not samples and self._misses.total > missed_before:
+            raise Flux2QualificationError("no GPU sample answered while the FLUX child ran")
+        after = self._required_gpu_sample()
         samples.append(after)
         deadline = time.monotonic() + self.process.shutdown_seconds + self.process.kill_seconds
         while (
@@ -535,8 +569,10 @@ class SubprocessFlux2QualificationRunner:
             and time.monotonic() < deadline
         ):
             time.sleep(0.2)
-            after = _gpu_sample(self.plan.backend)
-            samples.append(after)
+            newer = self._gpu_sample_or_miss()
+            if newer is not None:
+                after = newer
+                samples.append(after)
         reaped = pid is not None and _process_rss_bytes(pid) is None
         return (
             generation,
@@ -699,13 +735,16 @@ def run_flux2_live_qualification(
     finally:
         runner.close()
     if failure is not None:
-        _write_failure(output, type(failure).__name__, runner.teardown_complete)
+        _write_failure(
+            output, type(failure).__name__, runner.teardown_complete, failure_cause(failure)
+        )
         if isinstance(failure, Exception):
             raise Flux2QualificationError("FLUX qualification failed") from failure
         raise failure
     assert evidence is not None
     if not evidence.process_reaped or not evidence.resource_returned:
-        _write_failure(output, "ResourceReturnError", runner.teardown_complete)
+        # The step's own error is raised below: there is no other error to name.
+        _write_failure(output, "ResourceReturnError", runner.teardown_complete, ())
         raise Flux2QualificationError("FLUX qualification resources did not return")
     try:
         from .resources import validate_precision_owner
@@ -750,6 +789,7 @@ def run_flux2_live_qualification(
             peak_gpu_used_mib=evidence.peak_gpu_used_mib,
             after_gpu=evidence.after_gpu,
             child_peak_rss_bytes=evidence.child_peak_rss_bytes,
+            missed_gpu_samples=evidence.missed_gpu_samples,
             process_reaped=True,
             resource_returned=True,
             process_teardown_complete=True,
@@ -761,7 +801,7 @@ def run_flux2_live_qualification(
         validate_flux2_qualification_report(resolved, output / _REPORT)
         return report
     except Exception as error:
-        _write_failure(output, type(error).__name__, runner.teardown_complete)
+        _write_failure(output, type(error).__name__, runner.teardown_complete, failure_cause(error))
         raise
 
 
@@ -1067,6 +1107,7 @@ def _launch_payload(plan: Flux2QualificationPlan, case_names: tuple[str, ...]) -
         "masks": {name: str(plan.masks[name]) for name in case_names},
         "prompt": plan.prompt,
         "backend": backend,
+        "max_consecutive_missed_samples": plan.qualification.max_consecutive_missed_samples,
     }
 
 
@@ -1105,6 +1146,7 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
                 "masks",
                 "prompt",
                 "backend",
+                "max_consecutive_missed_samples",
             }
             or launch["schema_version"] != "0.1"
         ):
@@ -1155,7 +1197,7 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
         if tuple(masks) != case_names or any(mask.size != source.size for mask in masks.values()):
             raise ValueError("FLUX masks are invalid")
         backend = Flux2KleinNativeMaskBackend(config)
-        runtime = _runtime_identity(config)
+        runtime = _runtime_identity(config, launch["max_consecutive_missed_samples"])
         cases: list[Flux2CaseEvidence] = []
         group_index = _CASE_GROUPS.index(case_names)
         started = time.monotonic()
@@ -1237,7 +1279,9 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
                 backend.unload()
 
 
-def _runtime_identity(config: Flux2BackendConfig) -> Flux2RuntimeIdentity:
+def _runtime_identity(
+    config: Flux2BackendConfig, max_consecutive_missed_samples: int
+) -> Flux2RuntimeIdentity:
     import importlib
 
     materialized = config.safetensors_package_json is not None
@@ -1252,7 +1296,12 @@ def _runtime_identity(config: Flux2BackendConfig) -> Flux2RuntimeIdentity:
     cuda = getattr(torch, "cuda", None)
     if cuda is None or not cuda.is_available():
         raise Flux2QualificationError("configured CUDA device is unavailable")
-    sample = _gpu_sample(config)
+    sample = required_sample(
+        lambda: _gpu_sample(config),
+        MissedSamples(max_consecutive_missed_samples),
+        Flux2QualificationError,
+        poll_seconds=0.2,
+    )
     return Flux2RuntimeIdentity(
         provider_id=cast(
             Literal["weellm_diffusers", "diffusers_local"],
@@ -1352,7 +1401,7 @@ def _write_image(path: Path, image: Image.Image) -> None:
     _write_new_bytes(path, data.getvalue())
 
 
-def _write_failure(output: Path, error_type: str, teardown: bool) -> None:
+def _write_failure(output: Path, error_type: str, teardown: bool, cause: tuple[str, ...]) -> None:
     with suppress(Exception):
         _write_new_json(
             output / _FAILURE,
@@ -1361,6 +1410,7 @@ def _write_failure(output: Path, error_type: str, teardown: bool) -> None:
                 "evidence_type": "gpu_live",
                 "passed": False,
                 "error_type": error_type,
+                "failure_cause": cause,
                 "process_teardown_complete": teardown,
                 "production_capability_minted": False,
                 "credential_loaded": False,

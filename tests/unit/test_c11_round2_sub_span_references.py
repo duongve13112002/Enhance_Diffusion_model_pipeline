@@ -523,6 +523,8 @@ def _editor_references(result: Any, service: Service) -> Any:
     request = SimpleNamespace(
         reviewed_plan=SimpleNamespace(plan=result.plan),
         edit_reference_plan=None,
+        # The committed correction.editor_text values yield no editor text plan.
+        editor_text=None,
         auto_references=prepared.overlay,
         user_references=(),
         capabilities=capabilities_double(4),

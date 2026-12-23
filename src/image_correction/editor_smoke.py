@@ -37,6 +37,7 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.safe_artifact_io import read_at_most
 from image_correction.wait_limits import bounded_wait
 
+from .concurrency import failure_cause
 from .config import (
     LEGACY_SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS,
     SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
@@ -68,7 +69,7 @@ from .local_editor import (
 from .paths import ProjectPathError, ProjectPaths, resolve_project_path
 from .process_origin import child_origin_refusal
 from .qualification_settings import QualificationCriteria, qualification_from_runtime
-from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
+from .qwen_smoke import MissedSamples, _gpu_memory_snapshot, _process_rss_bytes, required_sample
 from .resource_envelope import ResourceInventoryProbe
 from .runtime_pins import RuntimePinError, verify_pinned_diffusers
 from .sam3_process_ownership import (
@@ -220,6 +221,8 @@ class ResourceEvidence(_SmokeModel):
     child_rss_after_bytes: None = None
     process_reaped: Literal[True]
     resource_returned: Literal[True]
+    # Board samples that did not answer; None in a record written before they were counted.
+    missed_board_samples: StrictInt | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def validate_resource_return(self) -> Self:
@@ -334,6 +337,7 @@ class QualificationProcessEvidence:
     child_rss_after_bytes: int | None
     process_reaped: bool
     resource_returned: bool
+    missed_board_samples: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -380,7 +384,8 @@ class SubprocessQualificationRunner:
         _write_new_json(launch_path, _launch_payload(self.plan))
         log_path = self.plan.output_directory / "qualification-child.log"
         self._log = log_path.open("xb")
-        baseline = _gpu_board_samples(self.process_config.backend)
+        misses = MissedSamples(self.plan.qualification.max_consecutive_missed_samples)
+        baseline = _required_board_samples(self.process_config.backend, misses, _gpu_board_samples)
         samples: list[tuple[GpuBoardSample, ...]] = [baseline]
         rss_samples: list[int] = []
         child_pid: int | None = None
@@ -492,6 +497,9 @@ class SubprocessQualificationRunner:
             child_rss_after_bytes=rss_after,
             process_reaped=self.teardown_complete and rss_after is None,
             resource_returned=returned,
+            missed_board_samples=_missed_board_samples(
+                self.process_config.backend, misses, samples
+            ),
         )
 
     def close(self) -> None:
@@ -639,6 +647,7 @@ def run_sdxl_editor_live_smoke(
                     "test": "sdxl_editor_qualification",
                     "passed": False,
                     "error_type": type(failure).__name__,
+                    "failure_cause": failure_cause(failure),
                     "process_teardown_complete": runner.teardown_complete,
                     "cloud_called": False,
                     "credential_loaded": False,
@@ -669,6 +678,7 @@ def run_sdxl_editor_live_smoke(
                 "test": "sdxl_editor_qualification",
                 "passed": False,
                 "error_type": type(error).__name__,
+                "failure_cause": failure_cause(error),
                 "process_teardown_complete": runner.teardown_complete,
                 "cloud_called": False,
                 "credential_loaded": False,
@@ -696,9 +706,7 @@ def load_sdxl_editor_capabilities(
     *,
     report_bytes: bytes | None = None,
     service_concurrency_report_bytes: bytes | None = None,
-    runtime_identity_provider: Callable[[SdxlBackendConfig], SdxlRuntimeIdentity] = lambda config: (
-        _runtime_identity(config)
-    ),
+    runtime_identity_provider: Callable[[SdxlBackendConfig], SdxlRuntimeIdentity] | None = None,
 ) -> EditorCapabilities:
     """Mint capacity one from base evidence or micro-batch from both live reports."""
 
@@ -739,7 +747,11 @@ def load_sdxl_editor_capabilities(
         raise EditorLiveSmokeError("SDXL capability evidence is stale for this configuration")
     if not _base_implementation_is_current(report.implementation_sha256):
         raise EditorLiveSmokeError("SDXL capability evidence is stale for this implementation")
-    current_runtime = runtime_identity_provider(backend)
+    current_runtime = (
+        _runtime_identity(backend, report.qualification.max_consecutive_missed_samples)
+        if runtime_identity_provider is None
+        else runtime_identity_provider(backend)
+    )
     if report.runtime != current_runtime:
         raise EditorLiveSmokeError("SDXL capability evidence belongs to a different runtime")
     input_source = resolve_project_path(
@@ -973,6 +985,7 @@ def _launch_payload(plan: SdxlQualificationPlan) -> dict[str, object]:
         "masks": {name: str(path) for name, path in plan.masks.items()},
         "prompt": plan.prompt,
         "backend": backend,
+        "max_consecutive_missed_samples": plan.qualification.max_consecutive_missed_samples,
     }
 
 
@@ -1000,6 +1013,7 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
             "masks",
             "prompt",
             "backend",
+            "max_consecutive_missed_samples",
         }
         if set(launch) != expected or launch["schema_version"] != "0.1":
             raise ValueError("invalid qualification launch")
@@ -1053,7 +1067,9 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
         }
         loaded_masks = {name: _open_image_bytes(data, "L") for name, data in mask_bytes.items()}
         failure_code = "runtime_identity_failed"
-        runtime, core = _initialize_qualification_backend(backend)
+        runtime, core = _initialize_qualification_backend(
+            backend, launch["max_consecutive_missed_samples"]
+        )
         cases: list[QualificationCaseEvidence] = []
         calls: list[QualificationCallEvidence] = []
         groups: tuple[tuple[str, ...], ...] = (
@@ -1187,7 +1203,9 @@ def _child_failure_payload(
     }
 
 
-def _runtime_identity(config: SdxlBackendConfig) -> SdxlRuntimeIdentity:
+def _runtime_identity(
+    config: SdxlBackendConfig, max_consecutive_missed_samples: int
+) -> SdxlRuntimeIdentity:
     diffusers = importlib.import_module("diffusers")
     try:
         verify_pinned_diffusers(diffusers)
@@ -1211,21 +1229,24 @@ def _runtime_identity(config: SdxlBackendConfig) -> SdxlRuntimeIdentity:
             "device": config.device,
             "dtype": config.dtype,
             "gpu_ids": gpu_ids,
-            "gpu_devices": _gpu_identities(config),
+            "gpu_devices": _gpu_identities(config, max_consecutive_missed_samples),
         }
     )
 
 
 def _initialize_qualification_backend(
     config: SdxlBackendConfig,
+    max_consecutive_missed_samples: int,
 ) -> tuple[SdxlRuntimeIdentity, SdxlDiffusersBackend]:
     """Capture immutable identity before model load can saturate the GPU."""
 
-    runtime = _runtime_identity(config)
+    runtime = _runtime_identity(config, max_consecutive_missed_samples)
     return runtime, SdxlDiffusersBackend(config)
 
 
-def _gpu_identities(config: SdxlBackendConfig) -> tuple[GpuRuntimeIdentity, ...]:
+def _gpu_identities(
+    config: SdxlBackendConfig, max_consecutive_missed_samples: int
+) -> tuple[GpuRuntimeIdentity, ...]:
     return tuple(
         GpuRuntimeIdentity(
             index=item.index,
@@ -1233,8 +1254,44 @@ def _gpu_identities(config: SdxlBackendConfig) -> tuple[GpuRuntimeIdentity, ...]
             memory_total_mib=item.memory_total_mib,
             driver_version=item.driver_version,
         )
-        for item in _gpu_board_samples(config)
+        for item in _required_board_samples(
+            config, MissedSamples(max_consecutive_missed_samples), _gpu_board_samples
+        )
     )
+
+
+def _required_board_samples[Config: _GpuBackendConfig](
+    config: Config,
+    misses: MissedSamples,
+    sampler: Callable[[Config], tuple[GpuBoardSample, ...]],
+) -> tuple[GpuBoardSample, ...]:
+    """Take a sample every later one is compared with; an empty one could never match."""
+
+    def answered() -> tuple[GpuBoardSample, ...]:
+        samples = sampler(config)
+        if not samples and _board_expected(config):
+            raise EditorLiveSmokeError("configured SDXL GPU did not answer")
+        return samples
+
+    return required_sample(answered, misses, EditorLiveSmokeError, poll_seconds=0.2)
+
+
+def _board_expected(config: _GpuBackendConfig) -> bool:
+    """Say whether an empty reading is a miss; a CPU configuration has no board to read."""
+
+    return config.device == "cuda" and config.gpu_id is not None
+
+
+def _missed_board_samples(
+    config: _GpuBackendConfig,
+    misses: MissedSamples,
+    samples: Sequence[tuple[GpuBoardSample, ...]],
+) -> int:
+    """Count the baseline's misses and every later reading that a configured board left empty."""
+
+    if not _board_expected(config):
+        return 0
+    return misses.total + sum(not sample for sample in samples)
 
 
 def _gpu_board_samples(config: _GpuBackendConfig) -> tuple[GpuBoardSample, ...]:
@@ -1283,6 +1340,7 @@ def _build_report(
         child_rss_after_bytes=execution.child_rss_after_bytes,
         process_reaped=True,
         resource_returned=True,
+        missed_board_samples=execution.missed_board_samples,
         qualification=qualification,
     )
     batch_call = next(item for item in execution.child.calls if item.batch_size == 2)

@@ -182,7 +182,7 @@ def test_qualification_criteria_are_required_without_a_source_ceiling(key: str) 
     with pytest.raises(ValidationError, match=key):
         QualificationCriteria.model_validate(values)
     values = TEST_QUALIFICATION.model_dump()
-    values[key] = 10000 if key == "vram_return_tolerance_mib" else 10000.0
+    values[key] = 10000 if isinstance(values[key], int) else 10000.0
     assert getattr(QualificationCriteria.model_validate(values), key) == values[key]
     for invalid in (-1, True, None, float("nan"), float("inf")):
         with pytest.raises(ValidationError, match=key):

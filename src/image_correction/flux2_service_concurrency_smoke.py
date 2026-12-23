@@ -26,6 +26,7 @@ from .concurrency import (
     ConcurrencySnapshot,
     QualificationCheck,
     QualificationCheckError,
+    failure_cause,
     qualification_failed_check,
 )
 from .config import ResolvedRuntimeSettings, loopback_test_security_identity
@@ -751,6 +752,7 @@ def _write_failure(
             "passed": False,
             "failed_check": qualification_failed_check(failure),
             "error_type": type(failure).__name__,
+            "failure_cause": failure_cause(failure),
             "service_closed": service.closed if service else False,
             "cleanup_verified": bool(lifecycle and lifecycle.get("cleanup_verified") is True),
             "production_capability_minted": False,

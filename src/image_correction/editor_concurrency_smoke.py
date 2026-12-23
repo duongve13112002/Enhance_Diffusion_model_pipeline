@@ -21,6 +21,7 @@ from .concurrency import (
     QualificationCheck,
     QualificationCheckError,
     ServiceDeadlineError,
+    failure_cause,
     qualification_failed_check,
 )
 from .config import (
@@ -67,10 +68,11 @@ from .editor_smoke import (
     _backend_config,
     _config_sha256,
     _gpu_board_samples,
+    _missed_board_samples,
     _read_bounded,
     _read_stable_bounded,
+    _required_board_samples,
     _resources_returned,
-    _runtime_identity,
     _sha256,
     _validate_json,
     _write_new_bytes,
@@ -81,6 +83,7 @@ from .image_headers import validate_encoded_image_header
 from .local_editor import SDXL_BACKEND_ID, LocalEditorError, SdxlBackendConfig
 from .paths import ProjectPathError, resolve_project_path
 from .qualification_settings import QualificationCriteria, qualification_from_runtime
+from .qwen_smoke import MissedSamples
 from .resource_envelope import ResourceInventoryProbe
 
 if TYPE_CHECKING:
@@ -194,6 +197,8 @@ class ServiceResourceEvidence(_EvidenceModel):
     model_resident_after: Literal[False]
     service_closed: Literal[True]
     resource_returned: Literal[True]
+    # Board samples that did not answer; None in a record written before they were counted.
+    missed_board_samples: StrictInt | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def validate_resource_samples(self) -> Self:
@@ -341,9 +346,7 @@ def run_sdxl_editor_service_concurrency_smoke(
     output_directory: str | Path,
     *,
     service_factory: ServiceFactory | None = None,
-    runtime_identity_provider: Callable[
-        [SdxlBackendConfig], SdxlRuntimeIdentity
-    ] = _runtime_identity,
+    runtime_identity_provider: Callable[[SdxlBackendConfig], SdxlRuntimeIdentity] | None = None,
     board_sampler: BoardSampler = _gpu_board_samples,
     resource_inventory_probe: ResourceInventoryProbe | None = None,
 ) -> EditorLiveSmokeResult:
@@ -481,7 +484,8 @@ def run_sdxl_editor_service_concurrency_smoke(
         with observation_lock:
             observations.append(batch)
 
-    baseline = board_sampler(backend)
+    misses = MissedSamples(qualification_from_runtime(resolved).max_consecutive_missed_samples)
+    baseline = _required_board_samples(backend, misses, board_sampler)
     board_samples: list[tuple[GpuBoardSample, ...]] = [baseline]
     sample_stop = threading.Event()
 
@@ -590,6 +594,7 @@ def run_sdxl_editor_service_concurrency_smoke(
             baseline=baseline,
             samples=board_samples,
             after=after,
+            missed_board_samples=_missed_board_samples(backend, misses, board_samples),
             qualification=qualification_from_runtime(resolved),
         )
         report_path = output / _REPORT_NAME
@@ -881,6 +886,7 @@ def _build_report(
     baseline: tuple[GpuBoardSample, ...],
     samples: Sequence[tuple[GpuBoardSample, ...]],
     after: tuple[GpuBoardSample, ...],
+    missed_board_samples: int,
     qualification: QualificationCriteria,
 ) -> SdxlServiceConcurrencyReport:
     workers = tuple(
@@ -978,6 +984,7 @@ def _build_report(
             model_resident_after=False,
             service_closed=True,
             resource_returned=True,
+            missed_board_samples=missed_board_samples,
             qualification=qualification,
         ),
         cloud_called=False,
@@ -1075,6 +1082,7 @@ def _write_failure(
             "passed": False,
             "failed_check": qualification_failed_check(failure),
             "error_type": type(failure).__name__,
+            "failure_cause": failure_cause(failure),
             "service_closed": service.closed if service is not None else False,
             "cleanup_verified": bool(lifecycle and lifecycle.get("cleanup_verified") is True),
             "cloud_called": False,

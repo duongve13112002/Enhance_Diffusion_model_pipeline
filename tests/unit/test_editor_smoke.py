@@ -76,9 +76,16 @@ def test_qualification_windows_spawn_failure_has_no_unowned_fallback(
         lambda *args, **kwargs: pytest.fail("unowned qualification Popen fallback"),
     )
     plan = SimpleNamespace(
-        output_directory=project_tmp, project_root=project_root, timeout_seconds=1.0
+        output_directory=project_tmp,
+        project_root=project_root,
+        timeout_seconds=1.0,
+        qualification=TEST_QUALIFICATION,
     )
-    process_config = SimpleNamespace(backend=None, shutdown_seconds=0.2, kill_seconds=0.7)
+    process_config = SimpleNamespace(
+        backend=SimpleNamespace(device="cpu", gpu_id=None),
+        shutdown_seconds=0.2,
+        kill_seconds=0.7,
+    )
     runner = smoke_module.SubprocessQualificationRunner(plan, process_config)
     with pytest.raises(OSError, match="qualification launch failure"):
         runner.run()
@@ -171,7 +178,8 @@ def test_qualification_captures_runtime_identity_before_backend_load(
     identity = _runtime()
     backend_instance = object()
 
-    def runtime_identity(_config: SdxlBackendConfig) -> SdxlRuntimeIdentity:
+    def runtime_identity(_config: SdxlBackendConfig, max_missed: int) -> SdxlRuntimeIdentity:
+        assert max_missed == 3
         events.append("identity")
         return identity
 
@@ -183,7 +191,7 @@ def test_qualification_captures_runtime_identity_before_backend_load(
     monkeypatch.setattr(smoke_module, "SdxlDiffusersBackend", backend_factory)
 
     actual_identity, actual_backend = smoke_module._initialize_qualification_backend(
-        cast(SdxlBackendConfig, object())
+        cast(SdxlBackendConfig, object()), 3
     )
 
     assert events == ["identity", "load"]
@@ -292,6 +300,7 @@ class FakeRunner:
             child_rss_after_bytes=None,
             process_reaped=True,
             resource_returned=self.resources_returned,
+            missed_board_samples=0,
         )
 
     def close(self) -> None:

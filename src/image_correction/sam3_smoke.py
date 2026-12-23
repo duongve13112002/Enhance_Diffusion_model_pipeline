@@ -17,7 +17,7 @@ from typing import Protocol
 
 from image_correction.wait_limits import bounded_wait
 
-from .concurrency import ConcurrencySnapshot
+from .concurrency import ConcurrencySnapshot, failure_cause
 from .image_headers import read_encoded_image_header
 from .paths import ProjectPathError, resolve_project_path
 from .qwen_smoke import _maximum_gpu_sample, _maximum_sample, _process_rss_bytes, _resource_sample
@@ -597,6 +597,7 @@ def _failure_payload(
         "profile": getattr(settings, "profile", None),
         "completed_cases": list(summaries),
         "error_type": type(error).__name__,
+        "failure_cause": failure_cause(error),
         "service_stopped": service_stopped,
         "compute_lifecycle": lifecycle,
         "scheduler_after_close": _snapshot_payload(after_close),

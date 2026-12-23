@@ -439,7 +439,7 @@ elif entrypoint in {"editor_smoke", "flux2_smoke"}:
             )
             editor_smoke._write_new_json(launch, editor_smoke._launch_payload(plan))
 
-            def stop(config):
+            def stop(config, max_missed):
                 compute()
                 raise ValueError("labelled stop before runtime/model load")
 
@@ -500,7 +500,7 @@ elif entrypoint in {"editor_smoke", "flux2_smoke"}:
                 def unload(self):
                     pass
 
-            def stop(config):
+            def stop(config, max_missed):
                 compute()
                 raise ValueError("labelled stop before runtime/model load")
 

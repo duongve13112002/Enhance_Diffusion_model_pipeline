@@ -49,6 +49,7 @@ from image_correction.editor_contracts import EditorResult, MaskTransport
 from image_correction.editor_service import EditorBatchObservation
 from image_correction.local_editor import EditorWorkItem, LocalEditorError
 from image_correction.qwen21_editor import Qwen21ReferenceEditBackend
+from image_correction.qwen_smoke import MissedSamples
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
 from tests.config_factories import gguf_package_identity, safetensors_package_identity
 from tests.support.qualification import TEST_QUALIFICATION
@@ -396,7 +397,7 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-@pytest.mark.parametrize("rejected", [0, 1])
+@pytest.mark.parametrize(("rejected", "silent_after_run"), [(0, False), (1, False), (1, True)])
 def test_base_service_and_route_binding_contract(
     project_root: Path,
     project_tmp: Path,
@@ -405,6 +406,7 @@ def test_base_service_and_route_binding_contract(
     fakes: list[FakeAdapter],
     monkeypatch: pytest.MonkeyPatch,
     rejected: int,
+    silent_after_run: bool,
 ) -> None:
     source = project_root / run_dir / "input" / "source.png"
     source.parent.mkdir(parents=True)
@@ -439,11 +441,14 @@ def test_base_service_and_route_binding_contract(
         from dataclasses import replace
 
         original = FakeService.snapshot
-        monkeypatch.setattr(
-            FakeService,
-            "snapshot",
-            lambda self: replace(original(self), rejected=rejected if self.arrivals else 0),
-        )
+
+        def snapshot(self: FakeService) -> Any:
+            if self.arrivals and silent_after_run:
+                monkeypatch.setattr(q, "_gpu_memory_snapshot", lambda _ids: [])
+                raise RuntimeError("the run's own failure")
+            return replace(original(self), rejected=rejected if self.arrivals else 0)
+
+        monkeypatch.setattr(FakeService, "snapshot", snapshot)
 
     def run_service():
         return q.run_qwen21_service_concurrency_qualification(
@@ -459,7 +464,13 @@ def test_base_service_and_route_binding_contract(
         with pytest.raises(q.Qwen21QualificationError):
             run_service()
         failure = json.loads((project_root / run_dir / "service" / q.SERVICE_FAILURE).read_bytes())
-        assert failure["failed_check"] == "rejected"
+        # A sampler that is silent after the run never replaces the run's own failure.
+        if silent_after_run:
+            assert failure["error_type"] == "RuntimeError"
+            assert failure["failed_check"] != "resource_sampling"
+        else:
+            assert failure["failed_check"] == "rejected"
+        assert failure["resource_returned"] is not silent_after_run
         assert not (project_root / run_dir / "service" / q.SERVICE_REPORT).exists()
         return
     service = run_service()
@@ -1296,14 +1307,18 @@ def test_dev_base_runner_counts_the_two_references_in_the_position_budget(
         )
 
 
+@pytest.mark.parametrize("silent_after_run", [False, True])
 def test_base_runner_records_a_case_failure_and_closes_the_adapter(
     project_root: Path,
     run_dir: str,
     qwen_resolved: Any,
     fakes: list[FakeAdapter],
     monkeypatch: pytest.MonkeyPatch,
+    silent_after_run: bool,
 ) -> None:
     def failing_case(*_args: Any) -> Any:
+        if silent_after_run:
+            monkeypatch.setattr(q, "_gpu_memory_snapshot", lambda _ids: [])
         raise RuntimeError("child failed")
 
     monkeypatch.setattr(q, "_run_base_case", failing_case)
@@ -1323,6 +1338,8 @@ def test_base_runner_records_a_case_failure_and_closes_the_adapter(
         (project_root / run_dir / "base" / q.BASE_FAILURE).read_text(encoding="utf-8")
     )
     assert failure["passed"] is False and failure["error_type"] == "RuntimeError"
+    assert failure["failed_check"] != "resource_sampling"
+    assert failure["resource_returned"] is not silent_after_run
     assert fakes[0].closed
     assert not (project_root / run_dir / "base" / q.BASE_REPORT).exists()
 
@@ -1385,6 +1402,7 @@ def test_gpu_and_process_helpers_fail_closed(monkeypatch: pytest.MonkeyPatch) ->
             baseline,
             0.0,
             qualification=TEST_QUALIFICATION,
+            misses=MissedSamples(0),
         )
         == baseline
     )
@@ -1851,7 +1869,7 @@ def _fake_http_boundary(
     monkeypatch.setattr(q, "project_editor_python", lambda _root: Path("python"))
     monkeypatch.setattr(q, "project_editor_environment", lambda _config: {})
     monkeypatch.setattr(q, "_creation_flags", lambda: 0)
-    monkeypatch.setattr(q, "_sample_owned", lambda *args: args[-1].append(2_000_000))
+    monkeypatch.setattr(q, "_sample_owned", lambda *args, **_kw: args[-1].append(2_000_000))
     monkeypatch.setattr(q, "_service_info", service_info)
     monkeypatch.setattr(q, "_require_wrong_capability_rejection", lambda *_args: None)
     monkeypatch.setattr(q, "_stop_owned", stop)
@@ -2318,7 +2336,10 @@ def test_vast_qwen_http_cli_refuses_unapproved_or_ambiguous_requests(
     assert caught.value.code == 2
 
 
-@pytest.mark.parametrize("check", ["batch_admission", "rejected"])
+@pytest.mark.parametrize(
+    ("check", "silent_after_run"),
+    [("batch_admission", False), ("rejected", False), ("rejected", True)],
+)
 def test_http_runner_refuses_a_batch_without_caller_admission_times(
     project_root: Path,
     project_tmp: Path,
@@ -2327,8 +2348,12 @@ def test_http_runner_refuses_a_batch_without_caller_admission_times(
     fakes: list[FakeAdapter],
     monkeypatch: pytest.MonkeyPatch,
     check: str,
+    silent_after_run: bool,
 ) -> None:
-    """R2 P2-A: an observed batch without per-caller admission times publishes nothing."""
+    """R2 P2-A: an observed batch without per-caller admission times publishes nothing.
+
+    A sampler that is silent after the run never replaces the run's own failure.
+    """
 
     _payload, bound, _base_path, _service_path = _bound_qwen_route(
         project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
@@ -2349,6 +2374,8 @@ def test_http_runner_refuses_a_batch_without_caller_admission_times(
             info = original(*args, **kwargs)
             if info["concurrency"]["admitted"]:
                 info["concurrency"]["rejected"] = 1
+                if silent_after_run:
+                    monkeypatch.setattr(q, "_gpu_memory_snapshot", lambda _ids: [])
             return info
 
         monkeypatch.setattr(q, "_service_info", corrupt)
@@ -2371,6 +2398,112 @@ def test_http_runner_refuses_a_batch_without_caller_admission_times(
         else "Qwen HTTP scheduler or idle cleanup differs: rejected"
     )
     assert failure["failed_check"] == check
+    assert failure["resource_returned"] is not silent_after_run
+    assert not (output / q.HTTP_REPORT).exists()
+
+
+@pytest.mark.parametrize(
+    ("limit", "silent_phase"), [(0, "callers"), (50, "callers"), (50, "reference")]
+)
+def test_http_runner_refuses_a_caller_phase_without_one_answered_sample(
+    project_root: Path,
+    project_tmp: Path,
+    run_dir: str,
+    fakes: list[FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+    limit: int,
+    silent_phase: str,
+) -> None:
+    """Answers from readiness or from an earlier phase never stand for a silent phase."""
+
+    import image_correction.editor_client as editor_client_module
+    import image_correction.flux2_private_http as flux_http
+
+    plain_payload = _dev_payload
+
+    def payload_with_limit(root: Path, *, references: bool = False) -> dict[str, Any]:
+        payload = plain_payload(root, references=references)
+        payload["qualification"]["max_consecutive_missed_samples"] = limit
+        return payload
+
+    monkeypatch.setattr(sys.modules[__name__], "_dev_payload", payload_with_limit)
+    loaded = _dev_settings(project_root)
+    resolved = q._route_resolved(loaded, loaded.settings.editor.local_services["qwen-image"])
+    _payload, bound, _base_path, _service_path = _bound_qwen_route(
+        project_root, project_tmp, run_dir, resolved, monkeypatch, http_output="http"
+    )
+    binding = q.load_qwen21_route_binding(bound, "qwen-image")
+    real_sample_owned = q._sample_owned
+    _fake_http_boundary(monkeypatch, project_tmp, bound, binding, _FakeServedProcess())
+    monkeypatch.setattr(q, "_sample_owned", real_sample_owned)
+
+    silent, missed, measured = threading.Event(), threading.Event(), threading.Event()
+    answers: list[str] = []
+    finished: list[str] = []
+    lock = threading.Lock()
+
+    def query(name: str, answer: Any, no_answer: Any) -> Any:
+        if silent.is_set():
+            missed.set()
+            return no_answer
+        answers.append(name)
+        if set(answers) == {"rss", "gpu"}:
+            measured.set()
+        return answer
+
+    monkeypatch.setattr(flux_http, "_gpu_memory_snapshot", lambda ids: query("gpu", _gpu(ids), []))
+    monkeypatch.setattr(flux_http, "_process_tree_rss_bytes", lambda _ids: query("rss", 1024, None))
+
+    class Client(editor_client_module.EditorExternalClient):  # type: ignore[misc, valid-type]
+        def edit(self, request: Any) -> EditorResult:
+            if silent_phase == "reference" and silent.is_set():
+                missed.clear()
+            # Return only after this phase has been sampled, answered or not.
+            assert (missed if silent.is_set() else measured).wait(timeout=10)
+            result = super().edit(request)
+            with lock:
+                finished.append(request.request_id)
+                if len(finished) == 2:
+                    silent.set()
+            return result
+
+    monkeypatch.setattr(editor_client_module, "EditorExternalClient", Client)
+    real_exercise = q._exercise_http
+
+    def exercise(
+        route: Any, local: Any, requests: Any, reference: Any, *rest: Any, **options: Any
+    ) -> Any:
+        assert measured.is_set() and reference is None
+        answers.clear()
+        measured.clear()
+        if silent_phase == "callers":
+            silent.set()
+        else:
+            template = requests[min(requests)]
+            reference = template.model_copy(update={"request_id": "qwen-http-reference"})
+        return real_exercise(route, local, requests, reference, *rest, **options)
+
+    monkeypatch.setattr(q, "_exercise_http", exercise)
+    with pytest.raises(q.Qwen21QualificationError, match="Qwen HTTP qualification failed"):
+        q.run_qwen21_http_qualification(
+            bound,
+            config_path=Path("configs/dev.yaml"),
+            route_id="qwen-image",
+            prompt="Paint the mug cobalt blue.",
+            reference_prompt=None,
+            seed_a=1,
+            seed_b=2,
+        )
+    output = project_root / run_dir / "http"
+    failure = json.loads((output / q.HTTP_FAILURE).read_text(encoding="utf-8"))
+    assert failure["failed_check"] == "resource_sampling"
+    assert failure["error_reason"] == (
+        "Qwen HTTP resource samples never answered while callers ran"
+        if limit
+        else "Qwen HTTP process exceeded its resource budget"
+    )
+    assert failure["missed_process_tree_samples"] >= 1
+    assert len(finished) == (3 if silent_phase == "reference" else 2)
     assert not (output / q.HTTP_REPORT).exists()
 
 

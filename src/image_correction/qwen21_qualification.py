@@ -58,6 +58,7 @@ from .concurrency import (
     ConcurrencySnapshot,
     QualificationCheck,
     QualificationCheckError,
+    failure_cause,
     qualification_failed_check,
 )
 from .config import (
@@ -131,6 +132,7 @@ from .editor_service import (
 )
 from .flux2_private_http import (
     FluxHttpError,
+    OwnedSampleMisses,
     _client_config,
     _json_sha256,
     _owned_tree_gone,
@@ -186,7 +188,7 @@ from .qwen_condition_size import (
     QwenSizingPlan,
     build_sizing_plan,
 )
-from .qwen_smoke import _gpu_memory_snapshot
+from .qwen_smoke import MissedSamples, _gpu_memory_snapshot, required_sample, sample_or_miss
 from .references import ReferenceRole
 from .resource_envelope import (
     ResourceEnvelope,
@@ -929,6 +931,8 @@ class Qwen21QualificationReport(_Model):
     peak_gpu_used_mib: StrictInt = Field(ge=0)
     after_gpu: GpuSample
     peak_process_tree_rss_bytes: StrictInt = Field(ge=1)
+    # Baseline and after-run samples that did not answer; None in an older record.
+    missed_boundary_gpu_samples: StrictInt | None = Field(default=None, ge=0)
     process_reaped: Literal[True]
     resource_returned: Literal[True]
     cloud_called: Literal[False]
@@ -985,6 +989,8 @@ class Qwen21ServiceResourceEvidence(_Model):
     service_closed: Literal[True]
     cleanup_verified: Literal[True]
     resource_returned: Literal[True]
+    # Baseline and after-run samples that did not answer; None in an older record.
+    missed_boundary_gpu_samples: StrictInt | None = Field(default=None, ge=0)
     workers: tuple[ServiceWorkerCleanupEvidence, ...] = Field(min_length=1, max_length=32)
 
 
@@ -1149,6 +1155,9 @@ class Qwen21HttpReport(_Model):
     peak_gpu_used_mib: StrictInt = Field(ge=0)
     after_gpu: GpuSample
     process_tree_peak_rss_bytes: StrictInt = Field(ge=1)
+    # Samples that did not answer; None in a record written before they were counted.
+    missed_gpu_samples: StrictInt | None = Field(default=None, ge=0)
+    missed_process_tree_samples: StrictInt | None = Field(default=None, ge=0)
     process_reaped: Literal[True]
     process_tree_reaped: Literal[True]
     resource_returned: Literal[True]
@@ -1494,7 +1503,8 @@ def _run_live_qualification(
     sampler = _ResourceSampler(
         gpu_id, adapter._owned_process_ids, deadline_seconds=case_budget * 2 + 60
     )
-    baseline = _gpu_sample(gpu_id)
+    misses = MissedSamples(qualification_from_runtime(resolved).max_consecutive_missed_samples)
+    baseline = _required_gpu_sample(gpu_id, misses)
     cases: list[Qwen21CaseEvidence] = []
     rejection: Qwen21RejectionEvidence | None = None
     failure: BaseException | None = None
@@ -1544,36 +1554,33 @@ def _run_live_qualification(
             adapter.close()
         except BaseException as error:
             failure = failure or error
-    after = _await_gpu_return(
-        gpu_id,
-        baseline,
-        process_config,
-        qualification=qualification_from_runtime(resolved),
-    )
+    after: GpuSample | None = None
+    try:
+        after = _await_gpu_return(
+            gpu_id,
+            baseline,
+            process_config,
+            qualification=qualification_from_runtime(resolved),
+            misses=misses,
+        )
+    except Qwen21QualificationError as error:
+        # A silent sampler must not replace the run's own failure or cost its record.
+        failure = failure or error
     snapshot = adapter.snapshot()
     reaped = not snapshot.compute_child_alive and snapshot.cleanup_verified
-    if (
-        failure is not None
-        or not reaped
-        or not _resources_returned(
-            baseline,
-            after,
-            qualification=qualification_from_runtime(resolved),
-        )
-    ):
-        _write_failure(
-            output / BASE_FAILURE,
-            failure,
-            reaped,
-            _resources_returned(
-                baseline,
-                after,
-                qualification=qualification_from_runtime(resolved),
-            ),
-        )
+    returned = after is not None and _resources_returned(
+        baseline,
+        after,
+        qualification=qualification_from_runtime(resolved),
+    )
+    if failure is not None or after is None or not reaped or not returned:
+        _write_failure(output / BASE_FAILURE, failure, reaped, returned)
         if failure is not None and not isinstance(failure, Exception):
             raise failure
-        raise Qwen21QualificationError("Qwen base qualification failed") from failure
+        raise Qwen21QualificationError(
+            "Qwen base qualification failed",
+            failed_check=QualificationCheck(qualification_failed_check(failure)),
+        ) from failure
     assert rejection is not None
     peak_gpu, peak_rss = sampler.peaks()
     try:
@@ -1620,6 +1627,7 @@ def _run_live_qualification(
             peak_gpu_used_mib=max(peak_gpu, after.memory_used_mib),
             after_gpu=after,
             peak_process_tree_rss_bytes=max(peak_rss, 1),
+            missed_boundary_gpu_samples=misses.total,
             process_reaped=True,
             resource_returned=True,
             cloud_called=False,
@@ -1775,7 +1783,8 @@ def _run_service_qualification(
         service_process_ids,
         deadline_seconds=caller_timeout + close_timeout + 60,
     )
-    baseline = _gpu_sample(local.gpu_ids[0])
+    misses = MissedSamples(qualification_from_runtime(resolved).max_consecutive_missed_samples)
+    baseline = _required_gpu_sample(local.gpu_ids[0], misses)
     results: dict[str, EditorResult] = {}
     callers: tuple[ServiceCallerEvidence, ...] = ()
     lifecycle: Mapping[str, Any] | None = None
@@ -1808,13 +1817,19 @@ def _run_service_qualification(
     process_config_budget = float(local.worker_shutdown_seconds or 0) + float(
         local.worker_kill_seconds or 0
     )
-    after = _await_gpu_return_seconds(
-        local.gpu_ids[0],
-        baseline,
-        process_config_budget,
-        qualification=qualification_from_runtime(resolved),
-    )
-    returned = _resources_returned(
+    after: GpuSample | None = None
+    try:
+        after = _await_gpu_return_seconds(
+            local.gpu_ids[0],
+            baseline,
+            process_config_budget,
+            qualification=qualification_from_runtime(resolved),
+            misses=misses,
+        )
+    except Qwen21QualificationError as error:
+        # A silent sampler must not replace the run's own failure or cost its record.
+        failure = failure or error
+    returned = after is not None and _resources_returned(
         baseline,
         after,
         qualification=qualification_from_runtime(resolved),
@@ -1828,7 +1843,10 @@ def _run_service_qualification(
         )
         if failure is not None and not isinstance(failure, Exception):
             raise failure
-        raise Qwen21QualificationError("Qwen service qualification failed") from failure
+        raise Qwen21QualificationError(
+            "Qwen service qualification failed",
+            failed_check=QualificationCheck(qualification_failed_check(failure)),
+        ) from failure
     assert scheduler is not None
     try:
         candidates = tuple(
@@ -1903,6 +1921,7 @@ def _run_service_qualification(
                 service_closed=True,
                 cleanup_verified=True,
                 resource_returned=True,
+                missed_boundary_gpu_samples=misses.total,
                 workers=tuple(
                     ServiceWorkerCleanupEvidence(
                         slot=item["slot"],
@@ -2266,7 +2285,8 @@ def _run_http_qualification(
     )
     capacity_sha256, transport_sha256 = _wire_config_digests(resolved, binding, local)
     gpu_id = local.gpu_ids[0]
-    baseline = _gpu_sample(gpu_id)
+    misses = OwnedSampleMisses.from_qualification(qualification_from_runtime(resolved))
+    baseline = _required_gpu_sample(gpu_id, misses.gpu)
     output.mkdir(parents=True, exist_ok=False)
     samples: list[GpuSample] = [baseline]
     rss_samples: list[int] = []
@@ -2334,15 +2354,22 @@ def _run_http_qualification(
             else time.monotonic() + qualification.startup_timeout_seconds
         )
         while True:
-            _sample_owned(process, job, local, samples, rss_samples)
+            # First: an exited server has no process memory left to sample.
             if process.poll() is not None:
-                raise Qwen21QualificationError("Qwen HTTP server exited before readiness")
+                raise Qwen21QualificationError(
+                    "Qwen HTTP server exited before readiness",
+                    failed_check=QualificationCheck.SERVER_EXITED,
+                )
+            _sample_owned(process, job, local, samples, rss_samples, misses=misses)
             try:
                 before = _service_info(binding.base_url, poll)
                 break
             except (httpx.HTTPError, ValueError) as error:
                 if time.monotonic() >= start_deadline:
-                    raise Qwen21QualificationError("Qwen HTTP readiness expired") from error
+                    raise Qwen21QualificationError(
+                        "Qwen HTTP readiness expired",
+                        failed_check=QualificationCheck.SERVICE_READINESS,
+                    ) from error
                 time.sleep(bounded_wait(poll))
         _require_service_info(before, binding, job, process)
         if _json_sha256(before.get("capacity")) != capacity_sha256:
@@ -2359,9 +2386,11 @@ def _run_http_qualification(
             job,
             samples,
             rss_samples,
+            misses=misses,
             poll_seconds=poll,
             budgets=budgets,
         )
+        misses.require_measured_run(samples, rss_samples)
         expected = 2 + (reference_request is not None)
         deadline = time.monotonic() + qualification.teardown_timeout_seconds
         # Bounded settle: the caller's future resolves before the scheduler retires
@@ -2428,14 +2457,20 @@ def _run_http_qualification(
                         closer.close()
                     except BaseException as error:
                         failure = failure or error
-    after = _await_gpu_return_seconds(
-        gpu_id,
-        baseline,
-        qualification.teardown_timeout_seconds,
-        qualification=qualification_from_runtime(resolved),
-    )
-    samples.append(after)
-    returned = _resources_returned(
+    after: GpuSample | None = None
+    try:
+        after = _await_gpu_return_seconds(
+            gpu_id,
+            baseline,
+            qualification.teardown_timeout_seconds,
+            qualification=qualification_from_runtime(resolved),
+            misses=misses.gpu,
+        )
+        samples.append(after)
+    except Qwen21QualificationError as error:
+        # A silent sampler must not replace the run's own failure or cost its record.
+        failure = failure or error
+    returned = after is not None and _resources_returned(
         baseline,
         after,
         qualification=qualification_from_runtime(resolved),
@@ -2451,6 +2486,9 @@ def _run_http_qualification(
                 "error_type": type(failure).__name__ if failure else "resource_teardown",
                 # Only this module's fixed error literals are recorded.
                 "error_reason": reason,
+                "failure_cause": failure_cause(failure),
+                "missed_gpu_samples": misses.gpu.total,
+                "missed_process_tree_samples": misses.process_tree.total,
                 "process_reaped": reaped,
                 "process_tree_reaped": tree_reaped,
                 "resource_returned": returned,
@@ -2458,7 +2496,10 @@ def _run_http_qualification(
         )
         if failure is not None and not isinstance(failure, Exception):
             raise failure
-        raise Qwen21QualificationError("Qwen HTTP qualification failed") from failure
+        raise Qwen21QualificationError(
+            "Qwen HTTP qualification failed",
+            failed_check=QualificationCheck(qualification_failed_check(failure)),
+        ) from failure
     scheduler = after_info["concurrency"]
     payload: dict[str, object] = {
         "schema_version": "0.1",
@@ -2514,6 +2555,8 @@ def _run_http_qualification(
         "peak_gpu_used_mib": max(item.memory_used_mib for item in samples),
         "after_gpu": after,
         "process_tree_peak_rss_bytes": max(rss_samples),
+        "missed_gpu_samples": misses.gpu.total,
+        "missed_process_tree_samples": misses.process_tree.total,
         "process_reaped": True,
         "process_tree_reaped": True,
         "resource_returned": True,
@@ -2534,6 +2577,7 @@ def _run_http_qualification(
                 "passed": False,
                 "error_type": type(error).__name__,
                 "failed_check": QualificationCheck.REPORT_VALIDATION.value,
+                "failure_cause": failure_cause(error),
             },
         )
         raise Qwen21QualificationError("Qwen HTTP report publication failed") from error
@@ -3228,6 +3272,7 @@ def _exercise_http(
     samples: list[GpuSample],
     rss_samples: list[int],
     *,
+    misses: OwnedSampleMisses,
     poll_seconds: float,
     budgets: Mapping[str, Qwen21PositionBudgetEvidence],
 ) -> dict[str, Any]:
@@ -3276,6 +3321,7 @@ def _exercise_http(
             threads = [
                 threading.Thread(target=call, args=(item, wait), daemon=False) for item in batch
             ]
+            require_measured = misses.begin_phase(samples, rss_samples)
             for thread in threads:
                 thread.start()
             assert local.batch_window_milliseconds is not None
@@ -3287,13 +3333,20 @@ def _exercise_http(
             try:
                 # Ends when every caller returns, the deadline passes or the server exits.
                 while any(thread.is_alive() for thread in threads):
-                    if time.monotonic() >= deadline or process.poll() is not None:
-                        raise Qwen21QualificationError("Qwen HTTP callers exceeded their deadline")
+                    exited = process.poll() is not None
+                    if exited or time.monotonic() >= deadline:
+                        raise Qwen21QualificationError(
+                            "Qwen HTTP callers exceeded their deadline",
+                            failed_check=QualificationCheck.SERVER_EXITED
+                            if exited
+                            else QualificationCheck.CALLER_DEADLINE,
+                        )
                     try:
-                        _sample_owned(process, job, local, samples, rss_samples)
+                        _sample_owned(process, job, local, samples, rss_samples, misses=misses)
                     except FluxHttpError as error:
                         raise Qwen21QualificationError(
-                            "Qwen HTTP process exceeded its resource budget"
+                            "Qwen HTTP process exceeded its resource budget",
+                            failed_check=error.failed_check,
                         ) from error
                     for thread in threads:
                         thread.join(timeout=bounded_wait(poll_seconds))
@@ -3306,6 +3359,13 @@ def _exercise_http(
                         raise Qwen21QualificationError("Qwen HTTP caller cleanup is unverified")
             if errors:
                 raise Qwen21QualificationError("Qwen HTTP caller failed") from errors[0]
+            try:
+                require_measured()
+            except FluxHttpError as error:
+                raise Qwen21QualificationError(
+                    "Qwen HTTP resource samples never answered while callers ran",
+                    failed_check=error.failed_check,
+                ) from error
 
         run(tuple(requests[key] for key in sorted(requests)), True)
         if reference_request is not None:
@@ -3419,8 +3479,20 @@ def _service_process_ids(service: EditorManagedService) -> tuple[int, ...]:
 def _gpu_sample(gpu_id: int) -> GpuSample:
     samples = _gpu_memory_snapshot((gpu_id,))
     if len(samples) != 1:
-        raise Qwen21QualificationError("configured Qwen GPU is unavailable")
+        raise Qwen21QualificationError(
+            "configured Qwen GPU is unavailable",
+            failed_check=QualificationCheck.RESOURCE_SAMPLING,
+        )
     return GpuSample.model_validate(samples[0])
+
+
+def _required_gpu_sample(gpu_id: int, misses: MissedSamples) -> GpuSample:
+    return required_sample(
+        lambda: _gpu_sample(gpu_id),
+        misses,
+        Qwen21QualificationError,
+        poll_seconds=_SAMPLE_SECONDS,
+    )
 
 
 def _await_gpu_return(
@@ -3429,12 +3501,14 @@ def _await_gpu_return(
     process: EditorProcessConfig,
     *,
     qualification: QualificationCriteria,
+    misses: MissedSamples,
 ) -> GpuSample:
     return _await_gpu_return_seconds(
         gpu_id,
         baseline,
         process.shutdown_seconds + process.kill_seconds,
         qualification=qualification,
+        misses=misses,
     )
 
 
@@ -3444,9 +3518,10 @@ def _await_gpu_return_seconds(
     seconds: float,
     *,
     qualification: QualificationCriteria,
+    misses: MissedSamples,
 ) -> GpuSample:
     deadline = time.monotonic() + seconds
-    after = _gpu_sample(gpu_id)
+    after = _required_gpu_sample(gpu_id, misses)
     while (
         not _resources_returned(
             baseline,
@@ -3456,7 +3531,8 @@ def _await_gpu_return_seconds(
         and time.monotonic() < deadline
     ):
         time.sleep(_SAMPLE_SECONDS)
-        after = _gpu_sample(gpu_id)
+        newer = sample_or_miss(lambda: _gpu_sample(gpu_id), misses, Qwen21QualificationError)
+        after = after if newer is None else newer
     return after
 
 
@@ -3696,6 +3772,7 @@ def _write_failure(
                 "error_reason": (
                     str(failure)[:160] if isinstance(failure, Qwen21QualificationError) else None
                 ),
+                "failure_cause": failure_cause(failure),
                 "cleanup_verified": cleanup_verified,
                 "resource_returned": returned,
                 "production_capability_minted": False,

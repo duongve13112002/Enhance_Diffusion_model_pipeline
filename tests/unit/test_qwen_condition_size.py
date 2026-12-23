@@ -560,13 +560,15 @@ def comparison_fixture(
     )
     monkeypatch.setattr(
         module,
-        "_gpu_sample",
-        lambda _: SimpleNamespace(model_dump=lambda **_: {"label": "mock_contract", "used": 0}),
+        "_required_gpu_sample",
+        lambda _gpu_id, _misses: SimpleNamespace(
+            model_dump=lambda **_: {"label": "mock_contract", "used": 0}
+        ),
     )
 
-    def gpu_return(*_args: Any, qualification: Any) -> Any:
+    def gpu_return(*_args: Any, qualification: Any, misses: Any) -> Any:
         assert qualification is resolved.settings.qualification
-        return module._gpu_sample(0)
+        return module._required_gpu_sample(0, misses)
 
     def resources_returned(*_args: Any, qualification: Any) -> bool:
         assert qualification is resolved.settings.qualification

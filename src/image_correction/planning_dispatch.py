@@ -87,6 +87,7 @@ from image_correction.editor_contracts import (
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.requirement_reconciliation import (
+    OBSERVATION_DEPENDENCY_CONFLICT,
     PLAN_OPEN_QUESTIONS_REASON,
     ObservationReconciliation,
     ReconciliationOutcome,
@@ -258,7 +259,7 @@ GENERATION_STOP_DETAILS: Final[frozenset[str]] = frozenset(
 # as a detail of this trigger alone, because the trigger comes first: a required row really was
 # unseen. With the conflict code first, the stop stands.
 _UNOBSERVED_STOP_DETAILS: Final[frozenset[str]] = GENERATION_STOP_DETAILS | {
-    "observation_dependency_conflict"
+    OBSERVATION_DEPENDENCY_CONFLICT
 }
 _GENERATION_TRIGGERS: Final[frozenset[str]] = frozenset(
     {

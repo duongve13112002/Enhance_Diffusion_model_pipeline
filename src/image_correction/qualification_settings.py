@@ -89,6 +89,15 @@ class QualificationCriteria(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     vram_return_tolerance_mib: StrictInt = Field(ge=0)
+    # Unanswered samples in a row that one sampler survives; 0 = the first miss fails the run.
+    # Governs: the editor runners' baseline reads; the after-run reads of FLUX, Qwen-Image and
+    # Images Edit; the in-run GPU reads of the FLUX and FLUX reference smokes; the in-run GPU and
+    # process-tree reads of both HTTP qualifications, whose caller phases each also need an answer
+    # of their own.
+    # Does not govern (any number of misses is tolerated): in-run and after-run reads of the SDXL
+    # smokes, the background samplers of Qwen-Image base/service, Images Edit and SAM 3, the
+    # Qwen VLM smokes, and the in-run process-memory reads of the two FLUX smokes.
+    max_consecutive_missed_samples: StrictInt = Field(ge=0)
     empty_mask_max_mae: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
     outside_mask_max_mae: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
     edit_region_min_mae: StrictFloat = Field(gt=0.0, allow_inf_nan=False)

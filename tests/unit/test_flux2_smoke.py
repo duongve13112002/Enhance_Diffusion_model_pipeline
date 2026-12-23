@@ -193,6 +193,7 @@ def _valid_evidence(
         child_peak_rss_bytes=1,
         process_reaped=True,
         resource_returned=True,
+        missed_gpu_samples=0,
     )
 
 
@@ -633,6 +634,7 @@ def test_flux_run_fails_closed_for_runner_failure_or_resource_return(
                 child_peak_rss_bytes=evidence.child_peak_rss_bytes,
                 process_reaped=evidence.process_reaped,
                 resource_returned=False,
+                missed_gpu_samples=0,
             )
 
         def close(self) -> None:
@@ -815,7 +817,7 @@ def test_flux_child_accepts_only_isolated_project_launch_and_writes_generation(
             type(self).unloaded += 1
 
     monkeypatch.setattr(smoke, "Flux2KleinNativeMaskBackend", FakeBackend)
-    monkeypatch.setattr(smoke, "_runtime_identity", lambda _config: _runtime())
+    monkeypatch.setattr(smoke, "_runtime_identity", lambda _config, _limit: _runtime())
     monkeypatch.setattr(smoke.sys, "platform", "win32")
     monkeypatch.setattr(smoke.sys, "prefix", str(root / ".venv"))
     monkeypatch.setattr(smoke.sys, "base_prefix", "outside-project")

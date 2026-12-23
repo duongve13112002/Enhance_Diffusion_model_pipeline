@@ -2055,6 +2055,26 @@ def test_served_final_predicate_is_recorded(dev, tmp_path: Path, monkeypatch, ch
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
+def test_a_silent_sampler_after_the_run_keeps_the_runs_own_failure(
+    dev, tmp_path: Path, monkeypatch
+) -> None:
+    import image_correction.images_edit_qualification as driver
+
+    resolved, plan, _job = _runner_plan(dev, tmp_path, monkeypatch, serve=True)
+
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        monkeypatch.setattr(driver, "_gpu_memory_snapshot", lambda ids: [])
+        raise ImagesEditQualificationError("the run's own failure")
+
+    monkeypatch.setattr(driver, "verify_served_exercise", fail)
+    with pytest.raises(ImagesEditQualificationError, match="Images Edit qualification failed"):
+        run_images_edit_qualification(resolved, plan, config_path=Path("configs/dev.yaml"))
+    failure = json.loads((plan.output_directory / "images-edit-failure.json").read_bytes())
+    assert failure["error_reason"] == "the run's own failure"
+    assert failure["failed_check"] != "resource_sampling"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
 def test_live_runner_publishes_weellm_evidence_with_the_listener_budget(
     dev, tmp_path: Path, monkeypatch
 ) -> None:

@@ -43,7 +43,7 @@ from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from image_correction.vast_flow_profile import merge_overlay
 from tests.config_factories import gguf_package_identity, safetensors_package_identity
 from tests.support.module_view import ModuleView
-from tests.support.qualification import TEST_FIXTURE_PLAN
+from tests.support.qualification import TEST_FIXTURE_PLAN, TEST_QUALIFICATION
 from tests.support.tracked_profiles import is_partial_overlay
 
 REFERENCE_PROFILE = "configs/r1-private-flux-evaluation.example.yaml"
@@ -816,7 +816,7 @@ def test_http_caller_cancellation_reaps_owned_service_threads(
     monkeypatch.setattr(
         module,
         "_sample_owned",
-        lambda *_args: (_ for _ in ()).throw(KeyboardInterrupt),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(KeyboardInterrupt),
     )
 
     def stop(*_args: object) -> None:
@@ -843,6 +843,7 @@ def test_http_caller_cancellation_reaps_owned_service_threads(
             None,
             [],
             [],
+            misses=module.OwnedSampleMisses.from_qualification(TEST_QUALIFICATION),
             poll_seconds=0.05,
             fixture_plan=TEST_FIXTURE_PLAN,
         )
@@ -889,7 +890,7 @@ def test_injected_two_caller_transport_retains_raw_files_without_live_report(
     monkeypatch.setattr(
         module,
         "_sample_owned",
-        lambda _p, _j, _l, samples, rss: (samples.append(sample), rss.append(1024)),
+        lambda _p, _j, _l, samples, rss, **_k: (samples.append(sample), rss.append(1024)),
     )
     caps = capabilities()
     requests = {
@@ -909,6 +910,7 @@ def test_injected_two_caller_transport_retains_raw_files_without_live_report(
         None,
         [],
         [],
+        misses=module.OwnedSampleMisses.from_qualification(TEST_QUALIFICATION),
         poll_seconds=0.01,
         fixture_plan=TEST_FIXTURE_PLAN,
     )
@@ -946,6 +948,7 @@ def test_injected_two_caller_transport_retains_raw_files_without_live_report(
         None,
         [],
         [],
+        misses=module.OwnedSampleMisses.from_qualification(TEST_QUALIFICATION),
         poll_seconds=0.01,
         reference_request=capped,
         fixture_plan=TEST_FIXTURE_PLAN,
@@ -970,10 +973,116 @@ def test_injected_two_caller_transport_retains_raw_files_without_live_report(
             None,
             [],
             [],
+            misses=module.OwnedSampleMisses.from_qualification(TEST_QUALIFICATION),
             poll_seconds=0.01,
             reference_request=capped,
             fixture_plan=TEST_FIXTURE_PLAN,
         )
+
+
+@pytest.mark.parametrize(
+    ("limit", "phase", "refusal"),
+    [
+        (0, "callers", "process-tree RAM sample is unavailable"),
+        (100, "callers", "never answered while callers ran"),
+        (100, "reference", "never answered while callers ran"),
+    ],
+)
+def test_a_caller_phase_without_one_answered_sample_is_refused(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: int,
+    phase: str,
+    refusal: str,
+) -> None:
+    """A sample answered before the phase, with no model loaded, never stands for it."""
+
+    import image_correction.flux2_private_http as module
+
+    resolved = load_runtime_settings(REFERENCE_PROFILE, project_root)
+    local = resolved.settings.editor.local_for_route("flux2-klein")
+    assert local is not None
+    board = {
+        "index": 0,
+        "name": "test-gpu",
+        "memory_total_mib": 8_000,
+        "memory_used_mib": 10,
+        "driver_version": "test",
+    }
+    sampled = Event()
+
+    class Client:
+        def __init__(self, _config: object = None) -> None:
+            pass
+
+        def __enter__(self) -> Client:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            pass
+
+        def edit(self, request: object) -> object:
+            assert sampled.wait(timeout=10)
+            return completed_result(request) if phase == "callers" else None
+
+    monkeypatch.setattr(module, "EditorExternalClient", Client)
+    monkeypatch.setattr(module, "_require_wrong_capability_rejection", lambda *_args: None)
+    monkeypatch.setattr(module, "_service_info", lambda *_args: {"concurrency": {"admitted": 0}})
+    monkeypatch.setattr(module, "_stop_owned", lambda *_args: None)
+    misses = module.OwnedSampleMisses.from_qualification(
+        TEST_QUALIFICATION.model_copy(update={"max_consecutive_missed_samples": limit})
+    )
+    samples, rss_samples = [module.GpuSample.model_validate(board)], []
+    process = SimpleNamespace(pid=123, poll=lambda: None)
+    job = SimpleNamespace(process_ids=lambda: (123,))
+    monkeypatch.setattr(module, "_gpu_memory_snapshot", lambda _ids: [dict(board)])
+    monkeypatch.setattr(module, "_process_tree_rss_bytes", lambda _ids: 1024)
+    module._sample_owned(process, job, local, samples, rss_samples, misses=misses)
+
+    def silent_rss(_ids: object) -> None:
+        sampled.set()
+
+    monkeypatch.setattr(module, "_gpu_memory_snapshot", lambda _ids: [])
+    monkeypatch.setattr(module, "_process_tree_rss_bytes", silent_rss)
+    # The older whole-run rule is satisfied by the stale answer alone.
+    misses.require_measured_run(samples, rss_samples)
+    with pytest.raises(FluxHttpError, match=refusal) as caught:
+        if phase == "callers":
+            caps = capabilities()
+            module._exercise_http_callers(
+                SimpleNamespace(base_url="http://127.0.0.1:8101/v1"),
+                local,
+                {
+                    request_id: make_request(request_id, active_capabilities=caps).model_copy(
+                        update={"seed": seed}
+                    )
+                    for request_id, seed in (("flux-http-a", 3), ("flux-http-b", 5))
+                },
+                project_tmp,
+                process,
+                job,
+                samples,
+                rss_samples,
+                misses=misses,
+                poll_seconds=0.01,
+                fixture_plan=TEST_FIXTURE_PLAN,
+            )
+        else:
+            module._exercise_reference_request(
+                Client(),
+                SimpleNamespace(request="capped"),
+                project_tmp,
+                process,
+                job,
+                local,
+                samples,
+                rss_samples,
+                misses=misses,
+                poll_seconds=0.01,
+            )
+    assert caught.value.failed_check == "resource_sampling"
+    assert len(samples) == 2 and rss_samples == [1024]
 
 
 def test_owned_server_teardown_escalates_and_allows_fresh_restart(
@@ -1091,7 +1200,8 @@ def test_linux_tracker_counts_new_session_child_and_rejects_lingering_teardown(
         )
         monkeypatch.setattr(module, "_gpu_sample", lambda _id: gpu)
         rss_samples: list[int] = []
-        module._sample_owned(server, tracker, local, [gpu], rss_samples)
+        misses = module.OwnedSampleMisses.from_qualification(TEST_QUALIFICATION)
+        module._sample_owned(server, tracker, local, [gpu], rss_samples, misses=misses)
         assert rss_samples[-1] >= aggregate
         assert local.resources is not None
         over_budget = local.resources.ram_budget_bytes + 1
@@ -1101,7 +1211,7 @@ def test_linux_tracker_counts_new_session_child_and_rejects_lingering_teardown(
             lambda ids: over_budget if child_pid in ids else 0,
         )
         with pytest.raises(FluxHttpError, match="RAM budget"):
-            module._sample_owned(server, tracker, local, [gpu], rss_samples)
+            module._sample_owned(server, tracker, local, [gpu], rss_samples, misses=misses)
         server.kill()
         server.wait(timeout=5.0)
         assert not module._owned_tree_gone(server.pid, tracker)
@@ -1430,19 +1540,20 @@ def test_owned_ram_vram_sampling_and_report_publication_bounds(
     monkeypatch.setattr(module, "_gpu_sample", lambda _gpu_id: sample)
     samples = [sample]
     rss: list[int] = []
-    module._sample_owned(process, job, local, samples, rss)
+    misses = module.OwnedSampleMisses.from_qualification(TEST_QUALIFICATION)
+    module._sample_owned(process, job, local, samples, rss, misses=misses)
     assert rss == [1024] and len(samples) == 2
     monkeypatch.setattr(module, "_process_tree_rss_bytes", lambda _ids: None)
     with pytest.raises(FluxHttpError, match="RAM sample"):
-        module._sample_owned(process, job, local, samples, rss)
+        module._sample_owned(process, job, local, samples, rss, misses=misses)
     monkeypatch.setattr(module, "_process_tree_rss_bytes", lambda _ids: 32 * 1024**3)
     with pytest.raises(FluxHttpError, match="RAM budget"):
-        module._sample_owned(process, job, local, samples, rss)
+        module._sample_owned(process, job, local, samples, rss, misses=misses)
     monkeypatch.setattr(module, "_process_tree_rss_bytes", lambda _ids: 1024)
     high = sample.model_copy(update={"memory_used_mib": 7_000})
     monkeypatch.setattr(module, "_gpu_sample", lambda _gpu_id: high)
     with pytest.raises(FluxHttpError, match="VRAM budget"):
-        module._sample_owned(process, job, local, samples, rss)
+        module._sample_owned(process, job, local, samples, rss, misses=misses)
     # P3-1: the sampler and the report's marker share one limit computation.
     assert module._memory_limits(local, 10) == (6.0 * 1024 + 10, 16 * 1024**3)
     assert local.resources is not None
@@ -1697,6 +1808,7 @@ def test_report_publication_rejects_staging_substitution(
         "capacity",
         "dirty_start",
         "transport",
+        "transport_then_silent_sampler",
         "capacity_changed",
         "foreign_pid_after",
         "scheduler",
@@ -1885,7 +1997,7 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
     monkeypatch.setattr(
         module,
         "_sample_owned",
-        lambda _p, _j, _l, samples, rss: (
+        lambda _p, _j, _l, samples, rss, **_k: (
             (_ for _ in ()).throw(RuntimeError("sample unavailable"))
             if failure_stage == "sampler_failure"
             else (samples.append(sample), rss.append(1024))
@@ -1946,10 +2058,18 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
         lambda base_url, _expected, **_kwargs: module._service_info(base_url, 1.0),
     )
     call_attempts: list[bool] = []
-    if failure_stage == "transport":
+    if failure_stage.startswith("transport"):
+
+        def silent_sampler(*_args: object) -> None:
+            raise FluxHttpError(
+                "synthetic silent sampler",
+                failed_check=module.QualificationCheck.RESOURCE_SAMPLING,
+            )
 
         def fail_calls(*_args: object, **_kwargs: object) -> None:
             call_attempts.append(True)
+            if failure_stage == "transport_then_silent_sampler":
+                monkeypatch.setattr(module, "_gpu_sample", silent_sampler)
             raise RuntimeError("synthetic transport failure")
 
         monkeypatch.setattr(module, "_exercise_http_callers", fail_calls)
@@ -2058,6 +2178,10 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
     if failure_stage == "missing_admission":
         assert failure_record["failed_check"] == "batch_admission"
         assert failure_record["error_reason"] == "FLUX HTTP batch lacks caller admission times"
+    if failure_stage.startswith("transport"):
+        # A sampler that is silent after the run never replaces the run's own failure.
+        assert failure_record["error_type"] == "RuntimeError"
+        assert failure_record["failed_check"] != "resource_sampling"
     if failure_stage == "sampler_failure":
         assert failure_record["error_reason"] is None
     assert not (output / module.REPORT_NAME).exists()
@@ -2558,7 +2682,8 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
             return self.reply
 
     samples: list[object] = []
-    monkeypatch.setattr(module, "_sample_owned", lambda *_a: samples.append(True))
+    monkeypatch.setattr(module, "_sample_owned", lambda *_a, **_k: samples.append(True))
+    misses = module.OwnedSampleMisses.from_qualification(TEST_QUALIFICATION)
     process = SimpleNamespace(poll=lambda: None)
     # 64x64 references fit under the 1 MP listener cap, so they are sent unchanged.
     capped = module._capped_reference_request(request, local)
@@ -2582,6 +2707,7 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
             local,
             [],
             [],
+            misses=misses,
             poll_seconds=0.01,
         )
     case = module._exercise_reference_request(
@@ -2593,6 +2719,7 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
         local,
         [],
         [],
+        misses=misses,
         poll_seconds=0.01,
     )
     assert sent == [request.request_id, request.request_id]
@@ -2626,6 +2753,7 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
             local,
             [],
             [],
+            misses=misses,
             poll_seconds=0.01,
         )
     assert (project_tmp / case.output_file).read_bytes() == candidate_bytes
@@ -2703,6 +2831,7 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
         small,
         [],
         [],
+        misses=misses,
         poll_seconds=0.01,
     )
     assert small_case.reference_sha256s == tuple(item.sent_sha256 for item in downscaled.records)

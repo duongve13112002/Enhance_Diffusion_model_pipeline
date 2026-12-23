@@ -18,6 +18,7 @@ POST_PIN_ADDED_KEY_PATHS: tuple[tuple[str, ...], ...] = (
     ("generation_pipeline", "admission", "verdict_reason_characters"),
     ("generation_pipeline", "admission", "verdict_rows_bytes"),
     ("generation_pipeline", "retrieval", "entity_span_rows"),
+    ("qualification", "max_consecutive_missed_samples"),
 )
 
 
@@ -29,6 +30,12 @@ def restore_pre_936_reread_leaves(payload: dict[str, Any]) -> dict[str, Any]:
         for reader in (fields.get("model_text_reader"), fields.get("image_reader")):
             if isinstance(reader, dict) and "max_unbound_rereads" in reader:
                 assert reader.pop("max_unbound_rereads") in (0, 1)
+    return payload
+
+
+def restore_pre_harness1_missed_samples(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the HARNESS-1 limit of missed resource samples (committed value 0) from a dump."""
+    assert payload["qualification"].pop("max_consecutive_missed_samples") == 0
     return payload
 
 
@@ -1360,6 +1367,11 @@ def pre_787_base_profile_bytes(data: bytes) -> bytes:
         b"max_output_tokens: 256}\n",
         b"",
     )
+
+
+def pre_harness1_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse HARNESS-1's one added line: ``qualification.max_consecutive_missed_samples``."""
+    return _replace_overlay_bytes(data, b"  max_consecutive_missed_samples: 0\n", b"")
 
 
 def pre_vnfix804_base_profile_bytes(data: bytes) -> bytes:

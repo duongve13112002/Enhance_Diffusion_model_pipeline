@@ -19,6 +19,7 @@ from tests.support.profile_identity_history import (
     restore_pre_b1fix_capture_leaves,
     restore_pre_c13le_concept_repair,
     restore_pre_cqual_rate,
+    restore_pre_harness1_missed_samples,
     restore_pre_n7gen1_prompt_contract,
     restore_pre_plretry_fresh_leaf,
     restore_pre_retfix_pool_timeout,
@@ -62,6 +63,8 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
     restore_pre_b1fix_capture_leaves(payload)
     # And decision 945's second-look block (committed off; value checked).
     restore_pre_945_second_look(payload)
+    # And the HARNESS-1 limit of missed resource samples (committed 0; value checked).
+    restore_pre_harness1_missed_samples(payload)
     prior, current = PINS[group][name]
     assert _digest(payload) == current
     # ``current`` carries the cqual-fix rate and the decision-936 reader re-read counts, both

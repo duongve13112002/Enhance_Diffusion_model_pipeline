@@ -346,7 +346,7 @@ def test_qualification_child_executes_exact_four_call_contract_without_model(
     monkeypatch.setattr(
         smoke,
         "_initialize_qualification_backend",
-        lambda _: (runtime, core),
+        lambda _, _limit: (runtime, core),
     )
 
     assert smoke._run_child(launch, 1234) == 0

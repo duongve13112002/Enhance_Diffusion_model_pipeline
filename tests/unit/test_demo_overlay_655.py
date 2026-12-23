@@ -50,6 +50,7 @@ from tests.support.profile_identity_history import (
     pre_b1reader_base_profile_bytes,
     pre_c13le_concept_repair_profile_bytes,
     pre_cqual_rate_profile_bytes,
+    pre_harness1_base_profile_bytes,
     pre_n5_source_selector_scope_profile_bytes,
     pre_n7gen1_base_profile_bytes,
     pre_plretry_fresh_profile_bytes,
@@ -159,6 +160,8 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
     # cqual-fix added one ``min_attested_positive_rate: 0.8`` line; the reversal is independent of
     # the others (the line occurs once), so its position in the chain does not matter.
     data = pre_cqual_rate_profile_bytes(data)
+    # HARNESS-1 added one ``max_consecutive_missed_samples: 0`` line, also independent.
+    data = pre_harness1_base_profile_bytes(data)
     # Decision 945 (refsec) added the nine-line ``reference_verification.second_look`` block, off.
     data = pre_945_second_look_profile_bytes(data)
     # T19 added ``count_reader_failure_capture`` and ``automatic_count_removal.tie_break_policy``.

@@ -126,7 +126,7 @@ def _run_editor(
     runner = editor_smoke.SubprocessQualificationRunner(
         plan,  # type: ignore[arg-type]
         SimpleNamespace(
-            backend=None,
+            backend=SimpleNamespace(device="cpu", gpu_id=None),
             shutdown_seconds=0.1,
             kill_seconds=0.1,
         ),  # type: ignore[arg-type]

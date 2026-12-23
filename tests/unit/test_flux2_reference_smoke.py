@@ -27,6 +27,7 @@ from image_correction.flux2_reference_smoke import (
     _validate_prompt_seed,
     run_probe,
 )
+from image_correction.qwen_smoke import MissedSamples
 from tests.config_factories import make_flux2_backend_config
 from tests.support.module_view import ModuleView
 from tests.support.qualification import TEST_QUALIFICATION
@@ -352,6 +353,7 @@ def test_probe_parent_case_measures_and_reaps_fake_owned_child(
             ram_budget_bytes=1 << 30, vram_budget_bytes=1 << 30, vram_reserve_bytes=0
         ),
         SimpleNamespace(memory_used_mib=0),
+        MissedSamples(0),
     )
 
     assert result["process_reaped"] is True
@@ -401,6 +403,7 @@ def test_probe_parent_closes_job_when_atomic_spawn_fails(
                 ram_budget_bytes=1 << 30, vram_budget_bytes=1 << 30, vram_reserve_bytes=0
             ),
             SimpleNamespace(memory_used_mib=0),
+            MissedSamples(0),
         )
 
     assert jobs[0].closed
@@ -547,7 +550,9 @@ def test_probe_parent_reports_cpu_contract_ablation_without_gpu(
         _process: Any,
         _backend: Any,
         _baseline: Any,
+        misses: MissedSamples,
     ) -> dict[str, Any]:
+        assert misses.total == 0
         calls.append(case)
         assert launch["reference_order"] == dict(probe._CASES)[case]
         Image.new("RGB", (64, 64), (len(calls) * 30, 0, 0)).save(output / f"candidate-{case}.png")
