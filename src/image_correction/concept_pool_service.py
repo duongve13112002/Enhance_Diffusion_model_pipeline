@@ -10,12 +10,16 @@ per request, a closed answer for every failure) and the catalogue lifecycle, and
 pool in the ``PoolBindingRegistry`` so a request-v3 bundle can name it.
 
 Catalogue lifecycle (the C2 rules of ``concept_retrieval_service``): the catalogue is keyed to the
-knowledge index's active revision. A request never waits for a build: when no catalogue matches
-the current revision the request is answered ``catalogue_unusable`` and one single-flight
-background build starts, bounded by ``catalogue_build_seconds``. A stale catalogue, or one whose
-rights horizon has passed, is never served. A build embeds each concept's vector texts once
-through the knowledge embedding runtime (document role, identity-bound per batch); the service
-loads no embedding model and writes no file.
+knowledge index's active revision. A stale catalogue, or one whose rights horizon has passed, is
+never served: a request that finds none usable waits, inside its own slot and ``pool_seconds``, for
+the one single-flight background build. A build run makes ``1 + catalogue_build_retries`` attempts,
+``catalogue_build_retry_delay_seconds`` apart and each bounded by ``catalogue_build_seconds``,
+without needing a request. When the last one fails the service is in the failed state: a request is
+answered at once with a closed code, and once the delay has passed again one request may start a
+single probe attempt, so a repaired dependency is found without a restart and requests never build
+faster than the delay. An attempt embeds the concepts' vector texts through the knowledge embedding
+runtime (document role, identity-bound per batch) and keeps every finished batch, so no text is
+embedded twice under one embedder identity. The service loads no embedding model and writes no file.
 """
 
 from __future__ import annotations
@@ -25,11 +29,11 @@ import contextlib
 import hashlib
 import json
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 from image_correction.concept_catalog import CatalogueKey, ConceptCatalogue
 from image_correction.concept_model_pool import ConceptModelPool
@@ -64,11 +68,31 @@ from image_correction.knowledge_auto_bundles import (
     normalize_ingress_text,
 )
 
+# Protocol-bound: why a catalogue build attempt failed, and the closed pool failure code a request
+# gets for it in the failed state. The wire vocabulary has no code of its own for a build, so only
+# an embedder failure is named there; ``last_build_failure`` keeps the exact code.
+LOAD_FAILED: Final = "catalogue_load_failed"
+IDENTITY_FAILED: Final = "embedder_identity_failed"
+BATCH_FAILED: Final = "embedder_batch_failed"
+BUILD_TIMEOUT: Final = "catalogue_build_timeout"
+BUILD_LAPSED: Final = "catalogue_rights_lapsed"
+BUILD_FAILED: Final = "catalogue_build_failed"
+BUILD_FAILURES: Final[Mapping[str, str]] = {
+    LOAD_FAILED: "catalogue_unusable",
+    IDENTITY_FAILED: "embedder_failed",
+    BATCH_FAILED: "embedder_failed",
+    BUILD_TIMEOUT: "catalogue_unusable",
+    BUILD_LAPSED: "catalogue_unusable",
+    BUILD_FAILED: "catalogue_unusable",
+}
+
 
 class PoolEmbedder(Protocol):
     """The embedder ports the pool uses (``RuntimeEmbedder`` implements them)."""
 
     async def identity(self) -> EmbeddingRunIdentity: ...
+
+    def document_batches(self, texts: Sequence[str]) -> Sequence[Sequence[str]]: ...
 
     async def embed_queries(self, texts: Sequence[str]) -> Sequence[Sequence[float]]: ...
 
@@ -124,6 +148,38 @@ class _StageFailureError(RuntimeError):
         self.code = code
 
 
+class _BuildFailureError(RuntimeError):
+    """A step of one build attempt failed; ``code`` is a key of ``BUILD_FAILURES``."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@contextlib.contextmanager
+def _build_step(code: str) -> Iterator[None]:
+    try:
+        yield
+    except Exception as error:
+        raise _BuildFailureError(code) from error
+
+
+@dataclass(frozen=True)
+class _Failed:
+    """The failed state of one catalogue key; no attempt starts before ``until``."""
+
+    key: CatalogueKey
+    code: str
+    until: float
+
+
+@dataclass
+class _Progress:
+    """What one request is doing, so its deadline can name what it was waiting for."""
+
+    awaiting_catalogue: bool = False
+
+
 @dataclass
 class _Active:
     key: CatalogueKey
@@ -149,9 +205,11 @@ class ConceptPoolService:
         close_models: bool = False,
         monotonic: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         """``now`` is the wall clock the catalogue's rights gate reads (UTC now when omitted);
-        ``close_models`` is true only when this service owns the lender it was given."""
+        ``close_models`` is true only when this service owns the lender it was given; ``sleep``
+        waits between two build attempts."""
 
         if settings.restoration != (models is not None and restorer_timeout_seconds is not None):
             raise ValueError("a restoring pool needs a restorer lender and its timeout")
@@ -168,9 +226,15 @@ class ConceptPoolService:
         self._restorer_timeout = restorer_timeout_seconds
         self._close_models = close_models
         self._monotonic = monotonic
+        self._sleep = sleep
         self._active: _Active | None = None
         self._empty_key: CatalogueKey | None = None
         self._build: asyncio.Task[None] | None = None
+        self._failed: _Failed | None = None
+        self._last_build_failure: str | None = None
+        # The document vectors already embedded, by text; valid under one embedder identity.
+        self._embedded: dict[str, tuple[float, ...]] = {}
+        self._embedded_identity: str | None = None
         self._closed = False
         self._running = 0
         self._waiting = 0
@@ -214,7 +278,7 @@ class ConceptPoolService:
         """Begin the first catalogue build; it never waits for it."""
 
         key = await self._catalogue_key()
-        if key is not None:
+        if key is not None and not self._closed:
             self._kick(key)
 
     async def pool(self, request: ConceptPoolRequest, principal_id: str) -> ConceptPoolResponse:
@@ -242,6 +306,7 @@ class ConceptPoolService:
             return failed("retrieval_busy")
         # One deadline covers the wait for a slot and the answer, so a request whose caller has
         # already given up never runs late and never holds a slot past ``pool_seconds``.
+        progress = _Progress()
         try:
             async with asyncio.timeout(self._settings.pool_seconds):
                 self._waiting += 1
@@ -251,12 +316,17 @@ class ConceptPoolService:
                     self._waiting -= 1
                 self._running += 1
                 try:
-                    return await self._answer(request, principal_id, query, started, failed)
+                    return await self._answer(
+                        request, principal_id, query, started, failed, progress
+                    )
                 finally:
                     self._running -= 1
                     self._slots.release()
         except TimeoutError:
-            return failed("retrieval_timeout")
+            # A deadline spent waiting for the build is a missing catalogue, not a slow retrieval.
+            return failed(
+                "catalogue_unusable" if progress.awaiting_catalogue else "retrieval_timeout"
+            )
 
     async def _answer(
         self,
@@ -265,12 +335,13 @@ class ConceptPoolService:
         query: str,
         started: float,
         failed: Callable[[str], ConceptPoolResponse],
+        progress: _Progress,
     ) -> ConceptPoolResponse:
         try:
-            active = await self._current()
-            if active is None:
-                return failed("catalogue_unusable")
             try:
+                progress.awaiting_catalogue = True
+                active = await self._current()
+                progress.awaiting_catalogue = False
                 restoration, restored = await self._restore(query)
             except _StageFailureError as error:
                 return failed(error.code)
@@ -362,20 +433,40 @@ class ConceptPoolService:
             # A restorer that fails never degrades to the unaccented text under its own name.
             raise _StageFailureError("restorer_failed") from None
 
-    async def _current(self) -> _Active | None:
-        try:
-            key = await self._catalogue_key()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
+    async def _current(self) -> _Active:
+        """The usable catalogue, waiting for the shared build when there is none.
+
+        The caller bounds the wait by its own deadline, and ``asyncio.wait`` leaves the build
+        alone when the waiting request is cancelled. Raises ``_StageFailureError`` when no build
+        can give this request a catalogue.
+        """
+
+        while True:
+            try:
+                key = await self._catalogue_key()
+            except Exception:
+                key = None
+            if self._closed:
+                raise _StageFailureError("internal_error")
+            if key is None or key == self._empty_key:
+                raise _StageFailureError("catalogue_unusable")
+            active = self._active
+            if active is not None and active.key == key and not self._rights_lapsed(active):
+                return active
+            failure = self._held_failure(key)
+            if failure is not None:
+                raise _StageFailureError(BUILD_FAILURES[failure.code])
+            await asyncio.wait({self._kick(key)})
+
+    def _held_failure(self, key: CatalogueKey) -> _Failed | None:
+        """The failed state of ``key`` while no build runs and none may start yet."""
+
+        if self._build is not None and not self._build.done():
             return None
-        if key is None or key == self._empty_key:
+        failure = self._failed
+        if failure is None or failure.key != key or self._monotonic() >= failure.until:
             return None
-        active = self._active
-        if active is not None and active.key == key and not self._rights_lapsed(active):
-            return active
-        self._kick(key)
-        return None
+        return failure
 
     def _rights_lapsed(self, active: _Active) -> bool:
         """Whether a rights policy that admitted the catalogue's assets has expired since."""
@@ -383,44 +474,125 @@ class ConceptPoolService:
         horizon = active.catalogue.rights_horizon
         return horizon is not None and self._now() >= horizon
 
-    def _kick(self, key: CatalogueKey) -> None:
-        if self._closed or (self._build is not None and not self._build.done()):
-            return
-        self._build = asyncio.create_task(self._build_catalogue(key))
-        self._build.add_done_callback(_observe)
+    def _kick(self, key: CatalogueKey) -> asyncio.Task[None]:
+        """The running build, else a new run for ``key``; the caller checked closed and held."""
 
-    async def _build_catalogue(self, key: CatalogueKey) -> None:
-        async with asyncio.timeout(self._settings.catalogue_build_seconds):
-            catalogue = await self._load_catalogue(key)
-            if not catalogue.concepts:
-                self._empty_key = key
-                self._active = None
+        if self._build is not None and not self._build.done():
+            return self._build
+        # A key whose attempts are spent gets one probe attempt per delay, not a new series.
+        spent = self._failed is not None and self._failed.key == key
+        attempts = 1 if spent else 1 + self._settings.catalogue_build_retries
+        self._build = asyncio.create_task(self._build_catalogue(key, attempts))
+        self._build.add_done_callback(_observe)
+        return self._build
+
+    async def _build_catalogue(self, key: CatalogueKey, attempts: int) -> None:
+        """One build run: attempt, wait and attempt again until a catalogue is active, the
+        attempts are spent or the index is gone. It always follows the current key."""
+
+        delay = self._settings.catalogue_build_retry_delay_seconds
+        while True:
+            failure = await self._attempt(key)
+            if self._closed:
+                # An embedder that turned the cancellation of ``close`` into an error of its own.
                 return
+            latest = await self._latest_key(key)
+            if latest is None:
+                return
+            if latest != key and failure in (None, LOAD_FAILED):
+                # The store moved on during the attempt, which is no failure of the new key. Each
+                # such turn needs another store commit, so this cannot spin on its own.
+                key = latest
+                continue
+            if failure is None:
+                self._failed = None
+                return
+            attempts -= 1
+            if not attempts:
+                self._failed = _Failed(latest, failure, self._monotonic() + delay)
+                return
+            await self._sleep(delay)
+            latest = await self._latest_key(latest)
+            if latest is None:
+                return
+            key = latest
+
+    async def _latest_key(self, key: CatalogueKey) -> CatalogueKey | None:
+        """The current key; ``key`` itself while the store cannot say."""
+
+        try:
+            return await self._catalogue_key()
+        except Exception:
+            return key
+
+    async def _attempt(self, key: CatalogueKey) -> str | None:
+        """One bounded attempt; its failure code, or None when it ended without a failure."""
+
+        deadline = asyncio.timeout(self._settings.catalogue_build_seconds)
+        try:
+            async with deadline:
+                await self._embed_catalogue(key)
+            return None
+        except Exception as error:
+            code, cause = BUILD_FAILED, error.__cause__
+            if isinstance(error, _BuildFailureError):
+                code = error.code
+            else:
+                cause = error
+            if deadline.expired():
+                code = BUILD_TIMEOUT
+            self._last_build_failure = code
+            log_stage_failure("catalogue", code, cause or error)
+            return code
+
+    async def _embed_catalogue(self, key: CatalogueKey) -> None:
+        with _build_step(LOAD_FAILED):
+            catalogue = await self._load_catalogue(key)
+        if not catalogue.concepts:
+            self._empty_key = key
+            self._active = None
+            return
+        with _build_step(IDENTITY_FAILED):
             identity = await self._embedder.identity()
-            cleaned = {
-                item.concept_id: concept_texts(
-                    item.name, item.description, self._settings.description_max_characters
-                )
-                for item in catalogue.concepts
-            }
-            shorts = {concept_id: short for concept_id, (_, short) in cleaned.items()}
-            texts = {
-                concept_id: vector_texts(label, short)
-                for concept_id, (label, short) in cleaned.items()
-            }
-            unique = sorted({text for group in texts.values() for text in group})
-            embedded = await self._embedder.embed_documents(unique)
-            if len(embedded) != len(unique):
-                raise ValueError("the embedder returned another number of vectors than texts")
-            by_text = {
-                text: tuple(float(value) for value in vector)
-                for text, vector in zip(unique, embedded, strict=True)
-            }
+            identity_sha256 = identity.sha256()
+        cleaned = {
+            item.concept_id: concept_texts(
+                item.name, item.description, self._settings.description_max_characters
+            )
+            for item in catalogue.concepts
+        }
+        shorts = {concept_id: short for concept_id, (_, short) in cleaned.items()}
+        texts = {
+            concept_id: vector_texts(label, short) for concept_id, (label, short) in cleaned.items()
+        }
+        unique = sorted({text for group in texts.values() for text in group})
+        # Only vectors of this embedder identity and of texts the catalogue still has are kept.
+        kept = self._embedded if self._embedded_identity == identity_sha256 else {}
+        embedded = {text: kept[text] for text in unique if text in kept}
+        self._embedded, self._embedded_identity = embedded, identity_sha256
+        with _build_step(BATCH_FAILED):
+            missing = [text for text in unique if text not in embedded]
+            for batch in self._embedder.document_batches(missing):
+                rows = await self._embedder.embed_documents(batch)
+                if len(rows) != len(batch):
+                    raise ValueError("the embedder returned another number of vectors than texts")
+                for text, vector in zip(batch, rows, strict=True):
+                    embedded[text] = tuple(float(value) for value in vector)
             vectors = {
-                concept_id: tuple(by_text[text] for text in group)
+                concept_id: tuple(embedded[text] for text in group)
                 for concept_id, group in texts.items()
             }
-        self._active = _Active(key, catalogue, identity, shorts, vectors)
+        active = _Active(key, catalogue, identity, shorts, vectors)
+        if self._rights_lapsed(active):
+            raise _BuildFailureError(BUILD_LAPSED)
+        self._active = active
+
+    @property
+    def last_build_failure(self) -> str | None:
+        """The fixed code of the last failed build attempt (a key of ``BUILD_FAILURES``); it stays
+        readable after a later attempt succeeds."""
+
+        return self._last_build_failure
 
     @property
     def model_pool(self) -> ConceptModelPool | None:
@@ -443,8 +615,8 @@ class ConceptPoolService:
 
 
 def _observe(task: asyncio.Task[None]) -> None:
-    """Retrieve a finished build's exception so it is never logged as never retrieved; the
-    request path already answers ``catalogue_unusable`` until a build succeeds."""
+    """Retrieve a finished build's exception so it is never logged as never retrieved; a
+    failed attempt is already recorded and logged by its fixed code."""
 
     if not task.cancelled():
         task.exception()

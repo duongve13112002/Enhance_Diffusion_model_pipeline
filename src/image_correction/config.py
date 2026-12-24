@@ -7330,8 +7330,15 @@ class KnowledgeConceptPoolSettings(FrozenConfigModel):
     model_pool_profile: str | None = Field(min_length=1)
     # protocol-bound: the wire text ceiling ``concept_pool_contracts`` (the same limit as above).
     max_prompt_characters: StrictInt = Field(ge=1, le=MAX_WIRE_TEXT_CHARACTERS)
+    # The whole of one request, the wait for a running catalogue build included.
     pool_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    # One attempt of a catalogue build. A failed attempt is repeated in the background
+    # ``catalogue_build_retries`` times (0: never), ``catalogue_build_retry_delay_seconds`` apart,
+    # and finished embedding batches are kept. After the last one the same delay is the shortest
+    # time before a request may start one more attempt.
     catalogue_build_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    catalogue_build_retries: StrictInt = Field(ge=0)
+    catalogue_build_retry_delay_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_concurrent_requests: StrictInt = Field(ge=1)
     max_queue_requests: StrictInt = Field(ge=0)
     # How long and how many pool results the service remembers for a request-v3 binding.
@@ -9669,8 +9676,10 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     ``gemini_vlm`` model, the stage ``concept_select`` and its ``window.authorizing_decision``
     (``RuntimeSettings._validate_gemini_selection``). ``max_calls_per_job`` bounds the route-A calls
     of one job (the ledger enforces it again as a role cap). ``max_pool_candidates`` is the
-    largest pool the stage accepts; ``stage_seconds`` bounds the whole stage per job, and
-    ``call_timeout_seconds`` / ``pool_timeout_seconds`` one Claude call / one pool request.
+    largest pool the stage accepts; ``stage_seconds`` bounds the whole stage per job,
+    ``call_timeout_seconds`` one Claude call and ``pool_timeout_seconds`` the pool of one keyword:
+    a ``catalogue_unusable`` answer is asked again every ``pool_retry_interval_seconds`` inside it
+    (an interval that leaves no time for a second request is refused).
 
     Decision 446: the stage fetches every keyword's pool first (``pool_concurrency`` at a time),
     ranks the keywords by ``order_policy`` and spends ``max_calls_per_job`` from the top;
@@ -9707,6 +9716,7 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     max_pool_candidates: StrictInt = Field(ge=1, le=MAX_WIRE_POOL_CONCEPTS)
     call_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     pool_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    pool_retry_interval_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     # No source ceiling (decision 315): the upper bound is the job deadline, which must hold the
     # sum of every stage deadline (``GenerationPipelineSettings.concept_selection_fits_in_job``).
     stage_seconds: StrictInt = Field(ge=1)
@@ -9770,6 +9780,11 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
             evidence_class_of,
         )
 
+        if self.pool_retry_interval_seconds >= self.pool_timeout_seconds:
+            raise ValueError(
+                "generation concept_selection.pool_retry_interval_seconds must be below "
+                "pool_timeout_seconds"
+            )
         if self.provider_id not in PROVIDERS:
             raise ValueError(f"generation concept_selection.provider_id must be one of {PROVIDERS}")
         # The label is the evidence class of the provider, so a local block can never carry the

@@ -2343,6 +2343,7 @@ generation_pipeline:
       # Above the knowledge service's concept_pool.pool_seconds (100.0 in the 8 GB overlays), so the
       # service's own retrieval_timeout answer arrives before this client deadline.
       pool_timeout_seconds: 105.0
+      pool_retry_interval_seconds: 5.0
       stage_seconds: 300
       max_pool_response_bytes: 1048576
       order_policy: score_desc

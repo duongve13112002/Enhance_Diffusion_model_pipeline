@@ -823,6 +823,25 @@ def test_the_runtime_embedder_chunks_by_count_and_characters_and_keeps_the_order
     assert len(vectors) == 5
 
 
+def test_document_batches_are_the_batches_the_runtime_receives_one_by_one() -> None:
+    # The pool's build embeds batch by batch: it must send exactly what one whole call sends.
+    texts = ["aaaa", "bbbb", "cccc", "d" * 18, "e"]
+    whole, stepped = FakeRuntime(), FakeRuntime()
+
+    async def body() -> None:
+        embedder = embedder_over(whole)
+        await embedder.identity()
+        await embedder.embed_documents(texts)
+        embedder = embedder_over(stepped)
+        await embedder.identity()
+        for batch in embedder.document_batches(texts):
+            await embedder.embed_documents(batch)
+
+    asyncio.run(body())
+    assert stepped.batches == whole.batches
+    assert embedder_over(whole).document_batches([]) == []
+
+
 def test_the_runtime_embedder_uses_the_query_role_for_prompts() -> None:
     runtime = FakeRuntime()
     embedder = embedder_over(runtime)

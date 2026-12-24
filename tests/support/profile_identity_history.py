@@ -1490,6 +1490,29 @@ def pre_c13le_concept_repair_overlay_bytes(data: bytes) -> bytes:
     return _with_concept_repair(data, CONCEPT_REPAIR_OVERLAY_COMMENT + CONCEPT_REPAIR_LINE)
 
 
+POOL_RETRY_INTERVAL_LINE = b"      pool_retry_interval_seconds: 5.0\n"
+
+
+def pre_poolfix_selection_bytes(data: bytes) -> bytes:
+    """Reverse poolfix's one added line of a route-A selection block: the caller's retry interval.
+
+    The line must occur exactly once, so any other byte change still moves the pin.
+    """
+    return _replace_overlay_bytes(data, POOL_RETRY_INTERVAL_LINE, b"")
+
+
+def restore_pre_poolfix_retry_leaves(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the required leaves poolfix added: the caller's retry interval of each route-A
+    selection and the two build-retry values of a concept-pool block (committed values checked)."""
+    for selection in _route_a_selections(payload):
+        assert selection.pop("pool_retry_interval_seconds") == 5.0
+    pool = (payload.get("knowledge") or {}).get("concept_pool")
+    if pool is not None:
+        assert pool.pop("catalogue_build_retries") == 10
+        assert pool.pop("catalogue_build_retry_delay_seconds") == 30.0
+    return payload
+
+
 # Decision 1071: the route-a-generation overlay's caller limit and the worst-case sum in its header.
 POOL_TIMEOUT_1071_CHANGES = (
     (b"      pool_timeout_seconds: 105.0\n", b"      pool_timeout_seconds: 90.0\n"),

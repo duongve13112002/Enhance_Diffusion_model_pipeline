@@ -33,7 +33,11 @@ knowledge:
     # 8 GB board: one request loads the restorer and the embedder in turn under the one GPU lease;
     # 60.0 left no headroom for a slow start (see demo-8gb-generation-flow.yaml).
     pool_seconds: 100.0
+    # One attempt; a failed one is repeated in the background and keeps its embedded batches. Both
+    # retry values are unmeasured: 10 waits of 30 s outlast a five-minute embedder outage.
     catalogue_build_seconds: 900.0
+    catalogue_build_retries: 10
+    catalogue_build_retry_delay_seconds: 30.0
     max_concurrent_requests: 2
     max_queue_requests: 8
     # How long and how many pool results a request-v3 freeze may still cite.

@@ -206,6 +206,11 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "max_pool_candidates": (64, (0, -1, 257, 1.5, "32", None)),
     "call_timeout_seconds": (30.0, (0.0, -1.0, float("inf"), float("nan"), "60", None)),
     "pool_timeout_seconds": (45.0, (0.0, -1.0, float("inf"), float("nan"), "90", None)),
+    # The overlay's ``pool_timeout_seconds`` is 105.0: an interval that long never asks again.
+    "pool_retry_interval_seconds": (
+        2.5,
+        (0.0, -1.0, 105.0, 200.0, float("inf"), float("nan"), "5", None),
+    ),
     # No source ceiling (decision 315): the job deadline is the only upper bound, see
     # ``test_the_stage_deadline_has_no_source_ceiling_only_the_job_deadline``.
     "stage_seconds": (900, (0, -1, 1.5, "600", None, True, float("inf"), float("nan"))),

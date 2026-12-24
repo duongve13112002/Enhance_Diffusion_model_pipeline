@@ -54,6 +54,9 @@ def test_priming_that_is_off_keeps_the_identity_from_before_the_key(
     assert knowledge["concept_pool"].pop(KEY) is None  # declared, and off
     block = _identity_block(generation_flow)
     assert block == knowledge["concept_pool"]
+    # poolfix added the two build-retry values, which are part of the identity; the pin predates it.
+    assert block.pop("catalogue_build_retries") == 10
+    assert block.pop("catalogue_build_retry_delay_seconds") == 30.0
     body = json.dumps(block, sort_keys=True, separators=(",", ":"))
     assert hashlib.sha256(body.encode("utf-8")).hexdigest() == BLOCK_BEFORE_THE_KEY
 

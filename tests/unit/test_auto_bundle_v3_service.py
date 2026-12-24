@@ -400,6 +400,9 @@ async def test_a_pool_result_of_the_real_pool_service_freezes_a_bundle(
         async def identity(self) -> Any:
             return SimpleNamespace(sha256=lambda: "e" * 64)
 
+        def document_batches(self, texts: Any) -> list[Any]:
+            return [texts] if texts else []
+
         async def embed_documents(self, texts: Any) -> list[tuple[float, ...]]:
             return [(1.0, 0.0, 0.0) for _ in texts]
 
@@ -417,6 +420,8 @@ async def test_a_pool_result_of_the_real_pool_service_freezes_a_bundle(
                 "max_prompt_characters": 400,
                 "pool_seconds": 5.0,
                 "catalogue_build_seconds": 10.0,
+                "catalogue_build_retries": 0,
+                "catalogue_build_retry_delay_seconds": 1.0,
                 "max_concurrent_requests": 1,
                 "max_queue_requests": 1,
                 "binding_ttl_seconds": 600.0,

@@ -126,6 +126,8 @@ if TYPE_CHECKING:
 # Protocol-bound detail of a keyword that took no call because the provider's session (a leased VLM
 # server) could not be opened.
 SESSION_FAILED: Final = "provider_session_failed"
+# Protocol-bound: the one ``concept-pool-v1`` failure that a finished catalogue build repairs.
+CATALOGUE_UNUSABLE: Final = "catalogue_unusable"
 
 _LEDGER_REFUSALS: Final = {
     PlannerEscalationFailureCode.BUDGET_EXHAUSTED: BUDGET_EXHAUSTED,
@@ -678,6 +680,27 @@ class ConceptSelectionStage:
             asset_ids=tuple(chosen.asset_ids),
         )
 
+    async def _ask_pool(self, request: ConceptPoolRequest) -> ConceptPoolResponse:
+        """The pool answer of one keyword, asked again while the catalogue is unusable.
+
+        All requests of the keyword share one ``pool_timeout_seconds``. When it ends, the last
+        ``catalogue_unusable`` answer stands: a request the deadline cuts off never replaces it
+        with a timeout of its own.
+        """
+
+        interval = self._settings.pool_retry_interval_seconds
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._settings.pool_timeout_seconds
+        response = await self._pool_client().pool(request)
+        while response.failure == CATALOGUE_UNUSABLE and loop.time() + interval < deadline:
+            await asyncio.sleep(interval)
+            try:
+                async with asyncio.timeout_at(deadline):
+                    response = await self._pool_client().pool(request)
+            except TimeoutError:
+                break
+        return response
+
     async def _pool(
         self, job_id: str, keyword: GenerationKeyword, row: KeywordSelectionRecord
     ) -> ConceptPoolResponse | None:
@@ -685,7 +708,7 @@ class ConceptSelectionStage:
             request = ConceptPoolRequest(
                 contract_version=CONCEPT_POOL_CONTRACT_VERSION, job_id=job_id, text=keyword.query
             )
-            response = await self._pool_client().pool(request)
+            response = await self._ask_pool(request)
         except ConceptPoolClientError as error:
             row.outcome, row.detail = POOL_UNAVAILABLE, error.code
             return None

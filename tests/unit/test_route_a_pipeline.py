@@ -218,7 +218,10 @@ async def test_a_stage_overrun_or_error_caps_catalogue_retrieval_and_leaves_lega
 ) -> None:
     # A one-second stage that still holds the worst case (4 pool requests and 3 calls).
     settings, stages, knowledge = route_a_setup(
-        stage_seconds=1, pool_timeout_seconds=0.1, call_timeout_seconds=0.1
+        stage_seconds=1,
+        pool_timeout_seconds=0.1,
+        pool_retry_interval_seconds=0.05,
+        call_timeout_seconds=0.1,
     )
     stages.concept_records["*"] = dict(RECORD)
     one_pick(stages)
@@ -515,7 +518,10 @@ async def test_a_stage_overrun_after_a_pick_leaves_no_row_claiming_the_pick(
     # The second keyword's call hangs until the one-second stage is cut off; the first keyword
     # was picked, but the pipeline then retrieves WITHOUT any pick, so the job must say so.
     settings, _, service = route_a_setup(
-        stage_seconds=1, pool_timeout_seconds=0.1, call_timeout_seconds=0.1
+        stage_seconds=1,
+        pool_timeout_seconds=0.1,
+        pool_retry_interval_seconds=0.05,
+        call_timeout_seconds=0.1,
     )
     stage, store, claude, _ = stage_for(
         tmp_path / "stage",

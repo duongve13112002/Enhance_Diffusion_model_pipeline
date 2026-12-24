@@ -23,6 +23,7 @@ from tests.support.profile_identity_history import (
     restore_pre_harness1_missed_samples,
     restore_pre_n7gen1_prompt_contract,
     restore_pre_plretry_fresh_leaf,
+    restore_pre_poolfix_retry_leaves,
     restore_pre_retfix_pool_timeout,
     restore_pre_v16_planner_settings,
 )
@@ -70,6 +71,8 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
     # Not for the profiles group, whose 8 GB bases carried 105.0 before.
     if group != "profiles":
         restore_pre_1071_caller_limit(payload)
+    # poolfix added the caller's retry interval to every route-A block (committed value checked).
+    restore_pre_poolfix_retry_leaves(payload)
     prior, current = PINS[group][name]
     assert _digest(payload) == current
     # ``current`` carries the cqual-fix rate and the decision-936 reader re-read counts, both

@@ -43,6 +43,7 @@ generation_pipeline:
       max_pool_candidates: 32
       call_timeout_seconds: 60.0
       pool_timeout_seconds: 105.0
+      pool_retry_interval_seconds: 5.0
       stage_seconds: 600
       max_pool_response_bytes: 1048576
       order_policy: score_desc

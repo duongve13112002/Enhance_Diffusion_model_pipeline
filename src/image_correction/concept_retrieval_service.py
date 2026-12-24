@@ -142,6 +142,11 @@ class RuntimeEmbedder:
     async def embed_documents(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
         return await self._embed(texts, "document")
 
+    def document_batches(self, texts: Sequence[str]) -> list[list[str]]:
+        """The batches ``embed_documents`` sends, so a caller can keep each finished one."""
+
+        return self._chunks(texts)
+
     async def _embed(self, texts: Sequence[str], kind: Kind) -> list[tuple[float, ...]]:
         identity = self._identity
         if identity is None:

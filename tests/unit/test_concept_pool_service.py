@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import time
 import unicodedata
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -75,12 +76,24 @@ class Embedder:
         self.delay = 0.0
         self.gate: asyncio.Event | None = None
         self.entered = asyncio.Event()
+        # Document side: texts per batch (None: one batch), the digest the next identity reports,
+        # and a hook that runs in each document call (it may raise, wait or change the harness).
+        self.batch_size: int | None = None
+        self.digest = "e" * 64
+        self.on_documents: Callable[[int], Awaitable[None]] | None = None
 
     async def identity(self) -> Any:
-        return SimpleNamespace(sha256=lambda: "e" * 64)
+        digest = self.digest
+        return SimpleNamespace(sha256=lambda: digest)
+
+    def document_batches(self, texts: Sequence[str]) -> list[list[str]]:
+        size = self.batch_size or len(texts) or 1
+        return [list(texts[start : start + size]) for start in range(0, len(texts), size)]
 
     async def embed_documents(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
         self.document_calls.append(tuple(texts))
+        if self.on_documents is not None:
+            await self.on_documents(len(self.document_calls))
         return [vector(text) for text in texts]
 
     async def embed_queries(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
@@ -137,6 +150,8 @@ def block(**changes: Any) -> dict[str, Any]:
         "max_prompt_characters": 400,
         "pool_seconds": 5.0,
         "catalogue_build_seconds": 10.0,
+        "catalogue_build_retries": 2,
+        "catalogue_build_retry_delay_seconds": 30.0,
         "max_concurrent_requests": 2,
         "max_queue_requests": 1,
         "binding_ttl_seconds": 60.0,
@@ -162,6 +177,10 @@ class Harness:
             *simple_records("bun-cha", "Bún chả", description="Grilled pork", asset_id="asset-bun"),
         ]
         self.records_calls = 0
+        # Labelled clock double of the retry delay: a wait is recorded and moves the clock at once.
+        self.sleeps: list[float] = []
+        self.skipped = 0.0
+        self.hold_sleep: asyncio.Event | None = None
         self.embedder = Embedder()
         self.restorer = Restorer({"pho bo": "phở bò"})
         self.lender = Lender(self.restorer)
@@ -180,8 +199,17 @@ class Harness:
             digests=DIGESTS if restoring else PLAIN_DIGESTS,
             bindings=self.bindings,
             restorer_timeout_seconds=5.0 if restoring else None,
+            monotonic=lambda: time.monotonic() + self.skipped,
             now=lambda: self.clock,
+            sleep=self._sleep,
         )
+
+    async def _sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.skipped += seconds
+        if self.hold_sleep is not None:
+            await self.hold_sleep.wait()
+        await asyncio.sleep(0)
 
     async def _load(self) -> list[Any]:
         self.records_calls += 1
@@ -483,7 +511,7 @@ async def test_an_unusable_text_is_a_closed_code_before_any_model_work(
     assert queries == [] and events == []
 
 
-async def test_a_request_before_the_first_build_is_unusable_never_stale(
+async def test_a_request_without_an_index_is_unusable_and_the_first_one_with_it_is_answered(
     project_tmp: Path,
 ) -> None:
     item = Harness(project_tmp)
@@ -493,25 +521,20 @@ async def test_a_request_before_the_first_build_is_unusable_never_stale(
         none_yet = await item.pool("phở bò")
         item.revision = "rev-1"
         first = await item.pool("phở bò")
-        await item.settle()
-        later = await item.pool("phở bò")
     finally:
         await item.service.close()
-    assert none_yet.failure == "catalogue_unusable" and first.failure == "catalogue_unusable"
-    assert later.status == "ok"
+    assert none_yet.failure == "catalogue_unusable"
+    assert first.status == "ok"
 
 
-async def test_a_new_index_revision_makes_the_old_catalogue_unusable_at_once(
+async def test_a_new_index_revision_is_answered_from_its_own_catalogue_never_the_old(
     project_tmp: Path,
 ) -> None:
     async with harness(project_tmp) as env:
         before = await env.pool("phở bò")
         env.revision = "rev-2"
-        stale = await env.pool("phở bò")
-        await env.settle()
         after = await env.pool("phở bò")
     assert before.identity is not None and before.identity.snapshot_id == "rev-1"
-    assert stale.failure == "catalogue_unusable"
     assert after.identity is not None and after.identity.snapshot_id == "rev-2"
 
 
@@ -524,9 +547,6 @@ async def test_store_commit_invalidates_pool_without_a_new_index(project_tmp: Pa
         assert before.pool[0].asset_ids == ("asset-pho",)
         item.records = [record for record in item.records if record.record_id != "asset-pho"]
         item.generation += 1
-        stale = await item.pool("pho bo")
-        assert stale.failure == "catalogue_unusable"
-        await item.settle()
         after = await item.pool("pho bo")
         assert after.status == "ok"
         assert all("asset-pho" not in concept.asset_ids for concept in after.pool)
@@ -594,13 +614,15 @@ async def test_the_build_is_single_flight(project_tmp: Path) -> None:
     item._load = blocked  # type: ignore[method-assign]
     try:
         await item.service.start()
-        answers = await asyncio.gather(*(item.pool("phở bò") for _ in range(2)))
-        assert {answer.failure for answer in answers} == {"catalogue_unusable"}
+        waiting = [asyncio.create_task(item.pool("phở bò")) for _ in range(2)]
+        await asyncio.sleep(0.05)
+        assert not any(task.done() for task in waiting)
         ready.set()
-        await item.settle()
+        answers = await asyncio.gather(*waiting)
     finally:
         await item.service.close()
-    assert item.records_calls == 1
+    assert {answer.status for answer in answers} == {"ok"}
+    assert item.records_calls == 1 and len(item.embedder.document_calls) == 1
 
 
 async def test_pool_admission_is_bounded_and_a_waiting_request_runs_when_a_slot_frees(

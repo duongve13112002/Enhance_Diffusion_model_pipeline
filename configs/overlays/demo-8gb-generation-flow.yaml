@@ -83,7 +83,10 @@ knowledge:
     # retrieval_timeout (job lr779-gen-cnt-04-r15). Below the base api.request_timeout_seconds
     # (120.0); the generation client's pool_timeout_seconds must stay above this value.
     pool_seconds: 100.0
+    # Retry values: see concept-pool-route-a.example.yaml.
     catalogue_build_seconds: 900.0
+    catalogue_build_retries: 10
+    catalogue_build_retry_delay_seconds: 30.0
     max_concurrent_requests: 2
     max_queue_requests: 8
     # How long and how many pool results a request-v3 freeze may still cite.

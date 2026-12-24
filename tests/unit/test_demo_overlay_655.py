@@ -55,6 +55,7 @@ from tests.support.profile_identity_history import (
     pre_n5_source_selector_scope_profile_bytes,
     pre_n7gen1_base_profile_bytes,
     pre_plretry_fresh_profile_bytes,
+    pre_poolfix_selection_bytes,
     pre_reffix_base_profile_bytes,
     pre_retfix_base_profile_bytes,
     pre_t19_base_profile_bytes,
@@ -134,7 +135,8 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
     # does not matter).
     # Decision 1071 added the ``enhancement.untrusted_ledger: skip`` line, the newest change: an
     # older reversal matches the line before it together with the line after it.
-    committed = pre_1071_base_profile_bytes(path.read_bytes())
+    # poolfix added the caller's retry interval line, newer still and independent of the others.
+    committed = pre_1071_base_profile_bytes(pre_poolfix_selection_bytes(path.read_bytes()))
     data = pre_c13le_concept_repair_profile_bytes(
         pre_retfix_base_profile_bytes(
             pre_aud009_base_profile_bytes(

@@ -56,6 +56,7 @@ def _document(decision: str = "901", cap: int = 3) -> dict[str, Any]:
         window_key=decision,
         call_timeout_seconds=1.0,
         pool_timeout_seconds=1.0,
+        pool_retry_interval_seconds=0.5,
         stage_seconds=15,
     )
     # The caller must outlast this profile's own pool service (KNOWPRIME).
