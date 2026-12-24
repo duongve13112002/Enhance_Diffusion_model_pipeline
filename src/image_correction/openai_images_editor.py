@@ -86,7 +86,9 @@ from image_correction.editor_contracts import (
     ReferenceSupport,
     reference_input_manifest,
 )
+from image_correction.editor_failure import EDITOR_FAILURE_STATUS
 from image_correction.flux_prompt_contract import FLUX_IMAGES_MODEL_VARIANTS
+from image_correction.image_generation import SERVER_ERROR_CODES
 from image_correction.image_headers import (
     read_encoded_image_header,
     read_png_structure,
@@ -1868,8 +1870,38 @@ _HTTP_STATUS_REASONS = MappingProxyType(
 # a second reason code; anything else from a server is dropped, never echoed.
 _SERVER_ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _SERVER_CODE_PREFIX = "openai_images_server_code_"
+# Protocol-bound: the failure vocabulary of this project's ``editor-serve`` (the shared error
+# vocabularies, whatever their status, the Images Edit route's own codes and the drain
+# gate's two). A code outside this closed set is dropped from a 429 or 5xx result, and from
+# the codes that go towards a generation job record.
+_BUSY_OR_SERVER_ERROR_CODES = frozenset(
+    {
+        *EDITOR_FAILURE_STATUS,
+        *SERVER_ERROR_CODES,
+        "drain_cancelled",
+        "service_draining",
+        "edit_deadline_infeasible",
+        "global_edit_disabled",
+        "global_edit_evidence_invalid",
+        "mask_encoding_mismatch",
+    }
+)
 # Protocol-bound: a served ``binary`` route accepts only an 8-bit mode ``L`` mask.
 _WIRE_MASK_BIT_DEPTH = 8
+
+
+def recordable_reason_codes(codes: tuple[str, ...]) -> tuple[str, ...]:
+    """Drop every server code outside the closed set; all other codes stay, in order.
+
+    A 422 result keeps any well-formed server code, so this filters what a job record takes.
+    """
+
+    return tuple(
+        code
+        for code in codes
+        if not code.startswith(_SERVER_CODE_PREFIX)
+        or code.removeprefix(_SERVER_CODE_PREFIX) in _BUSY_OR_SERVER_ERROR_CODES
+    )
 
 
 def _transport_failure(request: EditRequest, error: Exception) -> EditorResult:
@@ -1884,10 +1916,16 @@ def _transport_failure(request: EditRequest, error: Exception) -> EditorResult:
         reason = "openai_images_server_error"
     else:
         reason = "openai_images_http_error"
-    code = _server_error_code(error) if status_code == 422 else None
+    code = None
+    if status_code == 422:
+        code = _server_error_code(error)
+    elif status_code is not None and (status_code == 429 or 500 <= status_code <= 599):
+        code = _server_error_code(error)
+        if code not in _BUSY_OR_SERVER_ERROR_CODES:
+            code = None
     if code is None:
         return _failed(request, EditorResultStatus.FAILED, reason)
-    # WP12-A2 QA P3-2: keep the served endpoint's 422 code on the correction path.
+    # WP12-A2 QA P3-2: keep the served endpoint's code on the correction path.
     return EditorResult(
         request_id=request.request_id,
         capability_id=request.capabilities.capability_id,

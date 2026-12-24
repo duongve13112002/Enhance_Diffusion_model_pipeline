@@ -140,6 +140,7 @@ class FakeStore:
                 ordinal=0,
                 result_artifact_id=EMPTY_REPORT_ID,
                 result_sha256=hashlib.sha256(self.report).hexdigest(),
+                reason_codes=(),
             ),
         )
 

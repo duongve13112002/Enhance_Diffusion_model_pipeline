@@ -22,6 +22,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import sqlite3
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from typing import Any, Final, Literal, cast
@@ -72,6 +73,7 @@ from image_correction.observation_audit import (
     attested_violations_json,
     attested_violations_sha256,
 )
+from image_correction.openai_images_editor import recordable_reason_codes
 from image_correction.planning_dispatch import (
     EDIT_SCOPE_WHOLE_IMAGE,
     GENERATION_EDIT_SCOPE_KEY,
@@ -569,6 +571,7 @@ class InProcessGenerationCorrector:
             correction_job_id=job_id,
             state=job.state.value,
             reason_code=job.reason_code,
+            candidate_reason_codes=_last_candidate_reasons(self._store, job_id),
             source_sha256=source[-1].sha256 if source else "",
             ledger_sha256=ledger_sha,
             bundle_id=bundle_id,
@@ -740,6 +743,18 @@ def automatic_cap_reasons(store: CorrectionJobStore, artifacts: Any) -> tuple[st
     exists but cannot be read counts as capped."""
 
     return _automatic_reference_status(store, artifacts)[0]
+
+
+def _last_candidate_reasons(store: CorrectionJobStore, job_id: str) -> tuple[str, ...]:
+    """The fixed reason codes of the last stored candidate; diagnostic only, so a record that
+    cannot be read yields none and never changes the outcome."""
+
+    try:
+        candidates = store.candidates_for_job(job_id)
+    except (CorrectionJobStoreError, ValueError, sqlite3.Error) as error:
+        logger.warning("correction job %s candidates unreadable: %s", job_id, type(error).__name__)
+        return ()
+    return recordable_reason_codes(candidates[-1].reason_codes) if candidates else ()
 
 
 def _automatic_reference_status(

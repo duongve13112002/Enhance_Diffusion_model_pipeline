@@ -1341,6 +1341,10 @@ class CorrectionOutcome:
     reference_payload: Mapping[str, object] | None = None
     text_scope: ReviewedTextScope | None = None
     media_inputs: CorrectionMediaInputs | None = field(default=None, repr=False)
+    # The fixed reason codes of the correction job's last stored candidate (the store bounds
+    # them), recorded on a ``not_corrected`` generation job (a failed correction, or a
+    # completed one that proved nothing) so it can be diagnosed from the job record.
+    candidate_reason_codes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -8043,6 +8047,11 @@ class GenerationPipelineService:
             else {}
         )
         reason = outcome.reason_code or unproven
+        candidate_codes = (
+            {"candidate_reason_codes": list(outcome.candidate_reason_codes)}
+            if outcome.candidate_reason_codes and not verified
+            else {}
+        )
         if (
             any(item.required for item in handoff.user_references)
             and reason == _EDITOR_REFERENCES_UNSUPPORTED
@@ -8079,6 +8088,7 @@ class GenerationPipelineService:
             ),
             "status": "corrected" if verified else "not_corrected",
             "reason": reason,
+            **candidate_codes,
             "correction_job_id": outcome.correction_job_id,
             "state": outcome.state,
             "result_sha256": outcome.result_sha256,
