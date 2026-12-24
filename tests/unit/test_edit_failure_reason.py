@@ -342,7 +342,8 @@ async def test_a_failed_edit_through_the_real_store_reports_its_codes(
 
 
 def test_unreadable_or_absent_candidates_give_no_codes() -> None:
-    assert _last_candidate_reasons(_CandidateStore(broken=True), "job-1") == ()  # type: ignore[arg-type]
+    broken = _CandidateStore(broken=True)
+    assert _last_candidate_reasons(broken, "job-1") == ()  # type: ignore[arg-type]
     assert _last_candidate_reasons(_CandidateStore(), "job-1") == ()  # type: ignore[arg-type]
 
 
