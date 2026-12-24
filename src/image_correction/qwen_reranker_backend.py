@@ -23,6 +23,7 @@ from types import ModuleType
 from typing import Any, Protocol, cast
 
 from .paths import ProjectPaths
+from .pool_member_resources import load_member_in_thread
 from .qwen_embedding_backend import (
     _join_owned_future,
     _release_host_working_set,
@@ -147,7 +148,9 @@ class TransformersQwenRerankerBackendFactory:
             raise QwenRerankerBackendError(
                 "reranker_device_invalid", "Reranker device is not in the configured topology."
             )
-        return await asyncio.to_thread(self._load, settings, device_id)
+        return await load_member_in_thread(
+            lambda: self._load(settings, device_id), close=QwenRerankerBackend.aclose
+        )
 
     def _load(self, settings: RerankerServiceSettings, device_id: str) -> QwenRerankerBackend:
         selection: _DeviceSelection | None = None

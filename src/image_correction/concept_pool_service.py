@@ -91,14 +91,29 @@ class PoolDigests:
 
 
 def pool_profile_digest(settings: KnowledgeConceptPoolSettings, *extra: str) -> str:
-    """The digest of the block's values and any extra identity strings (pool profile bytes)."""
+    """The digest of the block's values and any extra identity strings (pool profile bytes).
 
+    A priming value that is off is left out, so a profile without start-up priming keeps the
+    digest it had before the key existed.
+    """
+
+    values = settings.model_dump(mode="json")
+    if settings.restorer_priming_timeout_seconds is None:
+        del values["restorer_priming_timeout_seconds"]
     body = json.dumps(
-        {"settings": settings.model_dump(mode="json"), "extra": list(extra)},
+        {"settings": values, "extra": list(extra)},
         sort_keys=True,
         separators=(",", ":"),
     )
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+class RestorerPrimingError(RuntimeError):
+    """The start-up self-test of the restorer failed; ``code`` names how (fixed, input-free)."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
 
 
 class _StageFailureError(RuntimeError):
@@ -160,6 +175,40 @@ class ConceptPoolService:
         self._running = 0
         self._waiting = 0
         self._slots = asyncio.Semaphore(settings.max_concurrent_requests)
+
+    async def prime(self) -> None:
+        """Start-up self-test of the restorer (KNOWPRIME): load, one generation, give it back.
+
+        It borrows the restorer from the pool exactly as a request does, under the profile's own
+        deadline, so the first request no longer pays the library imports. An on-demand pool has
+        unloaded the model and returned its host GPU lease when this returns; a warm pool keeps it
+        for its own approved idle time. Every failure raises ``RestorerPrimingError``: the host
+        must not become ready with a restorer that does not load, answer or unload.
+        """
+
+        seconds = self._settings.restorer_priming_timeout_seconds
+        if seconds is None or self._models is None or self._restorer_timeout is None:
+            raise ValueError("restorer priming is not configured")
+        try:
+            async with asyncio.timeout(seconds) as deadline, self._models.restorer() as backend:
+                # Protocol-bound input, as in the embedding self-test: any nonblank text reaches
+                # the model (``restoration_eligible``), and its answer is never served.
+                outcome = await restore_prompt(backend, "x", timeout=self._restorer_timeout)
+        except Exception as error:
+            log_stage_failure("restorer", "restorer_failed", error)
+            if deadline.expired():
+                raise RestorerPrimingError(
+                    "restorer_priming_timeout",
+                    "the restorer self-test did not finish within restorer_priming_timeout_seconds",
+                ) from error
+            raise RestorerPrimingError(
+                "restorer_priming_failed", "the restorer did not load, answer or unload"
+            ) from error
+        # The two ``RestorationStatus`` values of a complete generation; any other is a refusal.
+        if outcome.status not in (RESTORATION_RESTORED, "unchanged"):
+            raise RestorerPrimingError(
+                "restorer_priming_unanswered", f"the restorer answered {outcome.status}"
+            )
 
     async def start(self) -> None:
         """Begin the first catalogue build; it never waits for it."""
@@ -406,5 +455,6 @@ __all__ = [
     "PoolDigests",
     "PoolEmbedder",
     "RestorerLender",
+    "RestorerPrimingError",
     "pool_profile_digest",
 ]

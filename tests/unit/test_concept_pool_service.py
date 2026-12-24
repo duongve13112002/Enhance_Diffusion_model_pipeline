@@ -141,6 +141,7 @@ def block(**changes: Any) -> dict[str, Any]:
         "max_queue_requests": 1,
         "binding_ttl_seconds": 60.0,
         "binding_max_entries": 16,
+        "restorer_priming_timeout_seconds": None,
     }
     return {**values, **changes}
 

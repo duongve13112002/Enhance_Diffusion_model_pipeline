@@ -7337,6 +7337,12 @@ class KnowledgeConceptPoolSettings(FrozenConfigModel):
     # How long and how many pool results the service remembers for a request-v3 binding.
     binding_ttl_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     binding_max_entries: StrictInt = Field(ge=1)
+    # KNOWPRIME (R-261): required, no default. A positive number runs one start-up self-test of
+    # the diacritics restorer inside the listener's own startup, before it answers /health: load
+    # under the pool's host lease, one generation, and the unload the pool profile asks for. The
+    # first request then no longer pays the library imports. The number is the deadline of
+    # the whole self-test in seconds; a failure or a timeout is a start-up failure. Null: off.
+    restorer_priming_timeout_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -7362,6 +7368,11 @@ class KnowledgeConceptPoolSettings(FrozenConfigModel):
         if self.restoration != (self.model_pool_profile is not None):
             raise ValueError(
                 "concept_pool.model_pool_profile is set exactly when restoration is on"
+            )
+        if self.restorer_priming_timeout_seconds is not None and not self.restoration:
+            raise ValueError(
+                "concept_pool.restorer_priming_timeout_seconds primes a restorer; it needs "
+                "restoration on"
             )
         return self
 
@@ -16812,7 +16823,28 @@ class RuntimeSettings(FrozenConfigModel):
                 KNOWLEDGE_SERVICE_PRINCIPAL_IDS[1],
                 retrieval.concept_selection,
             )
+        if retrieval.concept_selection is not None:
+            self._require_pool_deadline_order("generation", retrieval.concept_selection)
         return self
+
+    def _require_pool_deadline_order(
+        self, flow: str, selection: GenerationConceptSelectionSettings
+    ) -> None:
+        """One concept-pool hop inside this profile: the caller must outlast the service.
+
+        A caller that leaves first turns every slow pool into its own ``knowledge_timeout`` and
+        never reads the service's answer or named refusal. Only the order is a rule; how far apart
+        the two values are is the profile's choice.
+        """
+
+        assert self.knowledge is not None
+        pool = self.knowledge.concept_pool
+        if pool is not None and selection.pool_timeout_seconds <= pool.pool_seconds:
+            raise ValueError(
+                f"{flow} concept_selection.pool_timeout_seconds "
+                f"({selection.pool_timeout_seconds}) must be greater than "
+                f"knowledge.concept_pool.pool_seconds ({pool.pool_seconds})"
+            )
 
     def _require_reference_catalogue(
         self,
@@ -17224,6 +17256,7 @@ class RuntimeSettings(FrozenConfigModel):
                 )
             if self._targets_own_knowledge_listener(client.base_url):
                 self._require_reference_catalogue(KNOWLEDGE_SERVICE_PRINCIPAL_IDS[0], selection)
+                self._require_pool_deadline_order("correction", selection)
         return self
 
     @model_validator(mode="after")
@@ -17622,6 +17655,13 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
     if settings.knowledge is not None and settings.knowledge.api.curator_context is None:
         # A disabled Curator context preserves the pre-AUD-005 runtime identity.
         payload["knowledge"]["api"].pop("curator_context")
+    if (
+        settings.knowledge is not None
+        and settings.knowledge.concept_pool is not None
+        and settings.knowledge.concept_pool.restorer_priming_timeout_seconds is None
+    ):
+        # KNOWPRIME: priming that is off keeps the identity a pool profile had before the key.
+        payload["knowledge"]["concept_pool"].pop("restorer_priming_timeout_seconds")
     vision_profiles = [payload["vision"]]
     if settings.vlm is not None:
         vision_profiles.extend(payload["vlm"]["connections"].values())

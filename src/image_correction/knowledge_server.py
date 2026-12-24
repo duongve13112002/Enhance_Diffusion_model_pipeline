@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -354,12 +354,16 @@ def compose_curator_service(
         raise KnowledgeRuntimeConfigurationError(
             "a concept pool service was supplied for a disabled route"
         )
+    # Only a pool service composed here is primed. An injected one belongs to its caller, so a set
+    # priming value does nothing for it: its restorer loads on first use, and a load that fails
+    # there fails that request closed instead of the start.
+    startup_priming: Callable[[], Awaitable[None]] | None = None
     if pool_block is not None and concept_pool_service is None:
         if concrete is None or owned_embeddings is None or pool_bindings is None:
             raise KnowledgeRuntimeConfigurationError(
                 "the concept pool requires the owned production embedding runtime"
             )
-        concept_pool_service = compose_concept_pool_service(
+        composed_pool_service = compose_concept_pool_service(
             resolved,
             runtime,
             concrete,
@@ -368,6 +372,9 @@ def compose_curator_service(
             concept_backend_factories,
             shared_models,
         )
+        concept_pool_service = composed_pool_service
+        if pool_block.restorer_priming_timeout_seconds is not None:
+            startup_priming = composed_pool_service.prime
 
     public_runtime = KnowledgePublicRuntimeConfig(
         schemaVersion="curator-runtime-v1",
@@ -410,6 +417,7 @@ def compose_curator_service(
         auto_bundle_service=auto_bundle_service,
         concept_retrieval_service=concept_retrieval_service,
         concept_pool_service=concept_pool_service,
+        startup_priming=startup_priming,
         signals=signals,
     )
     curator_app = wrap_inbound_app(
@@ -610,9 +618,10 @@ def compose_concept_pool_service(
 ) -> ConceptPoolService:
     """The concept-pool service over the production embedding runtime (R3-ROUTE-A W1).
 
-    Nothing loads here. With ``restoration`` on, the restorer is a member of the on-demand model
-    pool: ``models`` is the pool the concept-retrieval route already owns (it closes it), else the
-    pool service builds and owns its own. The service writes no file and holds no cloud credential.
+    Nothing loads here (``ConceptPoolService.prime`` runs at start-up only when the profile sets
+    its deadline). With ``restoration`` on, the restorer is a member of the on-demand model pool:
+    ``models`` is the pool the concept-retrieval route already owns (it closes it), else the pool
+    service builds and owns its own. The service writes no file and holds no cloud credential.
     """
 
     settings = runtime.concept_pool

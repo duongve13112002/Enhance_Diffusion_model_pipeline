@@ -1402,7 +1402,7 @@
    "file": "src/image_correction/concept_pool_service.py",
    "name": "__all__",
    "class": "protocol-bound",
-   "entries": 4,
+   "entries": 5,
    "reason": "exports"
   },
   {

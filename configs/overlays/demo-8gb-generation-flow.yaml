@@ -89,6 +89,8 @@ knowledge:
     # How long and how many pool results a request-v3 freeze may still cite.
     binding_ttl_seconds: 600.0
     binding_max_entries: 1024
+    # Start-up self-test of the restorer: a deadline in seconds, or null for none.
+    restorer_priming_timeout_seconds: null
   auto_bundle:
     # The base lifetimes (7800 s) already cover the generation job deadline plus margin
     # (r3-gen-8gb.example.yaml:1844-1848); only the switch and the two service key files are set,

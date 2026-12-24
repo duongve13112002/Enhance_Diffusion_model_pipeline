@@ -694,7 +694,8 @@ def test_an_unknown_or_loaderless_member_is_refused_by_prefetch(tmp_path: Path) 
 
 
 def test_an_on_demand_pool_keeps_the_load_with_its_caller_and_prefetches_nothing() -> None:
-    """Q2 / decision 383: on 8 GB a departed caller's load is cancelled, never detached."""
+    """Q2 / decision 383: on 8 GB a departed caller's load is cancelled, and the pool winds it
+    down (KNOWPRIME: the caller does not wait for a load that cannot stop at once)."""
 
     log: list[str] = []
     loader = Loader(log, "reranker")
@@ -708,6 +709,7 @@ def test_an_on_demand_pool_keeps_the_load_with_its_caller_and_prefetches_nothing
             async with asyncio.timeout(0.05):
                 async with pool.use("reranker"):
                     raise AssertionError("not loaded yet")
+        await asyncio.wait(set(pool._on_demand))
         assert "cancelled:reranker" in log and pool._loads == {} and pool._reserved == {}
         assert set((await states(pool)).values()) == {("stopped", 0)}
         await close(pool)

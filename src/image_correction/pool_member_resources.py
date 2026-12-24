@@ -1,8 +1,8 @@
 """What a concept-pool member honours on the shared ``resources`` block (R-254; decision 411).
 
 The reranker and the diacritics restorer are loaded in process by the knowledge host's
-``ConceptModelPool``, which owns residency. Pure helpers shared by both member profiles; no
-``config`` import. A member:
+``ConceptModelPool``, which owns residency. Helpers shared by both member profiles and their
+backends; no ``config`` import. A member:
 
 * runs one worker on one device (the pool is built for one ``device_id``, and a Transformers
   model is loaded once per device);
@@ -18,12 +18,14 @@ The reranker and the diacritics restorer are loaded in process by the knowledge 
 
 from __future__ import annotations
 
+import asyncio
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from types import MappingProxyType
-from typing import Final
+from typing import Any, Final
 
 from .resource_settings import ResourceCapabilities, ResourceSettings, check_capabilities
+from .resources import wait_non_abandonable_task
 
 POOL_MEMBER_CUDA_CAPABILITIES: Final = ResourceCapabilities(
     caps=frozenset({"none"}),
@@ -52,6 +54,33 @@ MEMBER_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
         "gpu_sharing": "resources.share and the gpu_lease block",
     }
 )
+
+
+async def load_member_in_thread[B](
+    load: Callable[[], B], *, close: Callable[[B], Coroutine[Any, Any, None]]
+) -> B:
+    """Run a member's blocking ``load`` in a thread and never abandon what it builds.
+
+    A thread cannot be interrupted, so a load whose caller is cancelled or out of time is joined,
+    and the backend it built is closed, before the cancellation is raised. The pool returns the
+    host GPU lease only after that: no peer is admitted beside a load that still runs, and no
+    model stays on the GPU without an owner. A failed close is raised instead of the
+    cancellation; the pool's allocator proof then decides about the lease.
+    """
+
+    task = asyncio.create_task(asyncio.to_thread(load))
+    try:
+        return await wait_non_abandonable_task(task)
+    except asyncio.CancelledError:
+        if not task.cancelled() and task.exception() is None:
+            # Fails closed. This close has no time limit of its own: while it hangs, the load has
+            # not ended and the model may still be on the GPU, so the pool keeps the host lease,
+            # the next caller runs into its own limit, and the pool's ``aclose`` names the member
+            # after ``teardown_seconds``.
+            # A failed close is not repeated either: the pool never received this backend, so a
+            # retry only repeats the allocator proof, and the lease is held until that reads zero.
+            await wait_non_abandonable_task(asyncio.create_task(close(task.result())))
+        raise
 
 
 def pool_member_device_ids(resources: ResourceSettings) -> tuple[str, ...]:

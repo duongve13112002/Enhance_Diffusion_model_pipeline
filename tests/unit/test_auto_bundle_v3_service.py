@@ -421,6 +421,7 @@ async def test_a_pool_result_of_the_real_pool_service_freezes_a_bundle(
                 "max_queue_requests": 1,
                 "binding_ttl_seconds": 600.0,
                 "binding_max_entries": 8,
+                "restorer_priming_timeout_seconds": None,
             }
         ),
         catalogue_key=service.catalogue_key,

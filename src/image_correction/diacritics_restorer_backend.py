@@ -37,6 +37,7 @@ from .diacritics_restoration import (
     verify_restorer_snapshot,
 )
 from .paths import ProjectPaths
+from .pool_member_resources import load_member_in_thread
 from .qwen_embedding_backend import _join_owned_future, _release_host_working_set
 from .resource_admission import admit_free
 from .resource_envelope import (
@@ -159,7 +160,9 @@ class TransformersRestorerBackendFactory:
             raise RestorerBackendError(
                 "restorer_device_invalid", "Restorer device is not in the configured topology."
             )
-        return await asyncio.to_thread(self._load, settings, device_id)
+        return await load_member_in_thread(
+            lambda: self._load(settings, device_id), close=RestorerBackend.aclose
+        )
 
     def _load(self, settings: RestorerSettings, device_id: str) -> RestorerBackend:
         selection: _DeviceSelection | None = None

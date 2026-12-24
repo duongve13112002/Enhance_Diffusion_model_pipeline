@@ -23,8 +23,10 @@ runs out of its deadline leaves and the load still finishes; the next request is
 The load is bounded by the member profile's ``load_timeout_seconds`` and the host lease wait,
 never by a request. A failed load stops the member, frees its budget and lease, and reaches
 every waiter as one pool error; nothing retries in the background. ``aclose`` cancels and awaits
-the owned loads before it stops the members. The on-demand pool keeps the load with its request
-(decision 383: no heavy model is loaded for a caller that has gone).
+the owned loads before it stops the members. The on-demand pool loads for one request (decision
+383: no heavy model is loaded for a caller that has gone): a caller that leaves does not wait, and
+the pool winds its load down. A load that already runs in a thread is joined and its backend
+closed; the member keeps its host GPU lease until then.
 
 The profile (top-level key ``concept_model_pool``) is validated before anything loads. A
 warm pool whose VRAM budget exceeds the declared total of its host GPU (``configs/hosts``)
@@ -71,6 +73,7 @@ from .resources import (
     AsyncResourceLease,
     AsyncResourceManager,
     ResourceFootprint,
+    ResourceLifecycleError,
     ResourceState,
     SharedGpu,
     WarmBudgets,
@@ -471,6 +474,8 @@ class ConceptModelPool:
         # The pool-owned load of each cold member of a warm pool (single flight), and whether the
         # pool still accepts work.
         self._loads: dict[str, _OwnedLoad] = {}
+        # The unsettled loads of an on-demand pool, also those whose caller has left.
+        self._on_demand: dict[asyncio.Task[AsyncResourceLease], str] = {}
         self._load_timings: dict[str, tuple[int, float]] = {}
         self._borrowers = 0
         self._closed = False
@@ -624,9 +629,12 @@ class ConceptModelPool:
         await self._register()
         lease = await self._lease(name)
         self._touch(name)
-        backend = self._backends[name]
+        backend = self._backends.get(name)
         self._borrowers += 1
         try:
+            if backend is None:
+                # ``aclose`` stopped the member between the end of its load and this turn.
+                raise ConceptModelPoolError(f"pool member {name!r} was closed before it was used")
             yield backend
             # ``aclose`` stops a member even under a lease; the use is then not a result to
             # trust. Checked before the release, which itself unloads an on-demand member.
@@ -636,6 +644,13 @@ class ConceptModelPool:
             try:
                 await lease.release()
                 self._touch(name)
+            except ResourceLifecycleError as error:
+                if not self._closed:
+                    raise
+                # ``aclose`` took this lease back and is still stopping the member.
+                raise ConceptModelPoolError(
+                    f"pool member {name!r} was closed while it was in use"
+                ) from error
             finally:
                 self._borrowers -= 1
 
@@ -645,12 +660,12 @@ class ConceptModelPool:
         A resident member is leased at once. In a warm pool a cold one is loaded by the pool's
         own task (``_owned_load``) while other requests proceed, and this caller only waits for
         it: its deadline or cancellation ends the wait, never the load. The on-demand pool loads
-        in the caller's task.
+        for this caller alone (``_load_on_demand``).
         """
 
         if not self._settings.warm:
             await self._refuse_stranded_peer(name)
-            return await self._manager.acquire(name)
+            return await self._load_on_demand(name)
         lease = await self._manager.acquire_running(name)
         if lease is not None:
             return lease
@@ -681,6 +696,46 @@ class ConceptModelPool:
             raise ConceptModelPoolError(f"pool member {name!r} was unloaded before it was used")
         return lease
 
+    async def _load_on_demand(self, name: str) -> AsyncResourceLease:
+        """Lease ``name`` through a pool-owned task that ends with its caller.
+
+        A caller that leaves during the load (cancelled or out of time) does not wait for it, and
+        the load is cancelled. The task stays until the manager has settled the member: an
+        uninterruptible load is joined, its backend closed, and the host lease returned (or kept
+        by a failed release proof). So nothing stays loaded without a lease. ``aclose`` waits for
+        these tasks.
+
+        One caller does wait: when its cancellation lands in the tick its load finished, it holds
+        the only lease and releases it here, which unloads the member. A failed unload is then
+        raised instead of the cancellation, and the member keeps its host lease.
+        """
+
+        self._require_open()
+        task = asyncio.create_task(self._manager.acquire(name), name=f"concept-pool-demand-{name}")
+        self._on_demand[task] = name
+        task.add_done_callback(self._demand_done)
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            if not task.cancel() and not task.cancelled() and task.exception() is None:
+                # The load finished in the tick its caller left: nobody else returns this lease.
+                await task.result().release()
+            raise
+        if task.cancelled():
+            raise self._load_error(name, task)
+        return task.result()
+
+    def _demand_done(self, task: asyncio.Task[AsyncResourceLease]) -> None:
+        """Forget a settled on-demand load. A waiting caller raises its error; the error of a load
+        whose caller has left is recorded here, never logged as an unretrieved exception."""
+
+        name = self._on_demand.pop(task)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None and task.cancelling():
+            self._events.append(PoolEvent("load_failed", name, name, type(error).__name__))
+
     async def _refuse_stranded_peer(self, name: str) -> None:
         """Refuse ``name`` at once, by name, while another member's stop failed.
 
@@ -704,7 +759,7 @@ class ConceptModelPool:
             raise ConceptModelPoolError("the concept model pool is closed")
 
     @staticmethod
-    def _load_error(name: str, task: asyncio.Task[None]) -> ConceptModelPoolError:
+    def _load_error(name: str, task: asyncio.Task[Any]) -> ConceptModelPoolError:
         if task.cancelled():
             return ConceptModelPoolError(f"pool member {name!r} load was cancelled")
         error = task.exception()
@@ -933,21 +988,28 @@ class ConceptModelPool:
         )
 
     async def aclose(self) -> None:
-        """Cancel the owned loads, then unload every member (also resident ones) and release
+        """Cancel the loads in flight, then unload every member (also resident ones) and release
         every lease. The pool stays closed.
 
         A load that does not end within ``teardown_seconds`` (a loader that ignores
-        cancellation) is not waited for and its member keeps its host GPU lease, so it is never
-        released to a peer. Every other member is still stopped and its lease dropped, then the
-        error names the stuck member(s). A second ``aclose`` after the loader ended finishes the
-        rest and is a no-op once everything is stopped. A member that fails to close keeps its
-        lease and reopens the pool, so the close can be retried (the manager's own contract).
+        cancellation or still runs in its thread) is not waited for and its member keeps its host
+        GPU lease, so it is never released to a peer. Every other member is still stopped and its
+        lease dropped, then the error names the stuck member(s). A second ``aclose`` after the
+        loader ended finishes the rest and is a no-op once everything is stopped. A member that
+        fails to close keeps its lease and reopens the pool, so the close can be retried (the
+        manager's own contract).
         """
 
         self._closed = True
-        owned = [(name, load.task) for name, load in self._loads.items() if not load.task.done()]
+        owned: list[tuple[str, asyncio.Task[Any]]] = [
+            (name, load.task) for name, load in self._loads.items() if not load.task.done()
+        ]
+        owned += [(name, task) for task, name in self._on_demand.items() if not task.done()]
         for _, task in owned:
-            task.cancel()
+            # A load that is already winding down is only waited for: another cancel could
+            # interrupt the cleanup stop of its member.
+            if not task.cancelling():
+                task.cancel()
         if owned:
             _, stuck = await asyncio.wait(
                 [task for _, task in owned], timeout=self._settings.teardown_seconds

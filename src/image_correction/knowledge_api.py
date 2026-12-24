@@ -131,7 +131,7 @@ from image_correction.references import (
 )
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.service_cold_start import LoadReading, combine_loads
-from image_correction.service_drain import DrainHooks
+from image_correction.service_drain import DrainHooks, StartupInterruptedError
 from image_correction.service_signal_front import (
     ActiveRequests,
     SignalContext,
@@ -989,9 +989,13 @@ def create_knowledge_app(
     auto_bundle_service: KnowledgeAutoBundleService | None = None,
     concept_retrieval_service: ConceptRetrievalPort | None = None,
     concept_pool_service: ConceptPoolPort | None = None,
+    startup_priming: Callable[[], Awaitable[None]] | None = None,
     signals: SignalContext | None = None,
 ) -> FastAPI:
     """Compose the bounded API without loading models, networks or credentials.
+
+    ``startup_priming`` (KNOWPRIME) runs once in the app's own startup, before any catalogue
+    build asks for the GPU and before ``/health`` can answer; its failure aborts the start.
 
     ``signals`` (from the loaded profile) adds the ``service-signals/1`` routes; the
     production composition always passes it.
@@ -1065,6 +1069,25 @@ def create_knowledge_app(
                 if lease_declaration is not None:
                     lease_declaration.retract_protocol()
 
+    async def run_startup_priming(prime: Callable[[], Awaitable[None]]) -> None:
+        # The same start-up rule as the embedding self-test (R3-EMBED-PRIME): a stop request
+        # cancels it before the listener binds, and a failure has no lazy fallback.
+        drain = None if front is None else front.drain
+        try:
+            if drain is None:
+                await prime()
+            else:
+                await drain.run_startup(prime())
+        except StartupInterruptedError:
+            _LOGGER.warning("knowledge start-up self-test cancelled by a stop request")
+            raise
+        except Exception as error:
+            code = getattr(error, "code", type(error).__name__)
+            _LOGGER.error(
+                "knowledge start-up self-test failed (%s); no lazy fallback is used", code
+            )
+            raise
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         try:
@@ -1072,6 +1095,8 @@ def create_knowledge_app(
                 lease_declaration.publish_protocol()
             for pool in pools:
                 pool.start()
+            if startup_priming is not None:
+                await run_startup_priming(startup_priming)
             if concept_retrieval_service is not None:
                 await concept_retrieval_service.start()
             if concept_pool_service is not None:

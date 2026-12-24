@@ -9,6 +9,7 @@ experimental overlay carries the measured values.
 from __future__ import annotations
 
 import copy
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -89,6 +90,7 @@ OVERRIDES: dict[str, Any] = {
     "max_queue_requests": 0,
     "binding_ttl_seconds": 30.0,
     "binding_max_entries": 8,
+    "restorer_priming_timeout_seconds": 45.0,
 }
 INVALID: list[tuple[str, Any]] = [
     ("k", 0),
@@ -120,6 +122,12 @@ INVALID: list[tuple[str, Any]] = [
     ("binding_ttl_seconds", float("inf")),
     ("binding_max_entries", 0),
     ("binding_max_entries", True),
+    ("restorer_priming_timeout_seconds", 0.0),
+    ("restorer_priming_timeout_seconds", -1.0),
+    ("restorer_priming_timeout_seconds", math.nan),
+    ("restorer_priming_timeout_seconds", math.inf),
+    ("restorer_priming_timeout_seconds", True),
+    ("restorer_priming_timeout_seconds", "45"),
 ]
 
 
@@ -232,6 +240,17 @@ def test_the_restorer_profile_is_set_exactly_when_restoration_is_on() -> None:
         {**block, "restoration": False, "model_pool_profile": None}
     )
     assert off.model_pool_profile is None
+
+
+def test_a_priming_deadline_needs_a_restorer_and_every_committed_overlay_keeps_it_off() -> None:
+    block = {**_block(), "restoration": False, "model_pool_profile": None}
+    with pytest.raises(ValidationError, match="needs restoration on"):
+        KnowledgeConceptPoolSettings.model_validate(
+            {**block, "restorer_priming_timeout_seconds": 45.0}
+        )
+    for name in ("concept-pool-route-a.example", "demo-8gb-edit-flow", "demo-8gb-generation-flow"):
+        committed = _raw(f"configs/overlays/{name}.yaml")["knowledge"]["concept_pool"]
+        assert committed["restorer_priming_timeout_seconds"] is None
 
 
 def test_the_prompt_ceiling_is_the_pool_wire_limit() -> None:
