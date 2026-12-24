@@ -1,11 +1,11 @@
 """R3-GEN-PLANNER: text-only planning for generation (R-206, decision 130 pre-mortem).
 
-Fail-closed invariant under test: a planner invocation without a source image is admitted
-only when the service does not show SOURCE (``include_source_image=false``); with
-``include_source_image=true`` it is refused with ``planner_source_image_missing`` before
-admission, rendering or any provider call. A provider never dereferences an image the
-rendered prompt does not include, and the generation facade makes one service call and
-returns a ledger bound to the exact original prompt.
+Fail-closed invariant under test (decision 1069): ``include_source_image`` applies to a call
+that carries a source image. An edit without its image under ``include_source_image=true`` is
+refused with ``planner_source_image_missing`` before admission, rendering or any provider
+call; a text-to-image call plans from the text-only prompt. A provider never dereferences an
+image the rendered prompt does not include, and the generation facade makes one service call
+and returns a ledger bound to the exact original prompt.
 
 Pre-mortem attack to test map (``gen-w1-premortem-gemini-20261009.md``, GEN-PLANNER; the
 dispositions and the rejected items are in ``tasks/R3_GEN_PLANNER_TASK.md``). Every
@@ -20,7 +20,7 @@ provider below is a labelled CPU double; none of these tests is live inference.
 - CON-01: test_provider_exception_releases_slot_and_queue
 - CON-02: test_qwen_text_only_request_has_no_image_and_context_closes
 - PROT-01: the qwen, gemini, claude and diagnostic text-only tests
-- PROT-02: test_service_refuses_include_source_image_without_image
+- PROT-02: test_service_refuses_only_an_edit_without_its_image
 - PROT-03: test_crlf_prompt_bytes_are_bound_unchanged (envelope bytes stay unchanged)
 - FAIL-01: test_gemini_planner_requires_allow_cloud
 - FAIL-02: test_review_ledger_is_returned_unchanged
@@ -254,14 +254,16 @@ def test_text_only_render_property(raw: str) -> None:
         "attempt": PlannerAttemptKind.NORMAL,
         "previous_content": None,
     }
+    lost_edit = work.model_copy(update={"edit_instruction": True})
     with pytest.raises(PlannerSourceImageMissingError) as refused:
-        render_requirement_planner_prompt(work, include_source_image=True, **kwargs)
+        render_requirement_planner_prompt(lost_edit, include_source_image=True, **kwargs)
     assert refused.value.code == PLANNER_SOURCE_IMAGE_MISSING_CODE
     try:
         plain = render_requirement_planner_prompt(work, include_source_image=False, **kwargs)
     except ValueError as error:
         assume("untyped prompt segment" not in str(error))
         raise
+    assert render_requirement_planner_prompt(work, include_source_image=True, **kwargs) == plain
     assert plain.include_source_image is False
     assert "source_image" not in json.loads(plain.user_text)
     with_image = render_requirement_planner_prompt(
@@ -275,16 +277,17 @@ def test_text_only_render_property(raw: str) -> None:
 @pytest.mark.parametrize(
     ("include", "has_image"), [(False, False), (False, True), (True, True), (True, False)]
 )
+@pytest.mark.parametrize("edit", [False, True])
 @pytest.mark.parametrize("raw", [PROSE, "entity:fox, attribute:red"])
-def test_service_refuses_include_source_image_without_image(
-    include: bool, has_image: bool, raw: str
+def test_service_refuses_only_an_edit_without_its_image(
+    include: bool, has_image: bool, edit: bool, raw: str
 ) -> None:
     provider = EchoProvider(((0, raw),))
     service = make_service(provider, include_source_image=include)
-    work = text_only_invocation(raw)
+    work = text_only_invocation(raw).model_copy(update={"edit_instruction": edit})
     if has_image:
         work = work.model_copy(update={"source_image": source_image()})
-    if include and not has_image:
+    if include and edit and not has_image:
         # Refused even when the structured shortcut could answer without a provider.
         with pytest.raises(PlannerSourceImageMissingError, match=PLANNER_SOURCE_IMAGE_MISSING_CODE):
             run(service.plan(work))
@@ -293,8 +296,8 @@ def test_service_refuses_include_source_image_without_image(
         return
     result = run(service.plan(work))
     assert result.decision in set(PlannerServiceDecision)
-    # The rendered prompt shows SOURCE exactly when the service says so.
-    assert {shown for _attempt, shown, _present in provider.calls} <= {include}
+    # The rendered prompt shows SOURCE exactly when the service says so and the call has it.
+    assert {shown for _attempt, shown, _present in provider.calls} <= {include and has_image}
 
 
 def test_missing_image_error_survives_copy_and_pickle() -> None:
@@ -308,16 +311,16 @@ def test_missing_image_error_survives_copy_and_pickle() -> None:
         assert str(clone) == str(error)
 
 
-def test_facade_refuses_a_service_that_shows_source() -> None:
+def test_facade_plans_from_text_on_a_service_that_shows_source() -> None:
     provider = EchoProvider(((0, PROSE),))
     service = make_service(provider, include_source_image=True)
-    with pytest.raises(PlannerSourceImageMissingError):
-        run(
-            plan_generation_prompt(
-                service, request_id="gen-1", original_prompt=PROSE, allow_cloud=False
-            )
+    ledger = run(
+        plan_generation_prompt(
+            service, request_id="gen-1", original_prompt=PROSE, allow_cloud=False
         )
-    assert provider.calls == []
+    )
+    assert is_trusted_generation_ledger(ledger) and ledger.edit_job is None
+    assert provider.calls == [(PlannerAttemptKind.NORMAL, False, False)]
 
 
 def test_plan_generation_prompt_makes_one_service_call(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -765,8 +768,16 @@ def test_diagnostic_planner_stage_accepts_text_only_invocation() -> None:
         text_only_invocation(), include_source_image=False, **stage_kwargs
     )
     assert request.images == ()
+    same, _validator = planner_stage(
+        text_only_invocation(), include_source_image=True, **stage_kwargs
+    )
+    assert same == request
     with pytest.raises(PlannerSourceImageMissingError):
-        planner_stage(text_only_invocation(), include_source_image=True, **stage_kwargs)
+        planner_stage(
+            text_only_invocation().model_copy(update={"edit_instruction": True}),
+            include_source_image=True,
+            **stage_kwargs,
+        )
 
 
 def test_correction_gate_refuses_text_only_planning_invocation(tmp_path: Path) -> None:

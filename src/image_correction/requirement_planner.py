@@ -340,7 +340,7 @@ PLANNER_SOURCE_IMAGE_MISSING_CODE = "planner_source_image_missing"
 
 
 class PlannerSourceImageMissingError(ValueError):
-    """The planner was asked to show SOURCE but the invocation carries no image."""
+    """A planning call that owes SOURCE (an edit, or a prompt that shows it) has no image."""
 
     code = PLANNER_SOURCE_IMAGE_MISSING_CODE
 
@@ -411,6 +411,26 @@ def supports_fresh_attempts(provider: object) -> bool:
     """True when ``provider`` can serve a further, separately named normal call of one request."""
 
     return getattr(provider, "fresh_attempts", False) is True
+
+
+def shows_source_image(
+    invocation: RequirementPlanningInvocation, *, include_source_image: bool
+) -> bool:
+    """Whether this call shows SOURCE under the profile's ``include_source_image``.
+
+    The key applies to a call that carries an image (decision 1069): text-to-image
+    generation has none by its nature and plans from text. An edit owes its image, so one
+    that lost it is refused, never planned from text. A correction that is not an edit owes
+    it too; the correction gate refuses that invocation before planning.
+    """
+
+    if not include_source_image:
+        return False
+    if invocation.source_image is not None:
+        return True
+    if invocation.edit_instruction:
+        raise PlannerSourceImageMissingError()
+    return False
 
 
 def require_prompt_source_image(
@@ -809,7 +829,7 @@ class RequirementPlannerService:
 
     @property
     def include_source_image(self) -> bool:
-        """Return whether this service shows SOURCE to the planner (needs an image)."""
+        """Return whether this service shows SOURCE for a call that carries an image."""
 
         return self._include_source_image
 
@@ -836,10 +856,9 @@ class RequirementPlannerService:
 
         if not isinstance(invocation, RequirementPlanningInvocation):
             raise TypeError("invocation must be a RequirementPlanningInvocation")
-        # Refuse before admission and before the structured shortcut: a service that must
-        # show SOURCE never degrades to a text-only plan, and no slot or counter is touched.
-        if self._include_source_image and invocation.source_image is None:
-            raise PlannerSourceImageMissingError()
+        # Refuse before admission and before the structured shortcut: an edit that must show
+        # SOURCE never degrades to a text-only plan, and no slot or counter is touched.
+        shows_source_image(invocation, include_source_image=self._include_source_image)
         with self._state_lock:
             if self._inflight >= self._max_admitted:
                 self._rejected += 1
@@ -3139,12 +3158,11 @@ def render_requirement_planner_prompt(
     Both modes use wire v13; every production caller passes its configured mode explicitly.
     """
 
-    if include_source_image and invocation.source_image is None:
-        raise PlannerSourceImageMissingError()
+    shown = shows_source_image(invocation, include_source_image=include_source_image)
     rendered = render_requirement_planner_prompt_for_envelopes(
         invocation.original_prompt,
         invocation.enhanced_prompt,
-        source_image=invocation.source_image if include_source_image else None,
+        source_image=invocation.source_image if shown else None,
         edit_instruction=invocation.edit_instruction,
         attempt=attempt,
         previous_content=previous_content,

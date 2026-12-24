@@ -92,7 +92,9 @@ from image_correction.references import StoreReaderPolicy
 from image_correction.requirement_ledger import LedgerRequirement, RequirementLedger
 from image_correction.requirement_planner import (
     PlannerBusyError,
+    PlannerImage,
     PlannerProviderError,
+    PlannerSourceImageMissingError,
     RequirementPlannerService,
 )
 from image_correction.route_a_evidence import RouteAPick, build_route_a_rows
@@ -279,6 +281,8 @@ async def plan_caller_enhanced_keywords(
     allow_cloud: bool,
     budget_calls: int,
     escalation_job_id: str | None = None,
+    source_image: PlannerImage | None = None,
+    edit_job: bool = False,
 ) -> EnhancedKeywordPlan:
     """Plan a caller-supplied enhanced prompt within ``budget_calls`` planner invocations.
 
@@ -286,6 +290,13 @@ async def plan_caller_enhanced_keywords(
     bound to the prompt or is not trusted yields no keyword (optional extras never cap).
     ``escalation_job_id`` is the generation job's id, not the suffixed planner request
     id, so Claude escalation counts this call within the same job (decision 236).
+
+    ``source_image`` and ``edit_job`` are the job's facts. On a planner that shows SOURCE,
+    every call for an edit carries the job's image, like its first plan (decision 1069). On
+    one that does not, this call stays the text-only plan it always was.
+
+    Raises:
+        PlannerSourceImageMissingError: the planner shows SOURCE and the edit has no image.
     """
 
     if type(budget_calls) is not int or budget_calls < 0:
@@ -295,6 +306,11 @@ async def plan_caller_enhanced_keywords(
     enhanced_id = request_id + _ENHANCED_REQUEST_SUFFIX
     if len(enhanced_id) > _MAX_ID_CHARACTERS:
         raise ValueError("request_id is too long for the enhanced planner request id")
+    shown: PlannerImage | None = None
+    if (edit_job or source_image is not None) and service.include_source_image:
+        if source_image is None:
+            raise PlannerSourceImageMissingError()
+        shown = source_image
     calls = 0
     while calls < budget_calls:
         calls += 1
@@ -305,6 +321,7 @@ async def plan_caller_enhanced_keywords(
                 original_prompt=caller_enhanced_prompt,
                 allow_cloud=allow_cloud,
                 escalation_job_id=escalation_job_id,
+                source_image=shown,
             )
         except (PlannerBusyError, PlannerProviderError):
             continue

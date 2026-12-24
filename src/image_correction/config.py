@@ -5583,7 +5583,8 @@ class RequirementPlannerSettings(SqliteSettings):
     # holds these settings refuses a stored keyword over it. Needed under every
     # ``language_fields.mode`` (the ledger path states attributes in ``off`` too).
     max_stated_items: StrictInt = Field(ge=1)
-    # Whether requirement extraction also sends SOURCE; extraction reads the prompt only.
+    # Whether requirement extraction also sends SOURCE when the job has one (decision 1069).
+    # ``true``: an edit whose image is missing is refused; text-to-image plans from text.
     include_source_image: StrictBool
     # Qwen audit protocol used after a complete ledger.
     audit_protocol: Literal["observation_first_v1", "full_audit_plan_v06"]

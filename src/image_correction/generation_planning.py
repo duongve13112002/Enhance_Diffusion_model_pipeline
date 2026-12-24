@@ -374,7 +374,9 @@ async def plan_generation_prompt(
     """Plan one generation job from its original prompt, with one planner service call.
 
     The presence of an admitted input image identifies an edit instruction. The
-    configured planner decides whether to include its SOURCE image in the request.
+    configured planner decides whether to include its SOURCE image in the request; a job
+    without one plans from text under either ``include_source_image`` value. The caller
+    checks first that an edit job still has its image.
     The returned ledger may be untrusted (see :func:`is_trusted_generation_ledger`); the
     caller owns the ``ledger_untrusted`` cap and must skip retrieval and enhancement
     for such a ledger. This function never upgrades or hides that status.
@@ -383,9 +385,6 @@ async def plan_generation_prompt(
     acceptance (decision 236); a service with Claude escalation refuses ``None``.
 
     Raises:
-        PlannerSourceImageMissingError: the service is configured with
-            ``include_source_image=true``; a generation job has no image to show, so
-            the call is refused instead of silently planning from text alone.
         ValueError: the request id or prompt violates the prompt/identifier contracts.
         GenerationPlanningError: the ledger is not bound to this exact original prompt.
     """

@@ -492,7 +492,7 @@ def _sub_span(
     }
 
 
-def _planner_identity(plan_ledger: Any) -> tuple[str, str]:
+def _planner_identity(plan_ledger: Any, *, source_not_shown: bool = False) -> tuple[str, str]:
     """The provider and model of the planner attempt that produced the ledger.
 
     The planner stamps every provider-authored requirement with the ``provider_id`` of the
@@ -508,17 +508,27 @@ def _planner_identity(plan_ledger: Any) -> tuple[str, str]:
 
     identity = ledger_planner_identity(plan_ledger)
     if identity is None:
-        raise StageFailureError("planner_identity_missing", _planner_record(plan_ledger))
+        raise StageFailureError(
+            "planner_identity_missing",
+            _planner_record(plan_ledger, source_not_shown=source_not_shown),
+        )
     return identity
 
 
-def _planner_record(ledger: RequirementLedger) -> dict[str, Any]:
-    """The job-record evidence of a planner ledger; an attempt without evidence fails the stage."""
+def _planner_record(ledger: RequirementLedger, *, source_not_shown: bool = False) -> dict[str, Any]:
+    """The job-record evidence of a planner ledger; an attempt without evidence fails the stage.
+
+    ``source_not_shown``: the profile shows SOURCE but this job had none, so the record says
+    the plan was made from text. Every other record is as the profile states and stays silent.
+    """
 
     try:
-        return planner_evidence(ledger)
+        record = planner_evidence(ledger)
     except PlannerEvidenceIncompleteError:
         raise StageFailureError("planner_evidence_incomplete") from None
+    if source_not_shown:
+        record["source_image_shown"] = False
+    return record
 
 
 def _unconfigured_reference_verifier(**_: Any) -> VerifierReply:
@@ -844,6 +854,15 @@ class ProductionGenerationStages:
 
     # --- stages ----------------------------------------------------------------------
 
+    def _source_not_shown(self, context: StageContext) -> bool:
+        """The standalone planner planned from text although the profile shows SOURCE."""
+
+        return (
+            self._merged is None
+            and context.planning_source is None
+            and self._planner_settings.include_source_image
+        )
+
     def _admit_original_prompt(self, context: StageContext, ledger: RequirementLedger) -> None:
         """Raise the admission of one original-prompt dispatch when a route's switch is on and its
         whole allowlist holds (decisions 1040 and 1050); otherwise return and keep today's stop.
@@ -853,6 +872,7 @@ class ProductionGenerationStages:
         """
 
         settings = self._settings
+        source_not_shown = self._source_not_shown(context)
         if not (
             settings.dispatch_original_on_planner_schema_rejection
             or settings.dispatch_original_on_local_planner_schema_rejection
@@ -873,7 +893,9 @@ class ProductionGenerationStages:
                 allow_cloud=submission.allow_cloud and self._cloud_authorized,
             )
         ):
-            raise PlannerPayloadRejectedError(_planner_record(ledger))
+            raise PlannerPayloadRejectedError(
+                _planner_record(ledger, source_not_shown=source_not_shown)
+            )
         if settings.dispatch_original_on_local_planner_schema_rejection and (
             local_payload_rejection(
                 ledger,
@@ -883,7 +905,7 @@ class ProductionGenerationStages:
             )
         ):
             raise OriginalPromptAdmittedError(
-                _planner_record(ledger),
+                _planner_record(ledger, source_not_shown=source_not_shown),
                 reason=LOCAL_PLANNER_PAYLOAD_REJECTED,
                 dispatch={
                     "cause": DISPATCH_CAUSE_PAYLOAD_VALIDATION,
@@ -895,7 +917,7 @@ class ProductionGenerationStages:
             local_planner_unavailable(ledger, original=original, descriptor=descriptor)
         ):
             raise OriginalPromptAdmittedError(
-                _planner_record(ledger),
+                _planner_record(ledger, source_not_shown=source_not_shown),
                 reason=PLANNER_UNAVAILABLE,
                 dispatch={
                     "cause": DISPATCH_CAUSE_PLANNER_FAILED,
@@ -995,6 +1017,7 @@ class ProductionGenerationStages:
         no_plan = bool(ledger.planner_attempts) and not ledger.requirements
         if merged is None and no_plan and not unusable_reply:
             self._admit_original_prompt(context, ledger)
+        source_not_shown = self._source_not_shown(context)
         # Once, on the final ledger (a planner repair has already settled), before retrieval.
         image_reading = await self._read_image_numbers(context, ledger)
         if unusable_reply:
@@ -1005,13 +1028,13 @@ class ProductionGenerationStages:
                 None,
                 last.provider_id,
                 last.model_id,
-                _planner_record(ledger),
+                _planner_record(ledger, source_not_shown=source_not_shown),
                 merged,
                 image_reading=image_reading,
                 planner_stop=PLANNER_STOP_UNUSABLE_REPLY,
             )
         if merged is None:
-            provider_id, model_id = _planner_identity(ledger)
+            provider_id, model_id = _planner_identity(ledger, source_not_shown=source_not_shown)
         else:
             # The merged call is the one author of its ledger, trusted or not; its descriptor is
             # the route that authored the accepted reply (Claude after an escalation).
@@ -1045,14 +1068,19 @@ class ProductionGenerationStages:
                 retrieval.keyword_source == "original_plus_caller_enhanced"
                 and submission.enhanced_prompt is not None
             ):
-                enhanced = await plan_caller_enhanced_keywords(
-                    self._planner,
-                    request_id=context.job_id,
-                    caller_enhanced_prompt=submission.enhanced_prompt,
-                    allow_cloud=submission.allow_cloud,
-                    budget_calls=retrieval.enhanced_keyword_budget_calls,
-                    escalation_job_id=context.job_id,
-                )
+                try:
+                    enhanced = await plan_caller_enhanced_keywords(
+                        self._planner,
+                        request_id=context.job_id,
+                        caller_enhanced_prompt=submission.enhanced_prompt,
+                        allow_cloud=submission.allow_cloud,
+                        budget_calls=retrieval.enhanced_keyword_budget_calls,
+                        escalation_job_id=context.job_id,
+                        source_image=context.planning_source,
+                        edit_job=submission.input_image is not None,
+                    )
+                except PlannerSourceImageMissingError:
+                    raise StageFailureError("planner_source_image_misconfigured") from None
             keyword_set = build_generation_keyword_set(
                 ledger,
                 original=original_prompt_envelope(context.job_id, submission.prompt),
@@ -1102,7 +1130,7 @@ class ProductionGenerationStages:
             keyword_set,
             provider_id,
             model_id,
-            _planner_record(ledger),
+            _planner_record(ledger, source_not_shown=source_not_shown),
             merged,
             untrusted=untrusted,
             image_reading=image_reading,
