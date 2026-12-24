@@ -116,7 +116,13 @@ def decoded_size(data: bytes) -> tuple[int, int]:
 
 
 USER = png(*USER_SIDE)
-INPUT = png(48, 24, (10, 200, 10))
+# ``png(48, 24, (10, 200, 10))`` as fixed bytes: frozen digests of other modules cover this image,
+# and an encoder's deflate output differs between Pillow builds (Windows 123 bytes, Linux 111).
+INPUT = bytes.fromhex(
+    "89504e470d0a1a0a0000000d4948445200000030000000180802000000339fe98b0000004249444154"
+    "789ccdce310100200cc0b0d273fe45218b1f036b14e4cc1d4a24466224466224466224466224466224"
+    "4662244662244662244662244662244662dc0efc1e0183010c07d9b6ab0000000049454e44ae426082"
+)
 
 
 def refusal_cases() -> list[Any]:

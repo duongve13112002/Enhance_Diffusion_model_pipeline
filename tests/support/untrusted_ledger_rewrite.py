@@ -15,6 +15,7 @@ from image_correction.generation_pipeline import PlanOutcome
 from image_correction.prompt_enhancement import REWRITE_STAGE, SAME_INTENT_STAGE
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus
 from tests.support.model_text import reading_job
+from tests.unit.auto_reference_doubles import Ref
 from tests.unit.generation_pipeline_doubles import ScriptedStages, make_service, pipeline_settings
 from tests.unit.test_generation_pipeline_failures import finished
 from tests.unit.test_generation_pipeline_runtime import (
@@ -33,6 +34,12 @@ from tests.unit.test_generation_untrusted_keywords import (
 from tests.unit.test_prompt_enhancement_modes import Harness, rewrite
 
 REWRITE = "A studio photo of one cat wearing one hat, soft light"
+# The 4x4 image of the default ``pho-1`` reference as fixed bytes: the job digest covers it, and an
+# encoder's deflate output differs between Pillow builds.
+REFERENCE_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d4948445200000004000000040802000000269309290000001349444154"
+    "789c632ce6f566800126380b2f070028d200d36159a6bf0000000049454e44ae426082"
+)
 CHECK = {
     "enabled": True,
     "max_calls_per_job": 1,
@@ -196,7 +203,10 @@ async def today_witnesses(
         out[name] = job_document(job, scripted)
         await service.aclose()
     service, scripted, _, _ = untrusted_pipeline(
-        tmp_path / "references", PHO, judge=judge_replying("affirmed")
+        tmp_path / "references",
+        PHO,
+        judge=judge_replying("affirmed"),
+        refs={"segment-1": [Ref("pho-1", raw=0.9, data=REFERENCE_PNG)]},
     )
     job = await finished(service, prompt=PHO, n=1, seed=7)
     out["job_untrusted_references"] = job_document(job, scripted)

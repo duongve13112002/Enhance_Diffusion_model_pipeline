@@ -43,6 +43,8 @@ from image_correction.requirement_planner import (
     RequirementPlanningInvocation,
 )
 from tests.config_factories import make_requirement_planner_service
+from tests.unit.test_generation_batch_e1_pipeline import INPUT, image
+from tests.unit.test_generation_input_edit_intent import planning_source
 from tests.unit.test_generation_pipeline_runtime import (
     PLANNER,
     context,
@@ -292,9 +294,6 @@ async def test_the_reading_holds_only_entities() -> None:
 
 @pytest.mark.asyncio
 async def test_an_edit_with_a_source_image_gives_the_same_reading() -> None:
-    from tests.unit.test_generation_batch_e1_pipeline import INPUT, image
-    from tests.unit.test_generation_input_edit_intent import planning_source
-
     service, _ = planner([reply(VERBATIM, complete=False)])
     job = context(PROMPT)
     job = replace(
