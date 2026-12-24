@@ -1,0 +1,10 @@
+# Decisions Index: full text of condensed pending rows 2026-12-24
+
+Verbatim copies of rows of [DECISIONS_INDEX.md](../DECISIONS_INDEX.md) whose rule cell was condensed (decisions 165, 263). Not read by `decision_rows.py`; searchable with `recall.py`.
+
+| Id | Date | Rule (one line) | Where it lives now |
+|---|---|---|---|
+| 837 | 2026-12-04 | User "Ok theo suggest nha lưu ý vẫn support cho vlm local nha": A for Q130 (server-side trusted Curator ledger), Q132 (no new paid cloud roles without per-role budgets), Q133 (opt-in `mark_inventory` capability, off by default), Q134 (v1 labels `legacy`, outside R-261 acceptance), Q136 (Claude OCR under the shared USD admission and its count cap). Every VLM role keeps supporting local VLMs, more than one. [full] | applied: pending | 821, 454, 589 |
+| 840 | 2026-12-04 | Q133 "Ok theo suggest nha" (A): non-text marks (logo, border, sticker, QR) are attested by the configured VLM through a separate `mark_inventory` capability with its own permission and call cap, off by default; until built, enforce is refused at load and committed profiles stay off. | applied: pending | AUD-009, 837 |
+| 889 | 2026-12-07 | Q152+Q153 "A nha": the 16 slice-1 and 33 slice-2 C13/C25 rows that can change spend or verdicts move to validated config (or derive from admitted request/config), every committed profile keeps today's value (no behaviour change today), old evidence replay must still match; the C25 English credential-word heuristic is replaced by structural evidence (S27). | applied: pending | 315, 457, 589 |
+| 934 | 2026-12-11 | Q107 "107 có nha nhưng đặc trưng VN thì bỏ tên riêng nha ... nón là nhưng ảnh có nón khác tui cũng đếm á": qualify the local VLM count route on the user-labelled images (the user then finished all 60 the same day: 58 usable, 2 unsure excluded). The user counted the generic object for VN-specific items (any hat for "nón lá", etc.), so the qualification claim names the generic object for those cases, not the VN-specific name; the unsure label is excluded. | applied: pending | 931, 930 |

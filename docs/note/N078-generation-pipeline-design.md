@@ -230,6 +230,7 @@ Every new field also updates `tests/config_factories.py` (lesson) and gets an ov
 | Prompt already contains an index token | references dropped | capped | `prompt_image_index_conflict` |
 | Enhancement rejected / VLM failure | plain prompt | not capped | cause (`requirement_dropped`, ...) |
 | Final prompt over generator budget with roster | references dropped, text-only | capped | `roster_over_budget` |
+| Untrusted-ledger rewrite over generator budget with roster (decision 1071), plain prompt with the same references within it | rewrite refused; plain prompt and references sent | as any enhancement fallback | `roster_over_budget` |
 | References exceed generator hard limit | never sent beyond limit; extra dropped by score | capped if a keyword loses its top | `generator_reference_limit` |
 | Soft limit exceeded | strict: refuse; warning: proceed and record | per policy | `reference_soft_limit` |
 | Generator error / timeout | `failed`, no reroute | failed | generator cause |
