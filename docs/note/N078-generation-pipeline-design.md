@@ -26,7 +26,7 @@ POST /v1/generation/jobs  (generation-v1; correction service hosts the orchestra
   |   caller enhanced_prompt only if enhancement.mode admits it (R-188; see Q1)
   |
   1. PLAN (R-206): one text-only planner call on the ORIGINAL prompt -> RequirementLedger
-  |   ledger untrusted -> skip 3; 2 runs from the raw prompt (section 5), cap `ledger_untrusted`
+  |   ledger untrusted -> skip 3 (unless untrusted_ledger allows it); 2 runs from the planner's ENTITY quotes (section 5), cap `ledger_untrusted`
   |
   2. RETRIEVE (R-219/R-225/R-227): keywords from ledger (default "prompt gốc");
   |   option: + keywords of the caller-supplied enhanced prompt, ranked after
@@ -89,7 +89,7 @@ Contract details:
 
 Reuse: `requirement_planner.py:292` `RequirementPlannerService`, `:399 plan()`, `:490 _plan_admitted`, `:884 render_requirement_planner_prompt_for_envelopes(original, enhanced, source_image=None, ...)` (already accepts `None`).
 
-Change: `RequirementPlanningInvocation.source_image` (`requirement_planner.py:166-188`) becomes `PlannerImage | None`. Invariant: `include_source_image=True` with no image is refused (`planner_source_image_missing`). Fix the unconditional consumers: `qwen_requirement_provider.py:84-93` (builds the attachment before checking `include_source_image`, :110), `gemini_flash_lite_planner.py:310` (validates media type unconditionally; :193-197 already conditional), `claude_requirement_provider.py:59-60` (already conditional; test only), and callers `vlm_diagnostic.py:1542`, `sprint4_evaluation.py:846`, `correction_production.py:893` (type only). All profiles already set `include_source_image: false` (e.g. `dev.yaml:1296`).
+Change: `RequirementPlanningInvocation.source_image` (`requirement_planner.py:166-188`) becomes `PlannerImage | None`. Invariant (amended by decision 1069): with `include_source_image=True`, only an edit without its image is refused (`planner_source_image_missing`); text-to-image plans from text. Fix the unconditional consumers: `qwen_requirement_provider.py:84-93` (builds the attachment before checking `include_source_image`, :110), `gemini_flash_lite_planner.py:310` (validates media type unconditionally; :193-197 already conditional), `claude_requirement_provider.py:59-60` (already conditional; test only), and callers `vlm_diagnostic.py:1542`, `sprint4_evaluation.py:846`, `correction_production.py:893` (type only). All profiles already set `include_source_image: false` (e.g. `dev.yaml:1296`).
 
 New `generation_planning.py`: `plan_generation_prompt(service, *, request_id, original_prompt, allow_cloud) -> RequirementLedger`. Exactly one planner call per job; the ledger object is passed to retrieval, enhancement, acceptance and correction. The ledger records only the enhanced-prompt identity; requirements come only from the original (`requirement_ledger.py:267-316`).
 
@@ -218,7 +218,7 @@ Every new field also updates `tests/config_factories.py` (lesson) and gets an ov
 
 | Condition | Behaviour | Outcome cap | Evidence field |
 | --- | --- | --- | --- |
-| Planner ledger untrusted / incomplete | no enhancement, no route-A pick. With `untrusted_ledger.mode: on` (decisions 531, 532; S25 "references 0 = pipeline bug") retrieval still runs from the raw prompt: `word_windows_v1` segments minus cue-proven negated scopes, one text-only negation-judge call, approved references sent, roster appended by code. With `off`: plain text generation | capped `ledger_untrusted` (always, job stays `unverified`); `retrieval_unavailable` if the prompt is over `windows.max_windows` | planner failure cause; `retrieval.untrusted` (ledger mode, segments, judge digest) |
+| Planner ledger untrusted / incomplete | no enhancement under `enhancement.untrusted_ledger: skip` (every committed profile; `same_intent_check` admits one behind the same-intent verdict, decision 1071, [behaviour](../generation-pipeline.md#enhancement-deadline-and-scheduling-decision-250b-ruling-decision-254)). With `retrieval.untrusted_ledger.mode: on` (decisions 531, 532; S25 "references 0 = pipeline bug") retrieval still runs from the planner's own ENTITY quotes, merged or not: one text-only negation-judge call (a route-A pick sees only affirmed quotes), approved references sent, roster appended by code. No reply retrieves nothing. With `off`: no retrieval | capped `ledger_untrusted` (always, job stays `unverified`); `retrieval_unavailable` with no usable reading (`model_reading_missing`, `no_mentions`, `model_quote_unbound`) or more quotes than `windows.max_windows` | planner failure cause; `retrieval.untrusted` (ledger mode, segments, judge digest) |
 | Negation scope unproven for a keyword | keyword excluded (the untrusted path: judge `unknown`, failure or timeout under `unknown_policy: exclude`, and always for a segment, because every segment is negation-exposed (G5g: no cue table marks a clause); a judge `negated` verdict excludes without a cap) | capped | `negation_scope_unproven` |
 | Ledger has no entity | plain generation | not capped | `no_keywords` |
 | No match above threshold (all keywords) | text-only generation ("ko thì vẫn generate") | not capped | `no_match_above_threshold` |
@@ -259,7 +259,7 @@ Per job record: original prompt sha256; caller enhanced prompt sha256 (if any); 
 ## 8. Test plan
 
 CPU unit/contract (default suite, labelled doubles):
-- planner: invocation without image; refusal when `include_source_image` and no image; each provider path.
+- planner: invocation without image; refusal of an edit without its image when `include_source_image` (text-to-image plans from text, decision 1069); each provider path.
 - retrieval: principal binding (wrong principal refused, both directions); keyword source option ordering; allocator property test vs correction allocator; over-cap >=1 per keyword; no match vs unavailable (cap only for unavailable); expiry.
 - enhancement: references reach `request_inline_completion`; additive check property tests (dropped, changed, negated, count added, binding changed rejected; added detail accepted); index-token refusal; budget on composed prompt; strict unchanged for correction.
 - wire: multipart `image[]` order, `canvas=none` capability selection, absent `size` refused, external endpoint unqualified -> capability not advertised; per-call n chunking and seeds; route splitting above the per-call limit; `n_exceeds_request_parser_bound`.

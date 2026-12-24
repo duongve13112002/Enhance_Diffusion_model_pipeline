@@ -124,5 +124,7 @@ of `planner_binding_ambiguous`, and integer zero sent counts in `reference_paylo
 Source inspection traced these fields to `generation_pipeline.py` and
 `planner_attribution.py` at base f38208ca. The next-run gate can use their bound
 record through [the planner resolution](../../scripts/r3_e2e/README.md#pre-run-verdict-gate-previous_job_gatepy-pm_verdictpy-t-audit-gates-g2-r-261-r-028).
+The gate also accepts the causes `no_mentions` and `model_quote_unbound`; its
+other evidence checks are the same for all three.
 The focused tests use a synthetic receipt and a fix-source double. The live rerun
 and quality qualification are `not_run`.

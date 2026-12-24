@@ -1,5 +1,28 @@
 # Implementation Notes
 
+## Planner quote rule and untrusted model reading (T5C; R-090, R-206, R-261)
+
+CPU tests with doubles only; live runs are `not_run`. Commit `0c839e4b`; evidence `.tmp/worktrees/t5c/.tmp/t5c/RESULT.md` and `t5crev/REVIEW.md`. Contract: [configs](configs/README.md).
+
+- **Decided:** a repair with a quote not found states the copy-verbatim rule; the untrusted, non-merged route retrieves from the planner's own ENTITY quotes. No reply retrieves nothing.
+- **Limit:** the hint acts only when the profile allows a repair attempt (measured in review on doubles).
+- **Limit:** the untrusted reading covers ENTITY rows only, so an identity such as a named landmark is not requested.
+- **Risk:** one quote not in the prompt withholds every row of that reply's ledger; whether the model obeys the hint is unmeasured.
+
+## Enhancement on an untrusted ledger (1071; R-090, R-206, R-261)
+
+CPU tests with doubles only; live runs are `not_run`. Commit `3e6cd297`; evidence `.tmp/worktrees/rewritechk/.tmp/rewritechk/RESULT.md` and `rewritechkrev/REVIEW.md`. Contract: [generation pipeline](docs/generation-pipeline.md#enhancement-deadline-and-scheduling-decision-250b-ruling-decision-254).
+
+- **Decided:** required key `generation_pipeline.enhancement.untrusted_ledger`, `skip` in committed profiles; `same_intent_check` sends a rewrite only on the `same` verdict, and the job stays capped.
+- **Risk:** the judge is the only check on such a rewrite and its accuracy is unmeasured (CPU doubles only).
+
+## Source image only where a planning call has one (1069; R-090, R-206, R-261)
+
+CPU tests with doubles only; live runs are `not_run`. Commit `c2c92c65`; evidence `.tmp/worktrees/planimg/.tmp/planimg/RESULT.md` and `planimgrev2/REVIEW.md`. Contract: [generation pipeline](docs/generation-pipeline.md#editing-a-supplied-canvas-with-samples-1038).
+
+- **Decided:** `requirement_planner.include_source_image` applies only to a call that carries an image, so one deployment plans text-to-image and edits; an edit without its image is still refused.
+- **Risk:** the touched modules are in FLUX and other qualification hash scopes, so earlier evidence is stale until requalified.
+
 ## Sample-miss counters stay out of older reports (R-260)
 
 - The eight `missed_*_samples` report fields are dumped only when set (`exclude_if`), so a record written before they existed keeps its keys and digest; a counter of 0 is kept. CPU tests only.
