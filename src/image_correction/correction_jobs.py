@@ -5747,7 +5747,6 @@ __all__ = [
     "CorrectionArtifactRecord",
     "CorrectionAuthorizationRecord",
     "CorrectionJobConflictError",
-    "CorrectionJobDriverError",
     "CorrectionJobIntegrityError",
     "CorrectionJobLimitError",
     "CorrectionJobState",
