@@ -93,7 +93,11 @@ from image_correction.claude_settings import (
     ClaudeSettings,
     resolve_response_format_mode,
 )
-from image_correction.concept_mentions import MODEL_READING_MISSING
+from image_correction.concept_mentions import (
+    MODEL_QUOTE_UNBOUND,
+    MODEL_READING_MISSING,
+    NO_MENTIONS,
+)
 from image_correction.concept_selection_schema import POOL_FAILED, POOL_UNAVAILABLE
 from image_correction.config import ConfigurationError, load_service_settings
 from image_correction.e2e_job_evidence import (
@@ -1229,11 +1233,12 @@ def read_job(
     record = job["record"]
     raw_retrieval = record.get("retrieval")
     retrieval = raw_retrieval if isinstance(raw_retrieval, Mapping) else {}
-    # The early untrusted-planner refusal and a retrieval-client failure are disjoint.
+    # The early untrusted-planner refusal and a retrieval-client failure are disjoint. A reply
+    # whose quotes did not bind leaves no entity (or an unbound one), not a missing reading.
     planner_retrieval = (
         retrieval.get("status") == "unavailable"
         and retrieval.get("ledger_mode") == LEDGER_MODE
-        and retrieval.get("cause") == MODEL_READING_MISSING
+        and retrieval.get("cause") in (MODEL_READING_MISSING, NO_MENTIONS, MODEL_QUOTE_UNBOUND)
     )
     abort_evidence = _planning_abort_evidence(receipt)
     planner_failure = _planner_failure_code(record, retrieval) if planner_retrieval else None

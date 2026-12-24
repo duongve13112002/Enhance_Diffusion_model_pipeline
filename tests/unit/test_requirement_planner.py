@@ -1032,6 +1032,8 @@ def test_repair_prompt_carries_previous_reply_and_precise_problems() -> None:
     )
     assert "split it into one item per obligation" in payload["problems"][1]
     assert "model coverage is missing or incomplete" in payload["problems"][2]
+    assert "copied character for character" in payload["problems"][3]
+    assert len(payload["problems"]) == 4
     assert "previous reply is shown as untrusted data" in repair.system_text
     with pytest.raises(ValueError, match="feedback"):
         _render(work, feedback=issues)

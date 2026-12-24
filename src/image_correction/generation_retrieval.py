@@ -280,9 +280,9 @@ async def plan_caller_enhanced_keywords(
     caller_enhanced_prompt: str,
     allow_cloud: bool,
     budget_calls: int,
+    source_image: PlannerImage | None,
+    edit_job: bool,
     escalation_job_id: str | None = None,
-    source_image: PlannerImage | None = None,
-    edit_job: bool = False,
 ) -> EnhancedKeywordPlan:
     """Plan a caller-supplied enhanced prompt within ``budget_calls`` planner invocations.
 
@@ -291,9 +291,10 @@ async def plan_caller_enhanced_keywords(
     ``escalation_job_id`` is the generation job's id, not the suffixed planner request
     id, so Claude escalation counts this call within the same job (decision 236).
 
-    ``source_image`` and ``edit_job`` are the job's facts. On a planner that shows SOURCE,
-    every call for an edit carries the job's image, like its first plan (decision 1069). On
-    one that does not, this call stays the text-only plan it always was.
+    ``source_image`` and ``edit_job`` are the job's facts, so every caller states them. On a
+    planner that shows SOURCE, every call for an edit carries the job's image, like its first
+    plan (decision 1069). On one that does not, this call stays the text-only plan it always
+    was.
 
     Raises:
         PlannerSourceImageMissingError: the planner shows SOURCE and the edit has no image.
@@ -451,12 +452,12 @@ def build_generation_keyword_set(
             )
         )
     used_source: EnhancedKeywordsSource = "none"
-    calls = 0
+    # A sent call counts even when an unproven negation scope keeps its keywords out.
+    calls = 0 if enhanced is None else enhanced.calls
     enhanced_sha: str | None = None
     ledger_sha = ledger.sha256
     if base.failure is None and settings.keyword_source == "original_plus_caller_enhanced":
         plan = enhanced if enhanced is not None else EnhancedKeywordPlan("none", 0)
-        calls = plan.calls
         used_source = plan.source
         denied = original_denied_texts(ledger, original=original, planner_settings=planner_settings)
         if denied is None:

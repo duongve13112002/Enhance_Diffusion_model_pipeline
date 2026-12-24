@@ -527,6 +527,7 @@ async def test_an_enhanced_plan_of_an_edit_without_its_source_is_refused_by_name
             caller_enhanced_prompt=ENHANCED,
             allow_cloud=False,
             budget_calls=1,
+            source_image=None,
             edit_job=True,
         )
     assert wire.requests == []

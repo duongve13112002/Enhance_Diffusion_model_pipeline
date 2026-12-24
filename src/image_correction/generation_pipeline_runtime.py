@@ -210,6 +210,7 @@ from image_correction.generation_untrusted_keywords import (
     build_untrusted_plan,
     judge_segments,
     judgement_record,
+    planner_entity_quotes,
 )
 from image_correction.generation_verifier_route import (
     GenerationVerifier,
@@ -1052,12 +1053,14 @@ class ProductionGenerationStages:
                 original=original_prompt_envelope(context.job_id, submission.prompt),
                 settings=retrieval,
                 model_quotes=(
-                    tuple(
+                    planner_entity_quotes(ledger)
+                    if merged is None
+                    else tuple(
                         item.source.excerpt
                         for item in ledger.requirements
                         if item.kind.value == "entity"
                     )
-                    if merged is not None and merged.call.reply is not None
+                    if merged.call.reply is not None
                     else None
                 ),
             )

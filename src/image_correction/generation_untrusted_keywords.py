@@ -142,6 +142,21 @@ class JudgeOutcome:
     entity_rows: tuple[str, ...] = ()
 
 
+def planner_entity_quotes(ledger: RequirementLedger) -> tuple[str, ...] | None:
+    """The model's ENTITY quotes in a planner ledger; ``None`` when no reply built the ledger.
+
+    ``planner_payload_version`` is set only when a ledger is built from a parsed reply. A refusal,
+    an outage, a deadline, an unreadable reply and a withdrawn plan all leave the code-owned base
+    ledger without it, so they stay a missing reading, never an empty one.
+    """
+
+    if ledger.planner_payload_version is None:
+        return None
+    return tuple(
+        item.source.excerpt for item in ledger.requirements if item.kind is RequirementKind.ENTITY
+    )
+
+
 def build_untrusted_plan(
     ledger: RequirementLedger,
     *,

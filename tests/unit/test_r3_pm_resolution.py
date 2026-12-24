@@ -323,11 +323,12 @@ def test_a_bound_resolution_lifts_the_zero_reference_finding_and_is_reported(
     assert fix.calls == [(FIX_COMMIT, config.pm_resolution.eligible_failures[FAILURE])]
 
 
+@pytest.mark.parametrize("cause", ["model_reading_missing", "no_mentions", "model_quote_unbound"])
 def test_planner_resolution_binds_the_r4_shape_and_lifts_only_the_next_run_gate(
-    tmp_path: Path,
+    tmp_path: Path, cause: str
 ) -> None:
     config = cfg()
-    job = planner_job(tmp_path)
+    job = planner_job(tmp_path, retrieval_fields={"cause": cause})
     judge(job, config)
     assert codes(run(tmp_path, config)) == [("references_zero", f"{SMOKE_ROOT}/run-0/gen-1")]
     fix = FakeFix(res.FixFacts(GOOD.head, GOOD.committer_seconds, (PLANNER_FILE,)))

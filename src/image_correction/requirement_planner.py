@@ -3039,12 +3039,22 @@ def _undeclared_text_feedback(issue: PlannerIssue, raw: str, segment_start: int)
     )
 
 
+# Stated once per repair whatever the number of refused quotes (the request is size-bounded).
+# Binding is exact NFC, so the only repair of such a quote is the prompt's own characters.
+_VERBATIM_QUOTE_RULE: Final = (
+    "Every quote must be copied character for character from the prompt exactly as it is written "
+    "there: the same letters, marks, case and spacing. Never correct, translate, complete or "
+    "re-spell a quote, even where the prompt looks misspelled or incomplete"
+)
+
+
 def _feedback_text(
     issue: PlannerIssue,
     excerpts: Mapping[int, str] | None = None,
     *,
     raw: str | None = None,
     segment_starts: Mapping[int, int] | None = None,
+    contextual: bool = False,
 ) -> str:
     if (
         issue.code == "segment_uncovered"
@@ -3130,6 +3140,13 @@ def _feedback_text(
             "transliterate or normalise written text"
         )
     if issue.code == "excerpt_not_found":
+        if contextual:
+            # Wire v16 locates a quote with its neighbours; its issue holds a fixed message,
+            # never the quote, so only the item can name it.
+            return (
+                f"segment {issue.segment}: {label or 'a quote outside requirements'} with its "
+                "left_context and right_context is not text from that segment"
+            )
         return f"segment {issue.segment}: excerpt {issue.detail!r} is not text from that segment"
     return (
         f"segment {issue.segment}: model coverage is missing or incomplete; represent every "
@@ -3346,9 +3363,12 @@ def render_requirement_planner_prompt_for_envelopes(
                 excerpts,
                 raw=original_prompt.raw_content,
                 segment_starts=segment_starts,
+                contextual=wire_revision == "v16",
             )
             for item in feedback
         ]
+        if any(item.code == "excerpt_not_found" for item in feedback):
+            payload["problems"].append(_VERBATIM_QUOTE_RULE)
     if schema_field_problems:
         payload["schema_validation_problems"] = list(schema_field_problems)
     if schema_error_codes:

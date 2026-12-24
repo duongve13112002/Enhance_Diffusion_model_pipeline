@@ -580,6 +580,10 @@ def test_an_unproven_original_scope_yields_no_keyword_and_ignores_the_caller_pro
     assert keyword_set.requested == ()
     assert keyword_set.excluded == ()
     assert keyword_set.cap_reasons == ("negation_scope_unproven",)
+    # The caller's prompt was planned, so the sent call is counted although nothing came of it.
+    assert keyword_set.enhanced_planner_calls == 1
+    assert keyword_set.enhanced_keywords_source == "none"
+    assert keyword_set.enhanced_prompt_sha256 is None
 
 
 def test_an_unbound_ledger_or_plan_is_refused() -> None:
@@ -702,6 +706,8 @@ async def _plan(
         caller_enhanced_prompt="entity:cat, entity:cup",
         allow_cloud=False,
         budget_calls=budget,
+        source_image=None,
+        edit_job=False,
     )
     return plan, planner
 
@@ -741,6 +747,23 @@ async def test_the_planner_budget_must_be_a_non_negative_integer(budget: object)
             caller_enhanced_prompt="entity:cat",
             allow_cloud=False,
             budget_calls=budget,  # type: ignore[arg-type]
+            source_image=None,
+            edit_job=False,
+        )
+
+
+@pytest.mark.parametrize("missing", ["source_image", "edit_job"])
+async def test_the_job_facts_of_an_enhanced_plan_have_no_default(missing: str) -> None:
+    facts: dict[str, Any] = {"source_image": None, "edit_job": False}
+    del facts[missing]
+    with pytest.raises(TypeError, match=missing):
+        await plan_caller_enhanced_keywords(
+            object(),  # type: ignore[arg-type]
+            request_id="job-1",
+            caller_enhanced_prompt="entity:cat",
+            allow_cloud=False,
+            budget_calls=1,
+            **facts,
         )
 
 
@@ -752,6 +775,8 @@ async def test_the_enhanced_request_id_must_fit_the_registry_bound() -> None:
             caller_enhanced_prompt="entity:cat",
             allow_cloud=False,
             budget_calls=1,
+            source_image=None,
+            edit_job=False,
         )
     with pytest.raises(TypeError, match="must be a string"):
         await plan_caller_enhanced_keywords(
@@ -760,6 +785,8 @@ async def test_the_enhanced_request_id_must_fit_the_registry_bound() -> None:
             caller_enhanced_prompt=b"entity:cat",  # type: ignore[arg-type]
             allow_cloud=False,
             budget_calls=1,
+            source_image=None,
+            edit_job=False,
         )
 
 
@@ -785,6 +812,8 @@ def test_planner_invocations_never_exceed_the_budget_property(
                 caller_enhanced_prompt="entity:cat",
                 allow_cloud=False,
                 budget_calls=budget,
+                source_image=None,
+                edit_job=False,
             )
         )
     assert len(planner.calls) == plan.calls <= budget
