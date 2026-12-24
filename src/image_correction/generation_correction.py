@@ -22,7 +22,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import sqlite3
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from typing import Any, Final, Literal, cast
@@ -46,6 +45,7 @@ from image_correction.correction_jobs import (
     DELIVERABLE_KIND_COMPOSITE,
     DELIVERABLE_KIND_RAW,
     CorrectionArtifactKind,
+    CorrectionJobDriverError,
     CorrectionJobState,
     CorrectionJobStore,
     CorrectionJobStoreError,
@@ -751,7 +751,7 @@ def _last_candidate_reasons(store: CorrectionJobStore, job_id: str) -> tuple[str
 
     try:
         candidates = store.candidates_for_job(job_id)
-    except (CorrectionJobStoreError, ValueError, sqlite3.Error) as error:
+    except (CorrectionJobStoreError, ValueError, CorrectionJobDriverError) as error:
         logger.warning("correction job %s candidates unreadable: %s", job_id, type(error).__name__)
         return ()
     return recordable_reason_codes(candidates[-1].reason_codes) if candidates else ()

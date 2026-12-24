@@ -107,6 +107,11 @@ class CorrectionJobStoreError(RuntimeError):
     """Base failure for durable correction state."""
 
 
+# The database driver's own error class, exported so that callers of the store can
+# catch a raw driver failure without importing the driver module themselves.
+CorrectionJobDriverError = sqlite3.Error
+
+
 class CorrectionJobIntegrityError(CorrectionJobStoreError):
     """Stored evidence failed integrity validation; retrying cannot repair it."""
 
@@ -5742,6 +5747,7 @@ __all__ = [
     "CorrectionArtifactRecord",
     "CorrectionAuthorizationRecord",
     "CorrectionJobConflictError",
+    "CorrectionJobDriverError",
     "CorrectionJobIntegrityError",
     "CorrectionJobLimitError",
     "CorrectionJobState",
