@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -229,6 +230,248 @@ def test_the_other_status_arms_are_unchanged(tmp_path: Path) -> None:
     write_json(job_dir / "job.json", job)
     # An accepted rewrite still needs the enhanced hash to equal the generator hash.
     failed_with(job_dir, "prompt_binding_mismatch")
+
+
+# --- an accepted rewrite sent with its roster ------------------------------------------------
+
+REWRITE_TEXT = "Một cô gái mặc áo tứ thân, nắng chiều, đang cười mỉm với người đàn ông"
+CHECKS = ("same_intent_verified", "same_intent_verified_untrusted_ledger")
+
+
+def rewrite_dir(tmp_path: Path, *, reason: str = CHECKS[0], **changes: Any) -> Path:
+    """An accepted rewrite whose generator prompt is the rewrite plus the recorded roster."""
+
+    rewrite = changes.pop("rewrite", REWRITE_TEXT)
+    recorded = changes.pop("recorded", rewrite)
+    subjects = changes.get("subjects", ("hat1", "hat2"))
+    style = changes.get("style", "image_n")
+    changes.setdefault("generator_text", compose_prompt(rewrite, roster_of(subjects, style)))
+    job_dir = fallback_dir(tmp_path, reason=reason, enhanced=sha(rewrite), caps=[], **changes)
+    job = pf._read_json(job_dir / "job.json", 1 << 20)
+    prompt = job["record"]["prompt"]
+    prompt["lineage"].update(
+        accepted_lineage(reason, enhanced=sha(rewrite), composed=prompt["generator_prompt_sha256"])
+    )
+    if recorded is not None:
+        prompt["enhanced_prompt_text"] = recorded
+    write_json(job_dir / "job.json", job)
+    return job_dir
+
+
+def accepted_lineage(reason: str, *, enhanced: str, composed: str) -> dict[str, Any]:
+    """What the enhancer writes when it accepts a rewrite that travels with a roster."""
+
+    lineage: dict[str, Any] = {
+        "enhancement_status": "accepted",
+        "candidate_prompt_sha256": enhanced,
+        "enhanced_prompt_sha256": enhanced,
+        "composed_prompt_sha256": composed,
+    }
+    if reason in CHECKS:
+        lineage["same_intent"] = {"verdict": "same"}
+    if reason == CHECKS[1]:
+        unchecked = "not_applicable"
+        lineage |= {
+            "origin": "vlm",
+            "verified": False,
+            "ledger_check": unchecked,
+            "candidate_ledger_sha256": None,
+            "untrusted_ledger": {
+                "ledger_comparison": unchecked,
+                "candidate_ledger": unchecked,
+                "accepted_by": "same_intent",
+            },
+        }
+    return lineage
+
+
+def edited(job_dir: Path, change: Callable[[dict[str, Any]], None]) -> Path:
+    job = pf._read_json(job_dir / "job.json", 1 << 20)
+    change(job["record"]["prompt"])
+    write_json(job_dir / "job.json", job)
+    return job_dir
+
+
+@pytest.mark.parametrize("reason", CHECKS)
+@pytest.mark.parametrize("style", sorted(ROSTER_STYLES))
+def test_an_accepted_rewrite_with_its_recorded_roster_passes(
+    tmp_path: Path, style: str, reason: str
+) -> None:
+    # A trusted and an untrusted ledger's rewrite; no plan copy is needed for the text.
+    result = prompt_of(rewrite_dir(tmp_path, style=style, reason=reason, plan_text=None))
+    assert result["status"] == "pass", result
+    assert result["detail"]["outcome"] == "prompt_rewrite_composed"
+
+
+@pytest.mark.parametrize("reason", CHECKS)
+def test_a_rewrite_the_judge_never_saw_is_refused(tmp_path: Path, reason: str) -> None:
+    def swap(prompt: dict[str, Any]) -> None:
+        # The text and both digests agree with each other; only the lineage names the judged text.
+        sent = compose_prompt("a dog", roster_of(("hat1", "hat2")))
+        prompt["enhanced_prompt_text"] = "a dog"
+        prompt["enhanced_prompt_sha256"] = sha("a dog")
+        prompt["generator_prompt_sha256"] = sha(sent)
+
+    failed_with(edited(rewrite_dir(tmp_path, reason=reason), swap), "prompt_binding_mismatch")
+
+
+@pytest.mark.parametrize("value", [None, "missing", "e" * 64])
+@pytest.mark.parametrize(
+    "field", ["candidate_prompt_sha256", "enhanced_prompt_sha256", "composed_prompt_sha256"]
+)
+def test_each_lineage_digest_of_the_accepted_rewrite_is_bound(
+    tmp_path: Path, field: str, value: str | None
+) -> None:
+    def change(prompt: dict[str, Any]) -> None:
+        prompt["lineage"][field] = value
+        if value == "missing":
+            del prompt["lineage"][field]
+
+    result = failed_with(edited(rewrite_dir(tmp_path), change), "prompt_binding_mismatch")
+    assert result["detail"]["field"] == f"lineage.{field}"
+
+
+@pytest.mark.parametrize("subjects", [("hat1", "cap"), ("cap", "hat2")])
+def test_a_roster_changed_together_with_the_generator_digest_is_refused(
+    tmp_path: Path, subjects: tuple[str, ...]
+) -> None:
+    def change(prompt: dict[str, Any]) -> None:
+        prompt["lineage"]["roster"] = basis_of(subjects, IDS)
+        sent = compose_prompt(REWRITE_TEXT, roster_of(subjects))
+        prompt["generator_prompt_sha256"] = sha(sent)
+
+    result = failed_with(edited(rewrite_dir(tmp_path), change), "prompt_binding_mismatch")
+    assert result["detail"]["field"] == "lineage.composed_prompt_sha256"
+
+
+@pytest.mark.parametrize(
+    ("reason", "change"),
+    [
+        (CHECKS[0], {"same_intent": {"verdict": "different"}}),
+        (CHECKS[0], {"same_intent": None}),
+        ("ledger_additive_verified", {"same_intent": {"verdict": "uncertain"}}),
+        (CHECKS[1], {"same_intent": {"verdict": "different"}}),
+        (CHECKS[1], {"untrusted_ledger": {"accepted_by": None}}),
+        # An untrusted ledger's row under a trusted ledger's reason.
+        (CHECKS[0], {"untrusted_ledger": {"accepted_by": "same_intent"}}),
+    ],
+)
+def test_a_rewrite_its_own_judge_record_does_not_accept_is_refused(
+    tmp_path: Path, reason: str, change: dict[str, Any]
+) -> None:
+    job_dir = rewrite_dir(tmp_path, reason=reason)
+    edited(job_dir, lambda prompt: prompt["lineage"].update(change))
+    result = failed_with(job_dir, "prompt_binding_mismatch")
+    assert result["detail"]["field"] == "lineage.same_intent"
+
+
+def test_a_rewrite_accepted_without_a_judge_passes(tmp_path: Path) -> None:
+    result = prompt_of(rewrite_dir(tmp_path, reason="ledger_additive_verified"))
+    assert result["detail"]["outcome"] == "prompt_rewrite_composed"
+
+
+@pytest.mark.parametrize("omitted", [False, True])
+def test_a_rewrite_whose_text_was_not_recorded_stays_refused(tmp_path: Path, omitted: bool) -> None:
+    job_dir = rewrite_dir(tmp_path, recorded=None)
+    if omitted:
+        job = pf._read_json(job_dir / "job.json", 1 << 20)
+        job["record"]["prompt"]["prompt_text_omitted"] = {"enhanced_prompt_text": "too_large"}
+        write_json(job_dir / "job.json", job)
+    result = failed_with(job_dir, "prompt_binding_mismatch")
+    assert result["detail"]["field"] == "enhanced_prompt_sha256"
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        "a dog",
+        7,
+        REWRITE_TEXT + " ",
+        REWRITE_TEXT + "\n",
+        unicodedata.normalize("NFD", REWRITE_TEXT),
+        "\ud800",
+    ],
+)
+def test_a_recorded_text_that_is_not_the_accepted_rewrite_is_refused(
+    tmp_path: Path, recorded: Any
+) -> None:
+    result = failed_with(rewrite_dir(tmp_path, recorded=recorded), "prompt_binding_mismatch")
+    assert result["detail"]["field"] == "enhanced_prompt_text"
+
+
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        # The roster names other or reordered references than the trim, or fewer.
+        ({"ids": ("asset-2", "asset-1"), "trim_ids": IDS}, "prompt_roster_unbound"),
+        ({"ids": ("asset-1", "asset-9"), "trim_ids": IDS}, "prompt_roster_unbound"),
+        (
+            {"subjects": ("hat1",), "ids": ("asset-1",), "trim_ids": IDS},
+            "prompt_roster_unbound",
+        ),
+        # The roster is not the one in the prompt.
+        ({"basis": basis_of(("hat1", "cap"), IDS)}, "prompt_binding_mismatch"),
+        ({"basis": basis_of(("hat1", "hat2"), IDS, "caption")}, "prompt_binding_mismatch"),
+        ({"basis": {"style": "bogus", "sent": []}}, "prompt_roster_invalid"),
+        ({"basis": None}, "prompt_binding_mismatch"),
+        ({"send": False}, "prompt_binding_mismatch"),
+        ({"send": 1}, "prompt_binding_mismatch"),
+        # The generator got something else.
+        ({"generator_text": "a prompt nobody composed"}, "prompt_binding_mismatch"),
+        (
+            {"generator_text": compose_prompt(ORIGINAL_TEXT, roster_of(("hat1", "hat2")))},
+            "prompt_binding_mismatch",
+        ),
+        # The bare rewrite or the bare original, although the record claims a roster.
+        ({"generator_text": REWRITE_TEXT}, "prompt_binding_mismatch"),
+        ({"generator_text": ORIGINAL_TEXT}, "prompt_binding_mismatch"),
+    ],
+)
+def test_a_generator_prompt_that_is_not_rewrite_plus_roster_is_refused(
+    tmp_path: Path, changes: dict[str, Any], code: str
+) -> None:
+    failed_with(rewrite_dir(tmp_path, **changes), code)
+
+
+def test_an_unchanged_rewrite_with_a_roster_needs_the_allowlisted_reason(tmp_path: Path) -> None:
+    job_dir = rewrite_dir(tmp_path, rewrite=ORIGINAL_TEXT, reason="operator_reason")
+    failed_with(job_dir, "prompt_unenhanced")
+    cfg = config(allowed_prompt_reasons=["operator_reason"])
+    assert prompt_of(job_dir, cfg=cfg)["status"] == "pass"
+
+
+@given(
+    rewrite=st.text(st.characters(blacklist_categories=["Cs"]), min_size=1, max_size=20),
+    sent=st.text(st.characters(blacklist_categories=["Cs"]), min_size=1, max_size=20),
+    subjects=st.sampled_from([("hat1",), ("hat1", "hat2")]),
+)
+@settings(max_examples=100, deadline=None)
+def test_only_the_recorded_rewrite_and_roster_reproduce_an_accepted_prompt(
+    rewrite: str, sent: str, subjects: tuple[str, ...]
+) -> None:
+    ids = IDS[: len(subjects)]
+    job, _terminal = trimmed(list(ids), [])
+    record = job["record"]
+    record["original_prompt_sha256"] = record["request"]["prompt_sha256"] = sha(ORIGINAL_TEXT)
+    record["prompt"].update(
+        generator_prompt_sha256=sha(compose_prompt(sent, roster_of(subjects))),
+        enhanced_prompt_sha256=sha(rewrite),
+        enhanced_prompt_text=rewrite,
+        send_references=True,
+    )
+    composed = record["prompt"]["generator_prompt_sha256"]
+    record["prompt"]["lineage"].update(
+        accepted_lineage(CHECKS[0], enhanced=sha(rewrite), composed=composed),
+        reason=CHECKS[0],
+        original_prompt_sha256=sha(ORIGINAL_TEXT),
+        roster=basis_of(subjects, ids),
+    )
+    try:
+        pf.check_prompt(job, config())
+        passed = True
+    except pf._CheckError:
+        passed = False
+    assert passed is (sent == rewrite)
 
 
 # --- configuration refusals and overrides ----------------------------------------------------

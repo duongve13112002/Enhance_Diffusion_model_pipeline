@@ -121,7 +121,11 @@ from image_correction.generation_output_size import (
     output_size_problem,
     output_size_profile_problem,
 )
-from image_correction.generation_pipeline import CAP_ENHANCEMENT_UNAVAILABLE
+from image_correction.generation_pipeline import (
+    CAP_ENHANCEMENT_UNAVAILABLE,
+    GenerationPipelineError,
+    recorded_prompt_texts,
+)
 from image_correction.generation_prompt_composition import (
     ROSTER_LINEAGE_KEY,
     RosterBasisError,
@@ -144,6 +148,11 @@ from image_correction.knowledge_store import (
     KnowledgeStoreLimits,
 )
 from image_correction.paths import ProjectPathError
+from image_correction.prompt_enhancement import (
+    UNTRUSTED_LEDGER_KEY,
+    UNTRUSTED_LEDGER_REWRITE_ACCEPTED,
+    untrusted_ledger_rewrite_accepted,
+)
 from image_correction.references import AssertionStatus, RightsAction, RightsDecision
 from image_correction.route_a_context import ContextFailure, recompute_context
 from image_correction.vlm_provider_ids import stored_provider_id
@@ -1265,6 +1274,97 @@ def _send_plan_survivors(
     return kept
 
 
+def _roster_of(roster: object, detail: Mapping[str, Any]) -> tuple[tuple[str, ...], str]:
+    """The sent ids and the text of a recorded roster; None (a job from before it) is empty."""
+
+    if roster is None:
+        return (), ""
+    try:
+        return recompute_roster(roster)
+    except RosterBasisError as error:
+        raise _CheckError("prompt_roster_invalid", problem=str(error), **detail) from error
+
+
+def _recorded_roster(
+    record: Mapping[str, Any],
+    prompt: Mapping[str, Any],
+    roster: object,
+    detail: Mapping[str, Any],
+) -> tuple[str, str | None]:
+    """The roster text the generator prompt must carry, bound to what was sent.
+
+    The second value is the status of a retrieval stage that ran nothing
+    (`_bind_roster_to_trim`)."""
+
+    sent_ids, roster_text = _roster_of(roster, detail)
+    # The references were sent exactly when the prompt carries their roster.
+    sent = prompt.get("send_references")
+    if type(sent) is not bool or sent != bool(roster_text) or sent != bool(sent_ids):
+        raise _CheckError("prompt_binding_mismatch", field="send_references", **detail)
+    return roster_text, _bind_roster_to_trim(record, sent_ids, detail, send_references=sent)
+
+
+def _bind_accepted_lineage(
+    lineage: Mapping[str, Any], *, generator: str, enhanced: str, detail: Mapping[str, Any]
+) -> None:
+    """The lineage of a rewrite sent with a roster names that rewrite and that composed prompt.
+
+    The enhancer writes all three digests whenever it accepts such a rewrite, so a missing or null
+    one is refused too. Where a same-intent judge decided, its recorded verdict must be `same`."""
+
+    for key, digest in (
+        ("candidate_prompt_sha256", enhanced),
+        ("enhanced_prompt_sha256", enhanced),
+        ("composed_prompt_sha256", generator),
+    ):
+        if lineage.get(key) != digest:
+            raise _CheckError("prompt_binding_mismatch", field=f"lineage.{key}", **detail)
+    judge = lineage.get("same_intent")
+    if UNTRUSTED_LEDGER_KEY in lineage or detail["reason"] == UNTRUSTED_LEDGER_REWRITE_ACCEPTED:
+        judged_same = untrusted_ledger_rewrite_accepted(lineage)
+    elif judge is not None or detail["reason"] == "same_intent_verified":
+        judged_same = isinstance(judge, Mapping) and judge.get("verdict") == "same"
+    else:  # accepted by a ledger comparison or as the caller's own prompt: no judge ran
+        judged_same = True
+    if not judged_same:
+        raise _CheckError("prompt_binding_mismatch", field="lineage.same_intent", **detail)
+
+
+def _check_composed_rewrite(
+    record: Mapping[str, Any],
+    prompt: Mapping[str, Any],
+    lineage: Mapping[str, Any],
+    *,
+    generator: str,
+    original: str,
+    enhanced: str,
+    detail: dict[str, Any],
+    config: PreflightConfig,
+) -> dict[str, Any]:
+    """An accepted rewrite that is not the generator prompt itself was sent with a roster.
+
+    Invariant: the generator prompt is exactly `compose_prompt(rewrite, roster)`, with the rewrite
+    text from the job record (bound to its digest, no folding) and the recorded roster bound to
+    the sent references as for a fallback. A record without that text proves nothing. The lineage
+    must name the same rewrite and composed prompt: it says which text was judged."""
+
+    if enhanced == original and detail["reason"] not in config.allowed_prompt_reasons:
+        raise _CheckError("prompt_unenhanced", **detail)
+    _bind_accepted_lineage(lineage, generator=generator, enhanced=enhanced, detail=detail)
+    try:
+        text = recorded_prompt_texts(prompt).get("enhanced_prompt_text")
+    except (GenerationPipelineError, UnicodeEncodeError) as error:
+        raise _CheckError(
+            "prompt_binding_mismatch", field="enhanced_prompt_text", **detail
+        ) from error
+    if text is None:  # `prompt_text_record` is off, or the text was above its size bound
+        raise _CheckError("prompt_binding_mismatch", field="enhanced_prompt_sha256", **detail)
+    roster_text, _ = _recorded_roster(record, prompt, lineage.get(ROSTER_LINEAGE_KEY), detail)
+    if _sha256_text(compose_prompt(text, roster_text)) != generator:
+        raise _CheckError("prompt_binding_mismatch", field="generator_prompt_sha256", **detail)
+    return {**detail, "outcome": "prompt_rewrite_composed"}
+
+
 def _check_fallback_prompt(
     record: Mapping[str, Any],
     prompt: Mapping[str, Any],
@@ -1296,22 +1396,10 @@ def _check_fallback_prompt(
     if enhanced is not None or lineage.get("enhanced_prompt_sha256") is not None:
         raise _CheckError("prompt_fallback_enhanced_present", **detail)
     roster = lineage.get(ROSTER_LINEAGE_KEY)
-    if roster is None:
+    if roster is None and generator != original:
         # A job written before the roster record: only the bare original is provable.
-        if generator != original:
-            raise _CheckError("prompt_roster_unrecorded", **detail)
-        sent_ids: tuple[str, ...] = ()
-        roster_text = ""
-    else:
-        try:
-            sent_ids, roster_text = recompute_roster(roster)
-        except RosterBasisError as error:
-            raise _CheckError("prompt_roster_invalid", problem=str(error), **detail) from error
-    # The references were sent exactly when the prompt carries their roster.
-    sent = prompt.get("send_references")
-    if type(sent) is not bool or sent != bool(roster_text) or sent != bool(sent_ids):
-        raise _CheckError("prompt_binding_mismatch", field="send_references", **detail)
-    not_retrieved = _bind_roster_to_trim(record, sent_ids, detail, send_references=sent)
+        raise _CheckError("prompt_roster_unrecorded", **detail)
+    roster_text, not_retrieved = _recorded_roster(record, prompt, roster, detail)
     if not roster_text:
         # Nothing was sent, so the generator prompt is the original and nothing else.
         if generator != original:
@@ -1365,12 +1453,26 @@ def check_prompt(
             config=config,
             job_dir=job_dir,
         )
+    if generator in (original, enhanced) and _roster_of(lineage.get(ROSTER_LINEAGE_KEY), detail)[1]:
+        # The bare text was sent, but the record claims a roster was appended to it.
+        raise _CheckError("prompt_binding_mismatch", field=ROSTER_LINEAGE_KEY, **detail)
     if generator == original:
         if status == ACCEPTED_STATUS and reason in config.allowed_prompt_reasons:
             return detail
         raise _CheckError("prompt_unenhanced", **detail)
-    if status != ACCEPTED_STATUS or enhanced != generator:
+    if status != ACCEPTED_STATUS or enhanced is None:
         raise _CheckError("prompt_binding_mismatch", field="enhanced_prompt_sha256", **detail)
+    if enhanced != generator:
+        return _check_composed_rewrite(
+            record,
+            prompt,
+            lineage,
+            generator=generator,
+            original=original,
+            enhanced=enhanced,
+            detail=detail,
+            config=config,
+        )
     return detail
 
 

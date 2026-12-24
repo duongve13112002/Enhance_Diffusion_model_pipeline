@@ -31,6 +31,7 @@ from image_correction.generation_pipeline import (
     GenerationPipelineService,
     GenerationSubmission,
     PromptOutcome,
+    StageFailureError,
 )
 from image_correction.generation_prompt_budget import PromptBudgetError
 from image_correction.prompt_enhancement import (
@@ -39,9 +40,13 @@ from image_correction.prompt_enhancement import (
     UNTRUSTED_LEDGER_REWRITE_ACCEPTED,
     untrusted_ledger_rewrite_accepted,
 )
+from image_correction.qwen_client import QwenClientError
 from image_correction.reader_judges import ReaderIdentity
+from image_correction.requirement_ledger import PlannerAttemptOutcome
+from image_correction.requirement_planner import PlannerProviderError
 from image_correction.result_gate import FinalResultStatus
 from image_correction.vast_flow_profile import merge_overlay
+from scripts.r3_e2e import preflight_check as pf
 from tests.support.model_text import reading_job
 from tests.support.untrusted_ledger_rewrite import (
     CHECK,
@@ -57,19 +62,29 @@ from tests.support.untrusted_ledger_rewrite import (
     today_witnesses,
     untrusted_ledger,
 )
-from tests.unit.generation_pipeline_doubles import ScriptedStages, make_service, pipeline_settings
+from tests.unit.generation_pipeline_doubles import (
+    GENERATOR,
+    ScriptedStages,
+    make_service,
+    pipeline_settings,
+)
+from tests.unit.test_generation_batch_e1_pipeline import USER, finish
+from tests.unit.test_generation_batch_e1_pipeline import image as request_image
 from tests.unit.test_generation_enhancement import ROOT, enabled_payload, generation_settings
 from tests.unit.test_generation_pipeline_failures import ACTOR, finished, submit, until
 from tests.unit.test_generation_pipeline_runtime import PROMPT_TAGS, stages, tags_plan
 from tests.unit.test_generation_resume_pipeline import crash, job_of, restart
 from tests.unit.test_generation_untrusted_keywords import (
     NOW,
+    PHO,
     judge_replying,
     real_ledger_for,
     untrusted_stages,
 )
 from tests.unit.test_named_reference_verify_755 import load, r6e_document
-from tests.unit.test_prompt_enhancement_modes import GeneratorTokenizerDouble
+from tests.unit.test_prompt_enhancement_modes import GeneratorTokenizerDouble, rewrite
+from tests.unit.test_r3_e2e_preflight import config as preflight_config
+from tests.unit.test_r3_e2e_preflight_fallback import write_plan
 
 ON = {"untrusted_ledger": "same_intent_check"}
 CAP = CAP_ENHANCED_ON_UNTRUSTED_LEDGER
@@ -81,7 +96,8 @@ PROFILES = (
     "configs/evaluation/r3-gen-8gb.example.yaml",
     "configs/evaluation/r3-gen-8gb-correction.example.yaml",
 )
-# Digests of source 81e4df0b, taken before the first runtime edit of this change.
+# Digests of source 81e4df0b, taken before the first runtime edit of this change; the
+# foreign-ledger one is of 3e6cd297, where that refusal is the code of 81e4df0b.
 TODAY = {
     "enhancer_trusted_same_intent": (
         "4ddb8318bc0c2f15f51f6de4ea341c8a21e236ea9f5d8c875af41d535b9cefeb"
@@ -91,6 +107,7 @@ TODAY = {
     ),
     "enhancer_untrusted": "ed6b71c9930820881be28528b3c62f12ef01a9926505866312458edce935b628",
     "enhancer_incomplete": "f7ec0f309e723c765c4f02a577719a3a72722cc2df80472f3175ef46cd443927",
+    "enhancer_foreign": "b79963089d694c07ca9eb28bbbabdc298a4c427bae39006213e3469be83b4707",
     "job_untrusted_plain": "c26ea9aa440c120bdf9110ba78f224a9b454e5abb760460998ed2e056dcd3528",
     "job_trusted_plain": "e9bff3aa7421d1b8ae4ecd0e78bb91b0da900548a8107ae828fbfb5aac63377c",
     "job_untrusted_references": (
@@ -110,7 +127,7 @@ async def test_todays_value_keeps_every_record_byte_of_the_unedited_source(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_the_new_state_changes_nothing_for_a_trusted_or_invalid_ledger(tmp_path):
+async def test_the_new_state_changes_nothing_for_a_trusted_invalid_or_foreign_ledger(tmp_path):
     documents = await today_witnesses(tmp_path, ON)
     for name in TODAY.keys() - {"enhancer_untrusted"}:
         assert digest(documents[name]) == TODAY[name], name
@@ -303,8 +320,8 @@ async def enhance(script, ledger, original=PROMPT_TAGS, **changes):
         (judge_reply(sha256="0" * 64), "same_intent_binding_mismatch"),
         (judge_reply(model="another-model"), "same_intent_identity_unverified"),
         (judge_reply(model=None), "same_intent_identity_unverified"),
-        (RuntimeError("judge down"), "enhancer_failed"),
-        (ValueError("judge broke"), "invalid_output"),
+        (RuntimeError("judge down"), "same_intent_call_failed"),
+        (ValueError("judge broke"), "same_intent_call_failed"),
         (TimeoutError(), "same_intent_timeout"),
     ],
 )
@@ -355,6 +372,95 @@ async def test_a_teardown_error_after_the_verdict_keeps_nothing_accepted():
     outcome = await prepared(script, untrusted_ledger())
     assert outcome.enhanced_prompt is None and outcome.lineage["reason"] == "enhancer_failed"
     assert outcome.lineage["untrusted_ledger"]["accepted_by"] is None
+
+
+# --- a judge call that raises names the judge ------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "reason", "detail", "cap"),
+    [
+        (RuntimeError("down"), "same_intent_call_failed", "enhancer_failed", "unavailable"),
+        (ValueError("broke"), "same_intent_call_failed", "invalid_output", "unavailable"),
+        (
+            QwenClientError("service_unavailable", "test-only"),
+            "same_intent_call_failed",
+            "refused_service_unavailable",
+            "unavailable",
+        ),
+        (
+            QwenClientError("deadline_exceeded", "test-only"),
+            "same_intent_timeout",
+            "refused_deadline_exceeded",
+            "timeout",
+        ),
+    ],
+)
+async def test_a_judge_outage_is_named_and_keeps_the_routes_own_code(error, reason, detail, cap):
+    outcome = await prepared(harness(error, enhancement=ON), untrusted_ledger())
+    lineage = outcome.lineage
+    assert outcome.enhanced_prompt is None and outcome.cap_reasons == (f"enhancement_{cap}",)
+    assert (lineage["reason"], lineage["reason_detail"]) == (reason, detail)
+    assert "judge_call_raised" not in lineage and lineage["enhancement_status"] == "fallback"
+
+
+@pytest.mark.asyncio
+async def test_only_a_judge_failure_on_an_untrusted_ledger_is_renamed():
+    # The rewrite call itself failed: no judge ran.
+    script = harness(enhancement=ON)
+    script.script[REWRITE_STAGE] = [RuntimeError("test-only rewrite outage")]
+    outcome = await prepared(script, untrusted_ledger())
+    assert outcome.lineage["reason"] == "enhancer_failed"
+    # A trusted ledger keeps the reason of every stored record.
+    trusted = await prepared(harness(RuntimeError("down"), enhancement=ON), tags_plan().ledger)
+    assert trusted.lineage["reason"] == "enhancer_failed"
+    for lineage in (outcome.lineage, trusted.lineage):
+        assert "reason_detail" not in lineage and "judge_call_raised" not in lineage
+
+
+@pytest.mark.asyncio
+async def test_the_claude_route_names_a_judge_outage_too(monkeypatch):
+    """The real Claude attempt over a labelled client double; no provider call."""
+
+    from image_correction import claude_escalation
+
+    class ClientDouble:
+        image_transfers = ()
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def admission_refusal(self):
+            return None
+
+        async def request_inline_completion(self, **kwargs):
+            if kwargs["stage"] == SAME_INTENT_STAGE:
+                raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
+            content = rewrite(REWRITE)
+            return SimpleNamespace(content=content, sha256=digest(content), model_identity="haiku")
+
+    monkeypatch.setattr(claude_escalation, "ClaudePrimaryRewriteClient", ClientDouble)
+    script = harness(enhancement=ON)
+    script.enhancer._claude_primary = SimpleNamespace(
+        controller=SimpleNamespace(model_id="haiku", runtime_revision="test"),
+        manifest=None,
+        allow_cloud=True,
+    )
+    with reading_job(PROMPT_TAGS, allow_cloud=True):
+        result = await script.enhancer.enhance(
+            PROMPT_TAGS,
+            ledger=untrusted_ledger(),
+            budget=GeneratorTokenizerDouble(),
+            generator_identity=GeneratorTokenizerDouble.identity,
+            generator_limit=GeneratorTokenizerDouble.limit,
+            request_id="fixture-job",
+            generator_family="flux2",
+            allow_cloud=True,
+        )
+    assert result.enhanced_prompt is None and script.calls == []
+    assert result.lineage["reason"] == "same_intent_call_failed"
+    assert result.lineage["reason_detail"] == "claude_provider_failure"
 
 
 # --- routes the state does not widen (A8) --------------------------------------------------
@@ -661,6 +767,98 @@ async def test_a_stage_that_claims_another_acceptance_is_dropped(tmp_path):
     assert job.record["caps"] == ["enhancement_unavailable", "ledger_untrusted"]
     assert job.record["prompt"]["enhanced_prompt_sha256"] is None
     assert job.record["prompt"]["lineage"]["reason"] == "enhanced_prompt_trust_unbound"
+
+
+# --- a rewrite never costs the job its references (review F1) --------------------------------
+
+
+async def roster_job(tmp_path, script, value="same_intent_check", *, user=False, change=None):
+    """One retrieved-reference job with the real composition on both prompt paths."""
+
+    settings, scripted, _, _ = untrusted_stages(
+        PHO, judge=judge_replying("affirmed"), ledger=real_ledger_for(PHO, PHO)
+    )
+    texts = settings.prompt_text_record.model_copy(update={"enabled": True})
+    settings = on_settings(settings, value=value).model_copy(update={"prompt_text_record": texts})
+    scripted.reference_family = "qwen_image"
+    built = stages(enhancer=script.enhancer)[0]
+    for name in ("prepare_prompt", "untrusted_prompt", "validate_prompt_reading"):
+        setattr(scripted, name, getattr(built, name))
+    if change is not None:
+        scripted.untrusted_prompt = change
+    service = make_service(tmp_path, scripted, settings=settings, clock=lambda: NOW)[0]
+    fields = {"user_references": (request_image(USER, "mine"),)} if user else {}
+    submission = GenerationSubmission(PHO, n=1, seed=7, **fields)
+    job = await finish(service, submission, (USER,) if user else ())
+    await service.aclose()
+    return job, [call[1:] for call in scripted.calls.get("generate_args", [])]
+
+
+def words(count):
+    return harness(candidate=" ".join(["soup"] * count), enhancement=ON)
+
+
+def preflight(job, directory, **changes):
+    write_plan(directory, PHO)
+    return pf.check_prompt({"record": job.record}, preflight_config(**changes), directory)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user", [False, True])
+async def test_a_rewrite_too_long_for_the_references_sends_todays_prompt(tmp_path, user):
+    today, plain = await roster_job(tmp_path / "t", harness(), "skip", user=user)
+    job, sent = await roster_job(tmp_path / "n", words(510), user=user)
+    assert sent == plain and len(sent[0][1]) == (2 if user else 1)
+    assert (job.state, job.reason_code) == (today.state, today.reason_code)
+    assert job.state is State.COMPLETED_UNVERIFIED
+    assert set(job.record["caps"]) - set(today.record["caps"]) == {"enhancement_unavailable"}
+    assert "roster_over_budget" not in job.record["caps"] and CAP not in job.record["caps"]
+    prompt = job.record["prompt"]
+    lineage = prompt["lineage"]
+    assert prompt["enhanced_prompt_sha256"] is None and "enhanced_prompt_text" not in prompt
+    assert prompt["send_references"] is True
+    assert (lineage["reason"], lineage["enhancement_status"]) == ("roster_over_budget", "fallback")
+    assert lineage["path"] == "untrusted_ledger_fallback"
+    # The judge's verdict stays as evidence; nothing still states an accepted rewrite.
+    assert lineage["same_intent"]["verdict"] == "same"
+    assert lineage["untrusted_ledger"]["accepted_by"] is None and lineage["verified"] is False
+    assert not untrusted_ledger_rewrite_accepted(lineage)
+    assert lineage["enhanced_prompt_sha256"] is None
+    assert not {"model_text_reading", "roster_over_budget"} & set(lineage)
+    if not user:
+        # The record is one a round can admit by listing the reason.
+        checked = preflight(job, tmp_path, allowed_fallback_reasons=["roster_over_budget"])
+        assert checked["outcome"] == "prompt_fallback_composed"
+
+
+@pytest.mark.asyncio
+async def test_the_rewrite_is_kept_up_to_the_exact_limit(tmp_path):
+    _, plain = await roster_job(tmp_path / "t", harness(), "skip")
+    # The FLUX.2 klein prompt limit of the test profile, counted by the word tokenizer double.
+    limit = pipeline_settings().generators[GENERATOR].client.request.max_prompt_tokens
+    roster = len(plain[0][0].split()) - len(PHO.split())
+    job, sent = await roster_job(tmp_path / "at", words(limit - roster))
+    assert len(sent[0][0].split()) == limit and sent[0][0].startswith("soup soup")
+    assert len(sent[0][1]) == 1 and CAP in job.record["caps"]
+    # The same record passes the run preflight: rewrite plus recorded roster is what was sent.
+    assert preflight(job, tmp_path)["outcome"] == "prompt_rewrite_composed"
+    job, sent = await roster_job(tmp_path / "over", words(limit - roster + 1))
+    assert sent == plain and job.record["prompt"]["lineage"]["reason"] == "roster_over_budget"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("todays", ["drops_the_references", "cannot_be_sent"])
+async def test_the_rewrite_stays_when_todays_prompt_sends_no_reference_either(tmp_path, todays):
+    async def untrusted_prompt(_context, _plan, _references, _images):
+        if todays == "cannot_be_sent":
+            raise StageFailureError("prompt_too_long")
+        return PromptOutcome(PHO, None, False, ("roster_over_budget",), (), {})
+
+    job, sent = await roster_job(tmp_path, words(510), change=untrusted_prompt)
+    assert sent == [(" ".join(["soup"] * 510), ())]
+    assert job.state is State.COMPLETED_UNVERIFIED
+    assert {CAP, "roster_over_budget"} <= set(job.record["caps"])
+    assert untrusted_ledger_rewrite_accepted(job.record["prompt"]["lineage"])
 
 
 # --- resume and the trust pairing (A6) -----------------------------------------------------

@@ -161,6 +161,11 @@ UNTRUSTED_LEDGER_REWRITE_ACCEPTED: Final = "same_intent_verified_untrusted_ledge
 UNTRUSTED_LEDGER_REWRITE_UNCHANGED: Final = "untrusted_ledger_rewrite_unchanged"
 _ACCEPTED_BY_SAME_INTENT: Final = "same_intent"
 _CHECK_NOT_APPLICABLE: Final = "not_applicable"
+# Protocol-bound: the refusal of such a rewrite when the judge call itself raised. The provider's
+# own code stays in ``reason_detail``. The second name marks the attempt until its result is built
+# and is never recorded.
+SAME_INTENT_CALL_FAILED: Final = "same_intent_call_failed"
+_JUDGE_CALL_RAISED: Final = "judge_call_raised"
 # Protocol-bound closed reason (decision 760): a rewrite carries text read in a kept reference.
 REFERENCE_TEXT_COPIED: Final = "reference_text_copied"
 # The redacted client failure codes that may enter lineage are the one closed export of the client
@@ -366,6 +371,37 @@ def untrusted_ledger_rewrite_accepted(lineage: Mapping[str, Any]) -> bool:
         and isinstance(verdict, Mapping)
         and verdict.get("verdict") == "same"
     )
+
+
+def _clear_acceptance(lineage: dict[str, Any], *, generation: bool) -> None:
+    """A fallback never keeps evidence of an accepted candidate."""
+
+    lineage["verified"] = False
+    lineage.pop("model_text_reading", None)
+    lineage.pop("model_text_writer", None)
+    lineage.pop("model_text_roster", None)
+    if generation:
+        lineage["added_details"] = []
+        for key in ("composed_prompt_refusal", "roster_over_budget"):
+            lineage.pop(key, None)
+        lineage["composed_prompt_sha256"] = None
+        lineage["composed_prompt_fits"] = None
+
+
+def refused_untrusted_ledger_rewrite(lineage: Mapping[str, Any], reason: str) -> dict[str, Any]:
+    """The fallback lineage of an accepted untrusted-ledger rewrite the pipeline did not send.
+
+    The judge's verdict stays as evidence of what ran; nothing states an acceptance any more.
+    """
+
+    refused = dict(lineage)
+    _clear_acceptance(refused, generation=True)
+    return refused | {
+        "enhanced_prompt_sha256": None,
+        "enhancement_status": "fallback",
+        "reason": reason,
+        UNTRUSTED_LEDGER_KEY: {**refused[UNTRUSTED_LEDGER_KEY], "accepted_by": None},
+    }
 
 
 def _provenance_record(provenance: PromptTemplateProvenance) -> dict[str, str]:
@@ -1561,6 +1597,14 @@ class PromptEnhancer:
                     reason, prompt = error.code, None
                     if error.detail is not None:
                         lineage["reason_detail"] = error.detail
+            if lineage.pop(_JUDGE_CALL_RAISED, False):
+                # An overrun keeps an overrun reason, so the job keeps the timeout cap.
+                lineage["reason_detail"] = reason
+                reason = (
+                    "same_intent_timeout"
+                    if reason in ENHANCEMENT_OVERRUN_REASONS
+                    else SAME_INTENT_CALL_FAILED
+                )
             lineage["reason"] = reason
             if UNTRUSTED_LEDGER_KEY in lineage:
                 lineage[UNTRUSTED_LEDGER_KEY]["accepted_by"] = (
@@ -1570,17 +1614,7 @@ class PromptEnhancer:
                 lineage["enhancement_status"] = "accepted"
                 lineage["enhanced_prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
             else:
-                # A fallback never keeps evidence of an accepted candidate.
-                lineage["verified"] = False
-                lineage.pop("model_text_reading", None)
-                lineage.pop("model_text_writer", None)
-                lineage.pop("model_text_roster", None)
-                if generation is not None:
-                    lineage["added_details"] = []
-                    for key in ("composed_prompt_refusal", "roster_over_budget"):
-                        lineage.pop(key, None)
-                    lineage["composed_prompt_sha256"] = None
-                    lineage["composed_prompt_fits"] = None
+                _clear_acceptance(lineage, generation=generation is not None)
             return EnhancementResult(prompt, dict(lineage))
 
         caller_modes = _GENERATION_CALLER_MODES if generation is not None else {"caller_supplied"}
@@ -2249,6 +2283,9 @@ class PromptEnhancer:
         if lineage["origin"] in {"vlm", "merged_vlm"}:
             if self._model_text_reader is None or model_writer is None:
                 return None, "model_text_reader_unavailable"
+            # The reader's own call share is first checked here, after the rewrite call: the Claude
+            # capacity preview before that call covers the rewrite role only. A spent reader share
+            # therefore costs one rewrite call, and the rewrite is still refused.
             try:
                 with bound_model_text_candidate() as attempt:
                     receipt = await read_model_text_async(
@@ -2388,6 +2425,12 @@ class PromptEnhancer:
                 )
         except TimeoutError:
             return "same_intent_timeout"
+        except Exception:
+            # The route's own handler maps the error to its closed code; the mark tells the result
+            # that the judge failed, not the rewrite. A trusted-ledger record keeps its old reason.
+            if UNTRUSTED_LEDGER_KEY in lineage:
+                lineage[_JUDGE_CALL_RAISED] = True
+            raise
         if getattr(raw, "model_identity", None) != lineage.get("enhancer_model_id"):
             return "same_intent_identity_unverified"
         response_sha256 = hashlib.sha256(raw.content.encode("utf-8")).hexdigest()

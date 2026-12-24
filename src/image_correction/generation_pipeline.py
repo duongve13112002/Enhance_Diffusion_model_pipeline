@@ -354,6 +354,7 @@ from image_correction.prompt_enhancement import (
     ORIGINAL_LEDGER_UNTRUSTED,
     UNTRUSTED_LEDGER_KEY,
     original_ledger_refusal,
+    refused_untrusted_ledger_rewrite,
     untrusted_ledger_record,
     untrusted_ledger_rewrite_accepted,
 )
@@ -397,6 +398,9 @@ CAP_ENHANCEMENT_UNAVAILABLE: Final = "enhancement_unavailable"
 CAP_ENHANCED_ON_UNTRUSTED_LEDGER: Final = "enhanced_on_untrusted_ledger"
 # Protocol-bound: the refusal of a rewrite whose lineage does not match the job's ledger trust.
 _REWRITE_TRUST_UNBOUND: Final = "enhanced_prompt_trust_unbound"
+# Protocol-bound: the prompt stage's cap for references dropped because the prompt with their
+# roster exceeds the token limit; also the refusal of a rewrite that caused it.
+_ROSTER_OVER_BUDGET: Final = "roster_over_budget"
 # Protocol-bound: lineage keys that describe one composed generator prompt. A refused rewrite's
 # own are dropped: the prompt that is sent was composed by the untrusted-ledger path.
 _COMPOSITION_LINEAGE_KEYS: Final = frozenset(
@@ -6122,8 +6126,9 @@ class GenerationPipelineService:
         """The enhancement stage on an untrusted ledger, else exactly the prompt without it.
 
         The enhancer accepts such a rewrite only on the same-intent verdict; anything this method
-        does not recognise as that acceptance is dropped. A refused or overrun attempt keeps its
-        lineage and adds the cap every failed enhancement has.
+        does not recognise as that acceptance is dropped. So is an accepted rewrite that is too long
+        to carry the references the prompt without it still sends. A refused or overrun attempt
+        keeps its lineage and adds the cap every failed enhancement has.
         """
 
         stages = self._stages
@@ -6144,15 +6149,27 @@ class GenerationPipelineService:
             # This stage's own refusal (such as the token check of the prompt it composed) must
             # not fail a job that the path without a rewrite still serves; that path decides.
             failure = error.code
+        rewrite: PromptOutcome | None = None
         if (
             attempt is not None
             and attempt.enhanced_prompt is not None
             and untrusted_ledger_rewrite_accepted(attempt.lineage)
         ):
-            return replace(
+            rewrite = replace(
                 attempt, cap_reasons=(*attempt.cap_reasons, CAP_ENHANCED_ON_UNTRUSTED_LEDGER)
             )
-        plain = await self._untrusted_prompt(run, plan, references, images, context)
+            if _ROSTER_OVER_BUDGET not in rewrite.cap_reasons:
+                return rewrite
+        try:
+            plain = await self._untrusted_prompt(run, plan, references, images, context)
+        except StageFailureError:
+            if rewrite is None:
+                raise
+            # The prompt without the rewrite cannot be sent at all, so the rewrite loses nothing.
+            return rewrite
+        if rewrite is not None and not plain.send_references:
+            # Neither prompt carries the references: the rewrite sends no fewer than today.
+            return rewrite
         refused: dict[str, Any] = {
             "mode": self._settings.enhancement.mode,
             "enhancement_status": "fallback",
@@ -6168,15 +6185,18 @@ class GenerationPipelineService:
                 "stage_overrun": CAP_ENHANCEMENT_TIMEOUT,
                 "stage_deadline_seconds": seconds,
             }
-        elif attempt.enhanced_prompt is not None:
+        elif attempt.enhanced_prompt is not None and rewrite is None:
             refused["reason"] = _REWRITE_TRUST_UNBOUND
         else:
             if CAP_ENHANCEMENT_TIMEOUT in attempt.cap_reasons:
                 cap = CAP_ENHANCEMENT_TIMEOUT
+            lineage = (
+                attempt.lineage
+                if rewrite is None
+                else refused_untrusted_ledger_rewrite(attempt.lineage, _ROSTER_OVER_BUDGET)
+            )
             refused = {
-                key: value
-                for key, value in attempt.lineage.items()
-                if key not in _COMPOSITION_LINEAGE_KEYS
+                key: value for key, value in lineage.items() if key not in _COMPOSITION_LINEAGE_KEYS
             }
         # The enhancer ran, so the plain path's ``skipped`` and ``mode: off`` would be untrue.
         composed = {

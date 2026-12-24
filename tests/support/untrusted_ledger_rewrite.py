@@ -24,7 +24,12 @@ from tests.unit.test_generation_pipeline_runtime import (
     stages,
     tags_plan,
 )
-from tests.unit.test_generation_untrusted_keywords import PHO, judge_replying, untrusted_pipeline
+from tests.unit.test_generation_untrusted_keywords import (
+    PHO,
+    judge_replying,
+    real_ledger_for,
+    untrusted_pipeline,
+)
 from tests.unit.test_prompt_enhancement_modes import Harness, rewrite
 
 REWRITE = "A studio photo of one cat wearing one hat, soft light"
@@ -162,6 +167,7 @@ async def today_witnesses(
         ("enhancer_trusted_ledger_check", tags_plan().ledger, False),
         ("enhancer_untrusted", untrusted_ledger(), True),
         ("enhancer_incomplete", incomplete_ledger(), True),
+        ("enhancer_foreign", real_ledger_for(PHO, PHO), True),
     ):
         script = harness(enhancement=changes, same_intent=CHECK if judged else None)
         if not judged:
