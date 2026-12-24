@@ -1,5 +1,16 @@
 # Implementation Notes
 
+## Restorer start-up priming and caller limits (KNOWPRIME, 1071; R-206, R-261)
+
+CPU tests with doubles only; live runs are `not_run`. Commit `9b067915`; evidence `.tmp/worktrees/knowprime/.tmp/knowprime/RESULT.md` and `knowprimerev2/REVIEW.md`. Contract: [configs](configs/README.md).
+
+- **Decided:** required key `knowledge.concept_pool.restorer_priming_timeout_seconds` (`null` = off, the committed value); a same-profile caller limit not above `pool_seconds` fails to load; committed route-A callers are 105 s against the host's 100 s.
+- **Limit (P3, F3):** closing the backend of an abandoned load has no time limit; while it hangs the GPU lease stays held (fails closed).
+- **Limit (P3, F4):** a failed close of that backend is not repeated; the lease stays held until the allocator proof reads zero.
+- **Limit (P3, R1):** if the pool's own close fails while a caller holds the restorer, that release can raise a raw lifecycle error; the request still ends `restorer_failed`.
+- **Unmeasured:** live VRAM after priming, and whether a primed first request fits 100 s.
+- **Risk:** route-A overlays' `stage_seconds` 600 now holds 4 pool requests and 3 calls with no slack; a null call cap needs 660.
+
 ## Planner quote rule and untrusted model reading (T5C; R-090, R-206, R-261)
 
 CPU tests with doubles only; live runs are `not_run`. Commit `0c839e4b`; evidence `.tmp/worktrees/t5c/.tmp/t5c/RESULT.md` and `t5crev/REVIEW.md`. Contract: [configs](configs/README.md).

@@ -38,5 +38,11 @@ timeout. Task file: `.tmp/kt706/TASK.md` (measurements, scripts, rejected option
   implementation and prompts are unchanged, so no served-evidence digest moves and no
   requalification is needed (vector equality is checked in the task file, M7).
 
+## Same rule for the concept pool's restorer (KNOWPRIME)
+`knowledge.concept_pool.restorer_priming_timeout_seconds` runs one restorer self-test in the knowledge
+listener's start-up ([configs](../../configs/README.md)); committed profiles keep `null`, and nothing
+about it is measured on a GPU.
+
 ## Verification status
-CPU tests (`tests/unit/test_embedding_prime.py`); GPU numbers in the task file (M6, M1-M5, M7).
+CPU tests (`tests/unit/test_embedding_prime.py`; restorer: `tests/unit/test_knowledge_restorer_prime.py`,
+doubles); embedding GPU numbers in the task file (M6, M1-M5, M7).

@@ -76,6 +76,7 @@ from tests.support.profile_identity_history import (
     assert_v1g8_profile_pin,
     pre_672_676_arm_overlay_bytes,
     pre_672_verifier_overlay_bytes,
+    pre_1071_caller_limit_overlay_bytes,
     pre_3644d8c7_bundle_bound_overlay_bytes,
     pre_c13le_concept_repair_overlay_bytes,
     restore_pre_672_candidate_check,
@@ -85,6 +86,7 @@ from tests.support.profile_identity_history import (
     restore_pre_929_930_count_leaves,
     restore_pre_945_second_look,
     restore_pre_1007_declared_kind_keys,
+    restore_pre_1071_caller_limit,
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_aud009_mark_inventory,
     restore_pre_b1fix_capture_leaves,
@@ -927,10 +929,11 @@ def test_the_committed_arm_overlays_and_manifests_are_byte_identical(name: str) 
         # 3644d8c7 (STATUS.md 2026-12-08, PM decision pending user review) raised the auto-bundle
         # client bound 1 MiB -> 8 MiB, the one changed line; reversing it gives the pinned bytes.
         # c13le fix 1 (ruling S9, PM decision pending user review) then deleted the two
-        # concept-selection repair-pin lines; both reversals are exact.
+        # concept-selection repair-pin lines; both reversals are exact. Decision 1071 then raised
+        # the caller limit 90.0 -> 105.0.
         assert actual != PINNED_FILES[name]
         historical = pre_3644d8c7_bundle_bound_overlay_bytes(
-            pre_c13le_concept_repair_overlay_bytes(data)
+            pre_c13le_concept_repair_overlay_bytes(pre_1071_caller_limit_overlay_bytes(data))
         )
         assert hashlib.sha256(historical).hexdigest() == PINNED_FILES[name]
     else:
@@ -1544,6 +1547,9 @@ def restore_pinned_stack_payload(
     # 3644d8c7 raised the auto-bundle client bound 1 MiB -> 8 MiB in the route-a-generation overlay
     # (STATUS.md 2026-12-08, PM decision pending user review); only the stacks that apply it moved.
     restore_pre_3644d8c7_bundle_bound(payload)
+    # Decision 1071 raised the same overlay's caller limit 90.0 -> 105.0; no stack here has a base
+    # profile with a route-A block of its own.
+    restore_pre_1071_caller_limit(payload)
     # c13le fix 1 (ruling S9) deleted the concept-selection ``repair_attempts`` pin (always 0);
     # it is put back in its place, and only the stacks with a route-A block move.
     restore_pre_c13le_concept_repair(payload)

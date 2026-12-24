@@ -67,6 +67,8 @@ def gemini_stack() -> dict[str, Any]:
             "window_key": "475",
             "vlm_stage": None,
             "max_calls_per_job": 3,
+            # 4 pool requests of 105 s plus 4 calls of 60 s: room for the cap-4 and null variants.
+            "stage_seconds": 660,
         }
     )
     return bind_used_roles(raw)

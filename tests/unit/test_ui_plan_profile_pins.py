@@ -15,6 +15,7 @@ from tests.support.profile_identity_history import (
     restore_pre_936_reread_leaves,
     restore_pre_945_second_look,
     restore_pre_1011_planner_backend,
+    restore_pre_1071_caller_limit,
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_b1fix_capture_leaves,
     restore_pre_c13le_concept_repair,
@@ -65,6 +66,10 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
     restore_pre_945_second_look(payload)
     # And the HARNESS-1 limit of missed resource samples (committed 0; value checked).
     restore_pre_harness1_missed_samples(payload)
+    # Decision 1071 raised the route-a-generation caller limit 90.0 -> 105.0; both pins predate it.
+    # Not for the profiles group, whose 8 GB bases carried 105.0 before.
+    if group != "profiles":
+        restore_pre_1071_caller_limit(payload)
     prior, current = PINS[group][name]
     assert _digest(payload) == current
     # ``current`` carries the cqual-fix rate and the decision-936 reader re-read counts, both

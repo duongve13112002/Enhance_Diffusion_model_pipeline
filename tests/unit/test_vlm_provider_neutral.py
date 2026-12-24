@@ -77,6 +77,7 @@ from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.profile_identity_history import (
     pre_672_676_arm_overlay_bytes,
     pre_672_verifier_overlay_bytes,
+    pre_1071_caller_limit_overlay_bytes,
     pre_3644d8c7_bundle_bound_overlay_bytes,
     pre_c13le_concept_repair_overlay_bytes,
     restore_pre_672_candidate_check,
@@ -85,6 +86,7 @@ from tests.support.profile_identity_history import (
     restore_pre_760,
     restore_pre_929_930_count_leaves,
     restore_pre_945_second_look,
+    restore_pre_1071_caller_limit,
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_b1fix_capture_leaves,
     restore_pre_c13le_concept_repair,
@@ -502,8 +504,9 @@ def test_a_pinned_overlay_file_is_byte_identical_to_the_one_the_run_used(name: s
             # 3644d8c7 raised the auto-bundle client bound 1 MiB -> 8 MiB, the one changed line.
             assert hashlib.sha256(data).hexdigest() != PINNED_OVERLAY_SHA256[name]
             # c13le fix 1 (ruling S9) deleted the concept-selection repair pin, two lines.
+            # Decision 1071 raised the caller limit 90.0 -> 105.0.
             data = pre_3644d8c7_bundle_bound_overlay_bytes(
-                pre_c13le_concept_repair_overlay_bytes(data)
+                pre_c13le_concept_repair_overlay_bytes(pre_1071_caller_limit_overlay_bytes(data))
             )
         assert hashlib.sha256(data).hexdigest() == PINNED_OVERLAY_SHA256[name]
 
@@ -1018,6 +1021,8 @@ def historical_composition_payload(key: str, settings: RuntimeSettings) -> dict[
     if generation_override:
         # 3644d8c7 raised the route-a-generation auto-bundle client bound 1 MiB -> 8 MiB.
         restore_pre_3644d8c7_bundle_bound(payload)
+        # Decision 1071 raised the same overlay's caller limit 90.0 -> 105.0.
+        restore_pre_1071_caller_limit(payload)
     # c13le fix 1 (ruling S9) deleted the concept-selection ``repair_attempts`` pin (always 0);
     # a composition without route A has no selection block and is unchanged.
     restore_pre_c13le_concept_repair(payload)

@@ -287,15 +287,15 @@ def test_a_null_job_cap_is_unlimited_and_the_stage_deadline_holds_one_call_per_k
     # In the runtime profile an unlimited stage cap needs an unlimited job budget (null fits only
     # under null) and a stage deadline for ``max_keywords`` one-call keywords.
     raw = edited("generation_pipeline.retrieval.concept_selection.max_calls_per_job", None)
+    # 4 keywords: 4 pool requests of 105 s plus 4 one-call keywords of 60 s is 660 s.
+    raw = edited("generation_pipeline.retrieval.concept_selection.stage_seconds", 660, raw)
     with pytest.raises(ValidationError, match="cannot hold the merged call"):
         RuntimeSettings.model_validate(raw)
     raw = edited("claude.escalation.budget.max_calls_per_job", None, raw)
     raw = edited("claude.escalation.budget.max_calls_per_day", None, raw)
     raw = edited("claude.escalation.budget.max_calls_per_key_per_day", None, raw)
-    # 4 keywords: 4 pool requests of 90 s plus 4 one-call keywords of 60 s is 600 s.
-    raw = edited("generation_pipeline.retrieval.concept_selection.stage_seconds", 600, raw)
     assert RuntimeSettings.model_validate(raw).generation_pipeline is not None
-    short = edited("generation_pipeline.retrieval.concept_selection.stage_seconds", 599, raw)
+    short = edited("generation_pipeline.retrieval.concept_selection.stage_seconds", 659, raw)
     with pytest.raises(ValidationError, match="stage_seconds"):
         RuntimeSettings.model_validate(short)
 
@@ -427,12 +427,12 @@ def test_the_main_overlay_keeps_run_439s_behaviour() -> None:
 @pytest.mark.parametrize(
     ("concurrency", "stage_seconds", "valid"),
     [
-        pytest.param(1, 540, True, id="sequential-exact"),
-        pytest.param(1, 539, False, id="sequential-short"),
-        pytest.param(2, 360, True, id="two-rounds-of-two"),
-        pytest.param(2, 359, False, id="two-rounds-short"),
-        pytest.param(4, 270, True, id="one-round"),
-        pytest.param(4, 269, False, id="one-round-short"),
+        pytest.param(1, 600, True, id="sequential-exact"),
+        pytest.param(1, 599, False, id="sequential-short"),
+        pytest.param(2, 390, True, id="two-rounds-of-two"),
+        pytest.param(2, 389, False, id="two-rounds-short"),
+        pytest.param(4, 285, True, id="one-round"),
+        pytest.param(4, 284, False, id="one-round-short"),
     ],
 )
 def test_the_stage_deadline_holds_the_pool_rounds_of_the_profile_concurrency(

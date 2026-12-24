@@ -1490,6 +1490,31 @@ def pre_c13le_concept_repair_overlay_bytes(data: bytes) -> bytes:
     return _with_concept_repair(data, CONCEPT_REPAIR_OVERLAY_COMMENT + CONCEPT_REPAIR_LINE)
 
 
+# Decision 1071: the route-a-generation overlay's caller limit and the worst-case sum in its header.
+POOL_TIMEOUT_1071_CHANGES = (
+    (b"      pool_timeout_seconds: 105.0\n", b"      pool_timeout_seconds: 90.0\n"),
+    (b"(4 * 105 + 3 * 60 = 600 <= 600)", b"(4 * 90 + 3 * 60 = 540 <= 600)"),
+)
+
+
+def pre_1071_caller_limit_overlay_bytes(data: bytes) -> bytes:
+    """Reverse decision 1071's two edits of route-a-generation; each must occur exactly once."""
+    for current, historical in POOL_TIMEOUT_1071_CHANGES:
+        data = _replace_overlay_bytes(data, current, historical)
+    return data
+
+
+def restore_pre_1071_caller_limit(payload: dict[str, Any]) -> dict[str, Any]:
+    """Put the caller limit 90.0 back; only for a payload that applies route-a-generation.
+
+    The 8 GB base profiles have carried 105.0 since retfix, so never apply this to them.
+    """
+    for selection in _route_a_selections(payload):
+        if selection.get("pool_timeout_seconds") == 105.0:
+            selection["pool_timeout_seconds"] = 90.0
+    return payload
+
+
 POOL_TIMEOUT_65_LINE = b"      pool_timeout_seconds: 65.0\n"
 POOL_TIMEOUT_105_BLOCK = (
     b"      # Above the knowledge service's concept_pool.pool_seconds (100.0 in the 8 GB overlays),"

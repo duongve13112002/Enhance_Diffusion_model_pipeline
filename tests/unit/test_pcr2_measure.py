@@ -116,7 +116,7 @@ RUN_439_BLOCK = {
     "max_reason_characters": 200,
     "max_pool_candidates": 32,
     "call_timeout_seconds": 60.0,
-    "pool_timeout_seconds": 90.0,
+    "pool_timeout_seconds": 105.0,  # decision 1071; run 439 itself used 90.0
     "stage_seconds": 600,
     "max_pool_response_bytes": 1048576,
     "order_policy": "planner_order",
