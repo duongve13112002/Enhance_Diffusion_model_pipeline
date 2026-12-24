@@ -73,6 +73,7 @@ def _call_kwargs() -> dict[str, Any]:
         "original": "a red cup on a table",
         "supplied": None,
         "ledger": None,
+        "ledger_untrusted": False,
         "budget": None,
         "generator_identity": {},
         "generator_limit": 512,

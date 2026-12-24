@@ -49,6 +49,7 @@ async def call(instance, candidate, *, client=None, structured=False, writer=WRI
         original=original,
         supplied=candidate,
         ledger=tags_ledger(original),
+        ledger_untrusted=False,
         budget=budget,
         generator_identity=budget.identity,
         generator_limit=budget.limit,

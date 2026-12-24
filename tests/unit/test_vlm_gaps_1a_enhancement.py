@@ -874,6 +874,7 @@ async def test_gemini_enhancement_with_references_on_a_text_only_window_is_the_p
         mode="vlm",
         verify_caller_supplied=False,
         ledger_check="strict",
+        untrusted_ledger="skip",
         prompt_ids={
             family: sorted(ids)[0] for family, ids in GENERATION_ENHANCER_PROMPT_IDS.items()
         },

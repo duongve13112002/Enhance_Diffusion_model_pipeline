@@ -197,6 +197,7 @@ from image_correction.generation_planning import (
     generation_prompt_envelope,
     is_trusted_generation_ledger,
 )
+from image_correction.generation_prompt_composition import ROSTER_LINEAGE_KEY
 from image_correction.generation_reference_send import (
     CAP_REFERENCE_SEND_DROPPED,
     ReferenceSendBindingError,
@@ -349,6 +350,13 @@ from image_correction.planning_dispatch import (
     INPUT_ENHANCED_PROMPT,
     PLANNER_STOP_UNUSABLE_REPLY,
 )
+from image_correction.prompt_enhancement import (
+    ORIGINAL_LEDGER_UNTRUSTED,
+    UNTRUSTED_LEDGER_KEY,
+    original_ledger_refusal,
+    untrusted_ledger_record,
+    untrusted_ledger_rewrite_accepted,
+)
 from image_correction.prompts import PromptRole
 from image_correction.reference_dispatch import (
     GENERATION_DISPATCH,
@@ -384,6 +392,16 @@ CAP_REFERENCE_NOT_ASSIGNABLE: Final = "reference_not_assignable"
 CAP_REFERENCES_NOT_VERIFIED: Final = "references_not_verified"
 CAP_ENHANCEMENT_TIMEOUT: Final = "enhancement_timeout"
 CAP_ENHANCEMENT_UNAVAILABLE: Final = "enhancement_unavailable"
+# Decision 1071: the generator got a rewrite of a prompt whose ledger is untrusted, accepted by
+# the same-intent verdict alone. It stands beside ``ledger_untrusted`` and nothing lifts it.
+CAP_ENHANCED_ON_UNTRUSTED_LEDGER: Final = "enhanced_on_untrusted_ledger"
+# Protocol-bound: the refusal of a rewrite whose lineage does not match the job's ledger trust.
+_REWRITE_TRUST_UNBOUND: Final = "enhanced_prompt_trust_unbound"
+# Protocol-bound: lineage keys that describe one composed generator prompt. A refused rewrite's
+# own are dropped: the prompt that is sent was composed by the untrusted-ledger path.
+_COMPOSITION_LINEAGE_KEYS: Final = frozenset(
+    {ROSTER_LINEAGE_KEY, "roster_refusal", "prompt_budget", "glossary"}
+)
 # Protocol-bound reasons for planner-less, permanently unverified generation.
 PLANNER_UNAVAILABLE: Final = "planner_unavailable"
 PLANNER_PAYLOAD_REJECTED: Final = "planner_payload_rejected"
@@ -4723,6 +4741,8 @@ class GenerationPipelineService:
                 run, plan, trusted, references, send_images, context
             )
         if prompt.enhanced_prompt is not None:
+            if not self._rewrite_matches_trust(prompt, trusted):
+                raise StageReviewError(_REWRITE_TRUST_UNBOUND)
             validate_reading = getattr(self._stages, "validate_prompt_reading", None)
             if not callable(validate_reading) or not await validate_reading(
                 context, plan, prompt, references
@@ -5999,11 +6019,10 @@ class GenerationPipelineService:
         images: Mapping[str, bytes],
         context: StageContext,
     ) -> PromptOutcome:
-        """The enhancement stage (with its overrun fallback) or the plain untrusted prompt."""
+        """The enhancement stage (with its overrun fallback) or the untrusted-ledger prompt."""
 
         stages = self._stages
         deadlines = self._settings.deadlines
-        submission = run.submission
         prompt: PromptOutcome
         if trusted:
             try:
@@ -6037,28 +6056,161 @@ class GenerationPipelineService:
                         "stage_deadline_seconds": deadlines.enhancement_seconds,
                     },
                 )
-        elif references and _retrieved_untrusted(run, plan):
+        elif self._may_rewrite_untrusted(run, plan):
+            prompt = await self._rewrite_untrusted(run, plan, references, images, context)
+        else:
+            prompt = await self._untrusted_prompt(run, plan, references, images, context)
+        return prompt
+
+    async def _untrusted_prompt(
+        self,
+        run: _Run,
+        plan: PlanOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+        context: StageContext,
+    ) -> PromptOutcome:
+        """The prompt of an untrusted ledger without a rewrite: the original text."""
+
+        stages = self._stages
+        if references and _retrieved_untrusted(run, plan):
             # Decision 531: an untrusted ledger skips the enhancer but still sends the approved
             # references it retrieved, with the code-owned roster and the same budget check. No
             # enhancement ran, so no enhancement cap is added.
-            prompt = await self._stage(
+            return await self._stage(
                 run,
                 "untrusted_roster",
-                deadlines.enhancement_seconds,
+                self._settings.deadlines.enhancement_seconds,
                 lambda: stages.untrusted_prompt(context, plan, references, images),
                 heavy=False,
             )
-        else:
-            # An untrusted ledger skips the enhancer and the roster (plain text generation).
-            prompt = PromptOutcome(
-                generator_prompt=submission.prompt,
-                enhanced_prompt=None,
-                send_references=False,
-                cap_reasons=(),
-                enhancer_saw=(),
-                lineage={"skipped": "ledger_untrusted"},
+        # An untrusted ledger skips the enhancer and the roster (plain text generation).
+        return PromptOutcome(
+            generator_prompt=run.submission.prompt,
+            enhanced_prompt=None,
+            send_references=False,
+            cap_reasons=(),
+            enhancer_saw=(),
+            lineage={"skipped": "ledger_untrusted"},
+        )
+
+    def _may_rewrite_untrusted(self, run: _Run, plan: PlanOutcome) -> bool:
+        """Whether the enhancer may run although the ledger is untrusted (decision 1071).
+
+        An allowlist: the profile's own state, the enhancer role as the writer (no caller prompt,
+        no merged call) and a valid ledger of this prompt whose only defect is its trust.
+        """
+
+        enhancement = self._settings.enhancement
+        return (
+            enhancement.untrusted_ledger == "same_intent_check"
+            and enhancement.mode in {"vlm", "caller_or_vlm"}
+            and run.submission.enhanced_prompt is None
+            and plan.merged is None
+            and original_ledger_refusal(run.submission.prompt, plan.ledger)
+            == ORIGINAL_LEDGER_UNTRUSTED
+        )
+
+    async def _rewrite_untrusted(
+        self,
+        run: _Run,
+        plan: PlanOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+        context: StageContext,
+    ) -> PromptOutcome:
+        """The enhancement stage on an untrusted ledger, else exactly the prompt without it.
+
+        The enhancer accepts such a rewrite only on the same-intent verdict; anything this method
+        does not recognise as that acceptance is dropped. A refused or overrun attempt keeps its
+        lineage and adds the cap every failed enhancement has.
+        """
+
+        stages = self._stages
+        seconds = self._settings.deadlines.enhancement_seconds
+        attempt: PromptOutcome | None = None
+        failure: str | None = None
+        try:
+            attempt = await self._stage(
+                run,
+                "enhancement",
+                seconds,
+                lambda: stages.prepare_prompt(context, plan, references, images),
+                heavy=True,
             )
-        return prompt
+        except _StageOverrunError:
+            pass
+        except StageFailureError as error:
+            # This stage's own refusal (such as the token check of the prompt it composed) must
+            # not fail a job that the path without a rewrite still serves; that path decides.
+            failure = error.code
+        if (
+            attempt is not None
+            and attempt.enhanced_prompt is not None
+            and untrusted_ledger_rewrite_accepted(attempt.lineage)
+        ):
+            return replace(
+                attempt, cap_reasons=(*attempt.cap_reasons, CAP_ENHANCED_ON_UNTRUSTED_LEDGER)
+            )
+        plain = await self._untrusted_prompt(run, plan, references, images, context)
+        refused: dict[str, Any] = {
+            "mode": self._settings.enhancement.mode,
+            "enhancement_status": "fallback",
+            UNTRUSTED_LEDGER_KEY: untrusted_ledger_record(plan.ledger),
+        }
+        cap = CAP_ENHANCEMENT_UNAVAILABLE
+        if failure is not None:
+            refused["reason"] = failure
+        elif attempt is None:
+            cap = CAP_ENHANCEMENT_TIMEOUT
+            refused |= {
+                "reason": "timeout",
+                "stage_overrun": CAP_ENHANCEMENT_TIMEOUT,
+                "stage_deadline_seconds": seconds,
+            }
+        elif attempt.enhanced_prompt is not None:
+            refused["reason"] = _REWRITE_TRUST_UNBOUND
+        else:
+            if CAP_ENHANCEMENT_TIMEOUT in attempt.cap_reasons:
+                cap = CAP_ENHANCEMENT_TIMEOUT
+            refused = {
+                key: value
+                for key, value in attempt.lineage.items()
+                if key not in _COMPOSITION_LINEAGE_KEYS
+            }
+        # The enhancer ran, so the plain path's ``skipped`` and ``mode: off`` would be untrue.
+        composed = {
+            key: value for key, value in plain.lineage.items() if key not in {"mode", "skipped"}
+        }
+        return replace(
+            plain,
+            cap_reasons=(*plain.cap_reasons, cap),
+            # A cut-off enhancer may have seen any reference: over-recording is the safe error.
+            enhancer_saw=(
+                tuple(record.roster_index for record in references)
+                if attempt is None
+                else attempt.enhancer_saw
+            ),
+            lineage={**refused, **composed, "path": "untrusted_ledger_fallback"},
+        )
+
+    def _rewrite_matches_trust(self, prompt: PromptOutcome, trusted: bool) -> bool:
+        """Whether an enhanced prompt, fresh or resumed, was accepted for this ledger's trust.
+
+        A trusted job never uses a rewrite made without a ledger check, and an untrusted one only
+        a rewrite that says so, under a profile that admits it, with its cap (decision 1071).
+        """
+
+        if trusted:
+            return (
+                UNTRUSTED_LEDGER_KEY not in prompt.lineage
+                and CAP_ENHANCED_ON_UNTRUSTED_LEDGER not in prompt.cap_reasons
+            )
+        return (
+            self._settings.enhancement.untrusted_ledger == "same_intent_check"
+            and untrusted_ledger_rewrite_accepted(prompt.lineage)
+            and CAP_ENHANCED_ON_UNTRUSTED_LEDGER in prompt.cap_reasons
+        )
 
     async def _retrieve_with_route_a(
         self, run: _Run, plan: PlanOutcome, reference_limit: int, context: StageContext
@@ -9058,6 +9210,7 @@ def _generation_view(record: Mapping[str, Any]) -> dict[str, Any] | None:
 
 __all__ = [
     "CAP_DEADLINE",
+    "CAP_ENHANCED_ON_UNTRUSTED_LEDGER",
     "CAP_ENHANCEMENT_TIMEOUT",
     "CAP_ENHANCEMENT_UNAVAILABLE",
     "CAP_N_INCOMPLETE",

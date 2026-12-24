@@ -1371,6 +1371,16 @@ def pre_787_base_profile_bytes(data: bytes) -> bytes:
     )
 
 
+def pre_1071_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse decision 1071's one added line: ``enhancement.untrusted_ledger``, at ``skip``."""
+    return _replace_overlay_bytes(
+        data,
+        b"    untrusted_ledger: skip  # skip | same_intent_check (decision 1071: rewrite on an "
+        b"untrusted ledger, used only on the vlm.enhancement.same_intent verdict)\n",
+        b"",
+    )
+
+
 def pre_harness1_base_profile_bytes(data: bytes) -> bytes:
     """Reverse HARNESS-1's one added line: ``qualification.max_consecutive_missed_samples``."""
     return _replace_overlay_bytes(data, b"  max_consecutive_missed_samples: 0\n", b"")

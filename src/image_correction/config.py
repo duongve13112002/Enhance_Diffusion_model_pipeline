@@ -10973,6 +10973,11 @@ class GenerationEnhancementSettings(FrozenConfigModel):
     # Verify a caller prompt with one ledger call (needs a mode that admits one).
     verify_caller_supplied: StrictBool
     ledger_check: Literal["strict", "additive"]
+    # Decision 1071: what a well-formed ledger of this prompt that is not trusted means for the
+    # rewrite. ``skip``: the enhancer is not called. ``same_intent_check``: it is called, and its
+    # rewrite is used only on the ``same`` verdict of ``vlm.enhancement.same_intent``, which reads
+    # the original and the rewrite and no ledger; the job stays capped.
+    untrusted_ledger: Literal["skip", "same_intent_check"]
     # One approved template ID per generator family (``GENERATION_ENHANCER_PROMPT_IDS``).
     prompt_ids: dict[str, StrictStr]
     # How many allocated references the enhancer role sees; 0 shows it none. The upper
@@ -11019,6 +11024,14 @@ class GenerationEnhancementSettings(FrozenConfigModel):
             raise ValueError(
                 "generation enhancement verify_caller_supplied needs a mode that admits a "
                 "caller prompt"
+            )
+        if self.untrusted_ledger == "same_intent_check" and self.mode not in {
+            "vlm",
+            "caller_or_vlm",
+        }:
+            # Refused rather than silently ignored: no other mode writes a rewrite to check.
+            raise ValueError(
+                "generation enhancement untrusted_ledger same_intent_check needs a rewrite mode"
             )
         if self.reference_text_check != (self.reference_text_min_span_bytes is not None):
             raise ValueError(
@@ -16037,6 +16050,14 @@ class RuntimeSettings(FrozenConfigModel):
                 "generation_pipeline.enhancement.reference_text_check needs "
                 "text_verification readers"
             )
+        if enhancement.untrusted_ledger == "same_intent_check" and (
+            self.vlm is None or not self.vlm.enhancement.same_intent.enabled
+        ):
+            # Decision 1071: the verdict is the only check such a rewrite has.
+            raise ValueError(
+                "generation_pipeline.enhancement.untrusted_ledger same_intent_check needs "
+                "vlm.enhancement.same_intent enabled"
+            )
         if enhancement.mode == "off":
             return
         selection = self.vlm
@@ -17710,6 +17731,9 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
         if leak_check.mode == "off" and leak_check.watermark_check == "off":
             # An inert off/off candidate leak check preserves pre-C3 identity digests.
             payload["generation_pipeline"]["acceptance"].pop("candidate_leak_check", None)
+        if settings.generation_pipeline.enhancement.untrusted_ledger == "skip":
+            # Decision 1071: ``skip`` is the behaviour before the key existed, so no digest moves.
+            payload["generation_pipeline"]["enhancement"].pop("untrusted_ledger", None)
     # T-LANG-MODEL-FIRST: ``language_fields.mode: off`` is the wire-v7 protocol and prompt V22 byte
     # for byte, so its inert block is omitted and every pre-existing identity digest stays put;
     # ``required`` is part of the identity (a different prompt, schema and authority list).

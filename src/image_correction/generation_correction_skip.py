@@ -62,6 +62,7 @@ CORRECTION_UNLIFTABLE_CAPS: Final = frozenset(
         "ledger_untrusted",
         "enhancement_timeout",
         "enhancement_unavailable",
+        "enhanced_on_untrusted_ledger",
         "roster_over_budget",
         "identity_unreferenced",
         "variant_ambiguous",

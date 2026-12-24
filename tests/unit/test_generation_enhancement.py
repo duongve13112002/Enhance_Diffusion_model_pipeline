@@ -124,6 +124,7 @@ def generation_settings(**updates: Any) -> GenerationEnhancementSettings:
         "mode": "vlm",
         "verify_caller_supplied": False,
         "ledger_check": "additive",
+        "untrusted_ledger": "skip",
         "prompt_ids": dict(IDS),
         "max_reference_images": 2,
         "reference_text_check": False,

@@ -25,6 +25,13 @@ detail). The scope rule: when the original has any NEGATIVE or COUNT requirement
 ENTITY may be added, and an added ATTRIBUTE, RELATION or EVENT may bind only to entities
 that no original NEGATIVE binds. Anything else falls back to the plain prompt. Without
 these settings every behaviour above is unchanged.
+
+Untrusted ledger (decision 1071). ``enhancement.untrusted_ledger: same_intent_check`` lets the
+role rewrite a prompt whose ledger is valid and of this prompt but not trusted. Fail-closed
+invariant: such a rewrite is accepted only on the bound ``same`` verdict of the same-intent
+judge, which reads the original and the rewrite and no ledger. No ledger check can run, so the
+lineage records them as not applicable and ``verified`` stays false. An invalid ledger, one of
+another prompt or none at all stays refused, as does every caller-supplied or merged candidate.
 """
 
 from __future__ import annotations
@@ -143,6 +150,17 @@ SAME_INTENT_STAGE = "prompt_enhancement_same_intent"
 LEDGER_STAGE = "prompt_enhancement_ledger"
 # The closed refusal a local candidate ledger that is incomplete or untrusted ends with.
 LEDGER_UNTRUSTED: Final = "candidate_ledger_untrusted"
+# The one ledger refusal ``enhancement.untrusted_ledger`` may lift: valid, of this prompt, but
+# not trusted.
+ORIGINAL_LEDGER_UNTRUSTED: Final = "original_ledger_untrusted"
+# Protocol-bound (decision 1071): the lineage row of a rewrite made on an untrusted ledger, the
+# reason it is accepted with (its own, so no reader takes it for a ledger-checked rewrite), the
+# check that accepted it, and the mark of a check that needs a trusted ledger and did not run.
+UNTRUSTED_LEDGER_KEY: Final = "untrusted_ledger"
+UNTRUSTED_LEDGER_REWRITE_ACCEPTED: Final = "same_intent_verified_untrusted_ledger"
+UNTRUSTED_LEDGER_REWRITE_UNCHANGED: Final = "untrusted_ledger_rewrite_unchanged"
+_ACCEPTED_BY_SAME_INTENT: Final = "same_intent"
+_CHECK_NOT_APPLICABLE: Final = "not_applicable"
 # Protocol-bound closed reason (decision 760): a rewrite carries text read in a kept reference.
 REFERENCE_TEXT_COPIED: Final = "reference_text_copied"
 # The redacted client failure codes that may enter lineage are the one closed export of the client
@@ -311,8 +329,43 @@ def original_ledger_refusal(original: str, ledger: RequirementLedger) -> str | N
         checked.status != LedgerStatus.COMPLETE
         or checked.coverage_verdict != CoverageVerdict.TRUSTED
     ):
-        return "original_ledger_untrusted"
+        return ORIGINAL_LEDGER_UNTRUSTED
     return None
+
+
+def untrusted_ledger_record(ledger: RequirementLedger) -> dict[str, Any]:
+    """The lineage row of a rewrite attempt on an untrusted ledger; nothing is accepted yet."""
+
+    return {
+        "status": ledger.status.value,
+        "coverage_verdict": ledger.coverage_verdict.value,
+        "ledger_comparison": _CHECK_NOT_APPLICABLE,
+        "candidate_ledger": _CHECK_NOT_APPLICABLE,
+        "accepted_by": None,
+    }
+
+
+def untrusted_ledger_rewrite_accepted(lineage: Mapping[str, Any]) -> bool:
+    """Whether a lineage states exactly an untrusted-ledger rewrite the judge accepted.
+
+    The statement alone: ``verify_model_text_reading`` recomputes the verdict it rests on.
+    """
+
+    row = lineage.get(UNTRUSTED_LEDGER_KEY)
+    verdict = lineage.get("same_intent")
+    return (
+        lineage.get("reason") == UNTRUSTED_LEDGER_REWRITE_ACCEPTED
+        and lineage.get("origin") == "vlm"
+        and lineage.get("verified") is False
+        and lineage.get("ledger_check") == _CHECK_NOT_APPLICABLE
+        and lineage.get("candidate_ledger_sha256") is None
+        and isinstance(row, Mapping)
+        and row.get("ledger_comparison") == _CHECK_NOT_APPLICABLE
+        and row.get("candidate_ledger") == _CHECK_NOT_APPLICABLE
+        and row.get("accepted_by") == _ACCEPTED_BY_SAME_INTENT
+        and isinstance(verdict, Mapping)
+        and verdict.get("verdict") == "same"
+    )
 
 
 def _provenance_record(provenance: PromptTemplateProvenance) -> dict[str, str]:
@@ -1030,6 +1083,13 @@ class PromptEnhancer:
             return self._generation.verify_caller_supplied
         return self.settings.verify_caller_supplied
 
+    @property
+    def _untrusted_ledger_check(self) -> bool:
+        """Whether the profile lets the role rewrite on an untrusted ledger (decision 1071)."""
+
+        generation = self._generation
+        return generation is not None and generation.untrusted_ledger == "same_intent_check"
+
     @classmethod
     def from_resolved(
         cls,
@@ -1311,6 +1371,18 @@ class PromptEnhancer:
         configured = self._model_text_reader
         if configured is None:
             return False
+        if (
+            UNTRUSTED_LEDGER_KEY in lineage
+            or lineage.get("reason") == UNTRUSTED_LEDGER_REWRITE_ACCEPTED
+        ) and not (
+            untrusted_ledger_rewrite_accepted(lineage)
+            and self._same_intent_prompt is not None
+            and self._untrusted_ledger_check
+            and original not in (None, candidate)
+        ):
+            # Decision 1071: this verdict is the rewrite's only check, so it must be recomputable
+            # (below) under a profile that still admits it.
+            return False
         try:
             claimed = lineage["model_text_writer"]
             writer = ReaderIdentity(claimed["provider_id"], claimed["model_id"])
@@ -1490,6 +1562,10 @@ class PromptEnhancer:
                     if error.detail is not None:
                         lineage["reason_detail"] = error.detail
             lineage["reason"] = reason
+            if UNTRUSTED_LEDGER_KEY in lineage:
+                lineage[UNTRUSTED_LEDGER_KEY]["accepted_by"] = (
+                    None if prompt is None else _ACCEPTED_BY_SAME_INTENT
+                )
             if prompt is not None:
                 lineage["enhancement_status"] = "accepted"
                 lineage["enhanced_prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
@@ -1563,8 +1639,19 @@ class PromptEnhancer:
         if ledger is None:
             return result("original_ledger_unavailable")
         refusal = original_ledger_refusal(original, ledger)
-        if refusal is not None:
+        ledger_untrusted = (
+            refusal == ORIGINAL_LEDGER_UNTRUSTED
+            and self._untrusted_ledger_check
+            and lineage["origin"] == "vlm"
+        )
+        if refusal is not None and not ledger_untrusted:
             return result(refusal)
+        if ledger_untrusted:
+            lineage["ledger_check"] = _CHECK_NOT_APPLICABLE
+            lineage[UNTRUSTED_LEDGER_KEY] = untrusted_ledger_record(ledger)
+            if self._same_intent_prompt is None:
+                # The loader refuses this profile; a hand-built enhancer spends no rewrite call.
+                return result("same_intent_unavailable")
         if budget is None:
             return result("generator_token_budget_unavailable")
         if budget.identity != generator_identity or budget.limit != generator_limit:
@@ -1655,6 +1742,7 @@ class PromptEnhancer:
             "original": original,
             "supplied": supplied,
             "ledger": ledger,
+            "ledger_untrusted": ledger_untrusted,
             "budget": budget,
             "generator_identity": generator_identity,
             "generator_limit": generator_limit,
@@ -2032,6 +2120,7 @@ class PromptEnhancer:
         original: str,
         supplied: str | None,
         ledger: RequirementLedger,
+        ledger_untrusted: bool,
         budget: GeneratorPromptBudget,
         generator_identity: dict[str, str],
         generator_limit: int,
@@ -2193,6 +2282,9 @@ class PromptEnhancer:
         refusal = self._budget_refusal(budget, candidate, generator_identity, generator_limit)
         if refusal is not None:
             return None, refusal
+        if ledger_untrusted and candidate == original:
+            # Nothing was rewritten and no judge ran, so there is no rewrite to accept.
+            return None, UNTRUSTED_LEDGER_REWRITE_UNCHANGED
         if candidate == original:
             self._record_composition(
                 lineage, compose, candidate, budget, generator_identity, generator_limit
@@ -2212,8 +2304,9 @@ class PromptEnhancer:
             )
             if text_refusal is not None:
                 return None, text_refusal
-        if lineage["origin"] == "vlm" and (
-            self.settings.same_intent.enabled or self._claude_primary is not None
+        if ledger_untrusted or (
+            lineage["origin"] == "vlm"
+            and (self.settings.same_intent.enabled or self._claude_primary is not None)
         ):
             reason = await self._check_same_intent(
                 client, original, candidate, request_id, work_deadline, lineage
@@ -2223,6 +2316,8 @@ class PromptEnhancer:
             self._record_composition(
                 lineage, compose, candidate, budget, generator_identity, generator_limit
             )
+            if ledger_untrusted:
+                return candidate, UNTRUSTED_LEDGER_REWRITE_ACCEPTED
             lineage["verified"] = True
             return candidate, "same_intent_verified"
         extracted, reason = await self._candidate_ledger(

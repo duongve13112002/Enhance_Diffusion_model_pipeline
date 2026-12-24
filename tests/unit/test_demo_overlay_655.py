@@ -45,6 +45,7 @@ from tests.support.profile_identity_history import (
     pre_1011_base_profile_bytes,
     pre_1048_base_profile_bytes,
     pre_1064_base_profile_bytes,
+    pre_1071_base_profile_bytes,
     pre_aud009_base_profile_bytes,
     pre_b1fix_base_profile_bytes,
     pre_b1reader_base_profile_bytes,
@@ -131,6 +132,9 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
     # the comment and ``max_fresh_attempts_after_unusable_reply: 0`` line pair to the Claude
     # ``planner_primary`` block, the newest (an independent line pair: its position in the chain
     # does not matter).
+    # Decision 1071 added the ``enhancement.untrusted_ledger: skip`` line, the newest change: an
+    # older reversal matches the line before it together with the line after it.
+    committed = pre_1071_base_profile_bytes(path.read_bytes())
     data = pre_c13le_concept_repair_profile_bytes(
         pre_retfix_base_profile_bytes(
             pre_aud009_base_profile_bytes(
@@ -145,7 +149,7 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
                                         # 1011 (T3), then 1048 (T1) with 1065/1066, and 1064.
                                         pre_1011_base_profile_bytes(
                                             pre_1048_base_profile_bytes(
-                                                pre_1064_base_profile_bytes(path.read_bytes())
+                                                pre_1064_base_profile_bytes(committed)
                                             )
                                         )
                                     )

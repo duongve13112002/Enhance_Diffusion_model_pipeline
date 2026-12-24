@@ -1529,6 +1529,8 @@ def restore_pinned_stack_payload(
     # Reffix required both declarations. These historical stacks retained legacy authority.
     assert payload["correction"]["references"].pop("catalogue") is None
     assert payload["generation_pipeline"]["retrieval"].pop("catalogue_required") is False
+    # Decision 1071 added this required leaf, committed at the behaviour of before it.
+    assert payload["generation_pipeline"]["enhancement"].pop("untrusted_ledger") == "skip"
     # Decision 787 added this disabled leaf to these historical stacks.
     enhancement = payload["vlm"]["enhancement"]
     assert enhancement.pop("same_intent") == {
