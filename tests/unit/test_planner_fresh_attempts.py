@@ -63,6 +63,7 @@ from tests.unit.test_requirement_planner import ScriptedProvider, invocation
 
 SKIP_CODE = "planner_repair_skipped_undeclared_negative"
 KEY = "max_fresh_attempts_after_unusable_reply"
+SAFETY_KEY = "max_fresh_attempts_after_safety_block"
 
 
 def skipped_reply() -> dict[str, Any]:
@@ -98,16 +99,19 @@ class LabelledClaudeDouble(ScriptedProvider):
 
 
 def service(
-    provider: Any, *, fresh: int, repair: int = 1, max_attempts: int | None = None
+    provider: Any, *, fresh: int, repair: int = 1, safety: int = 0, max_attempts: int | None = None
 ) -> RequirementPlannerService:
+    """``fresh`` follows an unusable reply, ``safety`` a safety-blocked call (decision 1083)."""
+
     return make_requirement_planner_service(
         primary=provider,
         wire_revision="v16",
         include_source_image=False,
         local_attempts=1,
-        max_attempts=max_attempts if max_attempts is not None else 1 + repair + fresh,
+        max_attempts=max_attempts if max_attempts is not None else 1 + repair + fresh + safety,
         primary_repair_attempts=repair,
         primary_fresh_attempts=fresh,
+        primary_safety_reask_attempts=safety,
         language_fields_mode="required",
         language_fields_max_quote_characters=64,
     )
@@ -353,8 +357,14 @@ def cases() -> dict[str, Case]:
 
 
 async def run_case(
-    case: Case, *after: dict[str, Any] | str | PlannerProviderError, fresh: int
+    case: Case,
+    *after: dict[str, Any] | str | PlannerProviderError,
+    fresh: int,
+    safety: int = 0,
+    input_image: bool = True,
 ) -> tuple[Any, LabelledClaudeDouble]:
+    """``input_image`` false is a text-to-image job; every edit and correction has one."""
+
     script = [text(item) if isinstance(item, dict) else item for item in (*case.before, *after)]
     provider = LabelledClaudeDouble(script)
     planner = make_requirement_planner_service(
@@ -362,15 +372,21 @@ async def run_case(
         wire_revision=case.wire,
         include_source_image=False,
         local_attempts=1,
-        max_attempts=1 + case.repair + fresh,
+        max_attempts=1 + case.repair + fresh + safety,
         primary_repair_attempts=case.repair,
         primary_fresh_attempts=fresh,
+        primary_safety_reask_attempts=safety,
         language_fields_mode="required" if case.wire == "v16" else "off",
         language_fields_max_quote_characters=64 if case.wire == "v16" else None,
     )
+    planned = invocation(raw=case.prompt, allow_cloud=True)
     result = await planner.plan(
-        invocation(raw=case.prompt, allow_cloud=True).model_copy(
-            update={"edit_instruction": case.edit, "enhanced_prompt": None}
+        planned.model_copy(
+            update={
+                "edit_instruction": case.edit,
+                "enhanced_prompt": None,
+                "source_image": planned.source_image if input_image else None,
+            }
         )
     )
     return result, provider
@@ -692,9 +708,9 @@ def haiku_profile() -> dict[str, Any]:
     return document
 
 
-def load_with(fresh: Any, max_attempts: int | None = None) -> RuntimeSettings:
+def load_with(fresh: Any, max_attempts: int | None = None, safety: Any = 0) -> RuntimeSettings:
     document = haiku_profile()
-    document["claude"]["roles"]["planner_primary"][KEY] = fresh
+    document["claude"]["roles"]["planner_primary"].update({KEY: fresh, SAFETY_KEY: safety})
     if max_attempts is not None:
         document["requirement_planner"]["max_attempts"] = max_attempts
     return RuntimeSettings.model_validate(document)
@@ -726,13 +742,16 @@ def test_a_committed_profile_with_the_planner_off_keeps_zero_and_refuses_a_fresh
     # composition that turns the planner on (a Haiku overlay) sets 1 beside it.
     claude = yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))["claude"]
     primary = claude["roles"]["planner_primary"]
-    assert primary["enabled"] is False and primary[KEY] == 0
+    assert primary["enabled"] is False and primary[KEY] == primary[SAFETY_KEY] == 0
     assert (
         ClaudeSettings.model_validate(copy.deepcopy(claude)).roles.planner_primary.enabled is False
     )
-    claude["roles"]["planner_primary"][KEY] = 1
-    with pytest.raises(ValidationError, match="fresh attempts need the primary planner role"):
-        ClaudeSettings.model_validate(claude)
+    # The same holds for the value of decision 1083.
+    for key in (KEY, SAFETY_KEY):
+        refused = copy.deepcopy(claude)
+        refused["roles"]["planner_primary"][key] = 1
+        with pytest.raises(ValidationError, match="fresh attempts need the primary planner role"):
+            ClaudeSettings.model_validate(refused)
 
 
 @pytest.mark.parametrize(

@@ -26,6 +26,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from typing import Any, Final, Literal, cast
 
+from image_correction.add_counts import EDIT_COUNT_VERDICT_REQUIRED
 from image_correction.auto_reference_client import (
     AutoReferenceClientError,
     RetrievedBundle,
@@ -37,10 +38,11 @@ from image_correction.automatic_review import (
     AUTOMATIC_DISPOSITION_SCHEMA,
     read_partial_result,
 )
+from image_correction.best_effort_edit import PLANNING_TRIGGERS
 from image_correction.candidate_text import TEXT_SCOPE_PLAN_SHA256, ReviewedTextScope
 from image_correction.config import GenerationCorrectionSettings
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
-from image_correction.correction_gate import PriorGenerationMaterial
+from image_correction.correction_gate import REVIEW_BUNDLE_INVALID, PriorGenerationMaterial
 from image_correction.correction_jobs import (
     DELIVERABLE_KIND_COMPOSITE,
     DELIVERABLE_KIND_RAW,
@@ -56,6 +58,7 @@ from image_correction.correction_jobs_api import (
     DurableCorrectionDispatcher,
 )
 from image_correction.correction_licence import delivered_licence
+from image_correction.deliverable_label import REASON_VERIFIER_VIOLATION_UNPLANNED
 from image_correction.generation_media_authority import CorrectionMediaInputs
 from image_correction.generation_pipeline import (
     CorrectionHandoff,
@@ -81,8 +84,12 @@ from image_correction.planning_dispatch import (
     GENERATION_PLANNER_STOP_KEY,
     IN_PROCESS_JOB_SUFFIX,
     PLANNER_STOP_UNUSABLE_REPLY,
+    STAGE_PLANNER,
+    TRIGGER_PLACEMENT_REFUSED,
+    TRIGGER_TARGET_UNOBSERVED,
 )
 from image_correction.reference_dispatch import (
+    EDIT_REFERENCE_PLAN_MISMATCH,
     EDIT_REFERENCE_PLAN_SHA256,
     EditDispatch,
     read_edit_dispatches,
@@ -94,6 +101,14 @@ from image_correction.reference_pass_execution import (
     EDIT_BATCH_DEADLINE_SCHEMA,
     MULTIPASS_PASS_SCHEMA,
     VERIFICATION_PASS_PHASES,
+)
+from image_correction.requirement_reconciliation import (
+    EDIT_WITHOUT_VIOLATION_REASON,
+    OBSERVATION_DEPENDENCY_CONFLICT,
+    PLAN_OPEN_QUESTIONS_REASON,
+    PLAN_RETRIEVAL_PENDING_REASON,
+    RECOMMENDATION_CONFLICT_REASON,
+    VIOLATION_WITHOUT_EDIT_REASON,
 )
 from image_correction.user_supplied_references import (
     USER_REFERENCE_CLOUD_DIGESTS_KEY,
@@ -124,6 +139,60 @@ _RESULT_KINDS: Final = frozenset(
 # Protocol-bound: the ``DurableDeliverable.kind`` values that name one of those artifacts (the
 # two image roles of the correction store's own deliverable vocabulary, not copies of them).
 _RESULT_DELIVERABLE_KINDS: Final = frozenset({DELIVERABLE_KIND_RAW, DELIVERABLE_KIND_COMPOSITE})
+# Protocol-bound: the only artifact kinds a job holds when it ended before its reference stage
+# (the submitted inputs and what planning itself records). Any other kind is a later step.
+_BEFORE_REFERENCE_STAGE_KINDS: Final = frozenset(
+    {
+        CorrectionArtifactKind.REQUEST,
+        CorrectionArtifactKind.SOURCE_IMAGE,
+        CorrectionArtifactKind.USER_MASK,
+        CorrectionArtifactKind.USER_REFERENCE_IMAGE,
+        CorrectionArtifactKind.PLANNING_EVIDENCE,
+        CorrectionArtifactKind.CLARIFICATION,
+        CorrectionArtifactKind.AUTOMATIC_DISPOSITION,
+    }
+)
+# Protocol-bound: the lead reason codes the correction gate gives only before it runs the
+# reference stage: a failed planner or audit, or an audited plan its reconciliation stopped. A
+# code missing here keeps the safe label (a binding mismatch).
+_STOPS_BEFORE_REFERENCE_STAGE: Final = PLANNING_TRIGGERS | frozenset(
+    {
+        "audit_comparison_binding_mismatch",
+        REASON_VERIFIER_VIOLATION_UNPLANNED,
+        EDIT_COUNT_VERDICT_REQUIRED,
+        "trusted_ledger_incomplete",
+        "audit_replacement_binding_changed",
+        "audit_attribute_binding_changed",
+        "audit_requirement_semantics_changed",
+        "observation_schema_invalid",
+        "observation_ledger_mismatch",
+        "observation_requirement_duplicate",
+        "observation_requirement_missing",
+        "observation_requirement_invented",
+        "edit_requirement_invented",
+        "observation_semantic_conflict",
+        TRIGGER_TARGET_UNOBSERVED,
+        "predicate_participant_missing",
+        OBSERVATION_DEPENDENCY_CONFLICT,
+        "observation_edit_coverage_incomplete",
+        PLAN_OPEN_QUESTIONS_REASON,
+        PLAN_RETRIEVAL_PENDING_REASON,
+        VIOLATION_WITHOUT_EDIT_REASON,
+        EDIT_WITHOUT_VIOLATION_REASON,
+        RECOMMENDATION_CONFLICT_REASON,
+    }
+)
+# Protocol-bound: codes of a gate stop that can come after the reference stage without its
+# evidence (a failed stage, a refused review bundle, a refused reference roster), and the
+# placement code the gate gives on both sides of the stage. Any of them voids the proof.
+_REFERENCE_STAGE_POSSIBLE: Final = frozenset(
+    {
+        "auto_reference_stage_failed",
+        REVIEW_BUNDLE_INVALID,
+        EDIT_REFERENCE_PLAN_MISMATCH,
+        TRIGGER_PLACEMENT_REFUSED,
+    }
+)
 
 
 class GenerationCorrectionError(RuntimeError):
@@ -580,6 +649,7 @@ class InProcessGenerationCorrector:
             cap_reasons=caps,
             frozen_reused_under_unproven_negation=frozen_reuse,
             reference_payload=_stored_reference_payload(self._store, job_id, artifacts),
+            bundle_not_reached=_ended_before_reference_stage(self._store, job, artifacts),
             media_inputs=_stored_correction_media(
                 self._store,
                 job_id,
@@ -795,6 +865,54 @@ def _automatic_reference_status(
         except Exception:
             return (_CAP_RECORD_UNREADABLE,), False
     return (), False
+
+
+def _ended_before_reference_stage(
+    store: CorrectionJobStore, job: DurableCorrectionJob, artifacts: Sequence[Any]
+) -> bool:
+    """Whether the stored record proves that the job ended before its reference stage, so a
+    missing bundle means "not stored yet" and not "another bundle".
+
+    An allowlist: the job is terminal without completing, holds only artifacts written before
+    that stage, and holds planning evidence. All of that evidence is readable, has no reference
+    record and names a stop the gate makes only before the stage: one before the audit call
+    (``first_stop``), or a lead reason in ``_STOPS_BEFORE_REFERENCE_STAGE``, in both cases with
+    no code of ``_REFERENCE_STAGE_POSSIBLE``. A job without planning evidence (a planning
+    timeout, a cancellation, an escaped error, a restart) cannot say whether the stage ran."""
+
+    if not job.state.is_terminal or job.state in {
+        CorrectionJobState.COMPLETED,
+        CorrectionJobState.COMPLETED_UNVERIFIED,
+    }:
+        return False
+    if any(item.kind not in _BEFORE_REFERENCE_STAGE_KINDS for item in artifacts):
+        return False
+    proven = False
+    for item in artifacts:
+        if item.kind is not CorrectionArtifactKind.PLANNING_EVIDENCE:
+            continue
+        try:
+            document = loads_bounded(
+                store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+            )
+        except (ValueError, OSError, CorrectionJobStoreError):
+            return False
+        if not isinstance(document, Mapping) or document.get("auto_references") is not None:
+            return False
+        reasons = document.get("reason_codes")
+        if (
+            not isinstance(reasons, list)
+            or not reasons
+            or not all(isinstance(code, str) for code in reasons)
+            or not _REFERENCE_STAGE_POSSIBLE.isdisjoint(reasons)
+        ):
+            return False
+        first_stop = document.get("first_stop")
+        stage = first_stop.get("stage") if isinstance(first_stop, Mapping) else None
+        if stage != STAGE_PLANNER and reasons[0] not in _STOPS_BEFORE_REFERENCE_STAGE:
+            return False
+        proven = True
+    return proven
 
 
 def _stored_reference_payload(

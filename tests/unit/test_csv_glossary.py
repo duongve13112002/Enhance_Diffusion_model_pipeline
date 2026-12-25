@@ -846,6 +846,7 @@ async def test_prompt_enhancer_passes_glossary_hints_in_rewrite_user_message() -
                 "timeout_seconds": 30.0,
                 "max_output_tokens": 256,
             },
+            "rewrite_check_order": "reader_first",
             "calls_per_request": 1,
             "verification_calls_per_request": 1,
             "call_timeout_seconds": 30.0,

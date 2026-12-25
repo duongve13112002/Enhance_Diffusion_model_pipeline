@@ -247,6 +247,39 @@ async def test_from_resolved_claude_rewrites_and_books_named_role(
     assert len(controller.requests) == count
 
 
+@pytest.mark.parametrize(("order", "sent"), [("reader_first", 1), ("same_intent_first", 2)])
+async def test_a_reader_refusal_refuses_the_claude_rewrite_in_both_orders(
+    resolved: ResolvedRuntimeSettings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    order: str,
+    sent: int,
+) -> None:
+    """This route keeps no timing record, so the reader's refusal has no second guard."""
+
+    settings = resolved.settings.claude
+    assert settings is not None and settings.escalation.named_primary_roles is not None
+    manifest = FakeManifest(settings.escalation.named_primary_roles.job_manifest_sha256)
+    fake = RewriteAndVerdictDouble("same")
+    transport, ledger, _ = client(tmp_path, configured=settings, fake=fake)
+    controller = RecordingController(transport, ledger)
+    monkeypatch.setattr(
+        claude_escalation, "escalation_controller_from_settings", lambda *_: controller
+    )
+    monkeypatch.setattr(claude_arm_manifest, "load_named_primary_manifest", lambda *_: manifest)
+    enhancer = compose(resolved)
+    enhancer.settings = enhancer.settings.model_copy(update={"rewrite_check_order": order})
+    refusing = cast(Callable[..., ModelTextReader], clear_reader)(unsafe_field_ids=("F1",))
+    enhancer._model_text_reader = refusing
+    with reading_job(ORIGINAL, allow_cloud=True):
+        result = await enhance(enhancer)
+    assert len(controller.requests) == len(fake.calls) == sent
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"] == "model_text_reader_unbound"
+    assert result.lineage["verified"] is False
+    assert "model_text_reading" not in result.lineage
+
+
 async def test_named_rewrite_refuses_to_spend_last_role_slot_without_verdict_room(
     resolved: ResolvedRuntimeSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1275,7 +1275,9 @@ def test_aud040_setup_refuses_multiple_grants_for_one_named_reader_phase(
     ("role", "ceiling", "rerun_granted"),
     # The reader ceiling is the smallest one the generation profile loads at: its Claude readers
     # count their re-reads too (decision 936, ``max_unbound_rereads``), so 2 became 3.
-    [("planner", 5, False), ("reader", 3, False), ("planner", 6, True)],
+    # A generation job may plan three times since the safety re-ask (decision 1083): two
+    # jobs and two edits need 8 planner calls.
+    [("planner", 7, False), ("reader", 3, False), ("planner", 8, True)],
 )
 def test_aud040_shared_capacity_includes_registered_generation_planner_and_reader(
     owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
@@ -1569,6 +1571,39 @@ def _named_edit_audit_settings(
     updated_block = register(root, updated_block, manifest_jobs, path=manifest_path)
     raw["named_edit_verification"] = updated_block.model_dump(mode="json")
     return RuntimeSettings.model_validate(raw), raw
+
+
+@pytest.mark.parametrize(
+    "key", ["max_fresh_attempts_after_unusable_reply", "max_fresh_attempts_after_safety_block"]
+)
+def test_a_named_edit_profile_refuses_either_fresh_call_count(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes], key: str
+) -> None:
+    resolved, _, _ = owned_edit
+    loaded, _ = _named_edit_audit_settings(
+        resolved,
+        audit_slots=0,
+        audit_provider_id="local",
+        audit_role_enabled=False,
+        manifest_path="configs/edit-audit-fresh.json",
+    )
+    validate_named_edit_profile(loaded)
+    assert loaded.claude is not None
+    roles = loaded.claude.roles
+    primary = roles.planner_primary
+    assert primary.repair_attempts == 1
+    # The fresh call takes the place of the repair, so the slot's call count still matches.
+    fresh = primary.model_copy(update={"repair_attempts": 0, key: 1})
+    assert fresh.calls_per_job == primary.calls_per_job
+    refused = loaded.model_copy(
+        update={
+            "claude": loaded.claude.model_copy(
+                update={"roles": roles.model_copy(update={"planner_primary": fresh})}
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="named edit slots"):
+        validate_named_edit_profile(refused)
 
 
 def test_named_edit_profile_audit_validation_and_refusals(

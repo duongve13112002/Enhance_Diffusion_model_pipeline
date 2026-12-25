@@ -1725,6 +1725,16 @@
   },
   {
     "file": "generation_correction.py",
+    "function": "_ended_before_reference_stage",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Planning-evidence artifact of the correction job store: bytes re-hashed and size-capped by read_artifact. An unreadable record or one without a reason list does not prove an early stop and stays a binding mismatch."
+  },
+  {
+    "file": "generation_correction.py",
     "function": "_stored_reference_payload",
     "parser": "loads_bounded",
     "ordinal": 1,

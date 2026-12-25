@@ -150,13 +150,15 @@ class ScriptedClaude(FakeClient):
 
 
 def planner_double(
-    root: Path, shape: Shape, fresh: str | None
+    root: Path, shape: Shape, fresh: str | None, safety: int = 0
 ) -> tuple[ClaudeRequirementPlannerProvider, ScriptedClaude]:
     """The real Claude provider, client and call ledger over the scripted transport."""
 
     raw = profile()
     raw["roles"]["planner_primary"].update(
-        repair_attempts=shape.repair, max_fresh_attempts_after_unusable_reply=int(fresh is not None)
+        repair_attempts=shape.repair,
+        max_fresh_attempts_after_unusable_reply=int(fresh is not None and not safety),
+        max_fresh_attempts_after_safety_block=safety,
     )
     if fresh == SPENT_BUDGET:
         raw["ledger"]["role_limits"]["planner"] = len(shape.replies)
@@ -213,17 +215,22 @@ async def ended(
     fresh: str | None,
     *,
     edit: bool = True,
+    safety: int = 0,
 ) -> tuple[End, Any]:
-    """Run one job to its end; ``fresh`` None is a profile with the count at 0."""
+    """Run one job to its end; ``fresh`` None is a profile with the count at 0.
+
+    With ``safety`` the fresh call is the re-ask after a safety block, and the other count is 0.
+    """
 
     rig = LegRig(project_tmp, monkeypatch, keys=(*LEG, UNUSABLE))
     # Else the correction side refuses the cloud job itself, and no editor call proves nothing.
     rig.runtime._settings = replace(rig.runtime._settings, allow_cloud=True)
-    provider, fake = planner_double(project_tmp / "claude", shape, fresh)
+    provider, fake = planner_double(project_tmp / "claude", shape, fresh, safety)
     service, generator, _ = x03(project_tmp, rig, UNUSABLE_ON, provider=provider)
     planner = service._stages._planner
     planner._primary_repair_attempts, planner._max_attempts = shape.repair, 3
-    planner._primary_fresh_attempts = int(fresh is not None)
+    planner._primary_fresh_attempts = int(fresh is not None and not safety)
+    planner._primary_safety_reask_attempts = safety
     if edit:
         job = await submitted(service, allow_cloud=True)
     else:
@@ -304,6 +311,149 @@ async def test_a_generation_whose_fresh_call_is_safety_blocked_stops_with_the_sa
     assert end.attempts[-1] == "fresh:safety_blocked"
 
 
+def blocked_first() -> Shape:
+    return Shape((ANSWERS[SAFETY],), 1, ("normal",))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edit", [True, False], ids=["edit", "generation"])
+@pytest.mark.parametrize(
+    "fresh", [None, SAFETY, *WITHOUT_PLAN, *NO_REPLY, SPENT_BUDGET, *LOCAL_REFUSALS]
+)
+async def test_a_blocked_first_call_without_a_later_plan_stops_by_name(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, fresh: str | None, edit: bool
+) -> None:
+    """Decision 1083; ``None`` is the count at 0. Whatever the re-ask ended with, no plan means
+    that the provider's refusal still stands."""
+
+    end, job = await ended(
+        project_tmp, monkeypatch, blocked_first(), fresh, edit=edit, safety=int(fresh is not None)
+    )
+    assert end[:5] == (State.FAILED, PLANNER_SAFETY_BLOCKED, 0, 0, None)
+    assert end.attempts[0] == "normal:safety_blocked"
+    assert "correction" not in job.record and job.record["deliverable"] is None
+
+
+def reply(row: dict[str, Any] | None = None, **top: Any) -> str:
+    """The reply of ``selector_conflict`` without its selector, its one row changed by ``row``.
+
+    Unchanged it is a trusted plan.
+    """
+
+    (first,) = json.loads(selector_conflict())["requirements"]
+    return changed(requirements=[{**first, **(row or {})}], source_selectors=[], **top)
+
+
+def partial() -> str:
+    return reply({"atomic": False})
+
+
+def question() -> str:
+    """The unbound row empties the plan, so only the question is left."""
+
+    return reply(
+        {"excerpt": "absent"},
+        clarification={"interpretation": "none", "question": "Which one?"},
+    )
+
+
+def refused_operation() -> str:
+    return reply({"change_kind": "object_replace"})
+
+
+def repair_blocked(first: str) -> Shape:
+    return Shape((first, ANSWERS[SAFETY]), 1, ("normal", "repair"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("shape", "fresh"),
+    [
+        (repair_blocked(partial()), None),
+        (repair_blocked(question()), None),
+        (blocked_first(), partial()),
+        (blocked_first(), question()),
+        (blocked_first(), refused_operation()),
+    ],
+    ids=[
+        "partial-then-block",
+        "question-then-block",
+        "block-then-partial",
+        "block-then-question",
+        "block-then-operation",
+    ],
+)
+async def test_an_edit_beside_a_block_goes_on_only_from_a_trusted_plan(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, shape: Shape, fresh: str | None
+) -> None:
+    """Decision 1083: which ledger the other replies left never reopens the plan-less edit."""
+
+    end, job = await ended(project_tmp, monkeypatch, shape, fresh, safety=int(fresh is not None))
+    assert end[:5] == (State.FAILED, PLANNER_SAFETY_BLOCKED, 0, 0, None)
+    assert "correction" not in job.record and job.record["deliverable"] is None
+
+
+@pytest.mark.asyncio
+async def test_the_same_partial_plan_without_a_block_still_reaches_the_editor(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control of the test above: only the block closes the route."""
+
+    shape = Shape((partial(), NOT_JSON), 1, ("normal", "repair"))
+    end, _ = await ended(project_tmp, monkeypatch, shape, None)
+    assert (end.state, end.editor_calls) == (State.COMPLETED_UNVERIFIED, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fresh",
+    [
+        pytest.param(reply(), id="trusted"),
+        pytest.param(partial(), id="partial"),
+        *(NOT_JSON, SAFETY, "rate-limit", SPENT_BUDGET, "call-ledger"),
+    ],
+)
+async def test_a_blocked_repair_of_a_partial_plan_is_asked_again_once_and_the_edit_follows_it(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, fresh: str
+) -> None:
+    """The re-ask has the count, key and call-ledger reservation of the one after a first block.
+
+    ``ended`` proves that exactly one further call was booked; a spent window sends none.
+    """
+
+    end, job = await ended(project_tmp, monkeypatch, repair_blocked(partial()), fresh, safety=1)
+    if fresh != reply():
+        assert end[:5] == (State.FAILED, PLANNER_SAFETY_BLOCKED, 0, 0, None)
+        return
+    assert end.state is State.COMPLETED_UNVERIFIED and end.reason != PLANNER_SAFETY_BLOCKED
+    assert end.attempts[-1] == "fresh:succeeded"
+    assert "ledger_untrusted" not in (job.record.get("caps") or ())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("safety", [0, 1])
+async def test_a_generation_with_a_partial_plan_beside_a_blocked_repair_still_makes_its_picture(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, safety: int
+) -> None:
+    """Without an input image the partial plan is used and no further call is made."""
+
+    end, _ = await ended(
+        project_tmp, monkeypatch, repair_blocked(partial()), None, edit=False, safety=safety
+    )
+    assert end.pictures == 1 and end.reason != PLANNER_SAFETY_BLOCKED
+
+
+@pytest.mark.asyncio
+async def test_a_plan_from_the_re_ask_lifts_the_block(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    end, job = await ended(
+        project_tmp, monkeypatch, blocked_first(), changed(source_selectors=[]), safety=1
+    )
+    assert end.state is State.COMPLETED_UNVERIFIED and end.reason != PLANNER_SAFETY_BLOCKED
+    assert job.record["planner_evidence"]["requirement_count"] == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fresh", list(LOCAL_REFUSALS))
 @pytest.mark.parametrize("shape", list(SHAPES))
@@ -338,19 +488,23 @@ async def test_a_plan_from_the_fresh_call_replaces_the_missing_one(
         (PlannerProviderError(Outcome.RATE_LIMITED), 0),
         (PlannerProviderError(Outcome.PROVIDER_FAILURE), 0),
         (PlannerProviderError(Outcome.DEADLINE_EXCEEDED), 0),
-        (PlannerProviderError(Outcome.SAFETY_BLOCKED), 0),
+        (PlannerProviderError(Outcome.SAFETY_BLOCKED), None),
     ],
     ids=["refused-reply", "rate-limit", "outage", "deadline", "safety"],
 )
 async def test_the_merged_planner_makes_no_fresh_call(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, last: Any, calls: int
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, last: Any, calls: int | None
 ) -> None:
-    """Its second call is a re-evaluation, so decision 1076 changes nothing on this route."""
+    """Its second call is a re-evaluation, so decision 1076 changes nothing on this route.
+
+    ``calls`` None is a safety block: it stops this route by name too (decision 1083).
+    """
 
     rig = LegRig(project_tmp, monkeypatch, keys=(*LEG, UNUSABLE))
     service, generator, _ = x03(project_tmp, rig, UNUSABLE_ON)
-    # The standalone planner's count is on; the merged service never reads it.
+    # The standalone planner's counts are on; the merged service never reads them.
     service._stages._planner._primary_fresh_attempts = 1
+    service._stages._planner._primary_safety_reask_attempts = 1
     transport = TransportDouble(steps=(MergedVlmDouble.malformed({}), last))
     limits: dict[str, Any] = {**FAST, "local_attempts": 2}
     service._stages._merged = MergedGenerationStep(
@@ -360,8 +514,15 @@ async def test_the_merged_planner_makes_no_fresh_call(
     )
     service._stages._merged_edit_target = TARGET
     job = await submitted(service)
-    kinds = [item["attempt"] for item in job.record["planner_evidence"]["attempts"]]
+    evidence = job.record["failure_evidence" if calls is None else "planner_evidence"]
+    kinds = [item["attempt"] for item in evidence["attempts"]]
     assert kinds == ["normal", "reevaluation"]
+    if calls is None:
+        assert (job.state, job.reason_code) == (State.FAILED, PLANNER_SAFETY_BLOCKED)
+        assert generator.calls == rig.editor.calls == [] and "correction" not in job.record
+        await service.aclose()
+        await rig.close()
+        return
     assert job.state is State.COMPLETED_UNVERIFIED and generator.calls == []
     assert len(rig.editor.calls) == calls and ("planner_stop" in job.record) is bool(calls)
     if not calls:
@@ -380,15 +541,20 @@ def silent(outcome: PlannerAttemptOutcome, kind: PlannerAttemptKind, **labels: A
 
 @pytest.mark.parametrize("outcome", list(PlannerAttemptOutcome))
 @pytest.mark.parametrize("kind", list(PlannerAttemptKind))
-def test_only_a_safety_blocked_fresh_call_gives_the_safety_stop(
+def test_only_a_safety_blocked_call_gives_the_safety_stop(
     kind: PlannerAttemptKind, outcome: PlannerAttemptOutcome
 ) -> None:
+    """Decision 1083: a call of any kind, and any reply after it that brought no plan."""
+
     # Copied in, because a validated ledger holds one normal attempt per provider.
     ledger = plain_ledger(FIRST).model_copy(
         update={"planner_attempts": (FIRST, silent(outcome, kind))}
     )
-    blocked = kind is PlannerAttemptKind.FRESH and outcome is Outcome.SAFETY_BLOCKED
-    assert fresh_call_stop(ledger) == (PLANNER_SAFETY_BLOCKED if blocked else None)
+    expected = PLANNER_SAFETY_BLOCKED if outcome is Outcome.SAFETY_BLOCKED else None
+    assert [fresh_call_stop(ledger, edit=edit) for edit in (True, False)] == [expected] * 2
+    unusable = silent(Outcome.RESPONSE_FAILURE, PlannerAttemptKind.FRESH)
+    later = ledger.model_copy(update={"planner_attempts": (*ledger.planner_attempts, unusable)})
+    assert [fresh_call_stop(later, edit=edit) for edit in (True, False)] == [expected] * 2
 
 
 def local_errors(base: type[Exception]) -> set[type[Exception]]:
@@ -426,11 +592,11 @@ def test_every_local_claude_failure_of_a_fresh_call_is_a_local_failure_and_no_mi
     for item in labels:
         fresh = silent(Outcome.PROVIDER_FAILURE, PlannerAttemptKind.FRESH, **item)
         ledger = plain_ledger(FIRST, fresh)
-        assert fresh_call_stop(ledger) == PLANNER_IDENTITY_MISSING, item
+        assert fresh_call_stop(ledger, edit=True) == PLANNER_IDENTITY_MISSING, item
         assert not edit_reply_unusable(ledger, ORIGINAL), item
         # The first call and its repair keep the rules they had.
         first = silent(Outcome.PROVIDER_FAILURE, PlannerAttemptKind.NORMAL, **item)
-        assert fresh_call_stop(plain_ledger(first)) is None
+        assert fresh_call_stop(plain_ledger(first), edit=True) is None
 
 
 @pytest.mark.parametrize("detail", [None, "APIConnectionError", "APIStatusError:529"])
@@ -438,4 +604,4 @@ def test_a_transport_failure_of_a_fresh_call_is_a_missing_reply(detail: str | No
     labels = {} if detail is None else {"provider_failure_detail": detail}
     fresh = silent(Outcome.PROVIDER_FAILURE, PlannerAttemptKind.FRESH, **labels)
     ledger = plain_ledger(FIRST, fresh)
-    assert fresh_call_stop(ledger) is None and edit_reply_unusable(ledger, ORIGINAL)
+    assert fresh_call_stop(ledger, edit=True) is None and edit_reply_unusable(ledger, ORIGINAL)

@@ -200,12 +200,14 @@ from image_correction.requirement_ledger import (
     operation_issue_from_attempts,
 )
 from image_correction.requirement_planner import (
+    PLANNER_SAFETY_BLOCKED,
     PlannerBusyError,
     PlannerServiceDecision,
     PlannerSourceImageMissingError,
     RequirementPlannerService,
     RequirementPlanningInvocation,
     provider_failure_detail,
+    safety_block_stands,
 )
 from image_correction.requirement_reconciliation import (
     PLAN_OPEN_QUESTIONS_REASON,
@@ -1209,10 +1211,16 @@ class RequirementAuditCoordinator:
                     else merged_plan.outcome.failure
                 )
                 merged_detail = () if failure is None else (f"{MERGED_VLM_UNAVAILABLE}:{failure}",)
+                # Decision 1083: a safety-blocked request keeps its own code, which no plan-less
+                # route lists, so the provider's refusal is never bypassed by an edit.
                 return _blocked(
                     invocation.request.request_id,
                     operation_issue_from_attempts(reversed(ledger.planner_attempts))
-                    or "planner_incomplete",
+                    or (
+                        PLANNER_SAFETY_BLOCKED
+                        if safety_block_stands(ledger, trusted_plan_required=True)
+                        else "planner_incomplete"
+                    ),
                     *merged_detail,
                     ledger=ledger,
                 )

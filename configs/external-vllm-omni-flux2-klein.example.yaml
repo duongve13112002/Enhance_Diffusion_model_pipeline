@@ -1085,6 +1085,7 @@ vlm:
     provider_id: local
     gemini_max_calls_per_job: null  # gemini prompt_enhancement calls per job; null = unlimited (window ledger still caps)
     same_intent: {enabled: false, max_calls_per_job: 1, timeout_seconds: 30.0, max_output_tokens: 256}
+    rewrite_check_order: reader_first  # reader_first | same_intent_first (same-intent check before the text reader)
     calls_per_request: 1
     verification_calls_per_request: 1
     call_timeout_seconds: 30.0

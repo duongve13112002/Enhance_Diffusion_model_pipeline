@@ -380,20 +380,33 @@ class ClaudePlannerPrimarySwitch(ClaudeRoleSwitch):
     # negative row or switches provider. 0 = never. The profile's planner chain sum against
     # ``requirement_planner.max_attempts`` (itself bounded by the evidence sequence) caps it.
     max_fresh_attempts_after_unusable_reply: Annotated[StrictInt, Field(ge=0)]
+    # Decision 1083: further identical normal calls after a call the provider's safety filter
+    # refused, counted apart from the key above and under the same budgets and chain cap. A request
+    # that still has no plan then stops with ``planner_safety_blocked``. 0 = it stops at once.
+    max_fresh_attempts_after_safety_block: Annotated[StrictInt, Field(ge=0)]
 
     @model_validator(mode="after")
     def repair_needs_enabled_role(self) -> Self:
         if self.repair_attempts and not self.enabled:
             raise ValueError("Claude planner repair needs the primary planner role enabled")
-        if self.max_fresh_attempts_after_unusable_reply and not self.enabled:
+        if self.fresh_attempts and not self.enabled:
             raise ValueError("Claude planner fresh attempts need the primary planner role enabled")
         return self
+
+    @property
+    def fresh_attempts(self) -> int:
+        """Fresh calls one request may spend, whichever outcome each of them follows."""
+
+        return (
+            self.max_fresh_attempts_after_unusable_reply
+            + self.max_fresh_attempts_after_safety_block
+        )
 
     @property
     def calls_per_job(self) -> int:
         """Planner calls one request may spend: the first, its repair and its fresh calls."""
 
-        return 1 + self.repair_attempts + self.max_fresh_attempts_after_unusable_reply
+        return 1 + self.repair_attempts + self.fresh_attempts
 
 
 class ClaudeRoleSettings(ClaudeConfigModel):
@@ -1639,7 +1652,7 @@ class ClaudeSettings(ClaudeConfigModel):
         planner_primary = self.roles.planner_primary
         if (
             arm.standalone
-            and planner_primary.max_fresh_attempts_after_unusable_reply
+            and planner_primary.fresh_attempts
             and not admits(
                 planner_primary.calls_per_job * self.attempts_per_call,
                 escalation.budget.max_calls_per_job,

@@ -49,6 +49,11 @@ def test_frozen_overlay_reads_as_the_migrated_fragment_without_rewriting(path: P
         claude = doc.get("claude", {})
         if "planner_fallback" in claude.get("roles", {}):
             assert claude["roles"].pop("planner_fallback") == {"enabled": False}
+        # Decision 1083 added this required count after the window was archived: one re-ask in the
+        # generation window, none in the edit window (a named-edit slot).
+        reasks = claude.get("roles", {}).get("planner_primary", {})
+        expected = 1 if path.name == "c11-haiku-laptop-gen.example.yaml" else 0
+        assert reasks.pop("max_fresh_attempts_after_safety_block", expected) == expected
         window = claude.get("escalation", {})
         for trigger in window.pop("triggers", {}).values():
             assert trigger["enabled"] is False

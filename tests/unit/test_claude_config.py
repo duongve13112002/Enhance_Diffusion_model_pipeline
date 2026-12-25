@@ -260,8 +260,14 @@ def test_planner_primary_repair_attempts_override_and_refusals() -> None:
         ClaudeSettings.model_validate(raw)
 
 
-def test_planner_primary_fresh_attempts_override_and_refusals() -> None:
-    key = "max_fresh_attempts_after_unusable_reply"
+FRESH_KEYS = (
+    "max_fresh_attempts_after_unusable_reply",
+    "max_fresh_attempts_after_safety_block",
+)
+
+
+@pytest.mark.parametrize("key", FRESH_KEYS)
+def test_planner_primary_fresh_attempts_override_and_refusals(key: str) -> None:
     raw = profile()
     assert raw["roles"]["planner_primary"][key] == 0
     assert ClaudeSettings.model_validate(raw).roles.planner_primary.calls_per_job == 1
@@ -279,11 +285,10 @@ def test_planner_primary_fresh_attempts_override_and_refusals() -> None:
         ClaudeSettings.model_validate(raw)
 
 
-def test_planner_fresh_attempts_require_the_primary_role_to_be_enabled() -> None:
+@pytest.mark.parametrize("key", FRESH_KEYS)
+def test_planner_fresh_attempts_require_the_primary_role_to_be_enabled(key: str) -> None:
     raw = profile()
-    raw["roles"]["planner_primary"].update(
-        enabled=False, repair_attempts=0, max_fresh_attempts_after_unusable_reply=1
-    )
+    raw["roles"]["planner_primary"].update(enabled=False, repair_attempts=0, **{key: 1})
     with pytest.raises(ValidationError, match="fresh attempts need the primary planner role"):
         ClaudeSettings.model_validate(raw)
 
@@ -328,10 +333,8 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
         | {"role_response_format_modes.reader"}
         | {f"role_inference.{role}.thinking_budget_tokens" for role in CLAUDE_CALL_ROLES}
         | {"approved_model_ids"}
-        | {
-            "roles.planner_primary.repair_attempts",
-            "roles.planner_primary.max_fresh_attempts_after_unusable_reply",
-        }
+        | {"roles.planner_primary.repair_attempts"}
+        | {f"roles.planner_primary.{key}" for key in FRESH_KEYS}
         | {
             f"roles.{role}.enabled"
             for role in ("planner_primary", "audit", "verification", "reader")

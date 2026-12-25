@@ -12,6 +12,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from itertools import pairwise
 from typing import (
     Annotated,
     Any,
@@ -706,6 +707,7 @@ class RequirementPlannerService:
         wire_revision: PlannerWireRevision = "v15",
         stage_count_review: bool = False,
         primary_fresh_attempts: int = 0,
+        primary_safety_reask_attempts: int = 0,
     ) -> None:
         if language_fields_mode not in LANGUAGE_FIELDS_MODES:
             raise ValueError("language_fields_mode must be off or required")
@@ -744,7 +746,10 @@ class RequirementPlannerService:
             )
         if type(primary_fresh_attempts) is not int or primary_fresh_attempts < 0:
             raise ValueError("planner primary fresh attempts must be a non-negative integer")
-        if primary_fresh_attempts:
+        if type(primary_safety_reask_attempts) is not int or primary_safety_reask_attempts < 0:
+            raise ValueError("planner safety re-ask attempts must be a non-negative integer")
+        fresh_calls = primary_fresh_attempts + primary_safety_reask_attempts
+        if fresh_calls:
             # Never an ignored value: only a cloud primary on the non-cloud-first path runs them.
             if (
                 primary.descriptor.cloud_first
@@ -755,7 +760,7 @@ class RequirementPlannerService:
                     "planner primary fresh attempts need a cloud primary planner that names a "
                     "further normal call (the Claude primary)"
                 )
-            if 1 + primary_repair_attempts + primary_fresh_attempts > max_attempts:
+            if 1 + primary_repair_attempts + fresh_calls > max_attempts:
                 raise ValueError(
                     "planner attempt cap is below the normal call, its repair and its fresh calls"
                 )
@@ -796,6 +801,7 @@ class RequirementPlannerService:
         self._local_attempts = local_attempts
         self._primary_repair_attempts = primary_repair_attempts
         self._primary_fresh_attempts = primary_fresh_attempts
+        self._primary_safety_reask_attempts = primary_safety_reask_attempts
         self._max_attempts = max_attempts
         self._semaphore = asyncio.Semaphore(max_concurrency)
         self._max_admitted = max_concurrency + max_queue_size
@@ -1030,18 +1036,25 @@ class RequirementPlannerService:
         """Whether one more fresh call may follow the attempts made so far.
 
         Only after a reply that arrived and was not usable (the last recorded attempt is a
-        response, schema, domain or coverage failure): a refusal, a rate limit, a deadline or a
-        budget stop ends the sequence, so an exhausted budget is never asked again.
+        response, schema, domain or coverage failure) or after a safety block (decision 1083),
+        each under its own count. A rate limit, a deadline or a budget stop ends the sequence, so
+        an exhausted budget is never asked again.
         """
 
-        return (
-            self._primary_fresh_attempts >= 1
-            and bool(attempts)
-            and attempts[-1].outcome in _QWEN_RETRY_OUTCOMES
-            and sum(item.attempt is PlannerAttemptKind.FRESH for item in attempts)
-            < self._primary_fresh_attempts
-            and self._attempt_allowed(attempts)
+        if not attempts or not self._attempt_allowed(attempts):
+            return False
+        if attempts[-1].outcome in _SAFETY_REASK_OUTCOMES:
+            causes, limit = _SAFETY_REASK_OUTCOMES, self._primary_safety_reask_attempts
+        elif attempts[-1].outcome in _QWEN_RETRY_OUTCOMES:
+            causes, limit = _QWEN_RETRY_OUTCOMES, self._primary_fresh_attempts
+        else:
+            return False
+        # A fresh call counts against the outcome right before it, which caused it.
+        spent = sum(
+            item.attempt is PlannerAttemptKind.FRESH and before.outcome in causes
+            for before, item in pairwise(attempts)
         )
+        return spent < limit
 
     async def _fresh_attempts(
         self,
@@ -1154,11 +1167,13 @@ class RequirementPlannerService:
                 elif ledger is not None:
                     # The refused or unreadable repair is recorded on the standing ledger.
                     ledger = _with_attempts(ledger, tuple(attempts))
-        if _no_plan_stands(ledger) and self._fresh_due(attempts):
-            # No plan stands after the first reply and its repair step (skipped, failed or not
-            # due): spend the configured fresh calls (same provider, model and prompt; no repair
-            # follows). Without a plan from them the first ledger or its skipped repair ends the
-            # job as before them, with every attempt recorded.
+        if (
+            _no_plan_stands(ledger) or _blocked_repair_of_partial_plan(invocation, ledger, attempts)
+        ) and self._fresh_due(attempts):
+            # No plan a job could use stands after the first reply and its repair step (skipped,
+            # failed or not due): spend the configured fresh calls (same provider, model and
+            # prompt; no repair follows). Without a plan from them the first ledger or its skipped
+            # repair ends the job as before them, with every attempt recorded.
             outcome, fresh = await self._fresh_attempts(
                 invocation, attempts, deadline=deadline, work_deadline=work_deadline
             )
@@ -1969,6 +1984,8 @@ _QWEN_RETRY_OUTCOMES = frozenset(
         PlannerAttemptOutcome.INCOMPLETE_COVERAGE,
     }
 )
+# Decision 1083: the provider refused the request; only the same request can be asked again.
+_SAFETY_REASK_OUTCOMES = frozenset({PlannerAttemptOutcome.SAFETY_BLOCKED})
 _QWEN_REPAIR_OUTCOMES = frozenset(
     {
         PlannerAttemptOutcome.SCHEMA_FAILURE,
@@ -1978,6 +1995,8 @@ _QWEN_REPAIR_OUTCOMES = frozenset(
 )
 # Review code of a request that may not use the cloud when a cloud planner stands alone.
 PLANNER_CLOUD_NOT_PERMITTED_CODE = "planner_cloud_not_permitted"
+# Protocol-bound reason code of a job whose planner call the provider's safety filter refused.
+PLANNER_SAFETY_BLOCKED: Final = "planner_safety_blocked"
 # Decision 236 trigger (a) allowlist: response, schema and coverage failures of the
 # bounded local attempt (an untrusted complete ledger also escalates). A refusal or a
 # rate limit never escalates to another model. The planner no longer escalates (decision
@@ -2633,14 +2652,54 @@ def _no_plan_stands(ledger: RequirementLedger | None) -> bool:
     """Whether nothing a job could use stands: no ledger, or one that holds no plan of any kind.
 
     A ledger with a requirement (a partial plan), a question for the user or an operation the
-    planner refused is an answer, so it is never asked away. ``edit_reply_unusable`` reads the
-    same three facts when the pipeline decides that a reply was unusable.
+    planner refused is an answer, so it is never asked away (one exception:
+    :func:`_blocked_repair_of_partial_plan`). ``edit_reply_unusable`` reads the same three facts
+    when the pipeline decides that a reply was unusable.
     """
 
     return ledger is None or (
         not ledger.requirements
         and ledger.clarification is None
         and operation_issue_from_attempts(ledger.planner_attempts) is None
+    )
+
+
+def _blocked_repair_of_partial_plan(
+    invocation: RequirementPlanningInvocation,
+    ledger: RequirementLedger | None,
+    attempts: Sequence[PlannerAttemptEvidence],
+) -> bool:
+    """Whether a job with an input image holds a partial plan whose repair was safety-blocked.
+
+    Only a trusted plan lifts a block for such a job (:func:`safety_block_stands`), so the partial
+    one is worth a re-ask from the safety count. A text-to-image job goes on from it instead, and
+    a question or a refused operation is an answer that is never asked away.
+    """
+
+    return (
+        invocation.source_image is not None
+        and ledger is not None
+        and bool(ledger.requirements)
+        and not _trusted(ledger)
+        and ledger.clarification is None
+        and operation_issue_from_attempts(attempts) is None
+        and attempts[-1].attempt is PlannerAttemptKind.REPAIR
+        and attempts[-1].outcome in _SAFETY_REASK_OUTCOMES
+    )
+
+
+def safety_block_stands(ledger: RequirementLedger, *, trusted_plan_required: bool) -> bool:
+    """Decision 1083: a planner call was safety-blocked and the request has no usable plan.
+
+    The provider's refusal is never bypassed, so the caller stops with ``PLANNER_SAFETY_BLOCKED``.
+    A usable plan from a later call lifts the block; an unusable reply after it does not. Every
+    job with an input image needs a trusted plan (``trusted_plan_required``). A text-to-image job
+    also goes on from a partial plan, a question or a refused operation (:func:`_no_plan_stands`).
+    """
+
+    usable = _trusted(ledger) if trusted_plan_required else not _no_plan_stands(ledger)
+    return not usable and any(
+        item.outcome is PlannerAttemptOutcome.SAFETY_BLOCKED for item in ledger.planner_attempts
     )
 
 
@@ -3098,10 +3157,18 @@ def _feedback_text(
             "never extract an entity from inside it"
         )
     if issue.code == "binding_ambiguous":
+        if contextual:
+            return (
+                f"{where}: {issue.code}: this quote matches more than one place by exact NFC text "
+                "in its segment; every quote must resolve to exactly one place there, whatever its "
+                "kind and with or without depends_on; extend it with neighbouring words, or give "
+                "left_context and right_context copied from the segment, until exactly one place "
+                "matches"
+            )
         return (
-            f"{where}: {issue.code}: this excerpt is a binding target, or has depends_on, "
-            "and occurs more than once by exact NFC text in the segment (or more items name it "
-            "than it has places); extend it with neighbouring words until it occurs once"
+            f"{where}: {issue.code}: this excerpt occurs more than once by exact NFC text in its "
+            "segment; every excerpt must have exactly one place there, whatever its kind and with "
+            "or without depends_on; extend it with neighbouring words until it occurs once"
         )
     if issue.code == "binding_unbound":
         return (

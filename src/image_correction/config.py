@@ -701,11 +701,11 @@ _PINNED_ROLE_OVERLAYS: Final[Mapping[str, tuple[str, str]]] = {
     ),
     "f5d23a6a6c9dcb0e805619f66ef089e65e458853a21f714c2d6b24e751660821": (
         "c11-haiku-laptop-gen.example.yaml",
-        "4a7cb20d48a94c29603f38492217cfc303b78b1bd420471039bf6fba502e7ef5",
+        "e58cedc0ab58f349465da1df0ac37db5774ad7814c2659f9dd9cc98306741627",
     ),
     "d8d71e84ac4ab1f9497e0c0b551e95e8780f71ad749334dde4b246bf2fbf76dc": (
         "c11-haiku-laptop-edit.example.yaml",
-        "8aa8ee0b663a073bb2e47bb2eefb4ecc20993fc4feb69af8756852591ca2c2fd",
+        "eae8b166bc075e3b339bb383a5e527660c57117807e845b85044af75bf87c2f0",
     ),
     "4c4bacb872e0368e51fbb39c956982c38a4b99f43f8976e7ccac47793b3df983": (
         "c11-haiku-laptop-2-gen.example.yaml",
@@ -17811,6 +17811,15 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
     if settings.vlm is not None and not settings.vlm.enhancement.same_intent.enabled:
         # A disabled comparison keeps the pre-787 identity of an existing profile.
         payload["vlm"]["enhancement"].pop("same_intent")
+    if settings.vlm is not None and settings.vlm.enhancement.rewrite_check_order == "reader_first":
+        # The order every profile had before the key keeps its identity; the other one changes it.
+        payload["vlm"]["enhancement"].pop("rewrite_check_order")
+    if (
+        settings.claude is not None
+        and settings.claude.roles.planner_primary.max_fresh_attempts_after_safety_block == 0
+    ):
+        # Decision 1083: no re-ask makes the calls a profile made before the key.
+        payload["claude"]["roles"]["planner_primary"].pop("max_fresh_attempts_after_safety_block")
     if (
         settings.placement_planning is not None
         and settings.placement_planning.host_contact_base_fraction == 1.0

@@ -172,6 +172,7 @@ def with_claude_planner(payload: Mapping[str, Any], *, repair_attempts: int = 1)
         "enabled": True,
         "repair_attempts": repair_attempts,
         "max_fresh_attempts_after_unusable_reply": 0,
+        "max_fresh_attempts_after_safety_block": 0,
     }
     result["vlm_backends"][CLAUDE_PLANNER_NAME] = {
         "provider": "claude",

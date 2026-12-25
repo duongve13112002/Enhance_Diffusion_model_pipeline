@@ -331,7 +331,10 @@ async def test_unproven_or_disabled_route_sends_nothing(tmp_path: Path, gate: st
         job_id = await submit(service, allow_cloud=gate != "no-request-grant")
         await service.wait_idle()
         job = await service.get(ACTOR, job_id)
-        assert job.state is State.FAILED and job.reason_code == "planner_identity_missing"
+        # Decision 1083: a provider's safety refusal stops under its own name.
+        refused = gate == "model-safety"
+        expected = "planner_safety_blocked" if refused else "planner_identity_missing"
+        assert job.state is State.FAILED and job.reason_code == expected
         assert not generator.calls and job.record.get("deliverable") is None
         if gate == "refused-repair":
             attempts = job.record["failure_evidence"]["attempts"]

@@ -47,6 +47,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
@@ -2280,42 +2281,36 @@ class PromptEnhancer:
                     stated_image_indexes(candidate, image_references)
                 )
                 return None, refusal
+        same_intent_applies = ledger_untrusted or (
+            lineage["origin"] == "vlm"
+            and (self.settings.same_intent.enabled or self._claude_primary is not None)
+        )
+        read_candidate: Callable[[], Awaitable[str | None]] | None = None
         if lineage["origin"] in {"vlm", "merged_vlm"}:
             if self._model_text_reader is None or model_writer is None:
                 return None, "model_text_reader_unavailable"
-            # The reader's own call share is first checked here, after the rewrite call: the Claude
-            # capacity preview before that call covers the rewrite role only. A spent reader share
-            # therefore costs one rewrite call, and the rewrite is still refused.
-            try:
-                with bound_model_text_candidate() as attempt:
-                    receipt = await read_model_text_async(
-                        self._model_text_reader,
-                        (
-                            ModelTextField(
-                                "enhancer.candidate",
-                                candidate,
-                                model_writer,
-                                tuple(item.index for item in image_references),
-                            ),
-                        ),
-                        reference_roster,
-                    )
-                    attempt.require_active()
-            except ModelTextReadingError as error:
-                if error.detail is not None:
-                    lineage["reason_detail"] = error.detail
-                if timing is not None:
-                    # Lease teardown can report its own error after the read has failed.
-                    timing["candidate_reader_failure"] = error.code
-                return None, error.code
-            if receipt.fields[0].presence != "absent":
-                return None, "candidate_contains_image_index"
-            lineage["model_text_reading"] = receipt.model_dump(mode="json")
-            lineage["model_text_writer"] = {
-                "provider_id": model_writer.provider_id,
-                "model_id": model_writer.model_id,
-            }
-            lineage["model_text_roster"] = list(reference_roster)
+            read_candidate = partial(
+                self._read_candidate,
+                self._model_text_reader,
+                candidate,
+                model_writer,
+                image_references,
+                reference_roster,
+                lineage,
+                timing,
+            )
+        # An unchanged rewrite of a trusted ledger is accepted without the same-intent check, and
+        # its consumer needs the reader's receipt, so there the reader always runs first.
+        same_intent_first = (
+            self.settings.rewrite_check_order == "same_intent_first"
+            and read_candidate is not None
+            and same_intent_applies
+            and (ledger_untrusted or candidate != original)
+        )
+        if read_candidate is not None and not same_intent_first:
+            refusal = await read_candidate()
+            if refusal is not None:
+                return None, refusal
         refusal = self._budget_refusal(budget, candidate, generator_identity, generator_limit)
         if refusal is not None:
             return None, refusal
@@ -2328,6 +2323,15 @@ class PromptEnhancer:
             )
             lineage["verified"] = True
             return candidate, "preservation_proven"
+        if same_intent_first:
+            assert read_candidate is not None
+            refusal = await self._check_same_intent(
+                client, original, candidate, request_id, work_deadline, lineage
+            )
+            if refusal is None:
+                refusal = await read_candidate()
+            if refusal is not None:
+                return None, refusal
         if generation is not None and generation.reference_text_check:
             text_refusal = await self._reference_text_refusal(
                 candidate,
@@ -2341,15 +2345,13 @@ class PromptEnhancer:
             )
             if text_refusal is not None:
                 return None, text_refusal
-        if ledger_untrusted or (
-            lineage["origin"] == "vlm"
-            and (self.settings.same_intent.enabled or self._claude_primary is not None)
-        ):
-            reason = await self._check_same_intent(
-                client, original, candidate, request_id, work_deadline, lineage
-            )
-            if reason is not None:
-                return None, reason
+        if same_intent_applies:
+            if not same_intent_first:
+                reason = await self._check_same_intent(
+                    client, original, candidate, request_id, work_deadline, lineage
+                )
+                if reason is not None:
+                    return None, reason
             self._record_composition(
                 lineage, compose, candidate, budget, generator_identity, generator_limit
             )
@@ -2380,6 +2382,54 @@ class PromptEnhancer:
             generator_identity=generator_identity,
             generator_limit=generator_limit,
         )
+
+    async def _read_candidate(
+        self,
+        reader: ModelTextReader,
+        candidate: str,
+        writer: ReaderIdentity,
+        image_references: tuple[EnhancerImageReference, ...],
+        reference_roster: tuple[str, ...],
+        lineage: dict[str, Any],
+        timing: dict[str, Any] | None,
+    ) -> str | None:
+        """Read the rewrite with the model text reader and keep its receipt, or name the refusal.
+
+        The reader's own call share is first checked here, after the rewrite call: the Claude
+        capacity preview before that call covers the rewrite role only. A spent reader share
+        therefore costs one rewrite call, and the rewrite is still refused.
+        """
+        try:
+            with bound_model_text_candidate() as attempt:
+                receipt = await read_model_text_async(
+                    reader,
+                    (
+                        ModelTextField(
+                            "enhancer.candidate",
+                            candidate,
+                            writer,
+                            tuple(item.index for item in image_references),
+                        ),
+                    ),
+                    reference_roster,
+                )
+                attempt.require_active()
+        except ModelTextReadingError as error:
+            if error.detail is not None:
+                lineage["reason_detail"] = error.detail
+            if timing is not None:
+                # Lease teardown can report its own error after the read has failed.
+                timing["candidate_reader_failure"] = error.code
+            return error.code
+        if receipt.fields[0].presence != "absent":
+            return "candidate_contains_image_index"
+        lineage["model_text_reading"] = receipt.model_dump(mode="json")
+        lineage["model_text_writer"] = {
+            "provider_id": writer.provider_id,
+            "model_id": writer.model_id,
+        }
+        lineage["model_text_roster"] = list(reference_roster)
+        return None
 
     async def _check_same_intent(
         self,

@@ -550,7 +550,9 @@ async def test_a3_other_failures_stay_stopped(tmp_path: Path, gate: str) -> None
     )
     try:
         job = await run_job(service)
-        assert job.state is State.FAILED and job.reason_code == "planner_identity_missing"
+        # Decision 1083: a provider's safety refusal stops under its own name.
+        expected = "planner_safety_blocked" if gate == "safety" else "planner_identity_missing"
+        assert job.state is State.FAILED and job.reason_code == expected
         assert not generator.calls and "original_prompt_dispatch" not in job.record
         if gate in collapsed or gate in closing:
             evidence = job.record["failure_evidence"]["attempts"]

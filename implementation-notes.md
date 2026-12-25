@@ -1,10 +1,22 @@
 # Implementation Notes
 
+## Safety re-ask, planner repair text, rewrite-check order (1083, 1078; R-206, R-242, R-261)
+
+CPU tests with doubles only; live runs are `not_run`. Contracts: [planner](contracts/REQUIREMENT_PLANNER.md), [end states](docs/editors.md#unusable-planner-reply-1066), [check order](docs/generation-pipeline.md), [keys](configs/README.md).
+
+- **1083:** a safety-blocked planner call is asked again up to `max_fresh_attempts_after_safety_block` times; without a usable plan the job ends `planner_safety_blocked` on both paths, for every planner provider and also at `0`.
+- **Wider than the design:** an unusable reply, a rate limit or a spent budget after a block also ends `planner_safety_blocked`, because `planner_incomplete` opens the plan-less edit.
+- **Values:** `1` only in the C11 generation overlay; `0` in the C11 edit overlay (named edit refuses a count) and in the measurement overlays (their harnesses refuse one).
+- **Repair text:** the `binding_ambiguous` line states the code's real rule; no word list and no per-case rule.
+- **Order key:** `rewrite_check_order: reader_first` everywhere, with record bytes as before; `same_intent_first` is unmeasured live.
+- **Identity:** both keys leave the profile digest unchanged at `0` and `reader_first`. The two C11 overlay byte pins in `config.py` changed.
+- **Effects:** ignored `*.local.yaml` profiles without the keys are refused at load; edited modules are in the FLUX HTTP evidence hash scope, so earlier GPU qualification is stale.
+
 ## Catalogue wait, fresh planner call, contained entity quotes (1076, 1077, 1078; R-206, R-242, R-261)
 
 CPU tests with doubles only; live runs are `not_run`. Commits `3f2d41de`, `9b7bb041`, `52011572`; evidence `.tmp/mergerev/REVIEW.md`. Contracts: [catalogue state](docs/knowledge-platform.md#concept-pool-route-concept-pool-v1-and-auto-bundle-request-v5-route-a-experimental), [wait and planning limits](configs/README.md), [fresh-call end states](docs/editors.md#unusable-planner-reply-1066), [candidate quotes](contracts/REQUIREMENT_PLANNER.md), [keyword judge](docs/generation-pipeline.md#route-a-concept-selection-experimental-decisions-439-442). No word-edge rule (1078).
 
-- **Open, needs the user:** an edit whose untrusted ledger kept rows still judges and retrieves (does 1077 cover it?); the correction API still sends an edit after a safety-filtered planner stop (decision 1058; 1083 changes this and is not built).
+- **Open, needs the user:** an edit whose untrusted ledger kept rows still judges and retrieves (does 1077 cover it?).
 - **Limit:** a fresh call cut off by the planner's overall deadline records no attempt, so the old stop stays.
 - **Limit:** a safety-blocked second merged call ends `completed_unverified` with `edit_instruction_binding_mismatch`.
 - **Limit (P3):** when both replies are emptied, the ledger is the first and the candidate quotes come from the fresh reply.

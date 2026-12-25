@@ -183,6 +183,7 @@ def configured_claude(
             "enabled": True,
             "repair_attempts": 1,
             "max_fresh_attempts_after_unusable_reply": 0,
+            "max_fresh_attempts_after_safety_block": 0,
         },
         **{role: {"enabled": False} for role in ("audit", "verification", "reader")},
     }

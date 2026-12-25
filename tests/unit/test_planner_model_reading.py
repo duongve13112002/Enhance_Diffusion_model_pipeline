@@ -404,9 +404,14 @@ async def test_no_readable_reply_is_a_missing_reading_and_no_keyword(output: Any
     )
     assert plan.refusal == "model_reading_missing" and plan.keyword_set.keywords == ()
     # On the runtime such a ledger names no planner, so the stage stops before any retrieval.
+    # Decision 1083: a provider's safety refusal stops under its own name.
+    refused = getattr(output, "outcome", None) is Outcome.SAFETY_BLOCKED
     service, _ = planner([output])
-    with pytest.raises(StageFailureError, match="planner_identity_missing"):
+    with pytest.raises(StageFailureError) as raised:
         await rig(service).plan(context(PROMPT))
+    assert raised.value.code == (
+        "planner_safety_blocked" if refused else "planner_identity_missing"
+    )
 
 
 def test_a_ledger_no_model_wrote_is_never_a_model_reading() -> None:

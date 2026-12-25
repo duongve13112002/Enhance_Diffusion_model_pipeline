@@ -452,6 +452,7 @@ def requirement_audit_runtime_from_settings(
     primary: PlannerProvider = qwen
     primary_repair_attempts = 0
     primary_fresh_attempts = 0
+    primary_safety_reask_attempts = 0
     if planner_provider == PROVIDER_GEMINI:
         gemini_planner = planner_settings.gemini_planner
         if ledger is None:
@@ -512,6 +513,9 @@ def requirement_audit_runtime_from_settings(
             primary_fresh_attempts = (
                 claude_settings.roles.planner_primary.max_fresh_attempts_after_unusable_reply
             )
+            primary_safety_reask_attempts = (
+                claude_settings.roles.planner_primary.max_fresh_attempts_after_safety_block
+            )
     if planner_provider == PROVIDER_CLAUDE and not isinstance(
         primary, ClaudeRequirementPlannerProvider
     ):
@@ -557,6 +561,7 @@ def requirement_audit_runtime_from_settings(
         include_source_image=planner_settings.include_source_image,
         primary_repair_attempts=primary_repair_attempts,
         primary_fresh_attempts=primary_fresh_attempts,
+        primary_safety_reask_attempts=primary_safety_reask_attempts,
         # Protocol-bound floor: a cloud planner backend has no local attempts; the value is never
         # read there.
         local_attempts=planner_settings.local_attempts or 1,

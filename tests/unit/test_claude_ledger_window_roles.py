@@ -59,6 +59,7 @@ def window_profile(
         "enabled": "planner" in on,
         "repair_attempts": 0,
         "max_fresh_attempts_after_unusable_reply": 0,
+        "max_fresh_attempts_after_safety_block": 0,
     }
     roles.pop("planner_fallback", None)
     roles["audit"] = {"enabled": "audit" in on}

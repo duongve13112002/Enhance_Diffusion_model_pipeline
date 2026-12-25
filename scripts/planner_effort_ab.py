@@ -180,7 +180,7 @@ def check_arm_settings(settings: Any, manifest: Mapping[str, Any], arm: str) -> 
         or claude.model_id != manifest["model_id"]
         or not claude.roles.planner_primary.enabled
         or claude.roles.planner_primary.repair_attempts != 0
-        or claude.roles.planner_primary.max_fresh_attempts_after_unusable_reply
+        or claude.roles.planner_primary.fresh_attempts
         or claude.escalation.enabled
         or claude.sdk_max_retries != 0
         or claude.ledger.max_successful_calls != manifest["max_calls"]

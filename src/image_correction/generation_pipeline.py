@@ -104,6 +104,7 @@ from image_correction.config import (
     GenerationPipelineSettings,
     GenerationPromptTextRecordSettings,
 )
+from image_correction.correction_jobs import CorrectionJobState
 from image_correction.count_reader import CountReaderReceipt
 from image_correction.deliverable_label import (
     LABEL_AWAITING_REVIEW,
@@ -675,6 +676,16 @@ SUPPORTED_REQUEST_FIELDS: Final[frozenset[str]] = frozenset(
 # Protocol-bound: the correction stage's refusal for an editor whose capability takes no
 # references, and the request-level code the job record names it by when the user sent some.
 _EDITOR_REFERENCES_UNSUPPORTED: Final = "references_unsupported"
+# Protocol-bound: the correction job's terminal states that name neither a completion nor a
+# delivery; only these can be recorded as ended before the reference stage.
+_STOPPED_CORRECTION_STATES: Final[frozenset[str]] = frozenset(
+    {
+        CorrectionJobState.NEEDS_REVIEW,
+        CorrectionJobState.FAILED,
+        CorrectionJobState.CANCELLED,
+        CorrectionJobState.TIMED_OUT,
+    }
+)
 USER_REFERENCES_WITH_INPUT_IMAGE_UNSUPPORTED: Final = "user_references_with_input_image_unsupported"
 # Protocol-bound: media types of a declared request image.
 REQUEST_IMAGE_MEDIA_TYPES: Final = frozenset({"image/png", "image/jpeg", "image/webp"})
@@ -1345,6 +1356,9 @@ class CorrectionOutcome:
     # them), recorded on a ``not_corrected`` generation job (a failed correction, or a
     # completed one that proved nothing) so it can be diagnosed from the job record.
     candidate_reason_codes: tuple[str, ...] = ()
+    # The correction job's stored record proves that it ended before its reference stage, so
+    # the absent bundle ids mean "none stored yet". Absent: unproven, a binding mismatch.
+    bundle_not_reached: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1725,6 +1739,35 @@ def _verdict_gate(facts: _Facts) -> _Decision | None:
     if facts.requires_reference_edit:
         return _Decision(GenerationJobState.COMPLETED_UNVERIFIED, INPUT_REFERENCE_EDIT_UNVERIFIED)
     return None
+
+
+def _bundle_not_reached(handoff: CorrectionHandoff, outcome: CorrectionOutcome) -> bool:
+    """Whether absent bundle ids mean that the correction ended before its reference stage.
+
+    An allowlist: source and ledger match, both bundle ids are absent, the corrector proved the
+    stop from the stored record, and the outcome names no pass, image, candidate, cap or
+    reference use. Anything else stays a binding mismatch."""
+
+    return (
+        outcome.bundle_not_reached is True
+        and outcome.source_sha256 == handoff.candidate_sha256
+        and outcome.ledger_sha256 == handoff.ledger.sha256
+        and outcome.bundle_id is None
+        and outcome.bundle_sha256 is None
+        and outcome.state in _STOPPED_CORRECTION_STATES
+        and outcome.passed is False
+        and outcome.result_sha256 is None
+        and outcome.partial_result is None
+        and outcome.delivered_sha256 is None
+        and outcome.delivered_label is None
+        and outcome.media_inputs is None
+        and outcome.reference_payload is None
+        and outcome.text_scope is None
+        and not outcome.cap_reasons
+        and not outcome.candidate_reason_codes
+        and not outcome.licence
+        and not outcome.licence_unreadable
+    )
 
 
 def _correction_pass_is_bound(facts: _Facts) -> bool:
@@ -8051,7 +8094,9 @@ class GenerationPipelineService:
     ) -> dict[str, Any]:
         """The correction half of the job record; digests echoed by the corrector must equal
         the handoff's, otherwise the outcome is recorded as a binding mismatch and nothing of
-        it is trusted."""
+        it is trusted. The one exception is a job proven to have ended before its reference
+        stage (:func:`_bundle_not_reached`): it stored no bundle to compare, and is recorded as
+        not corrected with its own state and reason."""
 
         if isinstance(outcome, tuple):
             status, reason = outcome
@@ -8063,7 +8108,8 @@ class GenerationPipelineService:
             outcome.bundle_id,
             outcome.bundle_sha256,
         )
-        if echoed != expected or (
+        not_reached = echoed != expected and _bundle_not_reached(handoff, outcome)
+        if (echoed != expected and not not_reached) or (
             outcome.frozen_reused_under_unproven_negation
             and (
                 outcome.bundle_sha256 is None
@@ -8141,6 +8187,7 @@ class GenerationPipelineService:
             ),
             "status": "corrected" if verified else "not_corrected",
             "reason": reason,
+            **({"bundle_not_reached": True} if not_reached else {}),
             **candidate_codes,
             "correction_job_id": outcome.correction_job_id,
             "state": outcome.state,

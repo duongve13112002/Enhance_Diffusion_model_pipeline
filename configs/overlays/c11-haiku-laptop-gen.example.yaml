@@ -24,9 +24,9 @@
 # combined result (planner plus second reader) is 208/225 entities, 0/69 excluded admitted.
 #
 # Window `c11-haiku-laptop` (decision 706): its own ledger file, whose stem is the window name, at
-# most 300 calls in total for the laptop end-to-end run and the demo. Worst case per job = 2
-# planner calls (1 + 1 repair) + 1 reader call = 3, so the role ceilings are planner 200 and
-# reader 100 (100 jobs); audit and verification stay 0. SDK retries are 0, so billed equals
+# most 300 calls in total for the laptop end-to-end run and the demo. Worst case per job = 3
+# planner calls (1 + 1 repair + 1 safety re-ask, decision 1083) + 1 reader call = 4. The role
+# ceilings are planner 200 and reader 100 (100 jobs without a re-ask); audit and verification stay 0. SDK retries are 0, so billed equals
 # counted. The 691 window `lmf691-haiku` is a measurement window and is never used here.
 policy:
   allow_cloud: true
@@ -92,6 +92,8 @@ claude:
     planner_primary:
       enabled: true
       repair_attempts: 1
+      # Decision 1083: a safety-blocked planner call is asked once more, then the job stops.
+      max_fresh_attempts_after_safety_block: 1
     audit:
       enabled: false
     verification:

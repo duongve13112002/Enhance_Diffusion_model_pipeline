@@ -108,6 +108,7 @@ from image_correction.reference_pipeline import (
 )
 from image_correction.references import StoreReaderPolicy
 from image_correction.requirement_ledger import OPERATION_ISSUE_CODES, OPERATION_RETAG_GRANT_REFUSED
+from image_correction.requirement_planner import PLANNER_SAFETY_BLOCKED
 from image_correction.requirement_runtime import RequirementAuditRuntime
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.reviewed_plan_lineage import (
@@ -1633,6 +1634,15 @@ class DurableCorrectionRuntime:
                         gate_id="G04",
                         reason_code=REASON_REQUEST_AMBIGUOUS,
                     )
+                if PLANNER_SAFETY_BLOCKED in outcome.reason_codes:
+                    # Decision 1083: the provider refused the request, so no plan-less request and
+                    # no source-only answer follows.
+                    return settle_automatic_exit(
+                        self._store,
+                        job_id,
+                        gate_id="G01",
+                        reason_code=PLANNER_SAFETY_BLOCKED,
+                    )
                 # Decision 1052: a generation-API edit may go on to its one plan-less request
                 # from the two stops below, each only with its key on.
                 leg_keys = (
@@ -1751,7 +1761,11 @@ class DurableCorrectionRuntime:
                 job_id,
                 CorrectionJobState.NEEDS_REVIEW,
                 expected_etag=current.etag,
-                reason_code="planning_requires_review",
+                reason_code=(
+                    PLANNER_SAFETY_BLOCKED
+                    if PLANNER_SAFETY_BLOCKED in outcome.reason_codes
+                    else "planning_requires_review"
+                ),
             )
         if outcome.review_bundle is None:
             return self._store.transition(

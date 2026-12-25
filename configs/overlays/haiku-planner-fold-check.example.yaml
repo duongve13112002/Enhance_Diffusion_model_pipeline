@@ -80,6 +80,7 @@ claude:
       repair_attempts: 0
       # 0: a pre-registered one-call-per-case arm; its harness refuses > 0 (decision 941 not applied).
       max_fresh_attempts_after_unusable_reply: 0
+      max_fresh_attempts_after_safety_block: 0  # the same arm rule (decision 1083 not applied)
     audit:
       enabled: false
     verification:

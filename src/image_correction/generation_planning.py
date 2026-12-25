@@ -43,12 +43,14 @@ from image_correction.requirement_ledger import (
     require_attempt_evidence,
 )
 from image_correction.requirement_planner import (
+    PLANNER_SAFETY_BLOCKED,
     PlannerDeploymentMode,
     PlannerImage,
     PlannerProviderDescriptor,
     PlannerProviderKind,
     RequirementPlannerService,
     RequirementPlanningInvocation,
+    safety_block_stands,
 )
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
 
@@ -56,9 +58,8 @@ from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
 # one retry plus one escalation and its repair, and a ledger keeps a handful of diagnostics.
 MAX_EVIDENCE_ATTEMPTS: Final = 8
 MAX_EVIDENCE_DIAGNOSTICS: Final = 8
-# Protocol-bound reason codes of a job that ended in its planning stage.
+# Protocol-bound reason code of a job that ended in its planning stage.
 PLANNER_IDENTITY_MISSING: Final = "planner_identity_missing"
-PLANNER_SAFETY_BLOCKED: Final = "planner_safety_blocked"
 
 
 class GenerationPlanningError(RuntimeError):
@@ -375,18 +376,20 @@ def _failed_locally(item: PlannerAttemptEvidence) -> bool:
     )
 
 
-def fresh_call_stop(ledger: RequirementLedger) -> str | None:
-    """Decision 1076: the reason code with which a fresh planner call ends an edit, else ``None``.
+def fresh_call_stop(ledger: RequirementLedger, *, edit: bool) -> str | None:
+    """Decisions 1076, 1083: the reason code with which a planner call ends an edit, else ``None``.
 
-    A safety block is the provider's refusal and is never bypassed, so its code ends a generation
-    too. A call that failed on this machine says nothing about the provider, so it ends the edit
-    as a first call that failed so does. Both hold whatever ledger the replies before it left; no
-    other outcome stops an edit.
+    A safety block of any call is the provider's refusal and is never bypassed: without a usable
+    plan its code ends a generation too. For a job with an input image (``edit``) only a trusted
+    plan is usable, because correction sends an edit whose ledger is not trusted without a plan.
+    A fresh call that failed on this machine says nothing about the provider, so it ends the edit
+    as a first call that failed so does, whatever ledger the replies before it left; no other
+    outcome stops an edit.
     """
 
-    fresh = [item for item in ledger.planner_attempts if item.attempt is PlannerAttemptKind.FRESH]
-    if any(item.outcome is PlannerAttemptOutcome.SAFETY_BLOCKED for item in fresh):
+    if safety_block_stands(ledger, trusted_plan_required=edit):
         return PLANNER_SAFETY_BLOCKED
+    fresh = [item for item in ledger.planner_attempts if item.attempt is PlannerAttemptKind.FRESH]
     return PLANNER_IDENTITY_MISSING if any(_failed_locally(item) for item in fresh) else None
 
 

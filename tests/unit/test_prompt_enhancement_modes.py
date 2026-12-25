@@ -219,6 +219,7 @@ def enhancement_settings(**updates: Any) -> PromptEnhancementSettings:
             "timeout_seconds": 30.0,
             "max_output_tokens": 256,
         },
+        "rewrite_check_order": "reader_first",
         "calls_per_request": 1,
         "verification_calls_per_request": 1,
         "call_timeout_seconds": 30.0,

@@ -576,6 +576,7 @@ def old_window_raw() -> dict[str, Any]:
         "enabled": True,
         "repair_attempts": 1,
         "max_fresh_attempts_after_unusable_reply": 0,
+        "max_fresh_attempts_after_safety_block": 0,
     }
     return raw
 
@@ -790,6 +791,7 @@ def test_named_reference_verify_beside_planner() -> None:
         "enabled": True,
         "repair_attempts": 1,
         "max_fresh_attempts_after_unusable_reply": 0,
+        "max_fresh_attempts_after_safety_block": 0,
     }
     config = ClaudeSettings.model_validate(raw)
     escalation = config.escalation
@@ -848,12 +850,13 @@ def test_old_c11_files_byte_identical() -> None:
     added its role bindings; its pre-1011 sha256 (measured before decision 755's build) was
     f5d23a6a6c9dcb0e805619f66ef089e65e458853a21f714c2d6b24e751660821 and its T3 re-pin was
     5fe06b9890e1816c2d17a1afb7ebe39e32f8d9dc6ed3cbca6f7ec39939db75c6. T4 then removed the retired
-    ``triggers`` block of the fragment (the re-pin below).
+    ``triggers`` block of the fragment. Decision 1083 added the safety re-ask key and its call
+    count (the re-pin below).
     """
 
     data = (ROOT / "configs/overlays/c11-haiku-laptop-gen.example.yaml").read_bytes()
     assert hashlib.sha256(data).hexdigest() == (
-        "4a7cb20d48a94c29603f38492217cfc303b78b1bd420471039bf6fba502e7ef5"
+        "e58cedc0ab58f349465da1df0ac37db5774ad7814c2659f9dd9cc98306741627"
     )
 
 

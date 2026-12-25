@@ -317,7 +317,9 @@ def test_a_local_planner_backend_is_refused_at_load_by_the_producer_check() -> N
     data["requirement_planner"].update(
         planner_provider_id="local", local_attempts=2, gemini_planner=None
     )
-    data["claude"]["roles"]["planner_primary"].update(enabled=False, repair_attempts=0)
+    data["claude"]["roles"]["planner_primary"].update(
+        enabled=False, repair_attempts=0, max_fresh_attempts_after_safety_block=0
+    )
     with pytest.raises(ValidationError, match=CAUSE) as caught:
         _load(data)
     assert f"planner backend: {LOCAL[0]}/{LOCAL[1]}" in str(caught.value)

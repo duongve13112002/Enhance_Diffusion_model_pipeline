@@ -64,7 +64,7 @@ def claude_planner_descriptor(model_id: str) -> PlannerProviderDescriptor:
 
 class ClaudeRequirementPlannerProvider:
     # Names a further normal call of one request apart (``RenderedPlannerPrompt.fresh_ordinal``);
-    # the service reads it before it accepts ``primary_fresh_attempts``.
+    # the service reads it before it accepts a count of fresh calls.
     fresh_attempts = True
 
     def __init__(self, client: ClaudeStageClient) -> None:
@@ -109,7 +109,7 @@ class ClaudeRequirementPlannerProvider:
                 # A named-edit slot has no name for a further normal call: never offered there.
                 *(
                     (PlannerAttemptKind.FRESH,)
-                    if switch.max_fresh_attempts_after_unusable_reply >= 1
+                    if switch.fresh_attempts >= 1
                     and not isinstance(self._client, NamedEditStageClient)
                     else ()
                 ),

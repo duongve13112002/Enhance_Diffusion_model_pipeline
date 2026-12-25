@@ -243,6 +243,8 @@ claude:
       repair_attempts: 0
       # Fresh normal calls after an unusable first reply that left no ledger (Q114); 0 = none.
       max_fresh_attempts_after_unusable_reply: 0
+      # Fresh normal calls after a safety-blocked call (decision 1083); above 0 needs enabled: true.
+      max_fresh_attempts_after_safety_block: 0
     # Decision 555: the audit stage runs on Claude exactly when this is true AND the profile's
     # requirement_planner.audit_provider_id is claude (local = any OpenAI-compatible deployment,
     # gemini = the gemini_vlm stage audit). It also needs policy.allow_cloud and a ledger

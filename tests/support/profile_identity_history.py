@@ -60,6 +60,16 @@ def restore_pre_plretry_fresh_leaf(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def restore_pre_1083_leaves(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the safety re-ask count (decision 1083, value 0) and the rewrite check order
+    (``reader_first``) from a dump. An identity payload already lacks both at these values."""
+    primary = ((payload.get("claude") or {}).get("roles") or {}).get("planner_primary") or {}
+    assert primary.pop("max_fresh_attempts_after_safety_block", 0) == 0
+    enhancement = (payload.get("vlm") or {}).get("enhancement") or {}
+    assert enhancement.pop("rewrite_check_order", "reader_first") == "reader_first"
+    return payload
+
+
 # AUD-040 (1b16bf20) retired these profiles' embedded listener. The current pins
 # hash the full resolved settings. The older A1/A2 witnesses use the block below.
 # cqual-fix and decision 936 moved all six again (the rate and the reader re-read counts are
@@ -233,6 +243,7 @@ def restore_pre_672_candidate_check(
     restore_pre_cqual_rate(payload)
     restore_pre_936_reread_leaves(payload)
     restore_pre_plretry_fresh_leaf(payload)
+    restore_pre_1083_leaves(payload)
     merged = payload["merged_vlm"]
     assert merged["candidate_check"] == "structured_then_vlm"
     merged["candidate_check"] = "structured_only"
@@ -1204,6 +1215,26 @@ def pre_936_reread_profile_bytes(data: bytes) -> bytes:
     """Remove the one line decision 936 added to each of the two reader blocks of a base profile."""
     assert data.count(_REREAD_LINE_936) == 2, "one max_unbound_rereads line per reader block"
     return data.replace(_REREAD_LINE_936, b"")
+
+
+def pre_1083_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse decision 1083's comment and key line and the ``rewrite_check_order`` line.
+
+    The newest change of the 8 GB base chain: older reversals match the lines around these.
+    """
+    data = _replace_overlay_bytes(
+        data,
+        b"      # Fresh normal calls after a safety-blocked call (decision 1083); above 0 needs "
+        b"enabled: true.\n"
+        b"      max_fresh_attempts_after_safety_block: 0\n",
+        b"",
+    )
+    return _replace_overlay_bytes(
+        data,
+        b"    rewrite_check_order: reader_first  # reader_first | same_intent_first (same-intent "
+        b"check before the text reader)\n",
+        b"",
+    )
 
 
 _FRESH_LEAF_LINES_PLRETRY = (

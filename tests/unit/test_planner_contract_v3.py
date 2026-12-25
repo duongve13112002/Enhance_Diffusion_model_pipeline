@@ -1028,18 +1028,15 @@ def test_cfg_provider_permits_repair_only_when_configured(tmp_path: Path) -> Non
 
 
 def test_cfg_switch_range_and_profiles() -> None:
-    switch = ClaudePlannerPrimarySwitch(
-        enabled=True, repair_attempts=1, max_fresh_attempts_after_unusable_reply=0
-    )
+    fresh = {
+        "max_fresh_attempts_after_unusable_reply": 0,
+        "max_fresh_attempts_after_safety_block": 0,
+    }
+    switch = ClaudePlannerPrimarySwitch(enabled=True, repair_attempts=1, **fresh)
     assert switch.repair_attempts == 1
-    with pytest.raises(ValidationError):
-        ClaudePlannerPrimarySwitch(
-            enabled=True, repair_attempts=2, max_fresh_attempts_after_unusable_reply=0
-        )
-    with pytest.raises(ValidationError):
-        ClaudePlannerPrimarySwitch(
-            enabled=True, repair_attempts=-1, max_fresh_attempts_after_unusable_reply=0
-        )
+    for bad in (2, -1):
+        with pytest.raises(ValidationError, match="repair_attempts"):
+            ClaudePlannerPrimarySwitch(enabled=True, repair_attempts=bad, **fresh)
     for name in (
         "configs/claude-vlm.example.yaml",
         "configs/dev.yaml",

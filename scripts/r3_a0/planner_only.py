@@ -226,7 +226,7 @@ async def run(args: argparse.Namespace) -> int:
             )
         if (
             claude.roles.planner_primary.repair_attempts != 0
-            or claude.roles.planner_primary.max_fresh_attempts_after_unusable_reply
+            or claude.roles.planner_primary.fresh_attempts
         ):
             raise SystemExit("route claude must make exactly one call per case (repair_attempts 0)")
         allow_cloud = True

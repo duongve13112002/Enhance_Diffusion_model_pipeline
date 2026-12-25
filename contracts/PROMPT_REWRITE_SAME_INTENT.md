@@ -7,7 +7,8 @@ The response has exactly `request_sha256`, `verdict` (`same`, `different` or `un
 `reason` (revision V02: one sentence naming what decided the verdict). The application checks
 reply identity, digest, and the provider's attestation permission. Only a bound `same` verdict
 can promote a changed rewrite under this policy; `reason` never gates anything.
-Image-reference reading, token limits, and reference-text checks still apply.
+Image-reference reading, token limits, and reference-text checks still apply;
+`vlm.enhancement.rewrite_check_order` sets whether that reading or this verdict comes first.
 
 Lineage record (`lineage.same_intent`): provider, model, `request_sha256`, `response_sha256`,
 the raw `response_json`, `verdict`, and `reason` cut to `same_intent.max_reason_characters`

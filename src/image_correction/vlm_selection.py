@@ -56,6 +56,7 @@ LEGACY_VERIFIER_ROLE_MESSAGE = (
     "verification selection"
 )
 EnhancementMode = Literal["off", "caller_supplied", "vlm"]
+RewriteCheckOrder = Literal["reader_first", "same_intent_first"]
 IdentityText = StrictStr
 
 
@@ -329,6 +330,12 @@ class PromptEnhancementSettings(SelectionModel):
     # caps still hold). Required in every profile; read only when provider_id is gemini.
     gemini_max_calls_per_job: CallLimit
     same_intent: SameIntentSettings
+    # Decision 1081 (call cut B): which of the two model checks of a rewrite runs first where both
+    # apply. ``reader_first``: the text reader, then the same-intent check. ``same_intent_first``:
+    # the reverse, so a rewrite the judge refuses costs no reader call. Acceptance needs both in
+    # either order. It sits outside ``same_intent`` because that block leaves the profile identity
+    # while ``enabled`` is false, although the check still runs for an untrusted ledger.
+    rewrite_check_order: RewriteCheckOrder
     # Capability-bound (protocol-bound in the le= inventory): the enhancer makes exactly one rewrite
     # call and one ledger-extraction call and has no repair loop, so the declared budget cannot
     # honestly be anything else. The bounds are the constants the call site uses
