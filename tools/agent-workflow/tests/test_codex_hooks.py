@@ -8,6 +8,7 @@ import io
 import json
 import subprocess
 import sys
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -1289,6 +1290,101 @@ def test_image_arguments_strictly_refuse_siblings(admitted: tuple, args: dict) -
     path.write_text(json.dumps(body), encoding="utf-8")
     with pytest.raises(ValueError):
         invoke(admitted, event(worker, host.IMAGE_TOOL, args))
+
+
+@pytest.fixture
+def image_admitted(admitted: Admission) -> Admission:
+    _worker, path, body = admitted
+    body["allowed_tools"] = [host.IMAGE_TOOL]
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return admitted
+
+
+# Each of the next tests loops over its forms: the admission fixture costs seconds, a hook call does not.
+def test_image_prompt_may_hold_line_breaks(
+    image_admitted: Admission, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worker = image_admitted[0]
+    for prompt in ("a square", "a square\non a table", "\na\n\nb\n", "ảnh\n猫"):
+        args = {
+            "prompt": prompt,
+            "referenced_image_paths": ["safe.png"],
+            "transparent_background": False,
+        }
+        call = event(worker, host.IMAGE_TOOL, args)
+        assert main_reply(image_admitted, call, "PreToolUse", capsys) == (0, {}), ascii(prompt)
+
+
+REFUSED_CHARACTERS = (
+    *("a\rb", "a\r\nb", "a\tb", "a\0b", "a\x0bb", "a\x0cb", "a\x1b[2Kb", "a\x7fb", "a\x85b"),
+    *("a\u200bb", "a\u200db", "a\ufeffb", "a\u00adb", "a\U000e0041b"),
+    *("a\u202eb", "a\u2066b"),
+    *("a\ud83db", "a\ud83d\n\ude00b"),
+)
+
+
+@pytest.mark.parametrize(
+    "prompts",
+    [
+        ("", "\n", "\n\n"),
+        REFUSED_CHARACTERS,
+        tuple(f"line\n{prompt}\nline" for prompt in REFUSED_CHARACTERS),
+        (None, 1, True, ["a"], {"a": "b"}),
+    ],
+    ids=["empty", "character", "character-between-lines", "not-text"],
+)
+def test_image_prompt_refuses_everything_else(
+    image_admitted: Admission, prompts: tuple[object, ...], capsys: pytest.CaptureFixture[str]
+) -> None:
+    worker = image_admitted[0]
+    for prompt in prompts:
+        call = event(worker, host.IMAGE_TOOL, {"prompt": prompt})
+        reply = main_reply(image_admitted, call, "PreToolUse", capsys)
+        assert reply == (0, guard.deny(guard.TOOL_INPUT_REFUSED)), ascii(prompt)
+
+
+def test_image_prompt_length_stays_bounded_by_the_input_limit(
+    image_admitted: Admission, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worker, _path, body = image_admitted
+    call = event(worker, host.IMAGE_TOOL, {"prompt": "a\n" * body["options"]["max_input_bytes"]})
+    reply = main_reply(image_admitted, call, "PreToolUse", capsys)
+    assert reply == (0, guard.deny(guard.INVALID_STATE))
+
+
+def test_a_line_break_in_an_image_path_stays_refused(
+    image_admitted: Admission, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for path in ("a\nb.png", "safe.png\n", "\nsafe.png"):
+        args = {"prompt": "a\nb", "referenced_image_paths": [path]}
+        call = event(image_admitted[0], host.IMAGE_TOOL, args)
+        reply = main_reply(image_admitted, call, "PreToolUse", capsys)
+        assert reply == (0, guard.deny(guard.TOOL_INPUT_REFUSED)), ascii(path)
+
+
+def prompt_texts() -> st.SearchStrategy[str]:
+    """Text rich in the characters the prompt rule is about, surrogates included."""
+    special = st.characters(categories=("Cc", "Cf", "Cs", "Zl", "Zp"))
+    return st.text(
+        alphabet=st.one_of(special, st.sampled_from("\nab 猫"), st.characters()), max_size=12
+    )
+
+
+@given(prompt_texts())
+def test_image_prompt_property(prompt: str) -> None:
+    """Oracle written apart from the guard: something besides LF, and no Cc, Cf or Cs character except LF."""
+    rest = [c for c in prompt if c != "\n"]
+    if rest and not any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} for c in rest):
+        assert guard.prompt_text(prompt) == prompt
+    else:
+        with pytest.raises(ValueError, match=r"^expected nonempty plain text$"):
+            guard.prompt_text(prompt)
+
+
+@given(prompt_texts())
+def test_names_and_paths_still_refuse_line_breaks(value: str) -> None:
+    with pytest.raises(ValueError, match=r"^expected nonempty plain text$"):
+        guard.text(value + "\n")
 
 
 def test_image_output_cannot_target_runtime_or_link(world: World) -> None:

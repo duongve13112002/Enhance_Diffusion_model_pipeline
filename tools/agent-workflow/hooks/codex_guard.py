@@ -75,6 +75,15 @@ def text(value: object) -> str:
     return value
 
 
+def prompt_text(value: object) -> str:
+    """Free text for the image model, never a name or path. Safety-bound: LF is the only character admitted beyond
+    ``text``; CR, tab and every other control or invisible character stay refused, and so does a prompt of only LF."""
+    if not isinstance(value, str):
+        return text(value)
+    text(value.replace("\n", ""))
+    return value
+
+
 def target(raw: str, cwd: Path, root: Path) -> Path:
     text(raw)
     # Safety-bound: wildcard or expansion spellings of a path are never needed here.
@@ -384,7 +393,7 @@ def check_tool(event: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
             {"prompt"},
             {"transparent_background", "referenced_image_paths", "num_last_images_to_include"},
         )
-        text(args["prompt"])
+        prompt_text(args["prompt"])
         if "transparent_background" in args and type(args["transparent_background"]) is not bool:
             raise ValueError("invalid transparent_background")
         refs, count = args.get("referenced_image_paths"), args.get("num_last_images_to_include")
