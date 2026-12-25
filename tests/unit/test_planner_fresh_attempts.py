@@ -479,7 +479,9 @@ async def test_a_question_for_the_user_is_never_asked_away() -> None:
 @pytest.mark.asyncio
 async def test_only_a_ledger_without_plan_question_or_refused_operation_holds_no_plan() -> None:
     empty = (await run_case(cases()["edit-no-repair-due"], fresh=0))[0].ledger
-    whole = (await run_case(Case(EDIT_PROMPT, True, (EDIT_PLAN,), {}, wire="v16"), fresh=0))[0].ledger
+    whole = (await run_case(Case(EDIT_PROMPT, True, (EDIT_PLAN,), {}, wire="v16"), fresh=0))[
+        0
+    ].ledger
     assert _no_plan_stands(None) and _no_plan_stands(empty)
     assert whole.requirements and not _no_plan_stands(whole)
     (attempt,) = empty.planner_attempts
