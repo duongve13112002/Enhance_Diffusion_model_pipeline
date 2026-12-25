@@ -4,7 +4,7 @@ Updated 2026-12-19 (decisions 1021–1022, 1026). [CLI and cross-agent procedure
 
 ## 0. Scope
 
-Since decision 1043 (2026-12-21) workers are Claude Code interactive CLI consoles with Codex secondary; read "Codex" below as the selected worker family. Before 1043: use only the Codex app’s native agents for all roles. At most four busy workers per project (818), subject to available host slots and resources. Idle agents do not count. Prefer warm agents for related work within S15. Each task has a fresh independent reviewer. Only the same task's delta review returns to that reviewer.
+Since decision 1043 (2026-12-21) workers are Claude Code interactive CLI consoles with Codex secondary; read "Codex" below as the selected worker family. At most four busy workers per project (818), subject to available host slots and resources. Idle agents do not count. Prefer warm agents for related work within S15. Each task has a fresh independent reviewer. Only the same task's delta review returns to that reviewer.
 
 ## 1. Working mode
 
@@ -21,7 +21,7 @@ Changing the mode:
 
 ## 2. Start-up
 
-Read the task tracker, current handoff, user agreements and latest decisions. Check pending cleanup and ownership before acting. Verify native Codex models and reasoning efforts. Do not invoke other agent CLIs for availability, setup or cleanup. Resume only by exact agent identity. Do not infer cache settings, quota, model or effort.
+Read the task tracker, current handoff, user agreements and latest decisions. Check pending cleanup and ownership before acting. Verify the selected worker family's models and efforts; invoke only the selected families. Resume only by exact agent identity. Do not infer cache settings, quota, model or effort.
 
 ## 3. Agent state
 
@@ -192,7 +192,7 @@ Report changed rules, model availability, mode and any unresolved issue. The mod
 
 ## 13. Project bindings
 
-- Follow [PM_POLICY](../tasks/PM_POLICY.md) and [PM_WORKFLOW_RULES](../tasks/PM_WORKFLOW_RULES.md). Native Codex workers use the approved brief, skills, footer, scope and test limiter. Include an approach note or a reason for its absence. Treat advice as input for verification.
+- Follow [PM_POLICY](../tasks/PM_POLICY.md) and [PM_WORKFLOW_RULES](../tasks/PM_WORKFLOW_RULES.md). Workers use the approved brief, skills, footer, scope and test limiter. Include an approach note or a reason for its absence. Treat advice as input for verification.
 - Workers never commit or push. The PM owns Git, the clean prepush marker (503), CI and repository visibility. After a restart check visibility, supervisor and process ownership. Verify PID and creation time before cleanup.
 - **Files outside `.tmp` (501):** delete only after asking the user, or after a written analysis that the file is garbage (owner, purpose, no reference, not evidence); never `models/`, `.venv*/`, `.secrets/`, `runs/` evidence, ledgers or app data.
-- Shared GPU notices follow S07. Verify the two Codex PM sessions by title and project using the local handoff. Notify reachable peers before use and on release. Never stop another project's job.
+- Shared GPU notices follow S07. Verify the two Claude PM sessions by title and project using the local handoff. Notify reachable peers before use and on release. Never stop another project's job.

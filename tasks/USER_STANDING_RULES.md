@@ -12,7 +12,7 @@ S07 | GPU: `nvidia-smi`, notify both peer PMs before and after use if reachable,
 S08 | GPU tests: stop after 3–5 jobs. Inspect original input, references and actual output for each verdict. Codex image generation may provide a matched diagnostic (R-261) | 439, 668, 898, 1023 | G2 `previous_job_gate.py` + `pm_verdict.py`
 S09 | Build every approved feature before the GPU round; requalify once | 298d (archive) | remembered only
 S10 | Laptop 10 gen + 10 ref edit + 10 gen→ref edit, multilingual list first. R-261 gate ONE L40S ≤480 min, all GGUF | 504–509, 1034 | remembered only
-S11 | L40S VLM Qwen3.8-27B GGUF UD-Q2_K_XL + mmproj-F16; laptop 2B = VRAM stopgap (2B not OK = Haiku) | dec. 218, 408, 222, 236 | remembered only
+S11 | L40S VLM Qwen3.8-27B GGUF UD-Q2_K_XL + mmproj-F16; laptop Haiku 5.5 for now, 2B aside (own arm) | dec. 218, 408, 222, 1045 | remembered only
 S12 | Merge into `r3-batch-20261011`. Fix and retry CI unasked. Public only during Actions. No push during a run. Main after green CI | 259, 260, 270, 277, 652, 1028 | `push_guard`, `ci_wait_private.ps1`
 S13 | Every user decision enters DECISIONS_INDEX the same session, `applied:` marker | mem. stay-on-flow | `decisions_applied.py check`
 S14 | Now Claude Code interactive CLI workers, Codex secondary. Retain native and cross-agent support. ≤4 busy/project, follow `.agents/ORCHESTRATION.md` | 818, 907, 1043 | PM

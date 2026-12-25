@@ -1,14 +1,12 @@
 # PM dispatch policy
 
-Updated 2026-12-19. [Decisions 1021–1022 and 1026](DECISIONS_INDEX.md) govern all project assignments until the user changes them. [Previous policy](archive/PM_POLICY-before-1022.md) is historical.
+Updated 2026-12-25. [Decisions 1043 and 1051](DECISIONS_INDEX.md) govern worker selection until the user changes it. [Previous policy](archive/PM_POLICY-before-1022.md) is historical.
 
 ## Current selection (decision 1043)
 
 Since 2026-12-21 the PM is Claude and workers are Claude Code interactive CLI consoles ([launcher](../docs/note/R3-interactive-cli-workers.md)). Codex is secondary. Map the table below by capability: Luna rows to Haiku 5.5, Terra to Sonnet 5.6 medium, Sol to Sonnet 5.6 high, high-risk Sol work and review to Opus 5.6 high (decision 1051: launch with `--model claude-sonnet-5-6` or `claude-opus-5-6`), Astra escalation to Fable 5.2 with the same approval. Tiers, attempt limits, review and evidence rules are unchanged. The Codex text below applies when the user selects Codex again.
 
-## Current assignments on native Codex
-
-The project supports [CLI workers](../tools/agent-workflow/README.md#codex-workers) and [coordination across agent families](archive/ORCHESTRATION-before-1022.md). The user currently selects the Codex app's native agents for every role, including research, implementation, review, audit and recovery. Use this selection until the user changes it. Do not switch to a CLI or another agent family because of an old brief, a quota limit or a worktree copy.
+The project supports [CLI workers](../tools/agent-workflow/README.md#codex-workers) and [coordination across agent families](archive/ORCHESTRATION-before-1022.md).
 
 For the current selection, use the routing table below. The product's configured VLMs, editors, evaluation arms and paid-call limits are unchanged. Assignment permissions never authorize a provider call.
 
@@ -35,7 +33,7 @@ Astra stays an escalation choice (642, updated by 1022). Keep Sol at 6.2. High r
 
 ## Review and evidence
 
-- One fresh Codex reviewer per task (1008, 1022). The reviewer did no implementation and gets the frozen scope, acceptance criteria and evidence paths. Reuse that reviewer for delta checks only. Decision 1011 T4–T7 is one chain with one final review and one CI batch (1018, 1020).
+- One fresh reviewer per task (1022, 1043). The reviewer did no implementation and gets the frozen scope, acceptance criteria and evidence paths. Reuse that reviewer for delta checks only.
 - Follow section 13 for the implementer's risk analysis, single-pass coverage, findings and re-review. No separate pre-mortem agent. The PM verifies findings and consolidates a single fix list.
 - Use [the template](AGENT_TASK_TEMPLATE.md), required skills and the footer. Include the approach note or its absence reason. Workers use the project venv and root test limiter. No worker Git writes, permission bypasses or secret access. The PM coordinates separate worktrees and prevents parallel writes to shared files.
 - Keep the 45-minute heartbeat while work is active (S26). Check available capacity before dispatch and reuse suitable warm workers per S15. Keep old model names in historical evidence.

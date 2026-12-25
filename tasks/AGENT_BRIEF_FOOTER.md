@@ -2,7 +2,7 @@
 
 A broken rule fails the handoff.
 
-**Step 0 first (dec. 336):** unless marked `trivial`, write the template's Step 0 in the task file, reply with it and stop for PM approval. Read-only roles put it atop the report and continue. Record two task-file lines per step.
+**Step 0 (dec. 336, 878):** large task (new feature, architecture, contract): write template Step 0, reply, stop for PM approval; else short plan with finish line in task file, continue. Read-only continues. Two task-file lines per step.
 
 1. **Environment:** project `.venv` only, `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`. Use worktree `src` (forward slashes) for `PYTHONPATH` and `pytest -o pythonpath`. Assert `image_correction` import origin first. Pytest `-n` at most 2. Put basetemp, `TEMP`, `TMP` and scratch in `<worktree>/.tmp/<task>/` with absolute paths (no `..`). Create nothing outside the project. Installs, GPU, models, downloads, provider and network calls require permission in the brief.
 2. **Never** touch `.secrets/` (open, list, search, copy, print) or run Git commands that write `.git` (PM commits). Edit PM-owned `tasks/STATUS.md`, `PROJECT_CONTEXT.md`, `IMPLEMENTATION_PLAN.md` or `DECISIONS_INDEX.md` only if the brief names the file and edit. Report policy denials. Do not retry or reword. Fix malformed input.
