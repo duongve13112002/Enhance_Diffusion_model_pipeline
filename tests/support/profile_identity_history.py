@@ -9,6 +9,7 @@ from typing import Any
 from image_correction.config import RuntimeSettings, runtime_settings_identity_payload
 from image_correction.flux_prompt_contract import FLUX_MODEL_FAMILY
 from image_correction.qwen_prompt_contract import QWEN_MODEL_FAMILY, QWEN_PROCESSOR_FILES_SHA256
+from image_correction.vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
 
 # Required profile keys whose historical rollback only depends on their presence.
 # Declarations with pinned values use an explicit rollback check below.
@@ -68,6 +69,29 @@ def restore_pre_1083_leaves(payload: dict[str, Any]) -> dict[str, Any]:
     enhancement = (payload.get("vlm") or {}).get("enhancement") or {}
     assert enhancement.pop("rewrite_check_order", "reader_first") == "reader_first"
     return payload
+
+
+def restore_pre_1090_enhancer_prompt_ids(payload: dict[str, Any]) -> dict[str, Any]:
+    """Decision 1090 moved the committed enhancer ``prompt_ids`` from V02 to V04: put V02 back.
+
+    Applies to a dump that declares the IDs; each current value is checked.
+    """
+    enhancement = (payload.get("generation_pipeline") or {}).get("enhancement") or {}
+    prompt_ids = enhancement.get("prompt_ids")
+    if prompt_ids is not None:
+        for family in GENERATION_ENHANCER_PROMPT_IDS:
+            stem = f"PROMPT_ENHANCER_GEN_{family.upper()}_V0"
+            assert prompt_ids[family] == f"{stem}4"
+            prompt_ids[family] = f"{stem}2"
+    return payload
+
+
+def pre_1090_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse decision 1090's three ``prompt_ids`` lines of a base profile; each occurs once."""
+    for family in GENERATION_ENHANCER_PROMPT_IDS:
+        line = f"      {family}: PROMPT_ENHANCER_GEN_{family.upper()}_V0"
+        data = _replace_overlay_bytes(data, f"{line}4\n".encode(), f"{line}2\n".encode())
+    return data
 
 
 # AUD-040 (1b16bf20) retired these profiles' embedded listener. The current pins
@@ -244,6 +268,7 @@ def restore_pre_672_candidate_check(
     restore_pre_936_reread_leaves(payload)
     restore_pre_plretry_fresh_leaf(payload)
     restore_pre_1083_leaves(payload)
+    restore_pre_1090_enhancer_prompt_ids(payload)
     merged = payload["merged_vlm"]
     assert merged["candidate_check"] == "structured_then_vlm"
     merged["candidate_check"] = "structured_only"

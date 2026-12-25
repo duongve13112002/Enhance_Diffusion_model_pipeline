@@ -17,6 +17,7 @@ from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus
 from tests.support.model_text import reading_job
 from tests.unit.auto_reference_doubles import Ref
 from tests.unit.generation_pipeline_doubles import ScriptedStages, make_service, pipeline_settings
+from tests.unit.test_generation_enhancement import IDS
 from tests.unit.test_generation_pipeline_failures import finished
 from tests.unit.test_generation_pipeline_runtime import (
     PROMPT_TAGS,
@@ -169,6 +170,8 @@ async def today_witnesses(
 
     out: dict[str, dict[str, Any]] = {}
     changes = enhancement or {}
+    # Decision 1090: the recorded digests predate the V04 templates, so these witnesses select V02.
+    enhancer_changes = {"prompt_ids": dict(IDS), **changes}
     for name, ledger, judged in (
         ("enhancer_trusted_same_intent", tags_plan().ledger, True),
         ("enhancer_trusted_ledger_check", tags_plan().ledger, False),
@@ -176,7 +179,7 @@ async def today_witnesses(
         ("enhancer_incomplete", incomplete_ledger(), True),
         ("enhancer_foreign", real_ledger_for(PHO, PHO), True),
     ):
-        script = harness(enhancement=changes, same_intent=CHECK if judged else None)
+        script = harness(enhancement=enhancer_changes, same_intent=CHECK if judged else None)
         if not judged:
             script.script["prompt_enhancement_ledger"] = ['{"not": "a ledger"}']
         outcome = await prepared(script, ledger, references=2)

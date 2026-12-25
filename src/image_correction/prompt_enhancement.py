@@ -111,7 +111,11 @@ from .requirement_ledger import (
     ledger_from_planner_payload,
 )
 from .vlm_backends import VlmBackendDefinition, backend_image_refusal, bound_backend
-from .vlm_prompts import PromptTemplateProvenance, VlmPromptRenderer
+from .vlm_prompts import (
+    REFERENCED_NAMES_PROMPT_IDS,
+    PromptTemplateProvenance,
+    VlmPromptRenderer,
+)
 from .vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, may_attest
 from .vlm_selection import PromptEnhancementSettings, identity_digest
 
@@ -1537,7 +1541,9 @@ class PromptEnhancer:
 
         ``references``, ``generator_family`` and ``compose`` belong to the generation
         pipeline and need ``GenerationEnhancementSettings``. ``references`` are the allocated
-        images in roster order; the enhancer role sees the first ``max_reference_images``.
+        images in roster order; the enhancer role sees the first ``max_reference_images``. A
+        template in ``REFERENCED_NAMES_PROMPT_IDS`` also gets the unique labels of all of them
+        as ``referenced_names`` (decision 1090): their looks come from the pictures.
         ``generator_family`` selects the template. ``compose`` maps a candidate to the
         final prompt the generator receives (the candidate plus the code-owned reference
         roster); its token count is measured against the generator budget.
@@ -1553,6 +1559,12 @@ class PromptEnhancer:
                 raise ValueError("generator_family is not a configured generator family")
             system_text, system_prompt = self._family_prompts[generator_family]
             supplied_references = _supplied_references(references)
+        # Every supplied reference counts, also one whose image the role is not shown.
+        referenced_names = (
+            tuple(dict.fromkeys(item.label for item in supplied_references))
+            if system_prompt["prompt_id"] in REFERENCED_NAMES_PROMPT_IDS
+            else ()
+        )
         identity = loads_bounded(self._identity_json, max_depth=MAX_STORED_JSON_DEPTH)
         descriptor = identity.get("descriptor", identity.get("configured_descriptor", {}))
         lineage: dict[str, Any] = {
@@ -1702,7 +1714,12 @@ class PromptEnhancer:
                 lineage["image_index_tokens"] = list(stated_image_indexes(original))
                 return result(refusal)
             sent_references = supplied_references[: generation.max_reference_images]
-            refusal = _reference_refusal(supplied_references, sent_references)
+            # A rewrite that is told the referenced names reads every label, not only those
+            # of the images it is shown.
+            labels_read = (
+                supplied_references if referenced_names and not merged else sent_references
+            )
+            refusal = _reference_refusal(supplied_references, labels_read)
             if refusal is not None:
                 return result(refusal)
             if merged:
@@ -1793,6 +1810,7 @@ class PromptEnhancer:
             # Decision 760: one read per reference image for the whole job (every attempt).
             "reference_text_cache": {},
             "glossary_hints": resolved_glossary_hints,
+            "referenced_names": referenced_names,
             "allow_cloud": allow_cloud,
             "media_authority": media_authority,
             "media_job_id": job_id,
@@ -2176,6 +2194,7 @@ class PromptEnhancer:
         rewrite_max_output_tokens: int | None = None,
         reference_text_cache: dict[str, tuple[str, ...]] | None = None,
         glossary_hints: Mapping[str, str] | None = None,
+        referenced_names: tuple[str, ...] = (),
         allow_cloud: bool = False,
         media_authority: GenerationMediaAuthority | None = None,
         media_job_id: str = "",
@@ -2216,15 +2235,21 @@ class PromptEnhancer:
                 if rewrite_max_output_tokens is None
                 else {"max_output_tokens": rewrite_max_output_tokens}
             )
+            # Protocol-bound: the message is the plain prompt, or JSON once it carries data.
+            rewrite_data: dict[str, Any] = {}
+            if referenced_names:
+                rewrite_data["referenced_names"] = list(referenced_names)
+            if glossary_hints:
+                rewrite_data["glossary_hints"] = dict(glossary_hints)
             rewrite_user_text = (
                 json.dumps(
-                    {"original_prompt": original, "glossary_hints": dict(glossary_hints)},
+                    {"original_prompt": original, **rewrite_data},
                     ensure_ascii=False,
                     sort_keys=True,
                     separators=(",", ":"),
                     allow_nan=False,
                 )
-                if glossary_hints
+                if rewrite_data
                 else original
             )
             try:

@@ -1080,6 +1080,7 @@ def test_the_gemini_family_names_one_approved_enhancer_template() -> None:
     assert GENERATION_ENHANCER_PROMPT_IDS[FAMILY_GEMINI] == (
         "PROMPT_ENHANCER_GEN_GEMINI_V02",
         "PROMPT_ENHANCER_GEN_GEMINI_V03",
+        "PROMPT_ENHANCER_GEN_GEMINI_V04",
     )
 
 
@@ -1128,7 +1129,7 @@ def test_the_enhancer_template_for_the_gemini_family_is_required_in_the_profile(
     raw = committed("dev")
     assert (
         raw["generation_pipeline"]["enhancement"]["prompt_ids"]["gemini"]
-        == "PROMPT_ENHANCER_GEN_GEMINI_V02"
+        == "PROMPT_ENHANCER_GEN_GEMINI_V04"
     )
     broken = yaml.safe_load(yaml.safe_dump(raw))
     del broken["generation_pipeline"]["enhancement"]["prompt_ids"]["gemini"]

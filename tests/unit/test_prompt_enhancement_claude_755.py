@@ -56,14 +56,15 @@ class RewriteAndVerdictDouble(FakeClient):
         self.verdict = verdict
 
     async def create(self, **kwargs: Any) -> Any:
-        text = kwargs["messages"][0]["content"][-1]["text"]
-        if text == ORIGINAL:
+        request = json.loads(kwargs["messages"][0]["content"][-1]["text"])
+        if "rewritten_prompt" not in request:
+            # Decision 1090: the committed V04 template sends the reference's name with the prompt.
+            assert request == {"original_prompt": ORIGINAL, "referenced_names": ["reference"]}
             if self.verdict == "invalid":
                 content = json.dumps({"prompt": CANDIDATE})
             else:
                 content = rewrite(ORIGINAL if self.verdict == "unchanged" else CANDIDATE)
         else:
-            request = json.loads(text)
             assert request["original_prompt"] == ORIGINAL
             assert request["rewritten_prompt"] == CANDIDATE
             content = json.dumps(

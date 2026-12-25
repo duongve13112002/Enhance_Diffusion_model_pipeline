@@ -47,6 +47,7 @@ from tests.support.profile_identity_history import (
     pre_1064_base_profile_bytes,
     pre_1071_base_profile_bytes,
     pre_1083_base_profile_bytes,
+    pre_1090_base_profile_bytes,
     pre_aud009_base_profile_bytes,
     pre_b1fix_base_profile_bytes,
     pre_b1reader_base_profile_bytes,
@@ -142,7 +143,10 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
     # Decision 1083 added the planner safety re-ask lines and ``rewrite_check_order``: newest.
     committed = pre_1071_base_profile_bytes(
         pre_poolfix_selection_bytes(
-            pre_coldstart_base_profile_bytes(pre_1083_base_profile_bytes(path.read_bytes()))
+            pre_coldstart_base_profile_bytes(
+                # Decision 1090's three prompt_ids lines are the newest change.
+                pre_1083_base_profile_bytes(pre_1090_base_profile_bytes(path.read_bytes()))
+            )
         )
     )
     data = pre_c13le_concept_repair_profile_bytes(

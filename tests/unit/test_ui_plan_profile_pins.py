@@ -16,6 +16,7 @@ from tests.support.profile_identity_history import (
     restore_pre_945_second_look,
     restore_pre_1011_planner_backend,
     restore_pre_1071_caller_limit,
+    restore_pre_1090_enhancer_prompt_ids,
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_b1fix_capture_leaves,
     restore_pre_c13le_concept_repair,
@@ -57,6 +58,8 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
     payload = restore_pre_1011_planner_backend(runtime_settings_identity_payload(settings))
     # n7gen1 merged the per-family prompt contract keys; these pins name the earlier spelling.
     payload = restore_pre_n7gen1_prompt_contract(payload)
+    # Decision 1090 selected the V04 enhancer templates; these pins carry V02 (values checked).
+    restore_pre_1090_enhancer_prompt_ids(payload)
     # This table predates trusted entity-span rows and the explicit planner revision and route.
     assert payload["generation_pipeline"]["retrieval"].pop("entity_span_rows") is True
     restore_pre_v16_planner_settings(payload)
