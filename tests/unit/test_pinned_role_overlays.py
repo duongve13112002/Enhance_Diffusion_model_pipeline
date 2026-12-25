@@ -55,6 +55,10 @@ def test_frozen_overlay_reads_as_the_migrated_fragment_without_rewriting(path: P
         expected = 1 if path.name == "c11-haiku-laptop-gen.example.yaml" else 0
         assert reasks.pop("max_fresh_attempts_after_safety_block", expected) == expected
         window = claude.get("escalation", {})
+        # Decision 1087 added this required policy after the windows were archived; both refuse.
+        if "named_primary_roles" in window:
+            grant = window["named_primary_roles"]
+            assert grant.pop("unregistered_prompts", "refuse") == "refuse"
         for trigger in window.pop("triggers", {}).values():
             assert trigger["enabled"] is False
         roles = window.get("roles", {})

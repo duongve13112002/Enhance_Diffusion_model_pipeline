@@ -93,13 +93,19 @@ def settings(**change: Any) -> ClaudeSettings:
     return ClaudeSettings.model_validate(r6e_raw(**change))
 
 
-def rewrite_client(controller: FakeController, *, allow_cloud: bool = True, sha: str | None = None):
+def rewrite_client(
+    controller: FakeController,
+    *,
+    allow_cloud: bool = True,
+    sha: str | None = None,
+    original: str = ORIGINAL_SHA,
+):
     grant = controller.client.settings.escalation.named_primary_roles
     return ClaudePrimaryRewriteClient(
         controller,  # type: ignore[arg-type]
         FakeManifest(grant.job_manifest_sha256 if sha is None else sha),
         job_id="job-1",
-        original_prompt_sha256=ORIGINAL_SHA,
+        original_prompt_sha256=original,
         allow_cloud=allow_cloud,
         rewrite_stage=REWRITE_STAGE,
     )
@@ -184,8 +190,7 @@ def test_primary_rewrite_refuses_before_sending(allow_cloud, stage, code):
 
 def test_primary_rewrite_refuses_unregistered_job_and_foreign_manifest():
     controller = FakeController(settings())
-    client = rewrite_client(controller)
-    client._original_sha256 = "f" * 64  # labelled: a job outside the manifest
+    client = rewrite_client(controller, original="f" * 64)  # labelled: a job outside the manifest
     with pytest.raises(ClaudeSetupError, match="job_not_registered"):
         send(client, ())
     with pytest.raises(ClaudeSetupError, match="not granted"):

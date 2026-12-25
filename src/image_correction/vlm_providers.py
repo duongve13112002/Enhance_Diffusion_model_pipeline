@@ -34,7 +34,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Protocol, TypeVar
 
 from image_correction.call_limits import admits
-from image_correction.claude_arm_manifest import ArmJobManifest
+from image_correction.claude_arm_manifest import ArmJobManifest, admit_primary_job
 from image_correction.claude_call_ledger import ClaudeNamedSamAdmission, claude_window_budget_hash
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import ClaudeStageRequest
@@ -286,9 +286,12 @@ class ClaudeVlmProvider:
     def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
         if allow_cloud is not True:
             return CLOUD_NOT_ALLOWED
-        if not self._manifest.admits(
-            mode=_ARM_GENERATION_MODE, original_sha256=original_prompt_sha256
-        ):
+        if not admit_primary_job(
+            self._manifest,
+            self._controller.client.settings,
+            mode=_ARM_GENERATION_MODE,
+            original_sha256=original_prompt_sha256,
+        ).admitted:
             return JOB_NOT_REGISTERED
         return None
 
@@ -328,10 +331,13 @@ class ClaudeVlmProvider:
         if self._named_role_cap is not None:
             if role_cap != self._named_role_cap:
                 raise ProviderSetupError("Route A's job cap differs from its named grant")
+            # The call does not carry the prompt digest ``admission_refusal`` checked, so it names
+            # the share an unregistered job needs (``None`` unless the profile admits one).
             named_admission = ClaudeNamedSamAdmission(
                 job_id,
                 claude_window_budget_hash(self._controller.client.settings.ledger),
                 self._manifest.sha256,
+                self._controller.client.settings.unregistered_share_id,
             )
         stage_request = ClaudeStageRequest(
             role=self._role,

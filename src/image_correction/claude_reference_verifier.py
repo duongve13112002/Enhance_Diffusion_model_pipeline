@@ -28,7 +28,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
 from image_correction.call_limits import remaining
-from image_correction.claude_arm_manifest import ARM_JOB_MODES, ArmJobManifest
+from image_correction.claude_arm_manifest import ARM_JOB_MODES, ArmJobManifest, admit_primary_job
 from image_correction.claude_call_ledger import ClaudeNamedSamAdmission, claude_window_budget_hash
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import (
@@ -188,7 +188,12 @@ class ClaudeReferenceVerifier:
 
         if allow_cloud is not True:
             return CLOUD_NOT_ALLOWED
-        if not self._manifest.admits(mode=self._job_mode, original_sha256=original_prompt_sha256):
+        if not admit_primary_job(
+            self._manifest,
+            self._controller.client.settings,
+            mode=self._job_mode,
+            original_sha256=original_prompt_sha256,
+        ).admitted:
             return JOB_NOT_REGISTERED
         return None
 
@@ -247,10 +252,13 @@ class ClaudeReferenceVerifier:
         elif self._named_primary_role_cap is not None:
             # Decision 755: the job admission was checked before the stage ran (the returned
             # ``admission_refusal``, as on the arm); the ledger and client bind the grant again.
+            # The call does not carry the prompt digest, so it names the share an unregistered job
+            # needs (``None`` unless the profile admits one).
             named_sam = ClaudeNamedSamAdmission(
                 owner_run_id,
                 claude_window_budget_hash(self._controller.client.settings.ledger),
                 self._manifest.sha256,
+                self._controller.client.settings.unregistered_share_id,
             )
         # The call id binds everything that tells two calls of one job apart: the texts, the wire
         # ids and bytes of the images and the schema (its reference-id enum), so a refill call can

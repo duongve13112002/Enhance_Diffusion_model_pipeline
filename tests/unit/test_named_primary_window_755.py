@@ -123,6 +123,7 @@ def r6e_raw(
         # Part 2 (PM answers 1, 2): null exactly when the rewrite is not granted.
         "rewrite_max_calls_per_job": 1 if REWRITE in granted else None,
         "rewrite_max_output_tokens": 1024 if REWRITE in granted else None,
+        "unregistered_prompts": "refuse",
     }
     escalation["budget"].update(
         max_calls_per_job=job, max_calls_per_day=day, max_calls_per_key_per_day=key

@@ -709,11 +709,11 @@ _PINNED_ROLE_OVERLAYS: Final[Mapping[str, tuple[str, str]]] = {
     ),
     "4c4bacb872e0368e51fbb39c956982c38a4b99f43f8976e7ccac47793b3df983": (
         "c11-haiku-laptop-2-gen.example.yaml",
-        "8b8c6e40a0661cd811454ff2255b3f117d56adf5baba9b52997a9290f78543b2",
+        "e35f9a3cfe842dbf508514ebe65e6584280fb43ebdc20a0a2e7ae917a3edfb80",
     ),
     "02f4bead4dddcb9c697d9fb3e6bc1812d5d80dc0dbafa16842ce14af6430ec00": (
         "c11-haiku-laptop-3-gen.example.yaml",
-        "6fc4ba787561156e4e646392ee1bf69b96d31aac854e092af2a6f28c07f15e09",
+        "ca68a0b15c3e73a807122e943140f1f0c9e22ee48718ebd05132367473265cae",
     ),
 }
 

@@ -577,8 +577,30 @@ class ClaudeRoleCeilingRaise(ClaudeConfigModel):
         return value
 
 
+class ClaudeWindowShare(ClaudeConfigModel):
+    """Decision 1088: a labelled, capped part of a named window for one profile's calls.
+
+    The ledger tags every reservation made through the profile with ``share_id`` and refuses the
+    call that would pass ``max_calls``; the window's own limits still apply to it. The share only
+    narrows what the profile may spend, so it is outside the budget hash and the profile opens the
+    window it shares.
+    """
+
+    share_id: StrictStr
+    # Bounded above by the window total (``ClaudeLedgerSettings.limits_fit``).
+    max_calls: StrictInt = Field(ge=1)
+
+    @field_validator("share_id")
+    @classmethod
+    def label(cls, value: str) -> str:
+        if not CLAUDE_ARM_ID.fullmatch(value):
+            raise ValueError("claude.ledger.window_share.share_id is not a valid share id")
+        return value
+
+
 # Protocol-bound: the ledger fields a window budget hash never covers (connection policy, the
-# rolling period, the migration pointer and the decision-687 raise record).
+# rolling period, the migration pointer, the decision-687 raise record and the decision-1088 share,
+# which only narrows the profile that declares it).
 _WINDOW_HASH_EXCLUDED: Final = frozenset(
     {
         "path",
@@ -589,6 +611,7 @@ _WINDOW_HASH_EXCLUDED: Final = frozenset(
         "sqlite_accepted_risk",
         "budget_binding_migration_from_sha256",
         "role_ceiling_raise",
+        "window_share",
     }
 )
 # Protocol-bound domain tag of a decision-687 raise digest.
@@ -687,6 +710,11 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     predecessor_window: ClaudePredecessorWindow | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 1088: the capped share this profile's calls are counted in (outside the budget
+    # hash); absent means the profile has no share and its rows carry no share id.
+    window_share: ClaudeWindowShare | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Length of the rolling "per day" escalation window (seconds); operational, so it is not
     # part of the ledger budget hash and an existing ledger keeps opening. The cutoff is the float
     # ``now - window`` compared with the REAL ``reserved_at`` column; the protocol-bound upper
@@ -703,6 +731,7 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
                 "budget_binding_migration_from_sha256",
                 "role_ceiling_raise",
                 "predecessor_window",
+                "window_share",
             }
             if (set(cls.model_fields) - optional) - set(value):
                 raise ValueError("Claude profile must declare every setting explicitly")
@@ -710,6 +739,8 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
                 raise ValueError("claude.ledger.role_ceiling_raise must be a mapping")
             if "predecessor_window" in value and value["predecessor_window"] is None:
                 raise ValueError("claude.ledger.predecessor_window must be a mapping")
+            if "window_share" in value and value["window_share"] is None:
+                raise ValueError("claude.ledger.window_share must be a mapping")
             if (
                 "named_escalation_role_limits" in value
                 and value["named_escalation_role_limits"] is None
@@ -764,6 +795,15 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
                     "role_ceilings_partition is true"
                 )
         self._check_predecessor()
+        # A share is part of a named window with a finite total (``limits`` implies both).
+        if self.window_share is not None and (
+            limits is None
+            or not fits_within(self.window_share.max_calls, self.max_successful_calls)
+        ):
+            raise ValueError(
+                "claude.ledger.window_share needs a named window with "
+                "named_escalation_role_limits whose max_successful_calls holds its max_calls"
+            )
         if self.budget_binding_migration_from_sha256 is not None and limits is None:
             raise ValueError(
                 "claude.ledger.budget_binding_migration_from_sha256 requires "
@@ -1164,12 +1204,43 @@ class ClaudeNamedSamConcept(ClaudeConfigModel):
         return value
 
 
+class ClaudeNamedEditCallDemand(ClaudeConfigModel):
+    """The most calls of each role one edit through the generation pipeline may need.
+
+    A quote for the confirmation of a paid edit, stated by the profile: an edit also audits, which
+    ``RuntimeSettings.named_generation_call_demand`` (a generation job) does not count. It is never
+    a grant; the ledger still admits every call. ``0`` is a role the edit does not call.
+    """
+
+    planner: StrictInt = Field(ge=0)
+    audit: StrictInt = Field(ge=0)
+    verification: StrictInt = Field(ge=0)
+    reader: StrictInt = Field(ge=0)
+    prompt_enhancement_primary: StrictInt = Field(ge=0)
+    reference_verify_primary: StrictInt = Field(ge=0)
+    concept_select_primary: StrictInt = Field(ge=0)
+
+    def calls(self) -> dict[tuple[str, str], int]:
+        """``(purpose, role) -> calls``, the key shape of the ledger's own spend."""
+
+        return {
+            ("evaluation", "planner"): self.planner,
+            ("evaluation", "audit"): self.audit,
+            ("evaluation", "verification"): self.verification,
+            ("evaluation", "reader"): self.reader,
+            ("escalation", CLAUDE_PRIMARY_REWRITE_ROLE): self.prompt_enhancement_primary,
+            ("escalation", CLAUDE_REFERENCE_VERIFY_ROLE): self.reference_verify_primary,
+            ("escalation", CLAUDE_CONCEPT_SELECT_ROLE): self.concept_select_primary,
+        }
+
+
 class ClaudeNamedPrimaryRoles(ClaudeConfigModel):
     """The named-window grant of the primary rewrite, reference verification and Route A.
 
     Booked in the named window (``claude.ledger.reader_window``) under the named primary label,
     beside the Claude planner and without ``merged_vlm_primary``; each granted role needs its own
-    non-zero ceiling in ``named_escalation_role_limits`` and a job of the pinned manifest.
+    non-zero ceiling in ``named_escalation_role_limits`` and a job of the pinned manifest, or, with
+    ``unregistered_prompts: admit_in_share``, room in the profile's window share.
     """
 
     authorizing_decision: StrictStr = Field(pattern=r"^[1-9][0-9]{0,5}$")
@@ -1182,14 +1253,26 @@ class ClaudeNamedPrimaryRoles(ClaudeConfigModel):
     rewrite_max_calls_per_job: StrictInt | None = Field(ge=1)
     rewrite_max_output_tokens: StrictInt | None = Field(ge=1)
     concept_select_max_calls_per_job: StrictInt | None = Field(default=None, ge=1)
+    # What to do with a prompt the pinned manifest does not list (decision 1087): refuse the job, or
+    # admit it inside ``claude.ledger.window_share``. Required: never admitted by omission.
+    unregistered_prompts: Literal["refuse", "admit_in_share"]
+    # The quote of one edit; required with ``admit_in_share`` (the UI confirms each paid edit).
+    edit_call_demand: ClaudeNamedEditCallDemand | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(
-            value, {"concept_select_max_calls_per_job"}
-        ):
-            raise ValueError("Claude profile must declare every setting explicitly")
+        if isinstance(value, Mapping):
+            if set(cls.model_fields).difference(
+                value, {"concept_select_max_calls_per_job", "edit_call_demand"}
+            ):
+                raise ValueError("Claude profile must declare every setting explicitly")
+            if "edit_call_demand" in value and value["edit_call_demand"] is None:
+                raise ValueError(
+                    "claude.escalation.named_primary_roles.edit_call_demand must be a mapping"
+                )
         return value
 
     @model_validator(mode="after")
@@ -1212,7 +1295,16 @@ class ClaudeNamedPrimaryRoles(ClaudeConfigModel):
                 "claude.escalation.named_primary_roles.concept_select_max_calls_per_job "
                 "is set exactly when concept_select_primary is granted"
             )
+        if self.admits_unregistered and self.edit_call_demand is None:
+            raise ValueError(
+                "claude.escalation.named_primary_roles.edit_call_demand is required with "
+                "unregistered_prompts admit_in_share"
+            )
         return self
+
+    @property
+    def admits_unregistered(self) -> bool:
+        return self.unregistered_prompts == "admit_in_share"
 
     def grants(self, role: str) -> bool:
         return role in self.granted_roles
@@ -1720,6 +1812,16 @@ class ClaudeSettings(ClaudeConfigModel):
                 "claude.escalation.named_primary_roles requires "
                 "claude.ledger.named_escalation_role_limits"
             )
+        if (
+            named_primary is not None
+            and named_primary.admits_unregistered
+            and self.ledger.window_share is None
+        ):
+            raise ValueError(
+                "claude.escalation.named_primary_roles.unregistered_prompts admit_in_share "
+                "requires claude.ledger.window_share"
+            )
+        self._check_edit_call_demand()
         if named_limits is not None:
             # The named edit arm carries the generation ceilings in its shared ledger identity.
             # Its separate profile guard refuses any local grant for those roles.
@@ -1768,3 +1870,50 @@ class ClaudeSettings(ClaudeConfigModel):
         if self.enabled and not active:
             raise ValueError("enabled Claude requires an explicit role")
         return self
+
+    @property
+    def unregistered_share_id(self) -> str | None:
+        """The share that may hold an unregistered named primary job (``None``: refuse the job)."""
+
+        named = self.escalation.named_primary_roles
+        share = self.ledger.window_share
+        if named is None or not named.admits_unregistered or share is None:
+            return None
+        return share.share_id
+
+    def _check_edit_call_demand(self) -> None:
+        """The quoted edit names exactly the roles the profile can call, and one edit fits."""
+
+        named = self.escalation.named_primary_roles
+        limits = self.ledger.named_escalation_role_limits
+        if named is None or named.edit_call_demand is None or limits is None:
+            return
+        where = "claude.escalation.named_primary_roles.edit_call_demand"
+        weight = self.attempts_per_call
+        demand = named.edit_call_demand.calls()
+        enabled_roles = {
+            *(("evaluation", role) for role in CLAUDE_ROLES if self.roles.allows(role)),
+            *(("escalation", role) for role in named.granted_roles),
+        }
+        for (purpose, role), calls in demand.items():
+            enabled = (purpose, role) in enabled_roles
+            evaluation = purpose == "evaluation"
+            ceiling = getattr(self.ledger.role_limits, role) if evaluation else limits.ceiling(role)
+            if evaluation and enabled and not calls:
+                # An enabled role left at 0 would quote the user too few calls.
+                raise ValueError(f"{where}.{role} is 0 while the {role} role is enabled")
+            if calls and not enabled:
+                raise ValueError(f"{where}.{role} names a role the profile does not enable")
+            if not fits_within(calls * weight, ceiling):
+                raise ValueError(f"{where}.{role} exceeds the role's ceiling")
+        total = sum(demand.values()) * weight
+        escalation = weight * sum(
+            calls for (purpose, _), calls in demand.items() if purpose == "escalation"
+        )
+        share = self.ledger.window_share
+        if (
+            not fits_within(total, self.ledger.max_successful_calls)
+            or (share is not None and total > share.max_calls)
+            or not fits_within(escalation, self.escalation.budget.max_calls_per_job)
+        ):
+            raise ValueError(f"{where} does not fit the window, its share or the calls of one job")

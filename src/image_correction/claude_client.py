@@ -1363,6 +1363,7 @@ class ClaudeStageClient:
                 or primary_grant is None
                 or not primary_grant.grants(request.role)
                 or escalation.named_sam.manifest_sha256 != primary_grant.job_manifest_sha256
+                or escalation.named_sam.share_id not in (None, self.settings.unregistered_share_id)
                 or (
                     request.role == CLAUDE_CONCEPT_SELECT_ROLE
                     and (
@@ -1380,7 +1381,12 @@ class ClaudeStageClient:
             raise ClaudeSetupError("named SAM concept requires its job grant and text-only input")
         if not named_primary and escalation is not None and escalation.named_sam is not None:
             grant = self.settings.escalation.named_sam_concept
-            if grant is None or escalation.named_sam.manifest_sha256 != grant.job_manifest_sha256:
+            if (
+                grant is None
+                or escalation.named_sam.manifest_sha256 != grant.job_manifest_sha256
+                # Only the named primary grant admits an unregistered job into a share.
+                or escalation.named_sam.share_id is not None
+            ):
                 raise ClaudeSetupError("named SAM concept requires the profile's manifest grant")
         try:
             kwargs, receipt = await run_non_abandonable_thread(

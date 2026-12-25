@@ -8,6 +8,11 @@ worst case inside the same transaction as its call caps. Schema v2 adds the esca
 and the failure-rate window tables; every v1 row reads as ``purpose='evaluation'`` and is never
 rewritten. An evaluation row written before the USD guard has no admission record and is
 priced from its receipt only when the receipt allows (``_legacy_evaluation_cost``).
+
+A profile with ``claude.ledger.window_share`` (decision 1088) spends a named window through a
+capped share: every reservation it makes, of any purpose, is tagged in ``claude_call_shares`` and
+counted against the share's cap in the reservation's own transaction, beside every window limit.
+A tagged row is never round evidence (``read_ledger_share_calls``).
 """
 
 from __future__ import annotations
@@ -177,6 +182,11 @@ class ClaudeArmWindowExhaustedError(ClaudeBudgetExhaustedError):
     """The primary VLM arm's window has no call left (decision 412); nothing was reserved."""
 
 
+class ClaudeWindowShareExhaustedError(ClaudeBudgetExhaustedError):
+    """The profile's share of the window cannot hold the call (decision 1088); nothing was
+    reserved, and the window itself may still have room for a profile outside the share."""
+
+
 class ClaudeUsdBudgetExhaustedError(ClaudeBudgetExhaustedError):
     """The monthly USD credit or today's pacing allowance cannot admit the call (decision 297c).
 
@@ -293,6 +303,21 @@ class ArmWindowStatus:
 
 
 @dataclass(frozen=True, slots=True)
+class ClaudeShareStatus:
+    """Read-only state of the profile's window share: its cap and the attempts it counts."""
+
+    share_id: str
+    max_calls: int
+    used: int
+
+    @property
+    def remaining(self) -> int:
+        room = remaining(self.used, self.max_calls)
+        assert room is not None  # the cap is always finite
+        return room
+
+
+@dataclass(frozen=True, slots=True)
 class ClaudeCapacitySnapshot:
     path: Path
     used: int
@@ -302,6 +327,39 @@ class ClaudeCapacitySnapshot:
     escalation_error_stop: bool
     evaluation_error_stop: bool
     usd: UsdStatus | None
+    # ``(purpose, role) -> ceiling`` of the profile's window, and its share (``None``: no share).
+    role_ceilings: dict[tuple[str, str], int | None]
+    share: ClaudeShareStatus | None
+
+    @property
+    def window_remaining(self) -> int | None:
+        """Calls left in the whole window, whoever spends them (``None``: no limit)."""
+
+        return remaining(self.used, self.ceiling)
+
+    @property
+    def share_remaining(self) -> int | None:
+        """Calls left in the profile's share (``None``: the profile has no share)."""
+
+        return None if self.share is None else self.share.remaining
+
+    @property
+    def smallest_role_remaining(self) -> tuple[tuple[str, str], int] | None:
+        """The role with the fewest calls left, as ``((purpose, role), calls)``.
+
+        A ceiling of ``0`` (a role the window does not use) and an unlimited one are left out;
+        ``None`` when no role is left to compare. Equal remainders name the first key in order.
+        """
+
+        rooms = [
+            (room, key)
+            for key, limit in self.role_ceilings.items()
+            if limit and (room := remaining(self.role_spend.get(key, 0), limit)) is not None
+        ]
+        if not rooms:
+            return None
+        smallest, role = min(rooms)
+        return role, smallest
 
 
 def _arm_windows(path: Path) -> ArmWindowStore:
@@ -377,6 +435,8 @@ def read_capacity_snapshot(
             budget is not None and escalation_errors >= budget.max_api_errors,
             errors >= settings.max_api_errors,
             usd,
+            _role_ceilings(settings),
+            _share_status(connection, settings),
         )
 
     try:
@@ -463,6 +523,9 @@ class ClaudeNamedSamAdmission:
     job_id: str
     window_budget_sha256: str
     manifest_sha256: str
+    # Decision 1087: set when the job is not proven registered and was admitted inside the profile's
+    # window share. A claim only: the ledger tags by its own settings and refuses any other id.
+    share_id: str | None = None
 
 
 class ClaudeCallLedger:
@@ -778,6 +841,9 @@ class ClaudeCallLedger:
             or claude_window_budget_hash(settings) != self._budget_hash()
             # Decision 687: the same identity under different ceilings in force is a mismatch.
             or claude_ceiling_raise_sha256(settings) != claude_ceiling_raise_sha256(self._settings)
+            # Decision 1088: outside the hash, so compared on its own; a client that declares a
+            # share never books through a ledger that would not tag and cap its calls.
+            or settings.window_share != self._settings.window_share
             or settings.budget_binding_migration_from_sha256
             != self._settings.budget_binding_migration_from_sha256
         ):
@@ -878,6 +944,7 @@ class ClaudeCallLedger:
             if not _evaluation_admits(connection, self._settings, role, usd_call.attempts):
                 raise ClaudeBudgetExhaustedError()
             status = self._admit_usd(connection, usd, zone, now, worst_case)
+            _admit_share(connection, self._settings, call_id, usd_call.attempts, now)
             reservation = ClaudeReservation(call_id, request_sha256, role, uuid4().hex)
             connection.execute(
                 "INSERT INTO claude_call_reservations (call_id, request_sha256, role, "
@@ -925,6 +992,7 @@ class ClaudeCallLedger:
                 connection, CLAUDE_PROVIDER_ID, grant, datetime.fromtimestamp(now, UTC)
             )
             status = self._admit_usd(connection, usd, zone, now, worst_case)
+            _admit_share(connection, self._settings, call_id, usd_call.attempts, now)
             connection.execute(
                 "INSERT INTO claude_call_reservations "
                 "(call_id, request_sha256, role, commit_token, state, "
@@ -1007,6 +1075,10 @@ class ClaudeCallLedger:
                     or named_sam.window_budget_sha256 != self._budget_hash()
                     or not _DIGEST.fullmatch(named_sam.manifest_sha256)
                     or role_cap is None
+                    or (
+                        named_sam.share_id is not None
+                        and named_sam.share_id != _share_id(self._settings)
+                    )
                 )
             )
             # The window's profile must grant this role (``primary_vlm_arm.granted_roles``), and
@@ -1086,6 +1158,7 @@ class ClaudeCallLedger:
             status = self._admit_usd(connection, budget.usd, zone, now, worst_case)
             if named and status.credit is None:
                 raise ClaudeBudgetExhaustedError()
+            _admit_share(connection, self._settings, call_id, weight, now)
             reservation = ClaudeReservation(call_id, request_sha256, role, uuid4().hex)
             connection.execute(
                 "INSERT INTO claude_call_reservations (call_id, request_sha256, role, "
@@ -1190,6 +1263,27 @@ class ClaudeCallLedger:
             raise ClaudeLedgerError()
         with self._transaction() as connection:
             return self._windows.history(connection, authorizing_decision)
+
+    def share_limit_history(self) -> list[dict[str, object]]:
+        """Read-only: every cap this profile's share was opened with or changed to, oldest first.
+
+        An entry is written with the first admitted call under the cap, so a cap that admitted no
+        call has none.
+        """
+
+        share_id = _share_id(self._settings)
+        if share_id is None:
+            raise ClaudeLedgerError()
+        with self._transaction(read_only=True) as connection:
+            if not _has_table(connection, _SHARE_LIMITS):
+                return []
+            rows = connection.execute(
+                f"SELECT event, max_calls, previous_calls, used_calls, changed_at "
+                f"FROM {_SHARE_LIMITS} WHERE share_id=? ORDER BY seq",
+                (share_id,),
+            ).fetchall()
+        names = ("event", "max_calls", "previous", "used_calls", "changed_at")
+        return [dict(zip(names, row, strict=True)) for row in rows]
 
     def call_limits(self, call_id: str) -> dict[str, str | None] | None:
         """Read-only: the limits in force when ``call_id`` was admitted (``None`` if unknown)."""
@@ -1595,6 +1689,9 @@ class ClaudeCallLedger:
                 used, _roles, _errors = _window_spent(connection, self._settings)
                 if not admits(used + needed, self._settings.max_successful_calls):
                     return False
+                share = _share_status(connection, self._settings)
+                if share is not None and needed > share.remaining:
+                    return False
                 for followup, demand in followups.items():
                     capacity = _window_capacity(connection, self._settings, "escalation", followup)
                     if demand and (capacity is None or demand > capacity):
@@ -1639,7 +1736,8 @@ class ClaudeCallLedger:
         """Read the combined weighted window and one named role's room without reserving it.
 
         Only a role with a named admission (the SAM concept role, the decision-755 primary roles)
-        has a named ceiling; any other role is refused.
+        has a named ceiling; any other role is refused. A profile with a window share never sees
+        more room than its share has.
         """
 
         if role not in _NAMED_ADMISSION_ROLES:
@@ -1647,9 +1745,10 @@ class ClaudeCallLedger:
         with self._transaction() as connection:
             self._check_rows(connection, self._settings)
             capacity = _window_capacity(connection, self._settings, "escalation", role)
+            share = _share_status(connection, self._settings)
         if capacity is None:
             raise ClaudeLedgerError()
-        return capacity
+        return capacity if share is None else min(capacity, share.remaining)
 
     def named_window_status(self) -> tuple[int, int]:
         """Read-only ``(used, ceiling)`` of a named window (decision 755, the test UI's gate).
@@ -2202,6 +2301,120 @@ def _named_role_limit(settings: ClaudeLedgerSettings, role: str) -> int | None:
     return None if limits is None else limits.ceiling(role)
 
 
+def _role_ceilings(settings: ClaudeLedgerSettings) -> dict[tuple[str, str], int | None]:
+    limits = settings.named_escalation_role_limits
+    ceilings: dict[tuple[str, str], int | None] = {
+        ("evaluation", role): getattr(settings.role_limits, role) for role in CLAUDE_ROLES
+    }
+    if limits is not None:
+        ceilings.update((("escalation", role), value) for role, value in limits.ceilings().items())
+    return ceilings
+
+
+# Protocol-bound names of the decision-1088 share tables (additive, no schema change): the share of
+# each tagged call, and the append-only record of every cap a share was used with.
+_CALL_SHARES = "claude_call_shares"
+_SHARE_LIMITS = "claude_share_limits"
+
+
+def _has_table(connection: SqliteConnection, name: str) -> bool:
+    return (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone()
+        is not None
+    )
+
+
+def _share_id(settings: ClaudeLedgerSettings) -> str | None:
+    return None if settings.window_share is None else settings.window_share.share_id
+
+
+def _share_used(connection: SqliteConnection, share_id: str) -> int:
+    """Admitted attempts the share counts, in every state but ``cancelled``.
+
+    An ambiguous or failed call may have been billed, so it stays counted. A tag whose reservation
+    is gone means the file was altered: refuse instead of counting less.
+    """
+
+    if not _has_table(connection, _CALL_SHARES):
+        return 0
+    used = 0
+    for stored, state, attempts in connection.execute(
+        f"SELECT c.share_id, r.state, COALESCE(s.attempts, 1) FROM {_CALL_SHARES} c "
+        "LEFT JOIN claude_call_reservations r ON r.call_id = c.call_id "
+        "LEFT JOIN claude_escalation_spend s ON s.call_id = c.call_id"
+    ).fetchall():
+        if state is None or type(attempts) is not int or attempts < 1:
+            raise ClaudeLedgerError()
+        if stored == share_id and state != "cancelled":
+            used += attempts
+    return used
+
+
+def _share_status(
+    connection: SqliteConnection | None, settings: ClaudeLedgerSettings
+) -> ClaudeShareStatus | None:
+    share = settings.window_share
+    if share is None:
+        return None
+    used = 0 if connection is None else _share_used(connection, share.share_id)
+    return ClaudeShareStatus(share.share_id, share.max_calls, used)
+
+
+def _admit_share(
+    connection: SqliteConnection,
+    settings: ClaudeLedgerSettings,
+    call_id: str,
+    weight: int,
+    now: float,
+) -> None:
+    """Tag the call being reserved with the profile's share, or refuse it when the share is full.
+
+    Runs inside the reservation's ``BEGIN IMMEDIATE`` transaction, after the window's own checks,
+    so concurrent processes can never jointly pass the cap and a rollback leaves neither row. The
+    id comes from the validated settings, never from a caller. The tables are created here: a
+    ledger that no share profile spends is never altered.
+    """
+
+    share = settings.window_share
+    if share is None:
+        return
+    connection.execute(
+        f"CREATE TABLE IF NOT EXISTS {_CALL_SHARES} "
+        "(call_id TEXT PRIMARY KEY, share_id TEXT NOT NULL)"
+    )
+    connection.execute(f"""CREATE TABLE IF NOT EXISTS {_SHARE_LIMITS} (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, share_id TEXT NOT NULL, event TEXT NOT NULL,
+        max_calls INTEGER NOT NULL, previous_calls INTEGER, used_calls INTEGER NOT NULL,
+        changed_at REAL NOT NULL)""")
+    used = _share_used(connection, share.share_id)
+    if type(weight) is not int or weight < 1:
+        raise ClaudeLedgerError()
+    if not admits(used + weight, share.max_calls):
+        raise ClaudeWindowShareExhaustedError()
+    row = connection.execute(
+        f"SELECT max_calls FROM {_SHARE_LIMITS} WHERE share_id=? ORDER BY seq DESC LIMIT 1",
+        (share.share_id,),
+    ).fetchone()
+    if row is None or row[0] != share.max_calls:
+        connection.execute(
+            f"INSERT INTO {_SHARE_LIMITS} (share_id, event, max_calls, previous_calls, "
+            "used_calls, changed_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                share.share_id,
+                "opened" if row is None else "changed",
+                share.max_calls,
+                None if row is None else row[0],
+                used,
+                now,
+            ),
+        )
+    connection.execute(
+        f"INSERT INTO {_CALL_SHARES} (call_id, share_id) VALUES (?, ?)", (call_id, share.share_id)
+    )
+
+
 def _refuse_closed(connection: SqliteConnection) -> None:
     """Decision 755 (C1): a window with a closure record admits no reservation."""
 
@@ -2480,7 +2693,10 @@ def require_store_transfer_window(
             _check_budget_binding(connection, meta, settings)
             _check_named_pin(paths, settings, instance)
             ClaudeCallLedger._check_rows(connection, settings)
-            if not _evaluation_admits(connection, settings, "reader", attempts):
+            share = _share_status(connection, settings)
+            if not _evaluation_admits(connection, settings, "reader", attempts) or (
+                share is not None and attempts > share.remaining
+            ):
                 raise StoreTransferWindowError("store_transfer_window_spent")
     except ClaudeCeilingRaisePendingError as error:
         # Decision 687: the profile declares the next raise; the operator has not applied it.
@@ -2629,9 +2845,12 @@ def store_transfer_window_check(resolved: ResolvedRuntimeSettings) -> Callable[[
 
 
 def read_ledger_state_counts(
-    path: Path, settings: ClaudeLedgerSettings
+    path: Path, settings: ClaudeLedgerSettings, *, exclude_shares: bool = False
 ) -> dict[tuple[str, str], int]:
     """Read-only ``(role, state) -> rows`` of the ledger file at ``path``; empty when absent.
+
+    ``exclude_shares`` leaves out every row a window share tagged (decision 1088): a round report
+    counts its evidence with it, and the window's total spend without it.
 
     Operator preflights and measurements use this instead of opening SQLite themselves: the
     qualified driver of the profile's policy is the only import chokepoint, and the file is
@@ -2649,10 +2868,42 @@ def read_ledger_state_counts(
             timeout=bounded_wait(milliseconds_to_seconds(settings.busy_timeout_ms)),
         )
     ) as connection:
+        untagged = (
+            f"WHERE call_id NOT IN (SELECT call_id FROM {_CALL_SHARES}) "
+            if exclude_shares and _has_table(connection, _CALL_SHARES)
+            else ""
+        )
         rows = connection.execute(
-            "SELECT role, state, COUNT(*) FROM claude_call_reservations GROUP BY role, state"
+            "SELECT role, state, COUNT(*) FROM claude_call_reservations "
+            f"{untagged}GROUP BY role, state"
         ).fetchall()
     return {(str(role), str(state)): int(total) for role, state, total in rows}
+
+
+def read_ledger_share_calls(path: Path, settings: ClaudeLedgerSettings) -> dict[str, str]:
+    """Read-only ``call_id -> share_id`` of every tagged call; empty when there is none.
+
+    These calls are never round evidence (decisions 1087, 1088): a report leaves out each call id
+    listed here. Same driver chokepoint and ``mode=ro`` opening as ``read_ledger_state_counts``.
+    """
+
+    if not path.exists():
+        return {}
+    driver = SqliteDriver(settings.sqlite_policy())
+    try:
+        with closing(
+            driver.connect(
+                f"{path.as_uri()}?mode=ro",
+                uri=True,
+                timeout=bounded_wait(milliseconds_to_seconds(settings.busy_timeout_ms)),
+            )
+        ) as connection:
+            if not _has_table(connection, _CALL_SHARES):
+                return {}
+            rows = connection.execute(f"SELECT call_id, share_id FROM {_CALL_SHARES}").fetchall()
+    except driver.Error:
+        raise ClaudeLedgerError() from None
+    return {str(call_id): str(share_id) for call_id, share_id in rows}
 
 
 def read_named_edit_counts(path: Path, settings: ClaudeLedgerSettings) -> dict[str, int]:

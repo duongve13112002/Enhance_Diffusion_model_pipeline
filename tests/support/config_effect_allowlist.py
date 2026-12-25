@@ -556,6 +556,11 @@ class Derivation:
 
 DERIVATIONS: tuple[Derivation, ...] = (
     Derivation(
+        "image_correction.claude_settings.ClaudeNamedPrimaryRoles.admits_unregistered",
+        "decision 1087: read through ClaudeSettings.unregistered_share_id by admit_primary_job "
+        "(the four admission sites) and by ClaudeStageClient.complete before a reservation",
+    ),
+    Derivation(
         "image_correction.claude_settings.ClaudeNamedEscalationRoleLimits.ceiling",
         "selects the weighted ceiling used by the shared Claude ledger to admit an escalation",
     ),
@@ -1451,6 +1456,17 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "config.py|KnowledgeSettings.validate_cross_component_limits|"
         "tests/unit/test_config_r1_edges.py::"
         "test_knowledge_profile_refuses_an_embedded_http_listener",
+    ),
+    # Decision 1087: the quote of one edit. ``calls`` feeds ClaudeSettings._check_edit_call_demand;
+    # the test page that shows the quote (slice S3) is not built, so no runtime code reads it yet.
+    *_gates(
+        "claude_settings.ClaudeNamedEditCallDemand",
+        "planner audit verification reader prompt_enhancement_primary reference_verify_primary "
+        "concept_select_primary",
+        "claude_settings.py|ClaudeNamedEditCallDemand.calls",
+        _TESTS
+        + "test_claude_window_share.py::"
+        + "test_every_role_of_the_edit_quote_is_required_and_checked",
     ),
     # Decision 369: the runtime reads batch.seconds_per_call and parallel_calls; these keys
     # gate or name the live measurement those values came from (status is read at admission).

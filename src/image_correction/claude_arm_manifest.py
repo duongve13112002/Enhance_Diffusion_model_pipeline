@@ -20,6 +20,7 @@ it holds.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Final
 
@@ -302,6 +303,49 @@ def load_named_primary_manifest(paths: ProjectPaths, claude: ClaudeSettings) -> 
     except OSError:
         raise ClaudeSetupError("the named primary job manifest cannot be read") from None
     return parse_named_primary_manifest(data, claude)
+
+
+@dataclass(frozen=True, slots=True)
+class PrimaryJobAdmission:
+    """Whether a job may run, and the window share that must hold it when it is not registered."""
+
+    admitted: bool
+    share_id: str | None = None
+
+
+_JOB_REFUSED: Final = PrimaryJobAdmission(admitted=False)
+_JOB_REGISTERED: Final = PrimaryJobAdmission(admitted=True)
+# Protocol-bound shape of a job's prompt identity (lower-case SHA-256).
+_PROMPT_DIGEST: Final = re.compile(r"[0-9a-f]{64}")
+
+
+def admit_primary_job(
+    manifest: ArmJobManifest, claude: ClaudeSettings, *, mode: str, original_sha256: str
+) -> PrimaryJobAdmission:
+    """The one admission rule of every route that asks a pinned manifest for a job.
+
+    A registered job is admitted as before. An unregistered one is admitted only when the profile's
+    named primary grant says ``admit_in_share`` (decision 1087), ``manifest`` is that grant's own
+    pinned manifest (never the arm's or the SAM route's), the mode is one the manifest can list and
+    the digest is well formed; the answer then names the share. Everything else is refused. Only
+    the digest is read, never the prompt text.
+    """
+
+    if manifest.admits(mode=mode, original_sha256=original_sha256):
+        return _JOB_REGISTERED
+    grant = claude.escalation.named_primary_roles
+    share_id = claude.unregistered_share_id
+    if (
+        grant is None
+        or share_id is None
+        or manifest.sha256 != grant.job_manifest_sha256
+        or manifest.authorizing_decision != grant.authorizing_decision
+        or mode not in NAMED_PRIMARY_MANIFEST_RULES.modes
+        or not isinstance(original_sha256, str)
+        or not _PROMPT_DIGEST.fullmatch(original_sha256)
+    ):
+        return _JOB_REFUSED
+    return PrimaryJobAdmission(admitted=True, share_id=share_id)
 
 
 def named_primary_manifest_document(

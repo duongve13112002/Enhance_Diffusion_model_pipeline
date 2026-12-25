@@ -597,8 +597,11 @@ BASE_LEDGER_STACK: Final = {
     # tables and row rules unchanged.
     # Decision 1011 (T4) removes the decision-236 failure-window routing code (93 lines deleted,
     # none added); f2918eab... is the sha before it. No table or reservation rule changed.
+    # Decisions 1087/1088 add the window share: two additive tables written only by a profile that
+    # declares ``window_share``, its cap on the three reserve paths and read-only status fields.
+    # 75f660b5... is the sha before it. Without a share no table or reservation rule changed.
     "src/image_correction/claude_call_ledger.py": (
-        "75f660b59b713fb5fd58292f4f9636f97ff300ac6b9feea509e82377646d21f0"
+        "52bf0095869497b2e7bcecfddf677fc0ff78d3670ef3ba0390857cb6b17b1879"
     ),
     "src/image_correction/arm_window_store.py": (
         "460ef741404625f7aabf298179dabc0a965a396b08b370544a389ef1c0643be0"
@@ -608,8 +611,9 @@ BASE_LEDGER_STACK: Final = {
     # Decisions 896c/899 (afef2b53) add optional concept_select_max_calls_per_job and
     # concept_select_model_id to named_primary_manifest_limits (+5/-1 lines); ArmJobManifest,
     # parse_arm_job_manifest, load_arm_job_manifest and pre-Route-A limits remain unchanged.
+    # Decision 1087 adds ``admit_primary_job`` (additions only); 6dab1f8e... is the sha before it.
     "src/image_correction/claude_arm_manifest.py": (
-        "6dab1f8e99be043f7fc62185c93eb30fef37f5c108da6dbe5a18b71699044609"
+        "dc27d4060a5aebe7fd694bddabbecf6ab3e2c6adc59ae388bf8a71727b1bf0be"
     ),
     # T-VLM-GAPS-1A fix round 1 (decision 457, review A-F5): CALL_LIMIT_KEYS gained the two
     # ``gemini_max_calls_per_job`` / ``judge_max_calls_per_job`` entries (the only difference);

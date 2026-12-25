@@ -22,7 +22,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
-from image_correction.claude_arm_manifest import ArmJobManifest, load_named_primary_manifest
+from image_correction.claude_arm_manifest import (
+    ArmJobManifest,
+    admit_primary_job,
+    load_named_primary_manifest,
+)
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_settings import (
     CLAUDE_PRIMARY_VERIFY_ROLE,
@@ -311,11 +315,19 @@ class NamedClaudeGenerationVerifierSource:
             return
         record.verification_skipped = False
         settings = self._resolved.settings
-        registered = self._manifest.admits(
-            mode=ARM_GENERATION_MODE, original_sha256=original_prompt_sha256
-        )
         selection = settings.generation_verification
         claude = settings.claude
+        # A registered job, or an unregistered one the window share holds (the shared ledger tags
+        # the evaluation reservation by its own settings).
+        registered = (
+            claude is not None
+            and admit_primary_job(
+                self._manifest,
+                claude,
+                mode=ARM_GENERATION_MODE,
+                original_sha256=original_prompt_sha256,
+            ).admitted
+        )
         bound = (
             not verification_skipped
             and bool(expected_requests)

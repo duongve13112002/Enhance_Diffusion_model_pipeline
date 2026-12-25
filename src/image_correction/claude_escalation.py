@@ -255,6 +255,7 @@ class ClaudePrimaryRewriteClient:
         same_intent_stage: str | None = None,
         same_intent: SameIntentSettings | None = None,
     ) -> None:
+        from image_correction.claude_arm_manifest import admit_primary_job
         from image_correction.claude_call_ledger import claude_window_budget_hash
 
         grant = controller.client.settings.escalation.named_primary_roles
@@ -269,7 +270,12 @@ class ClaudePrimaryRewriteClient:
             raise ClaudeSetupError("the named primary rewrite is not granted by the profile")
         self._controller = controller
         self._job_id = job_id
-        self._original_sha256 = original_prompt_sha256
+        self._job = admit_primary_job(
+            manifest,
+            controller.client.settings,
+            mode="generate",
+            original_sha256=original_prompt_sha256,
+        )
         self._allow_cloud = allow_cloud
         self._rewrite_stage = rewrite_stage
         self._same_intent = same_intent if same_intent is not None and same_intent.enabled else None
@@ -284,8 +290,8 @@ class ClaudePrimaryRewriteClient:
             job_id,
             claude_window_budget_hash(controller.client.settings.ledger),
             manifest.sha256,
+            self._job.share_id,
         )
-        self._manifest = manifest
         # Original and sent lineage of the images of the one call (no bytes).
         self.image_transfers: tuple[Mapping[str, object], ...] = ()
 
@@ -302,7 +308,7 @@ class ClaudePrimaryRewriteClient:
 
         if self._allow_cloud is not True:
             return "cloud_not_allowed"
-        if not self._manifest.admits(mode="generate", original_sha256=self._original_sha256):
+        if not self._job.admitted:
             return "job_not_registered"
         return None
 

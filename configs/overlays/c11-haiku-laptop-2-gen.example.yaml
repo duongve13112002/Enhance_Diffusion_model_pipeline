@@ -109,3 +109,5 @@ claude:
       job_manifest_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
       rewrite_max_calls_per_job: 1
       rewrite_max_output_tokens: 1024
+      # A prompt outside the pinned manifest is refused; admit_in_share needs ledger.window_share.
+      unregistered_prompts: refuse
