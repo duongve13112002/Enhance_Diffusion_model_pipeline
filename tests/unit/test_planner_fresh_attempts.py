@@ -320,9 +320,9 @@ class Case(NamedTuple):
     edit: bool
     before: tuple[dict[str, Any] | str, ...]
     usable: dict[str, Any]
+    wire: Literal["v15", "v16"]
     repair: int = 1
     skip: str | None = None
-    wire: Literal["v15", "v16"] = "v16"
 
     @property
     def conflict(self) -> dict[str, Any]:
@@ -332,7 +332,7 @@ class Case(NamedTuple):
 
 
 def cases() -> dict[str, Case]:
-    edit = Case(EDIT_PROMPT, True, (edit_conflict(),), EDIT_PLAN)
+    edit = Case(EDIT_PROMPT, True, (edit_conflict(),), EDIT_PLAN, wire="v16")
     generation = Case(CUPS, False, (cups(selector=True),), cups(), wire="v15")
     return {
         "edit-repair-skipped": edit._replace(skip=SELECTOR_REPAIR_SKIPPED),
@@ -469,7 +469,7 @@ async def test_a_provider_side_stop_of_the_first_call_or_the_repair_gets_no_fres
 async def test_a_question_for_the_user_is_never_asked_away() -> None:
     body = edit_conflict()
     body["clarification"] = {"interpretation": "none", "question": "Which bowl do you mean?"}
-    case = Case(EDIT_PROMPT, True, (body,), EDIT_PLAN, repair=0)
+    case = Case(EDIT_PROMPT, True, (body,), EDIT_PLAN, repair=0, wire="v16")
     result, provider = await run_case(case, case.usable, fresh=1)
     assert provider.calls == [NORMAL]
     assert not result.ledger.requirements
@@ -479,7 +479,7 @@ async def test_a_question_for_the_user_is_never_asked_away() -> None:
 @pytest.mark.asyncio
 async def test_only_a_ledger_without_plan_question_or_refused_operation_holds_no_plan() -> None:
     empty = (await run_case(cases()["edit-no-repair-due"], fresh=0))[0].ledger
-    whole = (await run_case(Case(EDIT_PROMPT, True, (EDIT_PLAN,), {}), fresh=0))[0].ledger
+    whole = (await run_case(Case(EDIT_PROMPT, True, (EDIT_PLAN,), {}, wire="v16"), fresh=0))[0].ledger
     assert _no_plan_stands(None) and _no_plan_stands(empty)
     assert whole.requirements and not _no_plan_stands(whole)
     (attempt,) = empty.planner_attempts
@@ -515,7 +515,7 @@ def test_property_fresh_calls_are_bounded_and_never_follow_a_provider_side_stop(
     step = st.one_of(st.sampled_from([*replies, "not json"]), st.sampled_from(PROVIDER_STOPS))
     steps = data.draw(st.lists(step, min_size=4, max_size=4))
     case = (
-        Case(EDIT_PROMPT, True, (), {}, repair=repair)
+        Case(EDIT_PROMPT, True, (), {}, repair=repair, wire="v16")
         if edit
         else Case(CUPS, False, (), {}, repair=repair, wire="v15")
     )
