@@ -251,7 +251,7 @@ def test_the_real_host_starts_a_child_through_the_inherited_spawn(project_tmp: P
                 rebuild.Timeouts(60, 0.1, 5, 5),
                 logs,
             )
-        assert (logs / "embedding-serve.out.log").read_text().strip() == "embedding-serve"
+        assert (logs / "embedding-serve.out.log").read_text(encoding="utf-8").strip() == "embedding-serve"
     finally:
         for process in host._children.values():
             if process.poll() is None:
