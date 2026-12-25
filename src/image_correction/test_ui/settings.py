@@ -3,7 +3,8 @@
 Every field is required and has no source default. Retained literals are classified:
 the contract id, the id grammars and the image media types (the formats the header reader and
 the request images know) are protocol-bound; the flow names are the three flows of decision 542
-(protocol-bound, they name code paths); everything else is a profile value.
+and the edit routes the two services an edit can go to (protocol-bound, they name code paths);
+everything else is a profile value.
 A profile that may spend (``paid`` set) names the provider window its calls are booked in; a
 ``null`` window decision means no window is granted and the paid gate refuses the profile.
 """
@@ -13,7 +14,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import ClassVar, Final, Literal, Self
+from typing import Annotated, ClassVar, Final, Literal, Self
 
 import yaml
 from pydantic import (
@@ -42,7 +43,11 @@ from image_correction.outbound_tls import is_loopback_ip_literal
 from image_correction.paths import ProjectPathError, ProjectPaths
 
 CONTRACT: Final = "r3-test-ui/1"
+type Flow = Literal["generation", "edit", "generate_edit"]
 FLOWS: Final = ("generation", "edit", "generate_edit")
+EDIT_FLOWS: Final = frozenset({"edit", "generate_edit"})
+ROUTE_PIPELINE: Final = "pipeline"
+ROUTE_CORRECTION: Final = "correction"
 # Protocol-bound: the request permissions of ``CorrectionPolicy`` an edit plan states in full.
 EDIT_POLICY_KEYS: Final = frozenset(
     {
@@ -78,7 +83,9 @@ class PaidSettings(FrozenConfigModel):
     provider: str = Field(pattern=_PROVIDER.pattern)
     # ``null``: no window is granted for this profile; the paid gate always refuses it.
     window_decision: str | None = Field(pattern=_DECISION.pattern)
-    calls_per_run: StrictInt = Field(ge=1)
+    # The most calls one run of each flow may be quoted; the paid gate refuses a run whose own quote
+    # is above it. Exactly the flows of the profile are named (checked by ``ProfileSettings``).
+    calls_per_run: dict[Flow, Annotated[StrictInt, Field(ge=1)]]
 
 
 class ProfileSettings(FrozenConfigModel):
@@ -86,9 +93,14 @@ class ProfileSettings(FrozenConfigModel):
 
     profile_id: str = Field(pattern=PROFILE_ID.pattern)
     label: str = Field(min_length=1)
-    flows: tuple[Literal["generation", "edit", "generate_edit"], ...] = Field(min_length=1)
+    flows: tuple[Flow, ...] = Field(min_length=1)
+    # Where an edit (and the edit stage of ``generate_edit``) goes. ``correction``: the correction
+    # service of ``edit_runtime_profile``. ``pipeline``: the generation service, with the source and
+    # the references as request images, which is how the measured rounds send an edit.
+    edit_route: Literal["pipeline", "correction"]
     # The runtime profile each service runs (the driver binds its runs to it): the generation
-    # listener has generation_pipeline.enabled, the correction one has the pipeline disabled.
+    # listener has generation_pipeline.enabled, the correction one has the pipeline disabled. The
+    # ``pipeline`` route has one service, so there both pairs name the same files.
     generation_runtime_profile: str = Field(pattern=_PROFILE_PATH.pattern)
     edit_runtime_profile: str = Field(pattern=_PROFILE_PATH.pattern)
     generation_client_config: str = Field(pattern=_PROFILE_PATH.pattern)
@@ -105,15 +117,21 @@ class ProfileSettings(FrozenConfigModel):
     allow_cloud: StrictBool
     aspect_ratio: str | None = Field(min_length=1, max_length=32)
     size: str | None = Field(min_length=1, max_length=32)
-    edit_provider_profile_id: RegistryId = Field(min_length=1, max_length=128)
-    # Every request permission of the correction policy, stated in full (the driver's plan parser
-    # validates the values; a missing or extra key is refused here and there).
-    edit_policy: dict[str, bool | int | str | None]
+    # The editor and the request permissions of an edit sent to the correction service: every
+    # permission is stated in full (the driver's plan parser validates the values; a missing or
+    # extra key is refused here and there). Both are ``null`` with the ``pipeline`` route, where
+    # ``generation_pipeline.correction`` of the runtime profile decides them.
+    edit_provider_profile_id: RegistryId | None = Field(min_length=1, max_length=128)
+    edit_policy: dict[str, bool | int | str | None] | None
     paid: PaidSettings | None
     # User reference pictures an edit of this profile may carry (0: the profile takes none).
     max_reference_images: StrictInt = Field(ge=0)
     # Whether an uploaded reference may also be sent to the cloud judge for comparison.
     reference_cloud_comparison: StrictBool
+    # The profile of the Claude OCR service this entry's runtime profile reads text with, else
+    # ``null``. That service books its calls through its own ``owner_profile``, which no runtime
+    # profile states, so a runtime profile with a window share needs this file to be checked.
+    ocr_service_profile: str | None = Field(pattern=_PROFILE_PATH.pattern)
 
     _label: ClassVar[str] = "test UI profile"
 
@@ -147,23 +165,54 @@ class ProfileSettings(FrozenConfigModel):
     def validate_profile(self) -> Self:
         if len(set(self.flows)) != len(self.flows):
             raise ValueError("a profile lists each flow once")
-        if set(self.edit_policy) != EDIT_POLICY_KEYS:
+        if self.edit_route == ROUTE_PIPELINE:
+            self._check_pipeline_route()
+        elif self.edit_provider_profile_id is None or self.edit_policy is None:
+            raise ValueError("edit_route correction needs edit_provider_profile_id and edit_policy")
+        elif set(self.edit_policy) != EDIT_POLICY_KEYS:
             raise ValueError("edit_policy must state every policy permission")
+        if self.paid is not None and set(self.paid.calls_per_run) != set(self.flows):
+            raise ValueError("calls_per_run must state one value for each flow of the profile")
         if self.aspect_ratio is not None and self.size is not None:
             raise ValueError("a profile sets at most one of aspect_ratio and size")
         if self.run_deadline_seconds < self.job_deadline_seconds:
             raise ValueError("run_deadline_seconds cannot be below job_deadline_seconds")
-        if (self.allow_cloud or self.edit_policy.get("allow_cloud") is True) and self.paid is None:
+        if (self.allow_cloud or self.edit_allows_cloud) and self.paid is None:
             # A plan that asks for cloud may spend: it needs the paid block (and so the gate).
             # What the runtime profile can spend through is derived at run time (paid_surfaces).
             raise ValueError("a profile that requests cloud calls must declare its paid block")
-        if self.max_reference_images and not {"edit", "generate_edit"} & set(self.flows):
+        if self.max_reference_images and not EDIT_FLOWS & set(self.flows):
             raise ValueError("references need a flow with an edit stage")
-        if self.reference_cloud_comparison and not (
-            self.allow_cloud or self.edit_policy.get("allow_cloud") is True
-        ):
+        if self.reference_cloud_comparison and not (self.allow_cloud or self.edit_allows_cloud):
             raise ValueError("reference_cloud_comparison needs a profile that requests cloud calls")
         return self
+
+    def _check_pipeline_route(self) -> None:
+        """Refuse every value the ``pipeline`` route would ignore."""
+
+        if not EDIT_FLOWS & set(self.flows):
+            raise ValueError("edit_route pipeline needs a flow with an edit stage")
+        if self.edit_provider_profile_id is not None or self.edit_policy is not None:
+            raise ValueError(
+                "edit_route pipeline needs edit_provider_profile_id and edit_policy null: "
+                "generation_pipeline.correction of the runtime profile decides them"
+            )
+        if (self.edit_runtime_profile, self.edit_client_config) != (
+            self.generation_runtime_profile,
+            self.generation_client_config,
+        ):
+            raise ValueError(
+                "edit_route pipeline has one service: edit_runtime_profile and edit_client_config "
+                "must equal the generation ones"
+            )
+
+    @property
+    def edit_allows_cloud(self) -> bool:
+        """Whether an edit of this profile asks for cloud calls."""
+
+        if self.edit_policy is None:
+            return self.allow_cloud
+        return self.edit_policy.get("allow_cloud") is True
 
 
 class UiSettings(FrozenConfigModel):

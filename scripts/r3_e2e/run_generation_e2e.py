@@ -57,7 +57,7 @@ import sys
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, TypedDict, runtime_checkable
@@ -94,7 +94,16 @@ from image_correction.e2e_job_evidence import (
     GENERATION_CASE_KEYS as _CASE_KEYS,
 )
 from image_correction.e2e_job_evidence import (
+    IMAGE_CASE_KEYS as _IMAGE_CASE_KEYS,
+)
+from image_correction.e2e_job_evidence import (
+    INPUT_IMAGE_KEYS as _INPUT_IMAGE_KEYS,
+)
+from image_correction.e2e_job_evidence import (
     PLAN_SCHEMA as PLAN_SCHEMA,
+)
+from image_correction.e2e_job_evidence import (
+    REFERENCE_KEYS as _REFERENCE_KEYS,
 )
 from image_correction.e2e_job_evidence import (
     RUN_ID as _RUN_ID,
@@ -127,6 +136,7 @@ from image_correction.generation_jobs import GenerationJob
 from image_correction.generation_pipeline import (
     GenerationPipelineError,
     GenerationSubmission,
+    RequestImage,
     StageFailureError,
 )
 from image_correction.generation_references import reference_drop_codes, reference_trim_problem
@@ -233,6 +243,28 @@ class CaseSpec:
     # At most one; both null take the generator's profile default geometry.
     aspect_ratio: str | None
     size: str | None
+    # An edit through the generation pipeline: the image to edit and the user references, in the
+    # order they are sent. ``None``: a text-to-image case.
+    input_image: CaseImage | None = None
+    user_references: tuple[CaseImage, ...] = ()
+
+    @property
+    def may_generate_in_cloud(self) -> bool:
+        """Whether the case may call a hosted image generator: an input image is itself the one
+        candidate, so such a case calls no generator whatever ``allow_cloud`` says."""
+
+        return self.allow_cloud is True and self.input_image is None
+
+
+@dataclass(frozen=True, slots=True)
+class CaseImage:
+    """One request image of a case: a project path, the digest of its bytes and what is declared."""
+
+    path: str
+    sha256: str
+    media_type: str
+    label: str | None = None
+    allow_cloud_comparison: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,7 +277,7 @@ class EditCaseSpec:
     source_sha256: str
     # The generation fields the run loop reads: an edit case never calls a hosted generator.
     n: ClassVar[None] = None
-    allow_cloud: ClassVar[bool] = False
+    may_generate_in_cloud: ClassVar[bool] = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,7 +319,12 @@ class GenerationServiceLike(Protocol):
     """The slice of ``GenerationPipelineService`` the driver calls (doubles implement it)."""
 
     async def submit(
-        self, *, actor_id: str, idempotency_key: str, submission: GenerationSubmission
+        self,
+        *,
+        actor_id: str,
+        idempotency_key: str,
+        submission: GenerationSubmission,
+        images: Sequence[bytes] = (),
     ) -> tuple[AnyJob, bool]: ...
 
     async def get(self, actor_id: str, job_id: str) -> AnyJob: ...
@@ -401,9 +438,37 @@ def _case_text(raw: Mapping[str, Any]) -> tuple[str, str]:
     return case_id, prompt
 
 
+def _parse_image(raw: object, keys: frozenset[str]) -> CaseImage:
+    if not isinstance(raw, dict) or set(raw) != keys:
+        raise E2EError("plan_request_image_invalid")
+    path, digest, media_type = raw["path"], raw["sha256"], raw["media_type"]
+    label, comparison = raw.get("label"), raw.get("allow_cloud_comparison", False)
+    # The pipeline checks the label's length and text; only its type is a matter of the plan.
+    if (
+        not isinstance(path, str)
+        or not path.strip()
+        or len(path) > MAX_SOURCE_PATH_CHARACTERS
+        or not isinstance(digest, str)
+        or _SHA256.fullmatch(digest) is None
+        or not isinstance(media_type, str)
+        or media_type not in _MEDIA_EXTENSIONS
+        or not (label is None or isinstance(label, str))
+        or type(comparison) is not bool
+    ):
+        raise E2EError("plan_request_image_invalid")
+    return CaseImage(path, digest, media_type, label, comparison)
+
+
 def _parse_case(raw: object) -> CaseSpec:
-    if not isinstance(raw, dict) or set(raw) != _CASE_KEYS:
+    if not isinstance(raw, dict) or set(raw) not in (_CASE_KEYS, _CASE_KEYS | _IMAGE_CASE_KEYS):
         raise E2EError("plan_case_keys_invalid")
+    input_image: CaseImage | None = None
+    references: tuple[CaseImage, ...] = ()
+    if "input_image" in raw:
+        input_image = _parse_image(raw["input_image"], _INPUT_IMAGE_KEYS)
+        if not isinstance(raw["user_references"], list):
+            raise E2EError("plan_request_image_invalid")
+        references = tuple(_parse_image(item, _REFERENCE_KEYS) for item in raw["user_references"])
     case_id, prompt = _case_text(raw)
     n = raw["n"]
     count = None if n is None else _integer(n, "plan_n_invalid", low=1)
@@ -437,6 +502,8 @@ def _parse_case(raw: object) -> CaseSpec:
         allow_cloud=allow_cloud,
         aspect_ratio=aspect_ratio,
         size=size,
+        input_image=input_image,
+        user_references=references,
     )
 
 
@@ -614,6 +681,10 @@ def read_plan(paths: ProjectPaths, plan_path: Path) -> tuple[RunPlan, str]:
         raise E2EError("plan_not_json") from None
     plan = parse_plan(decoded)
     for case in plan.cases:
+        if isinstance(case, CaseSpec) and case.input_image is not None:
+            # Only the test UI builds such a case (from the user's own upload). A plan file would
+            # edit a source that no approval has bound (decision 485 covers edit plans only).
+            raise E2EError("plan_request_images_unsupported")
         if isinstance(case, EditCaseSpec):
             if case.source_sha256 == ZERO_SHA256:
                 # The registered edit plans are templates until the user's source approval has
@@ -1222,10 +1293,44 @@ def _deliverable_binding_error(
     return "deliverable_kind_unknown"
 
 
+def _request_images(paths: ProjectPaths, case: CaseSpec) -> tuple[bytes, ...]:
+    """The planned bytes of a case's images, source first; a file that changed since is refused."""
+
+    if case.input_image is None:
+        return ()
+    data = []
+    for image in (case.input_image, *case.user_references):
+        content = read_source(paths, image.path)
+        if hashlib.sha256(content).hexdigest() != image.sha256:
+            raise E2EError("source_digest_mismatch")
+        data.append(content)
+    return tuple(data)
+
+
+def generation_submission(case: CaseSpec) -> GenerationSubmission:
+    source, references = case.input_image, case.user_references
+    return GenerationSubmission(
+        prompt=case.prompt,
+        n=case.n,
+        generator_id=case.generator_id,
+        seed=case.seed,
+        allow_cloud=case.allow_cloud,
+        aspect_ratio=case.aspect_ratio,
+        size=case.size,
+        input_image=None if source is None else RequestImage(source.sha256, source.media_type),
+        user_references=tuple(
+            RequestImage(item.sha256, item.media_type, item.label, item.allow_cloud_comparison)
+            for item in references
+        )
+        or None,
+    )
+
+
 async def _run_case(
     case: CaseSpec,
     *,
     service: GenerationServiceLike,
+    paths: ProjectPaths,
     plan: RunPlan,
     claude: CallCounter | None,
     run_id: str,
@@ -1241,18 +1346,18 @@ async def _run_case(
     started = clock()
     idempotency_key = f"{run_id}-{case.case_id}"
     try:
+        images = _request_images(paths, case)
+    except E2EError as error:
+        row = _skipped(case, "submit_refused")
+        row["reason_code"] = error.code
+        _write_json(case_dir / "terminal.json", row)
+        return row
+    try:
         job, _created = await service.submit(
             actor_id=ACTOR_ID,
             idempotency_key=idempotency_key,
-            submission=GenerationSubmission(
-                prompt=case.prompt,
-                n=case.n,
-                generator_id=case.generator_id,
-                seed=case.seed,
-                allow_cloud=case.allow_cloud,
-                aspect_ratio=case.aspect_ratio,
-                size=case.size,
-            ),
+            submission=generation_submission(case),
+            **({"images": images} if images else {}),
         )
     except GenerationPipelineError as error:
         if isinstance(service, DeliverableService) and not isinstance(
@@ -1738,7 +1843,7 @@ async def _run_cases(
         skip: str | None = None
         if totals.abort_code is not None:
             skip = "skipped_after_abort"
-        elif case.allow_cloud and (
+        elif case.may_generate_in_cloud and (
             case.n is None or plan.gemini_success_budget - totals.gemini_successes < case.n
         ):
             skip = "skipped_gemini_budget"
@@ -1785,6 +1890,7 @@ async def _run_cases(
             row = await _run_case(
                 case,
                 service=service,
+                paths=paths,
                 plan=plan,
                 claude=claude,
                 run_id=run_id,
@@ -1866,7 +1972,7 @@ def _case_document(case: CaseSpec | EditCaseSpec) -> dict[str, Any]:
             "source_image": case.source_image,
             "source_sha256": case.source_sha256,
         }
-    return {
+    document: dict[str, Any] = {
         "case_id": case.case_id,
         "prompt": case.prompt,
         "n": case.n,
@@ -1876,10 +1982,25 @@ def _case_document(case: CaseSpec | EditCaseSpec) -> dict[str, Any]:
         "aspect_ratio": case.aspect_ratio,
         "size": case.size,
     }
+    if case.input_image is None:
+        return document
+    # An image case records which images go out (project path and digest) and, of the prompt, the
+    # digest only. A file whose bytes no longer match stops the case before anything is sent.
+    del document["prompt"]
+    source = asdict(case.input_image)
+    return {
+        **document,
+        "prompt_sha256": hashlib.sha256(
+            case.prompt.encode("utf-8", errors="surrogatepass")
+        ).hexdigest(),
+        "input_image": {key: source[key] for key in sorted(_INPUT_IMAGE_KEYS)},
+        "user_references": [asdict(item) for item in case.user_references],
+    }
 
 
 def _plan_document(plan: RunPlan) -> dict[str, Any]:
-    """The validated plan as ``parse_plan`` reads it back (same schema, same fields)."""
+    """The validated plan as ``parse_plan`` reads it back (same schema, same fields); a case with
+    images is a record only: it holds the prompt's digest, so it cannot be run again."""
 
     document: dict[str, Any] = {
         "schema": PLAN_SCHEMA if plan.edit is None else EDIT_PLAN_SCHEMA,

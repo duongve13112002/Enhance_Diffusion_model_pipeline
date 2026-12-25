@@ -96,7 +96,8 @@ def granted(settings: UiSettings, decision: str | None = "ui-1") -> UiSettings:
 class FakeBackend:
     """Writes what a driver run would (terminal row, final image) and reports the outcome."""
 
-    accepts_references = True
+    def accepts_references(self, _profile: ProfileSettings) -> bool:
+        return True
 
     def __init__(self, project: Path, runs_dir: Path) -> None:
         self.project, self.runs_dir = project, runs_dir
@@ -1552,9 +1553,10 @@ async def test_generate_then_edit_sends_the_references_to_the_edit_only(tmp_path
 
 
 class _SourceOnlyBackend(FakeBackend):
-    """A backend as before references: no ``accepts_references`` and no ``references``."""
+    """A backend that sends no references: ``edit`` takes no ``references`` argument."""
 
-    accepts_references = False
+    def accepts_references(self, _profile: ProfileSettings) -> bool:
+        return False
 
     async def edit(  # type: ignore[override]
         self,
@@ -1588,10 +1590,10 @@ async def test_a_backend_without_reference_support_keeps_edits_and_refuses_refer
 
 
 @pytest.mark.asyncio
-async def test_the_real_server_backend_refuses_references_until_it_can_send_them(
+async def test_the_real_server_backend_refuses_references_on_the_correction_route(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Pins today's state: ``scripts/r3_e2e/test_ui_serve.py`` sends a source only."""
+    """The correction service's edit takes a source only, so nothing is stored or started."""
 
     from scripts.r3_e2e import test_ui_serve as module
 
@@ -1719,6 +1721,7 @@ async def test_the_page_is_told_the_reference_limits_and_the_cloud_permission(
     settings = referencing(3, max_reference_label_characters=12)
     profiles = [item.model_dump() for item in settings.profiles]
     profiles[1].update(flows=["edit"], max_reference_images=1, reference_cloud_comparison=True)
+    profiles[1]["paid"]["calls_per_run"] = {"edit": 60}
     settings = UiSettings.model_validate(settings.model_dump() | {"profiles": profiles})
     async with served(tmp_path, settings) as ui:
         listed = (await ui.client.get("/api/profiles")).json()

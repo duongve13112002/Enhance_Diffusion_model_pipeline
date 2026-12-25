@@ -107,7 +107,7 @@ async def test_aud026_start_checks_actual_named_sam_surface_before_wrong_paid_de
         edit.model_dump()
         | {
             "edit_policy": {**edit.edit_policy, "allow_cloud": True},
-            "paid": {"provider": "gemini", "window_decision": "664", "calls_per_run": 1},
+            "paid": {"provider": "gemini", "window_decision": "664", "calls_per_run": {"edit": 1}},
         }
     )
     ui = settings_with().model_copy(update={"profiles": (edit,)})

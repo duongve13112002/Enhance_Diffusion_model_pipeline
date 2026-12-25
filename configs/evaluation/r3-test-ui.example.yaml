@@ -15,9 +15,19 @@
 # at most max_reference_label_characters. A catalog that offers references must also raise
 # max_request_bytes to carry source plus references as base64. reference_cloud_comparison: true
 # lets the cloud judge receive the reference pictures; it needs a profile that requests cloud.
-# The service's own limits stay authoritative. The serve script refuses a run with references
-# (references_not_supported) until it can pass them to the services.
+# The service's own limits stay authoritative. An entry with edit_route correction refuses a run with
+# references (references_not_supported): the correction service's edit takes the source only.
 #
+# edit_route: where an edit, and the edit stage of generate_edit, goes. correction: the correction
+# service of edit_runtime_profile, with edit_provider_profile_id and edit_policy. pipeline: the
+# generation service, which gets the source and the references as the measured rounds send them. It
+# needs generation_pipeline.correction.mode after_generation; edit_runtime_profile and
+# edit_client_config then equal the generation ones, and edit_provider_profile_id and edit_policy are
+# null because generation_pipeline.correction decides them.
+# ocr_service_profile: the profile of the Claude OCR service, needed when the runtime profile has a
+# window share and a claude text reader (its owner_profile must name that runtime profile); else null.
+#
+# paid.calls_per_run: one value for each flow of the entry, the most calls one run may be quoted.
 # Profiles: one per target service pair. paid: null means the profile never spends. A profile with
 # paid set may run only after the paid gate confirmed its window; window_decision null means no
 # window is granted and every paid run of the profile is refused. The gate also refuses a flow the
@@ -59,6 +69,7 @@ profiles:
 - profile_id: local-8gb
   label: Local 8 GB profile (FLUX.2 Klein, local VLM)
   flows: [generation, edit, generate_edit]
+  edit_route: correction
   generation_runtime_profile: configs/evaluation/r3-gen-8gb-correction.local.yaml
   edit_runtime_profile: configs/evaluation/r3-edit-8gb-correction.local.yaml
   generation_client_config: configs/evaluation/r3-gen-8gb-correction-client.example.yaml
@@ -90,17 +101,35 @@ profiles:
   paid: null
   max_reference_images: 0
   reference_cloud_comparison: false
+  ocr_service_profile: null
 # haiku-primary-arm (decision 798): the Haiku 5.5 rewrite and reference verification in the named
 # window c11-haiku-laptop-3 (generation only).
 # Its generation runtime profile must be the base + c11-haiku-laptop-3-gen
-# overlay. The gate reads that profile's window and admits a run only while the window holds
-# calls_per_run. Cloud is fail-closed: the entry's allow_cloud AND the runtime policy.allow_cloud
-# must both be true, else the entry is refused (cloud_not_allowed).
+# overlay. The local profile must also state what a correction after a generation may call, or set
+# generation_pipeline.correction.mode "off"; otherwise every generation is refused
+# (paid_window_not_granted). Do not edit the overlay (its bytes are pinned). Example values, the
+# most calls of each role one edit may need:
+#   claude:
+#     escalation:
+#       named_primary_roles:
+#         edit_call_demand:
+#           planner: 1
+#           audit: 0
+#           verification: 2
+#           reader: 2
+#           prompt_enhancement_primary: 1
+#           reference_verify_primary: 2
+#           concept_select_primary: 0
+# The gate reads that profile's window and admits a run only while the window holds
+# its quote, which may not pass the flow's calls_per_run. Cloud is fail-closed: the entry's
+# allow_cloud AND the runtime policy.allow_cloud must both be true, else the entry is refused
+# (cloud_not_allowed).
 # Decisions 798 and 799 use the CLI for named-window edit evaluation. Keep this catalog
 # entry's generation flow grant and use the separate evaluation-local runtime for edit runs.
 - profile_id: haiku-primary-arm
   label: Haiku 5.5 rewrite + reference verification (paid, decision 798, generation only)
   flows: [generation]
+  edit_route: correction
   generation_runtime_profile: configs/evaluation/r3-test-ui-haiku-gen.local.yaml
   edit_runtime_profile: configs/evaluation/r3-test-ui-haiku-edit.local.yaml
   generation_client_config: configs/evaluation/r3-gen-8gb-correction-client.example.yaml
@@ -132,12 +161,14 @@ profiles:
   paid:
     provider: claude
     window_decision: '798'
-    calls_per_run: 60
+    calls_per_run: {generation: 60}
   max_reference_images: 0
   reference_cloud_comparison: false
+  ocr_service_profile: null
 - profile_id: local-8gb-edit
   label: Local 8 GB edit only (tracked profile as it is; FLUX.2 Klein images-edit, local VLM)
   flows: [edit]
+  edit_route: correction
   generation_runtime_profile: configs/evaluation/r3-gen-8gb-correction.example.yaml
   edit_runtime_profile: configs/evaluation/r3-gen-8gb-correction.example.yaml
   generation_client_config: configs/evaluation/r3-gen-8gb-correction-client.example.yaml
@@ -169,3 +200,4 @@ profiles:
   paid: null
   max_reference_images: 0
   reference_cloud_comparison: false
+  ocr_service_profile: null

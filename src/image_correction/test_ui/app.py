@@ -17,6 +17,7 @@ import json
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Final
 
@@ -216,6 +217,7 @@ def create_app(
                 "remaining_calls": quote.remaining_calls,
                 "valid_seconds": quote.valid_seconds,
                 "unit": quote.unit,
+                "window": None if quote.room is None else asdict(quote.room),
             }
         )
 

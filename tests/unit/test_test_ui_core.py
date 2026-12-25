@@ -66,6 +66,7 @@ from image_correction.test_ui.settings import (
     load_ui_settings,
 )
 from image_correction.test_ui.views import generation_details
+from tests.support.ui_catalog import per_flow
 
 _LABELS = ["passed", "unverified", "not_met", "not_edited", "awaiting_review"]
 _STAGE_LABEL = st.one_of(st.none(), st.sampled_from(_LABELS), st.text(max_size=12), st.integers())
@@ -146,7 +147,7 @@ def ui_settings(**updates: Any) -> UiSettings:
 
 def profile_with(index: int = 0, **updates: Any) -> dict[str, Any]:
     profile: dict[str, Any] = raw_settings()["profiles"][index]
-    return profile | updates
+    return per_flow(profile | updates)
 
 
 # --- settings ----------------------------------------------------------------------------
@@ -218,7 +219,13 @@ def test_non_default_values_are_accepted() -> None:
     )
     assert (changed.flows, changed.images, changed.seed) == (("edit",), 3, 7)
     referencing = ProfileSettings.model_validate(
-        profile_with(1, flows=["edit"], max_reference_images=4, reference_cloud_comparison=True)
+        profile_with(
+            1,
+            flows=["edit"],
+            max_reference_images=4,
+            reference_cloud_comparison=True,
+            paid={"provider": "claude", "window_decision": "798", "calls_per_run": {"edit": 12}},
+        )
     )
     assert (referencing.max_reference_images, referencing.reference_cloud_comparison) == (4, True)
 
@@ -305,11 +312,86 @@ def test_duplicate_profile_ids_are_refused() -> None:
         {"paid": {"provider": "claude", "window_decision": None, "calls_per_run": 0}},
         {"paid": {"provider": "claude", "window_decision": "bad id", "calls_per_run": 1}},
         {"paid": {"provider": "claude", "window_decision": None}},
+        {"edit_route": "auto"},
+        {"edit_route": None},
+        {"edit_provider_profile_id": None},
+        {"edit_policy": None},
+        {"ocr_service_profile": "../ocr.yaml"},
+        {"ocr_service_profile": 1},
     ],
 )
 def test_an_unsafe_profile_is_refused(updates: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
-        ProfileSettings.model_validate(profile_with() | updates)
+        ProfileSettings.model_validate(per_flow(profile_with() | updates))
+
+
+CALLS = {"generation": 16, "edit": 12, "generate_edit": 28}
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        1,
+        None,
+        {},
+        {"generation": 16, "edit": 12},
+        CALLS | {"generate_edit": 0},
+        CALLS | {"generate_edit": True},
+        CALLS | {"generate_edit": "28"},
+        CALLS | {"generate_edit": None},
+        CALLS | {"other": 1},
+    ],
+)
+def test_the_paid_calls_state_one_positive_value_for_exactly_the_flows(calls: Any) -> None:
+    paid = {"provider": "claude", "window_decision": "798"}
+    entry = profile_with() | {"paid": paid | {"calls_per_run": CALLS}}
+    loaded = ProfileSettings.model_validate(entry)
+    assert loaded.paid is not None and loaded.paid.calls_per_run == CALLS
+    with pytest.raises(ValueError, match="calls_per_run"):
+        ProfileSettings.model_validate(entry | {"paid": paid | {"calls_per_run": calls}})
+    # A value for a flow the entry does not offer would be ignored, so it is refused too.
+    with pytest.raises(ValueError, match="each flow of the profile"):
+        ProfileSettings.model_validate(entry | {"flows": ["generation"]})
+
+
+def pipeline_entry(**updates: Any) -> dict[str, Any]:
+    """The first entry with its edits sent to the generation pipeline."""
+
+    entry = profile_with()
+    return entry | {
+        "edit_route": "pipeline",
+        "edit_runtime_profile": entry["generation_runtime_profile"],
+        "edit_client_config": entry["generation_client_config"],
+        "edit_provider_profile_id": None,
+        "edit_policy": None,
+        **updates,
+    }
+
+
+def test_the_pipeline_route_is_accepted_with_its_one_service() -> None:
+    chosen = ProfileSettings.model_validate(pipeline_entry(max_reference_images=3))
+    assert (chosen.edit_route, chosen.edit_policy) == ("pipeline", None)
+    assert chosen.edit_allows_cloud is False
+    # Every tracked entry keeps the correction service.
+    shipped = load_ui_settings(ProjectPaths(ROOT), EXAMPLE)
+    assert {item.edit_route for item in shipped.profiles} == {"correction"}
+
+
+@pytest.mark.parametrize(
+    ("updates", "message"),
+    [
+        ({"flows": ["generation"]}, "edit stage"),
+        ({"edit_policy": profile_with()["edit_policy"]}, "null"),
+        ({"edit_provider_profile_id": "flux2-klein-images-edit"}, "null"),
+        ({"edit_runtime_profile": profile_with()["edit_runtime_profile"]}, "one service"),
+        ({"edit_client_config": profile_with()["edit_client_config"]}, "one service"),
+    ],
+)
+def test_the_pipeline_route_refuses_every_value_it_would_ignore(
+    updates: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        ProfileSettings.model_validate(pipeline_entry(**updates))
 
 
 @pytest.mark.parametrize("field_name", [None, "label"])
@@ -497,11 +579,11 @@ def test_has_lone_surrogate_matches_the_utf8_encoder(text: str) -> None:
 
 def test_the_paid_calls_per_run_has_no_source_ceiling() -> None:
     huge = granted_profile(calls_per_run=10**9)
-    assert huge.paid is not None and huge.paid.calls_per_run == 10**9
+    assert huge.paid is not None and huge.paid.calls_per_run == {"generation": 10**9}
     one = ProfileSettings.model_validate(
         profile_with(1, paid={"provider": "claude", "window_decision": None, "calls_per_run": 1})
     )
-    assert one.paid is not None and one.paid.calls_per_run == 1
+    assert one.paid is not None and one.paid.calls_per_run == {"generation": 1}
 
 
 @pytest.mark.parametrize(
@@ -517,7 +599,8 @@ def test_a_profile_that_requests_cloud_calls_must_declare_its_paid_block(
     with pytest.raises(ValueError, match="paid block"):
         ProfileSettings.model_validate(profile_with() | updates)
     declared = {"provider": "gemini", "window_decision": None, "calls_per_run": 2}
-    assert ProfileSettings.model_validate(profile_with() | updates | {"paid": declared}).paid
+    entry = per_flow(profile_with() | updates | {"paid": declared})
+    assert ProfileSettings.model_validate(entry).paid
 
 
 # --- paid surface derived from the loaded runtime profile (C2) ---------------------------
@@ -979,7 +1062,7 @@ def test_the_shipped_haiku_entry_is_the_798_generation_window() -> None:
     assert (shipped.flows, shipped.allow_cloud, shipped.paid.calls_per_run) == (
         ("generation",),
         True,
-        60,
+        {"generation": 60},
     )
 
 
@@ -1014,8 +1097,11 @@ def test_ui_haiku_arm_755_generation_only() -> None:
 
 def test_a_window_covering_none_of_the_entry_flows_issues_no_token() -> None:
     edit_only = ProfileSettings.model_validate(
-        profile_with(1, paid={"provider": "claude", "window_decision": "755", "calls_per_run": 1})
-        | {"flows": ["edit"]}
+        profile_with(
+            1,
+            flows=["edit"],
+            paid={"provider": "claude", "window_decision": "755", "calls_per_run": 1},
+        )
     )
     with pytest.raises(PaidGateRefusedError) as caught:
         make_gate(Window(_reading(0, 285, frozenset({"generation"})))).issue(edit_only)

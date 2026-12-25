@@ -456,7 +456,10 @@ async def test_failed_paid_edit_launch_releases_hold_and_preserves_consent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
     settings = granted(settings_with())
-    paid = settings.profiles[1].model_copy(update={"flows": ("edit",)})
+    base = settings.profiles[1]
+    assert base.paid is not None
+    block = base.paid.model_copy(update={"calls_per_run": {"edit": 60}})
+    paid = base.model_copy(update={"flows": ("edit",), "paid": block})
     settings = settings.model_copy(update={"profiles": (settings.profiles[0], paid)})
     async with served(tmp_path, settings, WindowReading(0, 60, ALL_FLOWS)) as ui:
         response = await ui.post("/api/paid-gate", {"profile_id": paid.profile_id, "flow": "edit"})
@@ -675,7 +678,7 @@ async def test_ui_rechecks_rolling_day_and_dollars_after_a_ledger_booking(
 @pytest.mark.parametrize("legacy_window", ["job", "job-short"], indirect=True)
 async def test_ui_checks_the_new_jobs_full_demand_at_quote_and_start(legacy_window) -> None:
     _, entry, read, root = legacy_window
-    short = entry.paid.calls_per_run == 5
+    short = entry.paid.calls_per_run == {"generation": 5}
     settings = settings_with().model_copy(update={"profiles": (entry,)})
     async with served(root, settings) as ui:
         ui.manager._gate._reader = read

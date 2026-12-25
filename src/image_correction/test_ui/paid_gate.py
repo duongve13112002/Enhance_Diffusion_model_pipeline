@@ -19,9 +19,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Final
+from typing import Final, cast
 
-from image_correction.test_ui.settings import PaidSettings, ProfileSettings
+from image_correction.test_ui.settings import Flow, PaidSettings, ProfileSettings
 
 
 class PaidGateRefusedError(Exception):
@@ -44,6 +44,21 @@ class Capacity:
 
 
 @dataclass(frozen=True, slots=True)
+class WindowRoom:
+    """What the confirmation shows of the window, as the ledger counts it now (nothing is held).
+
+    ``share_*`` are ``None`` for a profile without a window share; ``smallest_role`` is the role of
+    the window with the fewest calls left, whether or not this run calls it."""
+
+    window_left: int
+    window_cap: int
+    share_left: int | None
+    share_cap: int | None
+    smallest_role: str | None
+    smallest_role_left: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class WindowReading:
     """One provider window as the ledger reports it; ``ceiling`` None is an unbounded window.
 
@@ -57,6 +72,8 @@ class WindowReading:
     capacities: tuple[Capacity, ...] = ()
     calls: int | None = None
     unit: str = "calls"
+    # ``None``: the reader has no figures to show (not a refusal; ``capacities`` decide).
+    room: WindowRoom | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +83,7 @@ class PaidQuote:
     remaining_calls: int
     valid_seconds: float
     unit: str
+    room: WindowRoom | None
 
 
 WindowReader = Callable[[ProfileSettings], "WindowReading | None"]
@@ -129,11 +147,13 @@ class PaidGate:
         return reading
 
     def _plan(
-        self, profile: ProfileSettings, paid: PaidSettings, reading: WindowReading
+        self, profile: ProfileSettings, paid: PaidSettings, reading: WindowReading, flow: str
     ) -> tuple[tuple[str, ...], tuple[Capacity, ...], int]:
         assert reading.ceiling is not None and paid.window_decision is not None
-        calls = paid.calls_per_run if reading.calls is None else reading.calls
-        if calls <= 0 or calls > paid.calls_per_run:
+        # ``_reading`` admitted ``flow`` as one of the profile's, and each of those has a value.
+        allowance = paid.calls_per_run[cast(Flow, flow)]
+        calls = allowance if reading.calls is None else reading.calls
+        if calls <= 0 or calls > allowance:
             raise PaidGateRefusedError("paid_allowance_too_low")
         binding = reading.binding or (
             paid.provider,
@@ -171,7 +191,7 @@ class PaidGate:
             raise PaidGateRefusedError("profile_not_paid")
         with self._lock:
             reading = self._reading(profile, paid, flow)
-            binding, capacities, calls = self._plan(profile, paid, reading)
+            binding, capacities, calls = self._plan(profile, paid, reading, flow)
             room = self._remaining(capacities, calls)
             if room < calls:
                 raise PaidGateRefusedError("paid_allowance_too_low")
@@ -183,7 +203,7 @@ class PaidGate:
             self._tokens[_key(token)] = _Issued(
                 profile.profile_id, flow, binding, self._demand(capacities), now + self._lifetime
             )
-            return PaidQuote(token, calls, room, self._lifetime, reading.unit)
+            return PaidQuote(token, calls, room, self._lifetime, reading.unit, reading.room)
 
     @staticmethod
     def _demand(
@@ -216,7 +236,7 @@ class PaidGate:
             ):
                 raise PaidGateRefusedError("paid_token_invalid")
             reading = self._reading(profile, paid, flow)
-            binding, capacities, calls = self._plan(profile, paid, reading)
+            binding, capacities, calls = self._plan(profile, paid, reading, flow)
             demand = self._demand(capacities)
             if issued.flow != flow or issued.binding != binding or issued.demand != demand:
                 raise PaidGateRefusedError("paid_token_invalid")

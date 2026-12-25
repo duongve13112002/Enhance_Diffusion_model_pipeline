@@ -24,6 +24,14 @@ GENERATION_CASE_KEYS: Final = frozenset(
     {"case_id", "prompt", "n", "generator_id", "seed", "allow_cloud", "aspect_ratio", "size"}
 )
 EDIT_CASE_KEYS: Final = frozenset({"case_id", "prompt", "source_image", "source_sha256"})
+# A generation case that sends images (an edit through the pipeline). Its stored plan names each
+# image by project path and digest, and the prompt by digest only.
+IMAGE_CASE_KEYS: Final = frozenset({"input_image", "user_references"})
+INPUT_IMAGE_KEYS: Final = frozenset({"path", "sha256", "media_type"})
+REFERENCE_KEYS: Final = INPUT_IMAGE_KEYS | {"label", "allow_cloud_comparison"}
+STORED_IMAGE_CASE_KEYS: Final = (
+    (GENERATION_CASE_KEYS - {"prompt"}) | {"prompt_sha256"} | IMAGE_CASE_KEYS
+)
 EDIT_RECORD_KEYS: Final = frozenset({"original_prompt_sha256", "source_sha256", "request_id"})
 GENERATION_MARKERS: Final = ("retrieval", "prompt")
 KIND_GENERATION: Final = "generation"
@@ -155,6 +163,22 @@ def plan_kind(document: Mapping[str, Any]) -> str:
     return KIND_EDIT if _plan_body(document)["schema"] == EDIT_PLAN_SCHEMA else KIND_GENERATION
 
 
+def _stored_images_valid(case: Mapping[str, Any], project_root: Path | None) -> bool:
+    references = case.get("user_references")
+    if not isinstance(references, list):
+        return False
+    return all(
+        isinstance(image, Mapping)
+        and set(image) == keys
+        and is_hash(image.get("sha256"))
+        and _project_source(image.get("path"), project_root)
+        for image, keys in (
+            (case.get("input_image"), INPUT_IMAGE_KEYS),
+            *((item, REFERENCE_KEYS) for item in references),
+        )
+    )
+
+
 def planned_case(
     document: Mapping[str, Any], case_id: str, *, project_root: Path | None = None
 ) -> PlannedCase:
@@ -163,10 +187,10 @@ def planned_case(
     cases = plan.get("cases")
     if not isinstance(cases, list) or not cases:
         raise EvidenceError(PLAN_FILE, "cases_missing")
-    case_keys = EDIT_CASE_KEYS if is_edit else GENERATION_CASE_KEYS
+    case_keys = (EDIT_CASE_KEYS,) if is_edit else (GENERATION_CASE_KEYS, STORED_IMAGE_CASE_KEYS)
     by_id: dict[str, Mapping[str, Any]] = {}
     for case in cases:
-        if not isinstance(case, Mapping) or set(case) != case_keys:
+        if not isinstance(case, Mapping) or frozenset(case) not in case_keys:
             raise EvidenceError(PLAN_FILE, "plan_case_keys_invalid")
         identifier = case.get("case_id")
         if not isinstance(identifier, str) or CASE_ID.fullmatch(identifier) is None:
@@ -177,6 +201,13 @@ def planned_case(
     selected = by_id.get(case_id)
     if selected is None:
         raise EvidenceError(PLAN_FILE, "plan_case_not_found_once")
+    if "input_image" in selected:
+        stored = selected.get("prompt_sha256")
+        if not is_hash(stored):
+            raise EvidenceError(PLAN_FILE, "plan_prompt_invalid")
+        if not _stored_images_valid(selected, project_root):
+            raise EvidenceError(PLAN_FILE, "plan_source_invalid")
+        return PlannedCase(KIND_GENERATION, str(stored), None)
     prompt = selected.get("prompt")
     if not isinstance(prompt, str) or not prompt:
         raise EvidenceError(PLAN_FILE, "plan_prompt_invalid")

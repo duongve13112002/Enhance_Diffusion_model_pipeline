@@ -32,5 +32,6 @@ The planner, reader and audit calls of a named window never ask for prompt regis
 ## Limits
 
 - A new `share_id` starts a new count. The window's own limits still hold; whoever approves the profile approves the id.
-- OCR rows follow the OCR `owner_profile`. A share profile with the Claude OCR reader must name itself there, or its OCR calls are not tagged.
+- Never run the web page during a round job: the round runner's call delta counts whole-ledger rows, so a page call would be booked to that job.
+- OCR rows follow the OCR `owner_profile`. A share profile with the Claude OCR reader must name itself there, or its OCR calls are not tagged. The web page checks this before an entry is ready (`ocr_service_profile`).
 - The snapshot is a reading. Another process may reserve after it; only the reservation decides.

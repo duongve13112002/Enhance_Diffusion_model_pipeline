@@ -49,7 +49,12 @@ from image_correction.test_ui.outcome import (
 )
 from image_correction.test_ui.paid_gate import PaidGate, PaidGateRefusedError
 from image_correction.test_ui.prompt_texts import PromptTextStore
-from image_correction.test_ui.settings import FLOWS, ProfileSettings, UiSettings
+from image_correction.test_ui.settings import (
+    FLOWS,
+    ROUTE_PIPELINE,
+    ProfileSettings,
+    UiSettings,
+)
 from image_correction.test_ui.views import generation_details
 
 FLOW_SCHEMA: Final = "r3-test-ui-flow/1"
@@ -180,9 +185,10 @@ class ProfileStatus:
 class FlowBackend(Protocol):
     """The services behind the page. It never starts a model; it drives running services."""
 
-    # True only for a backend that sends ``edit``'s references to the services. A run with
-    # references is refused when this is not true, so they are never dropped silently.
-    accepts_references: bool
+    def accepts_references(self, profile: ProfileSettings) -> bool:
+        """True only when an ``edit`` of this profile sends its references to the services. A run
+        with references is refused when it is not, so they are never dropped silently."""
+        ...
 
     def profile_status(self, profile: ProfileSettings) -> ProfileStatus: ...
 
@@ -242,6 +248,13 @@ class RunRecord:
             "paid_calls_reserved": self.paid_calls_reserved,
             "inputs": [dict(item) for item in self.inputs],
         }
+
+
+def _route_field(profile: ProfileSettings) -> dict[str, str]:
+    """The edit stage's ``route`` mark: its case files are a generation job's, not an edit job's.
+    A ``correction`` stage keeps the record it always had."""
+
+    return {"route": ROUTE_PIPELINE} if profile.edit_route == ROUTE_PIPELINE else {}
 
 
 def _write_atomic(path: Path, document: Mapping[str, Any]) -> None:
@@ -350,6 +363,9 @@ class RunManager:
                     "provider": item.paid.provider,
                     "calls_per_run": item.paid.calls_per_run,
                     "window_granted": item.paid.window_decision is not None,
+                    # An entry names this file only for a Claude text reader, whose calls no
+                    # profile value counts per run: the page says that its figure omits them.
+                    "text_reader_calls_unquoted": item.ocr_service_profile is not None,
                 },
             }
             for item in self._settings.profiles
@@ -419,7 +435,7 @@ class RunManager:
             raise RunRefusedError("reference_not_accepted", 422)
         if len(references) > profile.max_reference_images:
             raise RunRefusedError("too_many_references", 422)
-        if getattr(self._backend, "accepts_references", False) is not True:
+        if self._backend.accepts_references(profile) is not True:
             raise RunRefusedError("references_not_supported", 409)
         checked = [self._check_reference(index, item) for index, item in enumerate(references)]
         # The services refuse the same picture sent twice; refuse it before anything is spent.
@@ -621,6 +637,7 @@ class RunManager:
                     "edit",
                     self._edit(profile, record, prompt, source, references),
                     source_sha256=source.sha256,
+                    **_route_field(profile),
                 )
             else:
                 if edit_prompt is None:
@@ -717,6 +734,7 @@ class RunManager:
             self._edit(profile, record, edit_prompt, source, references),
             parent_run_id=generated.run_id,
             source_sha256=source.sha256,
+            **_route_field(profile),
         )
 
     def _adopt_generated(self, record: RunRecord, generated: StageOutcome) -> SourceRef:
@@ -857,13 +875,16 @@ class RunManager:
             if isinstance(stage_run, str):
                 # An image counts as a pass only when the stage's own outcome is ``passed``
                 # (a contradictory label and flag read ``unknown`` and flag no image).
-                stage_view.update(
-                    self._case_view(stage_run, str(stage.get("kind")), stage_passed(stage))
+                generated = (
+                    stage.get("kind") == "generation" or stage.get("route") == ROUTE_PIPELINE
                 )
+                stage_view.update(self._case_view(stage_run, generated, stage_passed(stage)))
             stages.append(stage_view)
         return with_outcome({**document, "stages": stages})
 
-    def _case_view(self, stage_run_id: str, kind: str, passed: bool) -> dict[str, Any]:
+    def _case_view(self, stage_run_id: str, generation_job: bool, passed: bool) -> dict[str, Any]:
+        """``generation_job``: the case holds a generation job's files (also a pipeline edit)."""
+
         try:
             case_dir = contained_child(self.runs_dir, check_run_id(stage_run_id), CASE_ID)
         except IdRefusedError:
@@ -872,7 +893,7 @@ class RunManager:
         terminal = terminal if isinstance(terminal, dict) else None
         details = read_document(case_dir / "details.json")
         prompt_text = None
-        if kind == "generation":
+        if generation_job:
             job = read_document(case_dir / "job.json")
             job_id = job.get("job_id") if isinstance(job, dict) else None
             if isinstance(job_id, str) and (terminal is None or terminal.get("job_id") == job_id):

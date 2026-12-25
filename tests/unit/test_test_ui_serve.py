@@ -23,6 +23,7 @@ import yaml
 from image_correction.paths import ProjectPaths
 from image_correction.test_ui.paid_gate import WindowUnreadableError
 from image_correction.test_ui.settings import ProfileSettings, load_ui_settings
+from tests.support.ui_catalog import per_flow
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "r3_e2e" / "test_ui_serve.py"
@@ -44,7 +45,7 @@ serve = _load()
 
 def profile(index: int = 0, **updates: Any) -> ProfileSettings:
     raw = yaml.safe_load((ROOT / EXAMPLE).read_text("utf-8"))["profiles"][index]
-    return ProfileSettings.model_validate(raw | updates)
+    return ProfileSettings.model_validate(per_flow(raw | updates))
 
 
 def test_the_generation_plan_document_is_a_plan_the_driver_accepts() -> None:
@@ -588,6 +589,8 @@ def _fake_resolved(*, pipeline: bool, service: bool = True, review: str = "autom
         correction=correction,
         generation_pipeline=SimpleNamespace(enabled=pipeline),
         policy=SimpleNamespace(allow_cloud=True),
+        claude=None,
+        text_verification=None,
     )
     return SimpleNamespace(settings=settings), Path("fake.yaml")
 

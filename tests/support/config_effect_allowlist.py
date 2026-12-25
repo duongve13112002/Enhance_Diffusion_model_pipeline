@@ -1457,16 +1457,26 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "tests/unit/test_config_r1_edges.py::"
         "test_knowledge_profile_refuses_an_embedded_http_listener",
     ),
-    # Decision 1087: the quote of one edit. ``calls`` feeds ClaudeSettings._check_edit_call_demand;
-    # the test page that shows the quote (slice S3) is not built, so no runtime code reads it yet.
-    *_gates(
-        "claude_settings.ClaudeNamedEditCallDemand",
-        "planner audit verification reader prompt_enhancement_primary reference_verify_primary "
-        "concept_select_primary",
+    # Decision 1087: the quote of one edit, summed for the paid gate of the test page.
+    *_exempt(
+        TOOL_PREFIX + "scripts/r3_e2e/test_ui_serve.py",
+        "the test page's window reader (_claude_window_leg) takes these calls as the demand of a "
+        "paid edit and of the correction after a generation: the gate shows their sum and refuses "
+        "the run when the share, the window or the role cannot cover it (test_ui_edit_route.py); "
+        "no served path reads a quote",
         "claude_settings.py|ClaudeNamedEditCallDemand.calls",
-        _TESTS
-        + "test_claude_window_share.py::"
-        + "test_every_role_of_the_edit_quote_is_required_and_checked",
+        tuple(
+            f"claude_settings.ClaudeNamedEditCallDemand.{role}"
+            for role in (
+                "planner",
+                "audit",
+                "verification",
+                "reader",
+                "prompt_enhancement_primary",
+                "reference_verify_primary",
+                "concept_select_primary",
+            )
+        ),
     ),
     # Decision 369: the runtime reads batch.seconds_per_call and parallel_calls; these keys
     # gate or name the live measurement those values came from (status is read at admission).

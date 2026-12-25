@@ -115,6 +115,20 @@ function refreshFlowRows() {
   $("uploadRow").hidden = flow !== "edit";
   $("editPromptRow").hidden = flow !== "generate_edit";
   $("promptLabel").textContent = flow === "generate_edit" ? "Generation prompt" : "Prompt";
+  const paid = profile && profile.paid;
+  $("paidRow").hidden = !paid;
+  if (paid) $("paidText").textContent = paid.window_granted
+    ? "This flow may spend up to " + paid.calls_per_run[flow] + " " + paid.provider + " calls per run." +
+      (paid.text_reader_calls_unquoted
+        ? " Calls of the Claude text reader are not in this figure or in the confirmed one; the web UI share counts and caps them." : "")
+    : "No paid window is granted for this profile; paid runs are refused.";
+}
+function windowText(room) {
+  if (!room) return "";
+  const share = room.share_cap === null ? "" : " Web UI share: " + room.share_left + " of " + room.share_cap + " left.";
+  const role = room.smallest_role === null ? ""
+    : " Smallest role: " + room.smallest_role + ", " + room.smallest_role_left + " left.";
+  return share + " Whole window: " + room.window_left + " of " + room.window_cap + " left." + role;
 }
 function refreshForm() {
   const profile = currentProfile();
@@ -125,11 +139,6 @@ function refreshForm() {
   confirmToken = null;
   $("profileMsg").textContent = profile && !profile.ready
     ? "This entry cannot run yet: " + profile.unready_reason + " (see scripts/r3_e2e/README.md)." : "";
-  const paid = profile && profile.paid;
-  $("paidRow").hidden = !paid;
-  if (paid) $("paidText").textContent = paid.window_granted
-    ? "This profile may spend up to " + paid.calls_per_run + " " + paid.provider + " calls per run."
-    : "No paid window is granted for this profile; paid runs are refused.";
 }
 async function load() {
   const data = await api("/api/profiles");
@@ -147,8 +156,8 @@ $("confirm").addEventListener("click", async () => {
     const r = await api("/api/paid-gate", "POST", {profile_id: profile, flow});
     if (profile !== $("profile").value || flow !== $("flow").value) return;
     confirmToken = r.confirm_token;
-    $("startMsg").textContent = "Confirmed for " + r.calls + " " + r.unit + ". " +
-      r.remaining_calls + " remaining, valid " + r.valid_seconds + " s.";
+    $("startMsg").textContent = "Confirmed: this run may use up to " + r.calls + " " + r.unit + "." +
+      windowText(r.window) + " " + r.remaining_calls + " remaining for this flow, valid " + r.valid_seconds + " s.";
   } catch (e) { $("startMsg").textContent = e.message; }
 });
 function readBase64(file) {
@@ -241,7 +250,8 @@ function stageBlock(run, stage) {
     const terminal = stage.terminal;
     if (terminal) box.append(kv("terminal row", terminal));
     const d = stage.details;
-    if (stage.kind === "generation") {
+    const generationJob = stage.kind === "generation" || stage.route === "pipeline";
+    if (generationJob) {
       const t = stage.prompt_text;
       if (t) {
         box.append(kv("prompt sent to the generator", t.generator_prompt));
@@ -256,7 +266,7 @@ function stageBlock(run, stage) {
         box.append(kv("references", d.references), kv("status", d.status));
       } else box.append(kv("Checked requirements", d.requirements));
     } else box.append(el("p", "Details are not available for this stage.", "note"));
-    if (stage.kind === "edit") {
+    if (!generationJob) {
       box.append(kv("Full planner list", null), kv("New issues", null),
                  kv("Rewritten prompt", null), kv("References sent", null));
     }

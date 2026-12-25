@@ -5,7 +5,9 @@ already running ``correction-serve`` listener(s) named by the chosen profile's c
 through the same driver (``run_generation_e2e.run_plan``) and evidence layout as a command-line
 run, one case per run under ``<runs_subdir>/runs/<run id>/case-1``. A user-uploaded edit source is
 not a registered set, so the source-approval check of the command line (decision 485) does not
-apply; the digest of the uploaded bytes is bound in the case row like any other source.
+apply; the digest of the uploaded bytes is bound in the case row like any other source. A catalog
+entry's ``edit_route`` decides where an edit goes: the correction service (source only) or the
+generation pipeline (source and references, the round kit's shape).
 
 ``export-labels`` writes a verdict file for one run from the labels the page
 stored. It is the only path from a label to R-261.
@@ -32,6 +34,8 @@ _REGISTERED_SET: Final = (
     "R3 test UI run (R-267): a prompt entered on the page, not a registered set"
 )
 CASE_ID: Final = "case-1"
+# The quote mode of an edit sent through the generation pipeline (beside ``generate``, ``edit``).
+_PIPELINE_EDIT: Final = "pipeline_edit"
 
 
 class UiBackendError(RuntimeError):
@@ -75,6 +79,20 @@ def _delivered_seed(row: Mapping[str, Any]) -> int | None:
             seed = candidate.get("seed")
             return seed if type(seed) is int else None
     return None
+
+
+def _stopping_reasons(row: Mapping[str, Any], reasons: Sequence[Any]) -> list[Any]:
+    """The stages' own codes first (the job, its planner, its correction), then the deliverable's;
+    the run record keeps a bounded number of them."""
+
+    planner, correction = row.get("planner_attribution"), row.get("correction")
+    codes = [
+        row.get("reason_code"),
+        planner.get("untrusted_reason") if isinstance(planner, Mapping) else None,
+        correction.get("reason") if isinstance(correction, Mapping) else None,
+        *reasons,
+    ]
+    return list(dict.fromkeys(code for code in codes if isinstance(code, str)))
 
 
 def plan_sha256(document: Mapping[str, Any]) -> str:
@@ -124,23 +142,114 @@ def generation_plan_document(
     output_root: str,
     allow_cloud: bool | None,
 ) -> dict[str, Any]:
+    return _pipeline_plan(
+        driver,
+        profile,
+        output_root,
+        {
+            "case_id": case_id,
+            "prompt": prompt,
+            "n": profile.images,
+            "generator_id": profile.generator_id,
+            "seed": profile.seed,
+            "allow_cloud": allow_cloud,
+            "aspect_ratio": profile.aspect_ratio,
+            "size": profile.size,
+        },
+    )
+
+
+def _pipeline_plan(
+    driver: ModuleType, profile: Any, output_root: str, case: Mapping[str, Any]
+) -> dict[str, Any]:
     return {
         "schema": driver.PLAN_SCHEMA,
         **_numbers(profile, output_root),
         "gemini_success_budget": profile.success_budget,
-        "cases": [
-            {
-                "case_id": case_id,
-                "prompt": prompt,
-                "n": profile.images,
-                "generator_id": profile.generator_id,
-                "seed": profile.seed,
-                "allow_cloud": allow_cloud,
-                "aspect_ratio": profile.aspect_ratio,
-                "size": profile.size,
-            }
-        ],
+        "cases": [dict(case)],
     }
+
+
+def pipeline_edit_plan_document(
+    driver: ModuleType,
+    profile: Any,
+    *,
+    case_id: str,
+    prompt: str,
+    output_root: str,
+    source: Any,
+    references: Sequence[Any],
+) -> dict[str, Any]:
+    """One edit sent to the generation pipeline as the round kit sends it: source first, then the
+    references with their labels. The entry's ``images``, ``seed`` and geometry belong to its
+    generation stage; an edit keeps the source's own geometry and is one image."""
+
+    def image(item: Any) -> dict[str, Any]:
+        return {"path": item.path, "sha256": item.sha256, "media_type": item.media_type}
+
+    return _pipeline_plan(
+        driver,
+        profile,
+        output_root,
+        {
+            "case_id": case_id,
+            "prompt": prompt,
+            # Protocol-bound: the pipeline serves an input image with exactly one candidate.
+            "n": 1,
+            "generator_id": profile.generator_id,
+            "seed": None,
+            # Explicit: a cloud comparison of the references needs the request's own permission.
+            "allow_cloud": profile.allow_cloud,
+            "aspect_ratio": None,
+            "size": None,
+            "input_image": image(source),
+            "user_references": [
+                {
+                    **image(item),
+                    "label": item.label,
+                    "allow_cloud_comparison": profile.reference_cloud_comparison,
+                }
+                for item in references
+            ],
+        },
+    )
+
+
+def _check_ocr_owner(paths: Any, profile: Any, resolved: Any, config: Path) -> None:
+    """Refuse a runtime profile with a window share whose Claude text reader spends outside it.
+
+    The OCR service books its Claude calls through the ``owner_profile`` of its own file. Unless
+    that names this runtime profile, those calls carry no share tag and pass the share's cap."""
+
+    from image_correction.config import ConfigurationError
+    from image_correction.ocr_settings import load_ocr_service_settings
+    from image_correction.paths import resolved_path_key
+    from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
+
+    settings = resolved.settings
+    claude, text = settings.claude, settings.text_verification
+    reads_with_claude = text is not None and any(
+        reader.reader_id == PROVIDER_CLAUDE for reader in text.readers
+    )
+    if claude is None or claude.ledger.window_share is None or not reads_with_claude:
+        # An entry with two runtime profiles may need the file for the other one.
+        one_runtime = profile.edit_runtime_profile == profile.generation_runtime_profile
+        if profile.ocr_service_profile is not None and one_runtime:
+            raise UiBackendError("ocr_service_profile_unused")
+        return
+    if profile.ocr_service_profile is None:
+        raise UiBackendError("ocr_owner_unknown")
+    try:
+        owner = load_ocr_service_settings(
+            paths.resolve(
+                profile.ocr_service_profile, approved_directories={"configs"}, require_exists=True
+            ),
+            paths.root,
+        ).ocr_claude_owner
+    except (ConfigurationError, OSError, ValueError):
+        raise UiBackendError("ocr_service_profile_invalid") from None
+    if owner is None or resolved_path_key(owner.profile) != resolved_path_key(config):
+        raise UiBackendError("ocr_owner_other_profile")
 
 
 def edit_plan_document(
@@ -181,10 +290,8 @@ class TrackedGeneration:
         # Decision 567: the rewritten prompt text of each job, copied while the service holds it.
         self.prompt_views: dict[str, Any] = {}
 
-    async def submit(self, *, actor_id: str, idempotency_key: str, submission: Any) -> Any:
-        result = await self._inner.submit(
-            actor_id=actor_id, idempotency_key=idempotency_key, submission=submission
-        )
+    async def submit(self, **call: Any) -> Any:
+        result = await self._inner.submit(**call)
         self.job_ids.add(result[0].job_id)
         return result
 
@@ -277,6 +384,13 @@ class DriverBackend:
         self._active: dict[str, Any] = {}
         self.cancel_failures = 0
 
+    def accepts_references(self, profile: Any) -> bool:
+        """The correction service's HTTP edit carries a source only; the pipeline takes both."""
+
+        from image_correction.test_ui.settings import ROUTE_PIPELINE
+
+        return bool(profile.edit_route == ROUTE_PIPELINE)
+
     def _resolved(self, profile: Any, runtime_profile: str) -> tuple[Any, Path]:
         from image_correction.config import ConfigurationError, load_runtime_settings
         from image_correction.paths import ProjectPathError
@@ -308,22 +422,34 @@ class DriverBackend:
             runtime_paid_providers,
         )
         from image_correction.test_ui.runs import ProfileStatus
+        from image_correction.test_ui.settings import EDIT_FLOWS, ROUTE_PIPELINE
 
         providers: set[str] = set()
+        generates = "generation" in profile.flows or "generate_edit" in profile.flows
+        edits = bool(EDIT_FLOWS & set(profile.flows))
+        pipeline_edit = edits and profile.edit_route == ROUTE_PIPELINE
         try:
-            if "generation" in profile.flows or "generate_edit" in profile.flows:
-                resolved, _config = self._resolved(profile, profile.generation_runtime_profile)
+            if generates or pipeline_edit:
+                resolved, config = self._resolved(profile, profile.generation_runtime_profile)
                 pipeline = resolved.settings.generation_pipeline
                 if pipeline is None or not pipeline.enabled:
                     return ProfileStatus("generation_pipeline_disabled", frozenset())
                 load_generation_http_client_settings(self._paths, profile.generation_client_config)
-                generation_case_allow_cloud(profile, resolved.settings)
+                if generates:
+                    generation_case_allow_cloud(profile, resolved.settings)
+                if pipeline_edit:
+                    correction = pipeline.correction
+                    if correction is None or correction.mode != "after_generation":
+                        return ProfileStatus("edit_needs_after_generation", frozenset())
+                    if profile.max_reference_images > correction.max_reference_images:
+                        return ProfileStatus("reference_limit_above_runtime", frozenset())
+                _check_ocr_owner(self._paths, profile, resolved, config)
                 leg = runtime_paid_providers(resolved.settings, cloud_requested=profile.allow_cloud)
                 if not cloud_permitted(leg, profile.allow_cloud, resolved.settings):
                     return ProfileStatus("cloud_not_allowed", frozenset())
                 providers |= leg
-            if "edit" in profile.flows or "generate_edit" in profile.flows:
-                resolved, _config = self._resolved(profile, profile.edit_runtime_profile)
+            if edits and not pipeline_edit:
+                resolved, config = self._resolved(profile, profile.edit_runtime_profile)
                 correction = resolved.settings.correction
                 pipeline = resolved.settings.generation_pipeline
                 if correction is None or not correction.service.enabled:
@@ -333,7 +459,8 @@ class DriverBackend:
                 if correction.review.mode != "automatic":
                     return ProfileStatus("edit_review_mode_not_automatic", frozenset())
                 load_correction_http_client_settings(self._paths, profile.edit_client_config)
-                edit_cloud = profile.edit_policy.get("allow_cloud") is True
+                _check_ocr_owner(self._paths, profile, resolved, config)
+                edit_cloud = profile.edit_allows_cloud
                 leg = runtime_paid_providers(resolved.settings, cloud_requested=edit_cloud)
                 if not cloud_permitted(leg, edit_cloud, resolved.settings):
                     return ProfileStatus("cloud_not_allowed", frozenset())
@@ -346,7 +473,12 @@ class DriverBackend:
             return ProfileStatus("client_config_invalid", frozenset())
         return ProfileStatus(None, frozenset(providers))
 
-    def _outcome(self, run_id: str, case_id: str, exit_code: int) -> Any:
+    def _outcome(
+        self, run_id: str, case_id: str, exit_code: int, *, stage_reasons: bool = False
+    ) -> Any:
+        """``stage_reasons``: also name what stopped a run that did not pass (a ``pipeline`` entry),
+        so a call the full window share refused is shown as such and not as a poor image."""
+
         from image_correction.test_ui.runs import StageOutcome
 
         case_dir = self._paths.root / self._runs_root / run_id / case_id
@@ -367,6 +499,8 @@ class DriverBackend:
             (case_dir / deliverable).relative_to(self._paths.root).as_posix() if passed else None
         )
         reasons = row.get("deliverable_reason_codes")
+        if stage_reasons and not passed:
+            reasons = _stopping_reasons(row, reasons if isinstance(reasons, list) else [])
         return StageOutcome(
             run_id,
             exit_code,
@@ -380,21 +514,36 @@ class DriverBackend:
         )
 
     async def generate(self, profile: Any, *, run_id: str, case_id: str, prompt: str) -> Any:
+        def document(settings: Any) -> dict[str, Any]:
+            return generation_plan_document(
+                self._driver,
+                profile,
+                case_id=case_id,
+                prompt=prompt,
+                output_root=self._runs_root,
+                allow_cloud=generation_case_allow_cloud(profile, settings),
+            )
+
+        return await self._run_pipeline(profile, run_id, case_id, document)
+
+    async def _run_pipeline(
+        self,
+        profile: Any,
+        run_id: str,
+        case_id: str,
+        plan_document: Callable[[Any], dict[str, Any]],
+    ) -> Any:
+        """One case on the generation service: a generation, or an edit of an input image."""
+
+        from image_correction.reviewed_authorizations import runtime_config_sha256
+        from image_correction.test_ui.settings import ROUTE_PIPELINE
+
         driver = self._driver
         resolved, config = self._resolved(profile, profile.generation_runtime_profile)
-        from image_correction.reviewed_authorizations import runtime_config_sha256
-
         pipeline = resolved.settings.generation_pipeline
         if pipeline is None or not pipeline.enabled:
             raise UiBackendError("generation_pipeline_disabled")
-        document = generation_plan_document(
-            driver,
-            profile,
-            case_id=case_id,
-            prompt=prompt,
-            output_root=self._runs_root,
-            allow_cloud=generation_case_allow_cloud(profile, resolved.settings),
-        )
+        document = plan_document(resolved.settings)
         plan = driver.parse_plan(document)
         runtime_sha = runtime_config_sha256(resolved)
         service, _settings, mode = await driver._start_http_service(
@@ -433,7 +582,9 @@ class DriverBackend:
             finally:
                 self._active.pop(run_id, None)
                 await service.aclose()
-        return self._outcome(run_id, case_id, code)
+        return self._outcome(
+            run_id, case_id, code, stage_reasons=profile.edit_route == ROUTE_PIPELINE
+        )
 
     async def _store_prompt_text(
         self, run_id: str, case_id: str, tracked: TrackedGeneration
@@ -467,6 +618,36 @@ class DriverBackend:
             return
 
     async def edit(
+        self,
+        profile: Any,
+        *,
+        run_id: str,
+        case_id: str,
+        prompt: str,
+        source: Any,
+        references: Sequence[Any] = (),
+    ) -> Any:
+        if self.accepts_references(profile):
+
+            def pipeline_document(_settings: Any) -> dict[str, Any]:
+                return pipeline_edit_plan_document(
+                    self._driver,
+                    profile,
+                    case_id=case_id,
+                    prompt=prompt,
+                    output_root=self._runs_root,
+                    source=source,
+                    references=references,
+                )
+
+            return await self._run_pipeline(profile, run_id, case_id, pipeline_document)
+        if references:
+            raise UiBackendError("references_not_supported")
+        return await self._correction_edit(
+            profile, run_id=run_id, case_id=case_id, prompt=prompt, source=source
+        )
+
+    async def _correction_edit(
         self, profile: Any, *, run_id: str, case_id: str, prompt: str, source: Any
     ) -> Any:
         from image_correction.correction_http_client import (
@@ -575,21 +756,23 @@ def make_window_reader(ui: Any, paths: Any) -> Any:
         loopback_endpoint,
     )
     from image_correction.test_ui.paid_gate import Capacity, WindowReading, WindowUnreadableError
+    from image_correction.test_ui.settings import ROUTE_PIPELINE
 
     def read(profile: Any) -> Any:
         paid = profile.paid
         if paid is None or paid.provider != "claude" or paid.window_decision is None:
             raise WindowUnreadableError
         flow = profile.flows[0]
+        edit = _PIPELINE_EDIT if profile.edit_route == ROUTE_PIPELINE else "edit"
         modes = (
-            ("generate", "edit")
+            ("generate", edit)
             if flow == "generate_edit"
-            else ("generate" if flow == "generation" else "edit",)
+            else ("generate" if flow == "generation" else edit,)
         )
         legs: list[WindowReading] = []
         try:
             for mode in modes:
-                if mode == "generate":
+                if mode != "edit":
                     generation_client = load_generation_http_client_settings(
                         paths, profile.generation_client_config
                     )
@@ -609,7 +792,7 @@ def make_window_reader(ui: Any, paths: Any) -> Any:
                     resolved,
                     mode,
                     paid.window_decision,
-                    catalog_calls=paid.calls_per_run if len(modes) == 1 else 0,
+                    catalog_calls=paid.calls_per_run[flow] if len(modes) == 1 else 0,
                     candidates=profile.images if mode == "generate" else None,
                     edit_rounds=(
                         CorrectionPolicy.model_validate(profile.edit_policy).max_edit_rounds
@@ -642,12 +825,55 @@ def make_window_reader(ui: Any, paths: Any) -> Any:
                 tuple(capacities.values()),
                 sum(cast(int, leg.calls) for leg in legs),
                 first.unit,
+                # Two windows have no single figure to show; their capacities still decide.
+                first.room if len({leg.binding for leg in legs}) == 1 else None,
             )
         except (OSError, ValueError, RuntimeError, LookupError, TypeError, AttributeError):
             raise WindowUnreadableError from None
 
     del ui
     return read
+
+
+def _add_calls(roles: dict[tuple[str, str], int], more: Mapping[tuple[str, str], int]) -> None:
+    for key, calls in more.items():
+        roles[key] = roles.get(key, 0) + calls
+
+
+def _sam_concept_calls(settings: Any) -> dict[tuple[str, str], int]:
+    """The SAM concept calls one correction may book: the count route's own cap per job."""
+
+    from image_correction.claude_settings import CLAUDE_SAM_CONCEPT_ROLE
+    from image_correction.test_ui.paid_gate import WindowUnreadableError
+
+    followups, _ = settings.merged_claude_followup_roles("edit")
+    if followups is None:
+        raise WindowUnreadableError
+    calls = followups.get(CLAUDE_SAM_CONCEPT_ROLE, 0)
+    return {("escalation", CLAUDE_SAM_CONCEPT_ROLE): calls} if calls else {}
+
+
+def _correction_calls(settings: Any, grant: Any) -> dict[tuple[str, str], int] | None:
+    """The calls the correction of a generated picture may book (none without that stage).
+
+    It reuses the generation's plan and frozen references, so it only audits, verifies and reads.
+    ``edit_call_demand`` states the most calls of each role of one edit, which ends in the same
+    correction. ``None``: it may book calls that the profile states nowhere (never quoted low)."""
+
+    pipeline = settings.generation_pipeline
+    correction = None if pipeline is None else pipeline.correction
+    if correction is None or correction.mode != "after_generation":
+        return {}
+    booked = [
+        role for role in ("audit", "verification", "reader") if settings.claude.roles.allows(role)
+    ]
+    calls = _sam_concept_calls(settings)
+    if not booked and not calls:
+        return {}
+    if grant is None or grant.edit_call_demand is None:
+        return None
+    stated = grant.edit_call_demand.calls()
+    return calls | {("evaluation", role): stated["evaluation", role] for role in booked}
 
 
 def _claude_window_leg(
@@ -675,7 +901,12 @@ def _claude_window_leg(
     from image_correction.claude_usd_budget import ClaudeUsdCall, price_for, worst_case_cost
     from image_correction.edit_rounds import resolve_edit_rounds
     from image_correction.paths import resolved_path_key
-    from image_correction.test_ui.paid_gate import Capacity, WindowReading, WindowUnreadableError
+    from image_correction.test_ui.paid_gate import (
+        Capacity,
+        WindowReading,
+        WindowRoom,
+        WindowUnreadableError,
+    )
 
     settings = resolved.settings
     claude = settings.claude
@@ -690,10 +921,26 @@ def _claude_window_leg(
     if mode == "generate" and grant is not None and grant.authorizing_decision == decision:
         load_named_primary_manifest(resolved.project_paths, claude)
         roles = settings.named_generation_call_demand(candidates=candidates)
+        correcting = _correction_calls(settings, grant)
+        if correcting is None:
+            return None
+        _add_calls(roles, correcting)
+    elif mode == _PIPELINE_EDIT:
+        # The profile states what one edit may call; without that quote no edit is confirmed.
+        if (
+            grant is None
+            or grant.authorizing_decision != decision
+            or grant.edit_call_demand is None
+        ):
+            return None
+        load_named_primary_manifest(resolved.project_paths, claude)
+        roles = grant.edit_call_demand.calls()
+        _add_calls(roles, _sam_concept_calls(settings))
     elif mode == "edit" and edit is not None and edit.authorizing_decision == decision:
         for slot in edit.slots:
             for key, calls in (
                 (("evaluation", "planner"), slot.planner),
+                (("evaluation", "audit"), slot.audit),
                 (("evaluation", "reader"), sum(slot.readers.values())),
                 (("evaluation", "verification"), slot.verification),
             ):
@@ -701,6 +948,9 @@ def _claude_window_leg(
     else:
         block = escalation.primary_vlm_arm
         if not block.declared or block.authorizing_decision != decision:
+            return None
+        if mode == "generate" and _correction_calls(settings, None) is None:
+            # The arm's figure counts its own window only, never the correction's other calls.
             return None
         limits = ArmLimits.of(claude)
         load_arm_job_manifest(resolved.project_paths, block, limits)
@@ -768,6 +1018,9 @@ def _claude_window_leg(
             rooms.append(Capacity(key, max(0, limit - used), demand))
 
     add(scope, reading.ceiling, reading.used, calls if arm is None else sum(roles.values()))
+    share = reading.share
+    if share is not None:
+        add((*scope, "share", share.share_id), share.max_calls, share.used, calls)
     if arm is None:
         for (purpose, role), demand in weighted.items():
             if purpose == "evaluation":
@@ -795,6 +1048,17 @@ def _claude_window_leg(
         add((*ledger_key, "usd-refused"), 0, 0, 1)
     add((*ledger_key, "monthly-usd", usd.month), usd.credit, usd.month_spend, usd_demand)
     add((*ledger_key, "daily-usd", usd.month), usd.allowance, usd.today_spend, usd_demand)
+    room = None
+    if reading.ceiling is not None and reading.window_remaining is not None:
+        role = reading.smallest_role_remaining if arm is None else None
+        room = WindowRoom(
+            window_left=reading.window_remaining,
+            window_cap=reading.ceiling,
+            share_left=reading.share_remaining,
+            share_cap=None if share is None else share.max_calls,
+            smallest_role=None if role is None else role[0][1],
+            smallest_role_left=None if role is None else role[1],
+        )
     return WindowReading(
         reading.used,
         reading.ceiling,
@@ -803,6 +1067,7 @@ def _claude_window_leg(
         tuple(rooms),
         calls,
         unit,
+        room,
     )
 
 
