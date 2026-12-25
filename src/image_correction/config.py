@@ -9361,7 +9361,9 @@ class CorrectionPlanningDispatchSettings(FrozenConfigModel):
     what was not sent. Both need ``unplanned_with_user_scope``.
     ``after_unusable_planner_reply`` sends a generation-API edit whose planner replied, but
     unusably, so it needs ``unplanned_from_generation``. A planner that did not answer (outage,
-    deadline, rate limit) in any attempt keeps its own stop.
+    deadline, rate limit) keeps its own stop, except in a fresh call made after an unusable reply
+    (decision 1076). A safety-blocked fresh call, or one that failed on this machine, stops the
+    edit with this key on or off.
     """
 
     after_open_questions: StrictBool

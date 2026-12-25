@@ -209,11 +209,12 @@ def contained_entity_spans(
     """Prompt offsets of the ENTITY items that bound although their reply was refused.
 
     One refused item empties ``ledger.requirements``, which stays empty: nothing here is a
-    requirement. The offsets come from the evidence of the reply the ledger settled from: the last
-    one read item by item, which is an earlier reply when its repair could not be read, or the
-    first one where the planner set the repair aside. They serve only as candidate mentions the
-    judge must still affirm. A reply refused as a whole, a refused edit operation, evidence that is
-    cut or malformed and a planner cut off by its deadline give nothing.
+    requirement. The offsets come from the evidence of the last reply read item by item, which is
+    an earlier reply when a later one could not be read; where the planner set the repair aside, the
+    first one is used. That need not be the reply the ledger settled from. They serve only as
+    candidate mentions the judge must still affirm. A reply refused as a whole, a refused edit
+    operation, evidence that is cut or malformed and a planner cut off by its deadline give
+    nothing.
     """
 
     attempts = ledger.planner_attempts
