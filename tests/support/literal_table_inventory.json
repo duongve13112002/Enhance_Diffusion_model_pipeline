@@ -84,8 +84,8 @@
       "class": "artifact-bound",
       "action": "keep",
       "owner": "",
-      "reason": "Ids of the committed prompt-enhancer prompt files per target model family; the prompt files are digest-pinned artifacts.",
-      "source_sha256": "4008b29185a7a6faa5f8ff61ec735b7221aba4c6f7227949b4805f05a1d360cc"
+      "reason": "Ids of the committed prompt-enhancer prompt files per target model family; the profile names one, an unlisted id is refused, and the renderer records the sha256 of the file it loads.",
+      "source_sha256": "9c31909ea946039801e4795c7d44e85191b14bcddf5ce063a96b8feda9e70842"
     },
     {
       "key": "image_correction/vlm_provider_ids.py::<module>::name-table::qwen,qwen-requirement-planner,claude-api",
@@ -749,7 +749,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The frozen role-overlay translation resolves the exact approved historical Haiku primary-arm bytes and checks the migrated overlay hash. It never grants access or chooses a live backend.",
-      "source_sha256": "806eb788577498eeac1e86ab190cb1213d626d75f8e1860ac110bb68d7b8d58e"
+      "source_sha256": "8e15275002007f403bc6850be16b7812a06f5b94036348da3e80cc44648163d1"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude-haiku-primary-verifier.example.yaml",
@@ -757,7 +757,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The frozen role-overlay translation resolves the exact approved historical Haiku primary-verifier bytes and checks the migrated overlay hash. It never grants access or chooses a live backend.",
-      "source_sha256": "7e9eca14109c2f2f7156add1f25b5cb3a2ab2160a28c0449bf7d855d804e347d"
+      "source_sha256": "29beb82881646a259cd5bdeef6d63110892012bb7850b1cc8da0eda9e9bfce6b"
     }
   ]
 }

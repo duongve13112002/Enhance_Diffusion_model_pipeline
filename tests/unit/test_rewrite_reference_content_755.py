@@ -302,6 +302,8 @@ R6E_APPROVED_DIFF = frozenset(
 OVERLAY_ONLY = frozenset(
     {
         "/claude/escalation/budget/max_calls_per_job",
+        # The window share's admission choice; this overlay keeps unlisted prompts refused.
+        "/claude/escalation/named_primary_roles/unregistered_prompts",
         # Decisions 315, 755 C2: the overlay declares the required, unused route-A ceiling.
         "/claude/ledger/named_escalation_role_limits/concept_select_primary",
         "/knowledge/index/transfer_reader/mode",

@@ -4111,11 +4111,11 @@
       ["image_correction/technical_verifier.py::TechnicalVerificationRequest::claimed_candidate_media_type::max_length=64",1,126,null,"453e5975777ddcfa10117a0bfcfbe5859002c158efe853e85e28b794602b7645","unchanged",86],
       ["image_correction/technical_verifier.py::TechnicalVerificationRequest::pixel_change_threshold::255",1,138,null,"3e15c6b64577b228967239433d75d497501d92a255d88d8fb62999393c7e5b79","unchanged",1239],
       ["image_correction/test_ui/prompt_texts.py::PromptTextStore.read::document::max_bytes=_MAX_FILE_BYTES",1,102,null,"a2dd91c59432769e0f6580712337ffb9fd3125bc46b101fbc06e843ab8c1ff93","unchanged",1369],
-      ["image_correction/test_ui/settings.py::ProfileSettings::aspect_ratio::max_length=32",1,106,null,"2b1395d5d9e847d140708fc5744d4d066ed2f124f966e0132e467c4c399c9211","unchanged",91],
-      ["image_correction/test_ui/settings.py::ProfileSettings::edit_provider_profile_id::max_length=128",1,108,null,"52b5bae4f35c0177dbd4956d916a4aaa9b7ddbdcf97476c5073c38bd5e374d65","unchanged",90],
-      ["image_correction/test_ui/settings.py::ProfileSettings::generator_id::max_length=128",1,103,null,"6de4f3789d42d4725a6343f577ae8d2a87879f386401a17faa75eeedcbbcd0f5","unchanged",93],
-      ["image_correction/test_ui/settings.py::ProfileSettings::size::max_length=32",1,107,null,"2b1395d5d9e847d140708fc5744d4d066ed2f124f966e0132e467c4c399c9211","unchanged",92],
-      ["image_correction/test_ui/settings.py::UiSettings::port::65535",1,174,null,"c04a7681716902058e72d832a3bee3eed09ac65ea4b7a1aa7d6f82bdf537790f","unchanged",1122],
+      ["image_correction/test_ui/settings.py::ProfileSettings::aspect_ratio::max_length=32",1,118,null,"2b1395d5d9e847d140708fc5744d4d066ed2f124f966e0132e467c4c399c9211","unchanged",91],
+      ["image_correction/test_ui/settings.py::ProfileSettings::edit_provider_profile_id::max_length=128",1,124,null,"6de4f3789d42d4725a6343f577ae8d2a87879f386401a17faa75eeedcbbcd0f5","unchanged",90],
+      ["image_correction/test_ui/settings.py::ProfileSettings::generator_id::max_length=128",1,115,null,"6de4f3789d42d4725a6343f577ae8d2a87879f386401a17faa75eeedcbbcd0f5","unchanged",93],
+      ["image_correction/test_ui/settings.py::ProfileSettings::size::max_length=32",1,119,null,"2b1395d5d9e847d140708fc5744d4d066ed2f124f966e0132e467c4c399c9211","unchanged",92],
+      ["image_correction/test_ui/settings.py::UiSettings::port::65535",1,223,null,"c04a7681716902058e72d832a3bee3eed09ac65ea4b7a1aa7d6f82bdf537790f","unchanged",1122],
       ["image_correction/vast_flow_profile.py::bind_evidence::raw::max_bytes=MAX_CAPABILITY_EVIDENCE_BYTES",1,1253,null,"2340bea5984b133763218542a8bc19860c0837926e48215bff61038e0e1815f6","unchanged",1129],
       ["image_correction/vast_host.py::_cmd_holder_state::pid::maximum=999999999",1,3168,null,"726158e88f95c76e4acd51288733b06c50b8956fadf991ff5a17b0d2123ac72f","unchanged",1148],
       ["image_correction/vast_host.py::_cmd_watch::cap::maximum=profile.vram.budget_bytes",1,3202,null,"4777c4903ab7eac18ffc6c5ff78db8600c846d0fc47218449427188a875ece5c","unchanged",1257],
@@ -4524,9 +4524,9 @@
       ["scripts/r3_e2e/review_references.py::USER_REVIEWER",1,91,1,"4e5f7ba56cbe3e62d6c4e2ceb3cfc0987f165a5699599ba30205cf830a51a0a6","unchanged",937],
       ["scripts/r3_e2e/review_references.py::UserOverlay.schema_",1,800,1,"8372dfc649a43d9be6d38cb2b70140ea739dabb66f165d7d01c4e80043a2db25","unchanged",937],
       ["scripts/r3_e2e/round_agreement.py::_DATA_DIRS",1,49,2,"b4227805e0f6c901dbc829744be0dec5b05f46f45c159eba9a4be7bef1171a45","unchanged",1193],
-      ["scripts/r3_e2e/run_generation_e2e.py::_EDIT_PLAN_KEYS",1,180,1,"0afbe5ee8eeb20177669a09f7828bbd5da31fff4b7b421474fa5cb66145c8040","unchanged",1193],
-      ["scripts/r3_e2e/run_generation_e2e.py::_MEDIA_EXTENSIONS",1,206,3,"d9e8e3cbb4f7f41ee8452c6fc6b0892992711cf168fb1b41c9901c59181a8a7e","unchanged",1193],
-      ["scripts/r3_e2e/run_generation_e2e.py::_PLAN_KEYS",1,160,2,"d685dc9994c287c2fc6935d37ca4de6d0ac86bc6a45137adcacc46b9d8c19b91","unchanged",1193],
+      ["scripts/r3_e2e/run_generation_e2e.py::_EDIT_PLAN_KEYS",1,190,1,"0afbe5ee8eeb20177669a09f7828bbd5da31fff4b7b421474fa5cb66145c8040","unchanged",1193],
+      ["scripts/r3_e2e/run_generation_e2e.py::_MEDIA_EXTENSIONS",1,216,3,"d9e8e3cbb4f7f41ee8452c6fc6b0892992711cf168fb1b41c9901c59181a8a7e","unchanged",1193],
+      ["scripts/r3_e2e/run_generation_e2e.py::_PLAN_KEYS",1,170,2,"d685dc9994c287c2fc6935d37ca4de6d0ac86bc6a45137adcacc46b9d8c19b91","unchanged",1193],
       ["scripts/r3_e2e/run_retag_e2.py::Case.kind",1,95,1,"45622777b8b4f3ef7e59bea5ae06faa1583bb6dca0e826c810e494f93e3ec598","unchanged",1007],
       ["scripts/r3_e2e/run_retag_e2.py::Manifest.schema_version",1,108,1,"11e6da4a991ff88d75540eb24c5b5752f8065e3964d3e6df19444dc2b0a53013","unchanged",1007],
       ["scripts/r3_e2e/test_ui_launch.py::STOP_FAILED",1,64,1,"8cc43c949e1faffe90533060322e3c261b99bcb9146c97847320080cb664037c","unchanged",1116],
@@ -5070,13 +5070,16 @@
       ["src/image_correction/dino_server.py::DinoRequest.model_config",1,79,1,"6342ed6a77a2d1baa994bef9ebe1e6ad34fc677e83620207a288874db73d90a9","unchanged",994],
       ["src/image_correction/e2e_job_evidence.py::EDIT_CASE_KEYS",1,26,1,"3d8cb76d7d0f4d2ec6e6bf83a1f71a833bfe59b620a55f000eb0239b08fde6ed","unchanged",1113],
       ["src/image_correction/e2e_job_evidence.py::GENERATION_CASE_KEYS",1,23,4,"8564ce229f64f99c7017b3623cae7236db809a6451c947c329f94979bd740dae","unchanged",1113],
-      ["src/image_correction/e2e_job_evidence.py::GENERATION_MARKERS",1,28,2,"cacebc071e24d978e0d8322e2acf0120ab34c23dabe4d019bf17f7af0f273301","unchanged",1113],
-      ["src/image_correction/e2e_job_evidence.py::JOB_DEADLINE_SCOPE",1,40,1,"4fd9956142dc79938c72354c51128722f0732273ec4c11f385f5507819ecce8c","unchanged",1113],
-      ["src/image_correction/e2e_job_evidence.py::KIND_EDIT",1,30,1,"45e41c1175fc99609176c9745f274228238b3cae6c4772de92070b153a4aeaba","unchanged",1113],
-      ["src/image_correction/e2e_job_evidence.py::KIND_GENERATION",1,29,1,"7aa98e4c46510ce1d4b19542400ccf4ee32892cbbec1a67e2ad49021c075f34d","unchanged",1113],
-      ["src/image_correction/e2e_job_evidence.py::KIND_UNKNOWN",1,31,1,"b8993e5768a3743e20e136f265c07afb8f37caaa04fc011be35e85bccb2064b7","unchanged",1113],
+      ["src/image_correction/e2e_job_evidence.py::GENERATION_MARKERS",1,36,2,"cacebc071e24d978e0d8322e2acf0120ab34c23dabe4d019bf17f7af0f273301","unchanged",1113],
+      ["src/image_correction/e2e_job_evidence.py::INPUT_IMAGE_KEYS",1,30,1,"e702d41152c5c9042cbdef191ea17c98e8b2dc693d32bf06536781f629aad3d3","unchanged",1113],
+      ["src/image_correction/e2e_job_evidence.py::JOB_DEADLINE_SCOPE",1,48,1,"4fd9956142dc79938c72354c51128722f0732273ec4c11f385f5507819ecce8c","unchanged",1113],
+      ["src/image_correction/e2e_job_evidence.py::KIND_EDIT",1,38,1,"45e41c1175fc99609176c9745f274228238b3cae6c4772de92070b153a4aeaba","unchanged",1113],
+      ["src/image_correction/e2e_job_evidence.py::KIND_GENERATION",1,37,1,"7aa98e4c46510ce1d4b19542400ccf4ee32892cbbec1a67e2ad49021c075f34d","unchanged",1113],
+      ["src/image_correction/e2e_job_evidence.py::KIND_UNKNOWN",1,39,1,"b8993e5768a3743e20e136f265c07afb8f37caaa04fc011be35e85bccb2064b7","unchanged",1113],
       ["src/image_correction/e2e_job_evidence.py::PLAN_WRAPPER_KEYS",1,22,1,"4b6151227fd912d81586beeb0416d375e91557fb70b45c8fb63b79480160699a","unchanged",1113],
-      ["src/image_correction/e2e_job_evidence.py::RUN_DEADLINE_SCOPE",1,41,1,"0c61f208f8638611336ed435ef0bb58769bc9fdc8a4852b7653fd3a20dbe82c6","unchanged",1113],
+      ["src/image_correction/e2e_job_evidence.py::REFERENCE_KEYS",1,31,1,"f26d892b8bfd4f3e828b78381f3c63f59d2f9210c8708e8ffb454e74c4301581","unchanged",1113],
+      ["src/image_correction/e2e_job_evidence.py::RUN_DEADLINE_SCOPE",1,49,1,"0c61f208f8638611336ed435ef0bb58769bc9fdc8a4852b7653fd3a20dbe82c6","unchanged",1113],
+      ["src/image_correction/e2e_job_evidence.py::STORED_IMAGE_CASE_KEYS",1,32,1,"798412bbb8ab2b9dfd64db215df70df817447ad86263f6dc4736938f785a9cf1","unchanged",1113],
       ["src/image_correction/edit_arm_verifier.py::ARM_EDIT_MODE",1,39,1,"f3e851cd766ccb1871b034216c5563bcd08aa9fc6eb7635c2b35ec68d1504c3d","unchanged",1023],
       ["src/image_correction/edit_arm_verifier.py::__all__",1,121,1,"d504dfd61786a8709b63d09e2b1ddf6d4433761db806a8a48a719d8c1edf0e83","unchanged",996],
       ["src/image_correction/edit_batching.py::BatchMode",1,37,2,"8763fd6e9bf81a03aa43624765154e95485c0ae6f4e74e4c4c18cf4b3423abe9","unchanged",1193],
@@ -5114,12 +5117,12 @@
       ["src/image_correction/editor_contracts.py::RequirementDisposition.REPAIR",1,207,1,"1881b444baf7ce2aaa130cbe4dc169fe66dbbcfc705c80e4e08a2d12aed6635e","unchanged",427],
       ["src/image_correction/editor_contracts.py::_TRANSPORT_FIELDS",1,56,1,"605dfb42d933672a606e65d3b2018a0b1ee5495d3330b3d63da5b2bfb8770cef","unchanged",1193],
       ["src/image_correction/editor_failure.py::EDITOR_FAILURE_STATUS",1,9,1,"f2c953be997a7fb45106d9abdee64c6e402a09917d1658fc7acff6e066a5686b","unchanged",950],
-      ["src/image_correction/editor_model_packages.py::ArtifactKind.SNAPSHOT",1,105,1,"f2a010203ff70ae50ccb900a65d087a3b47f351f15db308aadd94830610d4cae","unchanged",428],
-      ["src/image_correction/editor_model_packages.py::ArtifactKind.TRANSFORMER",1,107,1,"27cf30c1e30dd978153b22396802f0b91cd9efc48760f7d7d9b8fdcda2f50081","unchanged",429],
-      ["src/image_correction/editor_model_packages.py::ArtifactKind.VAE",1,109,1,"ef78fb004f3c8a7e232749ff456cbaf77e55cfd5fd21877bd8e7e9ae14f23dc4","unchanged",430],
-      ["src/image_correction/editor_model_packages.py::CompanionRole.PROCESSOR",1,96,1,"609323312944f51912ea433daec32f30a415c227d4d9453c9110f23a1078ceb5","unchanged",431]
+      ["src/image_correction/editor_model_packages.py::ArtifactKind.SNAPSHOT",1,105,1,"f2a010203ff70ae50ccb900a65d087a3b47f351f15db308aadd94830610d4cae","unchanged",428]
     ]},
     {"id": "4C-existing-08", "cluster": "C25", "rows": [
+      ["src/image_correction/editor_model_packages.py::ArtifactKind.TRANSFORMER",1,107,1,"27cf30c1e30dd978153b22396802f0b91cd9efc48760f7d7d9b8fdcda2f50081","unchanged",429],
+      ["src/image_correction/editor_model_packages.py::ArtifactKind.VAE",1,109,1,"ef78fb004f3c8a7e232749ff456cbaf77e55cfd5fd21877bd8e7e9ae14f23dc4","unchanged",430],
+      ["src/image_correction/editor_model_packages.py::CompanionRole.PROCESSOR",1,96,1,"609323312944f51912ea433daec32f30a415c227d4d9453c9110f23a1078ceb5","unchanged",431],
       ["src/image_correction/editor_model_packages.py::CompanionRole.SCHEDULER",1,101,1,"a74609e7e68ba29cb530bb3d6df4a1b264e09c1a4f784fefa9db02301b717972","unchanged",432],
       ["src/image_correction/editor_model_packages.py::CompanionRole.TOKENIZER",1,97,1,"2239e7d333323b31a7a41f324c31f18b6902f2bede9c4189059f500ef8ed70df","unchanged",433],
       ["src/image_correction/editor_model_packages.py::CompanionRole.TRANSFORMER",1,98,1,"27cf30c1e30dd978153b22396802f0b91cd9efc48760f7d7d9b8fdcda2f50081","unchanged",434],
@@ -5216,12 +5219,12 @@
       ["src/image_correction/gemini_call_ledger.py::GeminiCallRole.DIAGNOSTIC",1,49,1,"56a521a16c0dc2a86670945fe2e34c394a7e04e6e0396070049fa60e26a3fafe","unchanged",390],
       ["src/image_correction/gemini_call_ledger.py::GeminiCallRole.GENERATION",1,52,1,"b32a39411fb844f2a320f48520cf63e026631bcda381b7fa1a6226254d105988","unchanged",391],
       ["src/image_correction/gemini_call_ledger.py::GeminiCallRole.PLANNER",1,47,1,"e9fa7e006b4cd8427b6747b8b1e5d51a4648874c3aa17b17bd91d737757ac0b0","unchanged",392],
-      ["src/image_correction/gemini_client_pin.py::_HTTP_DATE",1,58,2,"a7cc4d939f90314d5c5dbbdefceb28667a71f4b85851e2876bbbd7443249fee6","unchanged",1002],
-      ["src/image_correction/gemini_client_pin.py::_HTTP_DAY",1,55,5,"4b37aae1275f122daa1e3ff15d04fff58c7f60184302f1edbf30a2c3ca3b4cc6","unchanged",1002],
-      ["src/image_correction/gemini_client_pin.py::_HTTP_LONG_DAY",1,56,5,"3a3568cdd51e96386f3ef6f087084b328f3e9d6a091473cff5e774618f780547","unchanged",1002],
-      ["src/image_correction/gemini_client_pin.py::_ROUTE_KEYS",1,50,4,"530ed691fd0921568758650bcc94175f058ba54d587199cc76e2b4f4515f5694","unchanged",1193]
+      ["src/image_correction/gemini_client_pin.py::_HTTP_DATE",1,58,2,"a7cc4d939f90314d5c5dbbdefceb28667a71f4b85851e2876bbbd7443249fee6","unchanged",1002]
     ]},
     {"id": "4C-existing-09", "cluster": "C25", "rows": [
+      ["src/image_correction/gemini_client_pin.py::_HTTP_DAY",1,55,5,"4b37aae1275f122daa1e3ff15d04fff58c7f60184302f1edbf30a2c3ca3b4cc6","unchanged",1002],
+      ["src/image_correction/gemini_client_pin.py::_HTTP_LONG_DAY",1,56,5,"3a3568cdd51e96386f3ef6f087084b328f3e9d6a091473cff5e774618f780547","unchanged",1002],
+      ["src/image_correction/gemini_client_pin.py::_ROUTE_KEYS",1,50,4,"530ed691fd0921568758650bcc94175f058ba54d587199cc76e2b4f4515f5694","unchanged",1193],
       ["src/image_correction/gemini_client_pin.py::__all__",1,297,1,"78bb29b263486dc4da505f66bad5f3eb2f8958f025a20294b857850e52655501","unchanged",996],
       ["src/image_correction/gemini_correction_route.py::__all__",1,702,2,"a8d4e2691c173856d0419b4db4f2dae88fb9a99fd40b932eee1e77a70d40c4ac","unchanged",996],
       ["src/image_correction/gemini_count_route.py::SETUP_REFUSED",1,64,1,"d6f2df0c0339be55ce180b38006f96c24c35d578033c4d8e97ce14ff56748ede","unchanged",393],
@@ -5318,12 +5321,12 @@
       ["src/image_correction/generation_prompt_budget.py::__all__",1,361,3,"ed60f240202a025e12ee651db034753ae68c4b1082534b3e3c1083349abdb092","unchanged",996],
       ["src/image_correction/generation_prompt_composition.py::ROSTER_LINEAGE_KEY",1,25,1,"d9517f8267e29625e4d3c6ed873d3632cef3ea11c7e969a0bc38c623eba88322","unchanged",1046],
       ["src/image_correction/generation_prompt_composition.py::_BASIS_KEYS",1,26,2,"9ae8eabbd9e8390aea1298e6036b5840a3f21c2bb31f1919ed02953d0e2f3c64","unchanged",1193],
-      ["src/image_correction/generation_prompt_composition.py::_SENT_KEYS",1,27,1,"564e4dd837a2fe8b35bf99406ed9eff5613e6fc0faa5d92d6d60e53a877e73d8","unchanged",1193],
-      ["src/image_correction/generation_prompt_composition.py::__all__",1,103,1,"8456390780b3b61393f0102bcd1da5a3cd7f13b5941e3dc5552c2a3311e78de8","unchanged",996],
-      ["src/image_correction/generation_reference_second_look.py::CANCELLED",1,98,1,"9b603609239a834a1f816d5bc52de6d7b7c40ee3ca5e3df61b82a932ab93a178","unchanged",117],
-      ["src/image_correction/generation_reference_second_look.py::Outcome",1,87,3,"d989068a72f672dd9e2aeb41a5ea55c84402ab9eb9ecdc1b942bc6ec85150b2a","unchanged",124]
+      ["src/image_correction/generation_prompt_composition.py::_SENT_KEYS",1,27,1,"564e4dd837a2fe8b35bf99406ed9eff5613e6fc0faa5d92d6d60e53a877e73d8","unchanged",1193]
     ]},
     {"id": "4C-existing-10", "cluster": "C25", "rows": [
+      ["src/image_correction/generation_prompt_composition.py::__all__",1,103,1,"8456390780b3b61393f0102bcd1da5a3cd7f13b5941e3dc5552c2a3311e78de8","unchanged",996],
+      ["src/image_correction/generation_reference_second_look.py::CANCELLED",1,98,1,"9b603609239a834a1f816d5bc52de6d7b7c40ee3ca5e3df61b82a932ab93a178","unchanged",117],
+      ["src/image_correction/generation_reference_second_look.py::Outcome",1,87,3,"d989068a72f672dd9e2aeb41a5ea55c84402ab9eb9ecdc1b942bc6ec85150b2a","unchanged",124],
       ["src/image_correction/generation_reference_second_look.py::VERDICTS",1,85,2,"6f0764f9884b9bc90711056196dc01368bcd68f5a53ce28fc0cef402c6ab3f05","unchanged",135],
       ["src/image_correction/generation_reference_second_look.py::__all__",1,612,7,"7f45e20ebad6fbbf870116c9103b7750a6f58cb8c2483b493b8b2090351f4459","unchanged",992],
       ["src/image_correction/generation_reference_send.py::JUDGED_AGAINST",1,51,1,"a35f9356f9f76fc48679ba87eda47906b1ad9a295b19b7f672c9b7c79cdc798a","unchanged",1047],
@@ -5420,12 +5423,12 @@
       ["src/image_correction/images_edit_endpoint.py::CANVAS_FIELD",1,89,1,"991d4e9ac581a44f0baf7c09b4b2a716921580c9c869d946c73b170339d8a523","unchanged",1063],
       ["src/image_correction/images_edit_endpoint.py::ImagesEditMaskEncoding",1,75,2,"9809696c9509f09a8d0ce25c38606de1a2d4fc2adc1ce3d317e26e3e465a4a99","unchanged",1193],
       ["src/image_correction/images_edit_endpoint.py::_EXTENSION_TEXT_FIELDS",1,84,2,"b896251448b40a81e59e06a8e1c918987a4d51ccb11b5d71fc1370894c126c04","unchanged",1193],
-      ["src/image_correction/images_edit_endpoint.py::_IMAGE_FIELDS",1,80,1,"72cd47030380e36a993a90bb2853654d4486274ffe9ba8ad82ebb2e7c50d371c","unchanged",1193],
-      ["src/image_correction/images_edit_endpoint.py::_STANDARD_TEXT_FIELDS",1,81,5,"801e2447612d259eaffc61b7012da5dcab6272c1c81e43d3cb3e2588e2f5013d","unchanged",1193],
-      ["src/image_correction/images_edit_qualification.py::_ACCEPT_ENCODING",1,1298,1,"6456835037360d33af90c65b0d54d8e7f000cadd73b4469a6aba6ad1ff600a0d","unchanged",1064],
-      ["src/image_correction/images_edit_qualification.py::_CONNECT_FAILED",1,1312,1,"e359ccfa2af19ca70afb72cc8ee5c3fc4df1a3620fb4977f5d3305131770fe27","unchanged",1065]
+      ["src/image_correction/images_edit_endpoint.py::_IMAGE_FIELDS",1,80,1,"72cd47030380e36a993a90bb2853654d4486274ffe9ba8ad82ebb2e7c50d371c","unchanged",1193]
     ]},
     {"id": "4C-existing-11", "cluster": "C25", "rows": [
+      ["src/image_correction/images_edit_endpoint.py::_STANDARD_TEXT_FIELDS",1,81,5,"801e2447612d259eaffc61b7012da5dcab6272c1c81e43d3cb3e2588e2f5013d","unchanged",1193],
+      ["src/image_correction/images_edit_qualification.py::_ACCEPT_ENCODING",1,1298,1,"6456835037360d33af90c65b0d54d8e7f000cadd73b4469a6aba6ad1ff600a0d","unchanged",1064],
+      ["src/image_correction/images_edit_qualification.py::_CONNECT_FAILED",1,1312,1,"e359ccfa2af19ca70afb72cc8ee5c3fc4df1a3620fb4977f5d3305131770fe27","unchanged",1065],
       ["src/image_correction/images_edit_qualification.py::_CONNECT_TIMEOUT",1,1311,1,"2971cf37af9bcdb1fe7d170e85e141d9d3eabd975f8298d8adaf826fd033c7cd","unchanged",1066],
       ["src/image_correction/images_edit_qualification.py::_EXTENSION_FIELDS",1,277,2,"50f5e75460ff69db4cc3e22972428ca5b4bb98e68f45a14100c929519511b41d","unchanged",1193],
       ["src/image_correction/images_edit_qualification.py::_INFO_BATCH_KEYS",1,1488,2,"f1e5fb0b556d349d7d7de8c22d21139e6deece16639b8bcd09b69673c5e2ffd5","unchanged",1193],
@@ -5522,12 +5525,12 @@
       ["src/image_correction/knowledge_contracts.py::KnowledgeLifecycleState.REJECTED",1,84,1,"11985eac609623f349b87a336e4a9463be17dad5ccdb6ab07fd3b17a880cc98a","unchanged",519],
       ["src/image_correction/knowledge_contracts.py::KnowledgeLifecycleState.SUPERSEDED",1,85,1,"3bc06d7b2cce191a0f19062550ea6f05d22cb0cffa70f07931ed55ff132e7004","unchanged",520],
       ["src/image_correction/knowledge_contracts.py::KnowledgeLifecycleState.WITHDRAWN",1,86,1,"2ce7db855ffa1a9678170a13aeb4d5b606053529a7cf969fdae01ff398eb7825","unchanged",521],
-      ["src/image_correction/knowledge_contracts.py::KnowledgeModel.model_config",1,57,1,"e589c738a6abb160b4af8f9989acd346a09fbd9ac8fd0456707926e1b3c2ea08","unchanged",522],
-      ["src/image_correction/knowledge_contracts.py::KnowledgePayload",1,372,1,"8da49b37f29e31c26c3bd42cbd40ac793dc6fad242484546ecc1d14a81a3bd25","unchanged",1193],
-      ["src/image_correction/knowledge_contracts.py::KnowledgeRecordKind.APPLICABILITY",1,64,1,"8e6b0bf45f3428627411504cb433ff333aac47fca1cd612e012502285a6919c9","unchanged",523],
-      ["src/image_correction/knowledge_contracts.py::KnowledgeRecordKind.ASSERTION",1,67,1,"923d46bb557950b6c7c0bdc868ed935a7f2526b5164080abbabb47ec2a5e89f8","unchanged",524]
+      ["src/image_correction/knowledge_contracts.py::KnowledgeModel.model_config",1,57,1,"e589c738a6abb160b4af8f9989acd346a09fbd9ac8fd0456707926e1b3c2ea08","unchanged",522]
     ]},
     {"id": "4C-existing-12", "cluster": "C25", "rows": [
+      ["src/image_correction/knowledge_contracts.py::KnowledgePayload",1,372,1,"8da49b37f29e31c26c3bd42cbd40ac793dc6fad242484546ecc1d14a81a3bd25","unchanged",1193],
+      ["src/image_correction/knowledge_contracts.py::KnowledgeRecordKind.APPLICABILITY",1,64,1,"8e6b0bf45f3428627411504cb433ff333aac47fca1cd612e012502285a6919c9","unchanged",523],
+      ["src/image_correction/knowledge_contracts.py::KnowledgeRecordKind.ASSERTION",1,67,1,"923d46bb557950b6c7c0bdc868ed935a7f2526b5164080abbabb47ec2a5e89f8","unchanged",524],
       ["src/image_correction/knowledge_contracts.py::KnowledgeRecordKind.ASSET",1,68,1,"b40a5d3b7de718c06875f6bb52a3f382e822262a92b1dd097255dd4625c31173","unchanged",525],
       ["src/image_correction/knowledge_contracts.py::KnowledgeRecordKind.CONCEPT",1,65,1,"9b9f6166fe5c9e9d2f0ba1e8e2aef1ce171c780d5e9421ed6c38e79b81c9a810","unchanged",526],
       ["src/image_correction/knowledge_contracts.py::KnowledgeRecordKind.CONFLICT",1,72,1,"3e243960a4dcbc114c7282af07b72979464b1a8086a98950eddefc58371a3145","unchanged",527],
@@ -5624,12 +5627,12 @@
       ["src/image_correction/merged_concept_evidence.py::TargetOutcome",1,55,6,"d475ffd101f94bcd5ca525d1253b81be8a1f27deb65cf5f4a3bf4f1c29d8a4fc","unchanged",1193],
       ["src/image_correction/merged_concept_evidence.py::_Model.model_config",1,84,1,"66b0356a3dbb95a3531764216484fc7ae2368809312527aa3452d088a9ad9771","unchanged",467],
       ["src/image_correction/merged_concept_evidence.py::_OUTCOME_SEVERITY",1,327,5,"f730c9b7f933e1089307ded40aa9443841db9c2d8eeae5d28e427f28cae0b69a","unchanged",1193],
-      ["src/image_correction/merged_concept_evidence.py::__all__",1,364,12,"3f95c70d3a5eff7d5d24d9db81ebbc4c1b2f5a22dc2c965ca65375a61f2b556b","unchanged",259],
-      ["src/image_correction/merged_concept_source.py::__all__",1,443,5,"3f1d4b97995de9f584b8913dbd7dbca88d46b73660a7badc747af3d55df694f7","unchanged",996],
-      ["src/image_correction/merged_reference_leak.py::_KEPT_CATEGORIES",1,39,3,"00780729e17a1a88661e2a783a27ac7acb599f7678377dd13329b405e096141b","unchanged",1397],
-      ["src/image_correction/merged_vlm_contract.py::ConceptVerdict",1,105,3,"37158f030fef06bc89d6df8b43baee9c558c2b431ce9efa7b6cb9fd709834023","unchanged",1193]
+      ["src/image_correction/merged_concept_evidence.py::__all__",1,364,12,"3f95c70d3a5eff7d5d24d9db81ebbc4c1b2f5a22dc2c965ca65375a61f2b556b","unchanged",259]
     ]},
     {"id": "4C-existing-13", "cluster": "C25", "rows": [
+      ["src/image_correction/merged_concept_source.py::__all__",1,443,5,"3f1d4b97995de9f584b8913dbd7dbca88d46b73660a7badc747af3d55df694f7","unchanged",996],
+      ["src/image_correction/merged_reference_leak.py::_KEPT_CATEGORIES",1,39,3,"00780729e17a1a88661e2a783a27ac7acb599f7678377dd13329b405e096141b","unchanged",1397],
+      ["src/image_correction/merged_vlm_contract.py::ConceptVerdict",1,105,3,"37158f030fef06bc89d6df8b43baee9c558c2b431ce9efa7b6cb9fd709834023","unchanged",1193],
       ["src/image_correction/merged_vlm_contract.py::IdentityReading.model_config",1,490,1,"42fa3c10def74f2fa9cce402d371cff42f18514d4792a6c6446071f871a5b26e","unchanged",468],
       ["src/image_correction/merged_vlm_contract.py::IntentReading.model_config",1,510,1,"42fa3c10def74f2fa9cce402d371cff42f18514d4792a6c6446071f871a5b26e","unchanged",469],
       ["src/image_correction/merged_vlm_contract.py::MergedMode",1,104,2,"c57379bb839e85c08f387ab1f9fb55b18d5cb0cd4db7e7f4b8133fbe1dd64627","unchanged",1193],
@@ -5726,12 +5729,12 @@
       ["src/image_correction/observation_audit.py::_ValidationMode",1,5546,2,"ebc783d490182eff4c4d1d663c79213ebce350bf68c3bfa03bac6539387f9e1d","unchanged",1193],
       ["src/image_correction/observation_audit.py::__all__",1,6077,14,"9027a2dc67fcd4cb0c64e026465dc0687a1403c609e2532f9ff526b32e7d1763","unchanged",259],
       ["src/image_correction/observation_verify.py::OTHER_KEY",1,91,1,"9a56c16e53f8b6e9f8f169a63cb6aab7e39ac7c558738b00cc3f6fa6cb087512","unchanged",252],
-      ["src/image_correction/observation_verify.py::_COUNT_KEYS",1,96,3,"fd4a52020ab2aa5ac6013a25ac225ab3b6e8a12de150c8651c5d58150f7c2eb7","unchanged",1193],
-      ["src/image_correction/observation_verify.py::_NO_DAMAGE",1,167,1,"f7d7291c30e853defa0db53c96b5f6d2216abf7bd47053a9631464fb948ed913","unchanged",252],
-      ["src/image_correction/observation_verify.py::_SOURCE_COUNT_KEYS",1,98,3,"f200b4ee22dd0e2cd00f3116aab0fedcbbaffdb85954377a185e29b51a95771d","unchanged",1193],
-      ["src/image_correction/ocr_client.py::__all__",1,511,3,"2ccdf242dce2dee67f3cbc9385893fd16f101106aeef75e0d48f578f2cb91a00","unchanged",996]
+      ["src/image_correction/observation_verify.py::_COUNT_KEYS",1,96,3,"fd4a52020ab2aa5ac6013a25ac225ab3b6e8a12de150c8651c5d58150f7c2eb7","unchanged",1193]
     ]},
     {"id": "4C-existing-14", "cluster": "C25", "rows": [
+      ["src/image_correction/observation_verify.py::_NO_DAMAGE",1,167,1,"f7d7291c30e853defa0db53c96b5f6d2216abf7bd47053a9631464fb948ed913","unchanged",252],
+      ["src/image_correction/observation_verify.py::_SOURCE_COUNT_KEYS",1,98,3,"f200b4ee22dd0e2cd00f3116aab0fedcbbaffdb85954377a185e29b51a95771d","unchanged",1193],
+      ["src/image_correction/ocr_client.py::__all__",1,511,3,"2ccdf242dce2dee67f3cbc9385893fd16f101106aeef75e0d48f578f2cb91a00","unchanged",996],
       ["src/image_correction/ocr_contracts.py::CLOUD_OCR_READERS",1,34,2,"a23c24508226d436fcd382394a2c627dcd6302dd3bf5bf90b1c5a525d68c206e","unchanged",130],
       ["src/image_correction/ocr_contracts.py::OBSERVED_READERS",1,35,1,"ab09e7866f48ff6dfe36c42c7cac7c4ca6875e2ac2a4fa6bb0c4925359a85e95","unchanged",130],
       ["src/image_correction/ocr_contracts.py::OcrResponse.model_config",1,193,1,"ad9651219a16e4301a2253217b927ed26912f07d715d49505f3a59530b239129","unchanged",994],
@@ -5828,12 +5831,12 @@
       ["src/image_correction/preservation_calibration.py::RowSplit.FIT",1,72,1,"bbdffb4e6a0aa8cc4f88549af599264dba054016c56a45adb67b2963671880b3","unchanged",1120],
       ["src/image_correction/preservation_label_kit.py::CONFIG_DIRECTORIES",1,86,2,"4352fe88508dfdcdf0354f680d713a99022256cb2549f3a1fbe59722ddff9ebc","unchanged",1193],
       ["src/image_correction/preservation_label_kit.py::EVIDENCE_DIRECTORIES",1,84,1,"1664c92ff3f8a1b8a9e1f7cace744fba2618d5c0f25ea930be4435370c759410","unchanged",1193],
-      ["src/image_correction/preservation_label_kit.py::EvidenceRecord.model_config",1,102,1,"b3a8de39ad6d7900e26613c9e0f9ada766c2554d584af2bb693edeaca4f4f5ed","unchanged",994],
-      ["src/image_correction/preservation_label_kit.py::KEY_ROW_FIELDS",1,569,1,"76c44488251eb63d64526d989704942606ce7c98aa66604da7517a8e17b8c44f","unchanged",1193],
-      ["src/image_correction/preservation_label_kit.py::KEY_TOP_FIELDS",1,554,1,"f3f5e73a426181c1468e16b65407a3dfb175af927e8bca3dd838ae72008af677","unchanged",1193],
-      ["src/image_correction/preservation_label_kit.py::LabelRoundConfig.model_config",1,128,1,"b3a8de39ad6d7900e26613c9e0f9ada766c2554d584af2bb693edeaca4f4f5ed","unchanged",994]
+      ["src/image_correction/preservation_label_kit.py::EvidenceRecord.model_config",1,102,1,"b3a8de39ad6d7900e26613c9e0f9ada766c2554d584af2bb693edeaca4f4f5ed","unchanged",994]
     ]},
     {"id": "4C-existing-15", "cluster": "C25", "rows": [
+      ["src/image_correction/preservation_label_kit.py::KEY_ROW_FIELDS",1,569,1,"76c44488251eb63d64526d989704942606ce7c98aa66604da7517a8e17b8c44f","unchanged",1193],
+      ["src/image_correction/preservation_label_kit.py::KEY_TOP_FIELDS",1,554,1,"f3f5e73a426181c1468e16b65407a3dfb175af927e8bca3dd838ae72008af677","unchanged",1193],
+      ["src/image_correction/preservation_label_kit.py::LabelRoundConfig.model_config",1,128,1,"b3a8de39ad6d7900e26613c9e0f9ada766c2554d584af2bb693edeaca4f4f5ed","unchanged",994],
       ["src/image_correction/preservation_label_kit.py::OUTPUT_DIRECTORIES",1,85,1,"a4ed9f3fd3e9ae2f83510e5367719518a4b4154c8075b078126709d8347f12eb","unchanged",1193],
       ["src/image_correction/preservation_label_kit.py::PRE_REGISTRATION_DIRECTORIES",1,87,3,"f5f434d745acb12c2d9b9a3bec94a8394269d2b9b9119ea6a29fdf1dffbb67d9","unchanged",1193],
       ["src/image_correction/preservation_label_kit.py::RouteRound.model_config",1,115,1,"b3a8de39ad6d7900e26613c9e0f9ada766c2554d584af2bb693edeaca4f4f5ed","unchanged",994],
@@ -5930,12 +5933,12 @@
       ["src/image_correction/reference_pass_execution.py::PASS_PHASE",1,65,1,"ea342b27499f5cc1e03e77dd80197b31b9a55265449592099a444bb5a22ec949","unchanged",982],
       ["src/image_correction/reference_pass_execution.py::WHOLE_PHASE",1,66,1,"527af910a6173eea46cfee9ba896be3e51fff39e508510da800d870a507a98c3","unchanged",982],
       ["src/image_correction/reference_pipeline.py::__all__",1,207,3,"0d5cb56842506daa45739f00540bd6482d650a2f39892f663c3dbf91b57bb801","unchanged",996],
-      ["src/image_correction/reference_prompt_compiler.py::_COMPILED_TAG",1,105,1,"fe57544afff4a8d02987e11bda8e76efcb8b3fb87850f3c151cca13dfc455c44","unchanged",1075],
-      ["src/image_correction/reference_prompt_compiler.py::_ROLE_PHRASES",1,112,5,"fc0e0f939749b26fe74253002cca029dadc6c10968c3533d565902174e1da34e","unchanged",1193],
-      ["src/image_correction/reference_prompt_compiler.py::__all__",1,993,3,"12cedbb01652f90fa3aa040903d41ac119411a89cc9b93641b36c3ffc1bb3c62","unchanged",996],
-      ["src/image_correction/reference_retrieval.py::HybridRetrievalSettings.model_config",1,122,1,"4da998a4d4a9d67af2535303bf9b05b1842a24165a6c673ff9d24bcc5294be44","unchanged",994]
+      ["src/image_correction/reference_prompt_compiler.py::_COMPILED_TAG",1,105,1,"fe57544afff4a8d02987e11bda8e76efcb8b3fb87850f3c151cca13dfc455c44","unchanged",1075]
     ]},
     {"id": "4C-existing-16", "cluster": "C25", "rows": [
+      ["src/image_correction/reference_prompt_compiler.py::_ROLE_PHRASES",1,112,5,"fc0e0f939749b26fe74253002cca029dadc6c10968c3533d565902174e1da34e","unchanged",1193],
+      ["src/image_correction/reference_prompt_compiler.py::__all__",1,993,3,"12cedbb01652f90fa3aa040903d41ac119411a89cc9b93641b36c3ffc1bb3c62","unchanged",996],
+      ["src/image_correction/reference_retrieval.py::HybridRetrievalSettings.model_config",1,122,1,"4da998a4d4a9d67af2535303bf9b05b1842a24165a6c673ff9d24bcc5294be44","unchanged",994],
       ["src/image_correction/reference_retrieval.py::RequirementRetrievalResult.model_config",1,292,1,"295455450f65aa2f8c7eaef2b915cbe5ead1dab38a21726a5f7b4da75df9bec5","unchanged",994],
       ["src/image_correction/reference_retrieval.py::RetrievalRecord.model_config",1,187,1,"4da998a4d4a9d67af2535303bf9b05b1842a24165a6c673ff9d24bcc5294be44","unchanged",994],
       ["src/image_correction/reference_retrieval.py::RetrievalSnapshot.model_config",1,267,1,"53aeb5f52a3879afaab122696c29261a6b6ef77c6b8027c017ba06a3c3207455","unchanged",994],
@@ -6032,12 +6035,12 @@
       ["src/image_correction/resource_settings.py::ResourceReleaseProof",1,42,1,"35a2ee294d2759213f3029d157e4c288230b58f34abd613fad54db5eea62b143","unchanged",1193],
       ["src/image_correction/resource_settings.py::ResourceShare",1,32,2,"6b8e0dca16b58fe244e03e11495176d612c35cbe3ad2eaaec3a644f6d0866f87","unchanged",1193],
       ["src/image_correction/resource_settings.py::ResourceUnload",1,36,2,"4c149dfaa1ebb1b58a9909394373145eb21576507207932f6af37e458bef8aff","unchanged",1193],
-      ["src/image_correction/resource_settings.py::_ResourceModel.model_config",1,48,1,"98ef7175c6d84e36df89f96c0affa33951fe7abb6404b6144f9ac9289ed51b05","unchanged",646],
-      ["src/image_correction/resources.py::PRECISION_ENTRYPOINTS",1,1126,1,"2285cabfb973bad895d71105a90e1a37f6043b8344fbdc3397df874b2fb55428","unchanged",1193],
-      ["src/image_correction/resources.py::ResourceState.RUNNING",1,60,1,"17f1e27107673b39ae19f6f56c2e2991c0fde7c465936db31782648cff460c36","unchanged",559],
-      ["src/image_correction/resources.py::ResourceState.STARTING",1,59,1,"dd4e69a58b14db1f05f9308466efd6698dfedafe72f1bdb1ce43bbec9e8ff568","unchanged",560]
+      ["src/image_correction/resource_settings.py::_ResourceModel.model_config",1,48,1,"98ef7175c6d84e36df89f96c0affa33951fe7abb6404b6144f9ac9289ed51b05","unchanged",646]
     ]},
     {"id": "4C-existing-17", "cluster": "C25", "rows": [
+      ["src/image_correction/resources.py::PRECISION_ENTRYPOINTS",1,1126,1,"2285cabfb973bad895d71105a90e1a37f6043b8344fbdc3397df874b2fb55428","unchanged",1193],
+      ["src/image_correction/resources.py::ResourceState.RUNNING",1,60,1,"17f1e27107673b39ae19f6f56c2e2991c0fde7c465936db31782648cff460c36","unchanged",559],
+      ["src/image_correction/resources.py::ResourceState.STARTING",1,59,1,"dd4e69a58b14db1f05f9308466efd6698dfedafe72f1bdb1ce43bbec9e8ff568","unchanged",560],
       ["src/image_correction/resources.py::ResourceState.STOPPED",1,58,1,"1ea258910addad9c4a18ae7636e36f8be109c455c57ef8731e21e0a52ad2b490","unchanged",561],
       ["src/image_correction/resources.py::ResourceState.STOPPING",1,61,1,"0bbd17aba99e984ba6070172656be797881a49be6c8a360ab1da96f9f6cb9acb","unchanged",562],
       ["src/image_correction/result_gate.py::BLOCK_OPTIONAL_CHECKS",1,106,2,"2393b20197ab840104aece80ae20379b4c292f1b61924cb5db3a10f265cd4edd","unchanged",1314],
@@ -6134,12 +6137,12 @@
       ["src/image_correction/service_signals.py::StoreInterface",1,52,4,"81d6c10dc61dc31ee2c5fcbd45e8cf5586e85638a5fc8a476d4dec172e1f5c66","unchanged",1193],
       ["src/image_correction/service_signals.py::_Wire.model_config",1,59,1,"b3a8de39ad6d7900e26613c9e0f9ada766c2554d584af2bb693edeaca4f4f5ed","unchanged",994],
       ["src/image_correction/source_mark_evidence.py::SourceMarkOutcome.FAILED",1,33,1,"4a255dcddb62664454937bf35884b13a788dbe230956acf64cc47b2b692bdc4f","unchanged",1120],
-      ["src/image_correction/source_mark_evidence.py::SourceMarkOutcome.PASSED",1,32,1,"17079cc088ab2f7b62c38d58ebb61b9569d91d9ae518fbe3cd2fa223f0950102","unchanged",1120],
-      ["src/image_correction/source_mark_evidence.py::SourceMarkOutcome.UNVERIFIED",1,34,1,"57accb4a63f48bb3392665a6fd9588eda7fde5a69dc822f39b2c01f8b8fbc729","unchanged",1120],
-      ["src/image_correction/sprint4_evaluation.py::EvaluationCaseStatus.CANCELLED",1,74,1,"54a0b73f7fa0b9a17c1ed0ceb0af03389ac3aad21786c62dd696e61d796cc0d0","unchanged",1120],
-      ["src/image_correction/sprint4_evaluation.py::EvaluationCaseStatus.COMPLETED",1,72,1,"7ea713e0204d3d137c19f4a46ec1c6523be876ce3df4abbbd9e9a459a07b49ef","unchanged",1120]
+      ["src/image_correction/source_mark_evidence.py::SourceMarkOutcome.PASSED",1,32,1,"17079cc088ab2f7b62c38d58ebb61b9569d91d9ae518fbe3cd2fa223f0950102","unchanged",1120]
     ]},
     {"id": "4C-existing-18", "cluster": "C25", "rows": [
+      ["src/image_correction/source_mark_evidence.py::SourceMarkOutcome.UNVERIFIED",1,34,1,"57accb4a63f48bb3392665a6fd9588eda7fde5a69dc822f39b2c01f8b8fbc729","unchanged",1120],
+      ["src/image_correction/sprint4_evaluation.py::EvaluationCaseStatus.CANCELLED",1,74,1,"54a0b73f7fa0b9a17c1ed0ceb0af03389ac3aad21786c62dd696e61d796cc0d0","unchanged",1120],
+      ["src/image_correction/sprint4_evaluation.py::EvaluationCaseStatus.COMPLETED",1,72,1,"7ea713e0204d3d137c19f4a46ec1c6523be876ce3df4abbbd9e9a459a07b49ef","unchanged",1120],
       ["src/image_correction/sprint4_evaluation.py::EvaluationOutputModel.model_config",1,68,1,"0587394037ba50489e6069ea70e3dfa95efa0d8d100192f12eba4ec4c8f5a6c5","unchanged",994],
       ["src/image_correction/sprint4_evaluation.py::LunaEvaluationBundle.target_provider",1,193,1,"c0aabea9a35a81e786d8170a4fef0f4dfd165187b36cd2578e05457034430aa9","unchanged",1086],
       ["src/image_correction/sqlite_driver.py::SqliteDriverName",1,20,1,"64afd2e5f1e287e8460986fd9c07caf3e7448d996f8dba76f9e35fc3c0b37b24","unchanged",1193],
@@ -6154,9 +6157,9 @@
       ["src/image_correction/technical_verifier.py::TechnicalModel.model_config",1,42,1,"d87616f4f976f3c597ce52750b40769ff39fc2e4e2b4eaa8e5be66d4f5b4b12e","unchanged",994],
       ["src/image_correction/technical_verifier.py::TechnicalOutcome.FAILED",1,69,1,"4a255dcddb62664454937bf35884b13a788dbe230956acf64cc47b2b692bdc4f","unchanged",1120],
       ["src/image_correction/technical_verifier.py::TechnicalOutcome.PASSED",1,66,1,"17079cc088ab2f7b62c38d58ebb61b9569d91d9ae518fbe3cd2fa223f0950102","unchanged",1120],
-      ["src/image_correction/test_ui/app.py::_JSON_KEYS",1,48,12,"71ebf096254d6eea696c8272a1fb8c1b87e772101b2d8f4de580a6a345a08845","unchanged",1130],
-      ["src/image_correction/test_ui/app.py::_SAFE_METHODS",1,35,2,"e51eb74b7efb95d1faea9be0fe271571b346c9de758068632b4284eefcd397a4","unchanged",1193],
-      ["src/image_correction/test_ui/app.py::_SAME_SITE",1,45,1,"baa6809854ec217ed8abb46dc7bb6cd1fe230a8bc43ca46e37c3e9f2d026b413","unchanged",1193],
+      ["src/image_correction/test_ui/app.py::_JSON_KEYS",1,49,12,"71ebf096254d6eea696c8272a1fb8c1b87e772101b2d8f4de580a6a345a08845","unchanged",1130],
+      ["src/image_correction/test_ui/app.py::_SAFE_METHODS",1,36,2,"e51eb74b7efb95d1faea9be0fe271571b346c9de758068632b4284eefcd397a4","unchanged",1193],
+      ["src/image_correction/test_ui/app.py::_SAME_SITE",1,46,1,"baa6809854ec217ed8abb46dc7bb6cd1fe230a8bc43ca46e37c3e9f2d026b413","unchanged",1193],
       ["src/image_correction/test_ui/ids.py::_RESERVED_STEMS",1,22,6,"e0eff90495860f4bbb0218e39bdc0b21f4e16409dfc62668f0e2cbcc1493ad27","unchanged",1397],
       ["src/image_correction/test_ui/labels.py::_CRITERION_VALUES",1,41,3,"781386a690de7fb3e52b804d0ed6a549bfd2241a47635583e3c51ac0a3e1287b","unchanged",1193],
       ["src/image_correction/test_ui/labels.py::_VERDICTS",1,39,2,"ac45175dae6a2b0651e5ad8ec73f81334bde3e3a49aff7501ed6b0e838ceb4a1","unchanged",1193],
@@ -6165,15 +6168,18 @@
       ["src/image_correction/test_ui/outcome.py::OUTCOME_UNKNOWN",1,21,1,"4c69d77d1e5c2b92652e337aed58065f339599018c6d602fc02f73dbebd3a46e","unchanged",942],
       ["src/image_correction/test_ui/outcome.py::_LIFECYCLE_ENDS",1,26,3,"913b9d3614fdba1291c25349da86c60ce98c2568991660ef18f05abed549ba11","unchanged",942],
       ["src/image_correction/test_ui/outcome.py::_SKIP_TEXT",1,33,1,"43055e370d7301f2352a2dcdb1a3f3b641df6ed5338f542e3e4cd414b15d07b5","unchanged",942],
-      ["src/image_correction/test_ui/paid_gate.py::WindowReader",1,71,2,"3a3e66e5e6ecd7c7a8b3938a39eebb993be90e0179179dcb52165825e9f76243","unchanged",1193],
-      ["src/image_correction/test_ui/paid_gate.py::WindowReading.unit",1,59,1,"9a1d896467eb7ccaa7885c9872292b9efbee3cbf25c290206562826356e67f40","unchanged",246],
-      ["src/image_correction/test_ui/runs.py::REFERENCE_ROLE",1,61,1,"1ba14d54a455ff6a6e76327d6b8931535654d8f9e40678388d35918443ad950d","unchanged",1193],
-      ["src/image_correction/test_ui/runs.py::RunRecord.state",1,221,1,"b5fbaab360ccf003a4b3c7ffb15405acb576dda8ece9bb7fcb2b3f6e377cc003","unchanged",1087],
-      ["src/image_correction/test_ui/runs.py::SOURCE_ROLE",1,60,1,"53c580cc3ffa49b602fb31fe8b49f416bf6d1bbee7fc9a1969af19185e5cc05c","unchanged",1193],
-      ["src/image_correction/test_ui/runs.py::_EXTENSIONS",1,58,3,"f09854f2346a46f7b6f0fb27ba293a4306b0d4c15ae3b189db8b3d3377aec600","unchanged",1193],
-      ["src/image_correction/test_ui/settings.py::FLOWS",1,45,2,"bfb137cb092aa9d2b1785145da37dc2b11e8409739f24acf64d24735cfc88fae","unchanged",1193],
-      ["src/image_correction/test_ui/settings.py::ProfileSettings._label",1,118,1,"982444104ccbe70289c70d579a369638ce761e7bdc6a3c79b206938e7a8c13ff","unchanged",1088],
-      ["src/image_correction/test_ui/settings.py::UiSettings._label",1,195,1,"a8eb6047ee8e45d90a427d3fac0fe0e8c7de4680df8642935575289c9f1127b0","unchanged",1089],
+      ["src/image_correction/test_ui/paid_gate.py::WindowReader",1,89,2,"295ace970c7cd72b6d572ff622d62d269557e16d13f1da3a1f03fd118b5ce6ce","unchanged",1193],
+      ["src/image_correction/test_ui/paid_gate.py::WindowReading.unit",1,74,1,"9a1d896467eb7ccaa7885c9872292b9efbee3cbf25c290206562826356e67f40","unchanged",246],
+      ["src/image_correction/test_ui/runs.py::REFERENCE_ROLE",1,66,1,"1ba14d54a455ff6a6e76327d6b8931535654d8f9e40678388d35918443ad950d","unchanged",1193],
+      ["src/image_correction/test_ui/runs.py::RunRecord.state",1,227,1,"b5fbaab360ccf003a4b3c7ffb15405acb576dda8ece9bb7fcb2b3f6e377cc003","unchanged",1087],
+      ["src/image_correction/test_ui/runs.py::SOURCE_ROLE",1,65,1,"53c580cc3ffa49b602fb31fe8b49f416bf6d1bbee7fc9a1969af19185e5cc05c","unchanged",1193],
+      ["src/image_correction/test_ui/runs.py::_EXTENSIONS",1,63,3,"f09854f2346a46f7b6f0fb27ba293a4306b0d4c15ae3b189db8b3d3377aec600","unchanged",1193],
+      ["src/image_correction/test_ui/settings.py::EDIT_FLOWS",1,48,1,"90f0fcd115b893405ea237ecd769f4b13ed0181993e166647e3c5fde17bfff13","unchanged",1193],
+      ["src/image_correction/test_ui/settings.py::FLOWS",1,47,2,"bfb137cb092aa9d2b1785145da37dc2b11e8409739f24acf64d24735cfc88fae","unchanged",1193],
+      ["src/image_correction/test_ui/settings.py::ProfileSettings._label",1,136,1,"982444104ccbe70289c70d579a369638ce761e7bdc6a3c79b206938e7a8c13ff","unchanged",1088],
+      ["src/image_correction/test_ui/settings.py::ROUTE_CORRECTION",1,50,1,"03a57d5188726f8252c4e13635eade784bf3718ab00a18b1450e09d4116e5668","unchanged",1193],
+      ["src/image_correction/test_ui/settings.py::ROUTE_PIPELINE",1,49,1,"a18a2a0716f20b745836863f2a450be2a9d5d25b98ac0506f410f03d86cab8c7","unchanged",1193],
+      ["src/image_correction/test_ui/settings.py::UiSettings._label",1,244,1,"a8eb6047ee8e45d90a427d3fac0fe0e8c7de4680df8642935575289c9f1127b0","unchanged",1089],
       ["src/image_correction/test_ui/views.py::_ROW_FIELDS",1,24,2,"3230c3006bf337ec06237ca2249c1fc70800c3ced7cddadb40c915bebdc1889c","unchanged",245],
       ["src/image_correction/test_ui/views.py::_VERDICT_STATUS",1,25,6,"a47e5281587e10f066c89b04f6e8249d086629ae296079ac47bac67f801f0594","unchanged",245],
       ["src/image_correction/text_carriers.py::CarrierRole",1,28,3,"0902ef1ba590927649a0e9eae30911a352ddb947db84aa61c64d0d3b196c4269","unchanged",1193],
@@ -6233,15 +6239,15 @@
       ["src/image_correction/verification_contracts.py::PreservationStatus.UNVERIFIABLE",1,123,1,"e8abf02ac6303c407e0b6be746da38ab402d1caabec41fac743ed31447453b1a","unchanged",1120],
       ["src/image_correction/verification_contracts.py::VerificationCheckKind",1,390,2,"d225bb50dc1d9858aa347835219f2c525bf46deafea6f8f755edbb93bf4da1af","unchanged",1193],
       ["src/image_correction/verification_contracts.py::VerificationIndependenceScope",1,363,2,"dd8b4725edfa28d767c0e0d67eab5db462ea52fcc054298688583159e3bf5e56","unchanged",1193],
-      ["src/image_correction/verification_contracts.py::VerificationModel.model_config",1,39,1,"07233feea4b38ba86373aa5f50baa2517b8aa2a77b5cb8157d8bbeefa1fb875c","unchanged",994],
+      ["src/image_correction/verification_contracts.py::VerificationModel.model_config",1,39,1,"07233feea4b38ba86373aa5f50baa2517b8aa2a77b5cb8157d8bbeefa1fb875c","unchanged",994]
+    ]},
+    {"id": "4C-existing-19", "cluster": "C25", "rows": [
       ["src/image_correction/verification_contracts.py::VerificationRecommendation.ACCEPT",1,168,1,"e78c8260cafaebaa934cc09a75f967b00f2ebf92ced51cf5808621effcc6dda2","unchanged",1120],
       ["src/image_correction/verification_contracts.py::VerificationRecommendation.REJECT",1,170,1,"e225a0f8d03a0e79a8a78354925e97547bd3d2f6dddf74b40c206fe2d3d9cf2d","unchanged",1120],
       ["src/image_correction/verification_contracts.py::VerificationRecommendation.REVIEW",1,169,1,"426f138d4346f8b50aeda09130f14467dabd3ab578aec36cbde38804e64bfd0f","unchanged",1120],
       ["src/image_correction/verification_contracts.py::_PROVIDER_LINEAGES",1,336,22,"d1a695ca7d00a53f83a98544c2ec825075f446d5f5db6def3b95702630b3cca7","unchanged",36],
       ["src/image_correction/verifier_attestation.py::__all__",1,136,4,"6b873f468f94996bfaa6afcd020a7962c5fc251e6180f1fbe3ba1d8218ab4a54","unchanged",996],
-      ["src/image_correction/verifier_switch.py::HumanLabel",1,22,2,"46b43cd5073cae38b63015989acb432b69e3f17be272749f61cda1bc7c885a13","unchanged",1193]
-    ]},
-    {"id": "4C-existing-19", "cluster": "C25", "rows": [
+      ["src/image_correction/verifier_switch.py::HumanLabel",1,22,2,"46b43cd5073cae38b63015989acb432b69e3f17be272749f61cda1bc7c885a13","unchanged",1193],
       ["src/image_correction/verifier_switch.py::_HUMAN_LABELS",1,24,2,"b47b210817d9a06756d12578bb010d194dcaa046ccc9d46e976184672e5df208","unchanged",996],
       ["src/image_correction/visual_verifier.py::OUTPUT_UNCLASSIFIED",1,1561,1,"40508131278d7ff66609b48861b2c9c8af8344629056ed6d4bf97ef9c409cc3d","unchanged",1193],
       ["src/image_correction/visual_verifier.py::VisualVerifierSettings.watermark_check",1,812,1,"3fa03070fe1a002b033c7c9a422b09d13b467f5246c6e0370579a9d7cdcc0e42","unchanged",114],
@@ -6335,15 +6341,15 @@
       ["src/image_correction/wp8_contracts.py::Lane.REVIEWED_PLAN",1,144,1,"21b9b2db863bb99ac4918e30d9cbf8829bab4519cedd254fd4d0304a759db82f","unchanged",1120],
       ["src/image_correction/wp8_contracts.py::Outcome.CANCELLED",1,202,1,"54a0b73f7fa0b9a17c1ed0ceb0af03389ac3aad21786c62dd696e61d796cc0d0","unchanged",1120],
       ["src/image_correction/wp8_contracts.py::Outcome.COMPLETED",1,194,1,"7ea713e0204d3d137c19f4a46ec1c6523be876ce3df4abbbd9e9a459a07b49ef","unchanged",1120],
-      ["src/image_correction/wp8_contracts.py::Outcome.FAILED",1,200,1,"4a255dcddb62664454937bf35884b13a788dbe230956acf64cc47b2b692bdc4f","unchanged",1120],
+      ["src/image_correction/wp8_contracts.py::Outcome.FAILED",1,200,1,"4a255dcddb62664454937bf35884b13a788dbe230956acf64cc47b2b692bdc4f","unchanged",1120]
+    ]},
+    {"id": "4C-existing-20", "cluster": "C25", "rows": [
       ["src/image_correction/wp8_contracts.py::Outcome.REJECTED",1,199,1,"11985eac609623f349b87a336e4a9463be17dad5ccdb6ab07fd3b17a880cc98a","unchanged",1120],
       ["src/image_correction/wp8_contracts.py::Outcome.REVIEW",1,197,1,"426f138d4346f8b50aeda09130f14467dabd3ab578aec36cbde38804e64bfd0f","unchanged",1120],
       ["src/image_correction/wp8_contracts.py::Outcome.UNSUPPORTED",1,198,1,"61c2840d4d4eb20b3e731a69a1c69f07f7af063b5ee44613ae827616a75fa3a8","unchanged",1120],
       ["src/image_correction/wp8_contracts.py::PlacementPhase.CONTINUATION",1,164,1,"58fcfdea1399f0ef13ee9656b74b128f0b0d80308bf746cdea7dbff9a690dd0e","unchanged",1120],
       ["src/image_correction/wp8_contracts.py::PlacementPhase.INITIAL",1,163,1,"273c65e887aad1911b9215eacae8d4332eddf81d9b37c33fc4f5f248e899de48","unchanged",1120],
-      ["src/image_correction/wp8_contracts.py::ReferenceCapability.UNSUPPORTED",1,219,1,"61c2840d4d4eb20b3e731a69a1c69f07f7af063b5ee44613ae827616a75fa3a8","unchanged",1120]
-    ]},
-    {"id": "4C-existing-20", "cluster": "C25", "rows": [
+      ["src/image_correction/wp8_contracts.py::ReferenceCapability.UNSUPPORTED",1,219,1,"61c2840d4d4eb20b3e731a69a1c69f07f7af063b5ee44613ae827616a75fa3a8","unchanged",1120],
       ["src/image_correction/wp8_contracts.py::ReferenceVariant.WITH",1,139,1,"362d24b507098bb09e6b57de972db9b7ecd2f74708ba74e3404f7d0a473635b9","unchanged",1120],
       ["src/image_correction/wp8_contracts.py::ReferenceVariant.WITHOUT",1,138,1,"837a265343f3e8380e57857f2fa8b4cefae41118cff7d2a338ba67777a787dd2","unchanged",1120],
       ["src/image_correction/wp8_contracts.py::Stratum.DIAGNOSTIC",1,169,1,"56a521a16c0dc2a86670945fe2e34c394a7e04e6e0396070049fa60e26a3fafe","unchanged",1120],
@@ -6437,15 +6443,15 @@
       ["tests/fixtures/lmf1/kits.py::KITS",1,58,472,"69ed3a58031def8341e53eb154b395b43ebbb3bca1dcff9631707468db44f7bf","unchanged",1511],
       ["tests/fixtures/lmf1/kits.py::MIXED_PAIRS",1,443,26,"44b39f89a90c63aaa3c8e1d971d796d183b21729c2c8491d2287db50b33f586f","unchanged",1512],
       ["tests/fixtures/lmf1/kits.py::TRAPS",1,460,21,"00eb169ca0073b8dab1ba8c38c219c0faeb0c850bc96dfe6cc801e90a1650080","unchanged",1513],
-      ["tests/fixtures/precision_entrypoint_probe.py::backend",1,216,1,"refused: backend_config: conditional binding, rebound 5463d8a68eb9aa8824c70a736853f9d694136d141be5242f6fc42f45b36df1aa","refused",1418],
+      ["tests/fixtures/precision_entrypoint_probe.py::backend",1,216,1,"refused: backend_config: conditional binding, rebound 5463d8a68eb9aa8824c70a736853f9d694136d141be5242f6fc42f45b36df1aa","refused",1418]
+    ]},
+    {"id": "4C-existing-21", "cluster": "C25", "rows": [
       ["tests/fixtures/precision_entrypoint_probe.py::backend",2,418,1,"refused: backend_config: conditional binding, rebound f48bb26d46bbb29f186104d2fe134efc443fd14ace12746f769b45de29518f61","refused",1418],
       ["tests/fixtures/precision_entrypoint_probe.py::backend",3,456,1,"refused: components: conditional binding; make_flux2_backend_config: conditional binding; text_encoder: conditional binding; transformer: conditional binding 84b1e5551d677d6c34a849da76f463f23ea654e38919691537921ce4823c9770","refused",1418],
       ["tests/fixtures/precision_entrypoint_probe.py::components",1,450,1,"refused: model_root: conditional binding 345896a770e7b5398344f968f77b77487d282b7147b4dd90475d0f331420babc","refused",1418],
       ["tests/fixtures/precision_entrypoint_probe.py::launch",1,232,2,"refused: backend: conditional binding, rebound cf5e2eaefcf297361fda6253a9fa4aae808d9fd869854ec85e2c250dd4ceeee2","refused",1418],
       ["tests/fixtures/precision_entrypoint_probe.py::output",1,411,1,"20e288ab0ead148167f502722b50846b144c897e0ed8f30a8140c5c591180dfd","unchanged",1514],
-      ["tests/fixtures/precision_entrypoint_probe.py::plan",1,429,1,"refused: backend: conditional binding, rebound; editor_smoke: conditional binding, rebound; masks: conditional binding, rebound; output: conditional binding; source: conditional binding aadf9a35ad86da5cd5e5c3205fb93019eda63d8658d7d1b2c57d2f17f68373b9","refused",1418]
-    ]},
-    {"id": "4C-existing-21", "cluster": "C25", "rows": [
+      ["tests/fixtures/precision_entrypoint_probe.py::plan",1,429,1,"refused: backend: conditional binding, rebound; editor_smoke: conditional binding, rebound; masks: conditional binding, rebound; output: conditional binding; source: conditional binding aadf9a35ad86da5cd5e5c3205fb93019eda63d8658d7d1b2c57d2f17f68373b9","refused",1418],
       ["tests/fixtures/precision_entrypoint_probe.py::plan",2,483,1,"refused: backend: conditional binding, rebound; flux2_smoke: conditional binding, rebound; masks: conditional binding, rebound; output: conditional binding; source: conditional binding 4af28af3461d239c3dd6ff4397dec98c11895a3167bc54c4b76ca63e58ff1732","refused",1418],
       ["tests/fixtures/precision_entrypoint_probe.py::policy",1,52,1,"b9f6c09cc991bab83b36cbf662a9b31a9cf84d04d135997b4efc04a9660ffc65","unchanged",1515],
       ["tests/fixtures/precision_entrypoint_probe.py::raw",1,74,1,"refused: resolved: conditional binding, rebound d8a736a17e181df57f94bd95b10fea8c2382758c2f61542d2c7d74953fccc470","refused",1418],
@@ -6479,6 +6485,7 @@
       ["tests/support/config_default_scan.py::FieldMode",1,38,2,"4e239713e46409d9732b9121344f157bbae7bb59bbe672844ee268f5bae9d813","unchanged",1460],
       ["tests/support/config_effect_allowlist.py::CONSUMER_MAPPINGS",1,698,7,"5c5472569fe9374b2eaf2ca0b3248cb53062be5da3da5660572839ce9f2ae88f","unchanged",3129],
       ["tests/support/config_effect_allowlist.py::DERIVATIONS",1,557,7,"0626989962f1605358516268cd66c49ec81fe3a8fa61e9eaa3ee16939ead9704","unchanged",3129],
+      ["tests/support/config_effect_allowlist.py::EXEMPTIONS",1,1239,13,"610cb81b32688b645fdd280119335595c6ca42b26a39cbd9ca58ead205e99dd5","unchanged",3129],
       ["tests/support/config_effect_allowlist.py::EXTRA_ROOTS",1,76,12,"d7bb25c4931e133fc252d3cc38a854cbdb965ee674c43343da0ab5617861da66","unchanged",1461],
       ["tests/support/config_effect_allowlist.py::PARAMETER_HINTS",1,65,1,"32b1016c570943c33e5d53564a9ae2459dec75c0a84a44ffbe0038489a4c337f","unchanged",1462],
       ["tests/support/config_effect_allowlist.py::REVIEWED_UNREACHABLE",1,466,1,"6c96bcb918972d81a50e611c265a8a1389bcfc640129ec5dcbec00b9730e6ea2","unchanged",3129],
@@ -6538,16 +6545,16 @@
       ["tests/support/model_text.py::FIXTURE_READER",1,20,1,"87ffe7c5474abacca967dd7210181c957a3deec1e35dc1b73b891ca23749403d","unchanged",1570],
       ["tests/support/model_text.py::FIXTURE_WRITER",1,19,1,"240ca6d06ead00b2921aec3de8589c5e0e9303e691230e928f532107679397c0","unchanged",1571],
       ["tests/support/network_guard.py::_PAIR_FUNCTIONS",1,29,1,"ed4b1ed237df9f180dbe6bbece88737e54fc2ab5719c40fdff4870d1560ae720","unchanged",1572],
-      ["tests/support/ocr_front_probe.py::FAKE",1,30,2,"1e93b90f3666d735d2c8ed2fa80f09d4736f63fc8bae321f227a1ab94f996f45","unchanged",1573],
+      ["tests/support/ocr_front_probe.py::FAKE",1,30,2,"1e93b90f3666d735d2c8ed2fa80f09d4736f63fc8bae321f227a1ab94f996f45","unchanged",1573]
+    ]},
+    {"id": "4C-existing-22", "cluster": "C25", "rows": [
       ["tests/support/profile_identity_history.py::DECLARED_KIND_KEYS_1007",1,674,32,"80ad320fde7b8061f78c0b921ab6d13124153f09d10345f6bf719d0a8d31e74e","unchanged",3129],
       ["tests/support/profile_identity_history.py::POST_PIN_ADDED_KEY_PATHS",1,16,6,"2912dedaa315758ba6fecb2839db00a825d495d34a09999b1722be50895e624b","unchanged",3129],
       ["tests/support/profile_identity_history.py::PRE_1011_GEMINI_FALLBACK",1,370,2,"b02709ee93e59df38b8c644fe1795b6bfc119899c4b15307d93a4b0a4f5049ce","unchanged",3129],
       ["tests/support/profile_identity_history.py::_COMMITTED_COUNT_READER_FAILURE_CAPTURE",1,1050,2,"20f9af7ff75c2ed423ca0b65eb40998b2d96aced065f96cc65f1d8fcfae22784","unchanged",3129],
       ["tests/support/qualification.py::TEST_FIXTURE_PLAN",1,5,15,"f1e6e60374f6218d24c8db45f1019578d95690f4af65db361a4f04861736e95f","unchanged",1574],
       ["tests/support/reviewed_fork_profile.py::JUDGE_READER_FORK_LEAVES",1,101,8,"69e6c57200778d3e4ec53e1d9f7ab864bb413a4552c8a51d70e946c9723871d7","unchanged",3129],
-      ["tests/support/runtime_settings_dicts.py::REQUIRED_SERVICE_KEYS",1,17,2,"59865155f948d64ea764e3a532f8bc2a5b95943a76da27002d827df4420cfaa3","unchanged",1575]
-    ]},
-    {"id": "4C-existing-22", "cluster": "C25", "rows": [
+      ["tests/support/runtime_settings_dicts.py::REQUIRED_SERVICE_KEYS",1,17,2,"59865155f948d64ea764e3a532f8bc2a5b95943a76da27002d827df4420cfaa3","unchanged",1575],
       ["tests/support/runtime_settings_dicts.py::_DEV_PROFILE",1,16,1,"96d1c46b9d3b1be03d7a684febb48b8f9a8b495e52a46119f8600babd262f5cf","unchanged",1576],
       ["tests/support/source_root.py::REPOSITORY_SOURCE",1,8,1,"a86b70a37f5aeff355da027329f5dde53690b96065294c830ea5c5487f8d7dc0","unchanged",1577],
       ["tests/support/untrusted_ledger_rewrite.py::CHECK",1,44,1,"acd2912da96b8c1b2ce84be8e529e1d40bcc2121cc159412818ef000daa843e2","unchanged",1417],
@@ -6640,16 +6647,16 @@
       ["tests/unit/test_auto_reference_reader_inventory.py::EXPECTED_SEAMS",1,133,3,"79b9f7092e064cbb4282c4e7030590342c7269ee80ea8e7298da673a4b428c03","unchanged",1559],
       ["tests/unit/test_auto_reference_reader_inventory.py::GATE_EXPECTED",1,66,7,"0504f840484b758eeeb483ddc5f8bfda5b7aa3dd57471cf64d34d7e2d60833ce","unchanged",3129],
       ["tests/unit/test_auto_reference_reader_inventory.py::PRODUCER_EXPECTED",1,154,7,"e39040c613d48720010c5883cfc94d67876e469ad8478c2e0d275ec8582d8d99","unchanged",3129],
-      ["tests/unit/test_auto_reference_reader_inventory.py::RELEASE_BUFFER_EXPECTED",1,217,2,"ae0bc457e4e2ade806a017a1b92beec37731ef1d49c0e2ab1e6797424f30ec0a","unchanged",1560],
+      ["tests/unit/test_auto_reference_reader_inventory.py::RELEASE_BUFFER_EXPECTED",1,217,2,"ae0bc457e4e2ade806a017a1b92beec37731ef1d49c0e2ab1e6797424f30ec0a","unchanged",1560]
+    ]},
+    {"id": "4C-existing-23", "cluster": "C25", "rows": [
       ["tests/unit/test_auto_reference_reader_inventory.py::RELEASE_METHODS",1,215,1,"65abb54f9b2288774d8def5b9d526b70a17706777169d4642c5d142b3b66e3d9","unchanged",1561],
       ["tests/unit/test_auto_reference_reader_inventory.py::THREAD_SEAMS",1,122,4,"0e443d012c675466f46b2c5e6579d3dd53ad30e3e60ecb2761d08301b124bfba","unchanged",1650],
       ["tests/unit/test_auto_reference_release_gate.py::EVENTS",1,238,5,"1f4551d45b6f233cf046f6ca75bf366204f2fbb2faec3d6d546729f94d90a356","unchanged",1651],
       ["tests/unit/test_auto_reference_release_gate.py::POINTS",1,239,4,"764fcb9b6c574b6d68fa3a91cb67579b214b3012081fcca90a5578aab2d32124","unchanged",1652],
       ["tests/unit/test_auto_reference_safety.py::A1_SWEEP_FORMS",1,25,4,"06dcfb290ea52ab22df466884ebeeb7f4b3c1534f8cefdf6c879a35906f0ec36","unchanged",1653],
       ["tests/unit/test_auto_reference_safety.py::WORDS_ONLY_FORMS",1,50,3,"e05067a05ca325c0cc8661987e3b04c9f76598dc04004845e9421b0602521fa8","unchanged",1654],
-      ["tests/unit/test_auto_reference_synthesis.py::BENCH_EDIT",1,131,1,"e46e46bb146ee6ffce7c9afed1f08afcc809feef2bc28a47e14a36b6023a6864","unchanged",1655]
-    ]},
-    {"id": "4C-existing-23", "cluster": "C25", "rows": [
+      ["tests/unit/test_auto_reference_synthesis.py::BENCH_EDIT",1,131,1,"e46e46bb146ee6ffce7c9afed1f08afcc809feef2bc28a47e14a36b6023a6864","unchanged",1655],
       ["tests/unit/test_auto_reference_synthesis.py::BUNDLE",1,107,2,"759f83b2e46535c52ca16e62b5bd1162076698d3362c57be2b3658e397e0cffe","unchanged",1656],
       ["tests/unit/test_auto_reference_synthesis.py::POLICY",1,103,1,"e19cf00acdb746bda86a24d6425abf0145f4deed1a2fe5df1a737ea191af8cba","unchanged",1657],
       ["tests/unit/test_auto_reference_synthesis.py::_PLAIN_WORDS",1,903,9,"67e3ed37086886f37a57f2d48895378b8b1b7606386612f75208f32ccd804888","unchanged",1658],
@@ -6742,16 +6749,16 @@
       ["tests/unit/test_c4a_profile_caps.py::CLOSE_CASES",1,24,25,"d59ebeb90c2902dbe45e051fc9fe1bdd682ed08bc1f0b90021368476fc64879f","unchanged",3129],
       ["tests/unit/test_c4a_profile_caps.py::F1_INVALID",1,850,8,"81c35a0a1dbddb3330a96146512c88034a18c8591aa37190dd8d4fb1fa877913","unchanged",3129],
       ["tests/unit/test_c4a_profile_caps.py::LONG_PART",1,268,1,"c8681f7e01c61ac81bbe9eb83c7f2fa6bec0a7749cc0bc5de6b7e802c355f933","unchanged",3129],
-      ["tests/unit/test_c4a_profile_caps.py::LONG_PATH",1,269,1,"3d01df20825c16e79efef1dd11be22a5f31a49cff2ba7cb2acd5c2ae1a6f2e5a","unchanged",3129],
+      ["tests/unit/test_c4a_profile_caps.py::LONG_PATH",1,269,1,"3d01df20825c16e79efef1dd11be22a5f31a49cff2ba7cb2acd5c2ae1a6f2e5a","unchanged",3129]
+    ]},
+    {"id": "4C-existing-24", "cluster": "C25", "rows": [
       ["tests/unit/test_c4a_profile_caps.py::MIXED02_CASES",1,699,37,"691ad5f4405145a0bb7afeaf22f718b4ba06e9c9ee367d50521f322024eb4d73","unchanged",3129],
       ["tests/unit/test_call_limit_null.py::CAP_ROWS",1,1084,4,"bf48bc537df46656999d0a9f60ba222f79c6ee17212e37dc5841df10afbdc7d0","unchanged",3129],
       ["tests/unit/test_call_limit_null.py::PRE_UNTRUSTED_STACK_SHA256",1,1773,1,"4585fc3e358a8cfd7eef13e387ac8c310c2594ea27ef600843c0c1a7577290c4","unchanged",1615],
       ["tests/unit/test_call_limit_null.py::RESOLVED_STACK_SHA256",1,1749,1,"385a91a8eaa6f84f77d7f640b9dee25291d48b1552930130dfba7f9b16624790","unchanged",1616],
       ["tests/unit/test_call_limit_null.py::ROLE_ROWS",1,165,4,"ffefcaa2774faee38388286d5137766be58570a44068f4cdcfd85d5678966aa5","unchanged",1617],
       ["tests/unit/test_call_limit_null.py::UNLIMITED_LEDGER",1,139,4,"df25d2b2aac541c4e747cfdbcc3bcbd0a079c26b8d7844f07598acb33ed994eb","unchanged",1618],
-      ["tests/unit/test_call_limit_null.py::UNLIMITED_SPELLINGS",1,970,6,"b513860b463538fc0135a773be51fcfeec895c60591d04e74f89fd3bca83f5bc","unchanged",1619]
-    ]},
-    {"id": "4C-existing-24", "cluster": "C25", "rows": [
+      ["tests/unit/test_call_limit_null.py::UNLIMITED_SPELLINGS",1,970,6,"b513860b463538fc0135a773be51fcfeec895c60591d04e74f89fd3bca83f5bc","unchanged",1619],
       ["tests/unit/test_call_limit_null.py::_A1_STACK_PINS",1,1769,1,"67b94bcca3aafd9fbd6b474f55933180aba8c69aeb70faa798b760b19179de15","unchanged",1620],
       ["tests/unit/test_call_limit_null.py::_CAPTURE_LEAF",1,1816,6,"2a1cbbe81eb7017129ecafc7b7e0abd61cb1d9da4fa8e6db39715d24104ab94d","unchanged",3129],
       ["tests/unit/test_call_limit_null.py::_GRANTED_ROLES",1,1839,7,"fe368c85e862223c164131dc7ef70bb5f5d80d7e827a51f66ad0d9e8b039c8b6","unchanged",3129],
@@ -6844,16 +6851,16 @@
       ["tests/unit/test_concept_pool_cold_start.py::PHO",1,58,1,"306ea64bd8895bd743e3cc9a4fcf37148355b3a13e2397d8e23fe06b9017edcc","unchanged",3142],
       ["tests/unit/test_concept_pool_cold_start.py::SWEEP",1,169,20,"5c548050577cb214959c626f5d40f0c28f2aec213938879282cf82ec4803e2e4","unchanged",3138],
       ["tests/unit/test_concept_pool_config.py::INVALID",1,97,17,"74d4cdd3a065c30fd19f01726a2efc4a27356f3a1fb849ea890e6d06b3a122f7","unchanged",1790],
-      ["tests/unit/test_concept_pool_config.py::OVERRIDES",1,80,3,"22218b928fe01153f55fe431addb2f0f22558bd305d7875d03af7d9ed96f76b9","unchanged",1791],
+      ["tests/unit/test_concept_pool_config.py::OVERRIDES",1,80,3,"22218b928fe01153f55fe431addb2f0f22558bd305d7875d03af7d9ed96f76b9","unchanged",1791]
+    ]},
+    {"id": "4C-existing-25", "cluster": "C25", "rows": [
       ["tests/unit/test_concept_pool_scoring.py::SHA",1,46,1,"4a4525d2692e6cc15452d6db6a87130608a877df33f1fdf98de71cd3797d7908","unchanged",1792],
       ["tests/unit/test_concept_pool_service.py::DIGESTS",1,52,2,"6d43366b82afcaae9c2516c96b6712f10dc31a14f93bf54a98107d1bec5172e2","unchanged",1793],
       ["tests/unit/test_concept_pool_service.py::PLAIN_DIGESTS",1,53,1,"71abc2ee68fddad54450a06ab740a9899e9441f60694e97152dee521f28104f0","unchanged",1794],
       ["tests/unit/test_concept_qualification.py::GEMINI_FIELDS",1,820,1,"bff4f7d64af97bf9d6cf04edba0adaa57470ab439b9b5e3d3e2332493d07ee03","unchanged",1698],
       ["tests/unit/test_concept_qualification.py::IDENTITY_CASES",1,840,3,"0e6083ac5461e5201c2440597a43a735b26a36555b84d300243b42e156f8e9c0","unchanged",1699],
       ["tests/unit/test_concept_qualification.py::INFERENCE_FIELDS",1,819,1,"1f1cce7b77218b037f7136476f0a21e0b49de6eab37c5115ad01feb48c36b980","unchanged",1700],
-      ["tests/unit/test_concept_qualification.py::PHRASES",1,80,4,"e1f054d7711349ce4e18df7c7ca38d4abe25c31bf162de34b7a355271692f09d","unchanged",1701]
-    ]},
-    {"id": "4C-existing-25", "cluster": "C25", "rows": [
+      ["tests/unit/test_concept_qualification.py::PHRASES",1,80,4,"e1f054d7711349ce4e18df7c7ca38d4abe25c31bf162de34b7a355271692f09d","unchanged",1701],
       ["tests/unit/test_concept_retrieval_client.py::SHA",1,27,1,"1329207fd5dfbc0f7145caf317c7e9c654d823713625dca4b636c5e40ca847a0","unchanged",1702],
       ["tests/unit/test_concept_retrieval_contracts.py::SHA",1,26,1,"faf7dab73ec4fd00a67119a8f21696563bb23438fa819f739798bd56c630819f","unchanged",1703],
       ["tests/unit/test_concept_retrieval_service.py::SHA",1,57,1,"f46b8a1f4c82563cc32cdfe982e2f9858e05106f55fb2b16e2ae1e90ac8c7c12","unchanged",1704],
@@ -6946,16 +6953,16 @@
       ["tests/unit/test_count_relative.py::ADD_STORED",1,376,13,"6deea5c077e08dd37d2c33815edb4221e6190c24ae5615aaa13fda7efd67202a","unchanged",1885],
       ["tests/unit/test_count_relative.py::CUPS",1,73,1,"5189a196d59caa2755dd60a369d8599de5966b452611143ec0dfeed2b9abd045","unchanged",1886],
       ["tests/unit/test_count_relative.py::ENTITY_SETS",1,255,4,"c536272c4d6248d58a8261824ca96aa6021bae871f77b18adc79396275a71681","unchanged",1887],
-      ["tests/unit/test_count_relative.py::PLANS",1,354,5,"9e0c587a4fe9d66c1de6d3527427c048a7b45c621256d2d295aa6db23e9a65a8","unchanged",1888],
+      ["tests/unit/test_count_relative.py::PLANS",1,354,5,"9e0c587a4fe9d66c1de6d3527427c048a7b45c621256d2d295aa6db23e9a65a8","unchanged",1888]
+    ]},
+    {"id": "4C-existing-26", "cluster": "C25", "rows": [
       ["tests/unit/test_count_relative.py::PLAN_TEXTS",1,329,4,"6fb6491df836e9251a3387e2967efb9802495eed7f4656f3cde42b27d2766a0b","unchanged",1889],
       ["tests/unit/test_count_relative.py::REFUSED",1,80,7,"ab7022964c9a3e96a1f93cce8b71c06ec1341dc5c0e4000845f01e09055765e9","unchanged",1890],
       ["tests/unit/test_count_relative.py::REMOVE",1,74,1,"aaefd1c634058567b381f875bf77e97825ab0b293e4c4fca2d9ba440851c41ff","unchanged",1795],
       ["tests/unit/test_count_relative.py::REMOVED_ONE",1,75,3,"e6e45981760cd1ad87930d1a2352260b41d527ae4b1350b1ea9114fb04511867","unchanged",1796],
       ["tests/unit/test_count_relative.py::REMOVE_WORDS",1,451,3,"d4c47680b588b3f6c621d422387e6cec82c1d53cfe59a0d781b864edac765f15","unchanged",1797],
       ["tests/unit/test_count_relative.py::T2_STORED",1,363,14,"78e7ee3462327325dcacc3168c2a861fa2d767a61dba44c9e7168fc8d190db1d","unchanged",1798],
-      ["tests/unit/test_count_relative.py::TEXTS",1,245,6,"21537a55599ef6f055826ce17f25a52c4da6299f016980e4c8cb929f50702c2f","unchanged",1799]
-    ]},
-    {"id": "4C-existing-26", "cluster": "C25", "rows": [
+      ["tests/unit/test_count_relative.py::TEXTS",1,245,6,"21537a55599ef6f055826ce17f25a52c4da6299f016980e4c8cb929f50702c2f","unchanged",1799],
       ["tests/unit/test_count_relative.py::TWO_REGIONS",1,384,7,"34c4b99ab2f4d88f220a28a65e679cb31d427cddb9ec1ab44778dc47056e2240","unchanged",1800],
       ["tests/unit/test_count_relative.py::_edit",1,347,3,"aaa0a2a53f7cea80a99a0fb707504e0608307d2459b99b67eeadc7c5a0f10c41","unchanged",1801],
       ["tests/unit/test_count_relative.py::_region",1,338,8,"cfea45325ad896d371758ba0dcc1ac761ad9450d4c365aef35a90046a521a973","unchanged",1802],
@@ -7048,16 +7055,16 @@
       ["tests/unit/test_edit_second_reader_712.py::SECOND",1,96,1,"c4053d281b73e5e2ac2f43738fc149801afe6e4065ba51702149358fe59e29b4","unchanged",3129],
       ["tests/unit/test_edit_second_reader_712.py::_STATES",1,650,2,"5e66fc9ea07881ad7713e8c507fb90e715fc85acf17709bb7e61c3617e7aedca","unchanged",3129],
       ["tests/unit/test_edit_second_reader_712.py::_VERDICTS",1,651,3,"d630287145b24f8ecf4297a769035cfe68626db29710f2c995d1732b7cde03e1","unchanged",3129],
-      ["tests/unit/test_edit_window_profiles.py::LOCAL_VERIFIER",1,34,1,"4f978c907595dafc8ba356cca63cb8a07965b90fb1221d5955bb2731812f100e","unchanged",1963],
+      ["tests/unit/test_edit_window_profiles.py::LOCAL_VERIFIER",1,34,1,"4f978c907595dafc8ba356cca63cb8a07965b90fb1221d5955bb2731812f100e","unchanged",1963]
+    ]},
+    {"id": "4C-existing-27", "cluster": "C25", "rows": [
       ["tests/unit/test_editor_placed_coordinator.py::CHAINS",1,229,31,"beb67549114ca70f803a731878cdd671d5eb2182a4a2c4f22ca24816158d0462","unchanged",1964],
       ["tests/unit/test_editor_placed_gate.py::DIGEST",1,57,1,"96330c4979bdc69a7f733bc4b22207177ba9fc4602156cf7a82d7dec81ad35f7","unchanged",1965],
       ["tests/unit/test_editor_placed_gate.py::_STATUS",1,251,3,"f078b99b0b805f958b9be0734fa6e0d1f484f7a76cb649f123106ab5c96727f4","unchanged",1966],
       ["tests/unit/test_editor_prompt_scope.py::LEGACY_HASHES",1,272,2,"c3e2c81c2958ccec17b784ad14c037e1cecc090a9ff15e293835066bc5ca4635","unchanged",3129],
       ["tests/unit/test_editor_prompt_scope.py::LEGACY_RENDERERS",1,262,2,"1bf7828c212153ff1f0040d88c6046334c575fd749c061c4df0eb7edc2cad043","unchanged",3129],
       ["tests/unit/test_editor_route_profiles.py::_EXPECTED_BACKEND",1,78,8,"70d3f193b581a3d05db4365252d76277b139260118184b192ae88a5f9a23ea63","unchanged",1967],
-      ["tests/unit/test_editor_route_profiles.py::_EXPECTED_ORDER",1,46,3,"b19b94ba3cc15b3154867c3347221e02e9473fac9e00a10c3d1a029cda105baf","unchanged",1968]
-    ]},
-    {"id": "4C-existing-27", "cluster": "C25", "rows": [
+      ["tests/unit/test_editor_route_profiles.py::_EXPECTED_ORDER",1,46,3,"b19b94ba3cc15b3154867c3347221e02e9473fac9e00a10c3d1a029cda105baf","unchanged",1968],
       ["tests/unit/test_editor_text_checklist.py::NFC_NAME",1,167,1,"296efd97d65374f0f64d60cd6ca44dbb865f7a92db238f1613c3627362f1db10","unchanged",1427],
       ["tests/unit/test_editor_text_checklist.py::RECOLOUR",1,48,9,"8f8b98173364e1e0270361a6f33fb56c23b2651bca254bf3d85875ce1867a97b","unchanged",1423],
       ["tests/unit/test_editor_text_checklist.py::TEXTS",1,168,6,"e9d3a32882f0ac3ff693c1bceb7b7e4b706919274019baa94dcdea49524f70d9","unchanged",3143],
@@ -7150,16 +7157,16 @@
       ["tests/unit/test_fold_order_check.py::DOG_SPECS",1,183,6,"0d4dea2b41656ff22bba6fdc4700d137e8952b5b30070eec02fd4af1ca4feddc","unchanged",2046],
       ["tests/unit/test_fold_order_check.py::EDIT8_ROWS",1,290,3,"1b71b1ff192db9a4b9fd708824e4222db94644e74867adf4ddb127195ab1c470","unchanged",2047],
       ["tests/unit/test_fold_order_check.py::EDIT_BOTH_DEPICTION",1,289,4,"98300ec8d7f6cf6ad3f0103f62b8bd9389c26c32fbcdcd90681181f6af8b58ba","unchanged",2048],
-      ["tests/unit/test_fold_order_check.py::EDIT_BOTH_ORDER",1,288,6,"30571085e805e586ef74eb7c27f4b5f72bf66624badb00720c4598e5428c45c6","unchanged",2049],
+      ["tests/unit/test_fold_order_check.py::EDIT_BOTH_ORDER",1,288,6,"30571085e805e586ef74eb7c27f4b5f72bf66624badb00720c4598e5428c45c6","unchanged",2049]
+    ]},
+    {"id": "4C-existing-28", "cluster": "C25", "rows": [
       ["tests/unit/test_fold_order_check.py::HAT_SPECS",1,176,9,"973f1ecbfb48c2ae807971d3b9d541b9eca49334c2ed2b5f3765d0bead5379b0","unchanged",2050],
       ["tests/unit/test_fold_order_check.py::NON_ENTITY",1,295,2,"c4d146ceac486e7a72e610b0ae5b382c667ccb680893715ec70caaeab3ff3873","unchanged",2051],
       ["tests/unit/test_fold_order_check.py::ONE",1,583,2,"a0e82e3b9e91dbf3131bca6c145ae4e42ebe077c5e34514e67eb70a012913810","unchanged",2052],
       ["tests/unit/test_fold_order_check.py::ORDER_TEXT",1,968,4,"4e050a6f0274bc45e5d324958d565b0483796dd01452a5306ddc28d4cda9eb4a","unchanged",2053],
       ["tests/unit/test_fold_order_check.py::SHA",1,67,1,"faf7dab73ec4fd00a67119a8f21696563bb23438fa819f739798bd56c630819f","unchanged",2054],
       ["tests/unit/test_fold_order_check.py::STRUCTURAL",1,302,118,"0311bd49c5dadad3804726203922a18a8f73b73bbfa06cae5cfa140b67eed673","unchanged",2055],
-      ["tests/unit/test_fold_risks_fix1.py::CONFIRMED",1,110,3,"a54464cd0e777986857c41d7f476422d537494ca11cc6b2a338b0f10ed05ebfc","unchanged",2056]
-    ]},
-    {"id": "4C-existing-28", "cluster": "C25", "rows": [
+      ["tests/unit/test_fold_risks_fix1.py::CONFIRMED",1,110,3,"a54464cd0e777986857c41d7f476422d537494ca11cc6b2a338b0f10ed05ebfc","unchanged",2056],
       ["tests/unit/test_fold_risks_fix1.py::SRC",1,29,1,"2f1ea760f12f31dc4a52b923ce4f8286dafc0be2dafdf04cceae6904b5cd30f5","unchanged",2057],
       ["tests/unit/test_fold_risks_live_analysis.py::BASE_ARGS",1,125,2,"187bf3d0a347b82329016f8d73c5339cf4de60b080cecf8d93e8c85af43c6bff","unchanged",2058],
       ["tests/unit/test_fold_risks_live_analysis.py::CLAUDE",1,131,1,"d03c190dea69fc1830987576135a89443fff7e037922371a3ae4b4dba8827f83","unchanged",2059],
@@ -7252,16 +7259,16 @@
       ["tests/unit/test_generation_enhancement.py::ADDITIVE_REJECTIONS",1,407,34,"refused: FOX_ITEMS: namespace write (globals()); len: namespace write (globals()) ed41b0f8bd218dec0e0c4fb000dd3e61811650ba001d22232b7122e432374290","refused",1418],
       ["tests/unit/test_generation_enhancement.py::BOTH_ITEMS",1,1150,8,"ed69e4e9a115a81d26255f20398948b011bd490ad6063e90934c301129263895","unchanged",3129],
       ["tests/unit/test_generation_enhancement.py::CLEAN_ITEMS",1,90,6,"0c761f19f3ccc8df2278e6429b8bdc9df8403f55e837fb121bcebe77ff3dc3e3","unchanged",2136],
-      ["tests/unit/test_generation_enhancement.py::COLLAR_ITEMS",1,92,4,"refused: CLEAN_ITEMS: namespace write (globals()) 66507ea54cf976d6f786092b926e97015e5807951b19f8ac2fc3150bdc333d1b","refused",1418],
+      ["tests/unit/test_generation_enhancement.py::COLLAR_ITEMS",1,92,4,"refused: CLEAN_ITEMS: namespace write (globals()) 66507ea54cf976d6f786092b926e97015e5807951b19f8ac2fc3150bdc333d1b","refused",1418]
+    ]},
+    {"id": "4C-existing-29", "cluster": "C25", "rows": [
       ["tests/unit/test_generation_enhancement.py::COUNT_ITEMS",1,485,6,"6d9f688dacbb6b0fe2443b4354c3d1e3860da68fc81d3f76b06d7c9379dae671","unchanged",2137],
       ["tests/unit/test_generation_enhancement.py::COUNT_REJECTIONS",1,487,16,"refused: COUNT_ITEMS: namespace write (globals()) 035da9cd90c9d59c8f0ef5c91221c908087e39f4ee56c226c1b9962378ea0fab","refused",1418],
       ["tests/unit/test_generation_enhancement.py::IDS",1,71,1,"eb9531702218044188a8dc9616c9288a56fc061ee86a67d98c6fb418d1c26f2a","unchanged",2138],
       ["tests/unit/test_generation_enhancement.py::ORIGINAL_SCOPES",1,1341,2,"refused: st: namespace write (globals()) ffb5feb862a424309bb8cb6fa846072f1d7530ded1abbc0c26adef3c282bccb6","refused",1418],
       ["tests/unit/test_generation_enhancement.py::ROOM_ITEMS",1,1142,8,"7baa68330ce711be464783bde2b6d82722b4c4a972e616abc2ba20b14748027e","unchanged",3129],
       ["tests/unit/test_generation_enhancement.py::SCOPE_ACCEPTANCES",1,1225,8,"refused: COUNT_BINDINGS: namespace write (globals()); COUNT_ITEMS: namespace write (globals()); COUNT_ORIGINAL: namespace write (globals()); FOX_BINDINGS: namespace write (globals()); FOX_ITEMS: namespace write (globals()); ORIGINAL: namespace write (globals()); len: namespace write (globals()) c6961f99f7c39b9bb2e1d86b0adac7154db11a7c04a006c31bcaa6632e938351","refused",1418],
-      ["tests/unit/test_generation_enhancement.py::SCOPE_REJECTIONS",1,1157,26,"refused: BOTH: namespace write (globals()); BOTH_ITEMS: namespace write (globals()); COUNT_ITEMS: namespace write (globals()); COUNT_ORIGINAL: namespace write (globals()); FOX_ITEMS: namespace write (globals()); ORIGINAL: namespace write (globals()); ROOM: namespace write (globals()); ROOM_ITEMS: namespace write (globals()); len: namespace write (globals()) 6a07c0e2c7d6cfd3e19f23e0008f84d9e19af2221af0f6e345e14fa611297d3b","refused",1418]
-    ]},
-    {"id": "4C-existing-29", "cluster": "C25", "rows": [
+      ["tests/unit/test_generation_enhancement.py::SCOPE_REJECTIONS",1,1157,26,"refused: BOTH: namespace write (globals()); BOTH_ITEMS: namespace write (globals()); COUNT_ITEMS: namespace write (globals()); COUNT_ORIGINAL: namespace write (globals()); FOX_ITEMS: namespace write (globals()); ORIGINAL: namespace write (globals()); ROOM: namespace write (globals()); ROOM_ITEMS: namespace write (globals()); len: namespace write (globals()) 6a07c0e2c7d6cfd3e19f23e0008f84d9e19af2221af0f6e345e14fa611297d3b","refused",1418],
       ["tests/unit/test_generation_enhancement.py::V03_IDS",1,76,1,"94e21366098cc0e7ef93440f41be6f07ca4134de2b3e266cc15cdfd123e97e31","unchanged",3136],
       ["tests/unit/test_generation_enhancement.py::V04_IDS",1,81,1,"107a3d4af51c44632612ab734ffdad03e9105060e5fe69d7f3aa66c9783f99d3","unchanged",3137],
       ["tests/unit/test_generation_enhancement.py::WORDS",1,606,1,"refused: st: namespace write (globals()) b28b12c4209fd64a7ce0105a6dfb9b1b81a78b872cbe2cca44fff738a99ccd30","refused",1418],
@@ -7354,16 +7361,16 @@
       ["tests/unit/test_generation_retrieval.py::_NOUNS",1,613,10,"c3b0aa5d1c47b918a69e1a28a7abc04a371c04edb67504cf8ea770b89aed62c9","unchanged",2118],
       ["tests/unit/test_generation_retrieval_attacks.py::POINTERS",1,438,11,"4aa2a78a5830e902d12935a2fbc3288c5efad02826d6f77a13b5bc9474953f50","unchanged",2119],
       ["tests/unit/test_generation_retrieval_attacks.py::_WORDS",1,776,8,"b7b33ea0c70065c5e668415775a343e7a0dbba7435acf7c6c42f1761fc6d7ed3","unchanged",2120],
-      ["tests/unit/test_generation_retrieval_attacks.py::_nfd",1,70,1,"a96415e3c9106e274bda550c456be7c98c26db88fc63c1c3f62eb31ffeece98d","unchanged",2121],
+      ["tests/unit/test_generation_retrieval_attacks.py::_nfd",1,70,1,"a96415e3c9106e274bda550c456be7c98c26db88fc63c1c3f62eb31ffeece98d","unchanged",2121]
+    ]},
+    {"id": "4C-existing-30", "cluster": "C25", "rows": [
       ["tests/unit/test_generation_retrieval_config.py::_BACKSLASH_REFUSAL",1,214,2,"157030dd7d86d2468ba5b670a95c0ffeb48aee419ceabe721279b68775849959","unchanged",2122],
       ["tests/unit/test_generation_retrieval_service.py::GENERATION_HEADERS",1,53,2,"9a26a7860818c94e4a467241f2ebe43054861cc61cbdd17d56f599815d3a719c","unchanged",2123],
       ["tests/unit/test_generation_retrieval_service.py::GENERATION_KEY",1,52,1,"7fc37783b231b0bb2440666e5907e946ed5a1486c9ffd75cabcc5e4cc5c6fbe0","unchanged",2124],
       ["tests/unit/test_generation_route_split.py::HEADERS",1,35,1,"16093c620fc5bc5dc1dcaf4c16dcde31cf9d63cbb29997210cd2be0a0508d91a","unchanged",2125],
       ["tests/unit/test_generation_untrusted_keywords.py::FAILING_JUDGES",1,493,1,"58b865361f0dca82130f07f692d54c042bbe2818109d6fbcee1e11f6dbc36b30","unchanged",2126],
       ["tests/unit/test_generation_untrusted_keywords.py::LIST_PROMPTS",1,489,4,"8a04166b39618767ce41c73c6ed1660ec9aaa604539cc00f8184537eab02bd7e","unchanged",2127],
-      ["tests/unit/test_generation_untrusted_keywords.py::SCRIPTED_QUOTES",1,58,21,"59d3625f1ebcf91af87c4fccb8c3fb502fe179a41663e7f0a72a4210fafe72e0","unchanged",2128]
-    ]},
-    {"id": "4C-existing-30", "cluster": "C25", "rows": [
+      ["tests/unit/test_generation_untrusted_keywords.py::SCRIPTED_QUOTES",1,58,21,"59d3625f1ebcf91af87c4fccb8c3fb502fe179a41663e7f0a72a4210fafe72e0","unchanged",2128],
       ["tests/unit/test_generation_untrusted_keywords.py::VERDICTS",1,640,3,"0e938e3c4759be9d037b686c6511059e00650a332c22186bdf0e7527759f64d6","unchanged",2129],
       ["tests/unit/test_generation_untrusted_keywords.py::WORDS",1,606,25,"836bb9750ffc8480547cfceeb409a5057582f53b36b434757d88e3fb346d8729","unchanged",2130],
       ["tests/unit/test_generation_verifier_precall.py::CLAUDE_UNLISTED",1,63,4,"e0ca39fe316ea21c7c8ec55688029f89f0bfd57669a8c26ac9239b092f88a175","unchanged",2131],
@@ -7456,16 +7463,16 @@
       ["tests/unit/test_knowledge_embedding_loopback.py::AMBIGUOUS_HOSTS",1,94,2,"52a420997c70927546735f1e8c191799433751313f3a282e8c440fb7b114224c","unchanged",2205],
       ["tests/unit/test_knowledge_embedding_loopback.py::SIBLING_HOSTS",1,258,1,"fcc3fa2cd119fc51fac09ef1be56c880b49ce151f14a3c16768f32309c9fffaf","unchanged",2206],
       ["tests/unit/test_knowledge_embedding_loopback.py::UNSUPPORTED_IP_LITERAL",1,41,1,"b4b46149d7af4a148358230b8ae00a7e439f0de8286c92706bae72ebb8b8b163","unchanged",1418],
-      ["tests/unit/test_knowledge_index.py::SHA",1,116,1,"faf7dab73ec4fd00a67119a8f21696563bb23438fa819f739798bd56c630819f","unchanged",2207],
+      ["tests/unit/test_knowledge_index.py::SHA",1,116,1,"faf7dab73ec4fd00a67119a8f21696563bb23438fa819f739798bd56c630819f","unchanged",2207]
+    ]},
+    {"id": "4C-existing-31", "cluster": "C25", "rows": [
       ["tests/unit/test_knowledge_index_rebuild.py::ACTIVE",1,27,1,"0d40c35b1a7921141a1156980ea8d777e1214b7f64df72509a80a402e8fb89d4","unchanged",1430],
       ["tests/unit/test_knowledge_index_rebuild.py::BUILD",1,26,1,"5e14e86071b0d651e5b93affe4b068940fcd77d1b3f733e481848039ec32bd8a","unchanged",1431],
       ["tests/unit/test_knowledge_index_rebuild.py::COVERAGE",1,31,3,"9e87a107fc8b82986e928f2e48130843f8341018fe709483f7b1cdd7d21846bc","unchanged",1432],
       ["tests/unit/test_knowledge_index_rebuild.py::READY_ETAG",1,28,1,"af12dfb796fac6bbdb065ccc93493cc993c545fe8f74d2f5fefa67456e2ead38","unchanged",1434],
       ["tests/unit/test_knowledge_infor_import.py::BANH",1,83,1,"dc0d8b30968d9bb89bce4443ecb59ade2fd5e3feee2d170b834c110a1b3ef799","unchanged",2208],
       ["tests/unit/test_knowledge_infor_import.py::FOLDED",1,645,2,"19036085f607d7dc5eea389e69ce5fa5a88caf9e5422a0dbd81047b8d054ee61","unchanged",2209],
-      ["tests/unit/test_knowledge_infor_import.py::HAU",1,84,1,"119a3ffbc1952ad4381983a3dfd47d568c6bc82f128350f977029aa77ac8dff8","unchanged",2210]
-    ]},
-    {"id": "4C-existing-31", "cluster": "C25", "rows": [
+      ["tests/unit/test_knowledge_infor_import.py::HAU",1,84,1,"119a3ffbc1952ad4381983a3dfd47d568c6bc82f128350f977029aa77ac8dff8","unchanged",2210],
       ["tests/unit/test_knowledge_infor_import.py::_TEXT",1,204,7,"ae211f736d4ab772f32b5bdaf052da73a86f7d87604fa7eeab130a5ab5f96cab","unchanged",2211],
       ["tests/unit/test_knowledge_signals.py::AUTH",1,44,2,"9d2937597d9ce7d29774467d592a693a175ff6db11f3117fa5eb1827f72e55e3","unchanged",2212],
       ["tests/unit/test_knowledge_signals.py::DUMMY_KEY",1,43,1,"a94b335decf4604be8168ef3e2d7a853cfe1bf131947fb74163eb2b3aa495d17","unchanged",2213],
@@ -7558,16 +7565,16 @@
       ["tests/unit/test_merged_reference_leak.py::VI",1,111,1,"03afec5b47fec2c6e71888ccb57506cd9da0e2bc61e16a549734e3e88f9536a2","unchanged",2287],
       ["tests/unit/test_merged_reference_leak.py::ZH",1,106,1,"1f6ba61af5e4d9ed3f7bc35d3108867f48e36b26d607d02986defc8d1c9283b6","unchanged",2288],
       ["tests/unit/test_merged_reference_leak.py::_CAFE",1,118,2,"41c546050fa397c15403c2aea148b24a8521a45aaeffb2ec8965d634930b0069","unchanged",2289],
-      ["tests/unit/test_merged_reference_leak.py::_GREEK",1,117,2,"e6703a75a6d865bb3b2f8184c8c6c337fb89862e444baf8b048b9f9d77ac90ac","unchanged",2290],
+      ["tests/unit/test_merged_reference_leak.py::_GREEK",1,117,2,"e6703a75a6d865bb3b2f8184c8c6c337fb89862e444baf8b048b9f9d77ac90ac","unchanged",2290]
+    ]},
+    {"id": "4C-existing-32", "cluster": "C25", "rows": [
       ["tests/unit/test_merged_reference_leak.py::_VI_COPY",1,116,1,"f5183a328e8d99535a332ff2bc4461535cd9248f0593fbb1163c5a5ddb603091","unchanged",2291],
       ["tests/unit/test_merged_vlm_config.py::BASE",1,43,2,"33b4b5f032c632b87bf185082c166bac02aff012e575b9c5deccf568b8e2b9d0","unchanged",2292],
       ["tests/unit/test_merged_vlm_config.py::VLM_JUDGE",1,265,2,"5c7bc8dda834382e1548168a7df9573f28e04581a3b2107ca1e316a8087cd840","unchanged",2293],
       ["tests/unit/test_merged_vlm_contract.py::CONCEPTS",1,49,3,"f69867aad1ffdfa78fadb84418819c47d009f88a46c568ec7b383c9f2e8b3059","unchanged",2294],
       ["tests/unit/test_merged_vlm_contract.py::EDIT_PROMPT",1,48,1,"a143188d6e0f38cf4c287fa44d7ecf7896c0582934e2a9c859618ee0c2e8c161","unchanged",2295],
       ["tests/unit/test_merged_vlm_contract.py::GOLD",1,53,2,"2d664eab11dba046ace772806cd20beaeab56adcd1b1b440b5e07459268ede90","unchanged",2296],
-      ["tests/unit/test_merged_vlm_contract.py::REPLY_KEYS",1,575,4,"6523a7b613c2481235f48df24b616b5707561bc8093e6d904d9bb6b9f9fcc572","unchanged",2297]
-    ]},
-    {"id": "4C-existing-32", "cluster": "C25", "rows": [
+      ["tests/unit/test_merged_vlm_contract.py::REPLY_KEYS",1,575,4,"6523a7b613c2481235f48df24b616b5707561bc8093e6d904d9bb6b9f9fcc572","unchanged",2297],
       ["tests/unit/test_merged_vlm_contract.py::TEXT_ALPHABET",1,935,4,"21876240d093e58501876853e74a4a7e7517d3138040a74d4b180a646cc3f413","unchanged",2298],
       ["tests/unit/test_merged_vlm_contract.py::TRUTH_TABLE",1,454,12,"4865637a08377322f92cf9b84d52e7b57041f4d65106aed824b21e292cfa5a9c","unchanged",2299],
       ["tests/unit/test_merged_vlm_envelope_unicode.py::CAT",1,68,1,"68db0d49f04dcb40ff493cd1250e959d49ecd6993f77e80a08cd9cc5cc175025","unchanged",2300],
@@ -7660,16 +7667,16 @@
       ["tests/unit/test_needs_human_cover.py::VN04_PROMPT",1,150,1,"fb5b041b5ac8a21af7616542e764dda51312c43184cb3df1c70077e5f620a70f","unchanged",3145],
       ["tests/unit/test_needs_human_cover.py::_SEGMENTS",1,226,1,"3fe9b9f1796c7689aeca6e2c8dc9a77e2af30b54f0f140d775aad70cf8a5f924","unchanged",1424],
       ["tests/unit/test_negation_vlm_spike.py::LANGUAGES",1,21,3,"c2724fa246bf7574088ee0515f8081340be7bb86c6049d11add718413f8c2e6a","unchanged",2365],
-      ["tests/unit/test_negative_scope_recovery.py::CASES",1,39,8,"80b92417f742b5fb5c825dbb56051e6de8bcd239926fc6fb8ab2f3e072eda7b5","unchanged",3129],
+      ["tests/unit/test_negative_scope_recovery.py::CASES",1,39,8,"80b92417f742b5fb5c825dbb56051e6de8bcd239926fc6fb8ab2f3e072eda7b5","unchanged",3129]
+    ]},
+    {"id": "4C-existing-33", "cluster": "C25", "rows": [
       ["tests/unit/test_negative_target_count.py::NFD_PROMPT",1,123,1,"aec7ce371a4b3747457f2349b41b65c8844690474d2ad4a5a1ac76c08634d5e6","unchanged",3129],
       ["tests/unit/test_negative_target_count.py::REFUSED_GROUPS",1,49,15,"0fb334ec6121dbb88b5fe924b77f4aa0e53c0f20edd68e2f649ac981bb65d937","unchanged",3129],
       ["tests/unit/test_negative_target_count.py::ZERO_AT_MOST",1,48,1,"230f54c88aeed2b63e53ba9c12f9f3de610c7bbf867cf6efb490597b29678d2e","unchanged",3129],
       ["tests/unit/test_negative_target_count.py::ZERO_TOTAL",1,47,2,"387a504401feaf2197585bc0aebea6f822493200a67813b0d352abff871a279f","unchanged",3129],
       ["tests/unit/test_negative_target_count.py::counts",1,224,11,"6db4d06c22796c0c942c46f9208c8aa40c26d9feba0703c14d7ec49cab4f315b","unchanged",3129],
       ["tests/unit/test_negplan_rc3_rc6.py::NEG01_FIXTURE",1,53,2,"c23c1207fe063eb5da5f715b7c72771492c4ec18d7bcff3bb2fadc8e1ff333b5","unchanged",3129],
-      ["tests/unit/test_negplan_rc3_rc6.py::PLANFAIL_FIXTURE",1,54,2,"4ba959e6d48e90c8a3653420f683a559260ed78ccab480806172a3088e8ca24a","unchanged",3129]
-    ]},
-    {"id": "4C-existing-33", "cluster": "C25", "rows": [
+      ["tests/unit/test_negplan_rc3_rc6.py::PLANFAIL_FIXTURE",1,54,2,"4ba959e6d48e90c8a3653420f683a559260ed78ccab480806172a3088e8ca24a","unchanged",3129],
       ["tests/unit/test_no_hidden_profile_defaults.py::CASES",1,33,5,"101d1a4bd057bc39d48cc5a74ec409701de27de9d0d454e294f41f8e450d7dbf","unchanged",2366],
       ["tests/unit/test_no_lazy_given_test_imports.py::TESTS",1,15,1,"27bb3fed6edbe4509494aa6c4f5b6ab65cc560387e8aaae53361965cf9194130","unchanged",2367],
       ["tests/unit/test_non_runtime_tool_profiles.py::OWN_LOADERS",1,29,1,"21bff25af9449dbd8e6408e510970dda3c7d3aa2eeeef5a5ef82c72d224837ad","unchanged",3129],
@@ -7762,16 +7769,16 @@
       ["tests/unit/test_planner_binding_invariants.py::GREEN_BOWL_ITEMS",1,52,6,"fb0d9c9b154451442561f30aa9fd41ebb4d53b3e179fea395b57729c4a8ab815","unchanged",2535],
       ["tests/unit/test_planner_binding_invariants.py::PROVIDERS",1,140,2,"5e5344d399f8ec9ae28a7a3233e426b7c132c23cb1c11250cce7f29e25444d14","unchanged",2536],
       ["tests/unit/test_planner_binding_invariants.py::VASE_FAN",1,141,4,"5f340aa1c6a5d51c6fe4a632d556eecae84c11f7fe3b87363a6d852767e703cd","unchanged",3129],
-      ["tests/unit/test_planner_binding_live_fix.py::BINDING_SIBLINGS",1,37,6,"e8bd089ebea5a8f3a60b94fa0e24eb4e72ba418bfe5b5b90fc91fac24af6ea03","unchanged",2447],
+      ["tests/unit/test_planner_binding_live_fix.py::BINDING_SIBLINGS",1,37,6,"e8bd089ebea5a8f3a60b94fa0e24eb4e72ba418bfe5b5b90fc91fac24af6ea03","unchanged",2447]
+    ]},
+    {"id": "4C-existing-34", "cluster": "C25", "rows": [
       ["tests/unit/test_planner_binding_repair.py::DEPENDENT",1,51,6,"e0293d7c8ff97209eaa5863ae6dc8f38be40ef01da884a11fd01ca060af4bf39","unchanged",2448],
       ["tests/unit/test_planner_binding_repair.py::KINDS",1,50,8,"7dca3640758c187f9ed0e5d3f769f87423ad2fab8cff0c6b49a0a9eeddacf210","unchanged",2449],
       ["tests/unit/test_planner_chain.py::RETIRED_PLANNER_KEYS",1,51,1,"3e18ebe5b5595a1dba41a19c67af65c6665ef978118f221325d49353c2d9c361","unchanged",3129],
       ["tests/unit/test_planner_chain.py::_PLANNER_ROLES",1,475,2,"2d5a0393c088c52b7e474813ded7fcc542e3bfb838c18c1b5ac9a9a09a247d84","unchanged",3129],
       ["tests/unit/test_planner_contract_v3.py::CHALKBOARD_ITEMS",1,82,17,"a3bc0c377f8747bec509b52d3db499f0f5eb4c4a862d8a969e93e295121bb378","unchanged",2450],
       ["tests/unit/test_planner_contract_v3.py::DROPPED_VASE",1,786,2,"9a037f2e1099f78cccd060509288b7864bc7a9dacce459829bc384fe206506be","unchanged",2451],
-      ["tests/unit/test_planner_contract_v3.py::GLOBAL_VASE",1,770,1,"2413c2e253c5e169b68434c1dcb0b84bdfd2edc66026c0d1eafd0c40408bdbab","unchanged",2452]
-    ]},
-    {"id": "4C-existing-34", "cluster": "C25", "rows": [
+      ["tests/unit/test_planner_contract_v3.py::GLOBAL_VASE",1,770,1,"2413c2e253c5e169b68434c1dcb0b84bdfd2edc66026c0d1eafd0c40408bdbab","unchanged",2452],
       ["tests/unit/test_planner_contract_v3.py::PARTIAL_VASE",1,774,16,"19415357fd024a608169fddd3d5b4e14f1dec4bb42a4941fa16c983324993c3a","unchanged",2453],
       ["tests/unit/test_planner_contract_v3.py::UNICODE_CONTROLS",1,470,26,"f24fc3083ad1fb9c3f15d43233737f9c4ccf72b69981f736d1358dabfaff9675","unchanged",2454],
       ["tests/unit/test_planner_contract_v3.py::VASE_ITEMS",1,69,22,"3aadb9b5f0ac1cd1598262f0d462b4f7f2432b6048b3c0a9c71cdb5c3b67d488","unchanged",2455],
@@ -7864,16 +7871,16 @@
       ["tests/unit/test_r3_a0_scripts.py::_V3_BOXED",1,1780,5,"b5957dd07a07257cb4aa48d6e8fd3a604f62478caa0d6c164b4a266b40787cdc","unchanged",2609],
       ["tests/unit/test_r3_a0_scripts.py::_V3_CANDIDATES",1,1776,9,"2189a39decd30b4243e5938597580d45fccc9da4a0a755dfb2cd40a5ae7ff089","unchanged",2610],
       ["tests/unit/test_r3_a0_scripts.py::_V3_RUNS",1,1834,3,"a0b01081e032cf0eec111a2549b1bc967aff808a9501e5c4c36f42d9d1bbfffe","unchanged",2611],
-      ["tests/unit/test_r3_a0_scripts.py::_V3_V2",1,1762,18,"e2aa68c0d2bb7c69b10afccb943f2578919e41bb53744eb42214ed45675aa991","unchanged",2612],
+      ["tests/unit/test_r3_a0_scripts.py::_V3_V2",1,1762,18,"e2aa68c0d2bb7c69b10afccb943f2578919e41bb53744eb42214ed45675aa991","unchanged",2612]
+    ]},
+    {"id": "4C-existing-35", "cluster": "C25", "rows": [
       ["tests/unit/test_r3_a0_scripts.py::agreement",1,47,1,"390499e6dc0b3ac91adcf66f2a5bcf45c7412d2151b207bcc590154f777804ad","unchanged",2613],
       ["tests/unit/test_r3_a0_scripts.py::common",1,39,2,"890c4a03e93539e32ad58aa997cde144ed3ba5c3a7504855a2a76d0b52c9be77","unchanged",2614],
       ["tests/unit/test_r3_audit_nonhook.py::AGENTS",1,24,1,"0874f4bcc30ac0563ca5fc1478a68349dd20702b1bbeaebbb78481589f471de1","unchanged",2615],
       ["tests/unit/test_r3_audit_nonhook.py::EXAMPLE",1,358,9,"9690481f1eb17d1711c00c7b5f1aa1bdaeca079776b2e0551001e8621a38e585","unchanged",2616],
       ["tests/unit/test_r3_audit_nonhook.py::FOOTER",1,25,1,"4e129dad07a1e8e16f1325d701e4b6f60ed1953e7a01cc4d61937b8781194bc3","unchanged",2617],
       ["tests/unit/test_r3_audit_nonhook.py::LIVE",1,364,13,"0100ff1c163a787f86ea6930828049a107535c7d2aa417932179d78e96bd8d33","unchanged",2618],
-      ["tests/unit/test_r3_audit_nonhook.py::POWERSHELL",1,96,2,"a5c375ca45be65b686de497b05a9635e63d52902ee97c44b2cc1b15284d958eb","unchanged",2619]
-    ]},
-    {"id": "4C-existing-35", "cluster": "C25", "rows": [
+      ["tests/unit/test_r3_audit_nonhook.py::POWERSHELL",1,96,2,"a5c375ca45be65b686de497b05a9635e63d52902ee97c44b2cc1b15284d958eb","unchanged",2619],
       ["tests/unit/test_r3_audit_nonhook.py::WORKFLOW",1,23,1,"5510df9fba87c24bf3e2deef37c24c7ec80f069310e33ea4495da8883bdbab5c","unchanged",2620],
       ["tests/unit/test_r3_batch4_interplay.py::CASES",1,102,1,"e1d9b6b7c4e41dec0768604bef4984abe0a05ab819d6f2eac1c7bde68323eb0b","unchanged",2621],
       ["tests/unit/test_r3_batch4_interplay.py::ORIENTED",1,43,1,"9988f37923b570cd5e2786206e1263ff9536f9979e951792e80048d0b4cc11c9","unchanged",2622],
@@ -7966,16 +7973,16 @@
       ["tests/unit/test_r3_memory_hooks_tools.py::NUDGE",1,23,1,"34809b49e354f97f6b28941f33a930137e03937a155d9331d3f76abf43939030","unchanged",2700],
       ["tests/unit/test_r3_memory_hooks_tools.py::ROWS",1,51,13,"b6f7df6cdc53e4301714283029c10f1f55b0a72f285bd991b87faf55373ec841","unchanged",2701],
       ["tests/unit/test_r3_memory_hooks_tools.py::TOOLS",1,21,1,"82a7a14de70a107efb8fe8928e0aeadecd2f07996178ad9ecd3a6e58b6ef9c18","unchanged",2702],
-      ["tests/unit/test_r3_pm_claude_fresh_resolution.py::R26",1,85,2,"e781c1db48ac087c9c56a17668f9bd3b80643db8b2a545d34086f2727999944f","unchanged",3129],
+      ["tests/unit/test_r3_pm_claude_fresh_resolution.py::R26",1,85,2,"e781c1db48ac087c9c56a17668f9bd3b80643db8b2a545d34086f2727999944f","unchanged",3129]
+    ]},
+    {"id": "4C-existing-36", "cluster": "C25", "rows": [
       ["tests/unit/test_r3_pm_claude_fresh_resolution.py::_CATEGORIES",1,266,1,"6e71f7c408b3e0f47824f6fc5cd358228dacc6aa577604aa4d0a621d7ee1a760","unchanged",3125],
       ["tests/unit/test_r3_pm_claude_fresh_resolution.py::_KINDS",1,265,5,"44eeed41f14579d1c52a616a3e554b656ec01419559eddb8f669e779925df43f","unchanged",3123],
       ["tests/unit/test_r3_pm_claude_reply_resolution.py::_CATEGORIES",1,796,2,"e66cc1b43a37bb51f37f37460e1fe72384291a854baf5cbd747f21be6b31baab","unchanged",3124],
       ["tests/unit/test_r3_pm_pool_resolution.py::BUNDLE_SHA",1,41,1,"aaa3bba2ec1660b389628ee1677d8678885cedff7523b06c88b66f4df1ebbd91","unchanged",1433],
       ["tests/unit/test_r3_pm_pool_resolution.py::_OUTCOMES",1,478,1,"3a1d6ad5df2c52a646def7a0c0a6b66b2a93c251a78da90467c619509ab5ea48","unchanged",3129],
       ["tests/unit/test_r3_pm_resolution.py::BAD_CODES",1,1233,4,"054fd1c0a3aa7dcab7431d86e9a407359f5c276dcf26aa044acac6ffe17f4341","unchanged",3129],
-      ["tests/unit/test_r3_pm_resolution.py::BAD_PATHS",1,1237,1,"15f49fcdbfb0f7091cf46fb2c04ca0ee43c6c02a4c87d219f7dea2b3df228844","unchanged",3129]
-    ]},
-    {"id": "4C-existing-36", "cluster": "C25", "rows": [
+      ["tests/unit/test_r3_pm_resolution.py::BAD_PATHS",1,1237,1,"15f49fcdbfb0f7091cf46fb2c04ca0ee43c6c02a4c87d219f7dea2b3df228844","unchanged",3129],
       ["tests/unit/test_r3_pm_resolution.py::FIX_COMMIT",1,54,1,"4f6e61886c8ef52d9f064c1fc5ce096860d1c82b662666039643aa177d5e4272","unchanged",3129],
       ["tests/unit/test_r3_pm_resolution.py::GIT_ENV",1,1556,2,"e0ef977bb8ad24afc0e794a35237645dbe20b62201293587b5ba650d59421654","unchanged",3129],
       ["tests/unit/test_r3_pm_resolution.py::GOOD",1,61,1,"8732f1519df9a02f0e59b9a650a30f3d1daf9bd1de03238ae1de6ff49dd69d88","unchanged",3129],
@@ -8068,16 +8075,16 @@
       ["tests/unit/test_retrieval_eval_metrics.py::_IDS",1,156,1,"4fb07479401017010f8860f6a6337fc1b5238a0c148857a1a7fe4f12b3c2c8bf","unchanged",2690],
       ["tests/unit/test_retrieval_eval_store.py::BASE_ROWS",1,45,17,"b8f80f7a8a6df0b64f4dcd1c144c08df1c5526b801edf6c4cc05d01456e5457b","unchanged",2798],
       ["tests/unit/test_retrieval_eval_store.py::REAL",1,41,2,"c5d0d3dae0d0c0f53a511c862845000752e3c2d6123916e99b6eab089155ec36","unchanged",2799],
-      ["tests/unit/test_retrieval_eval_window_stage.py::full_windows_strategy",1,170,1,"ca7623109c5b07063f6a51022b95ea2b9409f3504b501830a989d8309eb07226","unchanged",2800],
+      ["tests/unit/test_retrieval_eval_window_stage.py::full_windows_strategy",1,170,1,"ca7623109c5b07063f6a51022b95ea2b9409f3504b501830a989d8309eb07226","unchanged",2800]
+    ]},
+    {"id": "4C-existing-37", "cluster": "C25", "rows": [
       ["tests/unit/test_retrieval_eval_window_stage.py::windows_strategy",1,157,1,"d8d50ae6da28f004ea114960420291cebb9c5a70a75edfb304d530b4d82acc2a","unchanged",2801],
       ["tests/unit/test_reviewed_authorization_bindings.py::_NESTED_BINDINGS",1,209,6,"dcd9e9c2139381e0b0da574884be71629fb6678a7c6791552aa7d06a3330ea75","unchanged",2802],
       ["tests/unit/test_reviewed_authorization_bindings.py::_REFERENCE_FIELDS",1,480,7,"refused: frozenset: namespace write (globals()) 4bd591cfaa803ad4115df8b801a08533fb0aa8568dcf98b2bb5e554a0bbbbc8b","refused",1418],
       ["tests/unit/test_reviewed_authorization_bindings.py::_REGION_SET",1,345,4,"113389c6c35f6cca4cdec29608dc6d153cfe3b547e48213916ad1c7f04cf83b3","unchanged",2803],
       ["tests/unit/test_reviewed_authorization_bindings.py::_REQUEST_FIELDS",1,248,1,"974a14b0ab8b78cfd93fcd59260fcf453c33685ba11e9244045201611e7c594b","unchanged",2804],
       ["tests/unit/test_reviewed_authorizations.py::_INDEX_MUTATIONS",1,836,2,"5babfa4ced721448f3b995124009ea0e92f21a44fd9cade48e2006b4458b0cd3","unchanged",2805],
-      ["tests/unit/test_reviewed_authorizations.py::_PAYLOAD_MUTATIONS",1,850,4,"ba2e50641d0a0038b91be8c662a06fe8f3be88e80020d32bdf100452997bad7c","unchanged",2806]
-    ]},
-    {"id": "4C-existing-37", "cluster": "C25", "rows": [
+      ["tests/unit/test_reviewed_authorizations.py::_PAYLOAD_MUTATIONS",1,850,4,"ba2e50641d0a0038b91be8c662a06fe8f3be88e80020d32bdf100452997bad7c","unchanged",2806],
       ["tests/unit/test_reviewed_fork.py::LINEAGE_DIFFERS",1,1131,1,"38146beab786f95301189c23b427b4ed66292d6d841e3e0e79e7cdc8112313bf","unchanged",2807],
       ["tests/unit/test_reviewed_fork.py::REFERENCES_DIFFER",1,1133,1,"e0933f9085c1295bd4b7e11bf9544e993feddd5844d073e574aaa419ba9d09c3","unchanged",2808],
       ["tests/unit/test_reviewed_fork.py::REQUEST_DIFFERS",1,1132,1,"0f6f088d1cadc479c5d8b49603b066e580482666e4af29466a6ad6029649d803","unchanged",2809],
@@ -8170,16 +8177,16 @@
       ["tests/unit/test_secret_shape_owner.py::HOST_DUMMIES",1,177,12,"0751fae21cd849d5eafd2e045e9d3e473c662e75538f379f07a82933641cbbc2","unchanged",3129],
       ["tests/unit/test_secret_shape_owner.py::NOT_SECRETS",1,57,5,"bca4fbe72b3c32fe2c43ab5324c15cc498b2665bf0951b5c00dc1bdead2622f7","unchanged",3129],
       ["tests/unit/test_secret_shape_owner.py::OLD_SERVICE_CONTRACTS",1,34,1,"dd6ddcf6171ca690d26c31af5a32d843e9245a78c4e98dfe4099101525302613","unchanged",3129],
-      ["tests/unit/test_secret_shape_owner.py::SHAPES",1,41,7,"71405edc18ec8d81704ef234a2482d848345526e74b762d11a31223ef99ed2d2","unchanged",3129],
+      ["tests/unit/test_secret_shape_owner.py::SHAPES",1,41,7,"71405edc18ec8d81704ef234a2482d848345526e74b762d11a31223ef99ed2d2","unchanged",3129]
+    ]},
+    {"id": "4C-existing-38", "cluster": "C25", "rows": [
       ["tests/unit/test_secret_shape_owner.py::SUBSTRING_MATCH",1,71,1,"d2fbaa2bf33819d197d1b0ecc990f62a40a072dac4b3ee8774fd168abfdce082","unchanged",3129],
       ["tests/unit/test_service_admission_accounting.py::BUILDERS",1,79,4,"48f6d0c6578e79db98ce619cf011f70378c22b9c2a2cc2cdeb075e6cf2a4eec2","unchanged",2789],
       ["tests/unit/test_service_admission_accounting.py::LOCKS",1,86,3,"6a0b2aa7c4b53c3c406fffec4a9893cca4d8f7461f8d02628966ff4aeb0fe9b1","unchanged",2790],
       ["tests/unit/test_service_admission_accounting.py::_ACTIONS",1,208,8,"c08518daa60bbb06549385e0e36d3660ec912523f06145a583fc2dd12b924d8e","unchanged",2791],
       ["tests/unit/test_service_bounds_table.py::TIME_NAME",1,60,8,"e78816ab04ca6298540edc9af94d640730b19f0e4c0a77ddedc2d27021484a36","unchanged",1418],
       ["tests/unit/test_service_bounds_table.py::VALIDATED_BY_A_BEFORE_VALIDATOR",1,461,9,"d411e403c0e9ddd44475593a24dcb271105d97baa88700cfc5f180a362a32745","unchanged",2792],
-      ["tests/unit/test_service_cold_start.py::DIGEST",1,34,1,"a30aa477b6d7c98ce58d955cc4aaac542d3ccb24b305a752fd0a8db5a3b41240","unchanged",2793]
-    ]},
-    {"id": "4C-existing-38", "cluster": "C25", "rows": [
+      ["tests/unit/test_service_cold_start.py::DIGEST",1,34,1,"a30aa477b6d7c98ce58d955cc4aaac542d3ccb24b305a752fd0a8db5a3b41240","unchanged",2793],
       ["tests/unit/test_service_cold_start.py::OTHER_DIGEST",1,35,1,"997d973730254231277f11916aa82c3630e8fc10b382aff09d6b76aef9f2ccdd","unchanged",2794],
       ["tests/unit/test_service_cold_start.py::_OPS",1,271,5,"7936572a091b37e3a5df471171e994084c53ffcef70c578c94d9e5190ac342fe","unchanged",2795],
       ["tests/unit/test_service_demand.py::CORRECTION",1,48,1,"4081fffce54dd4d56838ccf099eea41e39e8efe7343f849c23676c377361081f","unchanged",3129],
@@ -8214,14 +8221,15 @@
       ["tests/unit/test_test_ui_app.py::GOOD",1,54,1,"dbe67a81b575c4985cc358f58a587a85cbea37c212bb490c4a8677ded2d287bd","unchanged",2900],
       ["tests/unit/test_test_ui_app.py::LIVE1_ROW",1,64,2,"8992828147073b3a6be0582e808fe80607d803d416330caeb84ae093833299b6","unchanged",3129],
       ["tests/unit/test_test_ui_app.py::SERVE_SCRIPT",1,63,1,"8ce0a696f3eb7aef19868be0e1ddf132cfe80795008be5dacdc76f743d893fd8","unchanged",3129],
-      ["tests/unit/test_test_ui_core.py::RESERVED_NAMES",1,399,6,"5db576b1460f0970242791b0e87770d4ba67ade122eb604736085b9f83deb31f","unchanged",2901],
-      ["tests/unit/test_test_ui_core.py::_ALL_FLOWS",1,902,2,"5a326689c8051db5c51025999002544b6f2c611070592428ed95d058863e3567","unchanged",3129],
-      ["tests/unit/test_test_ui_core.py::_LABELS",1,70,2,"f1a05f2d2d8c8cbfaf90dac3dcd38a7e9260bdc2af619b368a092792efae8662","unchanged",3129],
+      ["tests/unit/test_test_ui_core.py::CALLS",1,328,2,"93230361b61862ea989e864b823d3c85984472fc56fb36be5f0016ae87fe026c","unchanged",3129],
+      ["tests/unit/test_test_ui_core.py::RESERVED_NAMES",1,481,6,"5db576b1460f0970242791b0e87770d4ba67ade122eb604736085b9f83deb31f","unchanged",2901],
+      ["tests/unit/test_test_ui_core.py::_ALL_FLOWS",1,985,2,"5a326689c8051db5c51025999002544b6f2c611070592428ed95d058863e3567","unchanged",3129],
+      ["tests/unit/test_test_ui_core.py::_LABELS",1,71,2,"f1a05f2d2d8c8cbfaf90dac3dcd38a7e9260bdc2af619b368a092792efae8662","unchanged",3129],
       ["tests/unit/test_test_ui_launch.py::EXAMPLE",1,35,2,"826e6d7ee53e2ae5bb3f4649ca742a0cb68f55e5cc8ae2c62d6c807d3a5b048d","unchanged",3129],
       ["tests/unit/test_test_ui_launch.py::PROBE_SCRIPT",1,1011,1,"37f1f65b81f6e75edb7c4ac628a725a28e5c0f03859e2e832b2acdfb5cbe89b9","unchanged",3129],
       ["tests/unit/test_test_ui_launch.py::SCRIPT",1,34,1,"5cbd27551b4295311a52646c9b72b58f3c36134776954b8f5844755ddae1ec11","unchanged",3129],
       ["tests/unit/test_test_ui_launch.py::_PROBE_ARGS",1,1343,1,"81db1881d439645f2861d1f841b816ce475c4e6577c4981d4e37f477c3407bb7","unchanged",3129],
-      ["tests/unit/test_test_ui_serve.py::SCRIPT",1,28,1,"01189f36b6090a4290160f8c017c2d78028f05a6ff594d33718d2238c550dffe","unchanged",2902],
+      ["tests/unit/test_test_ui_serve.py::SCRIPT",1,29,1,"01189f36b6090a4290160f8c017c2d78028f05a6ff594d33718d2238c550dffe","unchanged",2902],
       ["tests/unit/test_text_binding.py::DOOR",1,349,2,"c8952edb7f2fda7e587ad6afeefcd5286befafd7b2d68294ec8fd9d7b355680e","unchanged",2903],
       ["tests/unit/test_text_binding.py::HEAD",1,344,6,"fd30dd3ceb9a48545f68004aa9e3ca2241014f7236c9c8bd2951a3710b14565a","unchanged",2904],
       ["tests/unit/test_text_binding.py::MERGED_PROMPT",1,484,1,"e7920064bb8fbde60e112e002d0609636419fac3459b120c333a40bb2144826c","unchanged",2905],
@@ -8246,6 +8254,11 @@
       ["tests/unit/test_text_verification_config.py::BLOCK_KEYS",1,42,1,"ebbcdb4149ee4c15aacb8ff362bbed800f340bbd267fa11ce427d13b00c977ec","unchanged",2830],
       ["tests/unit/test_tracked_config_sweep.py::COPY_FUNCTIONS",1,33,1,"ae9c5efa8f3508322b51e31a002f740a8ac158934de4979339843b985a941104","unchanged",2831],
       ["tests/unit/test_tracked_config_sweep.py::GLOB_METHODS",1,32,3,"9a32b77a9a541441859f5b442f6a7244e8f64a1c3b0d877f875d603948290e12","unchanged",2832],
+      ["tests/unit/test_ui_edit_route.py::(SOURCE, HAT, BAG)",1,57,1,"38408b16613ceb2c4e78851093d2782920f04e7174a265e7a2313cf8c1582b51","unchanged",3129],
+      ["tests/unit/test_ui_edit_route.py::CHECKS",1,626,2,"b04d92cbb1c42be59ef11b8241fcc45b7045988eaf29222ddf9535b15304de51","unchanged",3129],
+      ["tests/unit/test_ui_edit_route.py::EDIT_CALLS",1,59,4,"5a02a1e8663098ab82ac118085b304e28472660fe5ad75e000bb1136cb0fc809","unchanged",3129],
+      ["tests/unit/test_ui_edit_route.py::FLOWS",1,56,2,"cba7e5f62a758931c0a38f323e3638b0e36c7493814ff4299300f4cb6d267197","unchanged",3129],
+      ["tests/unit/test_ui_edit_route.py::PROMPT",1,55,1,"94e8eab4a0b29d4c38b5188a76f7cddc6d38d52d03e1df46096415d0089a835c","unchanged",3129],
       ["tests/unit/test_ui_named_window_755.py::SERVE",1,41,1,"3a0ffad2ccf8a26150f8ca7737ebdf7683b6080e5e4e6cd1654962ecc39b6680","unchanged",3129],
       ["tests/unit/test_untrusted_ledger_enhancement.py::ACCEPTED",1,532,6,"7a9f0eb21a87e28e43ae6f9d38626cd71cad1c43a9c9dc7bf13bc6cb27c0ff80","unchanged",1416],
       ["tests/unit/test_user_mask_api.py::REFUSALS",1,233,11,"59d52dc04d8142c0157a3877eb7f5e90878df73dbe451e021e79230ae2e8039c","unchanged",2833],
@@ -8266,7 +8279,9 @@
       ["tests/unit/test_vast_flow_profile.py::needs_bash",1,2873,1,"540914a8135959d21efd56dbe262f78aafb49156e0a93ce72c0f02602c712c3f","unchanged",2841],
       ["tests/unit/test_vast_host.py::EMBEDDING_CLIENT_DRIFT",1,1139,3,"658673333fa7ceda5503a72f4429fd33cb6dacbd7980aff90e8924d632ffa8d8","unchanged",2842],
       ["tests/unit/test_vast_host.py::EMBEDDING_SERVICE_DRIFT",1,1118,4,"fa443c83aabb05d3744749a13e1319441e4a600ebdf3b271e0b41bf9d8aa6770","unchanged",2843],
-      ["tests/unit/test_vast_host.py::_Handler.mode",1,2060,1,"f44610155433f05ccadf9ce039b0c9ffbde90f699db9352db38093aef1bee224","unchanged",2844],
+      ["tests/unit/test_vast_host.py::_Handler.mode",1,2060,1,"f44610155433f05ccadf9ce039b0c9ffbde90f699db9352db38093aef1bee224","unchanged",2844]
+    ]},
+    {"id": "4C-existing-39", "cluster": "C25", "rows": [
       ["tests/unit/test_vast_host_remote.py::DUMMY_ANTHROPIC",1,48,1,"5517c861854763e7fe06bbafbc6dc5df65e8186a637463c054238fc1f9dd3a9c","unchanged",2845],
       ["tests/unit/test_vast_host_remote.py::DUMMY_GOOGLE",1,49,2,"12e4a5dade2d2cb059b6189d4453dab52fae7a11fb65f141714c3b8e2a338a1b","unchanged",2846],
       ["tests/unit/test_vast_host_runtime.py::HOST_FIELD_REFUSALS",1,511,17,"3d3f68498fc916edbf15a52b01808a976851d024d2f5db25eb16118a13471c94","unchanged",2847],
@@ -8279,9 +8294,7 @@
       ["tests/unit/test_vast_kit_lifecycle.py::needs_bash",1,50,1,"refused: BASH: namespace write ([__name__] key); pytest: namespace write ([__name__] key) d809ada41315f2b5f45fcb234f8c9fa9544e7f3ef629bfe55763f7d3e10e68b0","refused",1418],
       ["tests/unit/test_vast_kit_lifecycle.py::needs_linux",1,51,3,"refused: pytest: namespace write ([__name__] key); shutil: namespace write ([__name__] key); sys: namespace write ([__name__] key) d5fa7aba6e2f771f22fa61ce69f9f8f0cd631ce0a34bd472a7a79358819ecb22","refused",1418],
       ["tests/unit/test_vast_l40s_flow_selection.py::RENDERERS",1,47,3,"989d1415a8af7c05236b9ac3c6d05382de2bb9afd8cf54cefa99838e52fd446e","unchanged",3129],
-      ["tests/unit/test_vast_remote.py::_Models.mode",1,941,1,"bc942d57ab26703c3abb469c9b650c520b9f71f0bb2fb691a5220d14bafaea9e","unchanged",2854]
-    ]},
-    {"id": "4C-existing-39", "cluster": "C25", "rows": [
+      ["tests/unit/test_vast_remote.py::_Models.mode",1,941,1,"bc942d57ab26703c3abb469c9b650c520b9f71f0bb2fb691a5220d14bafaea9e","unchanged",2854],
       ["tests/unit/test_vast_remote_session.py::DIRECT",1,64,2,"213fdb8be05820e7f70a632932f176afaf711114e83d8f495c9075d11b61d085","unchanged",2855],
       ["tests/unit/test_vast_remote_session.py::FOOTPRINT_MIB",1,68,2,"1491107c47a8666afca2b9a6bc33a91a292f06309bcb4f0d7ae5ce048154aceb","unchanged",2856],
       ["tests/unit/test_vast_remote_session.py::PROXY",1,65,2,"fc353efd8816d5a30c499845d2e20f839c7d22fc3d4b2280de53e4cc6db301d3","unchanged",2857],
@@ -8368,7 +8381,9 @@
       ["tests/unit/test_windows_identity_binding.py::_ALIASED",1,24,4,"4e57573013761e22f9d17b33fa8efa1b8fb16dafd40a0c7698d878577b06a28f","unchanged",2955],
       ["tests/unit/test_windows_identity_binding.py::_CURRENT_USERS",1,31,4,"6ff60514cc137d0908a375042be5ad9c997cf310b0e508ccbeb55899397421bd","unchanged",2956],
       ["tests/unit/test_windows_native_acl.py::_CLASSES",1,513,1,"6a778ace26b3c0718ed6de26522bc97c8fe12a8940304b06a9235adbc153e487","unchanged",2957],
-      ["tests/unit/test_windows_native_acl.py::_CLASSIFIED",1,514,1,"90874531f666203602a410e21cc8c46f9ac99f76b20ffae7c5e32ba9e2fb398f","unchanged",2958],
+      ["tests/unit/test_windows_native_acl.py::_CLASSIFIED",1,514,1,"90874531f666203602a410e21cc8c46f9ac99f76b20ffae7c5e32ba9e2fb398f","unchanged",2958]
+    ]},
+    {"id": "4C-existing-40", "cluster": "C25", "rows": [
       ["tests/unit/test_windows_native_acl.py::_DOTNET_OWNER_SPELLING",1,626,9,"19c242ddc316049645bcf11cbf046e5c0df4f01268a589a09787542534a13cc0","unchanged",2959],
       ["tests/unit/test_windows_native_acl.py::_LEGACY_STATES",1,804,4,"6b8450361795e1af4f2205d383aada5778ed9a60a4b8682d65c0aa8002d2308c","unchanged",2960],
       ["tests/unit/test_windows_native_acl.py::nt_only",1,29,2,"145e940b4f664f5eb22d6e6b62332c4a40fc0823326b72b62e7848e474d2f4c1","unchanged",2961],
@@ -8381,9 +8396,7 @@
       ["tests/unit/test_wp12_service_boundary.py::DUMMY_KEY",1,60,1,"d48fb3ace21607c3588992e6287b81d81239ac6ae61b5f06ca313f97c663e9ef","unchanged",2968],
       ["tests/unit/test_wp12_service_boundary.py::HOST_MEMBERS",1,769,3,"dcfdc5ffd5c3011fb4afb27a8aed7be93557747792feb171473c1dc304d23511","unchanged",2969],
       ["tests/unit/test_wp12_service_boundary.py::WRONG_KEY",1,61,1,"2a01a42d832530b87c6653a02cef7f810770ae2a9250feef2b325f30154f681a","unchanged",2970],
-      ["tests/unit/test_wp12_service_profiles.py::EXAMPLES",1,31,7,"8f403f75b2dd74dff05f3ff5fee490d43abe7df228ff1017ffed72167d7a5f04","unchanged",2971]
-    ]},
-    {"id": "4C-existing-40", "cluster": "C25", "rows": [
+      ["tests/unit/test_wp12_service_profiles.py::EXAMPLES",1,31,7,"8f403f75b2dd74dff05f3ff5fee490d43abe7df228ff1017ffed72167d7a5f04","unchanged",2971],
       ["tests/unit/test_wp12_vlm.py::AUTH",1,319,2,"9d2937597d9ce7d29774467d592a693a175ff6db11f3117fa5eb1827f72e55e3","unchanged",2972],
       ["tests/unit/test_wp12_vlm.py::DUMMY_KEY",1,82,1,"a94b335decf4604be8168ef3e2d7a853cfe1bf131947fb74163eb2b3aa495d17","unchanged",2973],
       ["tests/unit/test_wp12_vlm.py::NOT_AN_IMAGE",1,1017,1,"da89bb2eee26e2be8850edfd9659670b096532b60ab1c3f516887edea0f55ba6","unchanged",2974],
@@ -8470,7 +8483,9 @@
       ["tools/agent-workflow/cli_binary.py::BUILD_KEYS",1,102,2,"b50b72c6fb9066a2fef377d03726586b0f8fedc58cf56ede9b1ae38d544cdb48","unchanged",1013],
       ["tools/agent-workflow/cli_binary.py::BUILD_STATUSES",1,103,2,"9f786f49baf3fbede7a53df0211ada8c7c954829c4ab10e8de63ae60c2bdd776","unchanged",1013],
       ["tools/agent-workflow/cli_binary.py::DEFAULT_HOME",1,65,1,"7f095a9bf5e44116fe943f51fe42c83233b9bda14f8f9b70840d757e0b321de8","unchanged",185],
-      ["tools/agent-workflow/cli_binary.py::INSTALLED_VERSION",1,62,1,"7a97b9548e34dd710be77e3695b88d991329a3d1e74b9011efe1056944df200d","unchanged",186],
+      ["tools/agent-workflow/cli_binary.py::INSTALLED_VERSION",1,62,1,"7a97b9548e34dd710be77e3695b88d991329a3d1e74b9011efe1056944df200d","unchanged",186]
+    ]},
+    {"id": "4C-existing-41", "cluster": "C25", "rows": [
       ["tools/agent-workflow/cli_binary.py::REVIEW_KEYS",1,92,2,"d4752ea1c48ddbbb39fd9715b2bee68306aa9cc1288cf921ce03c65030a791fc","unchanged",1013],
       ["tools/agent-workflow/cli_binary.py::RUNTIME_BLOCKS",1,71,10,"e01a9116332cc7bea368dcb5f64ca56147e1a4f8442d89e9f2bcd29535c81136","unchanged",1013],
       ["tools/agent-workflow/cli_worker.py::(ALIVE, GONE, UNKNOWN, NO_PID)",1,578,4,"4fb2bbf9732553f6533f49223f2997e7cd08a4351ed4fb0bfd96a1943fbd496a","unchanged",187],
@@ -8483,9 +8498,7 @@
       ["tools/agent-workflow/cli_worker.py::LEGACY_SETTINGS",1,130,5,"b2e0f8231ff1768be5697c03649dcd61e47e76287073c7e1b0fc8ab340c6e864","unchanged",1275],
       ["tools/agent-workflow/cli_worker.py::MCP_MODES",1,138,2,"ccb5fce2affff4644d4ba25512492551a701c4bee79f3e41ef2a81fa43733434","unchanged",193],
       ["tools/agent-workflow/cli_worker.py::MINIMAL_MCP_CONFIG",1,140,1,"c04f50e6b3c7f42031f5579677a0f78aec2902cb181a686765a0112fe03e9daa","unchanged",194],
-      ["tools/agent-workflow/cli_worker.py::NATIVE_WINDOWS",1,43,1,"5343ea086d6cc1c14797ae1a3712de21ff70bde8b8b2c102b92473dda2ad5e2d","unchanged",195]
-    ]},
-    {"id": "4C-existing-41", "cluster": "C25", "rows": [
+      ["tools/agent-workflow/cli_worker.py::NATIVE_WINDOWS",1,43,1,"5343ea086d6cc1c14797ae1a3712de21ff70bde8b8b2c102b92473dda2ad5e2d","unchanged",195],
       ["tools/agent-workflow/cli_worker.py::PROFILE_OPTIONAL",1,154,2,"1551945c66149038e99fe703bc2ec0eb69bbdd5376b6dc6493473db2b39efcbc","unchanged",196],
       ["tools/agent-workflow/cli_worker.py::PROFILE_REQUIRED",1,146,1,"c3d8017a3174d31bd5c223ad099a4f11fbedd911d7ff56153c99da9f612f2806","unchanged",197],
       ["tools/agent-workflow/cli_worker.py::RECOVERABLE_RECEIPT_STATES",1,1424,2,"5c49b923fac0473ec3f9bbd26f17ed90e95c941d858a7ac927e496b96a086eac","unchanged",198],
@@ -8572,7 +8585,9 @@
       ["tools/agent-workflow/hooks/guard_config.py::MODES",1,27,3,"c2c14c1c46722b7344d9048d2879ad5895f89d9ace7dc658ed72eefc8a55a248","unchanged",210],
       ["tools/agent-workflow/hooks/guard_config.py::SCHEMA",1,350,26,"9b99157acc3efe8200d51ed7d7fa8fef7b9e3a46b0fda3723fe8b1ee0c8d43d2","unchanged",1112],
       ["tools/agent-workflow/hooks/guard_config.py::WARN_MODES",1,28,2,"745f27ff9d93ffc4b9673794fa8527803969279563bddd13acd64ff245ab9bff","unchanged",211],
-      ["tools/agent-workflow/hooks/nested_agent.py::_GIT_READ",1,110,6,"e6090f0bcade3b2c28f9c30930c85a73228effac49c27cd6b95455df2c27bf59","unchanged",1374],
+      ["tools/agent-workflow/hooks/nested_agent.py::_GIT_READ",1,110,6,"e6090f0bcade3b2c28f9c30930c85a73228effac49c27cd6b95455df2c27bf59","unchanged",1374]
+    ]},
+    {"id": "4C-existing-42", "cluster": "C25", "rows": [
       ["tools/agent-workflow/hooks/nested_agent.py::_LOOKUP_HEADS",1,38,2,"152ea262c2f88ac8e8104b7c2ac7f7fdb0c1e07f6cc50a5742538307a25535f5","unchanged",137],
       ["tools/agent-workflow/hooks/nested_agent.py::_PS_COMPARISON",1,597,12,"67be122cf92b446d3f364927bc5657cd9c670e47f2b48aae63e851cca0ba17e2","unchanged",137],
       ["tools/agent-workflow/hooks/nested_agent.py::_PS_PROVIDER",1,609,2,"42149d7547e5e3a5733f33693ace07367a526796c403d4ba63b2f4141a89e1b4","unchanged",137],
@@ -8585,9 +8600,7 @@
       ["tools/agent-workflow/hooks/process_guard.py::EVALUATORS",1,233,1,"528250707c8f8a8c9ce4d97d9bc14a99166244040959c0b20827d4f2d4a76337","unchanged",1282],
       ["tools/agent-workflow/hooks/process_guard.py::EXE_SUFFIX",1,878,2,"916bf9d6a1fd4f02b462a2db2f40d85c6be3d54b6d5c1c125eb074c98bdfd858","unchanged",215],
       ["tools/agent-workflow/hooks/process_guard.py::INTERPRETER_NAMES",1,235,11,"f804093d11a03508fd2cd5d485ffe90795c2d5c9044774fd0d70d11255b22800","unchanged",1283],
-      ["tools/agent-workflow/hooks/process_guard.py::LOOSE_VERB",1,182,8,"a14eb2b2be8d29c51d9b2d2e8ffa44582d0701233cd3b3549ae264372285de1b","unchanged",1284]
-    ]},
-    {"id": "4C-existing-42", "cluster": "C25", "rows": [
+      ["tools/agent-workflow/hooks/process_guard.py::LOOSE_VERB",1,182,8,"a14eb2b2be8d29c51d9b2d2e8ffa44582d0701233cd3b3549ae264372285de1b","unchanged",1284],
       ["tools/agent-workflow/hooks/process_guard.py::NAME_KILLERS",1,60,3,"450912e2d621a226e86f036357908d97bced77978396869e7440c2ab0e1e4492","unchanged",1285],
       ["tools/agent-workflow/hooks/process_guard.py::NUMERIC_ONLY",1,62,2,"68ed9b09678282aac5406e1500c1b4652cd8f4773b4c5d810ffc4dd139bfebe0","unchanged",1286],
       ["tools/agent-workflow/hooks/process_guard.py::PS_KILL",1,61,1,"57972a3e598b388cfa47267bd92446f71e11204503e5a517e0cb2f05729d4b83","unchanged",1287],
@@ -8674,7 +8687,9 @@
       ["tools/agent-workflow/interactive_worker.py::PLANS",1,1077,3,"2879265506ed433197315be5f202cc1e956c5c36fa5e99431e407f71d95893ee","unchanged",269],
       ["tools/agent-workflow/interactive_worker.py::STATES",1,60,4,"463bd5d5a428faea7efb51c7391544ec6e6997968eb459a1e284ee61e0728093","unchanged",269],
       ["tools/agent-workflow/interactive_worker.py::WAIT_EXIT",1,1534,4,"d364d9eeca4c32b847565ca4e152b479cd6098c03236c98de2538001905a6f2f","unchanged",269],
-      ["tools/agent-workflow/memory_hooks_config.py::MAILBOX_ROOT",1,20,1,"4ab32e1b200e01a7b819c09cf148407195e893adea7894dfb36ba5e4497f33e7","unchanged",18],
+      ["tools/agent-workflow/memory_hooks_config.py::MAILBOX_ROOT",1,20,1,"4ab32e1b200e01a7b819c09cf148407195e893adea7894dfb36ba5e4497f33e7","unchanged",18]
+    ]},
+    {"id": "4C-existing-43", "cluster": "C25", "rows": [
       ["tools/agent-workflow/native_authority.py::NATIVE_WINDOWS",1,26,1,"872ca9e1cd534e5b48bf124c4ea6d574deb253073fa8615fe3cee743304a9d28","unchanged",668],
       ["tools/agent-workflow/native_authority.py::REPLACE_RIGHTS",1,159,1,"24cca0523578ab74beb39d10b01504274d8731bb918301098d6e4de0bd628b2b","unchanged",1317],
       ["tools/agent-workflow/native_authority.py::RIGHTS",1,136,21,"d6f50fcc9957dfedee2dccc4b1a5ae6992b7d02ba3236a2a0d2bf27aa8c4f189","unchanged",669],
@@ -8687,9 +8702,7 @@
       ["tools/agent-workflow/owned_process_tree.py::IoCounters._fields_",1,80,6,"24d10c9bebcc813ddb67e222d16f3b7df1ed70d631670de5d9ca8f91e0f88105","unchanged",676],
       ["tools/agent-workflow/owned_process_tree.py::NATIVE_WINDOWS",1,27,1,"78bfed523a4d4b1d0616fac9160889a2796d217cf63d2c100d365bb625972a10","unchanged",985],
       ["tools/agent-workflow/owned_process_tree.py::ThreadEntry._fields_",1,122,7,"3b125e12ebf5357d5ec6af800e1255c522847bd8008987dcb88f795c0f69301c","unchanged",677],
-      ["tools/agent-workflow/purge_tmp.py::PLACEHOLDER_DIRS",1,41,1,"dd18b09ec9a0e0ab8769e84e38cf41513ebf3d392e77ddaea732db1dc31837ec","unchanged",1318]
-    ]},
-    {"id": "4C-existing-43", "cluster": "C25", "rows": [
+      ["tools/agent-workflow/purge_tmp.py::PLACEHOLDER_DIRS",1,41,1,"dd18b09ec9a0e0ab8769e84e38cf41513ebf3d392e77ddaea732db1dc31837ec","unchanged",1318],
       ["tools/agent-workflow/purge_tmp.py::PROTECTED_NAMES",1,35,2,"57a981bea8dc8f75b90cd0cc9051455e188390671402e7c278f4ba8865222b79","unchanged",1319],
       ["tools/agent-workflow/recall.py::ASSIGNMENT",1,76,2,"be1a5edef30807ee04e73383278f77921e240cc405b3cc2ba626764c736e1f94","unchanged",1320],
       ["tools/agent-workflow/run_approval_gate.py::REMOVED",1,40,1,"24cd44d074154011975a5223c106cffe7652f8a8660e256d88b0ff9a37c19d5f","unchanged",678],
@@ -8776,7 +8789,9 @@
       ["tools/agent-workflow/tests/test_agy_stream_omitted.py::STREAM_7",1,28,1,"574dd5f6657446b09d13633719ddeda4a1c46191eaacacbf3958c48fb2185797","unchanged",3129],
       ["tools/agent-workflow/tests/test_agy_turn_check.py::NOT_FOUND",1,59,3,"cc5c826898e8871429bf590ebb7534bcfd2cbfb17485ff0e8c8753cb5b44655b","unchanged",3129],
       ["tools/agent-workflow/tests/test_agy_turn_check.py::READ",1,57,1,"d5163ad4b32bea97ef35b265868355b6ac75d2672670722f105b6be31e9e48f6","unchanged",3129],
-      ["tools/agent-workflow/tests/test_agy_turn_check.py::SCHEMAS",1,33,17,"d1ac96eafb44979515ee022ff0e5189776a6a4322c516c9b577469213e9da621","unchanged",3129],
+      ["tools/agent-workflow/tests/test_agy_turn_check.py::SCHEMAS",1,33,17,"d1ac96eafb44979515ee022ff0e5189776a6a4322c516c9b577469213e9da621","unchanged",3129]
+    ]},
+    {"id": "4C-existing-44", "cluster": "C25", "rows": [
       ["tools/agent-workflow/tests/test_agy_turn_check.py::TD",1,958,2,"baa6bf285b741fd980d1fab32913a7d68acf3f9026dd14d49f90fa6ea02e16d9","unchanged",3129],
       ["tools/agent-workflow/tests/test_audit_extract.py::RECORDS",1,46,28,"21f20a722465da571999166885588c5de5c2348ab3aee804c92a16bcbfc73404","unchanged",3084],
       ["tools/agent-workflow/tests/test_cli_binary.py::BARE",1,24,1,"43c2a2216f2e5b40227f1fc1eef478b066be4e0a27c717e5c3a4677c45b2ca79","unchanged",3085],
@@ -8789,9 +8804,7 @@
       ["tools/agent-workflow/tests/test_cli_worker.py::WORKER",1,34,9,"1e0dd9d5a9bc695afce17a860c4c3f380eb730d7ba7d08b39f82a32ba942de32","unchanged",3091],
       ["tools/agent-workflow/tests/test_cli_worker_codex.py::FORBIDDEN_INSERTS",1,509,5,"92850bed0cb532d7353d42042959b64cd1b94be14bd35b2dd02323f3370f1528","unchanged",3092],
       ["tools/agent-workflow/tests/test_cli_worker_codex.py::REFUSALS",1,650,80,"a625457c0cb474fe42734d6ab05142e18b233c242c4805c8f2e94fbfb328d47d","unchanged",3129],
-      ["tools/agent-workflow/tests/test_cli_worker_codex.py::ROLE",1,649,1,"62a18d45658c2040d429c4f5b0de8c17a1d6e62fa722a8da38a9375b889557a2","unchanged",3093]
-    ]},
-    {"id": "4C-existing-44", "cluster": "C25", "rows": [
+      ["tools/agent-workflow/tests/test_cli_worker_codex.py::ROLE",1,649,1,"62a18d45658c2040d429c4f5b0de8c17a1d6e62fa722a8da38a9375b889557a2","unchanged",3093],
       ["tools/agent-workflow/tests/test_cli_worker_codex.py::RUNTIME",1,648,1,"831fc7fe635de6f18105faf38eee90f9cd768b80e9cabec4912c1007692d8d01","unchanged",3094],
       ["tools/agent-workflow/tests/test_cli_worker_codex.py::STORED_CODEX_KEYS",1,1990,7,"625833dcbbe3b0b7f10ce05a0db6d7df6fa6d00a8bd5ff58f560fee856848f12","unchanged",3129],
       ["tools/agent-workflow/tests/test_cli_worker_identity.py::CLAUDE_ROW",1,53,12,"d2ccc4fcf2ba77061c76a65a23dd53a64461f39150a5e7a750d123a4d8707484","unchanged",3129],
@@ -8878,7 +8891,9 @@
       ["tools/agent-workflow/tests/test_tool_guard.py::CFG",1,32,2,"100bac73f24a91a5abd7c907d72c8c8554371a1242d04de7067d900ef5fb6751","unchanged",3060],
       ["tools/agent-workflow/tests/test_tool_guard.py::FR1_CASES",1,962,457,"ebe600044f2f974fe0b22c98278b8dd0f630fe40c68b1d0ea4f78bcfee87e5dd","unchanged",3061],
       ["tools/agent-workflow/tests/test_tool_guard.py::FR2_CASES",1,1206,143,"e4b493510f378c98d4f1ca34891de706d5a1ffd2bd02bc177b30c776133aa89a","unchanged",3062],
-      ["tools/agent-workflow/tests/test_tool_guard.py::GIT_PS_WORKER_CASES",1,399,7,"197898a9b98381d55a009f58a0279ece07e9a85b8075813326853794c6559d63","unchanged",3063],
+      ["tools/agent-workflow/tests/test_tool_guard.py::GIT_PS_WORKER_CASES",1,399,7,"197898a9b98381d55a009f58a0279ece07e9a85b8075813326853794c6559d63","unchanged",3063]
+    ]},
+    {"id": "4C-existing-45", "cluster": "C25", "rows": [
       ["tools/agent-workflow/tests/test_tool_guard.py::GIT_WORKER_CASES",1,326,65,"ef751dd4c375c01ea077665cbee8a98b9c1c4c5483887664cb5f536b3a7f60b0","unchanged",3064],
       ["tools/agent-workflow/tests/test_tool_guard.py::INLINE_CASES",1,509,73,"afcf494f21a26127cc74f7519ce5fab2c631d1dc9caf8c01ca8f6924f20f5b0b","unchanged",3065],
       ["tools/agent-workflow/tests/test_tool_guard.py::LAUNCH_OPTIONS",1,1296,1,"f67e62c5cefd930153d6d7015000043e785e47f7d578d978c95ce335111fe782","unchanged",3066],
@@ -8891,9 +8906,7 @@
       ["tools/agent-workflow/tests/test_tool_guard.py::WRITE_CASES",1,156,194,"c3323a422f73baa3aa220030394a5989fd872e1c81ca1221a8b777112ed68c68","unchanged",3108],
       ["tools/agent-workflow/tests/test_tool_guard.py::WRITE_VERBS_ONLY",1,1405,2,"d5819cf2985c947b902183bb7de365b7d0772c0fe64c08757fedb3b23b160837","unchanged",3109],
       ["tools/agent-workflow/tests/test_tool_monitor.py::PS_CASES",1,357,1,"7afabdfb5ad926bba0c6956056cddc5ffdbd2be99d9342a7340e565c7c4d56a8","unchanged",3110],
-      ["tools/agent-workflow/tests/test_tool_monitor.py::STREAK_CASES",1,75,10,"f26f2f05ba7281deda7372d9b31cb45939deec25ec5fa330f3378c24f46cf3e0","unchanged",3111]
-    ]},
-    {"id": "4C-existing-45", "cluster": "C25", "rows": [
+      ["tools/agent-workflow/tests/test_tool_monitor.py::STREAK_CASES",1,75,10,"f26f2f05ba7281deda7372d9b31cb45939deec25ec5fa330f3378c24f46cf3e0","unchanged",3111],
       ["tools/agent-workflow/tests/test_wait_idle.py::BAD_VALUES",1,23,1,"34aec776db6e010001d0b280c5cdaf049d1b654b52eafe0a381357661dc4eebf","unchanged",3129],
       ["tools/agent-workflow/tests/test_worker_progress.py::HEADING",1,16,1,"f46272ed0baa80314d6ca04ab33ee7d5e89a24021245b77e85be9263d9402928","unchanged",3112],
       ["tools/agent-workflow/tests/test_write_guard_nested.py::CASES",1,147,111,"86a81b32d1c67f5e35161e934c54280b35412eb1a9285e4a454a60732b13c42b","unchanged",3113],
@@ -8921,7 +8934,6 @@
       ["scripts/retrieval_eval/window_stage.py::__all__",1,27,7,"57f43b70e3053ff2bad25433ce5b7274fc44d1c1c96c061a5a7c2e64ca4dc696","changed",996]
     ]},
     {"id": "4D-tests-01", "cluster": "C25", "rows": [
-      ["tests/support/config_effect_allowlist.py::EXEMPTIONS",1,1239,9,"092e15e7bdb89fac0736b3cfe21b9ba98d85631a9648778f34fdbdd9a58fa7ba","changed",3129],
       ["tests/unit/test_attestation_listing_resolve.py::SITES",1,126,9,"e48717bb1b7e2eac9291ffb2ecc034e91723c45cd0630e1efd85ff8ce6956582","changed",1536],
       ["tests/unit/test_c4a_profile_caps.py::RULING_CASES",1,491,7,"4db0f1c4d5ff991492d138e181624b07ab03dfc103a4c767c4f8e5cdfc67699f","changed",3129],
       ["tests/unit/test_call_limit_null.py::STACKS",1,1428,8,"17a1431ab1dbd1d19f145aaaf981b698511b5f50bb73ddc1fa47ef3d738f2c70","changed",3129],
