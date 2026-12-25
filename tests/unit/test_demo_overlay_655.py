@@ -50,6 +50,7 @@ from tests.support.profile_identity_history import (
     pre_b1fix_base_profile_bytes,
     pre_b1reader_base_profile_bytes,
     pre_c13le_concept_repair_profile_bytes,
+    pre_coldstart_base_profile_bytes,
     pre_cqual_rate_profile_bytes,
     pre_harness1_base_profile_bytes,
     pre_n5_source_selector_scope_profile_bytes,
@@ -136,7 +137,10 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
     # Decision 1071 added the ``enhancement.untrusted_ledger: skip`` line, the newest change: an
     # older reversal matches the line before it together with the line after it.
     # poolfix added the caller's retry interval line, newer still and independent of the others.
-    committed = pre_1071_base_profile_bytes(pre_poolfix_selection_bytes(path.read_bytes()))
+    # coldstart (decision 1075) added the catalogue wait and the deadlines that hold it: newest.
+    committed = pre_1071_base_profile_bytes(
+        pre_poolfix_selection_bytes(pre_coldstart_base_profile_bytes(path.read_bytes()))
+    )
     data = pre_c13le_concept_repair_profile_bytes(
         pre_retfix_base_profile_bytes(
             pre_aud009_base_profile_bytes(
@@ -548,6 +552,18 @@ def test_the_flow_without_the_reader_overlay_names_the_missing_store_reader(name
 def test_a_flow_value_override_is_carried_through(name: str) -> None:
     overlay = _load(FLOWS[name])
     overlay["merged_vlm"]["mode"] = "off"
+    if name == "r3-gen-8gb-correction":
+        # The separate planner (180 s) replaces the merged call (155 s) inside the planning gate,
+        # which the committed 2595 s holds with nothing to spare.
+        with pytest.raises(ValueError, match="needs at least 2620 seconds"):
+            RuntimeSettings.model_validate(_flow(name, flow_overlay=overlay))
+        merge_overlay(
+            overlay,
+            {
+                "correction": {"service": {"planning_timeout_seconds": 2620.0}},
+                "scaling": {"drain_deadline_seconds": 2620},
+            },
+        )
 
     settings = RuntimeSettings.model_validate(_flow(name, flow_overlay=overlay))
 

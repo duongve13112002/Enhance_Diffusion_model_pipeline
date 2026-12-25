@@ -759,9 +759,9 @@ def test_a_caller_of_another_listener_is_not_compared(
 def test_property_the_order_is_refused_exactly_when_the_caller_does_not_outlast(
     caller: float, server: float
 ) -> None:
-    pool = SimpleNamespace(pool_seconds=server)
+    pool = SimpleNamespace(pool_seconds=server, catalogue_build_seconds=1.0)
     profile: Any = SimpleNamespace(knowledge=SimpleNamespace(concept_pool=pool))
-    selection: Any = SimpleNamespace(pool_timeout_seconds=caller)
+    selection: Any = SimpleNamespace(pool_timeout_seconds=caller, catalogue_wait_seconds=1.0)
 
     def check() -> None:
         RuntimeSettings._require_pool_deadline_order(profile, "generation", selection)

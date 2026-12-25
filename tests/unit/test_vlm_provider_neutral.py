@@ -80,6 +80,7 @@ from tests.support.profile_identity_history import (
     pre_1071_caller_limit_overlay_bytes,
     pre_3644d8c7_bundle_bound_overlay_bytes,
     pre_c13le_concept_repair_overlay_bytes,
+    pre_coldstart_overlay_bytes,
     pre_poolfix_selection_bytes,
     restore_pre_672_candidate_check,
     restore_pre_676_attesters,
@@ -91,6 +92,7 @@ from tests.support.profile_identity_history import (
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_b1fix_capture_leaves,
     restore_pre_c13le_concept_repair,
+    restore_pre_coldstart_deadlines,
     restore_pre_n7gen1_prompt_contract,
     restore_pre_poolfix_retry_leaves,
 )
@@ -507,9 +509,12 @@ def test_a_pinned_overlay_file_is_byte_identical_to_the_one_the_run_used(name: s
             assert hashlib.sha256(data).hexdigest() != PINNED_OVERLAY_SHA256[name]
             # c13le fix 1 (ruling S9) deleted the concept-selection repair pin, two lines.
             # Decision 1071 raised the caller limit 90.0 -> 105.0; poolfix added one line.
+            # coldstart (decision 1075) added the catalogue wait and the deadlines that hold it.
             data = pre_3644d8c7_bundle_bound_overlay_bytes(
                 pre_c13le_concept_repair_overlay_bytes(
-                    pre_1071_caller_limit_overlay_bytes(pre_poolfix_selection_bytes(data))
+                    pre_1071_caller_limit_overlay_bytes(
+                        pre_poolfix_selection_bytes(pre_coldstart_overlay_bytes(data))
+                    )
                 )
             )
         assert hashlib.sha256(data).hexdigest() == PINNED_OVERLAY_SHA256[name]
@@ -1027,6 +1032,8 @@ def historical_composition_payload(key: str, settings: RuntimeSettings) -> dict[
         restore_pre_3644d8c7_bundle_bound(payload)
         # Decision 1071 raised the same overlay's caller limit 90.0 -> 105.0.
         restore_pre_1071_caller_limit(payload)
+    # coldstart (decision 1075) added the catalogue wait and the deadlines that hold it.
+    restore_pre_coldstart_deadlines(payload)
     # poolfix added the caller's retry interval to every route-A block (committed value checked).
     restore_pre_poolfix_retry_leaves(payload)
     # c13le fix 1 (ruling S9) deleted the concept-selection ``repair_attempts`` pin (always 0);

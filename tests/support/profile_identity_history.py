@@ -1513,6 +1513,142 @@ def restore_pre_poolfix_retry_leaves(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+# Decision 1075 (coldstart): a job waits up to 900.0 s for a catalogue that is still being built.
+# The deadlines that hold that wait, and the lifetimes that hold those deadlines, grew by as much.
+COLDSTART_SECONDS = 900
+COLDSTART_BASE_CHANGES = (
+    (b"    job_seconds: 8100\n", b"    job_seconds: 7200\n"),
+    (
+        b"      # How long one job waits for a concept catalogue that is still being built"
+        b" (cold builds took\n"
+        b"      # 100-215 s on the 8 GB laptop). At least concept_pool.catalogue_build_seconds"
+        b" (900.0 in the\n"
+        b"      # 8 GB overlays); stage_seconds and job_seconds include it.\n"
+        b"      catalogue_wait_seconds: 900.0\n"
+        b"      stage_seconds: 1200\n",
+        b"      stage_seconds: 300\n",
+    ),
+    (
+        b"        # The correction catalogue searches 8 keywords (the 900.0 s catalogue wait,"
+        b" 2 pool rounds of\n"
+        b"        # 105.0 s and 3 calls of 50.0 s), more than the generation stage's 4, whose job"
+        b" deadline has\n"
+        b"        # no slack for it.\n"
+        b"        stage_seconds: 1300\n",
+        b"        # The correction catalogue searches 8 keywords (2 pool rounds of 105.0 s plus 3"
+        b" calls of\n"
+        b"        # 50.0 s), more than the generation stage's 4, whose job deadline has no slack"
+        b" for it.\n"
+        b"        stage_seconds: 400\n",
+    ),
+)
+COLDSTART_GENERATION_LIFETIMES = (
+    b"max(generation job 8100 s, correction job 4500 s) + 600 s margin.\n"
+    b"    max_age_seconds: 8700\n"
+    b"    min_rights_validity_seconds: 8700\n",
+    b"max(generation job 7200 s, correction job 4500 s) + 600 s margin.\n"
+    b"    max_age_seconds: 7800\n"
+    b"    min_rights_validity_seconds: 7800\n",
+)
+COLDSTART_CORRECTION_LIFETIMES = (
+    b"generation job 8100 s + correction job 4500 s = 12600 s, plus 600 s.\n"
+    b"    max_age_seconds: 13200\n"
+    b"    min_rights_validity_seconds: 13200\n",
+    b"generation job 7200 s + correction job 4500 s = 11700 s, plus 600 s.\n"
+    b"    max_age_seconds: 12300\n"
+    b"    min_rights_validity_seconds: 12300\n",
+)
+# Its fix round: the edit planning limit holds that stage, and the drain holds the planning limit.
+COLDSTART_CORRECTION_PLANNING = (
+    (
+        b"  # S2: >= correction.service.planning_timeout_seconds (2595), the longest served step"
+        b" timeout.\n"
+        b"  drain_deadline_seconds: 2595\n",
+        b"  # S2: >= correction.service.candidate_timeout_seconds (1400), the longest served step"
+        b" timeout.\n"
+        b"  drain_deadline_seconds: 1400\n",
+    ),
+    (
+        b"    # Holds every step of edit planning with automatic references on (the loader refuses"
+        b" less):\n"
+        b"    # merged VLM 155, the edit flow overlay's model text reader 60, two audit calls 240,"
+        b" one\n"
+        b"    # placement call and its repair 180, the catalogue stage 1300 (its 900 s wait"
+        b" included), the\n"
+        b"    # bundle 180 and four reference audit calls 480. A later placement call that would"
+        b" not fit is\n"
+        b"    # refused as placement_deadline_exceeded (decision 282b).\n"
+        b"    planning_timeout_seconds: 2595.0\n",
+        b"    # Decision 282b: 720 s holds four placement calls of (call + repair) x 90 s;\n"
+        b"    # a later call that would not fit is refused as placement_deadline_exceeded.\n"
+        b"    planning_timeout_seconds: 720.0\n",
+    ),
+)
+COLDSTART_OVERLAY_CHANGES = (
+    (
+        b"# replaces. concept_selection.stage_seconds must cover catalogue_wait_seconds,"
+        b" max_keywords pool\n"
+        b"# requests and max_calls_per_job Claude calls (900 + 4 * 105 + 3 * 60 = 1500 <= 1500) and"
+        b" counts\n"
+        b"# against deadlines.job_seconds with the other stages (300 + 1500 + 300 + 300 + 600"
+        b" + 3600 + 1800 =\n"
+        b"# 8400 <= 8900).\n",
+        b"# replaces. concept_selection.stage_seconds must cover max_keywords pool requests plus\n"
+        b"# max_calls_per_job Claude calls (4 * 105 + 3 * 60 = 600 <= 600) and counts against\n"
+        b"# deadlines.job_seconds with the other stages (300 + 600 + 300 + 300 + 600 + 3600"
+        b" + 1800 = 7500 <=\n"
+        b"# 8000).\n",
+    ),
+    (b"    job_seconds: 8900\n", b"    job_seconds: 8000\n"),
+    (
+        b"      # At least the knowledge service's concept_pool.catalogue_build_seconds (900.0).\n"
+        b"      catalogue_wait_seconds: 900.0\n"
+        b"      stage_seconds: 1500\n",
+        b"      stage_seconds: 600\n",
+    ),
+)
+
+
+def pre_coldstart_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse coldstart's edits of an 8 GB base profile; each block must occur exactly once."""
+    own = (
+        (COLDSTART_CORRECTION_LIFETIMES, *COLDSTART_CORRECTION_PLANNING)
+        if COLDSTART_CORRECTION_LIFETIMES[0] in data
+        else (COLDSTART_GENERATION_LIFETIMES,)
+    )
+    for current, historical in (*COLDSTART_BASE_CHANGES, *own):
+        data = _replace_overlay_bytes(data, current, historical)
+    return data
+
+
+def pre_coldstart_overlay_bytes(data: bytes) -> bytes:
+    """Reverse coldstart's edits of route-a-generation; each block must occur exactly once."""
+    for current, historical in COLDSTART_OVERLAY_CHANGES:
+        data = _replace_overlay_bytes(data, current, historical)
+    return data
+
+
+def restore_pre_coldstart_deadlines(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the catalogue wait of each route-A selection (committed value checked) and take it
+    back out of the stage and job deadlines and of the 8 GB bases' auto-bundle lifetimes."""
+    selections = _route_a_selections(payload)
+    for selection in selections:
+        assert selection.pop("catalogue_wait_seconds") == COLDSTART_SECONDS
+        selection["stage_seconds"] -= COLDSTART_SECONDS
+    if selections:
+        payload["generation_pipeline"]["deadlines"]["job_seconds"] -= COLDSTART_SECONDS
+        bundle = (payload.get("knowledge") or {}).get("auto_bundle") or {}
+        for key in ("max_age_seconds", "min_rights_validity_seconds"):
+            if bundle.get(key) in (8700, 13_200):
+                bundle[key] -= COLDSTART_SECONDS
+        service = (payload.get("correction") or {}).get("service") or {}
+        if service.get("planning_timeout_seconds") == 2595.0:
+            service["planning_timeout_seconds"] = 720.0
+            assert payload["scaling"]["drain_deadline_seconds"] == 2595
+            payload["scaling"]["drain_deadline_seconds"] = 1400
+    return payload
+
+
 # Decision 1071: the route-a-generation overlay's caller limit and the worst-case sum in its header.
 POOL_TIMEOUT_1071_CHANGES = (
     (b"      pool_timeout_seconds: 105.0\n", b"      pool_timeout_seconds: 90.0\n"),

@@ -39,6 +39,9 @@ from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.concept_pool_client import ConceptPoolClientError, KnowledgeConceptPoolClient
 from image_correction.concept_pool_contracts import (
+    CATALOGUE_ACTIVE,
+    CATALOGUE_BUILDING,
+    CATALOGUE_NOT_BUILT,
     CONCEPT_POOL_CONTRACT_VERSION,
     ConceptPoolRequest,
     ConceptPoolResponse,
@@ -128,6 +131,11 @@ if TYPE_CHECKING:
 SESSION_FAILED: Final = "provider_session_failed"
 # Protocol-bound: the one ``concept-pool-v1`` failure that a finished catalogue build repairs.
 CATALOGUE_UNUSABLE: Final = "catalogue_unusable"
+# Protocol-bound: how the burst of requests right after a finished build can fail for one keyword.
+_AFTER_BUILD_BURST: Final = frozenset({"retrieval_busy", "retrieval_timeout"})
+# Protocol-bound: the catalogue states under which a later request can get its pool; every other
+# state is final.
+CATALOGUE_PENDING: Final = frozenset({CATALOGUE_NOT_BUILT, CATALOGUE_BUILDING, CATALOGUE_ACTIVE})
 
 _LEDGER_REFUSALS: Final = {
     PlannerEscalationFailureCode.BUDGET_EXHAUSTED: BUDGET_EXHAUSTED,
@@ -516,11 +524,15 @@ class ConceptSelectionStage:
         """
 
         gate = asyncio.Semaphore(self._settings.pool_concurrency)
+        # One budget for the job: all its keywords wait for the same catalogue build.
+        catalogue_deadline = (
+            asyncio.get_running_loop().time() + self._settings.catalogue_wait_seconds
+        )
 
         async def fetch(keyword: GenerationKeyword, row: KeywordSelectionRecord) -> Any:
             async with gate:
                 try:
-                    return await self._pool(job_id, keyword, row)
+                    return await self._pool(job_id, keyword, row, catalogue_deadline)
                 except Exception:
                     row.outcome = STAGE_ERROR
                     return None
@@ -680,35 +692,62 @@ class ConceptSelectionStage:
             asset_ids=tuple(chosen.asset_ids),
         )
 
-    async def _ask_pool(self, request: ConceptPoolRequest) -> ConceptPoolResponse:
-        """The pool answer of one keyword, asked again while the catalogue is unusable.
+    async def _ask_pool(
+        self, request: ConceptPoolRequest, catalogue_deadline: float
+    ) -> ConceptPoolResponse:
+        """The pool answer of one keyword, asked again while the catalogue is on its way.
 
-        All requests of the keyword share one ``pool_timeout_seconds``. When it ends, the last
-        ``catalogue_unusable`` answer stands: a request the deadline cuts off never replaces it
-        with a timeout of its own.
+        A service that names a pending catalogue state is asked again until ``catalogue_deadline``;
+        no request starts after it, and the one that is running keeps its own
+        ``pool_timeout_seconds``. A state that cannot become usable ends the keyword at once.
+
+        ``catalogue_unusable`` without a state comes from an earlier service, or from a store that
+        could not be read: unless this keyword is already waiting for a build, all its requests
+        then share one ``pool_timeout_seconds``. When that ends, the last answer stands: a request
+        the deadline cuts off never replaces it with a timeout of its own.
+
+        A keyword that waited is also asked again, inside the same budget, after ``retrieval_busy``
+        or a ``retrieval_timeout`` without a state: every waiting request comes back when the build
+        ends, and that burst must not cost it its pool.
         """
 
         interval = self._settings.pool_retry_interval_seconds
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._settings.pool_timeout_seconds
+        waiting = False
         response = await self._pool_client().pool(request)
-        while response.failure == CATALOGUE_UNUSABLE and loop.time() + interval < deadline:
+        while True:
+            if response.catalogue_state in CATALOGUE_PENDING:
+                waiting = True
+            elif response.catalogue_state is not None or not (
+                response.failure == CATALOGUE_UNUSABLE
+                or (waiting and response.failure in _AFTER_BUILD_BURST)
+            ):
+                return response
+            if loop.time() + interval >= (catalogue_deadline if waiting else deadline):
+                return response
             await asyncio.sleep(interval)
+            if waiting:
+                response = await self._pool_client().pool(request)
+                continue
             try:
                 async with asyncio.timeout_at(deadline):
                     response = await self._pool_client().pool(request)
             except TimeoutError:
-                break
-        return response
+                return response
 
     async def _pool(
-        self, job_id: str, keyword: GenerationKeyword, row: KeywordSelectionRecord
+        self,
+        job_id: str,
+        keyword: GenerationKeyword,
+        row: KeywordSelectionRecord,
+        catalogue_deadline: float,
     ) -> ConceptPoolResponse | None:
         try:
             request = ConceptPoolRequest(
                 contract_version=CONCEPT_POOL_CONTRACT_VERSION, job_id=job_id, text=keyword.query
             )
-            response = await self._ask_pool(request)
+            response = await self._ask_pool(request, catalogue_deadline)
         except ConceptPoolClientError as error:
             row.outcome, row.detail = POOL_UNAVAILABLE, error.code
             return None

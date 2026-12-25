@@ -157,6 +157,9 @@ def test_second_reader_values_come_from_the_profile() -> None:
         ("requirement_planner", "language_fields", "reviewed_second_reader", "timeout_seconds"),
         45.0,
     )(data)
+    # A longer reader needs a longer planning gate, and the drain holds the gate.
+    _set(("correction", "service", "planning_timeout_seconds"), 2605.0)(data)
+    _set(("scaling", "drain_deadline_seconds"), 2605)(data)
     loaded = _load(data)
     assert loaded.requirement_planner is not None
     reader = loaded.requirement_planner.language_fields.reviewed_second_reader

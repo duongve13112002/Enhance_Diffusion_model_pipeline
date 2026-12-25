@@ -1934,9 +1934,9 @@ knowledge:
     per_keyword_max_references: 2
     max_keywords: 8
     # Both lifetimes must reach the longest protected job deadline plus deadline_margin_seconds (config
-    # validation refuses less): max(generation job 7200 s, correction job 4500 s) + 600 s margin.
-    max_age_seconds: 7800
-    min_rights_validity_seconds: 7800
+    # validation refuses less): max(generation job 8100 s, correction job 4500 s) + 600 s margin.
+    max_age_seconds: 8700
+    min_rights_validity_seconds: 8700
     deadline_margin_seconds: 600
     principals:
       correction_retrieval:
@@ -1993,7 +1993,7 @@ generation_pipeline:
   # (project-contained; idempotency and byte retention TTLs), concurrent admission, and how each
   # generator family names its reference images.
   deadlines:
-    job_seconds: 7200
+    job_seconds: 8100
     planning_seconds: 300
     retrieval_seconds: 300
     enhancement_seconds: 600
@@ -2348,7 +2348,11 @@ generation_pipeline:
       # service's own retrieval_timeout answer arrives before this client deadline.
       pool_timeout_seconds: 105.0
       pool_retry_interval_seconds: 5.0
-      stage_seconds: 300
+      # How long one job waits for a concept catalogue that is still being built (cold builds took
+      # 100-215 s on the 8 GB laptop). At least concept_pool.catalogue_build_seconds (900.0 in the
+      # 8 GB overlays); stage_seconds and job_seconds include it.
+      catalogue_wait_seconds: 900.0
+      stage_seconds: 1200
       max_pool_response_bytes: 1048576
       order_policy: score_desc
       context_mode: keyword_sentence
@@ -2897,9 +2901,10 @@ correction:
     catalogue:
       selection:
         <<: *laptop_concept_selection
-        # The correction catalogue searches 8 keywords (2 pool rounds of 105.0 s plus 3 calls of
-        # 50.0 s), more than the generation stage's 4, whose job deadline has no slack for it.
-        stage_seconds: 400
+        # The correction catalogue searches 8 keywords (the 900.0 s catalogue wait, 2 pool rounds of
+        # 105.0 s and 3 calls of 50.0 s), more than the generation stage's 4, whose job deadline has
+        # no slack for it.
+        stage_seconds: 1300
       reserve_per_keyword: 1
 
 # Claude production option; enable only with policy.allow_cloud and explicit roles.

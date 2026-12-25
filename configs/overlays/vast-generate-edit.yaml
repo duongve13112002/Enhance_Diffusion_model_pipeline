@@ -2,9 +2,9 @@
 # the correction of the selected candidate inside correction-serve (the driver runs in HTTP mode with
 # the service client). Applied after vast-generation.yaml and vast-edit.yaml. Not a runtime profile.
 # knowledge.auto_bundle lifetimes cover the longest protected deadline of a client, which here is the
-# generation job (generation_pipeline.deadlines.job_seconds 8000) followed by the correction job
+# generation job (generation_pipeline.deadlines.job_seconds 8900) followed by the correction job
 # (job_timeout_seconds 4500), plus knowledge.auto_bundle.deadline_margin_seconds 600:
-# 8000 + 4500 + 600 = 13100 <= 13200 (the loader refuses a shorter lifetime).
+# 8900 + 4500 + 600 = 14000 <= 14100 (the loader refuses a shorter lifetime).
 generation_pipeline:
   correction:
     mode: after_generation
@@ -14,5 +14,5 @@ generation_pipeline:
       enabled: true
 knowledge:
   auto_bundle:
-    max_age_seconds: 13200
-    min_rights_validity_seconds: 13200
+    max_age_seconds: 14100
+    min_rights_validity_seconds: 14100

@@ -67,8 +67,9 @@ def gemini_stack() -> dict[str, Any]:
             "window_key": "475",
             "vlm_stage": None,
             "max_calls_per_job": 3,
-            # 4 pool requests of 105 s plus 4 calls of 60 s: room for the cap-4 and null variants.
-            "stage_seconds": 660,
+            # The 900 s catalogue wait, 4 pool requests of 105 s and 4 calls of 60 s: room for the
+            # cap-4 and null variants.
+            "stage_seconds": 1560,
         }
     )
     return bind_used_roles(raw)
@@ -92,6 +93,9 @@ def test_edit_catalogue_requires_its_own_hosted_stage_grant(stage: str) -> None:
     reader = raw["requirement_planner"]["language_fields"]["reviewed_second_reader"]
     reader["max_calls_per_job"] = 1
     correction["references"]["catalogue"] = {"selection": selection, "reserve_per_keyword": 0}
+    # The planning gate holds the 1560 s catalogue stage and the 780 s of its other steps.
+    correction["service"]["planning_timeout_seconds"] = 2340.0
+    raw["scaling"]["drain_deadline_seconds"] = 2340
     bind_used_roles(raw)
     if stage == "edit_concept_select":
         raw["gemini_vlm"]["stages"].append(stage)

@@ -296,14 +296,14 @@ def test_edit_payload_needs_its_own_pool_and_audit(
         )
     )
     profile = local_settings(
-        stage_seconds=700,
+        stage_seconds=1600,
         max_calls_per_job=1,
         context_mode="none",
     )
     selector, _ = local_stage(
         Lease(client),
         pool=pool,
-        stage_seconds=700,
+        stage_seconds=1600,
         max_calls_per_job=1,
         context_mode="none",
     )

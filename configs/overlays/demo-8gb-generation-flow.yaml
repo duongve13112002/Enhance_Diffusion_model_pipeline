@@ -95,7 +95,7 @@ knowledge:
     # Start-up self-test of the restorer: a deadline in seconds, or null for none.
     restorer_priming_timeout_seconds: null
   auto_bundle:
-    # The base lifetimes (7800 s) already cover the generation job deadline plus margin
+    # The base lifetimes (8700 s) already cover the generation job deadline plus margin
     # (r3-gen-8gb.example.yaml:1844-1848); only the switch and the two service key files are set,
     # as configs/overlays/vast-generation.yaml:92-100.
     enabled: true

@@ -67,8 +67,8 @@ knowledge:
       max_envelope_bytes: 1048576
   auto_bundle:
     enabled: true
-    max_age_seconds: 8700
-    min_rights_validity_seconds: 8700
+    max_age_seconds: 9600
+    min_rights_validity_seconds: 9600
     principals:
       correction_retrieval:
         api_key_file: .secrets/knowledge-correction.api-key

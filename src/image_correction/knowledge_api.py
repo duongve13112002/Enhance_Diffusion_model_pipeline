@@ -1275,12 +1275,17 @@ def create_knowledge_app(
                 },
             )
         coverage = None if catalogue_health is None else await catalogue_health()
+        # A pool port that reports no catalogue state adds nothing here.
+        pool_status = getattr(concept_pool_service, "catalogue_status", None)
+        pool_catalogue = None if pool_status is None else await pool_status()
         return {
             "status": "degraded" if identity["accepted_risk"] is not None else "alive",
             "service": "knowledge-curator",
             "protocol_version": "v1",
             "sqlite": identity,
             **({"catalogue_coverage": coverage.aggregate()} if coverage is not None else {}),
+            # The pool route's own catalogue, in fixed codes; it never makes the process unhealthy.
+            **({"concept_pool_catalogue": pool_catalogue} if pool_catalogue is not None else {}),
         }
 
     @app.get("/runtime-config.json")

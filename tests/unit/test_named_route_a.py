@@ -57,10 +57,12 @@ def _document(decision: str = "901", cap: int = 3) -> dict[str, Any]:
         call_timeout_seconds=1.0,
         pool_timeout_seconds=1.0,
         pool_retry_interval_seconds=0.5,
+        catalogue_wait_seconds=2.0,
         stage_seconds=15,
     )
-    # The caller must outlast this profile's own pool service (KNOWPRIME).
-    raw["knowledge"]["concept_pool"]["pool_seconds"] = 0.5
+    # The caller must outlast this profile's own pool service (KNOWPRIME) and one build of its
+    # catalogue (decision 1075).
+    raw["knowledge"]["concept_pool"].update(pool_seconds=0.5, catalogue_build_seconds=2.0)
     raw["merged_vlm"]["mode"] = "off"
     raw["generation_pipeline"]["retrieval"].update(
         catalogue_required=True, concept_selection=selection

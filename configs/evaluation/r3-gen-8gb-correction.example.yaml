@@ -71,8 +71,8 @@ verification:
 service_profile: null
 scaling:
   max_replicas: 1
-  # S2: >= correction.service.candidate_timeout_seconds (1400), the longest served step timeout.
-  drain_deadline_seconds: 1400
+  # S2: >= correction.service.planning_timeout_seconds (2595), the longest served step timeout.
+  drain_deadline_seconds: 2595
   # S6 (decision 418): a user choice. latency_gated needs min_replicas >= 1; batch may use 0 with an idle period >= 1.
   # min_replicas counts running service processes, never resident model weights (weights still load on demand and unload when idle).
   workload_class: latency_gated
@@ -1943,9 +1943,9 @@ knowledge:
     max_keywords: 8
     # Both lifetimes must reach the longest protected job deadline plus deadline_margin_seconds (config
     # validation refuses less). generation_pipeline.correction runs after_generation on this frozen bundle,
-    # so the protected deadline is generation job 7200 s + correction job 4500 s = 11700 s, plus 600 s.
-    max_age_seconds: 12300
-    min_rights_validity_seconds: 12300
+    # so the protected deadline is generation job 8100 s + correction job 4500 s = 12600 s, plus 600 s.
+    max_age_seconds: 13200
+    min_rights_validity_seconds: 13200
     deadline_margin_seconds: 600
     principals:
       correction_retrieval:
@@ -2002,7 +2002,7 @@ generation_pipeline:
   # (project-contained; idempotency and byte retention TTLs), concurrent admission, and how each
   # generator family names its reference images.
   deadlines:
-    job_seconds: 7200
+    job_seconds: 8100
     planning_seconds: 300
     retrieval_seconds: 300
     enhancement_seconds: 600
@@ -2344,7 +2344,11 @@ generation_pipeline:
       # service's own retrieval_timeout answer arrives before this client deadline.
       pool_timeout_seconds: 105.0
       pool_retry_interval_seconds: 5.0
-      stage_seconds: 300
+      # How long one job waits for a concept catalogue that is still being built (cold builds took
+      # 100-215 s on the 8 GB laptop). At least concept_pool.catalogue_build_seconds (900.0 in the
+      # 8 GB overlays); stage_seconds and job_seconds include it.
+      catalogue_wait_seconds: 900.0
+      stage_seconds: 1200
       max_pool_response_bytes: 1048576
       order_policy: score_desc
       context_mode: keyword_sentence
@@ -2633,9 +2637,12 @@ correction:
     max_concurrent_jobs: 2
     max_queue_jobs: 16
     job_timeout_seconds: 4500.0
-    # Decision 282b: 720 s holds four placement calls of (call + repair) x 90 s;
-    # a later call that would not fit is refused as placement_deadline_exceeded.
-    planning_timeout_seconds: 720.0
+    # Holds every step of edit planning with automatic references on (the loader refuses less):
+    # merged VLM 155, the edit flow overlay's model text reader 60, two audit calls 240, one
+    # placement call and its repair 180, the catalogue stage 1300 (its 900 s wait included), the
+    # bundle 180 and four reference audit calls 480. A later placement call that would not fit is
+    # refused as placement_deadline_exceeded (decision 282b).
+    planning_timeout_seconds: 2595.0
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0
     auto_reference_retention_interval_seconds: null
@@ -2893,9 +2900,10 @@ correction:
     catalogue:
       selection:
         <<: *laptop_concept_selection
-        # The correction catalogue searches 8 keywords (2 pool rounds of 105.0 s plus 3 calls of
-        # 50.0 s), more than the generation stage's 4, whose job deadline has no slack for it.
-        stage_seconds: 400
+        # The correction catalogue searches 8 keywords (the 900.0 s catalogue wait, 2 pool rounds of
+        # 105.0 s and 3 calls of 50.0 s), more than the generation stage's 4, whose job deadline has
+        # no slack for it.
+        stage_seconds: 1300
       reserve_per_keyword: 1
 
 # Claude production option; enable only with policy.allow_cloud and explicit roles.

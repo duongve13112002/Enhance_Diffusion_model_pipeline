@@ -20,6 +20,11 @@ single probe attempt, so a repaired dependency is found without a restart and re
 faster than the delay. An attempt embeds the concepts' vector texts through the knowledge embedding
 runtime (document role, identity-bound per batch) and keeps every finished batch, so no text is
 embedded twice under one embedder identity. The service loads no embedding model and writes no file.
+
+A request that fails because of the catalogue names its state, so a caller can wait for a build that
+is running and stop at once for one that cannot succeed; ``catalogue_status`` reports the same state
+for ``/health``. A build that ends late can leave a request too little of ``pool_seconds``: such a
+request says ``active``, because a new one has its whole deadline again.
 """
 
 from __future__ import annotations
@@ -39,9 +44,16 @@ from image_correction.concept_catalog import CatalogueKey, ConceptCatalogue
 from image_correction.concept_model_pool import ConceptModelPool
 from image_correction.concept_pool_binding import PoolBinding, PoolBindingRegistry
 from image_correction.concept_pool_contracts import (
+    CATALOGUE_ACTIVE,
+    CATALOGUE_BUILDING,
+    CATALOGUE_CLOSED,
+    CATALOGUE_EMPTY,
+    CATALOGUE_FAILED,
+    CATALOGUE_NOT_BUILT,
     RESTORATION_NOT_ELIGIBLE,
     RESTORATION_OFF,
     RESTORATION_RESTORED,
+    CatalogueState,
     ConceptPoolIdentity,
     ConceptPoolRequest,
     ConceptPoolResponse,
@@ -85,6 +97,8 @@ BUILD_FAILURES: Final[Mapping[str, str]] = {
     BUILD_LAPSED: "catalogue_unusable",
     BUILD_FAILED: "catalogue_unusable",
 }
+# Protocol-bound: ``/health`` says this when the store cannot name its current index.
+CATALOGUE_UNKNOWN: Final = "unknown"
 
 
 class PoolEmbedder(Protocol):
@@ -141,11 +155,13 @@ class RestorerPrimingError(RuntimeError):
 
 
 class _StageFailureError(RuntimeError):
-    """A stage of one pool failed; ``code`` is a closed pool failure code."""
+    """A stage of one pool failed; ``code`` is a closed pool failure code and ``state`` the
+    catalogue state when that is why."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, state: CatalogueState | None = None) -> None:
         super().__init__(code)
         self.code = code
+        self.state = state
 
 
 class _BuildFailureError(RuntimeError):
@@ -283,9 +299,13 @@ class ConceptPoolService:
 
     async def pool(self, request: ConceptPoolRequest, principal_id: str) -> ConceptPoolResponse:
         started = self._monotonic()
+        before = self._active
+        held = self._failed
 
-        def failed(code: str) -> ConceptPoolResponse:
-            return failed_pool_response(request, code, seconds=self._monotonic() - started)
+        def failed(code: str, state: CatalogueState | None = None) -> ConceptPoolResponse:
+            return failed_pool_response(
+                request, code, seconds=self._monotonic() - started, catalogue_state=state
+            )
 
         if self._closed:
             return failed("internal_error")
@@ -303,7 +323,7 @@ class ConceptPoolService:
         if self._waiting >= self._settings.max_queue_requests and (
             self._running >= self._settings.max_concurrent_requests
         ):
-            return failed("retrieval_busy")
+            return failed("retrieval_busy", CATALOGUE_BUILDING if self._building() else None)
         # One deadline covers the wait for a slot and the answer, so a request whose caller has
         # already given up never runs late and never holds a slot past ``pool_seconds``.
         progress = _Progress()
@@ -323,10 +343,18 @@ class ConceptPoolService:
                     self._running -= 1
                     self._slots.release()
         except TimeoutError:
-            # A deadline spent waiting for the build is a missing catalogue, not a slow retrieval.
-            return failed(
-                "catalogue_unusable" if progress.awaiting_catalogue else "retrieval_timeout"
+            # A deadline that passes while the build runs is a missing catalogue, not a slow
+            # retrieval, also for a request still queued behind the ones that wait for the build.
+            if self._building():
+                return failed("catalogue_unusable", CATALOGUE_BUILDING)
+            if self._active is not None and self._active is not before:
+                return failed("retrieval_timeout", CATALOGUE_ACTIVE)
+            # A build that failed while this request was queued also left it without a catalogue.
+            # The store may have moved on since, so no state is claimed: the next request reads it.
+            unusable = (
+                progress.awaiting_catalogue or self._active is None or self._failed is not held
             )
+            return failed("catalogue_unusable" if unusable else "retrieval_timeout")
 
     async def _answer(
         self,
@@ -334,7 +362,7 @@ class ConceptPoolService:
         principal_id: str,
         query: str,
         started: float,
-        failed: Callable[[str], ConceptPoolResponse],
+        failed: Callable[[str, CatalogueState | None], ConceptPoolResponse],
         progress: _Progress,
     ) -> ConceptPoolResponse:
         try:
@@ -344,7 +372,7 @@ class ConceptPoolService:
                 progress.awaiting_catalogue = False
                 restoration, restored = await self._restore(query)
             except _StageFailureError as error:
-                return failed(error.code)
+                return failed(error.code, error.state)
             scoring_text = query if restored is None else restored
             try:
                 (vector,) = await self._embedder.embed_queries([scoring_text])
@@ -352,10 +380,11 @@ class ConceptPoolService:
                 raise
             except Exception as error:
                 log_stage_failure("embedder", "embedder_failed", error)
-                return failed("embedder_failed")
+                return failed("embedder_failed", None)
             ranked = await asyncio.to_thread(rank_concepts, vector, active.vectors)
-            if await self._catalogue_key() != active.key or self._rights_lapsed(active):
-                return failed("catalogue_unusable")
+            key = await self._catalogue_key()
+            if key != active.key or self._rights_lapsed(active):
+                return failed("catalogue_unusable", self._state(key))
             chosen = pool_of(ranked, self._settings.k, self._settings.t)
             by_id = active.catalogue.by_id()
             pool = tuple(
@@ -404,11 +433,11 @@ class ConceptPoolService:
                 )
             return response
         except TimeoutError:
-            return failed("retrieval_timeout")
+            return failed("retrieval_timeout", None)
         except asyncio.CancelledError:
             raise
         except Exception:
-            return failed("internal_error")
+            return failed("internal_error", None)
 
     async def _restore(self, query: str) -> tuple[str, str | None]:
         """The restoration outcome name and the restored text (None unless ``restored``)."""
@@ -442,26 +471,66 @@ class ConceptPoolService:
         """
 
         while True:
+            readable = True
             try:
                 key = await self._catalogue_key()
             except Exception:
-                key = None
+                key, readable = None, False
             if self._closed:
                 raise _StageFailureError("internal_error")
             if key is None or key == self._empty_key:
-                raise _StageFailureError("catalogue_unusable")
-            active = self._active
-            if active is not None and active.key == key and not self._rights_lapsed(active):
+                raise _StageFailureError(
+                    "catalogue_unusable", CATALOGUE_EMPTY if readable else None
+                )
+            active = self._usable(key)
+            if active is not None:
                 return active
             failure = self._held_failure(key)
             if failure is not None:
-                raise _StageFailureError(BUILD_FAILURES[failure.code])
+                raise _StageFailureError(BUILD_FAILURES[failure.code], CATALOGUE_FAILED)
             await asyncio.wait({self._kick(key)})
+
+    def _usable(self, key: CatalogueKey) -> _Active | None:
+        active = self._active
+        if active is None or active.key != key or self._rights_lapsed(active):
+            return None
+        return active
+
+    def _building(self) -> bool:
+        return self._build is not None and not self._build.done()
+
+    def _state(self, key: CatalogueKey | None) -> CatalogueState:
+        """The catalogue state for the store's current ``key`` (None: no index)."""
+
+        if self._closed:
+            return CATALOGUE_CLOSED
+        if key is None or key == self._empty_key:
+            return CATALOGUE_EMPTY
+        if self._usable(key) is not None:
+            return CATALOGUE_ACTIVE
+        if self._building():
+            return CATALOGUE_BUILDING
+        if self._failed is not None and self._failed.key == key:
+            return CATALOGUE_FAILED
+        return CATALOGUE_NOT_BUILT
+
+    async def catalogue_status(self) -> dict[str, str | None]:
+        """The catalogue state and the last build failure for ``/health``, in fixed codes only.
+
+        Reading it starts no build.
+        """
+
+        state: str
+        try:
+            state = self._state(await self._catalogue_key())
+        except Exception:
+            state = CATALOGUE_CLOSED if self._closed else CATALOGUE_UNKNOWN
+        return {"state": state, "last_build_failure": self._last_build_failure}
 
     def _held_failure(self, key: CatalogueKey) -> _Failed | None:
         """The failed state of ``key`` while no build runs and none may start yet."""
 
-        if self._build is not None and not self._build.done():
+        if self._building():
             return None
         failure = self._failed
         if failure is None or failure.key != key or self._monotonic() >= failure.until:
@@ -509,7 +578,9 @@ class ConceptPoolService:
                 return
             attempts -= 1
             if not attempts:
-                self._failed = _Failed(latest, failure, self._monotonic() + delay)
+                # Held under the key that was attempted: one the store moved to since then was never
+                # tried and keeps its own full run.
+                self._failed = _Failed(key, failure, self._monotonic() + delay)
                 return
             await self._sleep(delay)
             latest = await self._latest_key(latest)
@@ -533,7 +604,12 @@ class ConceptPoolService:
             async with deadline:
                 await self._embed_catalogue(key)
             return None
-        except Exception as error:
+        except (Exception, asyncio.CancelledError) as error:
+            task = asyncio.current_task()
+            if isinstance(error, asyncio.CancelledError) and task is not None and task.cancelling():
+                raise
+            # Any other cancellation came out of a dependency, so it is a failed attempt: ending
+            # the run on it would let every waiting request start a new one without a delay.
             code, cause = BUILD_FAILED, error.__cause__
             if isinstance(error, _BuildFailureError):
                 code = error.code

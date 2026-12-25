@@ -192,10 +192,11 @@ def test_the_committed_client_example_loads_and_binds_the_listener_of_the_profil
 
 
 def test_the_correction_profile_differs_from_the_generator_only_one_where_it_must() -> None:
-    """Differences: the correction block and the bundle lifetimes (R3-BUNDLE-TTL).
+    """Differences: the correction block, the bundle lifetimes (R3-BUNDLE-TTL), and the planning
+    limit that holds the edit catalogue wait with the drain that holds it (decision 1075).
 
     ``after_generation`` correction runs on the frozen bundle, so its lifetimes cover the
-    generation job (7200 s) plus the correction job (4500 s) plus the 600 s margin; the
+    generation job (8100 s) plus the correction job (4500 s) plus the 600 s margin; the
     generator-only profile covers the longer of the two plus the margin."""
 
     plain = yaml.safe_load((ROOT / "configs/evaluation/r3-gen-8gb.example.yaml").read_text("utf-8"))
@@ -203,10 +204,13 @@ def test_the_correction_profile_differs_from_the_generator_only_one_where_it_mus
         (ROOT / "configs/evaluation/r3-gen-8gb-correction.example.yaml").read_text("utf-8")
     )
     assert on.pop("profile") != plain.pop("profile")
-    for profile, lifetime in ((on, 12_300), (plain, 7_800)):
+    for profile, lifetime in ((on, 13_200), (plain, 8_700)):
         auto_bundle = profile["knowledge"]["auto_bundle"]
         assert auto_bundle.pop("max_age_seconds") == lifetime
         assert auto_bundle.pop("min_rights_validity_seconds") == lifetime
+    for profile, planning, drain in ((on, 2595.0, 2595), (plain, 720.0, 1400)):
+        assert profile["correction"]["service"].pop("planning_timeout_seconds") == planning
+        assert profile["scaling"].pop("drain_deadline_seconds") == drain
     correction = on["generation_pipeline"].pop("correction")
     assert plain["generation_pipeline"].pop("correction")["mode"] == "off"
     assert (correction["mode"], correction["provider_profile_id"]) == (

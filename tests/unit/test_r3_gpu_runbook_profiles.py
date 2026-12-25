@@ -182,4 +182,9 @@ def test_profile_c_is_e_with_generate_then_correct_and_loads(tmp_path: Path, tex
         raw["generation_pipeline"].pop("correction")
         for key in lifetimes:
             raw["knowledge"]["auto_bundle"].pop(key)
+    # Only the edit profile's planning gate holds the catalogue wait (coldstart, decision 1075),
+    # and the drain holds that gate.
+    for raw, planning, drain in ((raw_c, 2595.0, 2595), (raw_e, 720.0, 1400)):
+        assert raw["correction"]["service"].pop("planning_timeout_seconds") == planning
+        assert raw["scaling"].pop("drain_deadline_seconds") == drain
     assert raw_c == raw_e

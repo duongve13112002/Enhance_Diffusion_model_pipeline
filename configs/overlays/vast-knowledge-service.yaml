@@ -56,8 +56,8 @@ knowledge:
       trusted_proxy_addresses: []
   auto_bundle:
     enabled: true
-    max_age_seconds: 13200
-    min_rights_validity_seconds: 13200
+    max_age_seconds: 14100
+    min_rights_validity_seconds: 14100
     principals:
       correction_retrieval:
         api_key_file: .secrets/knowledge-correction.api-key

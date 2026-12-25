@@ -19,6 +19,7 @@ from tests.support.profile_identity_history import (
     restore_pre_3644d8c7_bundle_bound,
     restore_pre_b1fix_capture_leaves,
     restore_pre_c13le_concept_repair,
+    restore_pre_coldstart_deadlines,
     restore_pre_cqual_rate,
     restore_pre_harness1_missed_samples,
     restore_pre_n7gen1_prompt_contract,
@@ -71,6 +72,8 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
     # Not for the profiles group, whose 8 GB bases carried 105.0 before.
     if group != "profiles":
         restore_pre_1071_caller_limit(payload)
+    # coldstart (decision 1075) added the catalogue wait and the deadlines that hold it.
+    restore_pre_coldstart_deadlines(payload)
     # poolfix added the caller's retry interval to every route-A block (committed value checked).
     restore_pre_poolfix_retry_leaves(payload)
     prior, current = PINS[group][name]

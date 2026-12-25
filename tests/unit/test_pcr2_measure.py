@@ -118,7 +118,8 @@ RUN_439_BLOCK = {
     "call_timeout_seconds": 60.0,
     "pool_timeout_seconds": 105.0,  # decision 1071; run 439 itself used 90.0
     "pool_retry_interval_seconds": 5.0,  # poolfix; run 439 asked each pool once
-    "stage_seconds": 600,
+    "catalogue_wait_seconds": 900.0,  # decision 1075; run 439 did not wait for a build
+    "stage_seconds": 1500,  # decision 1075 added the wait; run 439 itself used 600
     "max_pool_response_bytes": 1048576,
     "order_policy": "planner_order",
     "context_mode": "none",

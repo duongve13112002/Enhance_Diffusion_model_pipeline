@@ -9679,7 +9679,11 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     largest pool the stage accepts; ``stage_seconds`` bounds the whole stage per job,
     ``call_timeout_seconds`` one Claude call and ``pool_timeout_seconds`` the pool of one keyword:
     a ``catalogue_unusable`` answer is asked again every ``pool_retry_interval_seconds`` inside it
-    (an interval that leaves no time for a second request is refused).
+    (an interval that leaves no time for a second request is refused). While the service says that
+    its catalogue is still being built, the job asks at the same interval for up to
+    ``catalogue_wait_seconds``, one budget shared by all its keywords and counted in
+    ``stage_seconds``; it must be longer than ``pool_timeout_seconds``, because the service may hold
+    the first request that long before it says so.
 
     Decision 446: the stage fetches every keyword's pool first (``pool_concurrency`` at a time),
     ranks the keywords by ``order_policy`` and spends ``max_calls_per_job`` from the top;
@@ -9717,6 +9721,7 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     call_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     pool_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     pool_retry_interval_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    catalogue_wait_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     # No source ceiling (decision 315): the upper bound is the job deadline, which must hold the
     # sum of every stage deadline (``GenerationPipelineSettings.concept_selection_fits_in_job``).
     stage_seconds: StrictInt = Field(ge=1)
@@ -9750,12 +9755,16 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     def require_stage_capacity(self, max_keywords: int) -> None:
         pool_rounds = -(-max_keywords // self.pool_concurrency)
         calls = max_keywords if self.max_calls_per_job is None else self.max_calls_per_job
+        # No request starts for a waiting keyword after the catalogue wait, so every keyword needs
+        # at most one more pool request then.
         if self.stage_seconds < (
-            pool_rounds * self.pool_timeout_seconds + calls * self.call_timeout_seconds
+            self.catalogue_wait_seconds
+            + pool_rounds * self.pool_timeout_seconds
+            + calls * self.call_timeout_seconds
         ):
             raise ValueError(
-                "concept_selection.stage_seconds cannot hold max_keywords pool "
-                "requests and max_calls_per_job calls"
+                "concept_selection.stage_seconds cannot hold catalogue_wait_seconds, max_keywords "
+                "pool requests and max_calls_per_job calls"
             )
 
     @field_validator("provider_id", mode="before")
@@ -9783,6 +9792,11 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
         if self.pool_retry_interval_seconds >= self.pool_timeout_seconds:
             raise ValueError(
                 "generation concept_selection.pool_retry_interval_seconds must be below "
+                "pool_timeout_seconds"
+            )
+        if self.catalogue_wait_seconds <= self.pool_timeout_seconds:
+            raise ValueError(
+                "generation concept_selection.catalogue_wait_seconds must be greater than "
                 "pool_timeout_seconds"
             )
         if self.provider_id not in PROVIDERS:
@@ -16849,7 +16863,8 @@ class RuntimeSettings(FrozenConfigModel):
 
         A caller that leaves first turns every slow pool into its own ``knowledge_timeout`` and
         never reads the service's answer or named refusal. Only the order is a rule; how far apart
-        the two values are is the profile's choice.
+        the two values are is the profile's choice. In the same way its wait for the catalogue must
+        hold one whole build attempt, or a job sent right after a start can lose its references.
         """
 
         assert self.knowledge is not None
@@ -16859,6 +16874,12 @@ class RuntimeSettings(FrozenConfigModel):
                 f"{flow} concept_selection.pool_timeout_seconds "
                 f"({selection.pool_timeout_seconds}) must be greater than "
                 f"knowledge.concept_pool.pool_seconds ({pool.pool_seconds})"
+            )
+        if pool is not None and selection.catalogue_wait_seconds < pool.catalogue_build_seconds:
+            raise ValueError(
+                f"{flow} concept_selection.catalogue_wait_seconds "
+                f"({selection.catalogue_wait_seconds}) must be at least "
+                f"knowledge.concept_pool.catalogue_build_seconds ({pool.catalogue_build_seconds})"
             )
 
     def _require_reference_catalogue(
@@ -17272,7 +17293,100 @@ class RuntimeSettings(FrozenConfigModel):
             if self._targets_own_knowledge_listener(client.base_url):
                 self._require_reference_catalogue(KNOWLEDGE_SERVICE_PRINCIPAL_IDS[0], selection)
                 self._require_pool_deadline_order("correction", selection)
+            self._require_planning_holds_catalogue(references.catalogue)
         return self
+
+    def _require_planning_holds_catalogue(
+        self, catalogue: CorrectionReferenceCatalogueSettings
+    ) -> None:
+        """The edit planning limit holds the catalogue stage and every other step of the gate.
+
+        The whole gate runs under ``correction.service.planning_timeout_seconds``; when that ends
+        first, the job loses its plan (``planning_outcome_ambiguous``) instead of only its
+        references. ``selection.stage_seconds`` already holds the catalogue wait.
+        """
+
+        assert self.correction is not None
+        stage = float(catalogue.selection.stage_seconds)
+        needed = stage + self._edit_planning_seconds_beside(catalogue)
+        limit = self.correction.service.planning_timeout_seconds
+        if limit < needed:
+            raise ValueError(
+                f"correction.service.planning_timeout_seconds ({limit:g}) must hold "
+                f"correction.references.catalogue.selection.stage_seconds ({stage:g}) and the "
+                f"other steps of edit planning ({needed - stage:g}): needs at least {needed:g} "
+                "seconds, or a job that waits for the concept catalogue loses its whole plan"
+            )
+
+    def _edit_planning_seconds_beside(
+        self, catalogue: CorrectionReferenceCatalogueSettings
+    ) -> float:
+        """The configured time limits of every edit planning step except the catalogue stage.
+
+        Each step counts at its own profile limit; how often it can run follows from the code
+        path. Two things have no profile value and are not counted: automatic placement calls
+        beyond ``max_placements_per_audit`` (the audit admits them against the planning limit) and
+        the number of managed VLM starts.
+        """
+
+        correction, planner = self.correction, self.requirement_planner
+        assert correction is not None and planner is not None
+        references = correction.references
+        assert references is not None and references.knowledge is not None
+        merged = self.merged_vlm
+        seconds = (
+            merged.edit_stage_seconds(planner.cleanup_timeout_seconds)
+            if merged is not None and merged.mode == "on"
+            else planner.request_timeout_seconds
+        )
+        fields = planner.language_fields
+        for reader in (fields.image_reader, fields.model_text_reader):
+            if reader.mode == "judge":
+                seconds += reader.max_total_calls * reader.timeout_seconds
+        second_reader = fields.reviewed_second_reader
+        negation = references.negation_judgement
+        if second_reader.mode == "judge" and (
+            planner.count_verdict.route == "reader" or negation.mode == "second_reader"
+        ):
+            # One call: the reference stage reuses the reading the audit already asked for.
+            seconds += second_reader.timeout_seconds
+        if negation.timeout_seconds is not None:
+            splits = fields.mixed_span_repair_max_calls or 0
+            seconds += (2 if splits else 1) * negation.timeout_seconds
+            seconds += splits * (fields.mixed_span_repair_timeout_seconds or 0.0)
+        # Protocol-bound: the verdict call and the edit call, or the full plan and its one repair.
+        seconds += 2 * self._audit_request_seconds()
+        placement = self.placement_planning
+        if placement is not None and placement.enabled:
+            # The audit's placement, and the reference stage's own when it may add an object.
+            seconds += (2 if references.synthesize_absent_add else 1) * (
+                placement.max_placements_per_audit
+                * (1 + placement.max_schema_repairs)
+                * placement.request_timeout_seconds
+            )
+        seconds += references.knowledge.total_deadline_seconds
+        # Only picked keywords are audited: their primary references in batches, then one batch
+        # round per reserve reference.
+        picks = references.max_keywords
+        if catalogue.selection.max_calls_per_job is not None:
+            picks = min(picks, catalogue.selection.max_calls_per_job)
+        batch = references.max_audit_reference_images
+        audits = -(-picks * references.per_keyword_max_references // batch)
+        audits += catalogue.reserve_per_keyword * -(-picks // batch)
+        judge = self.local_verifier_vision("reference_judge")
+        return seconds + audits * judge.request_timeout_seconds
+
+    def _audit_request_seconds(self) -> float:
+        """The time limit of one edit audit call on the provider that serves the audit."""
+
+        backend = bound_backend(self, "audit")
+        provider = PROVIDER_LOCAL if backend is None else backend.provider
+        if provider == PROVIDER_CLAUDE and self.claude is not None:
+            # The SDK applies the limit to each of its attempts.
+            return self.claude.attempts_per_call * self.claude.request_timeout_seconds
+        if provider == PROVIDER_GEMINI and self.gemini_vlm is not None:
+            return self.gemini_vlm.timeout_seconds
+        return self.local_verifier_vision("audit").request_timeout_seconds
 
     @model_validator(mode="after")
     def validate_auto_bundle_outlives_job_deadlines(self) -> RuntimeSettings:

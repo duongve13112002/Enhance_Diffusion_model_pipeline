@@ -46,17 +46,17 @@
 # the prompt's reply kind, are refused at load.
 #
 # The deadlines and the pool size are unmeasured proposals for the 8 GB host that the GPU round
-# replaces. concept_selection.stage_seconds must cover max_keywords pool requests plus
-# max_calls_per_job Claude calls (4 * 105 + 3 * 60 = 600 <= 600) and counts against
-# deadlines.job_seconds with the other stages (300 + 600 + 300 + 300 + 600 + 3600 + 1800 = 7500 <=
-# 8000).
+# replaces. concept_selection.stage_seconds must cover catalogue_wait_seconds, max_keywords pool
+# requests and max_calls_per_job Claude calls (900 + 4 * 105 + 3 * 60 = 1500 <= 1500) and counts
+# against deadlines.job_seconds with the other stages (300 + 1500 + 300 + 300 + 600 + 3600 + 1800 =
+# 8400 <= 8900).
 claude:
   escalation:
     budget:
       max_calls_per_job: 8
 generation_pipeline:
   deadlines:
-    job_seconds: 8000
+    job_seconds: 8900
   retrieval:
     mode: auto
     # The generation_retrieval principal of the knowledge service (the same key freezes the
@@ -100,7 +100,9 @@ generation_pipeline:
       call_timeout_seconds: 60.0
       pool_timeout_seconds: 105.0
       pool_retry_interval_seconds: 5.0
-      stage_seconds: 600
+      # At least the knowledge service's concept_pool.catalogue_build_seconds (900.0).
+      catalogue_wait_seconds: 900.0
+      stage_seconds: 1500
       max_pool_response_bytes: 1048576
       # Decision 446: today's behaviour of run 439 (planner order, no sentence). The context-aware
       # values are in route-a-generation-context.example.yaml. context_max_characters and

@@ -19,6 +19,7 @@ from tests.support.profile_identity_history import (
     pre_3644d8c7_bundle_bound_overlay_bytes,
     pre_c13le_concept_repair_overlay_bytes,
     pre_candidate_check_profile_payload,
+    pre_coldstart_overlay_bytes,
     pre_poolfix_selection_bytes,
 )
 from tests.support.qualification_migration import without_fixture_plan, without_fixture_plan_bytes
@@ -82,9 +83,12 @@ def test_approved_queue_leaves_alone_change_each_bound_profile_and_composition(t
                 # 3644d8c7 raised the auto-bundle client bound 1 MiB -> 8 MiB, the one changed line.
                 # c13le fix 1 (ruling S9) deleted the concept-selection repair pin, two lines.
                 # Decision 1071 raised the caller limit 90.0 -> 105.0; poolfix added one line.
+                # coldstart (decision 1075) added the catalogue wait and the deadlines that hold it.
                 historical = pre_3644d8c7_bundle_bound_overlay_bytes(
                     pre_c13le_concept_repair_overlay_bytes(
-                        pre_1071_caller_limit_overlay_bytes(pre_poolfix_selection_bytes(historical))
+                        pre_1071_caller_limit_overlay_bytes(
+                            pre_poolfix_selection_bytes(pre_coldstart_overlay_bytes(historical))
+                        )
                     )
                 )
             assert hashlib.sha256(without_fixture_plan_bytes(historical)).hexdigest() == previous, (

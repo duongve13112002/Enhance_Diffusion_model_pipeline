@@ -207,9 +207,16 @@ def test_example_differs_from_dev_only_in_the_documented_fields() -> None:
     )
     expected["generation_pipeline"]["retrieval"]["concept_selection"] = selection
     # retfix: the correction catalogue searches 8 keywords (two pool rounds), so its selection is
-    # the shared block with a longer stage deadline than the generation stage's 300 s.
+    # the shared block with a longer stage deadline than the generation stage's 1200 s.
     expected["correction"]["references"].update(
         per_keyword_max_references=1,
-        catalogue={"selection": {**selection, "stage_seconds": 400}, "reserve_per_keyword": 1},
+        catalogue={"selection": {**selection, "stage_seconds": 1300}, "reserve_per_keyword": 1},
     )
+    # Decision 1075: the catalogue wait is part of the stage and so of the job deadline; the
+    # auto-bundle lifetimes follow that deadline.
+    waited = selection["catalogue_wait_seconds"]
+    assert waited == 900.0
+    expected["generation_pipeline"]["deadlines"]["job_seconds"] += waited
+    for key in ("max_age_seconds", "min_rights_validity_seconds"):
+        expected["knowledge"]["auto_bundle"][key] += waited
     assert example == expected

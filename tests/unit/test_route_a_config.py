@@ -211,6 +211,11 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
         2.5,
         (0.0, -1.0, 105.0, 200.0, float("inf"), float("nan"), "5", None),
     ),
+    # Decision 1075: a wait no longer than one pool request (105.0) never waits for a build.
+    "catalogue_wait_seconds": (
+        300.0,
+        (0.0, -1.0, 105.0, float("inf"), float("nan"), "900", True, None),
+    ),
     # No source ceiling (decision 315): the job deadline is the only upper bound, see
     # ``test_the_stage_deadline_has_no_source_ceiling_only_the_job_deadline``.
     "stage_seconds": (900, (0, -1, 1.5, "600", None, True, float("inf"), float("nan"))),
@@ -292,15 +297,16 @@ def test_a_null_job_cap_is_unlimited_and_the_stage_deadline_holds_one_call_per_k
     # In the runtime profile an unlimited stage cap needs an unlimited job budget (null fits only
     # under null) and a stage deadline for ``max_keywords`` one-call keywords.
     raw = edited("generation_pipeline.retrieval.concept_selection.max_calls_per_job", None)
-    # 4 keywords: 4 pool requests of 105 s plus 4 one-call keywords of 60 s is 660 s.
-    raw = edited("generation_pipeline.retrieval.concept_selection.stage_seconds", 660, raw)
+    # 4 keywords: the 900 s catalogue wait, 4 pool requests of 105 s and 4 one-call keywords of 60 s
+    # are 1560 s.
+    raw = edited("generation_pipeline.retrieval.concept_selection.stage_seconds", 1560, raw)
     with pytest.raises(ValidationError, match="cannot hold the merged call"):
         RuntimeSettings.model_validate(raw)
     raw = edited("claude.escalation.budget.max_calls_per_job", None, raw)
     raw = edited("claude.escalation.budget.max_calls_per_day", None, raw)
     raw = edited("claude.escalation.budget.max_calls_per_key_per_day", None, raw)
     assert RuntimeSettings.model_validate(raw).generation_pipeline is not None
-    short = edited("generation_pipeline.retrieval.concept_selection.stage_seconds", 659, raw)
+    short = edited("generation_pipeline.retrieval.concept_selection.stage_seconds", 1559, raw)
     with pytest.raises(ValidationError, match="stage_seconds"):
         RuntimeSettings.model_validate(short)
 
@@ -432,12 +438,13 @@ def test_the_main_overlay_keeps_run_439s_behaviour() -> None:
 @pytest.mark.parametrize(
     ("concurrency", "stage_seconds", "valid"),
     [
-        pytest.param(1, 600, True, id="sequential-exact"),
-        pytest.param(1, 599, False, id="sequential-short"),
-        pytest.param(2, 390, True, id="two-rounds-of-two"),
-        pytest.param(2, 389, False, id="two-rounds-short"),
-        pytest.param(4, 285, True, id="one-round"),
-        pytest.param(4, 284, False, id="one-round-short"),
+        # Each holds the 900 s catalogue wait once, whatever the number of rounds.
+        pytest.param(1, 1500, True, id="sequential-exact"),
+        pytest.param(1, 1499, False, id="sequential-short"),
+        pytest.param(2, 1290, True, id="two-rounds-of-two"),
+        pytest.param(2, 1289, False, id="two-rounds-short"),
+        pytest.param(4, 1185, True, id="one-round"),
+        pytest.param(4, 1184, False, id="one-round-short"),
     ],
 )
 def test_the_stage_deadline_holds_the_pool_rounds_of_the_profile_concurrency(
@@ -578,7 +585,11 @@ def test_the_job_budget_may_be_exactly_the_calls_the_job_can_make() -> None:
 def test_the_stage_must_hold_its_worst_case_inside_stage_seconds() -> None:
     raw = stack()
     base = block(raw)
-    worst = 4 * base["pool_timeout_seconds"] + 3 * base["call_timeout_seconds"]
+    worst = (
+        base["catalogue_wait_seconds"]
+        + 4 * base["pool_timeout_seconds"]
+        + 3 * base["call_timeout_seconds"]
+    )
     assert base["stage_seconds"] >= worst
 
     # The frozen overlay still spells ``claude-api``; this builds the lower-level settings class

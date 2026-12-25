@@ -10,7 +10,9 @@ auto-bundle request can name exactly this result (``knowledge_auto_bundles`` req
 
 Every model is strict and refuses unknown fields. A failed pool returns no concepts and names its
 closed failure code; an ok pool is internally consistent (ranks, scores, size, digest), so a lying
-or buggy peer cannot make a concept look pooled.
+or buggy peer cannot make a concept look pooled. A pool that failed because no catalogue was usable
+also names the ``catalogue_state``, so the caller knows whether asking again can help. The field is
+left out of every other answer; a caller of an earlier build refuses an answer that carries it.
 """
 
 from __future__ import annotations
@@ -65,6 +67,16 @@ PoolFailure = Literal[
     "retrieval_busy",
     "internal_error",
 ]
+# Protocol-bound states of the service's concept catalogue. ``not_built``: none is usable and no
+# build runs, the next pool request starts one; ``empty``: no index, or an index without concepts;
+# ``failed``: the build attempts are spent; ``closed``: the service is stopping.
+CATALOGUE_NOT_BUILT: Final = "not_built"
+CATALOGUE_BUILDING: Final = "building"
+CATALOGUE_ACTIVE: Final = "active"
+CATALOGUE_EMPTY: Final = "empty"
+CATALOGUE_FAILED: Final = "failed"
+CATALOGUE_CLOSED: Final = "closed"
+CatalogueState = Literal["not_built", "building", "active", "empty", "failed", "closed"]
 
 
 class ConceptPoolRequest(WireModel):
@@ -147,6 +159,10 @@ class ConceptPoolResponse(WireModel):
     pool: Annotated[tuple[PoolConceptWire, ...], Field(max_length=MAX_WIRE_POOL_CONCEPTS)]
     pool_sha256: Annotated[StrictStr, Field(pattern=_SHA256)] | None
     seconds: StrictFloat
+    # Only on a failed pool, and only when the catalogue is why it failed.
+    catalogue_state: CatalogueState | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def check_response(self) -> Self:
@@ -158,6 +174,8 @@ class ConceptPoolResponse(WireModel):
             if self.pool or self.pool_sha256 is not None or self.restored_text is not None:
                 raise ValueError("a failed pool returns no concepts and no digest")
             return self
+        if self.catalogue_state is not None:
+            raise ValueError("only a failed pool names a catalogue state")
         if (
             self.identity is None
             or self.settings is None
@@ -195,9 +213,13 @@ def pool_sha256(response: ConceptPoolResponse) -> str:
 
 
 def failed_pool_response(
-    request: ConceptPoolRequest, failure: str, *, seconds: float
+    request: ConceptPoolRequest,
+    failure: str,
+    *,
+    seconds: float,
+    catalogue_state: CatalogueState | None = None,
 ) -> ConceptPoolResponse:
-    """The closed answer of a pool that produced nothing."""
+    """The closed answer of a pool that produced nothing; ``catalogue_state`` when that is why."""
 
     if failure not in POOL_FAILURES:
         raise ValueError("failure is outside the closed vocabulary")
@@ -216,6 +238,7 @@ def failed_pool_response(
             "pool": (),
             "pool_sha256": None,
             "seconds": seconds,
+            "catalogue_state": catalogue_state,
         }
     )
 
@@ -275,12 +298,19 @@ def _digest(body: object) -> str:
 
 
 __all__ = [
+    "CATALOGUE_ACTIVE",
+    "CATALOGUE_BUILDING",
+    "CATALOGUE_CLOSED",
+    "CATALOGUE_EMPTY",
+    "CATALOGUE_FAILED",
+    "CATALOGUE_NOT_BUILT",
     "CONCEPT_POOL_CONTRACT_VERSION",
     "MAX_WIRE_POOL_CONCEPTS",
     "POOL_FAILURES",
     "RESTORATION_NOT_ELIGIBLE",
     "RESTORATION_OFF",
     "RESTORATION_RESTORED",
+    "CatalogueState",
     "ConceptPoolIdentity",
     "ConceptPoolRequest",
     "ConceptPoolResponse",
