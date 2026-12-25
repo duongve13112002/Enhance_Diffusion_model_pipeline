@@ -12,6 +12,18 @@ from __future__ import annotations
 
 from typing import Any, Final
 
+from image_correction.claude_call_ledger import (
+    ClaudeCeilingRaisePendingError,
+    ClaudeCeilingRaiseStaleError,
+    ClaudeLedgerError,
+)
+from image_correction.claude_capabilities import (
+    ClaudeImageTransferError,
+    ClaudeSetupError,
+    ClaudeSpatialEvidenceError,
+    ClaudeWindowRefusedError,
+)
+from image_correction.claude_usd_budget import ClaudeUsdSetupError
 from image_correction.planner_attribution import (
     DEADLINE_DIAGNOSTIC,
     attempt_label,
@@ -44,6 +56,9 @@ from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
 # one retry plus one escalation and its repair, and a ledger keeps a handful of diagnostics.
 MAX_EVIDENCE_ATTEMPTS: Final = 8
 MAX_EVIDENCE_DIAGNOSTICS: Final = 8
+# Protocol-bound reason codes of a job that ended in its planning stage.
+PLANNER_IDENTITY_MISSING: Final = "planner_identity_missing"
+PLANNER_SAFETY_BLOCKED: Final = "planner_safety_blocked"
 
 
 class GenerationPlanningError(RuntimeError):
@@ -324,6 +339,71 @@ _UNUSABLE_OUTCOMES: Final = frozenset(
         PlannerAttemptOutcome.PROVIDER_FAILURE,
     }
 )
+# Protocol-bound: how a fresh call may end without any reply. A safety block is an answer to
+# the request, so it is not listed.
+_REPLY_LESS_OUTCOMES: Final = frozenset(
+    {
+        PlannerAttemptOutcome.RESPONSE_FAILURE,
+        PlannerAttemptOutcome.PROVIDER_FAILURE,
+        PlannerAttemptOutcome.RATE_LIMITED,
+        PlannerAttemptOutcome.DEADLINE_EXCEEDED,
+    }
+)
+# Protocol-bound: how an attempt names (``provider_failure_detail``) a call that failed on this
+# machine, in the Claude setup or its call ledger. Only some of these also carry a refusal stage
+# and code. A spent budget is recorded as a rate limit and is not one of them.
+_LOCAL_FAILURE_DETAILS: Final = frozenset(
+    error.__name__
+    for error in (
+        ClaudeSetupError,
+        ClaudeImageTransferError,
+        ClaudeSpatialEvidenceError,
+        ClaudeWindowRefusedError,
+        ClaudeUsdSetupError,
+        ClaudeLedgerError,
+        ClaudeCeilingRaisePendingError,
+        ClaudeCeilingRaiseStaleError,
+    )
+)
+
+
+def _failed_locally(item: PlannerAttemptEvidence) -> bool:
+    return (
+        item.provider_refusal_stage is not None
+        or item.provider_refusal_code is not None
+        or item.provider_failure_detail in _LOCAL_FAILURE_DETAILS
+    )
+
+
+def fresh_call_stop(ledger: RequirementLedger) -> str | None:
+    """Decision 1076: the reason code with which a fresh planner call ends an edit, else ``None``.
+
+    A safety block is the provider's refusal and is never bypassed, so its code ends a generation
+    too. A call that failed on this machine says nothing about the provider, so it ends the edit
+    as a first call that failed so does. Both hold whatever ledger the replies before it left; no
+    other outcome stops an edit.
+    """
+
+    fresh = [item for item in ledger.planner_attempts if item.attempt is PlannerAttemptKind.FRESH]
+    if any(item.outcome is PlannerAttemptOutcome.SAFETY_BLOCKED for item in fresh):
+        return PLANNER_SAFETY_BLOCKED
+    return PLANNER_IDENTITY_MISSING if any(_failed_locally(item) for item in fresh) else None
+
+
+def _fresh_call_without_reply(item: PlannerAttemptEvidence) -> bool:
+    """A fresh call the provider gave no reply to: it says nothing about the replies before it.
+
+    The planner asks fresh only after a received reply left no plan, so without this the extra
+    call would turn a job that goes on without a plan into a stopped one. A call that failed on
+    this machine is not one of these (:func:`fresh_call_stop`).
+    """
+
+    return (
+        item.attempt is PlannerAttemptKind.FRESH
+        and item.response_sha256 is None
+        and item.outcome in _REPLY_LESS_OUTCOMES
+        and not _failed_locally(item)
+    )
 
 
 def edit_reply_unusable(ledger: RequirementLedger, original: PromptEnvelope) -> bool:
@@ -332,10 +412,11 @@ def edit_reply_unusable(ledger: RequirementLedger, original: PromptEnvelope) -> 
     Fail closed: an attempt must exist, every attempt must have received a reply and ended in a
     listed way with no provider refusal, and the reply must hold no question for the user and no
     operation the planner refused. An outage returns a ledger too, with a reply-less attempt, so
-    one such attempt anywhere in the chain keeps the planner's own stop. A call the overall
-    deadline cut off records no attempt, only the ledger's deadline diagnostic, so that refuses
-    too (the merged planner names it in its outcome, which its caller checks). It proves only
-    that no plan exists, never what the user asked for.
+    one such attempt anywhere in the chain keeps the planner's own stop, except a fresh call the
+    provider did not answer, which is only made after a reply already proved unusable. A call the
+    overall deadline cut off records no attempt, only the ledger's deadline diagnostic, so that
+    refuses too (the merged planner names it in its outcome, which its caller checks). It proves
+    only that no plan exists, never what the user asked for.
     """
 
     attempts = ledger.planner_attempts
@@ -344,10 +425,13 @@ def edit_reply_unusable(ledger: RequirementLedger, original: PromptEnvelope) -> 
         and all(item.code != DEADLINE_DIAGNOSTIC for item in ledger.diagnostics)
         and 0 < len(attempts) <= MAX_EVIDENCE_ATTEMPTS
         and all(
-            item.outcome in _UNUSABLE_OUTCOMES
-            and item.response_sha256 is not None
-            and item.provider_refusal_stage is None
-            and item.provider_refusal_code is None
+            _fresh_call_without_reply(item)
+            or (
+                item.outcome in _UNUSABLE_OUTCOMES
+                and item.response_sha256 is not None
+                and item.provider_refusal_stage is None
+                and item.provider_refusal_code is None
+            )
             for item in attempts
         )
         and ledger.clarification is None

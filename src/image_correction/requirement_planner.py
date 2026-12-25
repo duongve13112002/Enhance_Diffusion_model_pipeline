@@ -1029,7 +1029,7 @@ class RequirementPlannerService:
     def _fresh_due(self, attempts: list[PlannerAttemptEvidence]) -> bool:
         """Whether one more fresh call may follow the attempts made so far.
 
-        Only after a reply that arrived and could not be read (the last recorded attempt is a
+        Only after a reply that arrived and was not usable (the last recorded attempt is a
         response, schema, domain or coverage failure): a refusal, a rate limit, a deadline or a
         budget stop ends the sequence, so an exhausted budget is never asked again.
         """
@@ -1051,12 +1051,15 @@ class RequirementPlannerService:
         deadline: float,
         work_deadline: float,
     ) -> tuple[PlannerAttemptOutcome, RequirementLedger | None]:
-        """Make the configured fresh calls of the primary until one yields a ledger."""
+        """Make the configured fresh calls of the primary until one yields a plan.
+
+        Returns the last ledger a fresh reply built, with or without a plan, or ``None``.
+        """
 
         outcome = attempts[-1].outcome
         ledger: RequirementLedger | None = None
-        while ledger is None and self._fresh_due(attempts):
-            outcome, ledger, _, _ = await self._attempt(
+        while _no_plan_stands(ledger) and self._fresh_due(attempts):
+            outcome, built, _, _ = await self._attempt(
                 provider=self._primary,
                 invocation=invocation,
                 attempt=PlannerAttemptKind.FRESH,
@@ -1067,6 +1070,7 @@ class RequirementPlannerService:
                 deadline=deadline,
                 work_deadline=work_deadline,
             )
+            ledger = ledger if built is None else built
         return outcome, ledger
 
     async def _plan_admitted(
@@ -1137,9 +1141,7 @@ class RequirementPlannerService:
                 )
             except _RepairSkippedError as error:
                 # A repair that would weaken a negative scope is never run. Only a fresh call
-                # can still settle a request that has no ledger at all; otherwise it ends here.
-                if ledger is not None or not self._fresh_due(attempts):
-                    raise
+                # can still settle a request that has no plan; otherwise it ends below.
                 skipped = error
             else:
                 if repaired is not None:
@@ -1152,24 +1154,28 @@ class RequirementPlannerService:
                 elif ledger is not None:
                     # The refused or unreadable repair is recorded on the standing ledger.
                     ledger = _with_attempts(ledger, tuple(attempts))
-                if _repair_lineage_held(ledger):
-                    return RequirementPlanningResult(
-                        ledger=ledger,
-                        decision=PlannerServiceDecision.NEEDS_REVIEW,
-                        fallback_used=False,
-                    )
-        if ledger is None and self._fresh_due(attempts):
-            # The reply was unusable, no ledger stands and a repair was skipped or gave none: spend
-            # the configured fresh calls (same provider, model and prompt; no repair follows).
-            outcome, ledger = await self._fresh_attempts(
+        if _no_plan_stands(ledger) and self._fresh_due(attempts):
+            # No plan stands after the first reply and its repair step (skipped, failed or not
+            # due): spend the configured fresh calls (same provider, model and prompt; no repair
+            # follows). Without a plan from them the first ledger or its skipped repair ends the
+            # job as before them, with every attempt recorded.
+            outcome, fresh = await self._fresh_attempts(
                 invocation, attempts, deadline=deadline, work_deadline=work_deadline
             )
+            if ledger is None or not _no_plan_stands(fresh):
+                ledger = fresh
+            elif skipped is not None:
+                raise skipped
+            else:
+                ledger = _with_attempts(ledger, tuple(attempts))
             if ledger is None and skipped is not None:
                 raise skipped
-            if _repair_lineage_held(ledger):
-                return RequirementPlanningResult(
-                    ledger=ledger, decision=PlannerServiceDecision.NEEDS_REVIEW, fallback_used=False
-                )
+        elif skipped is not None:
+            raise skipped
+        if _repair_lineage_held(ledger):
+            return RequirementPlanningResult(
+                ledger=ledger, decision=PlannerServiceDecision.NEEDS_REVIEW, fallback_used=False
+            )
         if accept_local(ledger):
             assert ledger is not None
             return RequirementPlanningResult(
@@ -2620,6 +2626,21 @@ def _repair_lineage_held(ledger: RequirementLedger | None) -> TypeGuard[Requirem
         ledger is not None
         and ledger.status is LedgerStatus.NEEDS_REVIEW
         and any(item.code in _REPAIR_LINEAGE_CODES for item in ledger.diagnostics)
+    )
+
+
+def _no_plan_stands(ledger: RequirementLedger | None) -> bool:
+    """Whether nothing a job could use stands: no ledger, or one that holds no plan of any kind.
+
+    A ledger with a requirement (a partial plan), a question for the user or an operation the
+    planner refused is an answer, so it is never asked away. ``edit_reply_unusable`` reads the
+    same three facts when the pipeline decides that a reply was unusable.
+    """
+
+    return ledger is None or (
+        not ledger.requirements
+        and ledger.clarification is None
+        and operation_issue_from_attempts(ledger.planner_attempts) is None
     )
 
 

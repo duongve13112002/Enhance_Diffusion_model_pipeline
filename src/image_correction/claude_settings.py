@@ -375,7 +375,7 @@ class ClaudePlannerPrimarySwitch(ClaudeRoleSwitch):
     # the provider implements at most one repair.
     repair_attempts: Annotated[StrictInt, Field(ge=0, le=1)]
     # Further identical normal calls one planning request may make after its first reply was
-    # unusable (no ledger) and the repair was skipped or gave none (Q114 option A). Each is a
+    # unusable (no plan) and the repair was skipped, failed or not due (Q114 option A). Each is a
     # planner call under the same job, window and lifetime budgets as the first; none repairs a
     # negative row or switches provider. 0 = never. The profile's planner chain sum against
     # ``requirement_planner.max_attempts`` (itself bounded by the evidence sequence) caps it.

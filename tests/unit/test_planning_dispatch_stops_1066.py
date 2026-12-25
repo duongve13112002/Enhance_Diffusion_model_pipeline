@@ -31,7 +31,7 @@ from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJ
 from image_correction.generation_correction import GenerationCorrectionError
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_pipeline import GenerationSubmission, PlanlessEditOptions
-from image_correction.generation_planning import edit_reply_unusable
+from image_correction.generation_planning import PLANNER_SAFETY_BLOCKED, edit_reply_unusable
 from image_correction.generation_resume import (
     PLAN_UNAVAILABLE,
     ResumeRefusedError,
@@ -48,6 +48,7 @@ from image_correction.requirement_ledger import (
     CoverageVerdict,
     LedgerDiagnostic,
     LedgerStatus,
+    PlannerAttemptKind,
     PlannerAttemptOutcome,
     RequirementLedger,
 )
@@ -65,6 +66,7 @@ from tests.unit.test_generation_batch_e1_pipeline import ACTOR, image
 from tests.unit.test_generation_edit_scope import not_passed_settings
 from tests.unit.test_generation_original_dispatch_1050 import (
     EXTERNAL,
+    HAIKU,
     NOT_JSON,
     ORIGINAL,
     REFUSED_PAYLOAD,
@@ -533,6 +535,66 @@ async def test_every_received_but_unusable_reply_is_sent_once(
     await rig.close()
 
 
+def selector_conflict() -> str:
+    """A readable reply whose selector binds nothing: an empty ledger, and no repair may follow."""
+
+    place = {"segment": 0, "excerpt": "áo"}
+    return json.dumps(
+        {
+            "contract_version": "5",
+            "coverage_complete": True,
+            "non_visual": [],
+            "requirements": [
+                {**place, "kind": "entity", "change_kind": "attribute", "atomic": True}
+            ],
+            "source_selectors": [
+                {**place, "edit_carrier": 0, "source_target": 0, "retained_anchors": []}
+            ],
+        }
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("second", "calls"),
+    [
+        (None, 1),
+        (selector_conflict(), 1),
+        (NOT_JSON, 1),
+        (PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE), 1),
+        (PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED), 1),
+        (PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED), 1),
+        (PlannerProviderError(PlannerAttemptOutcome.SAFETY_BLOCKED), 0),
+    ],
+    ids=["no-fresh", "conflict", "not-json", "failure", "rate-limit", "deadline", "safety"],
+)
+async def test_a_fresh_call_without_a_plan_never_ends_an_edit_worse_than_without_it(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, second: Any, calls: int
+) -> None:
+    """Job R01: the first reply holds no plan, its repair is skipped and one fresh call follows."""
+
+    rig = LegRig(project_tmp, monkeypatch, keys=(*LEG, UNUSABLE))
+    script = [selector_conflict(), *(() if second is None else (second,))]
+    service, generator, _planner = x03(
+        project_tmp, rig, UNUSABLE_ON, provider=ScriptedLocal(HAIKU, script)
+    )
+    planner = service._stages._planner
+    planner._primary_repair_attempts, planner._max_attempts = 1, 3
+    planner._primary_fresh_attempts = len(script) - 1
+    job = await submitted(service)
+    # Decision 1076: only a safety block stops the edit (all shapes: test_planner_fresh_end_states).
+    ended = GenerationJobState.COMPLETED_UNVERIFIED if calls else GenerationJobState.FAILED
+    assert job.state is ended, job.record
+    assert (job.reason_code == PLANNER_SAFETY_BLOCKED) is not bool(calls)
+    assert len(rig.editor.calls) == calls and generator.calls == []
+    assert ("planner_stop" in job.record) is bool(calls)
+    evidence = job.record["planner_evidence" if calls else "failure_evidence"]
+    recorded = [item["attempt"] for item in evidence["attempts"]]
+    assert recorded == ["normal", "fresh"][: len(script)]
+    await service.aclose()
+    await rig.close()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("steps", "calls"),
@@ -906,6 +968,7 @@ def test_only_a_received_reply_with_no_plan_and_no_refusal_is_unusable(
         PlannerAttemptOutcome.PROVIDER_FAILURE,
     }
     fields = {
+        "attempt": PlannerAttemptKind.NORMAL,
         "outcome": outcome,
         "response_sha256": "a" * 64,
         "provider_refusal_stage": None,
@@ -922,6 +985,40 @@ def test_only_a_received_reply_with_no_plan_and_no_refusal_is_unusable(
         assert edit_reply_unusable(mixed, ORIGINAL) is False
     attempt.provider_refusal_code = "refused"
     assert edit_reply_unusable(ledger, ORIGINAL) is False
+
+
+@pytest.mark.parametrize("outcome", list(PlannerAttemptOutcome))
+def test_a_fresh_call_without_a_reply_leaves_the_unusable_reply_before_it(
+    outcome: PlannerAttemptOutcome,
+) -> None:
+    first = attempt_of(
+        HAIKU, outcome=PlannerAttemptOutcome.INCOMPLETE_COVERAGE, response_sha256="a" * 64
+    )
+    silent = attempt_of(HAIKU, outcome=PlannerAttemptOutcome.RATE_LIMITED).model_copy(
+        update={"outcome": outcome}
+    )
+    fresh = silent.model_copy(update={"attempt": PlannerAttemptKind.FRESH})
+    ledger = plain_ledger(first)
+
+    def unusable(*attempts: Any) -> bool:
+        return edit_reply_unusable(
+            ledger.model_copy(update={"planner_attempts": attempts}), ORIGINAL
+        )
+
+    # A safety block is the provider's answer to the request, and a parsed outcome needs its reply.
+    assert unusable(first, fresh) is (
+        outcome
+        in {
+            PlannerAttemptOutcome.RESPONSE_FAILURE,
+            PlannerAttemptOutcome.PROVIDER_FAILURE,
+            PlannerAttemptOutcome.RATE_LIMITED,
+            PlannerAttemptOutcome.DEADLINE_EXCEEDED,
+        }
+    )
+    # Any other kind of call without a reply keeps the stop, before or beside a fresh one.
+    assert not unusable(silent, fresh) and not unusable(first, silent)
+    repair = silent.model_copy(update={"attempt": PlannerAttemptKind.REPAIR})
+    assert not unusable(first, repair)
 
 
 def test_an_unusable_reply_needs_an_attempt_on_this_prompt_and_no_question() -> None:

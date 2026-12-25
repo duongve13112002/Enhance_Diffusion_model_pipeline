@@ -140,9 +140,12 @@ from image_correction.generation_pipeline import (
     plan_ledger_is_trusted,
 )
 from image_correction.generation_planning import (
+    PLANNER_IDENTITY_MISSING,
+    PLANNER_SAFETY_BLOCKED,
     GenerationPlanningError,
     authenticated_payload_rejection,
     edit_reply_unusable,
+    fresh_call_stop,
     is_trusted_generation_ledger,
     local_payload_rejection,
     local_planner_overrun_admissible,
@@ -510,7 +513,7 @@ def _planner_identity(plan_ledger: Any, *, source_not_shown: bool = False) -> tu
     identity = ledger_planner_identity(plan_ledger)
     if identity is None:
         raise StageFailureError(
-            "planner_identity_missing",
+            PLANNER_IDENTITY_MISSING,
             _planner_record(plan_ledger, source_not_shown=source_not_shown),
         )
     return identity
@@ -1006,6 +1009,16 @@ class ProductionGenerationStages:
             raise StageFailureError(PLANNER_UNAVAILABLE) from None
         except ValueError:
             raise StageFailureError("planner_request_invalid") from None
+        # Decision 1076: asked once, before the paths below that depend on which ledger the
+        # earlier replies left, so a job ends the same way after any of them. A generation stops
+        # here only for the provider's refusal.
+        stop = fresh_call_stop(ledger)
+        if stop is not None and (
+            submission.input_image is not None or stop == PLANNER_SAFETY_BLOCKED
+        ):
+            raise StageFailureError(
+                stop, _planner_record(ledger, source_not_shown=self._source_not_shown(context))
+            )
         # A merged call the stage deadline cut off records no attempt and no ledger diagnostic; only
         # the outcome names it, so a refused earlier reply must not speak for it (decision 1066).
         unusable_reply = (
