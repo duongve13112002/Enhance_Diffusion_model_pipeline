@@ -324,14 +324,11 @@ async def test_a_denied_entity_is_withheld_by_the_judge() -> None:
     "excerpts",
     [
         ACCENTED,
-        (VERBATIM[0], ACCENTED[1]),
         ("Mot co gai",),
         ("co gái dung",),  # A quote that spans one corrected word.
     ],
 )
 async def test_a_corrected_quote_never_becomes_a_keyword(excerpts: tuple[str, ...]) -> None:
-    """One refused quote withholds every row of the ledger, so its neighbours yield nothing too."""
-
     outcome, built = await plan_with([reply(excerpts)])
     assert outcome.untrusted.refusal == "no_mentions"
     assert outcome.keyword_set.keywords == ()
@@ -339,6 +336,15 @@ async def test_a_corrected_quote_never_becomes_a_keyword(excerpts: tuple[str, ..
     built._reference_verifier = judge_replying("affirmed", calls=calls)
     built._judge_untrusted(context(PROMPT), outcome.untrusted)
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_corrected_quote_costs_its_neighbour_the_ledger_but_not_its_mention() -> None:
+    outcome, _ = await plan_with([reply((VERBATIM[0], ACCENTED[1]))])
+    assert outcome.ledger.requirements == ()
+    assert outcome.ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+    assert [item.query for item in outcome.keyword_set.keywords] == [VERBATIM[0]]
+    assert outcome.untrusted.exposed == {item.keyword_id for item in outcome.keyword_set.keywords}
 
 
 @pytest.mark.asyncio

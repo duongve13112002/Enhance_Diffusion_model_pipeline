@@ -37,8 +37,16 @@ from image_correction.generation_references import (
 )
 from image_correction.generation_retrieval import GenerationKeywordSet, keyword_gate
 from image_correction.knowledge_auto_bundles import AutoBundleError, normalize_ingress_text
+from image_correction.planner_attribution import DEADLINE_DIAGNOSTIC
 from image_correction.prompts import PromptEnvelope
-from image_correction.requirement_ledger import RequirementLedger
+from image_correction.requirement_ledger import (
+    PlannerAttemptDetail,
+    PlannerAttemptOutcome,
+    RequirementLedger,
+    operation_issue_from_attempts,
+)
+from image_correction.requirement_planner import REPAIR_UNTRUSTED_CODE
+from image_correction.word_boundaries import unique_quote_span
 
 # Protocol-bound: the record value naming this retrieval mode (job.json ``retrieval.ledger_mode``).
 LEDGER_MODE: Final = "untrusted_prompt_segments"
@@ -49,6 +57,7 @@ TRUSTED_JUDGE_MODE: Final = "trusted_keyword_judge"
 NEGATED_BY_JUDGE: Final = "negated_by_judge"
 NEGATION_SCOPE_UNPROVEN: Final = "negation_scope_unproven"
 DUPLICATE_SEGMENT: Final = "duplicate_segment"
+QUERY_UNBOUND: Final = "query_binding_unsupported"
 PROMPT_WINDOW_LIMIT: Final = "window_limit_exceeded"
 JUDGE_UNAVAILABLE: Final = "judge_unavailable"
 JUDGE_FAILED: Final = "judge_failed"
@@ -128,6 +137,8 @@ class UntrustedRetrievalPlan:
     refusal: str | None = None
     # Keyword ids the judge must affirm under every unknown policy: every segment (rule 4).
     exposed: frozenset[str] = frozenset()
+    # Concept selection reads the affirmed spans, so the judge runs before it, not in retrieval.
+    judge_first: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,14 +153,125 @@ class JudgeOutcome:
     entity_rows: tuple[str, ...] = ()
 
 
-def planner_entity_quotes(ledger: RequirementLedger) -> tuple[str, ...] | None:
+def _whole_detail(detail: object) -> bool:
+    """Whether recorded evidence is complete and still meets its own contract.
+
+    A copy made without validation may hold anything, so the check never trusts the shape.
+    """
+
+    if not isinstance(detail, PlannerAttemptDetail):
+        return False
+    try:
+        checked = PlannerAttemptDetail.model_validate(detail.model_dump(warnings=False))
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return checked.truncation is None
+
+
+def _refused_items(detail: PlannerAttemptDetail) -> frozenset[int]:
+    """The reply items that may name no reference picture: every item a binding refusal names, the
+    other half of a conflicting duplicate, the entity a refused negative names (whether the user
+    wants it is then unresolved), and every item that depends on one of these or on no row at all.
+
+    An issue may name a row the reply does not have (a selector's own index); it refuses the rows
+    that exist.
+    """
+
+    items = {item.index: item for item in detail.items}
+    refused = {
+        index
+        for issue in detail.issues
+        # An ambiguous negative scope refuses no row; the judge reads the polarity, as ever.
+        if issue.code.startswith("binding_") and issue.code != "binding_negative_scope"
+        for index in (issue.item, issue.target_item, issue.dependent_item)
+        if index is not None
+    }
+    while True:
+        spread = {
+            other
+            for index in refused & items.keys()
+            for other in (items[index].duplicate_of, items[index].negative_target)
+            if isinstance(other, int)
+        }
+        spread.update(
+            item.index
+            for item in detail.items
+            if any(target in refused or target not in items for target in item.depends_on or ())
+        )
+        if spread <= refused:
+            return frozenset(refused)
+        refused |= spread
+
+
+def contained_entity_spans(
+    ledger: RequirementLedger, original: PromptEnvelope
+) -> tuple[tuple[int, int], ...]:
+    """Prompt offsets of the ENTITY items that bound although their reply was refused.
+
+    One refused item empties ``ledger.requirements``, which stays empty: nothing here is a
+    requirement. The offsets come from the evidence of the reply the ledger settled from: the last
+    one read item by item, which is an earlier reply when its repair could not be read, or the
+    first one where the planner set the repair aside. They serve only as candidate mentions the
+    judge must still affirm. A reply refused as a whole, a refused edit operation, evidence that is
+    cut or malformed and a planner cut off by its deadline give nothing.
+    """
+
+    attempts = ledger.planner_attempts
+    if (
+        ledger.requirements
+        or ledger.original_prompt_sha256 != original.sha256
+        or any(item.code == DEADLINE_DIAGNOSTIC for item in ledger.diagnostics)
+        or not all(item.detail is None or _whole_detail(item.detail) for item in attempts)
+        or operation_issue_from_attempts(attempts) is not None
+    ):
+        return ()
+    kept_first = any(item.code == REPAIR_UNTRUSTED_CODE for item in ledger.diagnostics)
+    detail = next(
+        (
+            attempt.detail
+            for attempt in (attempts if kept_first else reversed(attempts))
+            if attempt.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
+        ),
+        None,
+    )
+    if detail is None:
+        return ()
+    entities = [
+        (item.index, (item.start, item.end))
+        for item in detail.items
+        if item.kind is RequirementKind.ENTITY
+        and item.start is not None
+        and item.end is not None
+        and item.end <= len(original.raw_content)
+    ]
+    refused = _refused_items(detail)
+    withheld = [place for index, place in entities if index in refused]
+
+    def stands(start: int, end: int) -> bool:
+        # A refusal withholds every place that shares text with it. Two places that cross, neither
+        # holding the other, contradict each other, so neither stands.
+        return not any(start < stop and begin < end for begin, stop in withheld) and not any(
+            begin < start < stop < end or start < begin < end < stop
+            for _, (begin, stop) in entities
+        )
+
+    return tuple(dict.fromkeys(place for _, place in entities if stands(*place)))
+
+
+def planner_entity_quotes(
+    ledger: RequirementLedger, *, contained_in: PromptEnvelope | None = None
+) -> tuple[str, ...] | None:
     """The model's ENTITY quotes in a planner ledger; ``None`` when no reply built the ledger.
 
     ``planner_payload_version`` is set only when a ledger is built from a parsed reply. A refusal,
     an outage, a deadline, an unreadable reply and a withdrawn plan all leave the code-owned base
-    ledger without it, so they stay a missing reading, never an empty one.
+    ledger without it, so they stay a missing reading, never an empty one. With ``contained_in``
+    (the job's original prompt) a ledger whose rows a refused item emptied still gives the quotes
+    of the entities that bound (``contained_entity_spans``).
     """
 
+    if contained_in is not None and (spans := contained_entity_spans(ledger, contained_in)):
+        return tuple(contained_in.raw_content[start:end] for start, end in spans)
     if ledger.planner_payload_version is None:
         return None
     return tuple(
@@ -170,11 +292,6 @@ def build_untrusted_plan(
     if ledger.original_prompt_sha256 != original.sha256:
         raise ValueError("ledger is not bound to the original prompt")
     windows = block.windows
-    plan = word_windows(
-        normalize_query(original.raw_content),
-        max_windows=windows.max_windows,
-        model_quotes=model_quotes,
-    )
     excluded: list[GenerationExcludedRecord] = []
     gate = keyword_gate(settings)
     keywords: list[GenerationKeyword] = []
@@ -196,6 +313,29 @@ def build_untrusted_plan(
             excerpt = unicodedata.normalize("NFC", raw[start:end])
             if unicodedata.normalize("NFC", source.excerpt) == excerpt:
                 quotes.setdefault(excerpt, set()).add((start, end))
+    contained = contained_entity_spans(ledger, original)
+    for start, end in contained:
+        quotes.setdefault(unicodedata.normalize("NFC", raw[start:end]), set()).add((start, end))
+    frame = normalize_query(raw)
+    # A contained quote whose text also occurs elsewhere cannot be placed by its text alone. It is
+    # set aside on record, so it does not refuse the quotes beside it.
+    repeated = {
+        number
+        for number, quote in enumerate((model_quotes or ()) if contained else (), start=1)
+        if unicodedata.normalize("NFC", quote) in quotes
+        and unique_quote_span(frame.text, quote) is None
+    }
+    if model_quotes is not None and 0 < len(repeated) < len(model_quotes):
+        model_quotes = [
+            quote for number, quote in enumerate(model_quotes, start=1) if number not in repeated
+        ]
+        excluded.extend(
+            GenerationExcludedRecord(
+                source="original", ledger_requirement_id=f"quote-{number}", reason=QUERY_UNBOUND
+            )
+            for number in sorted(repeated)
+        )
+    plan = word_windows(frame, max_windows=windows.max_windows, model_quotes=model_quotes)
     for number, (start, end) in enumerate(plan.segments, start=1):
         text = plan.query.text[start:end]
         identifier = f"segment-{number}"
@@ -218,7 +358,7 @@ def build_untrusted_plan(
         subject = _subject(text)
         status: KeywordStatus = "request"
         refusal = (
-            "query_binding_unsupported"
+            QUERY_UNBOUND
             if query is None
             else surface_refusal(query, gate) or generation_subject_refusal(text)
         )

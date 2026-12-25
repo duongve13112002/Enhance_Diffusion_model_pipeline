@@ -1061,22 +1061,28 @@ class ProductionGenerationStages:
         if retrieval.mode == "auto" and not trusted and retrieval.untrusted_ledger.mode == "on":
             # Partial model ENTITY readings may request references while the ledger stays
             # untrusted. Missing model output never starts a raw-prompt keyword fallback.
+            original = original_prompt_envelope(context.job_id, submission.prompt)
+            # An edit without a plan retrieves nothing (decision 1077), and a merged call that its
+            # deadline cut off is a missing reading, as for the standalone planner.
+            contained = submission.input_image is None and (
+                merged is None or merged.outcome.failure != STAGE_DEADLINE
+            )
             untrusted = build_untrusted_plan(
                 ledger,
-                original=original_prompt_envelope(context.job_id, submission.prompt),
+                original=original,
                 settings=retrieval,
                 model_quotes=(
-                    planner_entity_quotes(ledger)
-                    if merged is None
+                    planner_entity_quotes(ledger, contained_in=original if contained else None)
+                    if merged is None or merged.call.reply is None
                     else tuple(
                         item.source.excerpt
                         for item in ledger.requirements
                         if item.kind.value == "entity"
                     )
-                    if merged.call.reply is not None
-                    else None
                 ),
             )
+            # Route A must see the already affirmed spans; the pipeline asks for them next.
+            untrusted = replace(untrusted, judge_first=retrieval.concept_selection is not None)
             keyword_set = untrusted.keyword_set
         elif retrieval.mode == "auto" and is_trusted_generation_ledger(ledger):
             enhanced: EnhancedKeywordPlan | None = None
@@ -1106,11 +1112,6 @@ class ProductionGenerationStages:
             )
         judge_record: dict[str, Any] | None = None
         mixed_record: dict[str, Any] | None = None
-        if untrusted is not None and retrieval.concept_selection is not None:
-            # Route A must see the already affirmed spans. The retrieval worker reuses this reply.
-            keyword_set, judge_record = await run_non_abandonable_thread(
-                partial(self._judge_untrusted, context, untrusted)
-            )
         fields = self._planner_settings.language_fields
         count_reader = self._prompt_count_reader(context, ledger) if untrusted is None else None
         if (
@@ -1158,6 +1159,14 @@ class ProductionGenerationStages:
                 else count_reader.receipt(ledger)
             ),
         )
+
+    def judge_untrusted(self, context: StageContext, plan: PlanOutcome) -> PlanOutcome:
+        """The plan with its candidate mentions judged; the retrieval stage reuses the reply."""
+
+        if plan.untrusted is None:
+            return plan
+        keyword_set, record = self._judge_untrusted(context, plan.untrusted)
+        return replace(plan, keyword_set=keyword_set, keyword_judge_record=record)
 
     def _prompt_count_reader(
         self, context: StageContext, ledger: RequirementLedger
@@ -1749,16 +1758,25 @@ class ProductionGenerationStages:
 
         judge = self._settings.retrieval.untrusted_ledger.negation_judge
         before = untrusted.keyword_set
-        outcome = judge_segments(
-            before,
-            prompt=context.submission.prompt,
-            exposed=untrusted.exposed,
-            verifier=self._reference_verifier,
-            owner_run_id=context.job_id,
-            timeout_seconds=judge.timeout_seconds,
-            remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
-            cancelled=context.cancelled,
+        refusal = (
+            self._reference_refusal(context, before.original_prompt_sha256)
+            if before.requested
+            else None
         )
+        if refusal is not None:
+            # A job this verifier may not serve is never shown to it; nothing is affirmed.
+            outcome = JudgeOutcome(None, refusal)
+        else:
+            outcome = judge_segments(
+                before,
+                prompt=context.submission.prompt,
+                exposed=untrusted.exposed,
+                verifier=self._reference_verifier,
+                owner_run_id=context.job_id,
+                timeout_seconds=judge.timeout_seconds,
+                remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
+                cancelled=context.cancelled,
+            )
         after = apply_judgement(
             before, outcome, exposed=untrusted.exposed, unknown_policy=judge.unknown_policy
         )
@@ -1910,6 +1928,17 @@ class ProductionGenerationStages:
             cancelled=context.cancelled,
         )
 
+    def _reference_refusal(self, context: StageContext, original_prompt_sha256: str) -> str | None:
+        """Why the reference verifier may not serve this job at all (cloud permission, job
+        registration), or ``None``. Asked before each kind of call, in the calling thread."""
+
+        if self._reference_admission is None:
+            return None
+        return self._reference_admission(
+            allow_cloud=context.submission.allow_cloud and self._cloud_authorized,
+            original_prompt_sha256=original_prompt_sha256,
+        )
+
     def verify_references(
         self,
         context: StageContext,
@@ -1925,14 +1954,7 @@ class ProductionGenerationStages:
         def remaining() -> float:
             return min(stage_end, context.deadline_monotonic) - time.monotonic()
 
-        refusal = (
-            None
-            if self._reference_admission is None
-            else self._reference_admission(
-                allow_cloud=context.submission.allow_cloud and self._cloud_authorized,
-                original_prompt_sha256=plan.ledger.original_prompt_sha256,
-            )
-        )
+        refusal = self._reference_refusal(context, plan.ledger.original_prompt_sha256)
         return verify_generation_references(
             self._reference_verifier,
             backend=self._reference_backend,

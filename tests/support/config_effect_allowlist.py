@@ -222,6 +222,11 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "Durable planner attempt evidence parsed after the job artifact digest is verified.",
     ),
     (
+        "requirement_ledger.PlannerAttemptDetail",
+        "The item detail of that same attempt evidence, re-checked in memory before its offsets "
+        "are read; it holds no setting.",
+    ),
+    (
         "candidate_text.ReviewedTextScope",
         "versioned final-report evidence under the correction store's parse and digest bounds; "
         "test_v1g8f_ownership.py verifies selected-report identity and rejects tampering",

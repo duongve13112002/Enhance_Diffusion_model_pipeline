@@ -1436,6 +1436,11 @@ class GenerationStages(Protocol):
         ``dispatch_original_on_planner_unavailable`` switch is on."""
         ...
 
+    def judge_untrusted(self, context: StageContext, plan: PlanOutcome) -> PlanOutcome:
+        """The plan with the mentions of its untrusted ledger judged (blocking). Called only for
+        a plan whose ``untrusted.judge_first`` is set."""
+        ...
+
     async def select_concepts(self, context: StageContext, plan: PlanOutcome) -> ConceptSelection:
         """R3-ROUTE-A-W2: the experimental concept picks of the requested keywords. Called only
         when the profile carries ``retrieval.concept_selection``; never raises for a route-A
@@ -4612,6 +4617,7 @@ class GenerationPipelineService:
             self._require_likeness_intent(plan)
             if not trusted:
                 run.caps.add("ledger_untrusted")
+            plan = await self._judge_before_selection(run, plan)
             if plan.keyword_set is not None:
                 run.caps.update(plan.keyword_set.cap_reasons)
             self._apply_candidate_count(run, plan, resumed=False)
@@ -6235,6 +6241,53 @@ class GenerationPipelineService:
             and untrusted_ledger_rewrite_accepted(prompt.lineage)
             and CAP_ENHANCED_ON_UNTRUSTED_LEDGER in prompt.cap_reasons
         )
+
+    async def _judge_before_selection(self, run: _Run, plan: PlanOutcome) -> PlanOutcome:
+        """The plan with its untrusted mentions judged, where concept selection will read them.
+
+        The call has what the planning stage left of ``deadlines.planning_seconds``. Its thread is
+        never abandoned, so it runs outside that stage: a judge that overruns costs the mentions,
+        not the job, which then goes on as with ``untrusted_ledger`` off.
+        """
+
+        untrusted = plan.untrusted
+        if untrusted is None or not untrusted.judge_first or untrusted.refusal is not None:
+            return plan
+        unjudged = replace(plan, keyword_set=None, untrusted=None)
+        planning = run.timeline[-1]
+        left = self._settings.deadlines.planning_seconds - (
+            planning["finished_at"] - planning["started_at"]
+        )
+        if left <= 0:
+            return unjudged
+        stages = self._stages
+        stop = threading.Event()
+        base = run.context()
+
+        def judge() -> PlanOutcome:
+            context = replace(
+                base,
+                deadline_monotonic=min(base.deadline_monotonic, self._monotonic() + left),
+                cancelled=lambda: base.cancelled() or stop.is_set(),
+            )
+            return stages.judge_untrusted(context, plan)
+
+        try:
+            judged = await self._stage(
+                run, "keyword_judge", left, lambda: self._blocking(stop, judge), heavy=True
+            )
+        except (_DeadlineExceededError, asyncio.CancelledError):
+            raise
+        except _StageOverrunError:
+            judged = unjudged
+        except StageFailureError:
+            raise
+        except Exception as error:
+            logger.warning("keyword judge failed: %s", type(error).__name__)
+            judged = unjudged
+        if run.cancel.is_set():
+            raise asyncio.CancelledError
+        return judged
 
     async def _retrieve_with_route_a(
         self, run: _Run, plan: PlanOutcome, reference_limit: int, context: StageContext
