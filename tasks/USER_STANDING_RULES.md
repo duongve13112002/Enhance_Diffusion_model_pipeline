@@ -9,7 +9,7 @@ S04 | Outcome-deciding defaults (route, verifier, deadline, fail-closed): user +
 S05 | Paid run = per-run go; ceilings: Haiku 439 gen rerun 500 total, Gemini check after 439 max 10, no Vast spend without go | dec. 365, 478, 491, 480, 417 | run-profile ledger
 S06 | Questions: board + Vietnamese `cau-hoi-cho-ban.md` with recommendation, example, end "Việc bạn cần làm:"; read board every wake | 10-11, decision 503 | `question_guard.py` G4
 S07 | GPU: `nvidia-smi`, notify both peer PMs before and after use if reachable, busy = recheck in 30 min, never kill, one heavy model | 1021, `docs/shared/AGENT_PEER_RULES.md` | `gpu_preflight.py`
-S08 | GPU tests: stop after 3–5 jobs. Inspect original input, references and actual output for each verdict. Codex image generation may provide a matched diagnostic (R-261) | 439, 668, 898, 1023 | G2 `previous_job_gate.py` + `pm_verdict.py`
+S08 | GPU tests: stop after 3–5 jobs. View input, references, output per verdict. Codex image generation may give a diagnostic (R-261) | 439, 668, 898, 1023 | G2 `previous_job_gate.py` + `pm_verdict.py`
 S09 | Build every approved feature before the GPU round; requalify once | 298d (archive) | remembered only
 S10 | Laptop 10 gen + 10 ref edit + 10 gen→ref edit, multilingual list first. R-261 gate ONE L40S ≤480 min, all GGUF | 504–509, 1034 | remembered only
 S11 | L40S VLM Qwen3.8-27B GGUF UD-Q2_K_XL + mmproj-F16; laptop Haiku 5.5 for now, 2B aside (own arm) | dec. 218, 408, 222, 1045 | remembered only
@@ -23,7 +23,7 @@ S18 | One fresh reviewer per task, no pre-mortem agent, result first, no new gat
 S19 | Relay every worker finding in full, decision conflicts first; check a cited decision verbatim before relaying a question | mem. relay-all-findings | remembered only
 S20 | Each own mistake: one line + prevention rule or gate | 10-17 (archive) | mem. pm-mistake-log
 S21 | Scout audit for forgotten plan items once per wave and before a long away | 10-28/30 (archive) | `audit_brief.md`
-S22 | Audit: Codex high, one-shot read-only; daily while active + before GPU rounds; met/not met/cannot tell + evidence; PM verifies "not met" | 2026-10-29, 1022 | `audit_brief.md`, `audit_extract.py`
+S22 | Audit: Haiku 5.5 high `scout`, one-shot read-only; daily while active + before GPU rounds; met/not met/cannot tell + evidence; PM verifies "not met" | 2026-10-29 (verbatim: archive), 1084 | `audit_brief.md`, `audit_extract.py`
 S23 | Config everything: no source constant for a limit, window, provider or model; absent key refused | dec. 315, 457 | config sweeps; G3 `test_src_no_literal_tables.py`
 S24 | Live files within their char budgets; repo text English, user replies Vietnamese | dec. 165, 263 | `doc_budgets.json` via `session_context.py`
 S25 | Facts from the store or run record, never memory; references 0 = pipeline bug | 10-18 (archive) | G1 `preflight_check.py` `references_zero`
