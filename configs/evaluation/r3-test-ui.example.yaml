@@ -9,6 +9,15 @@
 # prompt). Runs, uploads, labels and exports live under runs_subdir; R-261 sees a label only
 # through the export-labels command of the entry script.
 #
+# Uploads: accepted_image_media_types bounds what a source or reference picture may decode to.
+# A profile takes up to max_reference_images reference pictures on its edit and generate_edit flows
+# (0: none), each at most max_reference_bytes and max_reference_pixels, with an optional label of
+# at most max_reference_label_characters. A catalog that offers references must also raise
+# max_request_bytes to carry source plus references as base64. reference_cloud_comparison: true
+# lets the cloud judge receive the reference pictures; it needs a profile that requests cloud.
+# The service's own limits stay authoritative. The serve script refuses a run with references
+# (references_not_supported) until it can pass them to the services.
+#
 # Profiles: one per target service pair. paid: null means the profile never spends. A profile with
 # paid set may run only after the paid gate confirmed its window; window_decision null means no
 # window is granted and every paid run of the profile is refused. The gate also refuses a flow the
@@ -37,6 +46,10 @@ max_concurrent_runs: 1
 max_prompt_characters: 4000
 max_upload_bytes: 33554432
 max_upload_pixels: 33554432
+max_reference_bytes: 16777216
+max_reference_pixels: 16777216
+max_reference_label_characters: 256
+accepted_image_media_types: [image/png, image/jpeg, image/webp]
 max_note_characters: 2000
 max_request_bytes: 46137344
 confirm_token_lifetime_seconds: 120.0
@@ -75,6 +88,8 @@ profiles:
     max_reference_images: null
     max_extra_vlm_calls: 1
   paid: null
+  max_reference_images: 0
+  reference_cloud_comparison: false
 # haiku-primary-arm (decision 798): the Haiku 5.5 rewrite and reference verification in the named
 # window c11-haiku-laptop-3 (generation only).
 # Its generation runtime profile must be the base + c11-haiku-laptop-3-gen
@@ -118,6 +133,8 @@ profiles:
     provider: claude
     window_decision: '798'
     calls_per_run: 60
+  max_reference_images: 0
+  reference_cloud_comparison: false
 - profile_id: local-8gb-edit
   label: Local 8 GB edit only (tracked profile as it is; FLUX.2 Klein images-edit, local VLM)
   flows: [edit]
@@ -150,3 +167,5 @@ profiles:
     max_reference_images: null
     max_extra_vlm_calls: 1
   paid: null
+  max_reference_images: 0
+  reference_cloud_comparison: false

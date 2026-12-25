@@ -1,13 +1,15 @@
 """Runs of the R3 test UI (R-267): admission, the three flows, lifecycle and read-only views.
 
 The manager owns no model, client or driver: every stage goes through an injected
-:class:`FlowBackend`. It enforces the bounds (prompt, upload, concurrent runs), the paid gate,
+:class:`FlowBackend`. It enforces the bounds (prompt, uploads, concurrent runs), the paid gate,
 the layout under the UI root, and the shutdown contract (every task cancelled and awaited, then
 the backend cancels its remote jobs and closes its clients).
 
-Layout below ``root`` (the validated ``runs_subdir``): ``uploads/<run>/source.<ext>``,
-``runs/<stage run>/<case>/...`` (the driver's output), ``flows/<run>.json`` (the record, with the
-parent link of a generate-then-edit chain), ``labels/`` and ``exports/`` (``labels.py``).
+Layout below ``root`` (the validated ``runs_subdir``): ``uploads/<run>/source.<ext>`` and
+``reference-<n>.<ext>`` (the edit's input images; the record lists each with its digest, never
+its path), ``runs/<stage run>/<case>/...`` (the driver's output), ``flows/<run>.json`` (the
+record, with the parent link of a generate-then-edit chain), ``labels/`` and ``exports/``
+(``labels.py``).
 """
 
 from __future__ import annotations
@@ -25,7 +27,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Protocol
 
-from image_correction.image_headers import read_encoded_image_header
+from image_correction.image_headers import (
+    EncodedImageHeader,
+    read_encoded_image_header,
+    require_single_frame_image,
+)
 from image_correction.test_ui.display import stage_images
 from image_correction.test_ui.documents import encode_document, has_lone_surrogate, read_document
 from image_correction.test_ui.ids import (
@@ -50,6 +56,9 @@ FLOW_SCHEMA: Final = "r3-test-ui-flow/1"
 CASE_ID: Final = "case-1"
 _ERROR_CODE: Final = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _EXTENSIONS: Final = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+# Protocol-bound: the two roles of a stored input image, in the record and the read-back route.
+SOURCE_ROLE: Final = "source"
+REFERENCE_ROLE: Final = "reference"
 # Safety-bound: how many runs the page lists.
 _MAX_LISTED_RUNS: Final = 50
 
@@ -70,6 +79,70 @@ class SourceRef:
     path: str
     sha256: str
     media_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceUpload:
+    """A user's reference picture as received, with its optional label."""
+
+    data: bytes
+    label: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceRef:
+    """A stored reference of an edit: a project-relative path under ``uploads/``."""
+
+    path: str
+    sha256: str
+    media_type: str
+    label: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _InputImage:
+    """A checked input image before and while it is stored; ``name`` is its file name."""
+
+    role: str
+    name: str
+    data: bytes
+    header: EncodedImageHeader
+    label: str | None
+
+    @property
+    def sha256(self) -> str:
+        return hashlib.sha256(self.data).hexdigest()
+
+    def entry(self) -> dict[str, Any]:
+        """The record's row: what was sent in, never a path and never prompt text."""
+
+        return {
+            "role": self.role,
+            "sha256": self.sha256,
+            "media_type": self.header.media_type,
+            "bytes": len(self.data),
+            "width": self.header.width,
+            "height": self.header.height,
+            "label": self.label,
+        }
+
+
+def _input_name(role: str, index: int, media_type: str) -> str:
+    """The stored file name of the ``index``-th input of ``role`` (there is one source)."""
+
+    stem = SOURCE_ROLE if role == SOURCE_ROLE else f"{REFERENCE_ROLE}-{index + 1}"
+    return f"{stem}.{_EXTENSIONS[media_type]}"
+
+
+def _discard(written: Sequence[Path]) -> None:
+    """Remove the files one call wrote, then their directory if that left it empty."""
+
+    for target in written:
+        with contextlib.suppress(OSError):
+            target.unlink(missing_ok=True)
+    if written:
+        with contextlib.suppress(OSError):
+            written[0].parent.rmdir()
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +180,10 @@ class ProfileStatus:
 class FlowBackend(Protocol):
     """The services behind the page. It never starts a model; it drives running services."""
 
+    # True only for a backend that sends ``edit``'s references to the services. A run with
+    # references is refused when this is not true, so they are never dropped silently.
+    accepts_references: bool
+
     def profile_status(self, profile: ProfileSettings) -> ProfileStatus: ...
 
     async def generate(
@@ -121,6 +198,7 @@ class FlowBackend(Protocol):
         case_id: str,
         prompt: str,
         source: SourceRef,
+        references: tuple[ReferenceRef, ...] = (),
     ) -> StageOutcome: ...
 
     async def cancel_all(self) -> None: ...
@@ -144,6 +222,8 @@ class RunRecord:
     error_code: str | None = None
     stages: list[dict[str, Any]] = field(default_factory=list)
     paid_calls_reserved: int = 0
+    # The input images of the edit stage (``_InputImage.entry``), in role order.
+    inputs: list[dict[str, Any]] = field(default_factory=list)
 
     def document(self) -> dict[str, Any]:
         return {
@@ -160,6 +240,7 @@ class RunRecord:
             "error_code": self.error_code,
             "stages": [dict(stage) for stage in self.stages],
             "paid_calls_reserved": self.paid_calls_reserved,
+            "inputs": [dict(item) for item in self.inputs],
         }
 
 
@@ -261,6 +342,8 @@ class RunManager:
                 # not); the page shows it and ``start`` refuses the same entry with the same code.
                 "ready": statuses[item.profile_id].reason is None,
                 "unready_reason": statuses[item.profile_id].reason,
+                "max_reference_images": item.max_reference_images,
+                "reference_cloud_comparison": item.reference_cloud_comparison,
                 "paid": None
                 if item.paid is None
                 else {
@@ -302,7 +385,7 @@ class RunManager:
             raise RunRefusedError(code, 422)
         return value
 
-    def _check_upload(self, data: object) -> tuple[bytes, str]:
+    def _check_upload(self, data: object) -> _InputImage:
         settings = self._settings
         if not isinstance(data, bytes) or not data:
             raise RunRefusedError("upload_missing", 422)
@@ -312,7 +395,63 @@ class RunManager:
             header = read_encoded_image_header(data, max_image_pixels=settings.max_upload_pixels)
         except ValueError:
             raise RunRefusedError("upload_invalid", 422) from None
-        return data, header.media_type
+        name = _input_name(SOURCE_ROLE, 0, header.media_type)
+        return _InputImage(SOURCE_ROLE, name, data, header, None)
+
+    def _check_source(self, data: object) -> _InputImage:
+        """An uploaded source (a generated source is the service's own and skips the type list)."""
+
+        image = self._check_upload(data)
+        if image.header.media_type not in self._settings.accepted_image_media_types:
+            raise RunRefusedError("upload_media_type_refused", 422)
+        return image
+
+    def _check_references(
+        self,
+        flow: str,
+        profile: ProfileSettings,
+        references: Sequence[ReferenceUpload],
+        source: _InputImage | None,
+    ) -> list[_InputImage]:
+        if not references:
+            return []
+        if flow == "generation" or profile.max_reference_images == 0:
+            raise RunRefusedError("reference_not_accepted", 422)
+        if len(references) > profile.max_reference_images:
+            raise RunRefusedError("too_many_references", 422)
+        if getattr(self._backend, "accepts_references", False) is not True:
+            raise RunRefusedError("references_not_supported", 409)
+        checked = [self._check_reference(index, item) for index, item in enumerate(references)]
+        # The services refuse the same picture sent twice; refuse it before anything is spent.
+        digests = [item.sha256 for item in (*checked, *([] if source is None else [source]))]
+        if len(set(digests)) != len(digests):
+            raise RunRefusedError("reference_duplicate", 422)
+        return checked
+
+    def _check_reference(self, index: int, upload: ReferenceUpload) -> _InputImage:
+        settings = self._settings
+        data, label = upload.data, upload.label
+        if label is not None and (
+            not isinstance(label, str)
+            or not label.strip()
+            or len(label) > settings.max_reference_label_characters
+            or "\x00" in label
+            or has_lone_surrogate(label)
+        ):
+            raise RunRefusedError("reference_label_invalid", 422)
+        if not isinstance(data, bytes) or not data:
+            raise RunRefusedError("reference_invalid", 422)
+        if len(data) > settings.max_reference_bytes:
+            raise RunRefusedError("reference_too_large", 413)
+        try:
+            header = read_encoded_image_header(data, max_image_pixels=settings.max_reference_pixels)
+            require_single_frame_image(data)
+        except ValueError:
+            raise RunRefusedError("reference_invalid", 422) from None
+        if header.media_type not in settings.accepted_image_media_types:
+            raise RunRefusedError("reference_media_type_refused", 422)
+        name = _input_name(REFERENCE_ROLE, index, header.media_type)
+        return _InputImage(REFERENCE_ROLE, name, data, header, label)
 
     async def start(
         self,
@@ -323,6 +462,7 @@ class RunManager:
         upload: bytes | None,
         token: object,
         edit_prompt: object = None,
+        references: Sequence[ReferenceUpload] = (),
     ) -> dict[str, Any]:
         if self._closed:
             raise RunRefusedError("ui_shutting_down", 503)
@@ -336,11 +476,13 @@ class RunManager:
         elif edit_prompt is not None:
             raise RunRefusedError("edit_prompt_not_accepted", 422)
         self._check_ready(profile.model_copy(update={"flows": (flow,)}))
-        source: tuple[bytes, str] | None = None
+        source: _InputImage | None = None
         if flow == "edit":
-            source = self._check_upload(upload)
+            source = self._check_source(upload)
         elif upload is not None:
             raise RunRefusedError("upload_not_accepted", 422)
+        images = [] if source is None else [source]
+        images += self._check_references(str(flow), profile, references, source)
         if self.active >= self._settings.max_concurrent_runs:
             raise RunRefusedError("too_many_runs", 429)
         run_id = f"ui-{datetime.now(UTC):%Y%m%dt%H%M%S}-{secrets.token_hex(3)}"
@@ -352,7 +494,7 @@ class RunManager:
             if profile.paid is None
             else self._gate.pending(profile, token, run_id, str(flow))
         )
-        source_ref: SourceRef | None = None
+        written: list[Path] = []
         try:
             with payment as reserved:
                 record = RunRecord(
@@ -367,11 +509,24 @@ class RunManager:
                     edit_prompt_characters=None if edit_prompt is None else len(edit_prompt),
                     created_at=datetime.now(UTC).isoformat(),
                     paid_calls_reserved=reserved,
+                    inputs=[image.entry() for image in images],
                 )
-                source_ref = self._store_upload(run_id, source) if source is not None else None
+                if images:
+                    written = self._store_inputs(run_id, images, new_directory=True)
+                source_ref = None if source is None else self._source_ref(written[0], source)
+                reference_refs = tuple(
+                    ReferenceRef(
+                        self._project_path(target),
+                        image.sha256,
+                        image.header.media_type,
+                        image.label,
+                    )
+                    for target, image in zip(written, images, strict=True)
+                    if image.role == REFERENCE_ROLE
+                )
                 self._records[run_id] = record
                 self._save(record)
-                work = self._run(record, profile, prompt, source_ref, edit_prompt)
+                work = self._run(record, profile, prompt, source_ref, edit_prompt, reference_refs)
                 try:
                     task = asyncio.create_task(work, name=f"test-ui-{run_id}")
                 except BaseException:
@@ -385,11 +540,7 @@ class RunManager:
             self._records.pop(run_id, None)
             with contextlib.suppress(OSError):
                 record_path.unlink(missing_ok=True)
-            if source_ref is not None:
-                with contextlib.suppress(OSError):
-                    target = self._project_root / source_ref.path
-                    target.unlink(missing_ok=True)
-                    target.parent.rmdir()
+            _discard(written)
             raise
         return with_outcome(record.document())
 
@@ -415,24 +566,35 @@ class RunManager:
         if status.paid_providers - declared:
             raise RunRefusedError("paid_surface_undeclared", 403)
 
-    def _store_upload(self, run_id: str, source: tuple[bytes, str]) -> SourceRef:
-        data, media_type = source
+    def _store_inputs(
+        self, run_id: str, images: Sequence[_InputImage], *, new_directory: bool
+    ) -> list[Path]:
+        """Create-only writes below ``uploads/<run>``; a failed write removes what this call
+        wrote. ``new_directory`` refuses an existing run directory; a generate-then-edit run
+        adds its generated source beside the references it already stored."""
+
         directory = contained_child(self._root / "uploads", run_id)
-        directory.mkdir()
-        target = directory / f"source.{_EXTENSIONS[media_type]}"
+        directory.mkdir(exist_ok=not new_directory)
+        written: list[Path] = []
         try:
-            with target.open("xb") as handle:
-                handle.write(data)
+            for image in images:
+                target = directory / image.name
+                with target.open("xb") as handle:
+                    # Listed only after the create worked, so an older file is never removed.
+                    written.append(target)
+                    handle.write(image.data)
         except BaseException:
+            _discard(written)
             with contextlib.suppress(OSError):
-                target.unlink(missing_ok=True)
                 directory.rmdir()
             raise
-        return SourceRef(
-            target.relative_to(self._project_root).as_posix(),
-            hashlib.sha256(data).hexdigest(),
-            media_type,
-        )
+        return written
+
+    def _project_path(self, target: Path) -> str:
+        return target.relative_to(self._project_root).as_posix()
+
+    def _source_ref(self, target: Path, image: _InputImage) -> SourceRef:
+        return SourceRef(self._project_path(target), image.sha256, image.header.media_type)
 
     def _save(self, record: RunRecord) -> None:
         _write_atomic(self._root / "flows" / f"{record.run_id}.json", record.document())
@@ -446,6 +608,7 @@ class RunManager:
         prompt: str,
         source: SourceRef | None,
         edit_prompt: str | None,
+        references: tuple[ReferenceRef, ...],
     ) -> None:
         try:
             if record.flow == "generation":
@@ -456,13 +619,13 @@ class RunManager:
                 await self._stage(
                     record,
                     "edit",
-                    self._edit(profile, record, prompt, source),
+                    self._edit(profile, record, prompt, source, references),
                     source_sha256=source.sha256,
                 )
             else:
                 if edit_prompt is None:
                     raise RunRefusedError("edit_prompt_invalid", 422)
-                await self._generate_then_edit(record, profile, prompt, edit_prompt)
+                await self._generate_then_edit(record, profile, prompt, edit_prompt, references)
             if record.state == "running":
                 record.state = "completed"
         except asyncio.CancelledError:
@@ -520,15 +683,23 @@ class RunManager:
         record: RunRecord,
         prompt: str,
         source: SourceRef,
+        references: tuple[ReferenceRef, ...],
     ) -> Any:
         suffix = "-e" if record.flow == "generate_edit" else ""
         stage_id = check_run_id(f"{record.run_id}{suffix}")
+        # Passed only when there are some: a run without references keeps the same call.
+        extra: dict[str, Any] = {"references": references} if references else {}
         return self._backend.edit(
-            profile, run_id=stage_id, case_id=CASE_ID, prompt=prompt, source=source
+            profile, run_id=stage_id, case_id=CASE_ID, prompt=prompt, source=source, **extra
         )
 
     async def _generate_then_edit(
-        self, record: RunRecord, profile: ProfileSettings, prompt: str, edit_prompt: str
+        self,
+        record: RunRecord,
+        profile: ProfileSettings,
+        prompt: str,
+        edit_prompt: str,
+        references: tuple[ReferenceRef, ...],
     ) -> None:
         generated = await self._stage(record, "generation", self._generate(profile, record, prompt))
         if (
@@ -539,16 +710,16 @@ class RunManager:
             # Nothing verified was generated: the edit of "the just-generated image" has no input.
             record.stages.append({"kind": "edit", "state": "skipped", "reason": "no_pass"})
             return
-        source = self._adopt_generated(record.run_id, generated)
+        source = self._adopt_generated(record, generated)
         await self._stage(
             record,
             "edit",
-            self._edit(profile, record, edit_prompt, source),
+            self._edit(profile, record, edit_prompt, source, references),
             parent_run_id=generated.run_id,
             source_sha256=source.sha256,
         )
 
-    def _adopt_generated(self, run_id: str, generated: StageOutcome) -> SourceRef:
+    def _adopt_generated(self, record: RunRecord, generated: StageOutcome) -> SourceRef:
         """Copy the delivered image into this run's uploads after re-hashing it.
 
         The edit stage edits exactly the bytes the generation stage reported (a changed or
@@ -563,8 +734,10 @@ class RunManager:
             raise RunRefusedError("generated_image_unreadable", 500) from None
         if hashlib.sha256(data).hexdigest() != generated.final_sha256:
             raise RunRefusedError("generated_image_changed", 500)
-        data, media_type = self._check_upload(data)
-        return self._store_upload(run_id, (data, media_type))
+        image = self._check_upload(data)
+        (target,) = self._store_inputs(record.run_id, [image], new_directory=False)
+        record.inputs.insert(0, image.entry())
+        return self._source_ref(target, image)
 
     # --- control and lifecycle --------------------------------------------------------
 
@@ -621,9 +794,7 @@ class RunManager:
                 break
         return rows
 
-    def view(self, run_id: object) -> dict[str, Any]:
-        """The record plus, for every finished stage, its case rows (terminal, details, images)."""
-
+    def _stored_document(self, run_id: object) -> tuple[str, dict[str, Any]]:
         try:
             checked = check_run_id(run_id)
         except IdRefusedError:
@@ -636,6 +807,49 @@ class RunManager:
         )
         if not isinstance(document, dict) or document.get("schema") != FLOW_SCHEMA:
             raise RunRefusedError("run_unknown", 404)
+        return checked, document
+
+    def input_image(self, run_id: object, role: object, index: object) -> tuple[bytes, str]:
+        """One stored input of a run and its media type, only when the run record names it and
+        the bytes on disk still hash to the record's digest. No path comes from the request."""
+
+        checked, document = self._stored_document(run_id)
+        inputs = document.get("inputs")
+        rows = [
+            item
+            for item in (inputs if isinstance(inputs, list) else [])
+            if isinstance(item, dict) and item.get("role") == role
+        ]
+        if (
+            role not in (SOURCE_ROLE, REFERENCE_ROLE)
+            or type(index) is not int
+            or not 0 <= index < len(rows)
+        ):
+            raise RunRefusedError("input_unknown", 404)
+        row = rows[index]
+        media_type, digest, size = row.get("media_type"), row.get("sha256"), row.get("bytes")
+        if (
+            not isinstance(media_type, str)
+            or media_type not in _EXTENSIONS
+            or type(size) is not int
+            or size < 1
+        ):
+            raise RunRefusedError("input_unknown", 404)
+        name = _input_name(str(role), index, media_type)
+        try:
+            path = contained_child(self._root, "uploads", checked, name)
+            with path.open("rb") as handle:
+                data = handle.read(size + 1)
+        except (IdRefusedError, OSError):
+            raise RunRefusedError("input_unreadable", 404) from None
+        if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+            raise RunRefusedError("input_changed", 409)
+        return data, media_type
+
+    def view(self, run_id: object) -> dict[str, Any]:
+        """The record plus, for every finished stage, its case rows (terminal, details, images)."""
+
+        _checked, document = self._stored_document(run_id)
         stages = []
         for stage in document.get("stages", []):
             stage_view = dict(stage)

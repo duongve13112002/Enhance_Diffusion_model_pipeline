@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 from argparse import Namespace
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -86,7 +87,9 @@ class FakeHost(rebuild.RebuildHost):
         stdout: Path,
         stderr: Path,
         record: Callable[[int, str], None],
+        environment: Mapping[str, str],
     ) -> int:
+        assert not environment
         self.spawned.append(argv[2])
         self.commands.append(tuple(argv))
         pid = len(self.spawned)
@@ -220,6 +223,40 @@ def execute(
         host.root / "logs",
         failures,
     )
+
+
+def test_the_real_host_starts_a_child_through_the_inherited_spawn(project_tmp: Path) -> None:
+    """``RebuildHost`` inherits the launcher's ``spawn``, which the double replaces. The child is a
+    stand-in package that prints its subcommand and exits."""
+    package = project_tmp / "src" / "image_correction"
+    package.mkdir(parents=True)
+    # Without it the folder is a namespace portion and the installed package wins.
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "__main__.py").write_text(
+        "import sys, time\nprint(sys.argv[1])\ntime.sleep(1)\n", encoding="utf-8"
+    )
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        port = unused.getsockname()[1]
+    host = rebuild.RebuildHost(project_tmp, rebuild.project_environment(project_tmp))
+    logs = project_tmp / "logs"
+    logs.mkdir()
+    try:
+        with pytest.raises(rebuild.RebuildError, match="embedding-serve_exited"):
+            rebuild._start(
+                host,
+                rebuild.Http(),
+                [],
+                replace(listeners(project_tmp)[0], port=port),
+                rebuild.Timeouts(60, 0.1, 5, 5),
+                logs,
+            )
+        assert (logs / "embedding-serve.out.log").read_text().strip() == "embedding-serve"
+    finally:
+        for process in host._children.values():
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=10)
 
 
 def test_build_then_ready_etag_then_activate_and_report(project_tmp: Path) -> None:

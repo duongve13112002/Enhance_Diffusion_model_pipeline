@@ -14,6 +14,29 @@
 # generation leg (8070), the edit leg (8071) and the page (8765). The managed VLM (8080) and SAM
 # (8090) are started on demand by the services; they are watched through sample.ports.
 #
+# environment: variables added for that service (and its probe): only the non-secret names the
+# script allows (PYTHONHASHSEED, CUDA_VISIBLE_DEVICES, CUDA_DEVICE_ORDER, OMP_NUM_THREADS,
+# MKL_NUM_THREADS), each value a plain token or comma list. {} adds none.
+#
+# ready_probe: null, or a one-shot step run after the service is healthy and before the next one:
+# command is written like a service command; it must exit 0 within timeout_seconds, else the
+# launch stops everything. scripts/r3_e2e/concept_pool_ready.py is the probe of the knowledge
+# service (it waits until a concept-pool request is answered); for that service:
+#   ready_probe:
+#     command:
+#     - "@path:scripts/r3_e2e/concept_pool_ready.py"
+#     - --project-root
+#     - .
+#     - --config
+#     - "@path:configs/evaluation/<runtime profile>.yaml"
+#     - --text
+#     - <a text the catalogue knows>
+#     - --wait-seconds
+#     - "900"
+#     - --poll-seconds
+#     - "5"
+#     timeout_seconds: 960.0
+#
 # stop: `down` stops a recorded service only while its PID still has the process creation time
 # recorded at spawn (a reused PID is never signalled) and marks it stopped, so a second `down`
 # stops nothing. stop_grace_seconds: POSIX wait for a stopped group to exit before SIGKILL, and the
@@ -53,6 +76,8 @@ services:
   health_url: http://127.0.0.1:8101/health
   health_timeout_seconds: 420.0
   health_poll_seconds: 2.0
+  environment: {}
+  ready_probe: null
 - name: correction-gen
   command:
   - -m
@@ -66,6 +91,8 @@ services:
   health_url: http://127.0.0.1:8070/health/live
   health_timeout_seconds: 420.0
   health_poll_seconds: 2.0
+  environment: {}
+  ready_probe: null
 - name: correction-edit
   command:
   - -m
@@ -79,6 +106,8 @@ services:
   health_url: http://127.0.0.1:8071/health/live
   health_timeout_seconds: 420.0
   health_poll_seconds: 2.0
+  environment: {}
+  ready_probe: null
 - name: test-ui
   command:
   - "@path:scripts/r3_e2e/test_ui_serve.py"
@@ -92,3 +121,5 @@ services:
   health_url: http://127.0.0.1:8765/
   health_timeout_seconds: 60.0
   health_poll_seconds: 1.0
+  environment: {}
+  ready_probe: null

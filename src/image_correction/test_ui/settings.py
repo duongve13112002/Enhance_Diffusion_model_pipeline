@@ -1,8 +1,9 @@
 """Validated settings of the R3 test UI (R-267): the page, its guards and its run profiles.
 
 Every field is required and has no source default. Retained literals are classified:
-the contract id and the id grammars are protocol-bound; the flow names are the three flows of
-decision 542 (protocol-bound, they name code paths); everything else is a profile value.
+the contract id, the id grammars and the image media types (the formats the header reader and
+the request images know) are protocol-bound; the flow names are the three flows of decision 542
+(protocol-bound, they name code paths); everything else is a profile value.
 A profile that may spend (``paid`` set) names the provider window its calls are booked in; a
 ``null`` window decision means no window is granted and the paid gate refuses the profile.
 """
@@ -109,6 +110,10 @@ class ProfileSettings(FrozenConfigModel):
     # validates the values; a missing or extra key is refused here and there).
     edit_policy: dict[str, bool | int | str | None]
     paid: PaidSettings | None
+    # User reference pictures an edit of this profile may carry (0: the profile takes none).
+    max_reference_images: StrictInt = Field(ge=0)
+    # Whether an uploaded reference may also be sent to the cloud judge for comparison.
+    reference_cloud_comparison: StrictBool
 
     _label: ClassVar[str] = "test UI profile"
 
@@ -152,6 +157,12 @@ class ProfileSettings(FrozenConfigModel):
             # A plan that asks for cloud may spend: it needs the paid block (and so the gate).
             # What the runtime profile can spend through is derived at run time (paid_surfaces).
             raise ValueError("a profile that requests cloud calls must declare its paid block")
+        if self.max_reference_images and not {"edit", "generate_edit"} & set(self.flows):
+            raise ValueError("references need a flow with an edit stage")
+        if self.reference_cloud_comparison and not (
+            self.allow_cloud or self.edit_policy.get("allow_cloud") is True
+        ):
+            raise ValueError("reference_cloud_comparison needs a profile that requests cloud calls")
         return self
 
 
@@ -167,6 +178,13 @@ class UiSettings(FrozenConfigModel):
     max_prompt_characters: StrictInt = Field(ge=1)
     max_upload_bytes: StrictInt = Field(ge=1)
     max_upload_pixels: StrictInt = Field(ge=1)
+    max_reference_bytes: StrictInt = Field(ge=1)
+    max_reference_pixels: StrictInt = Field(ge=1)
+    max_reference_label_characters: StrictInt = Field(ge=1)
+    # The image types an upload (source or reference) may decode to.
+    accepted_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...] = (
+        Field(min_length=1)
+    )
     max_note_characters: StrictInt = Field(ge=0)
     max_request_bytes: StrictInt = Field(ge=1)
     confirm_token_lifetime_seconds: StrictFloat = Field(gt=0.0)
@@ -196,6 +214,8 @@ class UiSettings(FrozenConfigModel):
                 raise ValueError("allowed_hosts entries must be loopback hosts")
         if len(set(self.allowed_hosts)) != len(self.allowed_hosts):
             raise ValueError("allowed_hosts lists each host once")
+        if len(set(self.accepted_image_media_types)) != len(self.accepted_image_media_types):
+            raise ValueError("accepted_image_media_types lists each type once")
         for origin in self.allowed_origins:
             if (
                 not origin.startswith("http://")

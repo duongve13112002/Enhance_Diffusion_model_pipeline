@@ -10,6 +10,7 @@ fieldset{margin:0 0 1rem;border:1px solid #bbb}
 textarea{width:100%;min-height:5rem}
 img{max-width:22rem;max-height:22rem;border:1px solid #999;margin:.25rem}
 figure{display:inline-block;margin:.25rem;vertical-align:top}figcaption{max-width:22rem}
+canvas{max-width:8rem;max-height:8rem;vertical-align:middle;margin:.25rem}
 table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:.2rem .5rem;text-align:left}
 .err{color:#a00}.note{color:#555}
 </style>
@@ -23,7 +24,12 @@ table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:.2rem .5rem;t
 <p><label><span id="promptLabel">Prompt</span><textarea id="prompt"></textarea></label></p>
 <p id="editPromptRow"><label>Edit instruction (applied to the generated image)<textarea id="editPrompt"></textarea></label></p>
 <p id="profileMsg" class="err"></p>
-<p id="uploadRow"><label>Source image (edit flow) <input type="file" id="upload" accept="image/png,image/jpeg,image/webp"></label></p>
+<p id="uploadRow"><label>Source image (edit flow) <input type="file" id="upload"></label></p>
+<div id="referenceRow" hidden>
+<p>Reference pictures for the edit (optional) <button id="addReference" type="button">Add reference</button></p>
+<p id="cloudNote" class="note">Reference pictures are also sent to the cloud judge for comparison.</p>
+<div id="references"></div>
+</div>
 <p id="paidRow"><span id="paidText"></span> <button id="confirm" type="button">Confirm paid run</button></p>
 <p><button id="start" type="button">Start run</button> <span id="startMsg" class="err"></span></p>
 </fieldset>
@@ -56,8 +62,56 @@ async function api(path, method, body) {
   return data;
 }
 function currentProfile() { return profiles.find((p) => p.profile_id === $("profile").value); }
+function referenceRows() { return Array.from($("references").children); }
+function refreshReferenceButton() {
+  const profile = currentProfile();
+  $("addReference").disabled = !profile || referenceRows().length >= profile.max_reference_images;
+}
+// A canvas needs no image URL, so the page's img-src 'self' policy stays as it is.
+async function drawThumbnail(file, canvas) {
+  canvas.width = canvas.height = 0;
+  if (!file) return;
+  const bitmap = await createImageBitmap(file);
+  canvas.width = bitmap.width; canvas.height = bitmap.height;
+  canvas.getContext("2d").drawImage(bitmap, 0, 0);
+  bitmap.close();
+}
+function addReferenceRow() {
+  const row = el("p");
+  const file = el("input"); file.type = "file"; file.accept = limits.accepted_image_media_types.join(",");
+  const label = el("input"); label.type = "text"; label.placeholder = "short label (optional)";
+  label.maxLength = limits.max_reference_label_characters;
+  const thumbnail = el("canvas"); thumbnail.width = thumbnail.height = 0;
+  const remove = el("button", "Remove"); remove.type = "button";
+  remove.addEventListener("click", () => { row.remove(); refreshReferenceButton(); });
+  file.addEventListener("change", () => {
+    drawThumbnail(file.files[0], thumbnail).catch(() => { $("startMsg").textContent = "reference_invalid"; });
+  });
+  row.append(file, label, remove, thumbnail);
+  $("references").append(row);
+  refreshReferenceButton();
+}
+async function readReferences() {
+  const references = [];
+  for (const row of referenceRows()) {
+    const [file, label] = row.querySelectorAll("input");
+    const picked = file.files[0];
+    if (!picked) continue;
+    if (picked.size > limits.max_reference_bytes) throw new Error("reference_too_large");
+    const item = {image_base64: await readBase64(picked)};
+    if (label.value.trim()) item.label = label.value;
+    references.push(item);
+  }
+  return references;
+}
 function refreshFlowRows() {
   const flow = $("flow").value;
+  const profile = currentProfile();
+  const references = Boolean(profile) && profile.max_reference_images > 0 &&
+    (flow === "edit" || flow === "generate_edit");
+  $("referenceRow").hidden = !references;
+  $("cloudNote").hidden = !(references && profile.reference_cloud_comparison);
+  refreshReferenceButton();
   $("uploadRow").hidden = flow !== "edit";
   $("editPromptRow").hidden = flow !== "generate_edit";
   $("promptLabel").textContent = flow === "generate_edit" ? "Generation prompt" : "Prompt";
@@ -66,6 +120,7 @@ function refreshForm() {
   const profile = currentProfile();
   const flow = $("flow");
   flow.replaceChildren(...(profile ? profile.flows : []).map((f) => el("option", f)));
+  $("references").replaceChildren();
   refreshFlowRows();
   confirmToken = null;
   $("profileMsg").textContent = profile && !profile.ready
@@ -79,10 +134,12 @@ function refreshForm() {
 async function load() {
   const data = await api("/api/profiles");
   profiles = data.profiles; limits = data.limits;
+  $("upload").accept = limits.accepted_image_media_types.join(",");
   $("profile").replaceChildren(...profiles.map((p) => { const o = el("option", p.label); o.value = p.profile_id; return o; }));
   refreshForm(); await refreshRuns();
 }
 $("profile").addEventListener("change", refreshForm);
+$("addReference").addEventListener("click", addReferenceRow);
 $("flow").addEventListener("change", () => { confirmToken = null; refreshFlowRows(); });
 $("confirm").addEventListener("click", async () => {
   try {
@@ -112,6 +169,10 @@ $("start").addEventListener("click", async () => {
       if (!file) throw new Error("upload_missing");
       if (file.size > limits.max_upload_bytes) throw new Error("upload_too_large");
       body.image_base64 = await readBase64(file);
+    }
+    if (!$("referenceRow").hidden) {
+      const references = await readReferences();
+      if (references.length) body.references = references;
     }
     if (confirmToken) body.confirm_token = confirmToken;
     const run = await api("/api/runs", "POST", body);
@@ -272,6 +333,21 @@ async function cancelRun(runId) {
     await showRun(runId);
   } catch (e) { showError(e); }
 }
+function inputBlock(run) {
+  const box = el("fieldset"); box.append(el("legend", "Input images"));
+  const seen = {};
+  for (const input of run.inputs) {
+    // The route counts inside one role, in the record's order.
+    const index = seen[input.role] || 0; seen[input.role] = index + 1;
+    const figure = el("figure");
+    const img = el("img"); img.alt = input.role;
+    img.src = "/api/runs/" + encodeURIComponent(run.run_id) + "/inputs/" + encodeURIComponent(input.role) + "/" + index;
+    figure.append(img, el("figcaption", input.role + " " + input.width + "x" + input.height +
+      (input.label ? ": " + input.label : "")));
+    box.append(figure);
+  }
+  return box;
+}
 async function showRun(runId) {
   const run = await api("/api/runs/" + encodeURIComponent(runId));
   const box = $("detail"); box.replaceChildren();
@@ -283,6 +359,7 @@ async function showRun(runId) {
     cancel.addEventListener("click", () => cancelRun(runId));
     box.append(cancel);
   }
+  if (run.inputs && run.inputs.length) box.append(inputBlock(run));
   run.stages.forEach((s) => box.append(stageBlock(run, s)));
   clearTimeout(timer);
   if (run.state === "running") poll(runId);

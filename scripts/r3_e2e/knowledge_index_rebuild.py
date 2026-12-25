@@ -462,7 +462,11 @@ def _start(
         )
     with _defer_interrupt():
         pid = host.spawn(
-            command, logs / f"{listener.name}.out.log", logs / f"{listener.name}.err.log", record
+            command,
+            logs / f"{listener.name}.out.log",
+            logs / f"{listener.name}.err.log",
+            record,
+            {},  # nothing is added to the host's child environment
         )
     child = children[-1]
 

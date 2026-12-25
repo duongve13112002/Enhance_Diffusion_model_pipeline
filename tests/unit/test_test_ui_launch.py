@@ -7,17 +7,19 @@ Python child (not a model) to prove the platform process handling stops it by re
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
+import http.client
 import importlib.util
 import json
 import socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -68,9 +70,18 @@ class FakeHost:
         self.ram = 20000.0
         self.reads = 0
         self.own: set[int] = set()  # children of the process that runs the stop
+        self.environments: dict[str, dict[str, str]] = {}
+        # A ready probe: how long it runs and its exit code (None: it never ends).
+        self.probes: dict[str, tuple[float, int] | None] = {}
+        self.returncodes: dict[int, int] = {}
 
     def spawn(
-        self, argv: Sequence[str], stdout: Path, stderr: Path, record: Callable[[int, str], None]
+        self,
+        argv: Sequence[str],
+        stdout: Path,
+        stderr: Path,
+        record: Callable[[int, str], None],
+        environment: Mapping[str, str],
     ) -> int:
         name = stdout.name.removesuffix(".out.log")
         self.next_pid += 1
@@ -80,6 +91,7 @@ class FakeHost:
         self.identity[pid] = f"created-{pid}"
         self.started_at[name] = self.t
         self.spawned.append((name, list(argv)))
+        self.environments[name] = dict(environment)
         try:
             record(pid, self.identity[pid])
         except BaseException:
@@ -122,7 +134,17 @@ class FakeHost:
     def port_listening(self, port: int, timeout_seconds: float) -> bool:
         if port in self.foreign_ports or port in self.stuck_ports:
             return True
-        return any(PORTS[name] == port for name in self.alive.values())
+        return any(PORTS.get(name) == port for name in self.alive.values())
+
+    def returncode(self, pid: int) -> int | None:
+        name = self.alive.get(pid)
+        if name is not None:
+            script = self.probes.get(name)
+            if script is None or self.t - self.started_at[name] < script[0]:
+                return None
+            self.alive.pop(pid)
+            self.returncodes[pid] = script[1]
+        return self.returncodes.get(pid)
 
     def gpu_used_mib(self, command: Sequence[str], timeout_seconds: float) -> int | None:
         value = self.gpu[min(self.reads, len(self.gpu) - 1)]
@@ -163,6 +185,7 @@ def project(tmp_path: Path) -> Path:
         "configs/evaluation/r3-test-ui.example.yaml",
         "configs/evaluation/launch.yaml",
         "scripts/r3_e2e/test_ui_serve.py",
+        "scripts/r3_e2e/concept_pool_ready.py",
     ):
         target = tmp_path / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -216,6 +239,34 @@ def _mutations() -> list[tuple[str, Any]]:
         ("no_services", lambda raw: raw.update(services=[])),
         ("negative_interval", lambda raw: raw["sample"].update(interval_seconds=-1)),
         ("missing_gpu_key", lambda raw: raw["sample"].pop("gpu_command")),
+        ("missing_environment", service(lambda s: s.pop("environment"))),
+        ("null_environment", service(lambda s: s.update(environment=None))),
+        ("number_value", service(lambda s: s.update(environment={"PYTHONHASHSEED": 0}))),
+        ("missing_ready_probe", service(lambda s: s.pop("ready_probe"))),
+        ("probe_without_timeout", service(lambda s: s.update(ready_probe={"command": ["x"]}))),
+        ("probe_without_command", service(lambda s: s.update(ready_probe={"timeout_seconds": 5}))),
+        (
+            "probe_empty_command",
+            service(lambda s: s.update(ready_probe={"command": [], "timeout_seconds": 5})),
+        ),
+        (
+            "probe_zero_timeout",
+            service(lambda s: s.update(ready_probe={"command": ["x"], "timeout_seconds": 0})),
+        ),
+        (
+            "probe_endless_timeout",
+            service(
+                lambda s: s.update(ready_probe={"command": ["x"], "timeout_seconds": float("inf")})
+            ),
+        ),
+        (
+            "probe_unknown_key",
+            service(
+                lambda s: s.update(
+                    ready_probe={"command": ["x"], "timeout_seconds": 5, "retries": 1}
+                )
+            ),
+        ),
     ]
 
 
@@ -616,6 +667,9 @@ def _entry(**changes: Any) -> list[dict[str, Any]]:
         # A service the profile does not name, or at another port, is not this run's to stop.
         ({"services": _entry(name="someone-else")}, "state_profile_mismatch"),
         ({"services": _entry(port=1234)}, "state_profile_mismatch"),
+        # A probe entry of a service that declares no probe.
+        ({"services": _entry(port=None)}, "state_profile_mismatch"),
+        ({"services": _entry(port=0)}, "state_invalid"),
     ],
 )
 def test_a_malformed_or_foreign_state_file_is_refused_before_any_signal(
@@ -805,7 +859,9 @@ def test_the_real_host_operations_read_ports_ram_and_stop_a_child_by_pid(tmp_pat
         tmp_path / "o.log",
         tmp_path / "e.log",
         lambda child, identity: recorded.append((child, identity)),
+        {},
     )
+    assert ops.returncode(pid) is None and ops.returncode(pid + 100_000) is None
     identity = recorded[0][1]
     try:
         assert not ops.exited(pid)
@@ -829,6 +885,16 @@ def test_the_real_host_operations_read_ports_ram_and_stop_a_child_by_pid(tmp_pat
     assert launch.project_environment(tmp_path)["PYTHONNOUSERSITE"] == "1"
 
 
+def test_a_reply_that_is_not_http_counts_as_not_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def garbage(*_args: object, **_kwargs: object) -> None:
+        raise http.client.BadStatusLine("not-http")
+
+    monkeypatch.setattr(launch.urllib.request, "urlopen", garbage)
+    assert launch.RealOps(tmp_path, {}).http_ok("http://127.0.0.1:1/health", 1.0) is False
+
+
 @pytest.mark.parametrize("pid", [0, -1, -4242])
 def test_the_real_host_refuses_a_non_positive_pid_before_any_signal(
     tmp_path: Path, pid: int
@@ -849,7 +915,11 @@ def test_the_real_host_stops_a_child_it_could_not_record(tmp_path: Path) -> None
 
     with pytest.raises(OSError, match="state write failed"):
         ops.spawn(
-            ["-c", "import time; time.sleep(120)"], tmp_path / "o.log", tmp_path / "e.log", failing
+            ["-c", "import time; time.sleep(120)"],
+            tmp_path / "o.log",
+            tmp_path / "e.log",
+            failing,
+            {},
         )
     deadline = time.monotonic() + 20
     while not ops.exited(seen[0]) and time.monotonic() < deadline:
@@ -874,7 +944,11 @@ def test_the_group_of_an_own_child_is_stopped_after_its_leader_exited(tmp_path: 
     )
     recorded: list[tuple[int, str]] = []
     pid = ops.spawn(
-        ["-c", script], tmp_path / "o.log", tmp_path / "e.log", lambda a, b: recorded.append((a, b))
+        ["-c", script],
+        tmp_path / "o.log",
+        tmp_path / "e.log",
+        lambda a, b: recorded.append((a, b)),
+        {},
     )
     deadline = time.monotonic() + 20
     while (not ops.exited(pid) or not marker.exists()) and time.monotonic() < deadline:
@@ -905,7 +979,11 @@ def test_a_later_down_signals_nothing_when_the_leader_is_gone(tmp_path: Path) ->
     )
     recorded: list[tuple[int, str]] = []
     pid = starter.spawn(
-        ["-c", script], tmp_path / "o.log", tmp_path / "e.log", lambda a, b: recorded.append((a, b))
+        ["-c", script],
+        tmp_path / "o.log",
+        tmp_path / "e.log",
+        lambda a, b: recorded.append((a, b)),
+        {},
     )
     deadline = time.monotonic() + 20
     while (not starter.exited(pid) or not marker.exists()) and time.monotonic() < deadline:
@@ -926,3 +1004,388 @@ def test_a_later_down_signals_nothing_when_the_leader_is_gone(tmp_path: Path) ->
 
             with contextlib.suppress(OSError):
                 os.kill(grandchild, 9)
+
+
+# --- WEBUI1: service environment and ready probe (decision 1087) -------------------------
+
+PROBE_SCRIPT = ROOT / "scripts" / "r3_e2e" / "concept_pool_ready.py"
+
+
+def _probed(timeout_seconds: float = 60.0, **service: Any) -> dict[str, Any]:
+    """The example with a ready probe on the second service."""
+
+    raw = copy.deepcopy(_profile())
+    raw["services"][1]["ready_probe"] = {
+        "command": ["@path:scripts/r3_e2e/concept_pool_ready.py", "--text", "x"],
+        "timeout_seconds": timeout_seconds,
+    }
+    raw["services"][1].update(service)
+    return raw
+
+
+def _probe_launcher(project: Path, host: FakeHost, raw: dict[str, Any]) -> Any:
+    return launch.Launcher(launch.LaunchSettings.model_validate(raw), ProjectPaths(project), host)
+
+
+def test_the_tracked_example_adds_no_variable_and_no_probe() -> None:
+    parsed = launch.LaunchSettings.model_validate(_profile())
+    assert [(s.environment, s.ready_probe) for s in parsed.services] == [({}, None)] * 4
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        {"PYTHONHASHSEED": "0"},
+        {"CUDA_VISIBLE_DEVICES": "0,1", "CUDA_DEVICE_ORDER": "PCI_BUS_ID"},
+        {"CUDA_VISIBLE_DEVICES": ""},
+        {"OMP_NUM_THREADS": "4", "MKL_NUM_THREADS": "4"},
+    ],
+)
+def test_each_service_gets_exactly_its_allowed_variables(
+    project: Path, environment: dict[str, str]
+) -> None:
+    raw = copy.deepcopy(_profile())
+    raw["services"][0]["environment"] = environment
+    host = FakeHost()
+    _probe_launcher(project, host, raw).up("20261127T000100Z")
+    assert host.environments["flux-editor"] == environment
+    assert host.environments["correction-gen"] == {}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_BASE_URL",
+        "HF_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "PATH",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "TEMP",
+        "HOME",
+        "HTTP_PROXY",
+        "pythonhashseed",
+        "PYTHONHASHSEED ",
+        "",
+    ],
+)
+def test_an_unlisted_or_secret_looking_variable_is_refused(name: str) -> None:
+    raw = copy.deepcopy(_profile())
+    raw["services"][0]["environment"] = {name: "0"}
+    with pytest.raises(ValueError, match="not allowed"):
+        launch.LaunchSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    "value", ["a b", "0\n", "0\x00", "../x", "C:/x", "http://h", '"0"', "$HOME", "x" * 513]
+)
+def test_a_value_that_is_not_a_plain_token_is_refused(value: str) -> None:
+    raw = copy.deepcopy(_profile())
+    raw["services"][0]["environment"] = {"PYTHONHASHSEED": value}
+    with pytest.raises(ValueError, match="plain token"):
+        launch.LaunchSettings.model_validate(raw)
+
+
+@given(name=st.text(max_size=30), value=st.text(max_size=30))
+def test_an_accepted_variable_is_always_a_listed_name_with_a_plain_value(
+    name: str, value: str
+) -> None:
+    raw = copy.deepcopy(_profile())
+    raw["services"][0]["environment"] = {name: value}
+    try:
+        launch.LaunchSettings.model_validate(raw)
+    except ValueError:
+        return
+    assert name in launch._ENVIRONMENT_NAMES
+    assert all(char.isascii() and (char.isalnum() or char in "_,-") for char in value)
+
+
+def test_the_real_host_adds_the_variables_to_its_child(tmp_path: Path) -> None:
+    base = dict(launch.project_environment(tmp_path)) | {"cuda_visible_devices": "9"}
+    ops = launch.RealOps(tmp_path, base)
+    script = (
+        "import os, sys; "
+        "print(os.environ.get('CUDA_VISIBLE_DEVICES'), os.environ.get('PYTHONHASHSEED'), "
+        "os.environ.get('PYTHONNOUSERSITE')); sys.exit(3)"
+    )
+    pid = ops.spawn(
+        ["-c", script],
+        tmp_path / "o.log",
+        tmp_path / "e.log",
+        lambda _pid, _identity: None,
+        {"CUDA_VISIBLE_DEVICES": "0", "PYTHONHASHSEED": "7"},
+    )
+    deadline = time.monotonic() + 30
+    while ops.returncode(pid) is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert ops.returncode(pid) == 3
+    assert (tmp_path / "o.log").read_text("utf-8").split() == ["0", "7", "1"]
+
+
+def test_the_probe_runs_after_its_service_and_before_the_next(project: Path) -> None:
+    host = FakeHost()
+    host.probes["correction-gen.probe"] = (7.0, 0)
+    launcher = _probe_launcher(project, host, _probed(environment={"PYTHONHASHSEED": "0"}))
+    log_dir, report = launcher.up("20261127T000101Z")
+    assert [name for name, _ in host.spawned] == [
+        "flux-editor",
+        "correction-gen",
+        "correction-gen.probe",
+        "correction-edit",
+        "test-ui",
+    ]
+    assert dict(host.spawned)["correction-gen.probe"] == [
+        "scripts/r3_e2e/concept_pool_ready.py",
+        "--text",
+        "x",
+    ]
+    assert host.environments["correction-gen.probe"] == {"PYTHONHASHSEED": "0"}
+    # 7 s of work seen at the next 2 s poll tick.
+    assert [item.get("ready_probe_seconds") for item in report] == [None, 8.0, None, None]
+    entries = _state(log_dir)["services"]
+    assert [(e["name"], e["port"], e["stopped"]) for e in entries] == [
+        ("flux-editor", 8101, False),
+        ("correction-gen", 8070, False),
+        ("correction-gen", None, True),
+        ("correction-edit", 8071, False),
+        ("test-ui", 8765, False),
+    ]
+    result = launcher.down(log_dir)
+    # The finished probe is not signalled and is not a lost leader.
+    assert len(result["stopped"]) == 4 and result["stop_failed"] == 0
+    assert host.alive == {} and len(host.killed) == 4
+
+
+@pytest.mark.parametrize(
+    ("probe", "code", "probe_killed"),
+    [
+        ((1.0, 2), "ready_probe_failed", False),
+        ((1.0, 3), "ready_probe_failed", False),
+        ((1.0, -9), "ready_probe_failed", False),
+        (None, "ready_probe_timeout", True),
+    ],
+)
+def test_a_probe_that_fails_or_hangs_stops_everything_started(
+    project: Path, probe: tuple[float, int] | None, code: str, probe_killed: bool
+) -> None:
+    host = FakeHost()
+    host.probes["correction-gen.probe"] = probe
+    launcher = _probe_launcher(project, host, _probed(timeout_seconds=25.0))
+    with pytest.raises(launch.LaunchError) as refused:
+        launcher.up("20261127T000102Z")
+    assert refused.value.code == code and host.alive == {}
+    assert [name for name, _ in host.spawned][-1] == "correction-gen.probe"
+    probe_pid = 1003
+    assert (probe_pid in host.killed) is probe_killed
+    assert {1001, 1002} <= set(host.killed)
+    if probe_killed:
+        # The bound is the profile's: the probe started at t=4 and was stopped 25 s later.
+        assert host.t == pytest.approx(29.0)
+
+
+def test_a_service_that_exits_during_its_probe_stops_the_probe_too(project: Path) -> None:
+    host = FakeHost()
+    host.probes["correction-gen.probe"] = None
+    original = host.returncode
+
+    def crash_later(pid: int) -> int | None:
+        if "correction-gen.probe" in dict(host.spawned):
+            host.crash.add("correction-gen")
+        return original(pid)
+
+    host.returncode = crash_later  # type: ignore[method-assign]
+    with pytest.raises(launch.LaunchError) as refused:
+        _probe_launcher(project, host, _probed()).up("20261127T000103Z")
+    assert refused.value.code == "service_exited"
+    assert 1003 in host.killed and host.alive == {}
+
+
+def test_an_interrupt_during_the_probe_stops_the_probe_and_the_services(project: Path) -> None:
+    host = FakeHost()
+    host.probes["correction-gen.probe"] = None
+
+    def interrupted(_pid: int) -> int | None:
+        raise KeyboardInterrupt
+
+    host.returncode = interrupted  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        _probe_launcher(project, host, _probed()).up("20261127T000104Z")
+    assert sorted(host.killed) == [1001, 1002, 1003] and host.alive == {}
+
+
+def test_a_probe_left_open_in_the_state_file_is_reported_under_its_own_name(
+    project: Path,
+) -> None:
+    host = FakeHost()
+    host.probes["correction-gen.probe"] = (1.0, 0)
+    launcher = _probe_launcher(project, host, _probed())
+    log_dir, _ = launcher.up("20261127T000106Z")
+    state = _state(log_dir)
+    state["services"][2]["stopped"] = False  # a launcher that died before it closed the probe
+    (log_dir / launch.STATE_FILE).write_text(json.dumps(state), encoding="utf-8")
+    result = launcher.down(log_dir)
+    assert [item["name"] for item in result["stopped"]] == [
+        "test-ui",
+        "correction-edit",
+        "correction-gen.probe",
+        "correction-gen",
+        "flux-editor",
+    ]
+
+
+def test_a_missing_probe_script_refuses_before_anything_starts(project: Path) -> None:
+    raw = _probed()
+    raw["services"][1]["ready_probe"]["command"] = ["@path:scripts/r3_e2e/absent.py"]
+    host = FakeHost()
+    with pytest.raises(launch.LaunchError) as refused:
+        _probe_launcher(project, host, raw).up("20261127T000105Z")
+    assert refused.value.code == "command_path_refused" and host.spawned == []
+
+
+# --- the concept-pool probe script -----------------------------------------------------
+
+
+def _load_probe() -> ModuleType:
+    name = "concept_pool_ready_under_test"
+    spec = importlib.util.spec_from_file_location(name, PROBE_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+probe_script = _load_probe()
+
+
+class FakePool:
+    """A labelled double of the pool client: one scripted answer or client error per request."""
+
+    def __init__(self, *answers: str) -> None:
+        self.answers = list(answers)
+        self.requests: list[Any] = []
+
+    def __call__(self) -> FakePool:
+        return self
+
+    async def pool(self, request: Any) -> Any:
+        self.requests.append(request)
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if answer.startswith("error:"):
+            raise probe_script.ConceptPoolClientError(answer.removeprefix("error:"))
+        if answer == "ok":
+            return SimpleNamespace(status="ok", failure=None)
+        return SimpleNamespace(status="failed", failure=answer)
+
+
+def _wait(pool: FakePool, wait_seconds: float = 60.0, poll_seconds: float = 5.0) -> Any:
+    clock = [0.0]
+    sleeps: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    async def go() -> Any:
+        return await probe_script.wait_ready(
+            pool,
+            "request",
+            wait_seconds=wait_seconds,
+            poll_seconds=poll_seconds,
+            clock=lambda: clock[0],
+            sleep=sleep,
+        )
+
+    try:
+        return asyncio.run(go()), sleeps
+    except probe_script.ProbeError as error:
+        return error.code, sleeps
+
+
+def test_the_probe_waits_on_the_three_slow_answers_until_the_pool_is_ok() -> None:
+    pool = FakePool("catalogue_unusable", "retrieval_timeout", "error:knowledge_timeout", "ok")
+    result, sleeps = _wait(pool)
+    assert result == (15.0, 4) and sleeps == [5.0, 5.0, 5.0]
+    assert pool.requests == ["request"] * 4
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "internal_error",
+        "text_unusable",
+        "embedder_failed",
+        "retrieval_busy",
+        "error:knowledge_transport_failed",
+        "error:response_invalid",
+        "error:unauthorized",
+    ],
+)
+def test_the_probe_stops_at_once_on_any_other_answer(answer: str) -> None:
+    pool = FakePool(answer, "ok")
+    result, sleeps = _wait(pool)
+    assert result == "concept_pool_" + answer.removeprefix("error:")
+    assert sleeps == [] and len(pool.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("wait_seconds", "poll_seconds", "sleeps"),
+    [(12.0, 5.0, [5.0, 5.0, 2.0]), (3.0, 1.0, [1.0, 1.0, 1.0])],
+)
+def test_the_probe_bounds_its_wait_by_the_given_values(
+    wait_seconds: float, poll_seconds: float, sleeps: list[float]
+) -> None:
+    result, slept = _wait(FakePool("catalogue_unusable"), wait_seconds, poll_seconds)
+    assert result == "probe_timeout" and slept == sleeps
+
+
+_PROBE_ARGS = [
+    *("--project-root", "."),
+    *("--config", "configs/evaluation/x.yaml"),
+    *("--text", "private probe words"),
+    *("--wait-seconds", "30"),
+    *("--poll-seconds", "1"),
+]
+
+
+def test_the_probe_command_line_reports_codes_and_never_the_text(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pool = FakePool("ok")
+    assert probe_script.run(_PROBE_ARGS, lambda _root, _config: pool) == 0
+    assert json.loads(capsys.readouterr().out)["ready"] is True
+    (request,) = pool.requests
+    assert request.text == "private probe words" and request.job_id.startswith("warmup-")
+    assert probe_script.run(_PROBE_ARGS, lambda _r, _c: FakePool("internal_error")) == 2
+    printed = capsys.readouterr().out
+    assert json.loads(printed) == {"error": "concept_pool_internal_error"}
+    assert "private" not in printed
+    long_text = [*_PROBE_ARGS[:5], "x" * 100_000, *_PROBE_ARGS[6:]]
+    assert probe_script.run(long_text, lambda _r, _c: pool) == 2
+    assert json.loads(capsys.readouterr().out) == {"error": "probe_text_invalid"}
+
+
+@pytest.mark.parametrize("flag", ["--config", "--text", "--wait-seconds", "--poll-seconds"])
+def test_every_probe_value_is_required(flag: str) -> None:
+    at = _PROBE_ARGS.index(flag)
+    with pytest.raises(SystemExit):
+        probe_script.run(_PROBE_ARGS[:at] + _PROBE_ARGS[at + 2 :])
+
+
+@pytest.mark.parametrize("flag", ["--wait-seconds", "--poll-seconds"])
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "soon"])
+def test_a_probe_time_that_is_not_positive_and_finite_is_refused(flag: str, value: str) -> None:
+    at = _PROBE_ARGS.index(flag)
+    with pytest.raises(SystemExit):
+        probe_script.run([*_PROBE_ARGS[: at + 1], value, *_PROBE_ARGS[at + 2 :]])
+
+
+@pytest.mark.parametrize(
+    "config",
+    ["configs/evaluation/absent.yaml", "configs/evaluation/r3-gen-8gb-correction.example.yaml"],
+)
+def test_a_profile_without_a_usable_pool_client_is_refused(config: str) -> None:
+    with pytest.raises(probe_script.ProbeError) as refused:
+        probe_script.client_factory(ROOT, Path(config))
+    assert refused.value.code == "runtime_profile_invalid"

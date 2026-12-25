@@ -29,7 +29,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from image_correction.test_ui.ids import IdRefusedError, check_case_id, check_run_id
 from image_correction.test_ui.labels import LabelRefusedError, LabelStore
 from image_correction.test_ui.paid_gate import PaidGate, PaidGateRefusedError
-from image_correction.test_ui.runs import RunManager, RunRefusedError
+from image_correction.test_ui.runs import ReferenceUpload, RunManager, RunRefusedError
 from image_correction.test_ui.settings import UiSettings
 
 _SAFE_METHODS: Final = frozenset({"GET", "HEAD"})
@@ -47,8 +47,17 @@ _SAME_SITE: Final = frozenset({"same-origin", "none"})
 _CSRF_BYTES: Final = 32
 _JSON_KEYS: Final = {
     "run": frozenset(
-        {"flow", "profile_id", "prompt", "edit_prompt", "image_base64", "confirm_token"}
+        {
+            "flow",
+            "profile_id",
+            "prompt",
+            "edit_prompt",
+            "image_base64",
+            "references",
+            "confirm_token",
+        }
     ),
+    "reference": frozenset({"image_base64", "label"}),
     "gate": frozenset({"profile_id", "flow"}),
     "label": frozenset({"run_id", "case_id", "verdict", "criteria", "note", "display_digest"}),
 }
@@ -212,7 +221,8 @@ def create_app(
 
     async def start_run(request: Request) -> Response:
         body = await _json_body(request, "run")
-        upload = _decode_image(body.get("image_base64"), settings.max_upload_bytes)
+        upload = _decode_image(body.get("image_base64"), settings.max_upload_bytes, "upload")
+        references = _decode_references(body.get("references"), settings.max_reference_bytes)
         record = await manager.start(
             flow=body.get("flow"),
             profile_id=body.get("profile_id"),
@@ -220,6 +230,7 @@ def create_app(
             edit_prompt=body.get("edit_prompt"),
             upload=upload,
             token=body.get("confirm_token"),
+            references=references,
         )
         return _json(record, status=202)
 
@@ -233,12 +244,23 @@ def create_app(
         return _json(await manager.cancel(request.path_params["run_id"]), status=202)
 
     async def image(request: Request) -> Response:
-        raw = request.path_params["index"]
-        index = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 4 else -1
+        index = _index(request.path_params["index"])
         path = manager.image_path(check_run_id(request.path_params["stage_run_id"]), index)
         return FileResponse(
             path,
             media_type=_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream"),
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
+    async def input_image(request: Request) -> Response:
+        data, media_type = manager.input_image(
+            request.path_params["run_id"],
+            request.path_params["role"],
+            _index(request.path_params["index"]),
+        )
+        return Response(
+            data,
+            media_type=media_type,
             headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
         )
 
@@ -275,6 +297,7 @@ def create_app(
         Route("/api/runs", respond(start_run), methods=["POST"]),
         Route("/api/runs/{run_id}", respond(one_run), methods=["GET"]),
         Route("/api/runs/{run_id}/cancel", respond(cancel_run), methods=["POST"]),
+        Route("/api/runs/{run_id}/inputs/{role}/{index}", respond(input_image), methods=["GET"]),
         Route("/api/stages/{stage_run_id}/images/{index}", respond(image), methods=["GET"]),
         Route("/api/labels", respond(add_label), methods=["POST"]),
         Route("/api/labels/{stage_run_id}/{case_id}", respond(get_label), methods=["GET"]),
@@ -307,20 +330,48 @@ def _json(document: Any, status: int = 200) -> JSONResponse:
     return AsciiJSONResponse(document, status_code=status, headers={"Cache-Control": "no-store"})
 
 
-def _limits(settings: UiSettings) -> dict[str, int]:
+def _limits(settings: UiSettings) -> dict[str, Any]:
     return {
         "max_prompt_characters": settings.max_prompt_characters,
         "max_upload_bytes": settings.max_upload_bytes,
         "max_note_characters": settings.max_note_characters,
+        "max_reference_bytes": settings.max_reference_bytes,
+        "max_reference_label_characters": settings.max_reference_label_characters,
+        "accepted_image_media_types": list(settings.accepted_image_media_types),
     }
 
 
-def _decode_image(value: object, max_bytes: int) -> bytes | None:
+def _index(raw: str) -> int:
+    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 4 else -1
+
+
+def _decode_image(value: object, max_bytes: int, kind: str) -> bytes | None:
+    """``kind`` (``upload`` or ``reference``) names the refusal codes."""
+
     if value is None:
         return None
     if not isinstance(value, str) or len(value) > (max_bytes // 3 + 1) * 4 + 4:
-        raise RunRefusedError("upload_too_large", 413)
+        raise RunRefusedError(f"{kind}_too_large", 413)
     try:
         return base64.b64decode(value, validate=True)
     except (binascii.Error, ValueError):
-        raise RunRefusedError("upload_invalid", 422) from None
+        raise RunRefusedError(f"{kind}_invalid", 422) from None
+
+
+def _decode_references(value: object, max_bytes: int) -> list[ReferenceUpload]:
+    """The request's ``references`` list; counts, labels and pictures are the manager's checks."""
+
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise RunRefusedError("request_invalid", 400)
+    references = []
+    for item in value:
+        if not isinstance(item, dict) or set(item) - _JSON_KEYS["reference"]:
+            raise RunRefusedError("request_invalid", 400)
+        encoded = item.get("image_base64")
+        if not isinstance(encoded, str):
+            raise RunRefusedError("request_invalid", 400)
+        data = _decode_image(encoded, max_bytes, "reference") or b""
+        references.append(ReferenceUpload(data, item.get("label")))
+    return references

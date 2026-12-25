@@ -23,6 +23,9 @@ from typing import Any
 import httpx
 import pytest
 import yaml
+from hypothesis import given
+from hypothesis import settings as hypothesis_settings
+from hypothesis import strategies as st
 from PIL import Image
 
 from image_correction.paths import ProjectPaths
@@ -34,6 +37,8 @@ from image_correction.test_ui.runs import (
     CASE_ID,
     FlowBackend,
     ProfileStatus,
+    ReferenceRef,
+    ReferenceUpload,
     RunManager,
     RunRefusedError,
     SourceRef,
@@ -91,10 +96,13 @@ def granted(settings: UiSettings, decision: str | None = "ui-1") -> UiSettings:
 class FakeBackend:
     """Writes what a driver run would (terminal row, final image) and reports the outcome."""
 
+    accepts_references = True
+
     def __init__(self, project: Path, runs_dir: Path) -> None:
         self.project, self.runs_dir = project, runs_dir
         self.calls: list[tuple[str, str, str]] = []
         self.sources: list[SourceRef] = []
+        self.references: list[tuple[ReferenceRef, ...]] = []
         self.gate: asyncio.Event | None = None
         self.passed = True
         self.image = png(shade=77)
@@ -156,9 +164,11 @@ class FakeBackend:
         case_id: str,
         prompt: str,
         source: SourceRef,
+        references: tuple[ReferenceRef, ...] = (),
     ) -> StageOutcome:
         self.calls.append(("edit", run_id, prompt))
         self.sources.append(source)
+        self.references.append(references)
         await self._wait(run_id)
         return await self._write(run_id, case_id, "edit")
 
@@ -1422,3 +1432,549 @@ def test_the_manager_refuses_a_root_outside_the_project(tmp_path: Path) -> None:
 def test_the_fake_backend_matches_the_protocol() -> None:
     backend: FlowBackend = FakeBackend(Path("."), Path("."))
     assert callable(backend.generate) and callable(backend.edit)
+
+
+# --- WEBUI1: reference pictures (decision 1087, R-267) -----------------------------------
+
+_FIXED_RUN = "ui-20260101t000000-aaaaaa"
+
+
+def referencing(count: int = 2, **updates: Any) -> UiSettings:
+    """The example catalog with references switched on for the free ``local-8gb`` entry."""
+
+    settings = settings_with(**updates)
+    profiles = [item.model_dump() for item in settings.profiles]
+    profiles[0]["max_reference_images"] = count
+    return UiSettings.model_validate(settings.model_dump() | {"profiles": profiles})
+
+
+def picture(image_format: str = "PNG", shade: int = 90, size: int = 5) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (size, size), (shade, 40, 40)).save(buffer, format=image_format)
+    return buffer.getvalue()
+
+
+def animated_png() -> bytes:
+    buffer = io.BytesIO()
+    frames = [Image.new("RGB", (5, 5), (shade, 0, 0)) for shade in (1, 200)]
+    frames[0].save(buffer, format="PNG", save_all=True, append_images=frames[1:])
+    return buffer.getvalue()
+
+
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+def reference(data: bytes, label: object = None) -> dict[str, Any]:
+    item: dict[str, Any] = {"image_base64": b64(data)}
+    if label is not None:
+        item["label"] = label
+    return item
+
+
+async def start_edit(ui: Served, *references: dict[str, Any], **body: Any) -> httpx.Response:
+    payload = {"flow": "edit", "image_base64": b64(png()), "references": list(references)}
+    return await ui.start(**(payload | body))
+
+
+def nothing_started(ui: Served) -> bool:
+    return (
+        ui.backend.calls == []
+        and ui.manager.active == 0
+        and list((ui.manager.root / "flows").iterdir()) == []
+        and list((ui.manager.root / "uploads").iterdir()) == []
+    )
+
+
+@pytest.mark.asyncio
+async def test_references_are_stored_recorded_and_passed_to_the_edit(tmp_path: Path) -> None:
+    first, second = picture("PNG", 90), picture("JPEG", 160, 6)
+    async with served(tmp_path, referencing()) as ui:
+        response = await start_edit(
+            ui, reference(first, "red hat"), reference(second), prompt="private words"
+        )
+        assert response.status_code == 202, response.text
+        run_id = response.json()["run_id"]
+        view = await ui.finish(run_id)
+        assert view["state"] == "completed"
+        uploads = ui.manager.root / "uploads" / run_id
+        assert sorted(item.name for item in uploads.iterdir()) == [
+            "reference-1.png",
+            "reference-2.jpg",
+            "source.png",
+        ]
+        assert view["inputs"] == [
+            {
+                "role": role,
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "media_type": media,
+                "bytes": len(data),
+                "width": width,
+                "height": height,
+                "label": label,
+            }
+            for role, data, media, width, height, label in (
+                ("source", png(), "image/png", 4, 3, None),
+                ("reference", first, "image/png", 5, 5, "red hat"),
+                ("reference", second, "image/jpeg", 6, 6, None),
+            )
+        ]
+        (sent,) = ui.backend.references
+        assert [(item.sha256, item.media_type, item.label) for item in sent] == [
+            (hashlib.sha256(first).hexdigest(), "image/png", "red hat"),
+            (hashlib.sha256(second).hexdigest(), "image/jpeg", None),
+        ]
+        assert [(tmp_path / item.path).read_bytes() for item in sent] == [first, second]
+        stored = (ui.manager.root / "flows" / f"{run_id}.json").read_text("utf-8")
+        assert "private words" not in stored and "uploads" not in stored
+
+
+@pytest.mark.asyncio
+async def test_generate_then_edit_sends_the_references_to_the_edit_only(tmp_path: Path) -> None:
+    extra = picture()
+    async with served(tmp_path, referencing()) as ui:
+        response = await ui.generate_edit(references=[reference(extra, "hat")])
+        run_id = response.json()["run_id"]
+        view = await ui.finish(run_id)
+        assert view["state"] == "completed"
+        assert [call[0] for call in ui.backend.calls] == ["generate", "edit"]
+        (sent,) = ui.backend.references
+        assert [(item.sha256, item.label) for item in sent] == [
+            (hashlib.sha256(extra).hexdigest(), "hat")
+        ]
+        # The adopted generated picture joins the record as the edit's source.
+        assert [(item["role"], item["sha256"]) for item in view["inputs"]] == [
+            ("source", hashlib.sha256(ui.backend.image).hexdigest()),
+            ("reference", hashlib.sha256(extra).hexdigest()),
+        ]
+        served_source = await ui.client.get(f"/api/runs/{run_id}/inputs/source/0")
+        assert served_source.content == ui.backend.image
+
+
+class _SourceOnlyBackend(FakeBackend):
+    """A backend as before references: no ``accepts_references`` and no ``references``."""
+
+    accepts_references = False
+
+    async def edit(  # type: ignore[override]
+        self,
+        profile: ProfileSettings,
+        *,
+        run_id: str,
+        case_id: str,
+        prompt: str,
+        source: SourceRef,
+    ) -> StageOutcome:
+        return await super().edit(
+            profile, run_id=run_id, case_id=case_id, prompt=prompt, source=source
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_backend_without_reference_support_keeps_edits_and_refuses_references(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path, referencing()) as ui:
+        backend = _SourceOnlyBackend(tmp_path, ui.manager.runs_dir)
+        ui.manager._backend = backend
+        refused = await start_edit(ui, reference(picture()))
+        assert (refused.status_code, refused.json()["error"]) == (409, "references_not_supported")
+        refused = await ui.generate_edit(references=[reference(picture())])
+        assert refused.json()["error"] == "references_not_supported"
+        assert backend.calls == [] and list((ui.manager.root / "uploads").iterdir()) == []
+        plain = await start_edit(ui)
+        assert plain.status_code == 202
+        assert (await ui.finish(plain.json()["run_id"]))["state"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_the_real_server_backend_refuses_references_until_it_can_send_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pins today's state: ``scripts/r3_e2e/test_ui_serve.py`` sends a source only."""
+
+    from scripts.r3_e2e import test_ui_serve as module
+
+    async with served(tmp_path, referencing()) as ui:
+        backend = module.DriverBackend(
+            SimpleNamespace(), ProjectPaths(tmp_path), module.load_driver(), root=ui.manager.root
+        )
+        monkeypatch.setattr(
+            backend, "profile_status", lambda _profile: ProfileStatus(None, frozenset())
+        )
+        ui.manager._backend = backend
+        refused = await start_edit(ui, reference(picture()))
+        assert (refused.status_code, refused.json()["error"]) == (409, "references_not_supported")
+        assert list((ui.manager.root / "uploads").iterdir()) == []
+        ui.manager._backend = ui.backend
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "status", "code"),
+    [
+        ({"references": {}}, 400, "request_invalid"),
+        ({"references": "x"}, 400, "request_invalid"),
+        ({"references": [5]}, 400, "request_invalid"),
+        ({"references": [{}]}, 400, "request_invalid"),
+        ({"references": [{"label": "a"}]}, 400, "request_invalid"),
+        ({"references": [{"image_base64": "AAAA", "path": "x"}]}, 400, "request_invalid"),
+        ({"references": [{"image_base64": 5}]}, 400, "request_invalid"),
+        ({"references": [{"image_base64": "!!!"}]}, 422, "reference_invalid"),
+        ({"references": [{"image_base64": ""}]}, 422, "reference_invalid"),
+        ({"references": [reference(b"not a picture")]}, 422, "reference_invalid"),
+        ({"references": [reference(animated_png())]}, 422, "reference_invalid"),
+        ({"references": [reference(picture("GIF"))]}, 422, "reference_invalid"),
+        ({"references": [reference(picture(), 5)]}, 422, "reference_label_invalid"),
+        ({"references": [reference(picture(), "")]}, 422, "reference_label_invalid"),
+        ({"references": [reference(picture(), "   ")]}, 422, "reference_label_invalid"),
+        ({"references": [reference(picture(), "a\x00b")]}, 422, "reference_label_invalid"),
+        ({"references": [reference(picture(), "\ud800")]}, 422, "reference_label_invalid"),
+        ({"references": [reference(picture(), "x" * 257)]}, 422, "reference_label_invalid"),
+        ({"references": [reference(png())]}, 422, "reference_duplicate"),
+        (
+            {"references": [reference(picture(), "a"), reference(picture(), "b")]},
+            422,
+            "reference_duplicate",
+        ),
+        (
+            {"references": [reference(picture(shade=shade)) for shade in (1, 2, 3)]},
+            422,
+            "too_many_references",
+        ),
+        (
+            {"flow": "generation", "image_base64": None, "references": [reference(picture())]},
+            422,
+            "reference_not_accepted",
+        ),
+        ({"profile_id": "local-8gb-edit", "references": [reference(picture())]}, 422,
+         "reference_not_accepted"),
+    ],
+)  # fmt: skip
+async def test_a_bad_reference_is_refused_before_anything_is_stored_or_spent(
+    tmp_path: Path, body: dict[str, Any], status: int, code: str
+) -> None:
+    async with served(tmp_path, referencing()) as ui:
+        response = await start_edit(ui, **body)
+        assert (response.status_code, response.json()["error"]) == (status, code)
+        assert nothing_started(ui)
+
+
+@pytest.mark.asyncio
+async def test_an_empty_reference_list_is_a_plain_edit(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        response = await start_edit(ui)
+        assert response.status_code == 202
+        await ui.finish(response.json()["run_id"])
+        assert ui.backend.references == [()]
+
+
+@pytest.mark.asyncio
+async def test_the_reference_limits_are_the_catalog_values(tmp_path: Path) -> None:
+    small, large = picture(size=4), picture(size=8)
+    cases: list[tuple[UiSettings, list[dict[str, Any]], str | None]] = [
+        (referencing(1), [reference(small), reference(large)], "too_many_references"),
+        (referencing(3), [reference(picture(shade=n)) for n in (1, 2, 3)], None),
+        (referencing(max_reference_bytes=len(large)), [reference(large)], None),
+        (referencing(max_reference_bytes=len(large) - 1), [reference(large)],
+         "reference_too_large"),
+        (referencing(max_reference_pixels=64), [reference(large)], None),
+        (referencing(max_reference_pixels=63), [reference(large)], "reference_invalid"),
+        (referencing(max_reference_label_characters=5), [reference(small, "abcde")], None),
+        (referencing(max_reference_label_characters=5), [reference(small, "abcdef")],
+         "reference_label_invalid"),
+        (referencing(accepted_image_media_types=["image/png", "image/webp"]),
+         [reference(picture("WEBP"))], None),
+        (referencing(accepted_image_media_types=["image/png"]),
+         [reference(picture("JPEG"))], "reference_media_type_refused"),
+    ]  # fmt: skip
+    for number, (settings, references, code) in enumerate(cases):
+        async with served(tmp_path / str(number), settings) as ui:
+            response = await start_edit(ui, *references)
+            if code is None:
+                assert response.status_code == 202, (number, response.text)
+                await ui.finish(response.json()["run_id"])
+            else:
+                assert response.json()["error"] == code, number
+                assert nothing_started(ui)
+
+
+@pytest.mark.asyncio
+async def test_the_accepted_types_also_bound_the_uploaded_source_not_the_generated_one(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path, referencing(accepted_image_media_types=["image/jpeg"])) as ui:
+        refused = await start_edit(ui)
+        assert (refused.status_code, refused.json()["error"]) == (422, "upload_media_type_refused")
+        assert nothing_started(ui)
+        # The generated picture is the service's own output, not an upload.
+        view = await ui.finish((await ui.generate_edit()).json()["run_id"])
+        assert view["state"] == "completed" and len(view["stages"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_page_is_told_the_reference_limits_and_the_cloud_permission(
+    tmp_path: Path,
+) -> None:
+    settings = referencing(3, max_reference_label_characters=12)
+    profiles = [item.model_dump() for item in settings.profiles]
+    profiles[1].update(flows=["edit"], max_reference_images=1, reference_cloud_comparison=True)
+    settings = UiSettings.model_validate(settings.model_dump() | {"profiles": profiles})
+    async with served(tmp_path, settings) as ui:
+        listed = (await ui.client.get("/api/profiles")).json()
+        assert [
+            (item["max_reference_images"], item["reference_cloud_comparison"])
+            for item in listed["profiles"]
+        ] == [(3, False), (1, True), (0, False)]
+        limits = listed["limits"]
+        assert (limits["max_reference_bytes"], limits["max_reference_label_characters"]) == (
+            16_777_216,
+            12,
+        )
+        assert limits["accepted_image_media_types"] == ["image/png", "image/jpeg", "image/webp"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", ["reference_write", "record_save", "run_start"])
+async def test_a_failed_start_leaves_no_stored_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    async with served(tmp_path, referencing()) as ui:
+
+        def refuse(*_args: Any, **_kwargs: Any) -> Any:
+            raise OSError("disk full")
+
+        if fails == "reference_write":
+            real_open = Path.open
+
+            def flaky(self: Path, *args: Any, **kwargs: Any) -> Any:
+                if self.name == "reference-1.png":
+                    refuse()
+                return real_open(self, *args, **kwargs)
+
+            monkeypatch.setattr(Path, "open", flaky)
+        elif fails == "record_save":
+            monkeypatch.setattr(ui.manager, "_save", refuse)
+        else:
+            monkeypatch.setattr(ui.manager, "_run", refuse)
+        response = await start_edit(ui, reference(picture()))
+        monkeypatch.undo()
+        assert (response.status_code, response.json()["error"]) == (500, "internal_error")
+        assert nothing_started(ui)
+
+
+def test_storing_never_removes_a_file_it_did_not_write(tmp_path: Path) -> None:
+    root = tmp_path / "ui"
+    root.mkdir()
+    gate = PaidGate(lambda _paid: None, lifetime_seconds=5.0)
+    manager = RunManager(
+        referencing(),
+        FakeBackend(tmp_path, root / "runs"),
+        gate,
+        project_root=tmp_path,
+        root=root,
+    )
+    images = [manager._check_reference(0, ReferenceUpload(picture(), None))]
+    images.append(manager._check_reference(1, ReferenceUpload(picture(shade=1), None)))
+    directory = root / "uploads" / _FIXED_RUN
+    directory.mkdir()
+    (directory / "reference-2.png").write_bytes(b"older")
+    with pytest.raises(FileExistsError):
+        manager._store_inputs(_FIXED_RUN, images, new_directory=True)
+    with pytest.raises(FileExistsError):
+        manager._store_inputs(_FIXED_RUN, images, new_directory=False)
+    assert [item.name for item in directory.iterdir()] == ["reference-2.png"]
+    assert (directory / "reference-2.png").read_bytes() == b"older"
+
+
+@pytest.mark.asyncio
+async def test_the_input_route_serves_only_recorded_bytes(tmp_path: Path) -> None:
+    extra = picture("JPEG")
+    async with served(tmp_path, referencing()) as ui:
+        run_id = (await start_edit(ui, reference(extra))).json()["run_id"]
+        await ui.finish(run_id)
+        base = f"/api/runs/{run_id}/inputs"
+        source = await ui.client.get(f"{base}/source/0")
+        assert (source.status_code, source.content) == (200, png())
+        assert source.headers["content-type"] == "image/png"
+        assert source.headers["x-content-type-options"] == "nosniff"
+        assert source.headers["cache-control"] == "no-store"
+        served_reference = await ui.client.get(f"{base}/reference/0")
+        assert served_reference.content == extra
+        assert served_reference.headers["content-type"] == "image/jpeg"
+        uploads = ui.manager.root / "uploads" / run_id
+        # A file in the run's folder that the record does not name is not served.
+        (uploads / "reference-2.png").write_bytes(picture(shade=3))
+        for path in (
+            f"{base}/reference/1",
+            f"{base}/source/1",
+            f"{base}/reference/-1",
+            f"{base}/reference/x",
+            f"{base}/reference/00000",
+            f"{base}/other/0",
+            f"{base}/source.png/0",
+            f"{base}/%2e%2e/0",
+            f"{base}/..%2f..%2fflows/0",
+            "/api/runs/%2e%2e/inputs/source/0",
+            "/api/runs/ui-20260101t000000-ffffff/inputs/source/0",
+        ):
+            refused = await ui.client.get(path)
+            assert refused.status_code == 404, path
+        foreign = await ui.client.get(f"{base}/source/0", headers={"host": "evil.example.test"})
+        assert foreign.status_code == 421
+        (uploads / "source.png").write_bytes(png(shade=200))
+        changed = await ui.client.get(f"{base}/source/0")
+        assert (changed.status_code, changed.json()) == (409, {"error": "input_changed"})
+        (uploads / "source.png").write_bytes(png() + b"tail")
+        assert (await ui.client.get(f"{base}/source/0")).json() == {"error": "input_changed"}
+        (uploads / "source.png").unlink()
+        gone = await ui.client.get(f"{base}/source/0")
+        assert (gone.status_code, gone.json()) == (404, {"error": "input_unreadable"})
+
+
+def _hand_made(tmp_path: Path, inputs: object) -> RunManager:
+    """A manager over a hand-written record and its upload folder (no run is started)."""
+
+    root = tmp_path / "ui"
+    root.mkdir()
+    gate = PaidGate(lambda _paid: None, lifetime_seconds=5.0)
+    manager = RunManager(
+        referencing(), FakeBackend(tmp_path, root / "runs"), gate, project_root=tmp_path, root=root
+    )
+    uploads = root / "uploads" / _FIXED_RUN
+    uploads.mkdir()
+    (uploads / "source.png").write_bytes(png())
+    (uploads / "reference-1.png").write_bytes(picture())
+    document = {"schema": "r3-test-ui-flow/1", "run_id": _FIXED_RUN, "inputs": inputs}
+    (root / "flows" / f"{_FIXED_RUN}.json").write_text(json.dumps(document), encoding="utf-8")
+    return manager
+
+
+def _row(role: str, data: bytes, **changes: Any) -> dict[str, Any]:
+    row = {
+        "role": role,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "media_type": "image/png",
+        "bytes": len(data),
+    }
+    return row | changes
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [
+        None,
+        "x",
+        [5],
+        [_row("source", png(), media_type="text/html")],
+        [_row("source", png(), media_type=["image/png"])],
+        [_row("source", png(), bytes="80")],
+        [_row("source", png(), bytes=0)],
+        [_row("source", png(), bytes=True)],
+        [_row("source", png(), bytes=-1)],
+        [_row("other", png())],
+    ],
+)
+def test_a_record_with_an_unusable_input_row_serves_nothing(tmp_path: Path, inputs: object) -> None:
+    manager = _hand_made(tmp_path, inputs)
+    with pytest.raises(RunRefusedError) as refused:
+        manager.input_image(_FIXED_RUN, "source", 0)
+    assert refused.value.code == "input_unknown"
+
+
+def test_a_linked_upload_is_never_served(tmp_path: Path) -> None:
+    manager = _hand_made(tmp_path, [_row("source", png())])
+    target = manager.root / "uploads" / _FIXED_RUN / "source.png"
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(png())
+    target.unlink()
+    try:
+        target.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are not available here")
+    with pytest.raises(RunRefusedError) as refused:
+        manager.input_image(_FIXED_RUN, "source", 0)
+    assert refused.value.code == "input_unreadable"
+
+
+def test_a_linked_upload_folder_is_never_served(tmp_path: Path) -> None:
+    """A junction needs no privilege on Windows, so the link refusal is never skipped there."""
+
+    manager = _hand_made(tmp_path, [_row("source", png())])
+    folder = manager.root / "uploads" / _FIXED_RUN
+    outside = tmp_path / "outside"
+    folder.rename(outside)
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(outside), str(folder))
+    else:
+        folder.symlink_to(outside, target_is_directory=True)
+    # The bytes behind the link match the record, so only the containment check can refuse them.
+    assert (folder / "source.png").read_bytes() == png()
+    with pytest.raises(RunRefusedError) as refused:
+        manager.input_image(_FIXED_RUN, "source", 0)
+    assert refused.value.code == "input_unreadable"
+
+
+@pytest.fixture(scope="module")
+def _recorded(tmp_path_factory: pytest.TempPathFactory) -> RunManager:
+    inputs = [_row("source", png()), _row("reference", picture())]
+    return _hand_made(tmp_path_factory.mktemp("in"), inputs)
+
+
+@hypothesis_settings(deadline=None)
+@given(
+    run_id=st.one_of(st.just(_FIXED_RUN), st.text(max_size=30), st.none(), st.integers()),
+    role=st.one_of(st.sampled_from(["source", "reference"]), st.text(max_size=20), st.none()),
+    index=st.one_of(st.integers(-3, 4), st.text(max_size=3), st.booleans()),
+)
+def test_the_input_lookup_returns_only_the_recorded_row(
+    _recorded: RunManager, run_id: object, role: object, index: object
+) -> None:
+    """Invariant: bytes come back only for a recorded (run, role, index), else a refusal."""
+
+    known = {("source", 0): png(), ("reference", 0): picture()}
+    try:
+        data, media_type = _recorded.input_image(run_id, role, index)
+    except RunRefusedError as refused:
+        assert refused.status == 404
+        assert not (run_id == _FIXED_RUN and type(index) is int and (role, index) in known)
+        return
+    assert run_id == _FIXED_RUN and type(index) is int
+    assert data == known[(str(role), index)] and media_type == "image/png"
+
+
+@hypothesis_settings(deadline=None)
+@given(label=st.one_of(st.text(max_size=12), st.just("\ud800"), st.just("a\x00"), st.none()))
+def test_a_label_is_accepted_only_as_short_plain_text(
+    _recorded: RunManager, label: str | None
+) -> None:
+    limit = 8
+    manager = _recorded
+    previous = manager._settings
+    manager._settings = previous.model_copy(update={"max_reference_label_characters": limit})
+    usable = label is None or (
+        bool(label.strip())
+        and len(label) <= limit
+        and "\x00" not in label
+        and not any("\ud800" <= char <= "\udfff" for char in label)
+    )
+    try:
+        image = manager._check_reference(0, ReferenceUpload(picture(), label))
+    except RunRefusedError as refused:
+        assert refused.code == "reference_label_invalid" and not usable
+    else:
+        assert usable and image.label == label
+    finally:
+        manager._settings = previous
+
+
+def test_the_page_offers_references_with_thumbnails_and_the_cloud_note() -> None:
+    page = (ROOT / "src/image_correction/test_ui/page.html").read_text(encoding="utf-8")
+    assert 'id="referenceRow" hidden' in page and "body.references" in page
+    assert "also sent to the cloud judge" in page
+    assert "profile.reference_cloud_comparison" in page
+    # Thumbnails are drawn on a canvas, so the policy needs no blob: or data: images.
+    assert "createImageBitmap" in page and "createObjectURL" not in page
+    assert "/inputs/" in page

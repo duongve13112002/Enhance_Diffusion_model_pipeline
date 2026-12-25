@@ -192,6 +192,10 @@ def test_non_default_values_are_accepted() -> None:
         max_prompt_characters=10,
         max_upload_bytes=1_000,
         max_upload_pixels=2_000,
+        max_reference_bytes=700,
+        max_reference_pixels=900,
+        max_reference_label_characters=3,
+        accepted_image_media_types=["image/webp"],
         max_note_characters=0,
         max_request_bytes=5_000,
         confirm_token_lifetime_seconds=5.5,
@@ -203,10 +207,20 @@ def test_non_default_values_are_accepted() -> None:
         3,
         "runs/other/ui",
     )
+    assert (
+        chosen.max_reference_bytes,
+        chosen.max_reference_pixels,
+        chosen.max_reference_label_characters,
+        chosen.accepted_image_media_types,
+    ) == (700, 900, 3, ("image/webp",))
     changed = ProfileSettings.model_validate(
         profile_with(flows=["edit"], images=3, seed=7, poll_interval_seconds=0.5)
     )
     assert (changed.flows, changed.images, changed.seed) == (("edit",), 3, 7)
+    referencing = ProfileSettings.model_validate(
+        profile_with(1, flows=["edit"], max_reference_images=4, reference_cloud_comparison=True)
+    )
+    assert (referencing.max_reference_images, referencing.reference_cloud_comparison) == (4, True)
 
 
 @pytest.mark.parametrize(
@@ -227,6 +241,15 @@ def test_non_default_values_are_accepted() -> None:
         {"max_concurrent_runs": True},
         {"max_prompt_characters": 0},
         {"max_upload_bytes": 0},
+        {"max_reference_bytes": 0},
+        {"max_reference_bytes": True},
+        {"max_reference_pixels": 0},
+        {"max_reference_pixels": "16"},
+        {"max_reference_label_characters": 0},
+        {"accepted_image_media_types": []},
+        {"accepted_image_media_types": ["image/gif"]},
+        {"accepted_image_media_types": ["image/png", "image/png"]},
+        {"accepted_image_media_types": "image/png"},
         {"max_request_bytes": 0},
         {"confirm_token_lifetime_seconds": 0.0},
         {"confirm_token_lifetime_seconds": float("inf")},
@@ -266,6 +289,14 @@ def test_duplicate_profile_ids_are_refused() -> None:
         {"poll_interval_seconds": 0.0},
         {"images": 0},
         {"seed": -1},
+        {"max_reference_images": -1},
+        {"max_reference_images": True},
+        {"max_reference_images": "2"},
+        {"flows": ["generation"], "max_reference_images": 1},
+        {"reference_cloud_comparison": "yes"},
+        {"reference_cloud_comparison": 1},
+        # The free entry requests no cloud call, so it cannot send pictures to a cloud judge.
+        {"reference_cloud_comparison": True},
         {"aspect_ratio": "1:1", "size": "512x512"},
         {"generation_runtime_profile": "../x.yaml"},
         {"edit_runtime_profile": "configs/x.json"},

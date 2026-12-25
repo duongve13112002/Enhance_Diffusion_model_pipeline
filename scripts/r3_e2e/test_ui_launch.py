@@ -4,9 +4,10 @@ job runs, stop everything by recorded PID.
 Subcommands (all values come from one validated launch profile, ``--config``):
 
 * ``up``: refuse unless the gates hold (ports free, GPU idle enough, enough free RAM), start each
-  service of the profile in order with its own log files, wait for its health URL, and record
-  every PID together with the process creation time in ``<log dir>/state.json`` inside the spawn
-  call, before the launcher can be interrupted. A failure stops what was started and exits 2.
+  service of the profile in order with its own log files, wait for its health URL, then run its
+  ``ready_probe`` (when it has one) to completion before the next service, and record every PID
+  together with the process creation time in ``<log dir>/state.json`` inside the spawn call,
+  before the launcher can be interrupted. A failure stops what was started and exits 2.
 * ``sample``: while a job runs, append one JSON line per interval (GPU memory in use, free RAM,
   which watched ports listen) to ``<log dir>/samples.jsonl`` and write ``sample-summary.json``.
 * ``down``: stop the recorded services in reverse order (process tree), each only when its PID
@@ -19,6 +20,8 @@ The launcher starts only what the profile names (the page, the correction and ed
 it never starts a model on its own and never signals a process it did not start in the run
 whose state file it reads (the state file is schema-checked against the profile first). A command
 token ``@path:<file>`` is a project path: it must resolve inside the project root and exist.
+Each service states the environment variables it adds (its probe gets the same ones); only the
+non-secret names listed in this file are accepted.
 Exit codes: 0 ok, 2 setup or refusal (one JSON line with a fixed code), 3 unexpected error.
 """
 
@@ -26,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -37,11 +41,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, Literal, Protocol
+from typing import Annotated, Any, Final, Literal, Protocol
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -67,6 +71,21 @@ _WIN_ACCESS_DENIED: Final = 5
 _PROC_STARTTIME_INDEX: Final = 22 - 3
 PATH_PREFIX: Final = "@path:"
 _NAME: Final = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+# Safety-bound: the only variables a launch profile may set for a child. Each is a non-secret
+# process setting; credentials, proxies, temp and interpreter search variables stay the
+# launcher's.
+_ENVIRONMENT_NAMES: Final = frozenset(
+    {
+        "PYTHONHASHSEED",
+        "CUDA_VISIBLE_DEVICES",
+        "CUDA_DEVICE_ORDER",
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+    }
+)
+# Safety-bound: a plain token or comma list (numbers, words, device ids): no path, URL, space,
+# quote or control character reaches a child through a profile.
+_ENVIRONMENT_VALUE: Final = re.compile(r"[A-Za-z0-9_,-]{0,512}")
 # Safety-bound: credentials live there; no launch command names a file inside it.
 _SECRETS_DIRECTORY: Final = ".secrets"
 # Safety-bound: the page and its services bind loopback only (R-267), so a health URL must too.
@@ -85,6 +104,15 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
+class ProbeSpec(_Strict):
+    """A one-shot step after its service is healthy; it exits 0 when the stack may go on."""
+
+    # Like a service command: the arguments after the interpreter, ``@path:`` tokens allowed.
+    command: list[str] = Field(min_length=1)
+    # The hard bound of the whole step: then the probe is stopped and the launch fails.
+    timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
+
+
 class ServiceSpec(_Strict):
     name: str
     # The arguments after the interpreter; the launcher adds ``-B``. ``@path:`` tokens are
@@ -95,6 +123,19 @@ class ServiceSpec(_Strict):
     health_url: str
     health_timeout_seconds: float = Field(gt=0)
     health_poll_seconds: float = Field(gt=0)
+    # Variables set for this service and its probe on top of the launcher's own ({}: none).
+    environment: dict[str, str]
+    # ``null``: the health URL is enough.
+    ready_probe: ProbeSpec | None
+
+    @field_validator("environment")
+    @classmethod
+    def _allowed_environment(cls, value: dict[str, str]) -> dict[str, str]:
+        if set(value) - _ENVIRONMENT_NAMES:
+            raise ValueError("environment name is not allowed")
+        if not all(_ENVIRONMENT_VALUE.fullmatch(item) for item in value.values()):
+            raise ValueError("environment value is not a plain token")
+        return value
 
     @field_validator("name")
     @classmethod
@@ -160,7 +201,8 @@ class LaunchSettings(_Strict):
 class StateEntry(_Strict):
     name: str
     pid: int = Field(gt=0)
-    port: int = Field(ge=1, le=65535)
+    # ``None``: the ready probe of the service of that name (it binds no port).
+    port: Annotated[int, Field(ge=1, le=65535)] | None
     # The creation-time token read right after the spawn ("" when it was unreadable: then a later
     # stop never matches a live process, so nothing is signalled).
     identity: str
@@ -204,7 +246,7 @@ def load_settings(paths: ProjectPaths, config: Path) -> LaunchSettings:
         raise LaunchError("launch_profile_invalid") from None
 
 
-def resolve_command(paths: ProjectPaths, service: ServiceSpec) -> list[str]:
+def resolve_command(paths: ProjectPaths, service: ServiceSpec | ProbeSpec) -> list[str]:
     """The argument list with every ``@path:`` token resolved inside the project root."""
 
     resolved: list[str] = []
@@ -238,9 +280,15 @@ class HostOps(Protocol):
         stdout: Path,
         stderr: Path,
         record: Callable[[int, str], None],
+        environment: Mapping[str, str],
     ) -> int:
-        """Start the process and call ``record(pid, identity)`` before returning; when ``record``
-        raises (or the caller is interrupted meanwhile) the child is stopped again."""
+        """Start the process with ``environment`` added to the host's child environment and call
+        ``record(pid, identity)`` before returning; when ``record`` raises (or the caller is
+        interrupted meanwhile) the child is stopped again."""
+        ...
+
+    def returncode(self, pid: int) -> int | None:
+        """The exit code of a child this process started, or None while it runs."""
         ...
 
     def kill_tree(
@@ -286,6 +334,7 @@ class RealOps:
         stdout: Path,
         stderr: Path,
         record: Callable[[int, str], None],
+        environment: Mapping[str, str],
     ) -> int:
         flags = 0
         extra: dict[str, Any] = {}
@@ -293,11 +342,21 @@ class RealOps:
             flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
         else:
             extra["start_new_session"] = True
+        child_environment = dict(self.environment)
+        if sys.platform == "win32":
+            # Names are case-insensitive there: an inherited spelling must not stay beside ours.
+            replaced = {name.upper() for name in environment}
+            child_environment = {
+                key: value
+                for key, value in child_environment.items()
+                if key.upper() not in replaced
+            }
+        child_environment.update(environment)
         with stdout.open("wb") as out, stderr.open("wb") as err:
             child = subprocess.Popen(
                 [sys.executable, "-B", *argv],
                 cwd=self.root,
-                env=self.environment,
+                env=child_environment,
                 stdout=out,
                 stderr=err,
                 stdin=subprocess.DEVNULL,
@@ -386,11 +445,15 @@ class RealOps:
             return True
         return True
 
+    def returncode(self, pid: int) -> int | None:
+        child = self._children.get(pid)
+        return None if child is None else child.poll()
+
     def http_ok(self, url: str, timeout_seconds: float) -> bool:
         try:
             with urllib.request.urlopen(url, timeout=timeout_seconds) as reply:
                 return bool(reply.status == 200)
-        except (urllib.error.URLError, OSError, ValueError):
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
             return False
 
     def port_listening(self, port: int, timeout_seconds: float) -> bool:
@@ -609,6 +672,11 @@ class Launcher:
         commands = {
             item.name: resolve_command(self._paths, item) for item in self._settings.services
         }
+        probes = {
+            item.name: resolve_command(self._paths, item.ready_probe)
+            for item in self._settings.services
+            if item.ready_probe is not None
+        }
         self.gates()
         log_dir = self._log_root() / stamp
         log_dir.mkdir(parents=True, exist_ok=False)
@@ -620,12 +688,15 @@ class Launcher:
                     commands[service.name],
                     log_dir / f"{service.name}.out.log",
                     log_dir / f"{service.name}.err.log",
-                    self._recorder(log_dir, entries, service),
+                    self._recorder(log_dir, entries, service.name, service.port),
+                    service.environment,
                 )
                 seconds = self._wait_healthy(service, pid)
-                report.append(
-                    {"name": service.name, "pid": pid, "healthy_seconds": round(seconds, 1)}
-                )
+                row = {"name": service.name, "pid": pid, "healthy_seconds": round(seconds, 1)}
+                if service.ready_probe is not None:
+                    waited = self._run_probe(service, pid, probes[service.name], log_dir, entries)
+                    row["ready_probe_seconds"] = round(waited, 1)
+                report.append(row)
         except BaseException:
             # The original error is what the caller sees: a failing teardown never replaces it
             # (``_stop`` reports each service it could not stop in the state file's ``stopped``).
@@ -634,20 +705,53 @@ class Launcher:
             raise
         return log_dir, report
 
+    def _run_probe(
+        self,
+        service: ServiceSpec,
+        service_pid: int,
+        command: list[str],
+        log_dir: Path,
+        entries: list[StateEntry],
+    ) -> float:
+        """Run the service's ready probe to its end under its own bound; the seconds it took.
+
+        The probe is recorded like a service, so a failure or an interrupt stops it too."""
+
+        probe = service.ready_probe
+        if probe is None:
+            raise LaunchError("ready_probe_missing")
+        started = self._ops.now()
+        pid = self._ops.spawn(
+            command,
+            log_dir / f"{service.name}.probe.out.log",
+            log_dir / f"{service.name}.probe.err.log",
+            self._recorder(log_dir, entries, service.name, None),
+            service.environment,
+        )
+        index = len(entries) - 1
+        deadline = started + probe.timeout_seconds
+        while (code := self._ops.returncode(pid)) is None:
+            if self._ops.exited(service_pid):
+                raise LaunchError("service_exited")
+            remaining = deadline - self._ops.now()
+            if remaining <= 0:
+                raise LaunchError("ready_probe_timeout")
+            self._ops.sleep(min(service.health_poll_seconds, remaining))
+        # It ended by itself: closed now, so no later stop reads it as a lost leader.
+        entries[index] = entries[index].model_copy(update={"stopped": True})
+        self._write_state(log_dir, RunState(schema_version=STATE_SCHEMA, services=entries))
+        if code != 0:
+            raise LaunchError("ready_probe_failed")
+        return self._ops.now() - started
+
     def _recorder(
-        self, log_dir: Path, entries: list[StateEntry], service: ServiceSpec
+        self, log_dir: Path, entries: list[StateEntry], name: str, port: int | None
     ) -> Callable[[int, str], None]:
         def record(pid: int, identity: str) -> None:
             # Called by the host inside ``spawn``: the PID is on disk before the launcher can be
             # interrupted, and a failed write makes the host stop the child it just started.
             entries.append(
-                StateEntry(
-                    name=service.name,
-                    pid=pid,
-                    port=service.port,
-                    identity=identity,
-                    stopped=False,
-                )
+                StateEntry(name=name, pid=pid, port=port, identity=identity, stopped=False)
             )
             self._write_state(log_dir, RunState(schema_version=STATE_SCHEMA, services=entries))
 
@@ -679,8 +783,13 @@ class Launcher:
             raise LaunchError("state_invalid") from None
         except (OSError, ValueError):
             raise LaunchError("state_unreadable") from None
-        known = {item.name: item.port for item in self._settings.services}
-        if any(known.get(item.name) != item.port for item in state.services):
+        known: set[tuple[str, int | None]] = {
+            (item.name, item.port) for item in self._settings.services
+        }
+        known |= {
+            (item.name, None) for item in self._settings.services if item.ready_probe is not None
+        }
+        if any((item.name, item.port) not in known for item in state.services):
             # A recorded service the profile does not name is not this launcher's to stop.
             raise LaunchError("state_profile_mismatch")
         return state
@@ -696,6 +805,7 @@ class Launcher:
             item = entries[index]
             if item.stopped:
                 continue
+            name = item.name if item.port is not None else f"{item.name}.probe"
             try:
                 status = self._ops.kill_tree(
                     item.pid,
@@ -707,14 +817,14 @@ class Launcher:
             except Exception as error:
                 results.append(
                     {
-                        "name": item.name,
+                        "name": name,
                         "pid": item.pid,
                         "status": STOP_FAILED,
                         "error": getattr(error, "code", type(error).__name__),
                     }
                 )
                 continue
-            results.append({"name": item.name, "pid": item.pid, "status": status})
+            results.append({"name": name, "pid": item.pid, "status": status})
             entries[index] = item.model_copy(update={"stopped": True})
             self._write_state(log_dir, RunState(schema_version=STATE_SCHEMA, services=entries))
         return results
