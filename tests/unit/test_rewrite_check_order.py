@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from image_correction.config import RuntimeSettings, runtime_settings_identity_payload
 from image_correction.prompt_enhancement import REWRITE_STAGE, SAME_INTENT_STAGE
 from tests.support.model_text import clear_reader
+from tests.support.tracked_configs import tracked_configs
 from tests.support.untrusted_ledger_rewrite import (
     CHECK,
     REWRITE,
@@ -305,7 +306,7 @@ def full_profiles() -> list[str]:
     """Every committed file with a whole ``vlm.enhancement`` block (an overlay inherits the key)."""
 
     found = []
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in tracked_configs(ROOT):
         if ".local." in path.name:
             continue
         document = yaml.safe_load(path.read_text(encoding="utf-8"))

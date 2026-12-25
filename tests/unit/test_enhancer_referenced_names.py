@@ -258,7 +258,7 @@ def test_v04_is_v02_with_the_data_line_and_the_two_reference_lines(family: str) 
     assert "referenced_names and glossary_hints" in new[0]
     assert new[3].startswith("referenced_names lists things")
     assert "no shape, colour, material" in new[3]
-    assert "no word that says what kind of thing it is" in new[3]
+    assert "no word of your own that says what kind of thing it is" in new[3]
     assert "setting, lighting, composition and pose" in new[4]
     assert "take no clothing, colour or other detail from an attached image" in new[4]
     assert "Never add a count" in new[4]
