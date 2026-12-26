@@ -31,7 +31,7 @@ from image_correction.reference_prompt_compiler import (
     ReferencePromptError,
     compile_flux_reference_text,
     compile_qwen_indexed_instruction,
-    reference_subject,
+    plan_reference_subject,
 )
 from image_correction.support_assembly import _DEFAULT_DENY_TRANSFER
 
@@ -177,7 +177,7 @@ def compile_flux_plan_prompt(
                         )
                     ),
                     image=SimpleNamespace(descriptor=SimpleNamespace()),
-                    subject=reference_subject(plan.requirements, requirement_ids),
+                    subject=plan_reference_subject(plan.requirements, requirement_ids),
                     requirement_ids=requirement_ids,
                     edit_ids=tuple(
                         edit.id for edit in plan.edits if asset_id in edit.reference_ids

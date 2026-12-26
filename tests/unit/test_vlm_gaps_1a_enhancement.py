@@ -221,6 +221,7 @@ def test_the_gemini_enhancer_refuses_each_inconsistent_choice(
 def test_decision_755_lets_the_gemini_rewrite_carry_references_the_window_holds() -> None:
     # C7 replaced the text-only refusal: this fixture's window sends images with room for 2.
     settings = load(enh_raw(generation_pipeline__enhancement__max_reference_images=2))
+    assert settings.generation_pipeline is not None
     assert settings.generation_pipeline.enhancement.max_reference_images == 2
 
 
@@ -875,6 +876,7 @@ async def test_gemini_enhancement_with_references_on_a_text_only_window_is_the_p
         verify_caller_supplied=False,
         ledger_check="strict",
         untrusted_ledger="skip",
+        with_references="enhance",
         prompt_ids={
             family: sorted(ids)[0] for family, ids in GENERATION_ENHANCER_PROMPT_IDS.items()
         },
@@ -927,7 +929,7 @@ async def test_gemini_enhancement_with_references_on_a_text_only_window_is_the_p
 async def test_disabled_cloud_rewrite_keeps_real_local_stage_reference_dispatch(
     project_tmp: Path,
 ) -> None:
-    from image_correction.generation_pipeline import GenerationCall
+    from image_correction.generation_registry import GenerationCall
 
     ctx = context()
     plan = tags_plan()

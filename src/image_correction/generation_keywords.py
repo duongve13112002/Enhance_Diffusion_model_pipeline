@@ -64,6 +64,7 @@ from image_correction.polarity_authority import (
 )
 from image_correction.prompt_segments import PromptSegmentationError, nfc_occurrences
 from image_correction.prompts import PromptEnvelope
+from image_correction.reference_prompt_compiler import reference_subject
 from image_correction.requirement_ledger import (
     LedgerRequirement,
     RequirementLedger,
@@ -204,6 +205,13 @@ def _entity_span_query(
     ):
         return None
     for requirement in ledger.requirements:
+        # A noun-only retry would discard a bound name (decision 1101).
+        if (
+            requirement.kind is RequirementKind.IDENTITY
+            and entity.id in requirement.depends_on
+            and requirement.id not in negative
+        ):
+            return None
         if entity.id in requirement.depends_on and not polarity_ok(decisions.get(requirement.id)):
             return None
         if requirement.id in negative and unicodedata.normalize("NFC", requirement.text) in {
@@ -337,6 +345,9 @@ def extract_generation_keywords(
                 requirement_id=entity.id,
                 query=query.text,
                 status=status,
+                subject=reference_subject(
+                    ledger.requirements, (entity.id,), excluded=negative | unproven
+                ),
                 stated_attributes=query.stated_attributes,
                 facets=query.facets,
                 refusal_code=(refusal or "query_binding_unsupported")

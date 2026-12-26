@@ -263,6 +263,11 @@ class Requirement(AuditModel):
     kind: RequirementKind
     text: LongText
     source: RequirementSource
+    # Application-bound display evidence. Absent on old plans and on unnamed
+    # entities so their stored authorization digests retain the same bytes.
+    reference_subject: SkipJsonSchema[LongText | None] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     depends_on: Annotated[tuple[RegistryId, ...], Field(max_length=MAX_PLAN_ITEMS)]
     negative_target: RegistryId | None = Field(default=None, exclude_if=lambda value: value is None)
     requested_edit: StrictBool = Field(default=False, exclude_if=lambda value: not value)
@@ -284,6 +289,8 @@ class Requirement(AuditModel):
 
     @model_validator(mode="after")
     def validate_observation_status(self) -> Self:
+        if self.reference_subject is not None and self.kind is not RequirementKind.ENTITY:
+            raise ValueError("only an entity can carry a bound reference subject")
         if self.negative_target is not None and (
             self.kind is not RequirementKind.NEGATIVE
             or self.negative_target == "none"
@@ -1164,6 +1171,7 @@ class AuditPlan(_PlanData):
                 for name in sorted(APPLICATION_OWNED_PLAN_FIELDS & payload.keys())
             ]
             for container, field in (
+                ("requirements", "reference_subject"),
                 ("regions", "host_relation"),
                 ("edits", "preserve_requirement_ids"),
             ):

@@ -14,7 +14,8 @@ in the convention that editor documents (``docs/note/N058``):
 One deterministic renderer builds each form from the request's ordered sent list: the
 source is image 1, then each reference in request order, then a Gemini region guide. The
 compiler never invents a noun. Each reference names the subject that support assembly
-bound from the plan's ENTITY requirement text, and a reference without one is refused.
+bound from the plan's ENTITY and its direct affirmative IDENTITY names.
+An unresolved subject is refused.
 Plan identifiers, asset identifiers and a reference's appearance never enter the text.
 
 Fail-closed invariant: the compiler owns its exact reserved image tags. Plan text containing
@@ -32,7 +33,7 @@ import hashlib
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final, Literal, Protocol
@@ -273,17 +274,84 @@ class _NamedReference:
     allowed: tuple[str, ...]
 
 
-def reference_subject(
-    requirements: Sequence[PlanRequirementView], requirement_ids: Iterable[str]
-) -> str | None:
-    """Return the truthful subject noun of a reference bound to ``requirement_ids``.
+def _named_entity(
+    entity: PlanRequirementView,
+    requirements: Sequence[PlanRequirementView],
+    excluded: frozenset[str],
+) -> str:
+    """Use only directly bound names. Offsets prevent repeating a contained noun."""
+    names = [
+        row
+        for row in requirements
+        if getattr(row.kind, "value", row.kind) == "identity"
+        and entity.id in row.depends_on
+        and row.id not in excluded
+    ]
+    if not names:
+        return entity.text
+    spans: list[tuple[int, int, str]] = []
+    for row in (entity, *names):
+        source = getattr(row, "source", None)
+        start, end = getattr(source, "start", None), getattr(source, "end", None)
+        if start is None or end is None:
+            return entity.text
+        spans.append((start, end, row.text))
+    parts: list[str] = []
+    cursor = -1
+    for start, end, text in sorted(spans):
+        if end <= cursor:
+            continue
+        if start > cursor:
+            parts.append(text)
+        else:
+            parts[-1] += text[cursor - start :]
+        cursor = end
+    return " ".join(parts)
 
-    The subject is the ENTITY text of the bound requirements or, when none is an ENTITY,
-    of the ENTITY requirements they directly depend on. It is returned only when exactly
+
+def reference_subject(
+    requirements: Sequence[PlanRequirementView],
+    requirement_ids: Iterable[str],
+    *,
+    excluded: frozenset[str] = frozenset(),
+) -> str | None:
+    """Resolve a reference subject from the checked ledger before projection.
+
+    Use each bound ENTITY and its affirmative IDENTITY names, or, when none is an ENTITY,
+    the entities they directly depend on. The result is returned only when exactly
     one distinct text after NFC only results; otherwise None,
     and the compiler refuses the reference rather than guess a noun.
     """
 
+    denied = set(excluded)
+    for row in requirements:
+        target = getattr(row, "negative_target", None)
+        if target is not None:
+            denied.add(target)
+    denied_ids = frozenset(denied)
+    return _resolve_subject(
+        requirements,
+        requirement_ids,
+        lambda entity: _named_entity(entity, requirements, denied_ids),
+    )
+
+
+def plan_reference_subject(
+    requirements: Sequence[PlanRequirementView], requirement_ids: Iterable[str]
+) -> str | None:
+    """Use the ledger-bound label on a stored entity, never infer polarity from audit offsets."""
+    return _resolve_subject(
+        requirements,
+        requirement_ids,
+        lambda entity: getattr(entity, "reference_subject", None) or entity.text,
+    )
+
+
+def _resolve_subject(
+    requirements: Sequence[PlanRequirementView],
+    requirement_ids: Iterable[str],
+    name: Callable[[PlanRequirementView], str],
+) -> str | None:
     by_id: dict[str, PlanRequirementView] = {}
     for item in requirements:
         by_id.setdefault(item.id, item)
@@ -293,17 +361,17 @@ def reference_subject(
         if found is None:
             return None
         bound.append(found)
-    texts = [item.text for item in bound if _is_entity(item)]
-    if not texts:
-        texts = [
-            by_id[dependency].text
+    entities = [item for item in bound if _is_entity(item)]
+    if not entities:
+        entities = [
+            by_id[dependency]
             for item in bound
             for dependency in item.depends_on
             if dependency in by_id and _is_entity(by_id[dependency])
         ]
     distinct: dict[str, str] = {}
-    for text in texts:
-        normalized = unicodedata.normalize("NFC", text)
+    for entity in entities:
+        normalized = unicodedata.normalize("NFC", name(entity))
         distinct.setdefault(normalized, normalized)
     if len(distinct) != 1:
         return None

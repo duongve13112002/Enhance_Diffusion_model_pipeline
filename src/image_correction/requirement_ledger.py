@@ -2956,6 +2956,8 @@ class BoundRequirement:
     explicit_carriers: tuple[RequirementKey, ...] | None = None
     negative_target: tuple[int, int, RequirementKind] | Literal["predicate", "text"] | None = None
     count_basis: CountBasisName | None = None
+    # Only an explicit false licenses a split in a later reply (decision 1103).
+    declared_non_atomic: bool = False
 
 
 RequirementKey = tuple[int, int, RequirementKind] | tuple[int, int, RequirementKind, str]
@@ -4686,6 +4688,7 @@ def _resolve_planner_reply(
             requested_edit=requested_edit,
             edit_command=edit_command,
             atomic=item.atomic is True,
+            declared_non_atomic=item.atomic is False,
             explicit_carriers=None
             if item.covered_by is None
             else tuple(sorted({keys[target] for target in item.covered_by})),

@@ -154,6 +154,8 @@ def extract_reference_keywords(
         negative = model_negative_scope(ledger, original, require_complete=False)
     if negative is None:
         return KeywordExtraction(candidates=(), excluded=(), failure="negation_scope_unproven")
+    # A reader judging the noun cannot attest an unbound name beside it.
+    excluded_names = negative | unproven
     decisions = polarity_decisions(ledger, original, planner_settings)
     readings = ledger_count_readings(ledger)
     removed = {
@@ -168,7 +170,7 @@ def extract_reference_keywords(
             entity, ledger.requirements, negative=negative, removed=removed, readings=readings
         )
         query = _query(
-            entity, ledger.requirements, original, negative, planner_settings.max_stated_items
+            entity, ledger.requirements, original, excluded_names, planner_settings.max_stated_items
         )
         # A keyword without trusted spans is never requested (query_unsupported below); one
         # with spans is emitted only when the planner's checked item says it is affirmative
@@ -202,7 +204,12 @@ def extract_reference_keywords(
             and user_span_refusal(ledger, entity) is None
         ):
             # A failed attribute composition may still have a checked ENTITY to judge.
-            query = _query(entity, (), original, negative, planner_settings.max_stated_items)
+            identities = [
+                row for row in ledger.requirements if row.kind is RequirementKind.IDENTITY
+            ]
+            query = _query(
+                entity, identities, original, excluded_names, planner_settings.max_stated_items
+            )
         rows.append((entity, reason, query))
     if negation_judge is not None and not scope_unproven:
         judged = _judge(negation_judge, rows, original.raw_content)
@@ -326,19 +333,20 @@ def _query(
     negative: frozenset[str],
     max_stated_items: int,
 ) -> _Query:
-    """Merge the entity span and its affirmative attribute spans in source order."""
+    """Merge the entity, its names and affirmative attributes in source order."""
 
     fallback = " ".join(entity.text.split())[:KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS] or "?"
-    # Each attribute keeps its own model polarity; dependencies never propagate negation.
-    attributes = [
+    # A name has its own polarity. Only attributes contribute stated facets.
+    modifiers = [
         item
         for item in requirements
-        if item.kind is RequirementKind.ATTRIBUTE
+        if item.kind in (RequirementKind.ATTRIBUTE, RequirementKind.IDENTITY)
         and entity.id in item.depends_on
         and item.id not in negative
     ]
+    attributes = [item for item in modifiers if item.kind is RequirementKind.ATTRIBUTE]
     spans: list[tuple[int, int]] = []
-    for item in (entity, *attributes):
+    for item in (entity, *modifiers):
         start, end = item.source.start, item.source.end
         if (
             start is None

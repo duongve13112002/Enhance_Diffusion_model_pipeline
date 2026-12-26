@@ -2026,9 +2026,8 @@ def _trusted(ledger: RequirementLedger | None) -> bool:
 class ReplyObligation(NamedTuple):
     """A bound model obligation every repair must retain (decisions 276, 630-631).
 
-    The exact source span, kind and any declared change tag must survive. Atomicity is
-    the model's statement; neither width nor contained/overlapping fragments establish
-    semantic equivalence when a repair splits or retypes an obligation.
+    Only an explicitly compound item may split into atomic spans (decision
+    1103). In edit mode its change tag still binds every child.
     """
 
     start: int
@@ -2036,13 +2035,63 @@ class ReplyObligation(NamedTuple):
     kind: RequirementKind
     atomic: bool
     change_kind: ChangeKind | None
+    split_source: tuple[str, str] | None = None
+
+
+def _bound_obligation(item: BoundRequirement, original: PromptEnvelope) -> ReplyObligation:
+    return ReplyObligation(
+        item.start,
+        item.end,
+        item.kind,
+        item.atomic,
+        item.change_kind,
+        (original.sha256, original.raw_content[item.start : item.end])
+        if item.declared_non_atomic
+        else None,
+    )
+
+
+def _split_covers(
+    obligation: ReplyObligation, rows: tuple[LedgerRequirement, ...], *, edit_instruction: bool
+) -> bool:
+    """Only same-kind atomic subspans of this bound segment can discharge the item."""
+    if obligation.atomic or obligation.split_source is None:
+        return False
+    prompt_digest, source = obligation.split_source
+    spans: list[tuple[int, int]] = []
+    for row in rows:
+        start, end = row.source.start, row.source.end
+        if (
+            row.kind is obligation.kind
+            and row.model_atomic is True
+            and row.source.prompt_sha256 == prompt_digest
+            and start is not None
+            and end is not None
+            and obligation.start <= start < end <= obligation.end
+        ):
+            # In an edit a tag grants permission. Even a redundant child must
+            # inherit it exactly, including absence. Generation tags describe content.
+            if edit_instruction and row.change_kind is not obligation.change_kind:
+                return False
+            spans.append((start, end))
+    # Offsets are absolute in the same original. Its segments are disjoint.
+    cursor = obligation.start
+    for start, end in sorted(spans):
+        if start > cursor and source[cursor - obligation.start : start - obligation.start].strip():
+            return False
+        cursor = max(cursor, end)
+    return (
+        len(spans) > 1
+        and (obligation.start, obligation.end) not in spans
+        and not source[cursor - obligation.start :].strip()
+    )
 
 
 class EntityKindBinding(NamedTuple):
     """The change kind the first reply gave an entity item (R-259).
 
-    A repair must retain this exact declaration. Splitting an entity requires a model
-    mapping that this contract does not supply; overlap cannot establish equivalence.
+    A repair must retain this declaration unless the first reply explicitly
+    authorizes a fully covered split of the same entity (decision 1103).
     """
 
     start: int
@@ -2075,6 +2124,7 @@ def _unmet_obligations(
     obligations: frozenset[ReplyObligation],
     requirements: Iterable[LedgerRequirement],
     *,
+    edit_instruction: bool = False,
     retagged_entity: str | None = None,
     retagged_removal_target: str | None = None,
     folded_fragments: Iterable[Any] = (),
@@ -2145,6 +2195,8 @@ def _unmet_obligations(
         )
 
     def met(obligation: ReplyObligation) -> bool:
+        if _split_covers(obligation, requirement_rows, edit_instruction=edit_instruction):
+            return True
         if any(
             (start, end, kind) == (obligation.start, obligation.end, obligation.kind)
             and tag_ok(obligation, tag, identifier, target)
@@ -2212,10 +2264,20 @@ def _repair_drops_bindings(
 ) -> bool:
     target = retag.entity_id if edit_instruction and retag is not None else None
     removal_form = retag is not None and retag.form == "removal_negative"
+    # The entity hold duplicates the tag check for declared entities. A valid
+    # split has no whole-span row to retag. Keep independent bindings exact.
+    split_entities = {
+        EntityKindBinding(row.start, row.end, row.change_kind)
+        for row in bindings.obligations
+        if row.kind is RequirementKind.ENTITY
+        and row.change_kind is not None
+        and _split_covers(row, requirements, edit_instruction=edit_instruction)
+    }
     return bool(
         _unmet_obligations(
             bindings.obligations,
             requirements,
+            edit_instruction=edit_instruction,
             retagged_entity=None if removal_form else target,
             retagged_removal_target=target if removal_form else None,
             folded_fragments=folded_fragments,
@@ -2223,7 +2285,9 @@ def _repair_drops_bindings(
             flagged_events=bindings.flagged_events,
         )
         or _retagged_entities(
-            bindings.entity_kinds, requirements, retagged_entity=None if removal_form else target
+            bindings.entity_kinds - split_entities,
+            requirements,
+            retagged_entity=None if removal_form else target,
         )
     )
 
@@ -2243,11 +2307,7 @@ def merged_repair_drops_bindings(
         return False
     rows, _ = resolve_planner_payload(original, first)
     bindings = FirstReplyBindings(
-        frozenset(
-            ReplyObligation(row.start, row.end, row.kind, row.atomic, row.change_kind)
-            for row in rows
-            if row.provider_authored
-        ),
+        frozenset(_bound_obligation(row, original) for row in rows if row.provider_authored),
         frozenset(
             EntityKindBinding(row.start, row.end, row.change_kind)
             for row in rows
@@ -2403,9 +2463,7 @@ def _reply_obligations(
             and not item.requested_edit
         ):
             continue
-        obligations.add(
-            ReplyObligation(item.start, item.end, item.kind, item.atomic, item.change_kind)
-        )
+        obligations.add(_bound_obligation(item, original))
     return frozenset(obligations)
 
 

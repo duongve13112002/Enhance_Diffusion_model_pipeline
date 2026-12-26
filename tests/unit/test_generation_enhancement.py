@@ -17,7 +17,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -130,6 +130,7 @@ def generation_settings(**updates: Any) -> GenerationEnhancementSettings:
         "verify_caller_supplied": False,
         "ledger_check": "additive",
         "untrusted_ledger": "skip",
+        "with_references": "enhance",
         "prompt_ids": dict(IDS),
         "max_reference_images": 2,
         "reference_text_check": False,
@@ -210,6 +211,7 @@ class GenHarness:
         original: str = CLEAN,
         *,
         supplied: str | None = None,
+        merged_candidate: str | None = None,
         ledger: RequirementLedger | str | None = "default",
         budget: Any = "default",
         references: tuple[InlineImageAttachment, ...] = (),
@@ -231,6 +233,8 @@ class GenHarness:
             references=references,
             generator_family=family,
             compose=compose,
+            merged_candidate=merged_candidate,
+            merged_image_references=() if merged_candidate is not None else None,
         )
 
 
@@ -244,6 +248,51 @@ def collar_script(
 
 
 # References reach the VLM, with hashes in the lineage (R-226, Q-2).
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", sorted(IDS))
+@pytest.mark.parametrize("policy", ["original", "enhance"])
+async def test_reference_rewrite_policy(family: str, policy: str) -> None:
+    harness = GenHarness(collar_script(bindings=COLLAR_BINDINGS), with_references=policy)
+    result = await harness.run(references=(attachment(1),), family=family)
+    if policy == "original":
+        assert result.enhanced_prompt is None
+        assert result.lineage["reason"] == "original_with_references"
+        assert harness.calls == []
+    else:
+        assert result.enhanced_prompt == COLLAR_TEXT
+        assert harness.calls[0]["user_text"] == CLEAN
+
+
+@pytest.mark.asyncio
+async def test_reference_policy_discards_a_merged_rewrite() -> None:
+    harness = GenHarness(with_references="original", max_reference_images=0)
+    result = await harness.run(
+        original="mot co gai dung tren cau vang o ba na, troi nang dep",
+        ledger=None,
+        merged_candidate="a new setting",
+        references=(attachment(1),),
+    )
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"] == "original_with_references"
+    assert result.lineage["origin"] == "merged_vlm"
+    assert harness.calls == []
+
+
+@pytest.mark.asyncio
+async def test_reference_policy_allows_rewrite_without_a_reference() -> None:
+    harness = GenHarness(collar_script(bindings=COLLAR_BINDINGS), with_references="original")
+    assert (await harness.run()).enhanced_prompt == COLLAR_TEXT
+
+
+def test_invalid_reference_rewrite_policy_is_refused() -> None:
+    with pytest.raises(ValueError, match="with_references"):
+        generation_settings(with_references="unknown")
+    data = generation_settings().model_dump()
+    del data["with_references"]
+    with pytest.raises(ValidationError, match="generation enhancement must declare every setting"):
+        GenerationEnhancementSettings.model_validate(data)
 
 
 @pytest.mark.asyncio
@@ -1267,11 +1316,16 @@ def test_an_addition_beside_a_negation_or_a_count_is_refused_by_the_ledger(name:
     assert ledger_additive_mismatch(original, trusted_ledger(text, items)) == reason
 
 
+from tests.unit.test_prompt_enhancement_modes import FixtureItem  # noqa: E402
+
+type ScopeCase = tuple[str, tuple[FixtureItem, ...], Mapping[int, tuple[int, ...]]]
+
+
 @pytest.mark.parametrize("name", sorted(SCOPE_ACCEPTANCES))
 def test_additions_inside_the_scope_allowlist_are_accepted(name: str) -> None:
-    original_text, original_items, original_bindings, text, items, bindings = SCOPE_ACCEPTANCES[
-        name
-    ]
+    original_text, original_items, original_bindings, text, items, bindings = cast(
+        "tuple[*ScopeCase, *ScopeCase]", SCOPE_ACCEPTANCES[name]
+    )
     original = trusted_ledger(original_text, original_items, bindings=original_bindings)
     candidate = trusted_ledger(text, items, bindings=bindings)
     assert ledger_additive_mismatch(original, candidate) is None

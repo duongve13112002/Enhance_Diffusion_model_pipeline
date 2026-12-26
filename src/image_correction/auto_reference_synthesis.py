@@ -114,7 +114,7 @@ from image_correction.qwen_client import (
     QwenValidatedResult,
 )
 from image_correction.reader_judges import ReaderIdentity
-from image_correction.reference_prompt_compiler import _subject_noun, reference_subject
+from image_correction.reference_prompt_compiler import _subject_noun, plan_reference_subject
 from image_correction.requirement_ledger import CarrierRow, RequirementLedger
 from image_correction.requirement_reconciliation import (
     pending_ids_from_rows,
@@ -378,7 +378,7 @@ def instruction_for(operation: EditOperationKind, subject: str) -> str:
 
 
 def keyword_subject(plan: AuditPlan | PlacementPlanData, requirement_id: str) -> str | None:
-    return reference_subject(plan.requirements, (requirement_id,))
+    return plan_reference_subject(plan.requirements, (requirement_id,))
 
 
 def edit_subjects(

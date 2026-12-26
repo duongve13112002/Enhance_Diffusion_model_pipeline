@@ -2,13 +2,21 @@
 
 import hashlib
 import json
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import wraps
 from inspect import signature
+from typing import Any
 
+from image_correction.audit_plan import AuditPlan, PlacementPlanData
 from image_correction.auto_reference_negation_judge import NegationJudgeReply
-from image_correction.config import ImageReaderSettings
-from image_correction.model_text_contract import ModelTextField, ReadingReceipt, verify_receipt
+from image_correction.config import ImageReaderSettings, ResolvedRuntimeSettings
+from image_correction.model_text_contract import (
+    ModelTextField,
+    PlanTextReading,
+    ReadingReceipt,
+    verify_receipt,
+)
 from image_correction.model_text_reader import (
     MODEL_TEXT_TEMPLATE_SHA256,
     ModelTextReader,
@@ -21,8 +29,12 @@ FIXTURE_READER = ReaderIdentity("local", "fixture-reader")
 
 
 def clear_reader(
-    *, unsafe_field_ids=(), settings=None, identity=FIXTURE_READER, max_envelope_bytes=65536
-):
+    *,
+    unsafe_field_ids: Collection[str] = (),
+    settings: ImageReaderSettings | None = None,
+    identity: ReaderIdentity = FIXTURE_READER,
+    max_envelope_bytes: int = 65536,
+) -> ModelTextReader:
     """The test explicitly labels its fixture text as having no image reference."""
 
     if isinstance(unsafe_field_ids, str | bytes) or any(
@@ -31,7 +43,7 @@ def clear_reader(
         raise ValueError("explicit unsafe field-ID collection required")
     unsafe = frozenset(unsafe_field_ids)
 
-    def judge(**kwargs):
+    def judge(**kwargs: Any) -> NegationJudgeReply:
         request = json.loads(kwargs["user_text"])
         if not unsafe <= {item["field_id"] for item in request["fields"]}:
             raise ValueError("unsafe fixture field ID is outside the request")
@@ -74,7 +86,7 @@ def clear_reader(
 
 
 @contextmanager
-def reading_job(text, *, allow_cloud=False):
+def reading_job(text: str, *, allow_cloud: bool = False) -> Iterator[None]:
     with bound_model_text_job(
         request_id="fixture-job",
         request_sha256=hashlib.sha256(text.encode()).hexdigest(),
@@ -86,7 +98,7 @@ def reading_job(text, *, allow_cloud=False):
         yield
 
 
-def enable_fixture_reader(data):
+def enable_fixture_reader(data: dict[str, Any]) -> dict[str, Any]:
     """Explicit test policy: same-model reading is labelled and permitted by this fixture."""
     fields = data["requirement_planner"]["language_fields"]
     fields["mode"] = "required"
@@ -109,10 +121,11 @@ def enable_fixture_reader(data):
     return data
 
 
-def configured_clear_reader(resolved):
+def configured_clear_reader(resolved: ResolvedRuntimeSettings) -> ModelTextReader:
     from image_correction.reader_judges import configured_reader_identity
 
     planner = resolved.settings.requirement_planner
+    assert planner is not None
     settings = planner.language_fields.model_text_reader
     return clear_reader(
         settings=settings,
@@ -121,19 +134,27 @@ def configured_clear_reader(resolved):
     )
 
 
-def fixture_plan_reading(plan, owners, *, original, roster, resolved, allow_cloud):
+def fixture_plan_reading(
+    plan: AuditPlan | PlacementPlanData,
+    owners: Mapping[str, Sequence[str | tuple[str, str | None]]],
+    *,
+    original: str,
+    roster: tuple[str, ...],
+    resolved: ResolvedRuntimeSettings,
+    allow_cloud: bool,
+) -> PlanTextReading:
     """Real binding over explicitly labelled fixture answers; never live model evidence."""
     from image_correction.auto_reference_synthesis import _plan_text_fields
-    from image_correction.model_text_contract import FieldWriter, PlanTextReading, digest
+    from image_correction.model_text_contract import FieldWriter, digest
 
     configured = configured_clear_reader(resolved)
     # Owners are ``(ledger id, sub-span subject)`` pairs (C11 round 2); callers that list plain
     # requirement ids own their edit with the plan's ENTITY text.
-    owners = {
+    normalized = {
         edit_id: [item if isinstance(item, tuple) else (item, None) for item in owned]
         for edit_id, owned in owners.items()
     }
-    fields = _plan_text_fields(plan, owners, FIXTURE_WRITER)
+    fields = _plan_text_fields(plan, normalized, FIXTURE_WRITER)
     with reading_job(original, allow_cloud=allow_cloud):
         receipt = configured.read(fields, roster)
     return PlanTextReading(
@@ -152,11 +173,13 @@ def fixture_plan_reading(plan, owners, *, original, roster, resolved, allow_clou
     )
 
 
-def fixture_reading_job(function):
+def fixture_reading_job[**P, T](
+    function: Callable[P, Awaitable[T]],
+) -> Callable[P, Awaitable[T]]:
     """Give an existing async orchestration harness an explicit bounded fixture job."""
 
     @wraps(function)
-    async def wrapped(*args, **kwargs):
+    async def wrapped(*args: P.args, **kwargs: P.kwargs) -> T:
         bound = signature(function).bind(*args, **kwargs)
         bound.apply_defaults()
         with reading_job(bound.arguments["original"]):
@@ -165,7 +188,13 @@ def fixture_reading_job(function):
     return wrapped
 
 
-def labelled_image_answers(payload, *, affirmed=(), unknown=(), model_id="judge"):
+def labelled_image_answers(
+    payload: Mapping[str, Any],
+    *,
+    affirmed: Collection[int] = (),
+    unknown: Collection[int] = (),
+    model_id: str = "judge",
+) -> NegationJudgeReply:
     """Translate explicit old test labels into the shared protocol, not natural-language rules."""
     indexes = payload["fields"][0]["image_indexes"]
     content = json.dumps(
@@ -197,7 +226,9 @@ def labelled_image_answers(payload, *, affirmed=(), unknown=(), model_id="judge"
     )
 
 
-def fixture_enhancement_lineage(text, roster, lineage):
+def fixture_enhancement_lineage(
+    text: str, roster: tuple[str, ...], lineage: Mapping[str, Any]
+) -> dict[str, Any]:
     """A labelled injected stage emits a real bound receipt over its explicit fixture answer."""
     configured = clear_reader()
     receipt = configured.read(
@@ -214,7 +245,14 @@ def fixture_enhancement_lineage(text, roster, lineage):
     }
 
 
-def verify_fixture_enhancement(text, roster, lineage, *, request_sha256, allow_cloud):
+def verify_fixture_enhancement(
+    text: str,
+    roster: tuple[str, ...],
+    lineage: Mapping[str, Any],
+    *,
+    request_sha256: str,
+    allow_cloud: bool,
+) -> bool:
     configured = clear_reader()
     try:
         return tuple(lineage["model_text_roster"]) == roster and verify_receipt(

@@ -10,12 +10,9 @@ Rules (each line names the action):
 (c) a worker result file (`.tmp/cli-jobs/<name>/NNN.result.md`) is newer than the PM's last Read of it: "read <path>";
 (d) work is running and `.tmp/pm-state/pm-continuation.md` is older than the configured age: "update the
     continuation note".
-(e) worker slots have been free for the configured duration and the task table has open rows: remind the PM to
-    start work only when needed, independent and touching other files.
 The checks run at most once per `check_interval_minutes` (state `pm-invariants.json` in the state directory). Every
 Read of a `*.result.md` file is recorded on each call, as the modification time of a marker file under
-`pm-invariants-reads/`, so parallel hook processes cannot lose a record. The check-time state also stores
-`free_slots_since`; it resets when a check observes the worker cap reached.
+`pm-invariants-reads/`, so parallel hook processes cannot lose a record.
 
 Values: `pm_invariants_config.json` next to this file; a missing or invalid value prints one line
 "pm_invariants config invalid: <reason>" and nothing else runs. Fail-open policy: the hook never blocks, always exits
@@ -87,8 +84,6 @@ def _markers(value: Any, where: str) -> list[str]:
 
 
 INT_FIELDS = (
-    "worker_cap",
-    "free_slot_minutes",
     "check_interval_minutes",
     "unpushed_age_minutes",
     "note_age_minutes",
@@ -98,7 +93,7 @@ INT_FIELDS = (
     "process_list_timeout_seconds",
 )
 LIST_FIELDS = ("supervisor_markers", "ci_watcher_markers")
-STR_FIELDS = ("supervisor_heartbeat_file", "task_table_file", "interactive_registry_file")
+STR_FIELDS = ("supervisor_heartbeat_file",)
 
 
 def _file_name(value: Any, where: str) -> str:
@@ -360,30 +355,6 @@ def busy_cli_workers(state: Path) -> list[str]:
     return out
 
 
-def busy_interactive_workers(state: Path, file_name: str) -> int:
-    """Count running consoles unless their recorded identity is proven gone."""
-    data = read_json(state / file_name)
-    if not isinstance(data, dict):
-        return 0
-    count = 0
-    for entry in data.values():
-        if not isinstance(entry, dict) or entry.get("state") != "running":
-            continue
-        try:
-            module = load_cli_worker()
-            pid = module.as_pid(entry.get("console_pid"))
-            gone = (
-                pid is not None
-                and module.process_state(pid, module.as_time(entry.get("console_created")))
-                == module.GONE
-            )
-        except Exception:
-            gone = False
-        if not gone:
-            count += 1
-    return count
-
-
 def pending_agy_jobs(root: Path, state: Path) -> list[str]:
     data = read_json(state / AGENT_REGISTRY)
     if not isinstance(data, list):
@@ -479,28 +450,7 @@ def check(
             return None
         return True if known else running(cfg["supervisor_markers"])
 
-    workers = busy_cli_workers(state)
-    busy_count = len(workers) + busy_interactive_workers(state, cfg["interactive_registry_file"])
-    state_path = state / STATE_FILE
-    saved = read_json(state_path)
-    saved = saved if isinstance(saved, dict) else {}
-    since = saved.get("free_slots_since")
-    if busy_count >= cfg["worker_cap"]:
-        saved.pop("free_slots_since", None)
-    else:
-        if isinstance(since, bool) or not isinstance(since, (int, float)) or not 0 <= since <= now:
-            since = now
-        saved["free_slots_since"] = since
-        if now - since >= cfg["free_slot_minutes"] * 60:
-            opened = open_task_rows(state / cfg["task_table_file"])
-            if opened:
-                free = cfg["worker_cap"] - busy_count
-                lines.append(
-                    f"[pm-invariants] {free} free worker slot(s), {opened} open task row(s): "
-                    "start a row only if it is really needed, independent of running work and touches other files."
-                )
-    save_state(state_path, saved)
-    work = [f"cli worker {n}" for n in workers]
+    work = [f"cli worker {n}" for n in busy_cli_workers(state)]
     work += [f"agy job {j}" for j in pending_agy_jobs(root, state)]
     watcher = watcher_running() if not work else None
     if watcher:
@@ -560,53 +510,15 @@ def load_check_time(path: Path) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
-def open_task_rows(path: Path) -> int:
-    """Count empty Done cells in Markdown tables; unreadable input is not evidence."""
-    try:
-        rows = path.read_text(encoding="utf-8-sig").splitlines()
-    except (OSError, UnicodeError):
-        return 0
-    count = 0
-    columns = 0
-    for index, line in enumerate(rows):
-        line = line.strip()
-        if not line.startswith("|") or not line.endswith("|"):
-            columns = 0
-            continue
-        cells = [cell.strip() for cell in line[1:-1].split("|")]
-        following = rows[index + 1].strip() if index + 1 < len(rows) else ""
-        separators = (
-            [cell.strip() for cell in following[1:-1].split("|")]
-            if following.startswith("|") and following.endswith("|")
-            else []
-        )
-        if (
-            cells[-1].casefold() == "done"
-            and len(separators) == len(cells)
-            and all(re.fullmatch(r":?-{3,}:?", cell) for cell in separators)
-        ):
-            columns = len(cells)
-        elif columns and len(cells) == columns and not cells[-1]:
-            count += 1
-    return count
-
-
-def save_state(path: Path, data: dict[str, Any]) -> None:
+def save_check_time(path: Path, now: float) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.write_text(json.dumps({"last_check": now}), encoding="utf-8")
         os.replace(tmp, path)
     except OSError:
         with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
-
-
-def save_check_time(path: Path, now: float) -> None:
-    data = read_json(path)
-    data = data if isinstance(data, dict) else {}
-    data["last_check"] = now
-    save_state(path, data)
 
 
 def run(

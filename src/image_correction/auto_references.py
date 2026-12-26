@@ -88,7 +88,7 @@ from image_correction.knowledge_auto_bundles import (
 )
 from image_correction.licence_provenance import LicenceEntry, licence_entry
 from image_correction.qwen_client import InlineImageAttachment, QwenClientError
-from image_correction.reference_prompt_compiler import reference_subject
+from image_correction.reference_prompt_compiler import plan_reference_subject
 from image_correction.references import (
     BindingDecision,
     BindingStrength,
@@ -640,7 +640,7 @@ def allocate_references(
         named = (
             outcome.subject
             if outcome.subject is not None
-            else reference_subject(plan.requirements, (outcome.requirement_id,))
+            else plan_reference_subject(plan.requirements, (outcome.requirement_id,))
         )
         subject = " ".join((named or "").split()).casefold()
         if outcome.ledger_requirement_id is not None:

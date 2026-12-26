@@ -77,6 +77,8 @@ def restore_pre_1090_enhancer_prompt_ids(payload: dict[str, Any]) -> dict[str, A
     Applies to a dump that declares the IDs; each current value is checked.
     """
     enhancement = (payload.get("generation_pipeline") or {}).get("enhancement") or {}
+    if "with_references" in enhancement:
+        assert enhancement.pop("with_references") == "enhance"
     prompt_ids = enhancement.get("prompt_ids")
     if prompt_ids is not None:
         for family in GENERATION_ENHANCER_PROMPT_IDS:
@@ -88,6 +90,7 @@ def restore_pre_1090_enhancer_prompt_ids(payload: dict[str, Any]) -> dict[str, A
 
 def pre_1090_base_profile_bytes(data: bytes) -> bytes:
     """Reverse decision 1090's three ``prompt_ids`` lines of a base profile; each occurs once."""
+    data = _replace_overlay_bytes(data, b"    with_references: enhance\n", b"")
     for family in GENERATION_ENHANCER_PROMPT_IDS:
         line = f"      {family}: PROMPT_ENHANCER_GEN_{family.upper()}_V0"
         data = _replace_overlay_bytes(data, f"{line}4\n".encode(), f"{line}2\n".encode())

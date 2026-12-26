@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Reference names and split repairs (1101–1103, R-261, R-267)
+
+The [binding note](docs/note/R3-named-reference-1226.md) covers ledger-bound edit names, tag inheritance on edit splits and the sent-reference rewrite policy. Committed profiles select `enhance`. The six-job comparison needs fresh FLUX qualification.
+
 ## Safety re-ask, planner repair text, rewrite-check order (1083, 1078; R-206, R-242, R-261)
 
 CPU tests with doubles only; live runs are `not_run`. Contracts: [planner](contracts/REQUIREMENT_PLANNER.md), [end states](docs/editors.md#unusable-planner-reply-1066), [check order](docs/generation-pipeline.md), [keys](configs/README.md).

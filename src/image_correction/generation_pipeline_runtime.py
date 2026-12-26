@@ -289,6 +289,7 @@ from image_correction.prompt_enhancement import (
     ENHANCEMENT_OVERRUN_REASONS,
     ENHANCEMENT_SKIPPED_REASONS,
     ENHANCEMENT_TIMING_SINK,
+    ORIGINAL_WITH_REFERENCES,
     EnhancementResult,
     PromptEnhancer,
     prompt_budget_refusal,
@@ -2155,10 +2156,12 @@ class ProductionGenerationStages:
         budget = await asyncio.to_thread(self._prompt_budget, binding)
         caps: list[str] = []
         send = bool(references)
+        keep_original = self._settings.enhancement.with_references == "original"
         if send and (
             prompt_conflicts_with_roster(submission.prompt)
             or (
-                submission.enhanced_prompt is not None
+                not keep_original
+                and submission.enhanced_prompt is not None
                 and prompt_conflicts_with_roster(submission.enhanced_prompt)
             )
         ):
@@ -2187,13 +2190,17 @@ class ProductionGenerationStages:
             # R3-MERGED-VLM: in a rewriting mode the merged call replaces the enhancer's own
             # rewrite call; a caller-supplied prompt keeps the enhancer path. A call that failed,
             # or a resumed job (merged state is never restored), makes no second VLM call: the
-            # plain prompt is used and the job is capped, as for any enhancer failure.
+            # plain prompt is used and the job is capped when a rewrite was required.
+            # A sent original has no dependency on the merged candidate or its readings.
             merged_rewrite = (
                 self._merged is not None
                 and enhancer.mode in _MERGED_REWRITE_MODES
                 and submission.enhanced_prompt is None
+                and not (send and keep_original)
             )
-            merged_prompt = None if plan.merged is None else plan.merged.candidate_prompt
+            merged_prompt = (
+                plan.merged.candidate_prompt if merged_rewrite and plan.merged is not None else None
+            )
             attachments = tuple(
                 InlineImageAttachment(
                     label=item.subject,
@@ -2284,7 +2291,11 @@ class ProductionGenerationStages:
                 # The enhancer ran out of time: the plain prompt is used, and the job is
                 # capped so it can never end as a plain completion.
                 caps.append(CAP_ENHANCEMENT_TIMEOUT)
-            elif enhanced is None and fallback_reason not in ENHANCEMENT_SKIPPED_REASONS:
+            elif (
+                enhanced is None
+                and fallback_reason not in ENHANCEMENT_SKIPPED_REASONS
+                and fallback_reason != ORIGINAL_WITH_REFERENCES
+            ):
                 # Fail closed (decisions 130, 375, E3): every other fallback, whatever its
                 # reason, uses the plain prompt and caps the job, so it is delivered
                 # ``unverified``, never as a pass. Only a deliberate skip is exempt.
@@ -2296,7 +2307,7 @@ class ProductionGenerationStages:
                 send = False
                 caps.append("roster_over_budget")
         candidate = enhanced if enhanced is not None else submission.prompt
-        if enhanced is None and self._glossary is not None:
+        if enhanced is None and self._glossary is not None and not (send and keep_original):
             rendered = self._glossary.render_with_matches(submission.prompt)
             candidate = rendered.text
             lineage["glossary"] = {

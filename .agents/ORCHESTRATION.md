@@ -4,7 +4,7 @@ Updated 2026-12-19 (decisions 1021–1022, 1026). [CLI and cross-agent procedure
 
 ## 0. Scope
 
-Since decisions 1099, 1104, 1107, 1109 and 1110 (2026-12-26) Codex is the main development worker and Claude Code builds only when needed and reviews what Codex builds (Opus for high-risk work); only Codex and Claude Code run (no Antigravity), always as interactive CLI consoles, and every backend follows the same rules. Fill free slots only with work that is really needed. At most four busy workers per project (818), subject to available host slots and resources. Idle agents do not count. Prefer warm agents for related work within S15. Each task has a fresh independent reviewer. Only the same task's delta review returns to that reviewer.
+Since decision 1043 (2026-12-21) workers are Claude Code interactive CLI consoles with Codex secondary; read "Codex" below as the selected worker family. At most four busy workers per project (818), subject to available host slots and resources. Idle agents do not count. Prefer warm agents for related work within S15. Each task has a fresh independent reviewer. Only the same task's delta review returns to that reviewer.
 
 ## 1. Working mode
 

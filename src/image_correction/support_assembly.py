@@ -112,7 +112,7 @@ from .object_fit import (
 )
 from .reference_dispatch import EDIT_REFERENCE_PLAN_MISMATCH, EditReferencePlan
 from .reference_multipass import ReferencePass
-from .reference_prompt_compiler import reference_subject
+from .reference_prompt_compiler import plan_reference_subject
 from .references import EDITOR_INPUT_ROLES, BindingDecision, ReferenceBinding
 from .region_scope import (
     edit_has_support_in_mask,
@@ -2274,7 +2274,7 @@ def _reference_bindings(
                     image_evidence.subject
                     if isinstance(image_evidence, AutomaticReferenceEvidence)
                     and image_evidence.subject is not None
-                    else reference_subject(
+                    else plan_reference_subject(
                         plan.requirements,
                         tuple(
                             item.id

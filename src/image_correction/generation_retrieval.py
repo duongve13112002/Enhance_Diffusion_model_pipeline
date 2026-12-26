@@ -87,7 +87,6 @@ from image_correction.knowledge_auto_bundles import (
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole
-from image_correction.reference_prompt_compiler import reference_subject
 from image_correction.references import StoreReaderPolicy
 from image_correction.requirement_ledger import LedgerRequirement, RequirementLedger
 from image_correction.requirement_planner import (
@@ -335,10 +334,6 @@ async def plan_caller_enhanced_keywords(
     return EnhancedKeywordPlan("caller_enhanced_unavailable", calls)
 
 
-def _subject(ledger: RequirementLedger, requirement_id: str) -> str | None:
-    return reference_subject(ledger.requirements, (requirement_id,))
-
-
 def _source_span(ledger: RequirementLedger, requirement_id: str) -> tuple[int, int] | None:
     """The requirement's planner offsets (``None`` when the ledger holds none for it)."""
 
@@ -372,7 +367,7 @@ def _candidate_keyword(
         source=source,
         query=candidate.query,
         status=candidate.status,
-        subject=_subject(ledger, candidate.requirement_id),
+        subject=candidate.subject,
         stated_attributes=candidate.stated_attributes,
         facets=candidate.facets,
         source_span=_source_span(ledger, candidate.requirement_id),

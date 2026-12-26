@@ -88,7 +88,9 @@ from image_correction.contracts import CorrectionPolicy
 from image_correction.global_edits import global_requirement_allowed, global_scope_targets
 from image_correction.immutables import deep_freeze
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+from image_correction.polarity_authority import overlapping_items
 from image_correction.prompt_segments import nfc_occurrences, spans_coincide
+from image_correction.reference_prompt_compiler import reference_subject
 from image_correction.region_replan import RegionHint
 from image_correction.requirement_ledger import (
     CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
@@ -2298,6 +2300,37 @@ def _bound_preservation_goals(
     return satisfied or {_DEFAULT_PRESERVE: []}
 
 
+def _bound_reference_subjects(ledger: RequirementLedger) -> dict[str, str]:
+    """Freeze names while the trusted ledger still has offsets and polarity.
+
+    Audit plans omit the language record. A missing or conflicting exact-span
+    decision therefore cannot be recovered from the plan or an unrelated exclusion.
+    """
+    if ledger.language_fields is None:
+        return {}
+    denied = set(ledger.negative_carrier_ids())
+    owners: set[str] = set()
+    for item in ledger.requirements:
+        if item.kind is not RequirementKind.IDENTITY:
+            continue
+        hits = overlapping_items(ledger, item)
+        if not hits or any(
+            hit.status != "ok" or hit.reasons or hit.polarity != "affirmative" for hit in hits
+        ):
+            denied.add(item.id)
+        elif item.id not in denied:
+            owners.update(item.depends_on)
+    excluded = frozenset(denied)
+    subjects: dict[str, str] = {}
+    for entity in ledger.requirements:
+        if entity.kind is not RequirementKind.ENTITY or entity.id not in owners:
+            continue
+        label = reference_subject(ledger.requirements, (entity.id,), excluded=excluded)
+        if label is not None and label != entity.text:
+            subjects[entity.id] = label
+    return subjects
+
+
 def _requirement_payload(
     ledger: RequirementLedger,
     verdicts: tuple[ObservationVerdict, ...],
@@ -2305,6 +2338,7 @@ def _requirement_payload(
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     typed_scope = any(item.negative_target is not None for item in ledger.requirements)
+    subjects = _bound_reference_subjects(ledger)
     edit_carriers = ledger.negative_carrier_ids() - ledger.negative_carrier_ids(
         include_edit_targets=False
     )
@@ -2324,6 +2358,11 @@ def _requirement_payload(
                 "id": requirement.id,
                 "kind": requirement.kind.value,
                 "text": requirement.text,
+                **(
+                    {"reference_subject": subjects[requirement.id]}
+                    if requirement.id in subjects
+                    else {}
+                ),
                 "source": {
                     "kind": "user_prompt",
                     "ref": "original_prompt",

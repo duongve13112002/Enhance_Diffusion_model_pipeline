@@ -11020,6 +11020,7 @@ class GenerationEnhancementSettings(FrozenConfigModel):
     # rewrite is used only on the ``same`` verdict of ``vlm.enhancement.same_intent``, which reads
     # the original and the rewrite and no ledger; the job stays capped.
     untrusted_ledger: Literal["skip", "same_intent_check"]
+    with_references: Literal["enhance", "original"]
     # One approved template ID per generator family (``GENERATION_ENHANCER_PROMPT_IDS``).
     prompt_ids: dict[str, StrictStr]
     # How many allocated references the enhancer role sees; 0 shows it none. The upper

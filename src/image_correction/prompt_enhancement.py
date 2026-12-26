@@ -201,6 +201,7 @@ ENHANCEMENT_OVERRUN_REASONS: Final = frozenset(
 # module has never emitted, caps. A working enhancer whose answer the checks rejected
 # (``invalid_output``, ``candidate_*``) is capped too: its plain fallback is a degraded run.
 ENHANCEMENT_SKIPPED_REASONS: Final = frozenset({"disabled", "no_enhanced_prompt_supplied"})
+ORIGINAL_WITH_REFERENCES: Final = "original_with_references"
 # Startup outcomes of the managed server that are deadline overruns, not server defects.
 _STARTUP_DEADLINE_OUTCOMES: Final = frozenset({"gpu_lease_timeout", "readiness_deadline_exceeded"})
 # A caller that must keep the local attempt's timing even when it cancels this call (the
@@ -1661,6 +1662,12 @@ class PromptEnhancer:
             return result("no_enhanced_prompt_supplied")
         else:
             lineage["origin"] = "vlm"
+        if (
+            generation is not None
+            and generation.with_references == "original"
+            and supplied_references
+        ):
+            return result(ORIGINAL_WITH_REFERENCES)
         needs_check = lineage["origin"] in {"vlm", "merged_vlm"} or self._verify_caller
         if not needs_check:
             # R-188: a caller-supplied prompt is trusted unless the check is required.

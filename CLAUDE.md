@@ -135,7 +135,7 @@ Bind every implementer, reviewer and the PM.
   - SOLO: the orchestrator does everything itself, creates no agent and delegates nothing.
   - Only the user changes the mode. On a permanent change request, update the "CURRENT MODE" line in both CLAUDE.md and AGENTS.md.
 - In DELEGATE mode: before assigning work, read `.agents/ORCHESTRATION.md` and follow it. After a compaction, or when unsure of a rule, read it again.
-- WORKER LAUNCH (1099, 1104, 1107, 1109, 1110) — Codex is the main dev worker; Claude Code builds only if needed and reviews Codex work (Opus for high risk). Only these two run, in interactive CLI consoles (907), under the same rules. Match model and effort to task. Cross-agent workflows stay supported (1022, 1026).
+- WORKER LAUNCH (1043) — The current user selection is Claude Code workers in interactive CLI consoles (907), with Codex secondary. Match model and effort to the task. Native Codex and cross-agent workflows remain supported (1022, 1026).
 - Agent state: `.tmp/pm-state/task-tracker.md` and the continuation note.
 <!-- ORCHESTRATION:END -->
 
