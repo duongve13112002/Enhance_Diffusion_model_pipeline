@@ -6942,8 +6942,8 @@
       ["tests/unit/test_count_entities_plumbing.py::UNBOUND",1,32,2,"0f217a8ace8c7bf7852ed0dfb3d50c4acc6e2315297aa415179a42581e48019d","unchanged",1861],
       ["tests/unit/test_count_entities_plumbing.py::_AT_LEAST_THREE",1,36,2,"41522503ecae8640c03809f5b1cc54f64cfb2338c3185210aa1c5acfea35158b","unchanged",1862],
       ["tests/unit/test_count_language_tags.py::TAGS",1,23,5,"2ece03403d1518bafd0dad60f5a1965b1db64678153a2661238c296b4e8d4d90","unchanged",1863],
-      ["tests/unit/test_count_n_and_repair.py::NO_FEWER_ITEMS",1,388,6,"037bbb97555d9008cd999fd4c389013149659d27f7989efb6d34bae3cb0c7b23","unchanged",3138],
-      ["tests/unit/test_count_n_and_repair.py::_IDS",1,570,1,"266bdc0bd91f5ada048329a7b654ff6bedddb849ab86f4463867f1ec7dcf8f1e","unchanged",3138],
+      ["tests/unit/test_count_n_and_repair.py::NO_FEWER_ITEMS",1,480,6,"037bbb97555d9008cd999fd4c389013149659d27f7989efb6d34bae3cb0c7b23","unchanged",3138],
+      ["tests/unit/test_count_n_and_repair.py::_IDS",1,642,1,"266bdc0bd91f5ada048329a7b654ff6bedddb849ab86f4463867f1ec7dcf8f1e","unchanged",3138],
       ["tests/unit/test_count_noun_binding.py::ROWS",1,72,35,"d28c13c44de1e2b493cab6eb5f27df34ced50934080e1a565e2549d6995d27e2","unchanged",1864],
       ["tests/unit/test_count_noun_binding.py::_LETTERS",1,385,1,"939a3cf985c9e45e23e411e30fde52a83edadd9928b2924a88a5090f0fbb7100","unchanged",1865],
       ["tests/unit/test_count_noun_quote_637.py::EXAMPLE",1,44,2,"97e0c639f7ed73cca2b220f4abb4b3f7f96fe4202ae731ca0bde8f858222adb4","unchanged",1866],
@@ -8966,6 +8966,7 @@
       ["tests/unit/test_call_limit_null.py::STACKS",1,1428,8,"17a1431ab1dbd1d19f145aaaf981b698511b5f50bb73ddc1fa47ef3d738f2c70","changed",3138],
       ["tests/unit/test_claude_escalation.py::ROLES",1,81,1,"cadb040f2af6fb6d957f0a26fce2cc7b854b13d6312c860ec70be87d0b740f2c","changed",1655],
       ["tests/unit/test_cloud_audit_service.py::EDIT_REPLY",1,58,6,"d89ba954c05e00afc34d1ef489aa2c21fc8333d7404746e0fbe92120616a882d","changed",3138],
+      ["tests/unit/test_count_n_and_repair.py::HORSES",1,296,3,"8560358159fa5abbd919c4544b2dd8284ac247eccc2b787a18e5895c947ed72c","unregistered",null],
       ["tests/unit/test_planner_v16_role_conflict_repair.py::ROLES",1,41,6,"ac97e1887ca14e715542060fb1d03f7519d0fe95494eaf91a5fdae0ad3377385","changed",3138],
       ["tests/unit/test_r3_e2e_edit_driver.py::BREAKS",1,1345,34,"218152bbd561c5262c13e60e8ae2b74a52b83a6a7b6cd242bb5677fcba6e8b66","changed",2550],
       ["tests/unit/test_verifier_select.py::ATTACKS",1,181,81,"cab1135aeb427648a9f64313ca485268474fbc998dcaa7a47bd5b46d4e66d26e","changed",2874]
