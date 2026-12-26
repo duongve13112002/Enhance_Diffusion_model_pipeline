@@ -310,26 +310,43 @@ def test_the_loader_refuses_an_unnamed_generation_backend(provider: str) -> None
 
 
 def _count_case() -> tuple[Any, Any, Any, Any, Any, str]:
+    from image_correction.generation_count_reader import CLAUDE_RUNTIME_REVISION
     from image_correction.language_fields import CountReading
+    from image_correction.observation_verify import GEN_SCOPED_REVISION
     from tests.unit.generation_acceptance_doubles import (
         count_ledger,
         generation_candidate,
         make_report,
     )
 
+    # A generation count row attests only when its reading carries a resolved scope.
+    reading = CountReading("total", 2, None, "single", False, "horses", scope="main_subject")
+    # Only the two-row shape (one entity, one dependent count) is measured.
     prompt, ledger = count_ledger(
-        readings={1: CountReading("total", 2, None, "single", False, "horses")}, tags=("en",)
+        "Two horses.",
+        (("entity", "horses"), ("count", "Two horses")),
+        readings={1: reading},
+        tags=("en",),
     )
     candidate = generation_candidate()
     report = make_report(
         ledger,
         candidate,
         original_prompt=prompt,
-        counts={"r0": {"requested_form": "exactly", "requested_number": 2, "counted": 2}},
+        counts={"r1": {"requested_form": "exactly", "requested_number": 2, "counted": 2}},
     )
     count_ids = [item.id for item in ledger.requirements if item.kind is RequirementKind.COUNT]
     assert count_ids
     row = next(item for item in report.payload.checks if item.requirement_id == count_ids[0])
+    # The generation qualification admits only the scoped revision on the measured runtime.
+    # Without these two, every "never attests" case would pass for the wrong reason.
+    measured = report.provenance.model_copy(
+        update={
+            "prompt_revision": GEN_SCOPED_REVISION,
+            "verifier_runtime_revision": CLAUDE_RUNTIME_REVISION,
+        }
+    )
+    report = report.model_copy(update={"provenance": measured})
     return prompt, ledger, candidate, report, row.count, count_ids[0]
 
 

@@ -179,6 +179,7 @@ def fielded_ledger(
             value_high=found.value_high,
             unit=found.unit,  # type: ignore[arg-type]
             digit_bound=found.digit_bound,
+            scope=found.scope,
             noun_quote=found.noun,
             start=start,
             end=end,

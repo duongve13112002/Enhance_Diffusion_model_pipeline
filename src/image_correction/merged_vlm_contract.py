@@ -946,6 +946,9 @@ def _validate_plan(
     if not language_fields and payload_has_fields(parsed):
         # An item field under ``mode: off`` is never silently kept (decision 315).
         raise MergedReplyError("plan_invalid")
+    if any(row.count_scope is not None for row in parsed.requirements):
+        # A merged request never asks for a count scope, so a reply cannot bind one.
+        raise MergedReplyError("plan_invalid")
     return parsed
 
 

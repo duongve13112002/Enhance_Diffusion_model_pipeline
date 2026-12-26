@@ -1,5 +1,7 @@
 # Requirement planner (R-261, R-267)
 
+With generation count qualification selected, standalone generation appends `_GEN_SCOPE_V01` to the planner revision and `.generation-scope-1` to the wire revision. Each row requires `count_scope`. COUNT uses `main_subject`, `whole_scene` or `unresolved` from the user's stated intent. Other rows require `inapplicable`. Only an affirmative checked reading carries scope. [Count protocol](../docs/note/GENCOUNT-1226.md).
+
 ## Payload v6, wire v16
 
 `requirement_planner.wire_revision: v16` selects `requirement-planner-wire-v16.1`

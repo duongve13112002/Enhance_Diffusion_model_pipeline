@@ -69,7 +69,8 @@ from image_correction.visual_verifier import (
     generation_prompt_sha256,
     generation_references_sha256,
     generation_requirements_sha256,
-    shown_requirement_text,
+    generation_row_label,
+    scoped_text,
 )
 from tests.support.count_wire import typed_count_fields
 from tests.support.field_readings import fielded_ledger
@@ -452,7 +453,7 @@ def report_for_request(
                 raise ValueError("COUNT report requires an explicit model count response")
             # Decision 940: a blind count row shows its counted thing and carries no answer.
             reply[key] = {
-                "requirement": shown_requirement_text(item),
+                "requirement": generation_row_label(item),
                 "evidence": f"The image shows {key}.",
                 **typed_count_fields(counts[key]),
             }
@@ -466,7 +467,7 @@ def report_for_request(
     rows = tuple(
         (
             item.requirement_id,
-            shown_requirement_text(item),
+            generation_row_label(item),
             item.mandatory,
             item.applicable,
             item.kind,
@@ -502,12 +503,14 @@ def report_for_request(
             planner_model_id=planner_model,
             evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
             prompt_revision=generation_revision(
-                tuple((text, applicable, kind) for _, text, _, applicable, kind in rows)
+                tuple((text, applicable, kind) for _, text, _, applicable, kind in rows),
+                scoped=any(item.count_scope is not None for item in request.requirements),
             ),
             prompt_sha256="a" * 64,
             ledger_sha256=request.ledger_sha256,
             requirements_sha256=generation_requirements_sha256(
-                (item.requirement_id, item.kind.value, item.text) for item in request.requirements
+                (item.requirement_id, item.kind.value, scoped_text(item.text, item.count_scope))
+                for item in request.requirements
             ),
             original_prompt_sha256=generation_prompt_sha256(request.original_prompt),
             references_sha256=generation_references_sha256(

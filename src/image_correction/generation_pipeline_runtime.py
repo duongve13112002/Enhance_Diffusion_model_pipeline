@@ -2648,6 +2648,9 @@ class ProductionGenerationStages:
                         planner_provider_id=plan.planner_provider_id,
                         planner_model_id=plan.planner_model_id,
                         allow_cloud=allow_cloud,
+                        scoped_counts=(
+                            self._count_gate is not None and self._count_gate.scoped_counts
+                        ),
                     )
                     requests[request.request_id] = request
             session = source.session(
@@ -3408,19 +3411,20 @@ def generation_count_gate(
     block = resolved.settings.count_verification
     if block is None:
         raise StageFailureError("count_verification_not_configured")
+    generation = block.generation
     qualification = None
-    if block.use == "attest":
-        from image_correction.count_qualification import CountQualificationError, verified_route
+    if generation is not None and generation.use == "attest":
+        from image_correction.generation_count_reader import verified_generation_route
 
         try:
-            qualification = verified_route(resolved.settings, resolved.project_paths)
-        except CountQualificationError as error:
+            qualification = verified_generation_route(resolved.settings, resolved.project_paths)
+        except ValueError as error:
             raise StageFailureError("count_qualification_refused") from error
     settings = resolved.settings
     verification = settings.generation_verification
     return GenerationCountGate(
         enforcement=block.enforcement.generation,
-        route=block.route,
+        route=block.route if generation is None else generation.route,
         qualification=qualification,
         # Decision 309: the committed primary Claude arm's verification never attests a count on
         # its own. Allowlist, not deny-list: a provider the table does not know, or the profile's
@@ -3434,6 +3438,7 @@ def generation_count_gate(
             else verification.provider_id == PROVIDER_CLAUDE
         ),
         attesting_providers=verification.attesting_providers,
+        scoped_counts=generation is not None,
     )
 
 

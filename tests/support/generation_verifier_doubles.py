@@ -31,6 +31,7 @@ from image_correction.visual_verifier import (
     GenerationVerificationProvenance,
     GenerationVerificationRequest,
     VisualVerifierSettings,
+    generation_row_label,
 )
 from tests.config_factories import generation_acceptance_payload
 from tests.unit.claude_fixtures import (
@@ -90,13 +91,14 @@ def claude_reply(
         key = f"r{index}"
         default = NEGATIVE_SATISFIED if item.kind.value == "negative" else SATISFIED
         reply[key] = {
-            "requirement": item.text,
+            "requirement": generation_row_label(item),
             "evidence": f"The image shows {key}.",
             "answer": (answers or {}).get(key, default),
         }
         if item.kind.value == "count":
             if counts is None or key not in counts:
                 raise ValueError("COUNT reply requires an explicit model count response")
+            reply[key].pop("answer")
             reply[key].update(counts[key])
     reply["other"] = {"evidence": "Nothing else is visibly wrong.", "answer": damage}
     return message(json.dumps(reply, ensure_ascii=False))

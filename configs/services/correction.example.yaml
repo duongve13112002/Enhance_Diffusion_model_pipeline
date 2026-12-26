@@ -509,6 +509,7 @@ execution:
 # query asks for max_count + 1 candidates (at most 127: SAM accepts 128); more than
 # max_count detections give no reading. timeout_seconds is at most 600.
 count_verification:
+  generation: null
   route: vlm
   use: qualify_only
   qualification:

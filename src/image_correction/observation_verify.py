@@ -52,13 +52,18 @@ GEN_OBSERVATION_VERIFY_REVISION: Literal["GEN_OBSERVATION_VERIFY_V01"] = (
 )
 # Decision 295 F1: a call that asks at least one COUNT item reads the count too. Only such
 # calls change, so a count-free prompt keeps its earlier revision and its evidence.
+<<<<<<< ours
 # Decision 940: V12-V15 and GEN V05 are the BLIND count protocol (the verifier is never shown the
+=======
+# Decision 940: V12-V15 and GEN V04 through V06 use blind counting (the verifier never sees the
+>>>>>>> theirs
 # number: it reports its own count and the application compares). V08-V11 and GEN V03 showed
 # the number and anchored the reply; they are retired, so a count qualification made under them
 # is stale.
 COUNT_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V12"] = "OBSERVATION_VERIFY_V12"
 COUNT_STRUCTURAL_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V13"] = "OBSERVATION_VERIFY_V13"
 GEN_COUNT_VERIFY_REVISION: Literal["GEN_OBSERVATION_VERIFY_V05"] = "GEN_OBSERVATION_VERIFY_V05"
+GEN_SCOPED_REVISION: Literal["GEN_OBSERVATION_VERIFY_V06"] = "GEN_OBSERVATION_VERIFY_V06"
 # Decision 302c: V12/V13 plus the SOURCE count on the rows whose change the application
 # reads (relative COUNT items and counted removals); only such calls change.
 SOURCE_COUNT_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V14"] = "OBSERVATION_VERIFY_V14"
@@ -74,6 +79,7 @@ COUNT_REVISIONS: frozenset[str] = frozenset(
         SOURCE_COUNT_STRUCTURAL_VERIFY_REVISION,
         "GEN_OBSERVATION_VERIFY_V04",
         GEN_COUNT_VERIFY_REVISION,
+        GEN_SCOPED_REVISION,
         "OBSERVATION_VERIFY_V18",
         "OBSERVATION_VERIFY_V19",
         "OBSERVATION_VERIFY_V20",
@@ -360,6 +366,7 @@ GenerationRevision = Literal[
     "GEN_OBSERVATION_VERIFY_V03",
     "GEN_OBSERVATION_VERIFY_V04",
     "GEN_OBSERVATION_VERIFY_V05",
+    "GEN_OBSERVATION_VERIFY_V06",
 ]
 
 
@@ -389,11 +396,17 @@ def edit_revision(
 
 def generation_revision(
     requirements: tuple[tuple[str, bool, RequirementKind], ...],
+    *,
+    scoped: bool = False,
 ) -> GenerationRevision:
     """The protocol revision of one generation verification call."""
 
     return (
-        GEN_COUNT_VERIFY_REVISION if asks_count(requirements) else GEN_OBSERVATION_VERIFY_REVISION
+        GEN_SCOPED_REVISION
+        if scoped and asks_count(requirements)
+        else GEN_COUNT_VERIFY_REVISION
+        if asks_count(requirements)
+        else GEN_OBSERVATION_VERIFY_REVISION
     )
 
 
@@ -656,6 +669,7 @@ def blind_change_scope(change_scope: Mapping[str, Any]) -> dict[str, Any]:
 
 def render_generation_verification_user_text(
     *,
+    scoped: bool = False,
     original_prompt: str,
     requirements: tuple[tuple[str, bool, RequirementKind], ...],
     image_manifest: list[dict[str, Any]],
@@ -664,7 +678,7 @@ def render_generation_verification_user_text(
     """Render the canonical generation payload: no SOURCE, no keep list, no change scope."""
 
     payload = {
-        "protocol_revision": generation_revision(requirements),
+        "protocol_revision": generation_revision(requirements, scoped=scoped),
         # Decision 940: see ``render_verification_user_text``.
         **({} if asks_count(requirements) else {"original_prompt": original_prompt}),
         "requirements": [

@@ -85,7 +85,7 @@ from image_correction.generation_reference_second_look import (
     second_look_status,
 )
 from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
-from image_correction.language_fields import ledger_count_readings
+from image_correction.language_fields import CountReading, ledger_count_readings
 from image_correction.merged_reference_leak import (
     carries_image_text,
     carries_reference_text,
@@ -132,11 +132,12 @@ from image_correction.visual_verifier import (
     generation_prompt_sha256,
     generation_references_sha256,
     generation_requirements_sha256,
+    scoped_text,
 )
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, may_attest, same_provider
 
 if TYPE_CHECKING:
-    from image_correction.count_qualification import QualifiedCountRoute
+    from image_correction.generation_count_reader import QualifiedGenerationRoute
     from image_correction.generation_verifier_route import GenerationVerifier
     from image_correction.user_supplied_references import UserSuppliedReference
 
@@ -315,23 +316,27 @@ class GenerationCountGate:
     R3-GEN-VERIFIER-SELECT): its report is never a count attestation, whatever a route's
     qualification says, so a COUNT row stays unverifiable instead of passing on Claude alone. A
     profile that lists ``claude`` lets it attest under the same rules as the local verifier.
+    ``scoped_counts`` is true when ``count_verification.generation`` is set: a COUNT row
+    without a ledger scope is then verified as ``unresolved``.
     """
 
     enforcement: Literal["qualified_route", "verifier_status"]
     route: str
-    qualification: QualifiedCountRoute | None = None
+    qualification: QualifiedGenerationRoute | None = None
     verifier_may_attest: bool = True
     primary_claude_arm: bool = False
     # The profile's ``verification.attesting_providers`` (decision 457), required with no default:
     # the report's own provider must be listed, so an omitted list can never attest by silence.
     # Empty = nobody. Keyword-only so the positional route and qualification arguments stay.
     attesting_providers: tuple[str, ...] = dataclass_field(kw_only=True)
+    scoped_counts: bool = dataclass_field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         if (
             self.enforcement not in ("qualified_route", "verifier_status")
             or type(self.verifier_may_attest) is not bool
             or type(self.primary_claude_arm) is not bool
+            or type(self.scoped_counts) is not bool
             or type(self.attesting_providers) is not tuple
             or not all(type(item) is str for item in self.attesting_providers)
             or (not self.verifier_may_attest and self.enforcement != "qualified_route")
@@ -343,9 +348,9 @@ class GenerationCountGate:
         if self.route not in ("vlm", "claude", "sam", "gemini", "agreement", "none"):
             raise GenerationAcceptanceError("count_gate_invalid")
         if self.qualification is not None:
-            from image_correction.count_qualification import QualifiedCountRoute
+            from image_correction.generation_count_reader import QualifiedGenerationRoute
 
-            if not isinstance(self.qualification, QualifiedCountRoute) or self.route == "none":
+            if not isinstance(self.qualification, QualifiedGenerationRoute) or self.route == "none":
                 raise GenerationAcceptanceError("count_gate_invalid")
 
     def unattested_reasons(self) -> tuple[str, ...]:
@@ -412,7 +417,10 @@ def _count_attestation_scope(
         or verifier_provider_rule(provenance.verifier_provider_id) is None
         or not may_attest(provenance.verifier_provider_id, gate.attesting_providers)
         or qualification is None
+        or qualification.flow != "generation"
         or qualification.route_kind != gate.route
+        or provenance.references_sha256 != generation_references_sha256(())
+        or len(_ledger_rows(ledger)) != 2
     ):
         return None
     items = {item.id: item for item in ledger.requirements}
@@ -429,6 +437,19 @@ def _count_attestation_scope(
     # T-LANG-MODEL-FIRST G2: a ledger that carries the checked fields attests only the total its
     # position-bound reading states; a ledger without them keeps the grammar until the cutover.
     reading = ledger_count_readings(ledger).get(requirement_id)
+    if (
+        reading is None
+        or reading.scope not in ("main_subject", "whole_scene")
+        or reading.basis != "total"
+        or reading.unit != "single"
+        or reading.value_high is not None
+        or reading.value <= 0
+        or len(requirement.depends_on) != 1
+        or reading.noun is None
+        or _ledger_rows(ledger)[0][1] is not RequirementKind.ENTITY
+        or entity_texts.get(requirement.depends_on[0]) != reading.noun
+    ):
+        return None
     bound = count_participant_scope(
         reading, tuple(entity_texts[target] for target in requirement.depends_on)
     )
@@ -482,15 +503,19 @@ def _qualification_admits(
     observation: CountObservation,
     provenance: GenerationVerificationProvenance,
 ) -> bool:
-    from image_correction.count_qualification import CountReading
+    from image_correction.generation_count_reader import MeasuredReading
 
     qualification = gate.qualification
+    reading = ledger_count_readings(ledger).get(requirement.id)
+    if reading is None:
+        return False
     assert qualification is not None
     return qualification.admits(
         provenance,
         (
-            CountReading(
-                kind="total",
+            MeasuredReading(
+                scope=reading.scope,
+                required=reading.value,
                 observed=observation.observed,
                 text=requirement.text,
                 entities=bound,
@@ -1107,6 +1132,12 @@ def _ledger_rows(ledger: RequirementLedger) -> tuple[tuple[str, RequirementKind,
 
     texts = {item.id: item.text for item in ledger.requirements}
     carriers = ledger.negative_carrier_ids()
+    items = ledger.requirements
+    # Match the two-row qualification call independently of the ledger's internal ID order.
+    if len(items) == 2 and any(
+        row.scope is not None for row in ledger_count_readings(ledger).values()
+    ):
+        items = tuple(sorted(items, key=lambda item: item.kind is RequirementKind.COUNT))
     return tuple(
         (
             item.id,
@@ -1119,7 +1150,7 @@ def _ledger_rows(ledger: RequirementLedger) -> tuple[tuple[str, RequirementKind,
             )
             else _requirement_label(item.text, item.depends_on, texts),
         )
-        for item in ledger.requirements
+        for item in items
         if item.id not in carriers
     )
 
@@ -1164,15 +1195,33 @@ def references_sha256(references: Sequence[GenerationReferenceItem]) -> str:
     )
 
 
-def ledger_requirements_sha256(ledger: RequirementLedger) -> str:
+def _row_count_scope(
+    reading: CountReading | None, *, scoped_counts: bool
+) -> Literal["main_subject", "whole_scene", "unresolved"] | None:
+    """The scope one COUNT row is verified under. With scoped generation on, a row without
+    one is ``unresolved``: it is never counted under the unscoped instruction."""
+
+    scope = None if reading is None else reading.scope
+    return "unresolved" if scope is None and scoped_counts else scope
+
+
+def ledger_requirements_sha256(ledger: RequirementLedger, *, scoped_counts: bool = False) -> str:
     """Digest of the rows the acceptance code expects a report to have judged.
 
     Computed here from the trusted ledger with the verifier's own digest function, never
     read from a report: a report that judged other rows or other wording has another digest.
     """
 
+    readings = ledger_count_readings(ledger)
     return generation_requirements_sha256(
-        (rid, kind.value, text) for rid, kind, text in _ledger_rows(ledger)
+        (
+            rid,
+            kind.value,
+            scoped_text(text, _row_count_scope(readings.get(rid), scoped_counts=scoped_counts))
+            if kind is RequirementKind.COUNT
+            else text,
+        )
+        for rid, kind, text in _ledger_rows(ledger)
     )
 
 
@@ -1202,6 +1251,7 @@ def build_generation_verification_request(
     planner_model_id: str,
     comparisons: tuple[VerificationReference, ...] = (),
     allow_cloud: bool = False,
+    scoped_counts: bool = False,
 ) -> GenerationVerificationRequest:
     """Build the verification request of one candidate from the ORIGINAL trusted ledger.
 
@@ -1254,7 +1304,12 @@ def build_generation_verification_request(
             applicable=True,
             count_text=raw_texts[requirement_id] if kind is RequirementKind.COUNT else None,
             count_entities=bound_entities.get(requirement_id, ()),
-            count_fields=from_fields and kind is RequirementKind.COUNT,
+            count_fields=(from_fields or scoped_counts) and kind is RequirementKind.COUNT,
+            count_scope=(
+                _row_count_scope(readings.get(requirement_id), scoped_counts=scoped_counts)
+                if kind is RequirementKind.COUNT
+                else None
+            ),
             count_reading=(
                 VerificationCountReading(
                     basis=reading.basis,  # type: ignore[arg-type]
@@ -1913,7 +1968,7 @@ def judge_candidate(
     requirement_ids = tuple(identifier for identifier, _, _ in _ledger_rows(ledger))
     total = len(requirement_ids)
     request_id = candidate_request_id(job_id, candidate.index)
-    requirements_sha256 = ledger_requirements_sha256(ledger)
+    requirements_sha256 = ledger_requirements_sha256(ledger, scoped_counts=gate.scoped_counts)
     refs = tuple(references)
     if len({item.keyword_id for item in refs}) != len(refs):
         raise GenerationAcceptanceError("reference_keyword_ids_not_unique")
@@ -2867,6 +2922,7 @@ async def accept_generation_candidates(
                 planner_provider_id=planner_provider_id,
                 planner_model_id=planner_model_id,
                 allow_cloud=allow_cloud,
+                scoped_counts=count_gate is not None and count_gate.scoped_counts,
             )
         if candidate.index not in verification_media_refused:
             await _verify_locally(local, verifier=verifier, deadline_monotonic=deadline_monotonic)

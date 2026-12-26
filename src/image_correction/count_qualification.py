@@ -1651,7 +1651,7 @@ def load_report(path: Path, *, expected_sha256: str) -> CountQualificationReport
         raise _invalid("count qualification report", error) from None
 
 
-def write_report(report: CountQualificationReport, path: Path) -> str:
+def write_report(report: BaseModel, path: Path) -> str:
     """Write ``report`` atomically to a new ``path`` (LF, sorted keys); return its digest.
 
     Never writes a report that ``load_report`` would refuse for its size (the set bound
@@ -2328,6 +2328,11 @@ class QualifiedCountRoute:
     sam: QualifiedSam | None = None
     # Route ``agreement`` only: its two member kinds, sorted.
     agreement_members: tuple[str, ...] = ()
+
+    @property
+    def flow(self) -> Literal["edit"]:
+        """Every historical normalized counter is edit-only."""
+        return "edit"
 
     def counters(self) -> tuple[str, ...]:
         """The counters whose readings attest: the route, or the agreement's two members

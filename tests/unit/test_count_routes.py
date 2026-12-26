@@ -64,7 +64,6 @@ from image_correction.generation_acceptance import (
     GenerationCountGate,
     judge_candidate,
 )
-from image_correction.generation_pipeline import StageFailureError
 from image_correction.generation_pipeline_runtime import generation_count_gate
 from image_correction.method_comparison import method_labels
 from image_correction.paths import ProjectPaths
@@ -127,6 +126,7 @@ def block(**changes: Any) -> dict[str, Any]:
         "sam": dict(SAM_READING),
     } | changes
     document = {key: value for key, value in document.items() if value is not None}
+    document["generation"] = None
     # Decision 659: ``local_vlm`` follows the presence rule unless the caller spells it.
     return reconcile_local_vlm(document, spelled="local_vlm" in changes)
 
@@ -240,7 +240,11 @@ def test_the_sam_count_deadlines_are_profile_values_without_a_source_ceiling(
 @st.composite
 def documents(draw: st.DrawFn) -> dict[str, Any]:
     route = draw(st.sampled_from(["vlm", "claude", "sam", "agreement", "none"]))
-    document: dict[str, Any] = {"route": route, "enforcement": dict(ENFORCEMENT)}
+    document: dict[str, Any] = {
+        "generation": None,
+        "route": route,
+        "enforcement": dict(ENFORCEMENT),
+    }
     if draw(st.booleans()):
         document["use"] = draw(st.sampled_from(["attest", "qualify_only"]))
     if draw(st.booleans()):
@@ -738,8 +742,9 @@ def _verdict(
     ), report
 
 
-def _generation_route(report: Any, **changes: Any) -> QualifiedCountRoute:
-    """A labelled double of a passing qualification of the suite's generation verifier."""
+def _generation_route(report: Any, **changes: Any) -> Any:
+    """A generation-only fixture for the measured total of two."""
+    from image_correction.generation_count_reader import QualifiedGenerationRoute
 
     provenance = report.provenance
     values: dict[str, Any] = {
@@ -748,20 +753,21 @@ def _generation_route(report: Any, **changes: Any) -> QualifiedCountRoute:
         "route_kind": "vlm",
         "provider_id": provenance.verifier_provider_id,
         "model_id": provenance.verifier_model_id,
-        "kinds": (QualifiedKind("total", provenance.prompt_revision, 9),),
-        "language_sets": ENGLISH_SIGNATURES,
+        "planner": (provenance.planner_provider_id, provenance.planner_model_id),
+        "cells": frozenset({("main_subject", frozenset({"en"}), 2)}),
+        "flow": "generation",
     } | changes
-    return QualifiedCountRoute(**values)
+    return QualifiedGenerationRoute(**values)
 
 
-def test_an_attested_generation_count_passes_on_the_qualified_route() -> None:
+def test_an_unscoped_generation_count_cannot_consume_scoped_evidence() -> None:
     _, report = _verdict(None, fielded=True)
     gate = GenerationCountGate(
         "qualified_route", "vlm", _generation_route(report), attesting_providers=("local",)
     )
     verdict, _ = _verdict(gate, fielded=True)
-    assert verdict.passed and verdict.count_basis == "qualified_route"
-    assert verdict.count_unattested == 0
+    assert not verdict.passed and verdict.count_basis == "qualified_route"
+    assert verdict.count_unattested == 1
     # A ledger minted without the checked fields carries no planner tag: nothing is admitted.
     legacy, _ = _verdict(gate, fielded=False)
     assert not legacy.passed or legacy.count_basis != "qualified_route"
@@ -788,9 +794,9 @@ def test_an_unattested_generation_count_is_unverifiable_never_satisfied(
     _, report = _verdict(None)
     route_changes: dict[str, dict[str, Any]] = {
         "other_model": {"model_id": "qwen-other"},
-        "other_revision": {"kinds": (QualifiedKind("total", "OBSERVATION_VERIFY_V08", 9),)},
-        "other_language": {"language_sets": frozenset({frozenset({"de"})})},
-        "below_max": {"kinds": (QualifiedKind("total", report.provenance.prompt_revision, 1),)},
+        "other_revision": {"flow": "edit"},
+        "other_language": {"cells": frozenset({("main_subject", frozenset({"de"}), 2)})},
+        "below_max": {"cells": frozenset({("main_subject", frozenset({"en"}), 1)})},
         "other_kind": {"route_kind": "sam"},
         "other_route": {},
     }
@@ -876,18 +882,18 @@ def test_a_verdict_never_claims_an_unattested_count_without_its_basis() -> None:
         dataclasses.replace(verdict, count_basis="trusted")  # type: ignore[arg-type]
 
 
-def test_the_runtime_gate_reverifies_a_bound_report(project_tmp: Path) -> None:
-    # use attest: composition re-verifies the report; a refused report fails the stage.
+def test_edit_attestation_is_isolated_from_generation(project_tmp: Path) -> None:
     settings = bound_settings(dev(), project_tmp)
     resolved = resolve_runtime_settings(settings, project_tmp)
     gate = generation_count_gate(resolved)
-    assert gate.qualification is not None and gate.route == "vlm"
+    assert gate.qualification is None and gate.route == "vlm"
     assert gate.enforcement == "qualified_route"
     block_now = settings.count_verification
     assert block_now is not None and block_now.qualification is not None
     (project_tmp / str(block_now.qualification.report_path)).write_text("{}", encoding="utf-8")
-    with pytest.raises(StageFailureError, match="count_qualification_refused"):
-        generation_count_gate(resolved)
+    with pytest.raises(CountQualificationError):
+        verified_route(settings, ProjectPaths(project_tmp))
+    assert generation_count_gate(resolved).qualification is None
 
 
 # --- method labels (decision 305.4) ----------------------------------------------------------
@@ -906,13 +912,12 @@ def test_an_agreement_route_is_labelled_with_its_members() -> None:
     assert method_labels(with_block(dev(), **ROUTE_NONE))["count_route"] == "none"
 
 
-@pytest.mark.parametrize("revision", ["OBSERVATION_VERIFY_V08", "generation"])
-def test_generation_never_attests_under_the_claude_route(revision: str) -> None:
+def test_a_claude_edit_reader_cannot_attest_generation() -> None:
     # Decision 309 (slice 2b): the claude qualification measured the SOURCE + CANDIDATE edit
     # shape; a generation row is read by the generation verifier, never by the claude counter,
     # so no claude qualification admits it, even one naming the generation revision.
     _, report = _verdict(None)
-    prompt_revision = report.provenance.prompt_revision if revision == "generation" else revision
+
     gate = GenerationCountGate(
         "qualified_route",
         "claude",
@@ -921,7 +926,7 @@ def test_generation_never_attests_under_the_claude_route(revision: str) -> None:
             route_kind="claude",
             provider_id="claude-api",
             model_id="claude-haiku-5-5",
-            kinds=(QualifiedKind("total", prompt_revision, 9),),
+            flow="edit",
         ),
         attesting_providers=("local", "claude"),
     )

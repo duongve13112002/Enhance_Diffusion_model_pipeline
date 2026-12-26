@@ -335,6 +335,7 @@ def with_block(settings: RuntimeSettings, **block: Any) -> RuntimeSettings:
     dumped = current.model_dump(mode="python") | block
     document = {key: value for key, value in dumped.items() if value is not None}
     reconcile_local_vlm(document, spelled="local_vlm" in block)
+    document["generation"] = current.generation
     updated = type(current).model_validate(document)
     # ``model_copy`` skips the validator that lists a cloud counter's provider as an attester
     # (decision 537); resolve re-checks it, so the override lists what the block now needs.

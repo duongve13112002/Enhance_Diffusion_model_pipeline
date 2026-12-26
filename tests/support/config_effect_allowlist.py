@@ -346,6 +346,14 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "calibration data manifest read by the preservation gate, not profile settings",
     ),
     (
+        "generation_count_reader.PictureSet",
+        "registered generation pictures and scope labels, pinned by set_sha256",
+    ),
+    (
+        "generation_count_reader.GenerationReport",
+        "observations and provenance under a validated report digest, not deployment inputs",
+    ),
+    (
         "count_qualification.CountVerifierSet",
         "registered count-verifier case set (data); a scanned key binds its digest",
     ),
@@ -1794,21 +1802,9 @@ EXEMPTIONS: tuple[Exemption, ...] = (
     ),
     *_gates(
         "config.CountVerifierQualificationSettings",
-        "report_path",
-        "config.py|_verify_count_qualification",
-        _COUNT_GATE_TESTS.format("drifted_report_path"),
-    ),
-    *_gates(
-        "config.CountVerifierQualificationSettings",
         "report_sha256",
         "count_qualification.py|verified_route",
         _COUNT_GATE_TESTS.format("drifted_report_sha256"),
-    ),
-    *_gates(
-        "config.CountVerifierQualificationSettings",
-        "set_sha256",
-        "count_qualification.py|verified_route",
-        _COUNT_GATE_TESTS.format("drifted_set_sha256"),
     ),
     *_gates(
         "config.CountVerifierQualificationSettings",

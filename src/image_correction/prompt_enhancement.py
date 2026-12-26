@@ -779,8 +779,9 @@ def candidate_ledger_from_reply(
         raise
     if refuse_ignored_fields(
         payload, "required" if language_fields_max_quote_characters is not None else "off"
-    ):
+    ) or any(row.count_scope is not None for row in payload.requirements):
         # Off omits the optional language fields; v13 coverage declarations remain required.
+        # This extraction never asks for a count scope, so a reply cannot bind one.
         return None, "candidate_verification_invalid_json"
     analysis = analyse_planner_reply(envelope, payload)
     if analysis.outcome is PlannerAttemptOutcome.DOMAIN_FAILURE:

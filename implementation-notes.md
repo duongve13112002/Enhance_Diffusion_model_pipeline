@@ -1,5 +1,6 @@
 # Implementation Notes
 
+<<<<<<< ours
 ## Generation count instruction V05 and diagnostic records (1116, 1120; task accept1226, 2026-12-26; R-261, R-267)
 
 CPU tests only; live runs are `not_run`.
@@ -8,6 +9,11 @@ CPU tests only; live runs are `not_run`.
 - **Limit, attestation:** today's qualified count route cannot attest a generation count (qualification is edit-flow only). Open user question; nothing is built.
 - **Limit, row content:** a count row carries only the noun label, not the requirement text; effect unmeasured.
 - **Diagnostic records:** the three records and their limits are in [deployment](docs/deployment.md) (Diagnostic records).
+=======
+## Generation counts (1116, 1120, 1128–1129, R-261)
+
+GEN V05 counts named subjects by default, with whole-scene intent unavailable on a blind noun alone. [Scoped qualification](docs/note/GENCOUNT-1226.md) binds an explicit planner decision to GEN V06. Live qualification awaits lead-labelled candidates and a new serving pin.
+>>>>>>> theirs
 
 ## Reference names and split repairs (1101–1103, R-261, R-267)
 

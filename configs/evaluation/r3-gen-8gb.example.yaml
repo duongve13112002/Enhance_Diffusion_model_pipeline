@@ -2474,6 +2474,7 @@ execution:
 # attests until the user binds a passing report (decision 316(4)), so every COUNT
 # requirement ends completed_unverified meanwhile.
 count_verification:
+  generation: null
   route: vlm
   use: qualify_only
   qualification:

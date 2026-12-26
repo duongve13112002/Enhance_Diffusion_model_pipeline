@@ -8480,6 +8480,26 @@ class CountLocalVlmSettings(FrozenConfigModel):
         return provider
 
 
+class GenerationQualificationSettings(CountVerifierQualificationSettings):
+    """Generation pins are explicit in both measuring and consuming profiles."""
+
+    report_sha256: Sha256Digest | None
+    max_image_pixels: StrictInt = Field(ge=1)
+    max_image_bytes: StrictInt = Field(ge=1)
+
+
+class GenerationCountSettings(FrozenConfigModel):
+    route: CountRouteKind
+    use: Literal["attest", "qualify_only"]
+    qualification: GenerationQualificationSettings
+
+    @model_validator(mode="after")
+    def check_binding(self) -> Self:
+        if (self.use == "attest") != (self.qualification.report_path is not None):
+            raise ValueError("generation attest alone requires a bound generation report")
+        return self
+
+
 class CountVerificationSettings(FrozenConfigModel):
     """R-256: the one count-verifier block of generation and correction (R3-COUNT-ROUTES).
 
@@ -8492,6 +8512,7 @@ class CountVerificationSettings(FrozenConfigModel):
     counter uses.
     """
 
+    generation: GenerationCountSettings | None
     route: CountRouteKind
     use: Literal["attest", "qualify_only"] | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -15474,6 +15495,10 @@ class RuntimeSettings(FrozenConfigModel):
                 GEMINI_SAM_CONCEPT_STAGE, used=False, subject="the sam concept provider"
             )
             return self
+        if block.generation is not None:
+            from .generation_count_reader import validate_selection
+
+            validate_selection(self)
         candidate_counters = block.counters()
         counters = {*candidate_counters}
         source = block.source_counter()
@@ -17872,6 +17897,8 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
         # Full-box base contact preserves pre-change profile identity digests.
         payload["placement_planning"].pop("host_contact_base_fraction", None)
     count = settings.count_verification
+    if count is not None and count.generation is None:
+        payload["count_verification"].pop("generation", None)
     if (
         count is not None
         and count.qualification is not None
@@ -18255,6 +18282,13 @@ def _verify_count_qualification(settings: RuntimeSettings, project_paths: Projec
     """
 
     block = settings.count_verification
+    if block is not None and block.generation is not None and block.generation.use == "attest":
+        from .generation_count_reader import verified_generation_route
+
+        try:
+            verified_generation_route(settings, project_paths)
+        except ValueError as error:
+            raise ConfigurationError(f"count_verification.generation: {error}") from error
     if block is None or block.use != "attest":
         return
     label = "count_verification"

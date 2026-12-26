@@ -721,6 +721,7 @@ policy:
 # configs/services/correction.example.yaml. No correction section, so no relative count
 # arises here (method unverified, no source counter).
 count_verification:
+  generation: null
   route: vlm
   use: qualify_only
   qualification:

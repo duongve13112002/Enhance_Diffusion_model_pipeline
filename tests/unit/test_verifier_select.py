@@ -889,6 +889,7 @@ def test_claude_builder_runs_for_a_profile_without_vision() -> None:
         "route": "none",
         "enforcement": {"generation": "qualified_route", "editor_placed_add": "qualified_route"},
         "relative_count": {"method": "unverified"},
+        "generation": None,
     }
     settings = RuntimeSettings.model_validate(raw)
     assert settings.vision is None

@@ -1,5 +1,24 @@
 # Configuration Specification
 
+Complete count profiles must specify `count_verification.generation`. Use `null` for existing behavior. The following example measures the named reader with required planner language fields and generation enforcement `qualified_route`. Substitute the registered set digest. For `use: attest` supply both the new report path under `runs/` and the digest returned by the [generation runner](../docs/note/GENCOUNT-1226.md).
+
+```yaml
+count_verification:
+  generation:
+    route: claude
+    use: qualify_only
+    qualification:
+      set_sha256: "<registered SHA-256>"
+      report_path: null
+      report_sha256: null
+      min_cases: 20
+      max_false_attestations: 0
+      min_attested_positive_rate: 0.8
+      confidence: 0.95
+      max_image_pixels: 16777216
+      max_image_bytes: 16777216
+```
+
 All six complete generation profiles set `generation_pipeline.dispatch_original_on_planner_schema_rejection` to `true`. Existing deployments must add this required boolean. Set `false` to retain the planner rejection for plain requests. A missing key, string or number fails validation. See [admission, evidence and terminal states](../docs/generation-pipeline.md#original-text-after-planner-rejection-1040). The switch does not enable generation or grant cloud access.
 
 Two more required booleans extend that route to the standalone local planner (decision 1050): `generation_pipeline.dispatch_original_on_local_planner_schema_rejection` (a payload rejected by the schema, with a reply bound to the configured artifact) and `generation_pipeline.dispatch_original_on_planner_unavailable` (no reply, or an overrun that interrupted the planner's own call). Both are `false` in every committed profile, and a missing or non-boolean value fails validation. A dispatched job ends `completed_unverified` and never passes. See [local planner rejection and planner unavailable](../docs/generation-pipeline.md#local-planner-rejection-and-planner-unavailable-1050).

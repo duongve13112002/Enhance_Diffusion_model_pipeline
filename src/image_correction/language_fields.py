@@ -26,6 +26,7 @@ from image_correction.prompt_segments import (
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import (
     CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
+    CountScope,
     LanguageCountRecord,
     LanguageFieldsRecord,
     LanguageImageRecord,
@@ -87,6 +88,7 @@ class CountReading:
     digit_bound: bool
     # The item's verbatim quote of the thing counted (wire-v11); ``None`` on an older reply.
     noun: str | None = None
+    scope: CountScope | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,6 +185,7 @@ _FIELD_NAMES: Final = (
     "count_unit",
     "count_quote",
     "count_noun_quote",
+    "count_scope",
     "image_index",
     "image_index_quote",
     "plain_noun_phrase",
@@ -309,7 +312,15 @@ def _count_problem(
         return noun_problem, None
     noun = item.count_noun_quote
     return None, CountReading(
-        item.count_basis, item.count_value, item.count_value_high, item.count_unit, False, noun
+        item.count_basis,
+        item.count_value,
+        item.count_value_high,
+        item.count_unit,
+        False,
+        noun,
+        item.count_scope
+        if item.polarity == "affirmative" and item.count_scope != "inapplicable"
+        else None,
     )
 
 
@@ -743,6 +754,7 @@ def _count_record(
         unit=reading.unit,  # type: ignore[arg-type]
         digit_bound=reading.digit_bound,
         noun_quote=reading.noun,
+        scope=reading.scope,
         start=start + verdict.span[0],
         end=start + verdict.span[1],
     )
@@ -905,7 +917,13 @@ def ledger_count_readings(ledger: RequirementLedger) -> Mapping[str, CountReadin
         if len(hits) == 1:
             hit = hits[0]
             found[requirement.id] = CountReading(
-                hit.basis, hit.value, hit.value_high, hit.unit, hit.digit_bound, hit.noun_quote
+                hit.basis,
+                hit.value,
+                hit.value_high,
+                hit.unit,
+                hit.digit_bound,
+                hit.noun_quote,
+                hit.scope,
             )
     return found
 

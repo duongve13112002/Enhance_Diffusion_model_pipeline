@@ -334,6 +334,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "count_source.py",
     # R3-COUNT-VERIFIER-QUAL: the count_verified qualification gate and its latency rank.
     "count_qualification.py",
+    "generation_count_reader.py",
     # R3-COUNT-ROUTES: the claude and sam count routes and their per-job reading.
     "claude_count_route.py",
     "count_route_reading.py",

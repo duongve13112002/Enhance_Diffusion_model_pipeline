@@ -784,7 +784,7 @@ def test_a_gate_whose_verifier_may_not_attest_attests_nothing_and_says_unqualifi
         )
 
 
-def test_a_qualified_route_attests_a_local_count_row_but_never_a_primary_claude_one() -> None:
+def test_an_unscoped_count_is_refused_under_both_provider_policies() -> None:
 
     # A ledger with the planner's checked fields (a ledger without them admits no count).
     _, report = _verdict(None, fielded=True)
@@ -804,10 +804,10 @@ def test_a_qualified_route_attests_a_local_count_row_but_never_a_primary_claude_
         fielded=True,
     )
 
-    assert attesting.passed and attesting.count_unattested == 0 and not attesting.primary_verifier
+    assert not attesting.passed and attesting.count_unattested == 1
     # The same qualified route and the same satisfied COUNT row: unverifiable, never a pass.
     assert not blocked.passed and blocked.count_unattested >= 1
-    assert blocked.mandatory_satisfied < attesting.mandatory_satisfied
+    assert blocked.mandatory_satisfied == attesting.mandatory_satisfied
     # The report here is a Qwen one: the gate alone never marks it as the primary Claude arm's.
     assert blocked.primary_verifier is False
 

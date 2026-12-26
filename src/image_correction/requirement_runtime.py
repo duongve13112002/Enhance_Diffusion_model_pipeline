@@ -571,6 +571,10 @@ def requirement_audit_runtime_from_settings(
         ),
         order_check_timeout_seconds=order_check_timeout,
         language_fields_mode=language_fields.mode,
+        scoped_generation=(
+            resolved.settings.count_verification is not None
+            and resolved.settings.count_verification.generation is not None
+        ),
         wire_revision=planner_settings.wire_revision,
         stage_count_review=planner_settings.count_verdict.route == "reader",
         language_fields_max_quote_characters=(

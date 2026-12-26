@@ -705,6 +705,7 @@ class RequirementPlannerService:
         language_fields_mode: LanguageFieldsMode,
         language_fields_max_quote_characters: int | None = None,
         wire_revision: PlannerWireRevision = "v15",
+        scoped_generation: bool = False,
         stage_count_review: bool = False,
         primary_fresh_attempts: int = 0,
         primary_safety_reask_attempts: int = 0,
@@ -818,6 +819,7 @@ class RequirementPlannerService:
         self._language_fields_mode: LanguageFieldsMode = language_fields_mode
         self._language_fields_max_quote = language_fields_max_quote_characters
         self._wire_revision = wire_revision
+        self._scoped_generation = scoped_generation
         self._stage_count_review = stage_count_review
         self._state_lock = threading.Lock()
         self._admitted = 0
@@ -1483,6 +1485,7 @@ class RequirementPlannerService:
             language_fields=self._language_fields_mode == "required",
             count_noun=self._language_fields_mode == "required",
             relation=self._language_fields_mode == "required",
+            scoped_generation=self._scoped_generation and not invocation.edit_instruction,
             operation_retag_allowed=retag is not None,
             wire_revision=self._wire_revision,
         )
@@ -1567,7 +1570,15 @@ class RequirementPlannerService:
         try:
             raw = parse_single_json_object(completion.content, self._max_response_bytes)
             payload = decode_planner_reply(raw, self._wire_revision)
-            if refuse_ignored_fields(payload, self._language_fields_mode):
+            scoped = self._scoped_generation and not invocation.edit_instruction
+            for row in payload.requirements:
+                if scoped and row.kind is RequirementKind.COUNT:
+                    # A missing or null scope would be counted as an unscoped row.
+                    if row.count_scope in (None, "inapplicable"):
+                        unrequested_fields = True
+                elif row.count_scope != ("inapplicable" if scoped else None):
+                    unrequested_fields = True
+            if unrequested_fields or refuse_ignored_fields(payload, self._language_fields_mode):
                 unrequested_fields = True
                 payload = None
                 outcome = PlannerAttemptOutcome.SCHEMA_FAILURE
@@ -3312,6 +3323,7 @@ def render_requirement_planner_prompt(
     language_fields: bool = False,
     count_noun: bool = False,
     relation: bool = False,
+    scoped_generation: bool = False,
     operation_retag_allowed: bool = False,
     wire_revision: PlannerWireRevision = "v15",
 ) -> RenderedPlannerPrompt:
@@ -3335,6 +3347,7 @@ def render_requirement_planner_prompt(
         language_fields=language_fields,
         count_noun=count_noun,
         relation=relation,
+        scoped_generation=scoped_generation,
         operation_retag_allowed=operation_retag_allowed,
         wire_revision=wire_revision,
     )
@@ -3372,6 +3385,7 @@ def render_requirement_planner_prompt_for_envelopes(
     language_fields: bool = False,
     count_noun: bool = False,
     relation: bool = False,
+    scoped_generation: bool = False,
     operation_retag_allowed: bool = False,
     wire_revision: PlannerWireRevision = "v15",
 ) -> RenderedPlannerPrompt:
@@ -3465,6 +3479,23 @@ def render_requirement_planner_prompt_for_envelopes(
             if edit_instruction
             else PLANNER_V16_GENERATION_REVISION
         )
+    if scoped_generation:
+        if edit_instruction or not language_fields or not count_noun:
+            raise ValueError("scoped generation needs checked generation fields")
+        for branch in schema["properties"]["requirements"]["items"]["anyOf"]:
+            branch["properties"]["count_scope"] = {
+                "type": "string",
+                "enum": ["main_subject", "whole_scene", "unresolved", "inapplicable"],
+            }
+            branch["required"].append("count_scope")
+        system_text += (
+            "\nFor each count, infer count_scope from the user's intent. Use main_subject "
+            "for the main subject or subjects, whole_scene for every instance of the named "
+            "thing including the background, unresolved if unclear. Use inapplicable on "
+            "all other rows. Keep the quantity outside count_noun_quote."
+        )
+        schema_revision += ".generation-scope-1"
+        prompt_revision += "_GEN_SCOPE_V01"
     payload: dict[str, Any] = {
         "stage": "requirement_planning",
         "attempt": attempt.value,

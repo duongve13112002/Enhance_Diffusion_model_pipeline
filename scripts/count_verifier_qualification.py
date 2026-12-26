@@ -120,6 +120,21 @@ def command_digest(args: argparse.Namespace) -> int:
     from image_correction.paths import ProjectPaths
 
     try:
+        if args.command == "generation-digest":
+            from image_correction.generation_count_reader import registered_set
+
+            pictures = registered_set(ProjectPaths(args.project_root), args.set)
+            print(
+                json.dumps(
+                    {
+                        "set_id": pictures.set_id,
+                        "set_sha256": pictures.digest(),
+                        "cases": len(pictures.cases),
+                        "trials": sum(len(case.claims) for case in pictures.cases),
+                    }
+                )
+            )
+            return 0
         count_set = load_set(ProjectPaths(args.project_root), args.set)
         summary = {
             "set_id": count_set.set_id,
@@ -678,6 +693,38 @@ def _print_report(report: CountQualificationReport, path: str, digest: str) -> N
     )
 
 
+def command_generation(args: argparse.Namespace) -> int:
+    """Use the named generation verifier and the shared reservation ledger."""
+    from image_correction.config import ConfigurationError, load_runtime_settings
+    from image_correction.count_qualification import (
+        REPORT_DIRECTORIES,
+        CountQualificationError,
+        write_report,
+    )
+    from image_correction.generation_count_reader import registered_set, run_generation
+    from image_correction.paths import ProjectPathError
+
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        paths = resolved.project_paths
+        pictures = registered_set(paths, args.set)
+        output = paths.resolve(args.output, approved_directories=REPORT_DIRECTORIES)
+        if output.exists() or output.is_symlink():
+            raise ValueError("a generation qualification needs a new report file")
+        result = asyncio.run(
+            run_generation(
+                resolved, pictures, concurrency=args.concurrency, confirm_live=args.confirm_live
+            )
+        )
+        digest = write_report(result, output)
+        print(json.dumps({"report_sha256": digest, **result.summary.model_dump()}))
+        return 0 if result.summary.passed else 1
+    except (ValueError, CountQualificationError, ConfigurationError, ProjectPathError) as error:
+        return _refused(error)
+    except Exception:
+        return _refused(ValueError("generation qualification aborted, inspect ledger before rerun"))
+
+
 def _parser() -> argparse.ArgumentParser:
     from image_correction.count_qualification import REPORT_ROUTE_KINDS
     from image_correction.gpu_preflight import add_preflight_argument
@@ -690,9 +737,22 @@ def _parser() -> argparse.ArgumentParser:
         description=(__doc__ or "").split("\n", 1)[0], parents=[shared]
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    digest = commands.add_parser(
-        "digest", parents=[shared], help="validate a count set and print its digest"
+    digest = commands.add_parser("digest", parents=[shared])
+    generation_digest = commands.add_parser("generation-digest", parents=[shared])
+    generation_digest.add_argument("--set", required=True)
+    generation_digest.set_defaults(handler=command_digest)
+
+    generation = commands.add_parser(
+        "generation",
+        parents=[shared],
+        help="measure scoped candidate counts on registered pictures",
     )
+    generation.add_argument("--config", required=True)
+    generation.add_argument("--set", required=True)
+    generation.add_argument("--output", required=True)
+    generation.add_argument("--concurrency", required=True, type=int)
+    generation.add_argument("--confirm-live", action="store_true")
+    generation.set_defaults(handler=command_generation)
     digest.add_argument("--set", required=True, help="project-relative set file")
     digest.set_defaults(handler=command_digest)
     run = commands.add_parser("run", parents=[shared], help="qualify the configured verifier route")

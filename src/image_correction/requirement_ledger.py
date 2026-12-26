@@ -1110,6 +1110,7 @@ MAX_PAYLOAD_LANGUAGES: Final = 8
 # tag is data about the prompt, never a list of languages the code knows. Plain groups, not
 # ``(?:``: the local grammar converter of the pinned llama.cpp does not read a non-capturing group.
 LANGUAGE_TAG_PATTERN: Final = r"^(und|[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3})$"
+CountScope = Literal["main_subject", "whole_scene", "unresolved"]
 CountBasisName = Literal["total", "added", "removed", "at_least", "at_most", "range", "ordinal"]
 CountUnitName = Literal["single", "pair", "dozen", "set", "group", "other"]
 FieldStatusName = Literal["ok", "absent", "unknown", "mixed", "refused"]
@@ -1140,6 +1141,7 @@ class LanguageCountRecord(LedgerModel):
     noun_quote: Annotated[str, Field(min_length=1, max_length=MAX_LEDGER_TEXT)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    scope: CountScope | None = Field(default=None, exclude_if=lambda value: value is None)
     basis: CountBasisName
     value: StrictInt = Field(ge=0, le=MAX_FIELD_COUNT_VALUE)
     value_high: StrictInt | None = Field(
@@ -2106,6 +2108,9 @@ class PlannerRequirementItem(PlannerSourceContext):
     count_quote: _OptionalQuote = None
     # Wire-v11 (prompt V25): the thing the number counts, copied from this item's own excerpt.
     count_noun_quote: _OptionalQuote = None
+    count_scope: CountScope | Literal["inapplicable"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     image_index: _OptionalImageIndex = None
     image_index_quote: _OptionalQuote = None
     plain_noun_phrase: StrictBool | None = Field(
@@ -3329,6 +3334,7 @@ CONTEXTUAL_DIGEST_SCALARS = frozenset(
         "count_unit",
         "count_quote",
         "count_noun_quote",
+        "count_scope",
         "image_index",
         "image_index_quote",
         "plain_noun_phrase",

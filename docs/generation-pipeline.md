@@ -1,5 +1,7 @@
 # Generation Pipeline (R3)
 
+Under `count_verification.generation`, the standalone planner binds the user's intended scope to the count row. A pinned passing report can attest a checked exact total only for a measured scope, language and total on the registered two-row shape. Unresolved scope gives an unverifiable count and leaves other checks active. See [registration and reader limits](note/GENCOUNT-1226.md).
+
 Owner of the generation job stage machine, terminals, interruption policy, enhancement deadline, hosted (Gemini) route and verifier selection for text-to-image jobs (R-165, R-219..R-223, R-232, R-233, R-241, R-243, R-244, R-261). Setting ranges and examples are in [configs/README.md](../configs/README.md). Per-task evidence, tests and residuals are in the linked `tasks/R3_GEN_*_TASK.md` files. Committed profiles keep `generation_pipeline.enabled: false`. Decision 1011 role binding has CPU/source evidence; GPU, cloud and 8 GB verification of the new binding is `not_run`.
 
 ## Original text after planner rejection (1040)

@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [Generation count scope and qualification](GENCOUNT-1226.md) describes set registration, route pins and measured cells. CPU contracts use doubles. Live reader quality is unmeasured.
+
 - [Named reference subjects and repair coverage](R3-named-reference-1226.md) covers stored edit names, edit permissions and rewrite settings. CPU doubles cover G09/G02 and the review cases. Picture quality awaits live evaluation.
 
 - [Curator retrieval grants](../knowledge-platform.md#curator-retrieval-grants) covers Q130's publication, actor binding, receipt lifecycle and legacy ownership verification. Verification uses in-process ASGI and browser contract tests with labelled doubles. Live usage remains unmeasured.
