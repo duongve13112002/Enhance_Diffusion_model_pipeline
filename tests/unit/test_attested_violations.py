@@ -77,7 +77,7 @@ from tests.unit.test_correction_gate_prior import (
     generation_ledger,
     with_prior,
 )
-from tests.unit.test_count_n_and_repair import _judged, _judged_no_fewer
+from tests.unit.test_count_n_and_repair import HORSES, _judged, _judged_no_fewer
 from tests.unit.test_generation_correction_stage import (
     StubCorrector,
     _handoff,
@@ -708,10 +708,19 @@ def _view(verdict: Any, **changes: Any) -> SimpleNamespace:
 
 
 def _judged_entity_violation(*, counted: int = 2) -> tuple[Any, Any, str]:
-    from tests.unit.generation_acceptance_doubles import DIFFERENT, UNCLEAR, count_ledger
+    from image_correction.generation_acceptance import judge_candidate
+    from tests.unit.generation_acceptance_doubles import (
+        DIFFERENT,
+        JOB_ID,
+        LISTED_GATE,
+        UNCLEAR,
+        count_ledger,
+        generation_candidate,
+        make_report,
+    )
 
-    _, ledger = count_ledger(readings=None, tags=("en",))
-    # The shared helper fields the same ledger; rows keep their order, so the key is the index.
+    # This direct local report tests non-count evidence and retains the unclear attribute.
+    prompt, ledger = count_ledger(readings={1: HORSES}, tags=("en",))
     index = next(
         i for i, item in enumerate(ledger.requirements) if item.kind is RequirementKind.ENTITY
     )
@@ -722,8 +731,22 @@ def _judged_entity_violation(*, counted: int = 2) -> tuple[Any, Any, str]:
         for i, item in enumerate(ledger.requirements)
         if i != index and item.kind not in {RequirementKind.COUNT, RequirementKind.ENTITY}
     }
-    verdict, judged_ledger = _judged(counted=counted, statuses={f"r{index}": DIFFERENT} | unclear)
-    return verdict, judged_ledger, judged_ledger.requirements[index].id
+    candidate = generation_candidate()
+    report = make_report(
+        ledger,
+        candidate,
+        original_prompt=prompt,
+        statuses={f"r{index}": DIFFERENT} | unclear,
+        counts={
+            f"r{i}": {"counted": counted}
+            for i, item in enumerate(ledger.requirements)
+            if item.kind is RequirementKind.COUNT
+        },
+    )
+    verdict = judge_candidate(
+        job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report, count_gate=LISTED_GATE
+    )
+    return verdict, ledger, ledger.requirements[index].id
 
 
 def test_a_trusted_listed_report_attests_its_violated_non_count_rows() -> None:

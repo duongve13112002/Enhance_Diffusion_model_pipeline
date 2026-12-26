@@ -2,18 +2,20 @@
 
 Labelled doubles only: ``ScriptedStages`` makes tiny synthetic PNGs, the verifier transport is
 scripted, the corrector is ``StubCorrector`` and the qualified count route is the labelled
-``_generation_route`` double of ``test_count_routes``. Acceptance, ranking, the count gate, the
-audit prompt rendering and the profile loader are the real code. Nothing here is live inference.
+``_generation_route`` double of ``test_count_routes``. Multi-row policy tests explicitly double
+measurement eligibility after checking refusal. Nothing here is live inference.
 """
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 import yaml
@@ -21,9 +23,11 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+import image_correction.generation_acceptance as acceptance
 import image_correction.generation_pipeline as pipeline_module
 from image_correction.audit_plan import ObservationType, RequirementKind, RequirementStatus
 from image_correction.change_kinds import ChangeKind
+from image_correction.claude_settings import CLAUDE_RUNTIME_REVISION
 from image_correction.config import (
     GenerationCorrectionSettings,
     GenerationCountRepairSettings,
@@ -39,6 +43,7 @@ from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_pipeline import GenerationSubmission, PlanOutcome
 from image_correction.generation_registry import ProductCountSettings
 from image_correction.generation_resume import PLAN_UNAVAILABLE
+from image_correction.language_fields import CountReading
 from image_correction.observation_audit import (
     COUNT_REPAIR_EDIT_REVISION,
     OBSERVATION_AUDIT_REVISION,
@@ -63,11 +68,11 @@ from tests.unit.generation_acceptance_doubles import (
     ScriptedTransport,
     count_ledger,
     generation_candidate,
-    make_report,
+    real_verifier,
 )
 from tests.unit.generation_pipeline_doubles import ROOT, ScriptedStages, make_service
 from tests.unit.generation_pipeline_doubles import pipeline_settings as base_settings
-from tests.unit.test_count_routes import _fielded, _generation_route
+from tests.unit.test_count_routes import _generation_route
 from tests.unit.test_generation_correction_stage import StubCorrector, run_job
 from tests.unit.test_generation_resume_pipeline import crash, job_of, restart
 from tests.unit.test_observation_audit import policy
@@ -288,25 +293,103 @@ def _count_key(ledger: Any) -> tuple[str, str]:
     return pair
 
 
-def _judged(*, counted: int, statuses: dict[str, str] | None = None, attesting: bool = True) -> Any:
-    from image_correction.generation_acceptance import judge_candidate
+HORSES = CountReading("total", 2, None, "single", False, "horses", scope="main_subject")
 
-    prompt, ledger = count_ledger(readings=None, tags=("en",))
-    ledger = _fielded(ledger)
-    key, _ = _count_key(ledger)
+
+def _judge_rows(
+    prompt: str,
+    ledger: Any,
+    counted: int,
+    *,
+    extra_rows: dict[str, str] | None = None,
+    entity_status: str | None = None,
+    attesting: bool = True,
+) -> Any:
+    """Script the scoped verifier wire response and qualify English subject totals 1..9."""
+
     candidate = generation_candidate()
-    report = make_report(
-        ledger,
-        candidate,
+    request = acceptance.build_generation_verification_request(
+        job_id=JOB_ID,
+        candidate=candidate,
+        ledger=ledger,
         original_prompt=prompt,
-        statuses=({key: DIFFERENT} if counted != 2 else {}) | (statuses or {}),
-        counts={key: {"requested_form": "exactly", "requested_number": 2, "counted": counted}},
+        references=(),
+        planner_provider_id="claude",
+        planner_model_id="planner-double",
+        allow_cloud=True,
+        scoped_counts=True,
     )
-    route = _generation_route(report) if attesting else None
-    gate = GenerationCountGate("qualified_route", "vlm", route, attesting_providers=("local",))
-    verdict = judge_candidate(
-        job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report, count_gate=gate
+    # The scoped pair is sent entity first regardless of the ledger's internal ID order.
+    (key,) = (
+        f"r{i}" for i, row in enumerate(request.requirements) if row.kind is RequirementKind.COUNT
     )
+    statuses = extra_rows
+    if entity_status is not None:
+        assert len(request.requirements) == 2
+        assert request.requirements[0].kind is RequirementKind.ENTITY
+        statuses = {"r0": entity_status}
+    transport = ScriptedTransport(statuses, counts={key: {"counted": counted}})
+    verifier = real_verifier(
+        transport,
+        verifier_provider_id="claude",
+        verifier_model_id="reader-double",
+        verifier_runtime_revision=CLAUDE_RUNTIME_REVISION,
+    )
+    report = asyncio.run(verifier.verify_generation_live(request))
+    route = None
+    if attesting:
+        route = _generation_route(
+            report,
+            route_kind="claude",
+            cells=frozenset(("main_subject", frozenset({"en"}), total) for total in range(1, 10)),
+        )
+    gate = GenerationCountGate(
+        "qualified_route",
+        "claude",
+        route,
+        primary_claude_arm=True,
+        attesting_providers=("claude",),
+        scoped_counts=True,
+    )
+
+    def judge() -> Any:
+        return acceptance.judge_candidate(
+            job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report, count_gate=gate
+        )
+
+    verdict = judge()
+    if extra_rows is None:
+        return verdict
+
+    # The measured reader cannot attest a ledger with extra rows. Exercise the downstream
+    # trigger and linking rules for a hypothetical wider measurement only after proving refusal.
+    assert len(request.requirements) > 2
+    assert verdict.count_wrong == () and verdict.count_linked_ids == ()
+    assert count_repair_counts(verdict, "count_any") == ()
+    # Present only the measured pair inside the scope check. Report binding, linking and
+    # trigger selection still see the full ledger, and the real check still requires a route.
+    counted_row = next(item for item in ledger.requirements if item.kind is RequirementKind.COUNT)
+    ids = {counted_row.id, *counted_row.depends_on}
+    rows = (row for row in acceptance._ledger_rows(ledger) if row[0] in ids)
+    pair = tuple(sorted(rows, key=lambda row: row[1] is RequirementKind.COUNT))
+    real_scope = acceptance._count_attestation_scope
+
+    def pair_only(*args: Any) -> Any:
+        with patch.object(acceptance, "_ledger_rows", return_value=pair):
+            return real_scope(*args)
+
+    with patch.object(acceptance, "_count_attestation_scope", pair_only):
+        return judge()
+
+
+def _judged(*, counted: int, attesting: bool = True, entity_status: str | None = None) -> Any:
+    prompt, ledger = count_ledger(
+        "Two horses.",
+        (("entity", "horses"), ("count", "Two horses")),
+        readings={1: HORSES},
+        tags=("en",),
+    )
+    verdict = _judge_rows(prompt, ledger, counted, entity_status=entity_status, attesting=attesting)
     return verdict, ledger
 
 
@@ -361,17 +444,26 @@ def test_count_repair_refuses_a_wrong_count_from_an_untrusted_or_unlisted_report
 
 def test_a_right_count_starts_no_repair() -> None:
     verdict, _ = _judged(counted=2)
+    assert verdict.passed and verdict.count_unattested == 0
     assert verdict.count_wrong == () and count_repair_counts(verdict, "count_any") == ()
 
 
+def test_a_missing_entity_blocks_count_only_but_allows_count_any_on_the_qualified_pair() -> None:
+    verdict, ledger = _judged(counted=3, entity_status=MISSING)
+    _, requirement_id = _count_key(ledger)
+    assert verdict.violated_count == 2
+    assert count_repair_counts(verdict, "count_only") == ()
+    assert count_repair_counts(verdict, "count_any") == ((requirement_id, 3, 2),)
+
+
 def test_another_miss_blocks_count_only_but_rides_along_with_count_any() -> None:
-    _, ledger = count_ledger(readings=None, tags=("en",))
+    prompt, ledger = count_ledger(readings={1: HORSES}, tags=("en",))
     other = next(
         f"r{index}"
         for index, item in enumerate(ledger.requirements)
         if item.kind is RequirementKind.ATTRIBUTE
     )
-    verdict, ledger = _judged(counted=3, statuses={other: MISSING})
+    verdict = _judge_rows(prompt, ledger, counted=3, extra_rows={other: MISSING})
     _, requirement_id = _count_key(ledger)
     assert count_repair_counts(verdict, "count_only") == ()
     assert count_repair_counts(verdict, "count_any") == ((requirement_id, 3, 2),)
@@ -398,7 +490,9 @@ def _no_fewer(**negative: Any) -> tuple[str, Any, str, str, str]:
     overrides any of those fields.
     """
 
-    prompt, ledger = count_ledger(NO_FEWER_PROMPT, NO_FEWER_ITEMS, readings=None, tags=("en",))
+    prompt, ledger = count_ledger(
+        NO_FEWER_PROMPT, NO_FEWER_ITEMS, readings={2: HORSES}, tags=("en",)
+    )
     # The ledger orders its rows by id, so each is found by kind and planner excerpt.
     by_text = {item.text: item.id for item in ledger.requirements}
     horses, barn, counted = by_text["horses"], by_text["barn"], by_text["Two horses"]
@@ -412,7 +506,7 @@ def _no_fewer(**negative: Any) -> tuple[str, Any, str, str, str]:
         "depends_on": (horses,),
     }
     forbidden = row.model_copy(update=binding | negative)
-    ledger = _fielded(ledger.model_copy(update={"requirements": (*ledger.requirements, forbidden)}))
+    ledger = ledger.model_copy(update={"requirements": (*ledger.requirements, forbidden)})
     return prompt, ledger, counted, FORBIDDEN_ID, barn
 
 
@@ -424,32 +518,10 @@ def _judged_no_fewer(
     other: dict[str, str] | None = None,
     **negative: Any,
 ) -> tuple[Any, Any, str, str]:
-    from image_correction.generation_acceptance import judge_candidate
-
     prompt, ledger, counted_id, forbidden_id, _ = _no_fewer(**negative)
     keys = {item.id: f"r{index}" for index, item in enumerate(ledger.requirements)}
-    candidate = generation_candidate()
     statuses = {keys[forbidden_id]: negative_status} | (other or {})
-    if counted != 2:
-        statuses[keys[counted_id]] = DIFFERENT
-    report = make_report(
-        ledger,
-        candidate,
-        original_prompt=prompt,
-        statuses=statuses,
-        counts={
-            keys[counted_id]: {
-                "requested_form": "exactly",
-                "requested_number": 2,
-                "counted": counted,
-            }
-        },
-    )
-    route = _generation_route(report) if attesting else None
-    gate = GenerationCountGate("qualified_route", "vlm", route, attesting_providers=("local",))
-    verdict = judge_candidate(
-        job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report, count_gate=gate
-    )
+    verdict = _judge_rows(prompt, ledger, counted, extra_rows=statuses, attesting=attesting)
     return verdict, ledger, counted_id, forbidden_id
 
 
