@@ -141,11 +141,18 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
     # poolfix added the caller's retry interval line, newer still and independent of the others.
     # coldstart (decision 1075) added the catalogue wait and the deadlines that hold it.
     # Decision 1083 added the planner safety re-ask lines and ``rewrite_check_order``: newest.
+    # The generation count qualification added the required ``count_verification.generation: null``
+    # line, the newest change of all: removed first, exactly once, under its own block header.
+    count_header = b"\ncount_verification:\n"
+    declared_generation = count_header + b"  generation: null\n"
+    current = path.read_bytes()
+    assert current.count(declared_generation) == 1
+    current = current.replace(declared_generation, count_header)
     committed = pre_1071_base_profile_bytes(
         pre_poolfix_selection_bytes(
             pre_coldstart_base_profile_bytes(
-                # Decision 1090's three prompt_ids lines are the newest change.
-                pre_1083_base_profile_bytes(pre_1090_base_profile_bytes(path.read_bytes()))
+                # Decision 1090's three prompt_ids lines are the next newest change.
+                pre_1083_base_profile_bytes(pre_1090_base_profile_bytes(current))
             )
         )
     )
