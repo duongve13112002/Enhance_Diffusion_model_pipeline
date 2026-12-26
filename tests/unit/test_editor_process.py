@@ -37,6 +37,7 @@ from tests.support.bounded_io import bounded_readline
 
 _FIXTURE_PROGRAM = r"""
 import sys
+import threading
 import time
 from image_correction.editor_contracts import EditorResult, EditorResultStatus
 from image_correction.editor_worker_protocol import (
@@ -112,12 +113,21 @@ while True:
         max_image_bytes=1000000,
         max_request_body_bytes=2000000,
     )
+if mode == 'slow_exit':
+    # CPU work, not a sleep: an exit with a known minimum cost, like a heavy runtime's.
+    started = time.process_time()
+    while time.process_time() - started < 0.3:
+        pass
+if mode == 'linger':
+    threading.Event().wait()
 """
 
 CI_NORMAL_CHILD_DEADLINE_SECONDS = 12.0
 # Test-only bound on reaping a fixture child after the kill signal. The Linux guardian's
 # total cleanup deadline includes it, and 0.5 s expired on a 2-core CI runner shared by
 # two pytest-xdist workers (decision 118). It is an upper bound, so a fast reap stays fast.
+# It also bounds the graceful exit after a result: a child still running when that wait ends is
+# terminated (exit code 1 on Windows). Interpreter shutdown took up to 0.48 s on a loaded host.
 CI_CHILD_CLEANUP_SECONDS = 3.0
 
 _OWNED_DESCENDANT_PROGRAM = (
@@ -141,7 +151,7 @@ class FixtureProcess(EditorProcessAdapter):
                 max_batch_size=2,
                 startup_timeout_seconds=CI_NORMAL_CHILD_DEADLINE_SECONDS,
                 request_timeout_seconds=5.0,
-                shutdown_seconds=0.1,
+                shutdown_seconds=CI_CHILD_CLEANUP_SECONDS,
                 kill_seconds=CI_CHILD_CLEANUP_SECONDS,
                 cpu_threads=1,
                 persistent=persistent,
@@ -889,6 +899,35 @@ def test_timeline_records_a_cold_start_and_the_exit(project_root: Path) -> None:
     assert [item.get("cold") for item in records] == ["1", "1", "1", None]
     assert {item["generation"] for item in records} == {"1"}
     assert records[-1]["exit_code"] == "0"
+
+
+@pytest.mark.usefixtures("requires_project_venv")
+def test_a_child_that_exits_slowly_after_its_result_keeps_its_own_exit_code(
+    project_root: Path,
+) -> None:
+    adapter = FixtureProcess(project_root, "slow_exit")
+    with timeline() as records:
+        try:
+            adapter.edit_batch((work(),))
+        finally:
+            adapter.unload()
+
+    assert records[-1]["exit_code"] == "0"
+
+
+@pytest.mark.usefixtures("requires_project_venv")
+def test_a_child_still_running_after_the_grace_period_is_terminated(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root, "linger")
+    adapter.config = replace(adapter.config, shutdown_seconds=0.1)
+    with timeline() as records:
+        try:
+            results = adapter.edit_batch((work(),))
+        finally:
+            adapter.unload()
+
+    assert results[0].reason_codes == ("fixture_result",)
+    assert records[-1]["exit_code"] != "0"
+    assert_reaped(adapter)
 
 
 @pytest.mark.usefixtures("requires_project_venv")

@@ -49,6 +49,9 @@ from tests.support.bounded_io import bounded_readline
 from tests.support.project_venv import build_project_venv_root
 
 CI_CHILD_DEADLINE_SECONDS = 8.0
+# Graceful-exit wait for a test that asserts the child's own exit code. A child still running when
+# it ends is terminated (exit code 1 on Windows); a loaded host exceeds the fixture's 0.1 s.
+CI_CHILD_CLEANUP_SECONDS = 3.0
 
 _OWNED_DESCENDANT_PROGRAM = (
     "import os, subprocess, sys; "
@@ -212,7 +215,11 @@ def test_transient_child_releases_allocation_and_next_batch_starts_clean_generat
     venv_root: Path,
 ) -> None:
     adapter = FixtureAdapter(venv_root)
-    adapter.config = replace(adapter.config, request_timeout_seconds=CI_CHILD_DEADLINE_SECONDS)
+    adapter.config = replace(
+        adapter.config,
+        request_timeout_seconds=CI_CHILD_DEADLINE_SECONDS,
+        shutdown_seconds=CI_CHILD_CLEANUP_SECONDS,
+    )
     try:
         assert (
             adapter.process_batch((item(timeout=CI_CHILD_DEADLINE_SECONDS),))[0].request_id
