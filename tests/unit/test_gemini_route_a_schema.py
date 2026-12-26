@@ -138,7 +138,12 @@ def test_a_gemini_failure_block_names_its_window_and_stage() -> None:
 def test_every_listed_provider_has_a_class_a_route_and_a_version(provider: str) -> None:
     assert evidence_class_of(provider).startswith("experimental_")
     assert route_of(provider)
-    assert record_version_of(provider) in {"3", "4"}
+    if provider == "openai":
+        assert record_version_of(provider) == "5"
+        assert evidence_class_of(provider) == "experimental_openai_route_a"
+        assert route_of(provider) == "openai_cloud"
+    else:
+        assert record_version_of(provider) in {"3", "4"}
 
 
 @given(st.text(max_size=30).filter(lambda text: text not in PROVIDERS))

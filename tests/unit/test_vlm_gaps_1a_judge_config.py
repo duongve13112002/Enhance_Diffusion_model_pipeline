@@ -286,6 +286,7 @@ def judge_only_raw(negation_mode: str, stage_limit: int) -> dict[str, Any]:
     """
 
     base = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    assert isinstance(base, dict)
     overlay = yaml.safe_load(
         (ROOT / "configs/overlays/gemini-edit-vlm.example.yaml").read_text(encoding="utf-8")
     )
@@ -360,7 +361,7 @@ def test_the_stage_limit_also_holds_the_negation_call_in_mode_vlm(
 
 # H1: the provider vocabulary of a profile value is a closed allowlist.
 @given(value=st.one_of(st.text(max_size=12), st.sampled_from(PROVIDER_IDS)))
-def test_property_a_profile_provider_id_is_exactly_one_of_the_three(value: str) -> None:
+def test_property_a_profile_provider_id_is_exactly_one_of_the_registered_ids(value: str) -> None:
     if value in PROVIDER_IDS:
         assert profile_provider_id(value, field="k") == value
     else:

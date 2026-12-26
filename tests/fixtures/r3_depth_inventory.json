@@ -2691,6 +2691,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "openai_vlm_provider.py",
+    "function": "_document",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw.decode('utf-8'), max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=reject_duplicate_keys, parse_constant=reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Responses wire bytes are capped before strict UTF-8 and request-depth parsing."
+  },
+  {
     "file": "placement_verification.py",
     "function": "stored_placer_identities",
     "parser": "loads_bounded",

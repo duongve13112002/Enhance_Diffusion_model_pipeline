@@ -47,6 +47,7 @@ from image_correction.vlm_provider_ids import (
     PROVIDER_GEMINI,
     PROVIDER_IDS,
     PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
     stored_provider_id,
 )
 from tests.unit.test_planner_attribution_precedence import _structured_ledger, _with
@@ -60,6 +61,7 @@ DISPLAY_LABEL = {
     PROVIDER_LOCAL: "local",
     PROVIDER_CLAUDE: "claude_haiku",
     PROVIDER_GEMINI: "gemini",
+    PROVIDER_OPENAI: "openai",
 }
 
 

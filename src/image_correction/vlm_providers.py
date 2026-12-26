@@ -62,6 +62,7 @@ from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
     PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
     ProviderIdError,
     profile_provider_id,
 )
@@ -638,7 +639,13 @@ def _gemini_factory(resolved: Any, build: ProviderBuild) -> VlmProvider:
     )
 
 
-# Protocol-bound registry of the three families. The keys are the current ids of
+def _openai_factory(resolved: Any, build: ProviderBuild) -> VlmProvider:
+    from image_correction.openai_vlm_provider import openai_provider_from_settings
+
+    return openai_provider_from_settings(resolved, build)
+
+
+# Protocol-bound registry of the families. The keys are the current ids of
 # ``vlm_provider_ids``; a row without a factory is refused, never substituted.
 VLM_PROVIDERS: Final[Mapping[str, ProviderEntry]] = MappingProxyType(
     {
@@ -654,6 +661,9 @@ VLM_PROVIDERS: Final[Mapping[str, ProviderEntry]] = MappingProxyType(
             metered=True,
             factory=_gemini_factory,
             edit_catalogue_role=GEMINI_EDIT_CONCEPT_STAGE,
+        ),
+        PROVIDER_OPENAI: ProviderEntry(
+            PROVIDER_OPENAI, cloud=True, metered=True, factory=_openai_factory
         ),
     }
 )

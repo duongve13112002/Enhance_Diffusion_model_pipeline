@@ -1,0 +1,528 @@
+"""Generation concept selection through the pinned OpenAI SDK."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from typing import Any, TypeVar
+
+import httpx2
+import openai
+
+from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+
+from .claude_escalation import escalation_call_id
+from .concept_selection_prompts import read_strict_reply, resolve_prompt, wire_ids
+from .concept_selection_schema import CLOUD_NOT_ALLOWED, JOB_NOT_REGISTERED
+from .job_manifest import reject_constant, reject_duplicate_keys
+from .openai_transport_safety import reject_ambient_openai_configuration
+from .openai_vlm_ledger import (
+    CallsExhaustedError,
+    DollarsExhaustedError,
+    JobLimitError,
+    OpenAILedger,
+    Usage,
+)
+from .openai_vlm_settings import SDK_VERSION, STAGE, OpenAIVlmSettings, strict_format
+from .requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
+from .requirement_planner import PlannerProviderError
+from .resources import run_non_abandonable_thread
+from .route_a_credential_shape import contains_key, secret_value_shaped
+from .route_a_reply_capture import ReplyCapture
+from .secrets import SecretLoader
+from .vlm_backends import bound_backend
+from .vlm_provider_ids import PROVIDER_OPENAI
+from .vlm_providers import (
+    ArmIdentity,
+    ProviderBuild,
+    ProviderReply,
+    ProviderRequest,
+    ProviderSetupError,
+)
+from .wait_limits import bounded_wait
+
+T = TypeVar("T")
+
+
+def _digest(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+def _encoded(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def _document(raw: bytes) -> dict[str, Any]:
+    data = loads_bounded(
+        raw.decode("utf-8"),
+        max_depth=MAX_REQUEST_JSON_DEPTH,
+        object_pairs_hook=reject_duplicate_keys,
+        parse_constant=reject_constant,
+    )
+    if not isinstance(data, dict):
+        raise ValueError("invalid Responses object")
+    return data
+
+
+def _absent(value: object) -> bool:
+    """An optional reply field a compatible server left out, nulled or sent empty."""
+    return value is None or value == [] or value == {}
+
+
+def _optional(parent: dict[str, Any], name: str, default: Any) -> Any:
+    value = parent.get(name)
+    return default if _absent(value) else value
+
+
+def _usage(data: dict[str, Any], settings: OpenAIVlmSettings, output: int) -> Usage:
+    counts = data["usage"]
+    chat = settings.wire_api == "chat_completions"
+    first, second = ("prompt", "completion") if chat else ("input", "output")
+    inputs = counts[f"{first}_tokens"]
+    outputs = counts[f"{second}_tokens"]
+    details = _optional(counts, f"{first}_tokens_details", {})
+    completion = _optional(counts, f"{second}_tokens_details", {})
+    if not isinstance(details, dict) or not isinstance(completion, dict):
+        raise ValueError("invalid usage details")
+    # Keep the worst input rate for unclassified tokens.
+    cached = _optional(details, "cached_tokens", 0)
+    writes = _optional(details, "cache_write_tokens", inputs - cached)
+    reasoning = _optional(completion, "reasoning_tokens", 0)
+    total = counts["total_tokens"]
+    if (
+        any(
+            type(n) is not int or n < 0 for n in (inputs, outputs, cached, writes, reasoning, total)
+        )
+        or not 0 < inputs <= settings.capability.max_input_tokens
+        or not 0 < outputs <= output
+        or cached + writes > inputs
+        or reasoning > outputs
+        or total != inputs + outputs
+    ):
+        raise ValueError("inconsistent usage")
+    return Usage(inputs, outputs, cached, writes)
+
+
+def _reply(data: dict[str, Any], settings: OpenAIVlmSettings, binding: str) -> str:
+    if (
+        data["model"] != settings.model
+        or not _absent(data.get("error"))
+        or type(data["id"]) is not str
+        or not data["id"].strip()
+    ):
+        raise ValueError("unverified OpenAI response")
+    # A compatible server may omit an echo the profile does not require. A contradicting
+    # metadata or store echo still fails. An unrequired service tier is not checked.
+    for field, expected, required in (
+        ("metadata", {"binding": binding}, settings.require_metadata),
+        ("service_tier", "default", settings.require_service_tier),
+        ("store", False, settings.require_store),
+    ):
+        if not required and (field == "service_tier" or _absent(data.get(field))):
+            continue
+        if type(data[field]) is not type(expected) or data[field] != expected:
+            raise ValueError("unverified OpenAI echo")
+    if settings.wire_api == "chat_completions":
+        if data["object"] != "chat.completion" or type(data["choices"]) is not list:
+            raise ValueError("unexpected chat completion")
+        (choice,) = data["choices"]
+        answer = choice["message"]
+        if (
+            type(choice["index"]) is not int
+            or choice["index"] != 0
+            or choice["finish_reason"] != "stop"
+            or answer["role"] != "assistant"
+            or not all(
+                _absent(answer.get(name))
+                for name in ("refusal", "tool_calls", "function_call", "audio")
+            )
+            or type(answer["content"]) is not str
+        ):
+            raise ValueError("invalid chat completion message")
+        return str(answer["content"])
+    if (
+        data["object"] != "response"
+        or data["status"] != "completed"
+        or not _absent(data.get("incomplete_details"))
+    ):
+        raise ValueError("incomplete OpenAI response")
+    items = data["output"]
+    if type(items) is not list or any(
+        item["type"] not in {"reasoning", "message"} for item in items
+    ):
+        raise ValueError("unexpected response item")
+    (message,) = [item for item in items if item["type"] == "message"]
+    (part,) = message["content"]
+    if (
+        message["role"] != "assistant"
+        or message["status"] != "completed"
+        or part["type"] != "output_text"
+        or not _absent(part.get("refusal"))
+        or type(part["text"]) is not str
+    ):
+        raise ValueError("invalid OpenAI message")
+    return str(part["text"])
+
+
+class _RateLimitedError(Exception):
+    """The only response eligible for a fresh, separately paid attempt."""
+
+
+class OpenAIVlmProvider:
+    provider_id = PROVIDER_OPENAI
+    metered = True
+    vlm_stage = None
+
+    def __init__(
+        self, ledger: OpenAILedger, loader: SecretLoader, selection: Any, prefix: str
+    ) -> None:
+        self._ledger = ledger
+        self._loader = loader
+        self._settings = ledger.settings
+        self._selection = selection
+        self._prefix = prefix
+        self._original: ContextVar[str | None] = ContextVar("openai_original", default=None)
+        self.model_id = self._settings.model
+        window = self._settings.window
+        self.arm = ArmIdentity(window.arm_id, window.authorizing_decision, STAGE)
+
+    def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
+        self._original.set(None)
+        if allow_cloud is not True:
+            return CLOUD_NOT_ALLOWED
+        if (
+            type(original_prompt_sha256) is not str
+            or original_prompt_sha256 not in self._ledger.jobs
+        ):
+            return JOB_NOT_REGISTERED
+        self._original.set(original_prompt_sha256)
+        return None
+
+    async def call_id(self, job_id: str, keyword_id: str) -> str:
+        return escalation_call_id(self._prefix, job_id, keyword_id)
+
+    async def reservations(self, job_id: str) -> int | None:
+        try:
+            return await run_non_abandonable_thread(self._ledger.reservations, job_id)
+        except Exception:
+            return None
+
+    @asynccontextmanager
+    async def session(self, seconds: float) -> AsyncIterator[None]:
+        yield
+
+    def _prepare(self, request: ProviderRequest) -> tuple[dict[str, Any], int]:
+        selection = self._selection
+        prompt, _ = resolve_prompt(
+            selection.prompt_id, selection.prompt_sha256, selection.pick_relations
+        )
+        fmt = strict_format(request.schema)
+        fields = request.schema["properties"]
+        count = (
+            len(fields["relations"]["properties"])
+            if "relations" in fields
+            else len(fields["picks"]["items"]["enum"])
+        )
+        if (
+            request.images
+            or request.prompt_revision != prompt.prompt_id
+            or request.system_text != prompt.system
+            or not request.user_text.strip()
+            or not 0 < count <= selection.max_pool_candidates
+            or request.schema != prompt.schema(wire_ids(count), selection.max_reason_characters)
+        ):
+            raise ValueError("unsupported OpenAI selector input")
+        output = request.max_output_tokens
+        if output is None:
+            output = self._settings.max_output_tokens
+        if type(output) is not int or not 0 < output <= min(
+            self._settings.max_output_tokens, self._settings.capability.max_output_tokens
+        ):
+            raise ValueError("invalid output cap")
+        settings = self._settings
+        body: dict[str, Any] = {"model": settings.capability.model_id, "store": False}
+        if settings.require_service_tier:
+            body["service_tier"] = "default"
+        if settings.wire_api == "chat_completions":
+            body.update(
+                messages=[
+                    {"role": "system", "content": request.system_text},
+                    {"role": "user", "content": request.user_text},
+                ],
+                response_format={
+                    "type": fmt["type"],
+                    "json_schema": {
+                        "name": fmt["name"],
+                        "strict": fmt["strict"],
+                        "schema": fmt["schema"],
+                    },
+                },
+                max_completion_tokens=output,
+                reasoning_effort=settings.reasoning_effort,
+            )
+        else:
+            body.update(
+                instructions=request.system_text,
+                input=request.user_text,
+                text={"format": fmt},
+                max_output_tokens=output,
+                reasoning={"effort": settings.reasoning_effort},
+            )
+        return body, output
+
+    async def _attempt(
+        self,
+        body: dict[str, Any],
+        job: str,
+        original: str,
+        call_id: str,
+        logical_id: str,
+        output: int,
+        role_cap: int | None,
+        seen: ReplyCapture,
+        key: str,
+        timeout: float,
+    ) -> tuple[str, bytes]:
+        settings = self._settings
+        dispatched = False
+        owner = ""
+        chat = settings.wire_api == "chat_completions"
+        endpoint = settings.base_url + ("/chat/completions" if chat else "/responses")
+        authorization = ["Bearer " + key] if settings.credential_required else []
+
+        async def authorize(request: httpx2.Request) -> None:
+            nonlocal dispatched, owner
+            if (
+                dispatched
+                or request.method != "POST"
+                or request.url != httpx2.URL(endpoint)
+                or request.headers.get_list("authorization") != authorization
+                or len(request.content) > settings.max_request_bytes
+                or _document(request.content) != body
+            ):
+                raise ValueError("invalid SDK request")
+            dispatched = True
+            owner = await run_non_abandonable_thread(
+                self._ledger.dispatch,
+                call_id,
+                job,
+                original,
+                _digest(request.content),
+                role_cap,
+                output,
+                logical_id,
+            )
+            seen.sent = True
+
+        async def check_status(response: httpx2.Response) -> None:
+            # Prevent SDK error handling from buffering arbitrary error bodies.
+            if (
+                response.status_code != 200
+                or response.headers.get("content-encoding", "identity") != "identity"
+            ):
+                await response.aclose()
+                if response.status_code == 429:
+                    raise _RateLimitedError()
+                raise ValueError("OpenAI transport failed")
+
+        async with httpx2.AsyncClient(
+            trust_env=False,
+            follow_redirects=False,
+            timeout=bounded_wait(timeout),
+            headers={"Accept-Encoding": "identity"},
+            event_hooks={"request": [authorize], "response": [check_status]},
+        ) as transport:
+            client = openai.AsyncOpenAI(
+                api_key=key,
+                _enforce_credentials=settings.credential_required,
+                base_url=settings.base_url,
+                max_retries=0,
+                timeout=bounded_wait(timeout),
+                http_client=transport,
+            )
+            try:
+                # SDK transport options never enter the signed JSON document.
+                options = body
+                if not settings.credential_required:
+                    options = dict(body, extra_headers={"Authorization": openai.omit})
+                stream = (
+                    client.chat.completions.with_streaming_response.create(**options)
+                    if chat
+                    else client.responses.with_streaming_response.create(**options)
+                )
+                async with stream as response:
+                    data = bytearray()
+                    async for chunk in response.iter_bytes():
+                        if len(data) + len(chunk) > settings.max_response_bytes:
+                            raise ValueError("oversized OpenAI response")
+                        data.extend(chunk)
+                    return owner, bytes(data)
+            except openai.APIConnectionError as exc:
+                if isinstance(exc.__cause__, _RateLimitedError):
+                    raise _RateLimitedError() from None
+                if isinstance(exc.__cause__, (CallsExhaustedError, DollarsExhaustedError)):
+                    raise exc.__cause__ from None
+                raise
+
+    async def complete(
+        self,
+        request: ProviderRequest,
+        validate: Callable[[Mapping[str, Any]], T],
+        *,
+        job_id: str,
+        deadline: float,
+        role_cap: int | None,
+        seen: ReplyCapture,
+    ) -> ProviderReply:
+        seen.text = seen.code = None
+        seen.sent = False
+        seen.image_transfers = ()
+        original = self._original.get()
+        if original is None:
+            raise ProviderSetupError("OpenAI job requires cloud consent and admission")
+        settings = self._settings
+        try:
+            reject_ambient_openai_configuration()
+        except RuntimeError:
+            raise ProviderSetupError("OpenAI ambient configuration refused") from None
+        if openai.__version__ != SDK_VERSION:
+            raise ProviderSetupError("OpenAI SDK version mismatch")
+        if any(
+            logging.getLogger(name).isEnabledFor(logging.DEBUG)
+            for name in ("openai._base_client", "httpx2", "httpcore")
+        ):
+            raise ProviderSetupError("OpenAI debug logging refused")
+        try:
+            body, output = self._prepare(request)
+        except Exception:
+            raise ProviderSetupError("OpenAI selector request refused") from None
+        key = ""
+        if settings.credential_required:
+            if settings.api_key_file is None:
+                raise ProviderSetupError("OpenAI credential missing")
+            try:
+                loaded = await run_non_abandonable_thread(self._loader.load, settings.api_key_file)
+                key = loaded.value
+                if (
+                    not key
+                    or not key.isascii()
+                    or not key.isprintable()
+                    or " " in key
+                    or contains_key(_encoded(body).decode(), key)
+                ):
+                    raise ValueError("credential rejected")
+            except Exception:
+                raise ProviderSetupError("OpenAI credential setup refused") from None
+        for attempt in range(settings.max_retries + 1):
+            call_id = f"{request.call_id}-{attempt}"
+            identity = [
+                STAGE,
+                settings.wire_api,
+                original,
+                job_id,
+                call_id,
+                request.prompt_revision,
+            ]
+            binding = _digest(_encoded([*identity, body]))
+            wire = dict(body, metadata={"binding": binding}) if settings.require_metadata else body
+            remaining = min(settings.timeout_seconds, deadline - asyncio.get_running_loop().time())
+            if remaining <= 0:
+                raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
+            try:
+                async with asyncio.timeout(remaining):
+                    owner, raw = await self._attempt(
+                        wire,
+                        job_id,
+                        original,
+                        call_id,
+                        request.call_id,
+                        output,
+                        role_cap,
+                        seen,
+                        key,
+                        remaining,
+                    )
+            except (CallsExhaustedError, DollarsExhaustedError) as exc:
+                if isinstance(exc, JobLimitError):
+                    code = PlannerEscalationFailureCode.BUDGET_EXHAUSTED
+                elif isinstance(exc, DollarsExhaustedError):
+                    code = PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED
+                else:
+                    code = PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED
+                raise PlannerProviderError(
+                    PlannerAttemptOutcome.RATE_LIMITED,
+                    escalation_failure_code=code,
+                    request_sent=seen.sent,
+                ) from None
+            except _RateLimitedError:
+                if attempt < settings.max_retries:
+                    continue
+                raise PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED) from None
+            except (TimeoutError, openai.APITimeoutError):
+                raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED) from None
+            except Exception:
+                if not seen.sent:
+                    raise ProviderSetupError("OpenAI dispatch refused") from None
+                raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
+            break
+
+        try:
+            data = _document(raw)
+            content = _reply(data, settings, binding)
+            payload, defect = read_strict_reply(content)
+            if (
+                defect
+                or not isinstance(payload, dict)
+                or (key and contains_key(content, key))
+                or secret_value_shaped(content)
+            ):
+                raise ValueError("unsafe or malformed structured output")
+            validate(payload)
+            usage = _usage(data, settings, output)
+            digest = _digest(content.encode())
+            await run_non_abandonable_thread(
+                self._ledger.settle,
+                owner,
+                data["id"],
+                digest,
+                usage,
+            )
+        except Exception:
+            seen.code = "content_blocks_invalid"
+            raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE) from None
+        seen.text = content
+        return ProviderReply(content, digest, True)
+
+
+def openai_provider_from_settings(resolved: Any, build: ProviderBuild) -> OpenAIVlmProvider:
+    settings = resolved.settings
+    block = settings.openai_vlm
+    backend = bound_backend(settings, STAGE)
+    if (
+        block is None
+        or build.backend_role != STAGE
+        or build.arm_role != STAGE
+        or build.model_id != block.model
+        or build.window_key != block.window.authorizing_decision
+        or build.vlm_stage is not None
+        or backend is None
+        or backend.provider != PROVIDER_OPENAI
+        or not settings.policy.allow_cloud
+    ):
+        raise ProviderSetupError("OpenAI supports only its configured generation concept_select")
+    try:
+        paths = resolved.project_paths
+        selection = settings.generation_pipeline.retrieval.concept_selection
+        return OpenAIVlmProvider(
+            OpenAILedger(paths, block),
+            SecretLoader(paths),
+            selection,
+            build.call_prefix,
+        )
+    except Exception:
+        raise ProviderSetupError("OpenAI ledger or grant unavailable") from None

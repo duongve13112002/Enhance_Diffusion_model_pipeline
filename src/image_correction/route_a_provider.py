@@ -34,6 +34,7 @@ from image_correction.concept_selection_schema import (
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
 )
+from image_correction.vlm_provider_ids import PROVIDER_OPENAI
 from image_correction.vlm_providers import (
     ArmIdentity,
     ClaudeVlmProvider,
@@ -126,6 +127,7 @@ def route_a_provider_from_registry(
 
     claude = selection.provider_id == PROVIDER_CLAUDE
     gemini = selection.provider_id == PROVIDER_GEMINI
+    hosted = selection.provider_id == PROVIDER_OPENAI
     gemini_stage = GEMINI_CONCEPT_STAGE
     if edit_catalogue:
         entry = provider_entry(selection.provider_id)
@@ -142,7 +144,13 @@ def route_a_provider_from_registry(
         ProviderBuild(
             model_id=selection.model_id,
             call_prefix=(
-                CLAUDE_CALL_PREFIX if claude else gemini_prefix if gemini else VLM_ROLE_CALL_PREFIX
+                "openai-concept-select"
+                if hosted
+                else CLAUDE_CALL_PREFIX
+                if claude
+                else gemini_prefix
+                if gemini
+                else VLM_ROLE_CALL_PREFIX
             ),
             claude_role=CLAUDE_CONCEPT_SELECT_ROLE if claude else None,
             arm_role=selection.arm_role,

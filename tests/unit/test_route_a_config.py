@@ -84,7 +84,9 @@ def stack(names: tuple[str, ...] = OVERLAYS) -> dict[str, Any]:
 
 
 def block(raw: dict[str, Any]) -> dict[str, Any]:
-    return raw["generation_pipeline"]["retrieval"]["concept_selection"]
+    selection = raw["generation_pipeline"]["retrieval"]["concept_selection"]
+    assert isinstance(selection, dict)
+    return selection
 
 
 def edited(path: str, value: Any, base: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -233,7 +235,7 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
 
 
 LOCAL = {"arm_role": None, "window_key": None, "label": "experimental_local_route_a"}
-PAIRED = {
+PAIRED: dict[str, dict[str, Any]] = {
     "provider_id": {**LOCAL, "vlm_stage": "planner"},
     "vlm_stage": {**LOCAL, "provider_id": "local"},
     "prompt_id": {"prompt_sha256": PB_SHA},
@@ -537,6 +539,7 @@ def test_route_a_books_into_the_window_the_profile_declares(decision: str) -> No
 
     configured = RuntimeSettings.model_validate(raw)
 
+    assert configured.claude is not None
     arm = configured.claude.escalation.primary_vlm_arm
     assert (arm.authorizing_decision, arm.max_window_calls) == (decision, 60)
     assert arm.grants("concept_select_primary")
@@ -689,7 +692,7 @@ def test_retrieval_auto_without_the_knowledge_client_is_refused() -> None:
 # --- the committed profiles ---------------------------------------------------------------------
 
 
-def test_no_committed_profile_declares_the_block_and_only_the_overlay_does() -> None:
+def test_only_the_reviewed_profiles_and_overlays_declare_the_block() -> None:
     declared: list[str] = []
     for path in sorted(tracked_configs(ROOT, "*.yaml")):
         text = path.read_text(encoding="utf-8")
@@ -704,6 +707,7 @@ def test_no_committed_profile_declares_the_block_and_only_the_overlay_does() -> 
     assert declared == [
         "configs/evaluation/r3-gen-8gb-correction.example.yaml",
         "configs/evaluation/r3-gen-8gb.example.yaml",
+        "configs/overlays/openai-vlm.example.yaml",
         "configs/overlays/route-a-generation-context.example.yaml",
         "configs/overlays/route-a-generation.example.yaml",
         "configs/overlays/route-a-local-vlm.example.yaml",
@@ -711,7 +715,7 @@ def test_no_committed_profile_declares_the_block_and_only_the_overlay_does() -> 
         # The Vast flow's route A on the local 27B VLM (T-F4, decisions 446, 455, 489).
         "configs/overlays/vast-route-a-local.yaml",
     ]
-    assert OVERLAY.relative_to(ROOT).as_posix() == declared[3]
+    assert OVERLAY.relative_to(ROOT).as_posix() == declared[4]
     for relative in declared[:2]:
         raw = yaml.safe_load((ROOT / relative).read_text(encoding="utf-8"))
         settings = RuntimeSettings.model_validate(raw)
@@ -736,6 +740,7 @@ def test_the_worst_case_call_table_fits_the_job_cap_and_thirteen_jobs_fit_the_wi
     assert claude is not None and pipeline is not None
     selection = pipeline.retrieval.concept_selection
     assert selection is not None
+    assert selection.max_calls_per_job is not None
     arm = claude.escalation.primary_vlm_arm
     per_job = (
         selection.max_calls_per_job  # route A picks
@@ -745,5 +750,5 @@ def test_the_worst_case_call_table_fits_the_job_cap_and_thirteen_jobs_fit_the_wi
     )
 
     cap = claude.escalation.budget.max_calls_per_job
-    assert per_job <= cap
+    assert cap is not None and per_job <= cap
     assert 13 * cap <= 104 <= (arm.max_window_calls or 0)

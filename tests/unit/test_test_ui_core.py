@@ -642,6 +642,7 @@ def fake_runtime(**changes: Any) -> SimpleNamespace:
     base: dict[str, Any] = {
         "claude": SimpleNamespace(enabled=True, roles=roles, escalation=escalation),
         "gemini_vlm": None,
+        "openai_vlm": None,
         "vlm_diagnostic": None,
         "requirement_planner": SimpleNamespace(planner_provider_id="local"),
         "editor": SimpleNamespace(gemini=None),

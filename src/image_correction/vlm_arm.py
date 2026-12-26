@@ -22,7 +22,12 @@ from typing import TYPE_CHECKING, Any, Final
 from image_correction.call_limits import limit_label
 from image_correction.claude_settings import CLAUDE_PRIMARY_VLM_ROLE, CLAUDE_PROVIDER_ID
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, same_provider
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_OPENAI,
+    same_provider,
+)
 
 if TYPE_CHECKING:
     from image_correction.config import RuntimeSettings
@@ -146,8 +151,8 @@ def vlm_arm_from_settings(settings: RuntimeSettings, *, generation: bool = False
     pipeline = settings.generation_pipeline
     selection = None if pipeline is None else pipeline.retrieval.concept_selection
     route_a: tuple[tuple[str, str, str | None], ...] = (
-        (("concept_select", PROVIDER_GEMINI, selection.model_id),)
-        if selection is not None and selection.provider_id == PROVIDER_GEMINI
+        (("concept_select", selection.provider_id, selection.model_id),)
+        if selection is not None and selection.provider_id in (PROVIDER_GEMINI, PROVIDER_OPENAI)
         else ()
     )
     if claude is not None and (primary_claude or claude.escalation.primary_vlm_arm.standalone):

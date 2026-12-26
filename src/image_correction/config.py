@@ -181,6 +181,7 @@ from .model_memory_pass import provider_refusal as model_memory_provider_refusal
 from .named_edit_manifest import NamedEditSettings
 from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
 from .openai_transport_safety import validate_openai_model_identifier
+from .openai_vlm_settings import OpenAIVlmSettings, check_selection_schema
 from .outbound_tls import (
     OutboundTlsError,
     validate_ca_bundle_location,
@@ -259,11 +260,13 @@ from .vlm_provider_ids import (
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
     PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
     UNKNOWN_ATTESTER_CODE,
     UNKNOWN_ID_CODE,
     attesting_provider_ids,
     profile_provider_id,
     resolve_pinned_window_ids,
+    role_provider_id,
 )
 from .vlm_runtime import (
     MAX_SEED,
@@ -5252,7 +5255,7 @@ class LanguageFieldAuthorityIdentity(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def require_current_provider_id(cls, value: object) -> str:
-        return profile_provider_id(
+        return role_provider_id(
             value, field="requirement_planner.language_fields.authority.provider_id"
         )
 
@@ -5325,7 +5328,7 @@ class ReviewedSecondReaderSettings(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def validate_provider_id(cls, value: object) -> str:
-        return profile_provider_id(value, field="reviewed_second_reader.provider_id")
+        return role_provider_id(value, field="reviewed_second_reader.provider_id")
 
     @field_validator("role")
     @classmethod
@@ -5365,7 +5368,7 @@ class ReaderPolicySettings(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def validate_provider_id(cls, value: object) -> str:
-        return profile_provider_id(value, field="image_reader.provider_id")
+        return role_provider_id(value, field="image_reader.provider_id")
 
     @field_validator("role")
     @classmethod
@@ -5630,12 +5633,12 @@ class RequirementPlannerSettings(SqliteSettings):
     @field_validator("audit_provider_id", mode="before")
     @classmethod
     def require_current_audit_provider_id(cls, value: object) -> str:
-        return profile_provider_id(value, field="requirement_planner.audit_provider_id")
+        return role_provider_id(value, field="requirement_planner.audit_provider_id")
 
     @field_validator("planner_provider_id", mode="before")
     @classmethod
     def require_current_planner_provider_id(cls, value: object) -> str:
-        return profile_provider_id(value, field="requirement_planner.planner_provider_id")
+        return role_provider_id(value, field="requirement_planner.planner_provider_id")
 
     @field_validator("audit_not_applicable_kinds")
     @classmethod
@@ -8027,7 +8030,7 @@ class PostEditVerifier(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def require_known_provider(cls, value: object) -> str:
-        provider = profile_provider_id(
+        provider = role_provider_id(
             value, field="automatic_add.post_edit_verification.verifiers.provider_id"
         )
         # Decision 976: local, claude, and gemini have verifier adapters; refuse unknown ids.
@@ -8409,7 +8412,7 @@ class SamCountRouteSettings(FrozenConfigModel):
     def require_current_concept_provider_id(cls, value: object) -> object:
         if value is None:
             return None
-        return profile_provider_id(value, field="count_verification.sam.concept_provider_id")
+        return role_provider_id(value, field="count_verification.sam.concept_provider_id")
 
     @model_validator(mode="after")
     def validate_concept(self) -> SamCountRouteSettings:
@@ -8468,7 +8471,7 @@ class CountLocalVlmSettings(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def require_local_provider_id(cls, value: object) -> str:
-        provider = profile_provider_id(value, field="count_verification.local_vlm.provider_id")
+        provider = role_provider_id(value, field="count_verification.local_vlm.provider_id")
         if provider != PROVIDER_LOCAL:
             raise ValueError(
                 "count_verification.local_vlm.provider_id must be local: only the local "
@@ -9271,7 +9274,7 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     @field_validator("judge_provider_id", mode="before")
     @classmethod
     def require_current_judge_provider_id(cls, value: object) -> str:
-        return profile_provider_id(value, field="correction.references.judge_provider_id")
+        return role_provider_id(value, field="correction.references.judge_provider_id")
 
     @model_validator(mode="before")
     @classmethod
@@ -9651,7 +9654,7 @@ class GenerationReferenceVerificationSettings(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def require_current_provider_id(cls, value: object) -> str:
-        return profile_provider_id(
+        return role_provider_id(
             value, field="generation_pipeline.retrieval.reference_verification.provider_id"
         )
 
@@ -9831,6 +9834,14 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
             raise ValueError(
                 "generation concept_selection with provider local needs vlm_stage "
                 f"(one of {LOCAL_VLM_STAGES}) and arm_role and window_key null"
+            )
+        elif self.provider_id == PROVIDER_OPENAI and (
+            self.arm_role != "concept_select"
+            or self.window_key is None
+            or self.vlm_stage is not None
+        ):
+            raise ValueError(
+                "OpenAI concept_select requires arm_role, window_key and vlm_stage null"
             )
         elif self.provider_id == PROVIDER_GEMINI and (
             self.arm_role not in GEMINI_CONCEPT_STAGES
@@ -10201,7 +10212,7 @@ class GenerationIdentityJudgeSettings(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def require_current_provider_id(cls, value: object) -> str:
-        return profile_provider_id(
+        return role_provider_id(
             value, field="generation_pipeline.acceptance.identity_judge.provider_id"
         )
 
@@ -10379,7 +10390,7 @@ class MarkInventorySettings(FrozenConfigModel):
     def require_local_provider(cls, value: object) -> object:
         if value is None:
             return None
-        provider = profile_provider_id(
+        provider = role_provider_id(
             value, field="correction.source_marks.mark_inventory.provider_id"
         )
         if provider != PROVIDER_LOCAL:
@@ -10980,7 +10991,7 @@ class VerificationSettings(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def require_current_provider_id(cls, value: object) -> str:
-        return profile_provider_id(value, field="verification.provider_id")
+        return role_provider_id(value, field="verification.provider_id")
 
     @field_validator("attesting_providers", mode="before")
     @classmethod
@@ -11750,7 +11761,7 @@ class ModelMemoryConfirmerSettings(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def require_current_provider_id(cls, value: object) -> str:
-        current = profile_provider_id(
+        current = role_provider_id(
             value, field="generation_pipeline.model_memory_pass.confirmers.provider_id"
         )
         refusal = model_memory_provider_refusal(current)
@@ -12607,6 +12618,9 @@ class RuntimeSettings(FrozenConfigModel):
     gemini_vlm: GeminiVlmSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    openai_vlm: OpenAIVlmSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # C2: absent means disabled, so an added object routes to review with
     # ``placement_not_configured``. Omitted from dumps while absent, which keeps the
     # settings hash of every profile that does not declare it unchanged.
@@ -13268,6 +13282,32 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "named concept_select_primary requires Claude generation concept_selection"
             )
+        if self.openai_vlm is not None or (
+            selection is not None and selection.provider_id == PROVIDER_OPENAI
+        ):
+            if selection is None or selection.provider_id != PROVIDER_OPENAI:
+                raise ValueError("openai_vlm requires generation concept_select bound to openai")
+            block = self.openai_vlm
+            if block is None or not self.vlm_backends or self.vlm_role_backends is None:
+                raise ValueError("OpenAI concept_select needs openai_vlm and named role bindings")
+            if not self.policy.allow_cloud or self.loopback_test_security is not None:
+                raise ValueError(
+                    "openai_vlm requires policy.allow_cloud and excludes loopback test"
+                )
+            if self.merged_vlm is None or self.merged_vlm.mode != "on":
+                raise ValueError("OpenAI concept_select requires merged_vlm.mode on")
+            if (
+                selection.model_id != block.model
+                or selection.window_key != block.window.authorizing_decision
+            ):
+                raise ValueError("OpenAI concept_select model or window mismatch")
+            if selection.max_calls_per_job is None or (
+                selection.max_calls_per_job * (1 + block.max_retries)
+                > block.window.max_calls_per_job
+            ):
+                raise ValueError("OpenAI job cap must cover every concept_select attempt")
+            check_selection_schema(selection)
+            return self
         if selection is None:
             return self
         if selection.provider_id == PROVIDER_GEMINI:
@@ -16791,6 +16831,8 @@ class RuntimeSettings(FrozenConfigModel):
         if self.gemini_vlm is not None:
             # Its own credential role: never the legacy Gemini key (decision 456).
             owned.append((self.gemini_vlm.api_key_file, ("provider", "gemini_vlm")))
+        if self.openai_vlm is not None and self.openai_vlm.api_key_file is not None:
+            owned.append((self.openai_vlm.api_key_file, ("provider", "openai_vlm")))
         return owned
 
     def _knowledge_client_role(self, base_url: str, principal_id: str) -> tuple[object, ...]:
@@ -17175,6 +17217,8 @@ class RuntimeSettings(FrozenConfigModel):
             files.append(("claude.ledger.path", claude.ledger.path))
         if self.gemini_vlm is not None:
             files.append(("gemini_vlm.ledger.path", self.gemini_vlm.ledger.path))
+        if self.openai_vlm is not None:
+            files.append(("openai_vlm.ledger.path", self.openai_vlm.ledger.path))
         if self.vlm_diagnostic is not None:
             diagnostic = self.vlm_diagnostic
             directories.append(("vlm_diagnostic.evidence_directory", diagnostic.evidence_directory))
@@ -18490,6 +18534,17 @@ def resolve_runtime_settings(
             # The pinned digest, decision and call-limit table are checked at load.
             manifest = load_gemini_job_manifest(project_paths, settings.gemini_vlm)
             settings._validate_gemini_edit_manifest(settings.gemini_vlm, manifest)
+    if settings.openai_vlm is not None:
+        block = settings.openai_vlm
+        if block.api_key_file is not None:
+            credentials["openai_vlm"] = _resolve_direct_secret(project_paths, block.api_key_file)
+        components["openai_vlm_ledger"] = project_paths.resolve(
+            block.ledger.path, approved_directories={".tmp", "runs"}
+        )
+        components["openai_vlm_job_manifest"] = project_paths.resolve(
+            block.window.job_manifest_path, approved_directories={"configs"}, require_exists=True
+        )
+        block.registered(project_paths)
     if settings.requirement_planner is not None:
         components["gemini_call_ledger"] = project_paths.resolve(
             settings.requirement_planner.gemini_call_ledger_path,

@@ -7,7 +7,7 @@ error (unclassifiable counts as paid), never an empty set.
 
 Two kinds of surface. Always-on: an enabled Claude role, a declared primary VLM arm, the primary
 merged-VLM escalation role, a declared decision-755 named primary grant, an enabled
-``gemini_vlm`` block, an enabled Gemini generator, a
+declared ``openai_vlm`` profile, an enabled ``gemini_vlm`` block, an enabled Gemini generator, a
 Gemini or Claude planner backend, the VLM diagnostic. Request-gated: the
 Claude escalation roles and the Gemini editor block, which spend only when the run's plan asks for
 cloud (``allow_cloud``). The provider ids are the project's own (``vlm_provider_ids``).
@@ -17,7 +17,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
+)
 
 
 class PaidSurfaceUnreadableError(Exception):
@@ -90,6 +95,8 @@ def _providers(settings: Any, cloud_requested: bool) -> frozenset[str]:
                 found.add(PROVIDER_CLAUDE)
             if cloud_requested and escalation.roles.count.enabled is True:
                 found.add(PROVIDER_CLAUDE)
+    if settings.openai_vlm is not None:
+        found.add(PROVIDER_OPENAI)
     if _on(settings.gemini_vlm):
         found.add(PROVIDER_GEMINI)
     if _on(settings.vlm_diagnostic):

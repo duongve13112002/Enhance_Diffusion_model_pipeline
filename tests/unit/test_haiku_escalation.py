@@ -142,14 +142,15 @@ def attempt(
 def test_unknown_reason_code_is_unclassified_never_model() -> None:
     assert classify_ledger_failure_cause("a_code_nobody_planned_for") == "unclassified"
     assert classify_ledger_failure_cause("") == "unclassified"
-    # The only tabled unclassified codes are the explicit catch-all response labels: the local
-    # Qwen one and the outcome-only response failure of each non-Claude planner provider (every
-    # non-Claude provider has the same rows, so Gemini names both too).
+    # Every non-Claude family has two unclassified catch-all rows, even if its only
+    # currently admitted stage is concept selection.
     assert sorted(k for k, v in LEDGER_CAUSE_TABLE.items() if v == "unclassified") == [
         "gemini_other_qwen_failure",
         "gemini_response_failure",
         "local_other_qwen_failure",
         "local_response_failure",
+        "openai_other_qwen_failure",
+        "openai_response_failure",
     ]
 
 
@@ -337,13 +338,19 @@ def load(name: str) -> RuntimeSettings:
 
 
 def raw_profile(name: str) -> dict[str, Any]:
-    return yaml.safe_load((ROOT / f"configs/{name}.yaml").read_text(encoding="utf-8"))
+    raw = yaml.safe_load((ROOT / f"configs/{name}.yaml").read_text(encoding="utf-8"))
+    assert isinstance(raw, dict)
+    return raw
 
 
 @pytest.mark.parametrize("name", GEN_8GB)
 def test_8gb_generation_profiles_run_the_local_planner_with_cloud_default_on(name: str) -> None:
     settings = load(name)
     claude = settings.claude
+    assert claude is not None
+    assert settings.generation_pipeline is not None
+    assert settings.requirement_planner is not None
+    assert settings.vlm_role_backends is not None
     assert settings.policy.allow_cloud is True
     assert settings.generation_pipeline.admission.default_allow_cloud is True
     # Decision 1011: the planner escalation role is retired; the planner is the one local backend
@@ -358,18 +365,20 @@ def test_8gb_generation_profiles_run_the_local_planner_with_cloud_default_on(nam
 
 
 def test_per_key_day_shares_fit_the_user_limit_and_h200_is_unchanged() -> None:
-    shares = {
-        name: load(name).claude.escalation.budget.max_calls_per_day
-        for name in ("evaluation/r3-gen-8gb.example", "linux-h200")
-    }
+    shares: dict[str, int] = {}
+    ceilings: dict[str, int | None] = {}
+    for name in ("evaluation/r3-gen-8gb.example", "linux-h200"):
+        claude = load(name).claude
+        assert claude is not None
+        budget = claude.escalation.budget
+        assert budget.max_calls_per_day is not None
+        shares[name] = budget.max_calls_per_day
+        ceilings[name] = budget.max_calls_per_key_per_day
     assert shares == {"evaluation/r3-gen-8gb.example": 15, "linux-h200": 10}
-    ceilings = {
-        name: load(name).claude.escalation.budget.max_calls_per_key_per_day
-        for name in ("evaluation/r3-gen-8gb.example", "linux-h200")
-    }
     assert ceilings == dict.fromkeys(shares, 25)
     assert sum(shares.values()) <= 25
     h200 = load("linux-h200")
+    assert h200.claude is not None and h200.generation_pipeline is not None
     assert not h200.claude.enabled and not h200.claude.escalation.enabled
     assert h200.generation_pipeline.admission.default_allow_cloud is False
 
@@ -377,6 +386,7 @@ def test_per_key_day_shares_fit_the_user_limit_and_h200_is_unchanged() -> None:
 @pytest.mark.parametrize("name", ["dev", "linux-h200", "qwen-image-2-1.example"])
 def test_non_8gb_profiles_keep_the_cloud_default_off(name: str) -> None:
     settings = load(name)
+    assert settings.generation_pipeline is not None
     assert settings.generation_pipeline.admission.default_allow_cloud is False
     assert settings.claude is None or not settings.claude.escalation.enabled
 
@@ -428,16 +438,15 @@ def test_default_allow_cloud_refuses_non_booleans(value: Any) -> None:
 def test_default_allow_cloud_override_loads() -> None:
     raw = raw_profile("evaluation/r3-gen-8gb.example")
     raw["generation_pipeline"]["admission"]["default_allow_cloud"] = False
-    assert (
-        RuntimeSettings.model_validate(raw).generation_pipeline.admission.default_allow_cloud
-        is False
-    )
+    pipeline = RuntimeSettings.model_validate(raw).generation_pipeline
+    assert pipeline is not None and pipeline.admission.default_allow_cloud is False
 
 
 def test_8gb_output_budget_is_a_validated_override() -> None:
     raw = raw_profile("evaluation/r3-gen-8gb.example")
     raw["claude"]["max_output_tokens"] = 6144
-    assert RuntimeSettings.model_validate(raw).claude.max_output_tokens == 6144
+    claude = RuntimeSettings.model_validate(raw).claude
+    assert claude is not None and claude.max_output_tokens == 6144
     raw["claude"]["max_output_tokens"] = 0
     with pytest.raises(ValidationError):
         RuntimeSettings.model_validate(raw)

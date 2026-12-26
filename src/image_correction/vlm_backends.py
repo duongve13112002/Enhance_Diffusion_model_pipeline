@@ -36,6 +36,7 @@ from .vlm_provider_ids import (
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
     PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
     profile_provider_id,
 )
 from .vlm_selection import SelectionModel
@@ -396,6 +397,7 @@ class FamilyFacts:
     # Most images one call of a local connection may carry, where the profile declares a limit
     # (the vision gateway or the attached server); a connection absent here has no declared limit.
     local_max_images: Mapping[str, int] = field(default_factory=dict)
+    openai_model: str | None = None
 
 
 # Protocol-bound: which family grant a role needs (a Claude call role or a Gemini stage). ``None``
@@ -453,6 +455,8 @@ def _family_model(facts: FamilyFacts, provider: str) -> str | None:
         return facts.claude_model
     if provider == PROVIDER_GEMINI:
         return facts.gemini_model
+    if provider == PROVIDER_OPENAI:
+        return facts.openai_model
     return None
 
 
@@ -460,6 +464,12 @@ def _check_backend(name: str, backend: VlmBackendDefinition, facts: FamilyFacts)
     """Family identity and over-declaration of one backend (checked once, role-independent)."""
 
     caps = backend.capabilities
+    if backend.provider == PROVIDER_OPENAI:
+        if backend.model_id != facts.openai_model:
+            raise _refuse(CODE_FAMILY, "OpenAI backend needs matching openai_vlm.model")
+        if caps.image_input or caps.structured_output != "json_schema":
+            raise _refuse(CODE_OVERDECLARED, "OpenAI concept_select needs text-only json_schema")
+        return
     rank = STRUCTURED_RANK[caps.structured_output]
     if backend.provider == PROVIDER_LOCAL:
         assert backend.connection is not None
@@ -543,6 +553,8 @@ def _has_grant(
 ) -> bool:
     if backend.provider == PROVIDER_LOCAL:
         return True
+    if backend.provider == PROVIDER_OPENAI:
+        return facts.openai_model is not None and role == "concept_select"
     if backend.provider == PROVIDER_CLAUDE:
         grant = CLAUDE_ROLE_GRANTS["edit_verifier" if via_verifier else role]
         return facts.claude_enabled and grant is not None and grant in facts.claude_grants
@@ -602,6 +614,12 @@ def validate_role_bindings(
             if name not in backends:
                 raise _refuse(
                     CODE_UNKNOWN, f"role {role} names backend {name!r}, which is not defined"
+                )
+            if backends[name].provider == PROVIDER_OPENAI and (
+                role != "concept_select" or reading is None
+            ):
+                raise _refuse(
+                    CODE_BUDGET, f"OpenAI supports only active concept_select, got {role}"
                 )
         if reading is None:
             continue
@@ -1326,6 +1344,7 @@ def family_facts(settings: Any) -> FamilyFacts:
         for name, connection_data in selection.connections.items():
             add_image_limits(name, VisionSettings.model_validate(connection_data))
     return FamilyFacts(
+        openai_model=settings.openai_vlm.model if getattr(settings, "openai_vlm", None) else None,
         claude_enabled=claude_enabled,
         gemini_planner_model=(
             None

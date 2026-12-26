@@ -48,6 +48,8 @@ NON_RUNTIME_TOOL_PROFILES: dict[str, str] = {
 }
 
 
+# Decision 1122: selector fragment, tested after the generation overlay in test_openai_vlm.
+OPENAI_SELECTOR_OVERLAY = "openai-vlm.example.yaml"
 IMAGE_CHANNEL_OVERLAY = "image-channel.example.yaml"
 # Decision 655: the laptop demo fragment (the 649 store transfer reader over an 8 GB profile).
 DEMO_STORE_READER_OVERLAY = "demo-8gb-store-reader.yaml"
@@ -103,6 +105,7 @@ def is_partial_overlay(path: str) -> bool:
             or parts[-1]
             in {
                 IMAGE_CHANNEL_OVERLAY,
+                OPENAI_SELECTOR_OVERLAY,
                 DEMO_STORE_READER_OVERLAY,
                 C11_LAPTOP_OVERLAY,
                 C11_SECOND_WINDOW_OVERLAY,

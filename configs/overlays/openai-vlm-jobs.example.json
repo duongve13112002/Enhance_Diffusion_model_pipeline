@@ -1,0 +1,11 @@
+{
+  "schema": "openai-vlm-jobs-v1",
+  "authorizing_decision": "1226",
+  "limits": "ba2cb76dc3a7cf65d16c59a2866df58d4f547f854c35c5b654089709036d3f43",
+  "jobs": [
+    {
+      "mode": "generate",
+      "original_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ]
+}

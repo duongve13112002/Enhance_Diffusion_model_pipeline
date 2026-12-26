@@ -1,7 +1,7 @@
 """R3-VLM-NEUTRAL R1: the provider vocabulary of every VLM stage (decisions 454, 456, 457).
 
-Three provider families, chosen by configuration and never by a code path: ``local`` (any
-OpenAI-compatible deployment: llama.cpp, vLLM, SGLang), ``claude`` and ``gemini``. A model is a
+Four provider families, chosen by configuration: ``local`` (OpenAI-compatible deployments),
+``claude``, ``gemini`` and ``openai``. A model is a
 *name* in configuration (``model_id``), never part of a provider id.
 
 The ids replace the earlier spellings (``qwen``, ``claude-api``, ``vlm-role``,
@@ -31,8 +31,9 @@ from typing import Final
 PROVIDER_LOCAL: Final = "local"
 PROVIDER_CLAUDE: Final = "claude"
 PROVIDER_GEMINI: Final = "gemini"
+PROVIDER_OPENAI: Final = "openai"
 # Protocol-bound closed vocabulary (the registry keys); exact match, no normalisation.
-PROVIDER_IDS: Final = (PROVIDER_LOCAL, PROVIDER_CLAUDE, PROVIDER_GEMINI)
+PROVIDER_IDS: Final = (PROVIDER_LOCAL, PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI)
 # Artifact-bound stored label of a call made inside a primary VLM window, whatever the provider
 # (decisions 412, 526): ledger rows, receipts and run evidence already carry it byte for byte.
 PRIMARY_VLM_ROUTE_TRIGGER: Final = "primary_vlm_route"
@@ -74,7 +75,7 @@ class LegacyProviderIdError(ProviderIdError):
 
 
 def is_provider_id(value: object) -> bool:
-    """Whether ``value`` is exactly one of the three current ids (a ``str`` subclass is not)."""
+    """Whether ``value`` is an exact current id (excluding ``str`` subclasses)."""
 
     return type(value) is str and value in PROVIDER_IDS
 
@@ -119,6 +120,14 @@ def same_stored_identity(left: object, right: object) -> bool:
     return (type(left) is str and left == right) or same_provider(left, right)
 
 
+def role_provider_id(value: object, *, field: str) -> str:
+    """Existing non-selector roles have no OpenAI adapter or attestation grant."""
+    provider = profile_provider_id(value, field=field)
+    if provider == PROVIDER_OPENAI:
+        raise ProviderIdError("OpenAI supports only generation concept_select in this build")
+    return provider
+
+
 def attesting_provider_ids(value: object, *, field: str) -> tuple[str, ...]:
     """The validated ``attesting_providers`` profile list: current ids only, each once.
 
@@ -128,7 +137,7 @@ def attesting_provider_ids(value: object, *, field: str) -> tuple[str, ...]:
 
     if type(value) is not tuple and type(value) is not list:
         raise ProviderIdError(f"{UNKNOWN_ATTESTER_CODE}: {field} must be a list of provider ids")
-    names = tuple(profile_provider_id(item, field=field) for item in value)
+    names = tuple(role_provider_id(item, field=field) for item in value)
     if len(set(names)) != len(names):
         raise ProviderIdError(f"{UNKNOWN_ATTESTER_CODE}: {field} lists a provider twice")
     return names
@@ -204,6 +213,7 @@ __all__ = [
     "PROVIDER_GEMINI",
     "PROVIDER_IDS",
     "PROVIDER_LOCAL",
+    "PROVIDER_OPENAI",
     "UNKNOWN_ATTESTER_CODE",
     "UNKNOWN_ID_CODE",
     "LegacyProviderIdError",
@@ -213,6 +223,7 @@ __all__ = [
     "may_attest",
     "profile_provider_id",
     "resolve_pinned_window_ids",
+    "role_provider_id",
     "same_provider",
     "stored_provider_id",
 ]

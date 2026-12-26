@@ -3147,7 +3147,10 @@
     ["test-only","User sentences that must reach the editor byte for byte in any language."],
     ["test-only","Verbatim prompt of the recorded lr779 edit-vn-04-r12 run, kept as the regression input; test fixture data, never read by runtime code."],
     ["test-only","Wire field names of a concept-pool-v1 answer before catalogue_state, for the old-peer tests."],
-    ["test-only","Workflow test fixture or generated test data used exclusively by the test module."]
+    ["test-only","Workflow test fixture or generated test data used exclusively by the test module."],
+    ["protocol-bound","Python TypeVar name for the typed selector validation callback."],
+    ["protocol-bound","Canonical provider identity used by the backend registry and attribution."],
+    ["test-only","Alternative profile values for required field and refusal tests."]
   ],
   "slices": [
     {"id": "4B-existing-01", "cluster": "C13", "rows": [
@@ -6299,7 +6302,7 @@
       ["src/image_correction/vlm_provider_ids.py::PROVIDER_CLAUDE",1,32,1,"00ebba0b1b43bff7ed7cf51a991417cfb34632219a5184b51494286ce25c522e","unchanged",1094],
       ["src/image_correction/vlm_provider_ids.py::PROVIDER_GEMINI",1,33,1,"dee58cec271bca20e57a961664617e1a889e362d5e310ba80c6b470d31df3b94","unchanged",1095],
       ["src/image_correction/vlm_provider_ids.py::PROVIDER_LOCAL",1,31,1,"1fdf9e47f9746a23d23c8c4be935684054372b944e210798f0be59f67dc812ef","unchanged",1096],
-      ["src/image_correction/vlm_provider_ids.py::__all__",1,198,2,"490f81efd15561f109bbdd961a5bcac429567eb483c40e9feb2175c9173eb73c","unchanged",996],
+      ["src/image_correction/vlm_provider_ids.py::__all__",1,207,2,"88382f98a9781dd842cff10e7a2739de86a41305907be4919537e6f747f81efe","unchanged",996],
       ["src/image_correction/vlm_providers.py::T",1,73,1,"797bb30f4a5237519379c859071ae715584e23df821d8cc05645999e46fed6b7","unchanged",997],
       ["src/image_correction/vlm_providers.py::_ARM_GENERATION_MODE",1,78,1,"0048231b7cceecace1c3bbaffec3bedc440d1906c44d50b9642b8978d461b911","unchanged",1097],
       ["src/image_correction/vlm_providers.py::_REPLY_CODE_OF_CLIENT_CODE",1,84,1,"d0ff79ecbd42fb1a3602b838133227a8ed019ec05ec222ccce6f4925986059cb","unchanged",1193],
@@ -7762,7 +7765,7 @@
       ["tests/unit/test_planner_attribution_deciding.py::_non_atomic['non_visual']",1,47,3,"8ec8eed8d46fa698e10f703e94476ac5b97af9aac4f872c92c9dfd6b6ca5778b","unchanged",2524],
       ["tests/unit/test_planner_attribution_deciding.py::_retyped['requirements'][2]['kind']",1,55,1,"28763a81b87965bc8f8f114e9206103db5d0c024b96037355b6f9eba70c66378","unchanged",3129],
       ["tests/unit/test_planner_attribution_precedence.py::_SCOPES",1,232,5,"bf003c787ed66c10e24947de9ac09d37bc74b9b707b82cabf7065aa2e394f156","unchanged",2525],
-      ["tests/unit/test_planner_attribution_provider_labels.py::DISPLAY_LABEL",1,59,2,"94b4222878faf4161e0bd9a7bfb1870cb1b7583549d7cc93b266c35f1d891a87","unchanged",2526],
+      ["tests/unit/test_planner_attribution_provider_labels.py::DISPLAY_LABEL",1,60,3,"84740169d21581734462bd87f0f6b80b7f0831f72769e24f24e139c0ed71b9fe","unchanged",2526],
       ["tests/unit/test_planner_attribution_provider_labels.py::HAIKU_ARM",1,674,1,"fc47a1bd3bb86171084890f93433a7c70b36eb9111daf1b6dec2104675454893","unchanged",2527],
       ["tests/unit/test_planner_attribution_provider_labels.py::NOT_PROVIDER_IDS",1,58,1,"d43fe2acb981f8b69607d39971e0735d9e22b2757037279e16ac49d4258c061a","unchanged",2528],
       ["tests/unit/test_planner_attribution_provider_labels.py::UNCLASSIFIED",1,55,1,"1a89cd5ad19553038396beb05e57c75fa97b4882b44c6201060b8def7fe9156d","unchanged",2529],
@@ -8121,7 +8124,7 @@
       ["tests/unit/test_route_a_binding.py::VERDICTS",1,353,3,"c6ee51818b10dd2bb7b12c289b338226cb30c6af1d2da782d399d4eef22279f4","unchanged",2732],
       ["tests/unit/test_route_a_config.py::LOCAL",1,235,1,"6362d956f8c0c76ee878ba8e56994fa0fe2cee5ee918db3726f48550c1ae8d06","unchanged",2733],
       ["tests/unit/test_route_a_config.py::LOCAL_VALUES",1,314,2,"54d61d00da3a3f6cd38da3c0a41bc16bc6c005438540c1989991d9f31198aac3","unchanged",2734],
-      ["tests/unit/test_route_a_config.py::PAIRED",1,236,2,"1230a1cd9a21bebc0edf6924024a6882d6f08fc054b921701fbcf46add4de598","unchanged",2735],
+      ["tests/unit/test_route_a_config.py::PAIRED",1,238,2,"dec3b28ed543476846beba98180a83fd91c5b9b6df40160c7848ae056fb4ff1d","unchanged",2735],
       ["tests/unit/test_route_a_config.py::ROWS",1,131,50,"9b0f62c1a2f46c9ab6e413d7011119f337d85a143ece6f3aaab6e113b5f9d77d","unchanged",3129],
       ["tests/unit/test_route_a_context.py::WORDS",1,276,2,"ec4a46f89346c1ef4970caa676305e6e3fc5297f2e73789cbf336f97491f412d","unchanged",2736],
       ["tests/unit/test_route_a_ordering.py::QUERIES",1,101,4,"018e40130c7561317efc04c44edd81913db4de19e2b0b785746dd459950dbd32","unchanged",2737],
@@ -8933,7 +8936,10 @@
       ["src/image_correction/gemini_flash_lite_planner.py::GeminiPlannerPosition",1,131,1,"e64b36fc527683f1dfe41691cb0a8abdc43689d40ec697f541c56f64417c899b","changed",1193],
       ["src/image_correction/images_edit_qualification.py::_SERVICE_BATCH_OUTCOMES",1,275,2,"92a837ba9ab3d2738595717cae7c8cbbeef72f18c511db773f83cd331a378196","changed",1193],
       ["src/image_correction/language_fields.py::_REFUSED_CATEGORIES",1,46,3,"0c93dcc6a8af52c69e2fe47d4fbda80ce86c6a3fe870edec73cd75313e673a2c","changed",1397],
-      ["src/image_correction/prompt_budget.py::__all__",1,193,7,"d07d07d63bc620d636bf2c455ee5c7929d61d6163436516d750ec632b1f37cf5","changed",991]
+      ["src/image_correction/openai_vlm_provider.py::T",1,49,1,"8fda6edb2b9e06b7af871c5710202b5f52ac3ef42606a88f071b7e793fefeca1","unchanged",3148],
+      ["src/image_correction/openai_vlm_settings.py::_Profile.model_config",1,39,1,"6381dfc67836b40a5274a74d0cb9e384efbf32cdcc5744c2afe2ebdf0e496045","unchanged",994],
+      ["src/image_correction/prompt_budget.py::__all__",1,193,7,"d07d07d63bc620d636bf2c455ee5c7929d61d6163436516d750ec632b1f37cf5","changed",991],
+      ["src/image_correction/vlm_provider_ids.py::PROVIDER_OPENAI",1,34,1,"6097fb1f322679200d280f81ee08088e20d51a2b3ce963b0fc95af35e5f8612f","unchanged",3149]
     ]},
     {"id": "4C-scripts-01", "cluster": "C25", "rows": [
       ["scripts/retrieval_eval/window_stage.py::__all__",1,27,7,"57f43b70e3053ff2bad25433ce5b7274fc44d1c1c96c061a5a7c2e64ca4dc696","changed",996]
@@ -8944,6 +8950,7 @@
       ["tests/unit/test_call_limit_null.py::STACKS",1,1428,8,"17a1431ab1dbd1d19f145aaaf981b698511b5f50bb73ddc1fa47ef3d738f2c70","changed",3129],
       ["tests/unit/test_claude_escalation.py::ROLES",1,81,1,"cadb040f2af6fb6d957f0a26fce2cc7b854b13d6312c860ec70be87d0b740f2c","changed",1647],
       ["tests/unit/test_cloud_audit_service.py::EDIT_REPLY",1,58,6,"d89ba954c05e00afc34d1ef489aa2c21fc8333d7404746e0fbe92120616a882d","changed",3129],
+      ["tests/unit/test_openai_vlm.py::OTHER",1,429,4,"c3fd1c7a9cdb33446c6215f0ab4c25176822bafc08106299d92bfd7e3ceeec93","unchanged",3150],
       ["tests/unit/test_planner_v16_role_conflict_repair.py::ROLES",1,41,6,"ac97e1887ca14e715542060fb1d03f7519d0fe95494eaf91a5fdae0ad3377385","changed",3129],
       ["tests/unit/test_r3_e2e_edit_driver.py::BREAKS",1,1345,34,"218152bbd561c5262c13e60e8ae2b74a52b83a6a7b6cd242bb5677fcba6e8b66","changed",2542],
       ["tests/unit/test_verifier_select.py::ATTACKS",1,181,81,"cab1135aeb427648a9f64313ca485268474fbc998dcaa7a47bd5b46d4e66d26e","changed",2866]

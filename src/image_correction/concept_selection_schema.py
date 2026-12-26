@@ -48,7 +48,12 @@ from pydantic import (
 
 from image_correction.call_limits import CALL_LIMIT_STORAGE_BOUND
 from image_correction.route_a_credential_shape import credential_shaped
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
+)
 
 # Protocol-bound: the evidence class written to the job record; the arm is never Qwen evidence.
 EVIDENCE_CLASS: Final = "experimental_claude_route_a"
@@ -72,7 +77,9 @@ GEMINI_EDIT_CONCEPT_STAGE: Final = "edit_concept_select"
 GEMINI_CONCEPT_STAGES: Final = (GEMINI_CONCEPT_STAGE, GEMINI_EDIT_CONCEPT_STAGE)
 # Decisions 456/457: the ids are the registry's (``vlm_provider_ids``); ``claude`` was
 # ``claude-api`` and ``local`` was ``vlm-role``.
-PROVIDERS: Final = (PROVIDER_CLAUDE, PROVIDER_LOCAL, PROVIDER_GEMINI)
+EVIDENCE_CLASS_OPENAI: Final = "experimental_openai_route_a"
+ROUTE_OPENAI_CLOUD: Final = "openai_cloud"
+PROVIDERS: Final = (PROVIDER_CLAUDE, PROVIDER_LOCAL, PROVIDER_GEMINI, PROVIDER_OPENAI)
 # Protocol-bound: the providers a version 3 record can name (it predates the Gemini adapter).
 _RECORD_V3_PROVIDERS: Final = (PROVIDER_CLAUDE, PROVIDER_LOCAL)
 # Protocol-bound: the VLM stage roles a ``local`` provider implements (their client
@@ -200,12 +207,15 @@ RECORD_VERSION_1: Final = "1"
 RECORD_VERSION_2: Final = "2"
 RECORD_VERSION_3: Final = "3"
 RECORD_VERSION_4: Final = "4"
+RECORD_VERSION_5: Final = "5"
 CURRENT_RECORD_VERSION: Final = RECORD_VERSION_3
 
 
 def record_version_of(provider_id: str) -> str:
     """The record version a provider's record is written under (``gemini``: 4, the rest: 3)."""
 
+    if provider_id == PROVIDER_OPENAI:
+        return RECORD_VERSION_5
     return RECORD_VERSION_4 if provider_id == PROVIDER_GEMINI else CURRENT_RECORD_VERSION
 
 
@@ -216,6 +226,7 @@ def evidence_class_of(provider_id: str) -> str:
         PROVIDER_CLAUDE: EVIDENCE_CLASS,
         PROVIDER_LOCAL: EVIDENCE_CLASS_LOCAL,
         PROVIDER_GEMINI: EVIDENCE_CLASS_GEMINI,
+        PROVIDER_OPENAI: EVIDENCE_CLASS_OPENAI,
     }
     if provider_id not in classes:
         raise ValueError("unknown route-A provider")
@@ -229,6 +240,7 @@ def route_of(provider_id: str) -> str:
         PROVIDER_CLAUDE: ROUTE_PRIMARY_CLOUD,
         PROVIDER_LOCAL: ROUTE_LOCAL,
         PROVIDER_GEMINI: ROUTE_GEMINI_CLOUD,
+        PROVIDER_OPENAI: ROUTE_OPENAI_CLOUD,
     }
     if provider_id not in routes:
         raise ValueError("unknown route-A provider")
@@ -450,9 +462,10 @@ class ConceptSelectionRecord(_Model):
         "experimental_claude_route_a",
         "experimental_local_route_a",
         "experimental_gemini_route_a",
+        "experimental_openai_route_a",
     ]
     qwen_2b_evidence: Literal[False]
-    route: Literal["primary_cloud", "local", "gemini_cloud"]
+    route: Literal["primary_cloud", "local", "gemini_cloud", "openai_cloud"]
     provider_id: StrictStr
     model_id: StrictStr
     # The arm, window and arm role exist only on the metered Claude provider (``None`` on a local
@@ -477,7 +490,7 @@ class ConceptSelectionRecord(_Model):
     stage_outcome: Literal["stage_timeout", "stage_error"] | None = None
     # Decision 446. Version 1 (the default, every record written before) has none of the fields
     # below; version 2 has all of them, copied from the profile that ran.
-    record_version: Literal["1", "2", "3", "4"] = RECORD_VERSION_1
+    record_version: Literal["1", "2", "3", "4", "5"] = RECORD_VERSION_1
     order_policy: StrictStr | None = None
     context_mode: StrictStr | None = None
     context_max_characters: Annotated[StrictInt, Field(ge=1)] | None = None
@@ -506,8 +519,14 @@ class ConceptSelectionRecord(_Model):
         # Versions 3 and 4 name the current ids only; versions 1 and 2 were written before the
         # rename and name the retired ones, so no record parses under a spelling of another
         # version. Only version 4 may name ``gemini`` (a version 3 record predates its adapter).
-        if self.record_version == RECORD_VERSION_4:
-            current = self.provider_id if self.provider_id in PROVIDERS else None
+        if self.record_version == RECORD_VERSION_5:
+            current = self.provider_id if self.provider_id == PROVIDER_OPENAI else None
+        elif self.record_version == RECORD_VERSION_4:
+            current = (
+                self.provider_id
+                if self.provider_id in (*_RECORD_V3_PROVIDERS, PROVIDER_GEMINI)
+                else None
+            )
         elif self.record_version == RECORD_VERSION_3:
             current = self.provider_id if self.provider_id in _RECORD_V3_PROVIDERS else None
         else:
@@ -530,6 +549,15 @@ class ConceptSelectionRecord(_Model):
                 or not self.vlm_stage
             ):
                 raise ValueError("a local route-A record names its VLM role and no arm")
+        elif current == PROVIDER_OPENAI:
+            if (
+                self.evidence_class != EVIDENCE_CLASS_OPENAI
+                or self.route != ROUTE_OPENAI_CLOUD
+                or any(item is None for item in arm)
+                or self.arm_role != "concept_select"
+                or self.vlm_stage is not None
+            ):
+                raise ValueError("OpenAI route A must name the concept_select window")
         elif current == PROVIDER_GEMINI:
             if (
                 self.evidence_class != EVIDENCE_CLASS_GEMINI
@@ -591,6 +619,7 @@ class StageFailureRecord(_Model):
         "experimental_claude_route_a",
         "experimental_local_route_a",
         "experimental_gemini_route_a",
+        "experimental_openai_route_a",
     ]
     qwen_2b_evidence: StrictBool
     arm_role: StrictStr | None
@@ -604,7 +633,12 @@ class StageFailureRecord(_Model):
         has_arm = self.arm_role is not None and self.window_decision is not None
         has_none = self.arm_role is None and self.window_decision is None
         if (
-            (self.evidence_class in (EVIDENCE_CLASS, EVIDENCE_CLASS_GEMINI) and not has_arm)
+            (
+                self.evidence_class
+                in (EVIDENCE_CLASS, EVIDENCE_CLASS_GEMINI, EVIDENCE_CLASS_OPENAI)
+                and not has_arm
+            )
+            or (self.evidence_class == EVIDENCE_CLASS_OPENAI and self.arm_role != "concept_select")
             or (self.evidence_class == EVIDENCE_CLASS_LOCAL and not has_none)
             or (
                 self.evidence_class == EVIDENCE_CLASS_GEMINI

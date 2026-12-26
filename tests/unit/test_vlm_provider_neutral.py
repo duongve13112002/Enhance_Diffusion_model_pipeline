@@ -22,7 +22,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from types import MappingProxyType, SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -49,6 +49,7 @@ from image_correction.vlm_provider_ids import (
     PROVIDER_GEMINI,
     PROVIDER_IDS,
     PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
     UNKNOWN_ATTESTER_CODE,
     UNKNOWN_ID_CODE,
     LegacyProviderIdError,
@@ -143,19 +144,24 @@ NEITHER = [
 
 
 def dev_raw() -> dict[str, Any]:
-    return yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    return cast(
+        dict[str, Any], yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    )
 
 
 def overlay_raw(name: str) -> dict[str, Any]:
-    return yaml.safe_load((ROOT / f"configs/overlays/{name}.example.yaml").read_text("utf-8"))
+    return cast(
+        dict[str, Any],
+        yaml.safe_load((ROOT / f"configs/overlays/{name}.example.yaml").read_text("utf-8")),
+    )
 
 
 # --- the vocabulary and the one alias table ---------------------------------------------------
 
 
-def test_the_vocabulary_is_the_three_ids_and_the_alias_table_is_the_decision_456_one() -> None:
-    assert PROVIDER_IDS == ("local", "claude", "gemini")
-    assert (PROVIDER_LOCAL, PROVIDER_CLAUDE, PROVIDER_GEMINI) == PROVIDER_IDS
+def test_provider_vocabulary_and_decision_456_alias_table() -> None:
+    assert PROVIDER_IDS == ("local", "claude", "gemini", "openai")
+    assert (PROVIDER_LOCAL, PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI) == PROVIDER_IDS
     assert dict(LEGACY_PROVIDER_ALIASES) == EXPECTED_ALIASES
     with pytest.raises(TypeError):
         LEGACY_PROVIDER_ALIASES["x"] = "local"  # type: ignore[index]
@@ -165,7 +171,7 @@ def test_the_vocabulary_is_the_three_ids_and_the_alias_table_is_the_decision_456
 
 @pytest.mark.parametrize("provider", PROVIDER_IDS)
 def test_a_profile_accepts_each_current_id(provider: str) -> None:
-    assert profile_provider_id(provider, field="f") == provider
+    assert profile_provider_id(provider, field="vlm_backends.provider") == provider
 
 
 @pytest.mark.parametrize("retired", RETIRED)
@@ -257,7 +263,7 @@ def test_property_only_the_exact_spellings_resolve_and_a_profile_takes_only_curr
     current = type(value) is str and value in PROVIDER_IDS
     assert is_provider_id(value) is current
     if current:
-        assert profile_provider_id(value, field="f") == value
+        assert profile_provider_id(value, field="vlm_backends.provider") == value
     else:
         with pytest.raises(ProviderIdError) as raised:
             profile_provider_id(value, field="f")
@@ -384,7 +390,7 @@ def test_listing_a_provider_without_a_verifier_adapter_is_refused_with_the_attes
     assert loaded.verification.attesting_providers == ("local", "gemini")
     from image_correction import config as config_module
 
-    real = config_module.verifier_provider_rule
+    real = config_module.verifier_provider_rule  # type: ignore[attr-defined]
     monkeypatch.setattr(
         config_module,
         "verifier_provider_rule",
@@ -415,7 +421,7 @@ def test_a_verifier_provider_the_build_cannot_run_is_refused_by_name() -> None:
 
 
 def route_a_block() -> dict[str, Any]:
-    block = copy.deepcopy(
+    block: dict[str, Any] = copy.deepcopy(
         overlay_raw("route-a-generation")["generation_pipeline"]["retrieval"]["concept_selection"]
     )
     block["provider_id"] = "claude"
@@ -436,11 +442,7 @@ def test_the_route_a_block_takes_the_two_current_ids_and_refuses_the_retired_one
         GenerationConceptSelectionSettings.model_validate(
             {**route_a_block(), "provider_id": "gemini"}
         )
-    # A provider outside the route-A vocabulary names that vocabulary.
-    with pytest.raises(
-        ValidationError,
-        match=r"concept_selection\.provider_id must be one of \('local', 'claude', 'gemini'\)",
-    ):
+    with pytest.raises(ValidationError, match="label must be experimental_openai_route_a"):
         GenerationConceptSelectionSettings.model_validate(
             {**route_a_block(), "provider_id": "openai"}
         )
@@ -530,7 +532,8 @@ def test_the_pinned_overlays_still_spell_claude_api_and_the_loader_resolves_it()
     settings = RuntimeSettings.model_validate(stack_439())
     assert settings.verification.provider_id == "claude"
     assert settings.generation_pipeline is not None
-    selection = settings.generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
+    assert settings.generation_pipeline.retrieval is not None
+    selection = settings.generation_pipeline.retrieval.concept_selection
     assert selection is not None and selection.provider_id == "claude"
 
 
@@ -582,7 +585,7 @@ def stack_439(names: tuple[str, ...] | None = None, *, window: str | None = None
 
 def test_the_retired_claude_api_resolves_only_in_a_pinned_window_and_only_on_two_fields() -> None:
     assert {"412", "429", "439", "451"} == PINNED_LEGACY_WINDOWS
-    base = {
+    base: dict[str, Any] = {
         "claude": {"escalation": {"primary_vlm_arm": {"authorizing_decision": "439"}}},
         "verification": {"provider_id": "claude-api", "model_id": "m"},
         "generation_pipeline": {"retrieval": {"concept_selection": {"provider_id": "claude-api"}}},
@@ -597,7 +600,7 @@ def test_the_retired_claude_api_resolves_only_in_a_pinned_window_and_only_on_two
 
     for window in ("440", "", None, 439, "4390", "439 "):
         outside = copy.deepcopy(base)
-        arm = outside["claude"]["escalation"]["primary_vlm_arm"]  # type: ignore[index]
+        arm = outside["claude"]["escalation"]["primary_vlm_arm"]
         arm["authorizing_decision"] = window
         assert resolve_pinned_window_ids(outside) == outside
 
@@ -1127,12 +1130,16 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     assert (
         _DECLARED_PRE_A1_MERGED_DIGESTS[key] == (_A1_COMPOSITION_IDENTITIES[key]["declared_pre_a1"])
     )
-    prior = restore_historical_h200_concept_retrieval(key, without_store_transfer_reader(restored))
+    prior = restore_historical_h200_concept_retrieval(
+        key,
+        without_store_transfer_reader(restored),  # type: ignore[no-untyped-call]
+    )
     assert canonical_sha256(prior) == _PRE_TRANSFER_MERGED_DIGESTS[key]
 
     # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
     payload = restore_historical_h200_concept_retrieval(
-        key, without_fixture_plan(retired_a1_payload(branch))
+        key,
+        without_fixture_plan(retired_a1_payload(branch)),  # type: ignore[no-untyped-call]
     )
     # T-FOLD-RISKS (decision 562): the fold check (off) is the very last leaf; deleting it
     # reproduces the pins of the tree before the fold-risks merge.
@@ -1226,13 +1233,13 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
         diagnostic["max_total_image_bytes"] = 20_971_520
     # Decision 479 (follow-up): the required ``trust_env`` of the Gemini editor, planner fallback
     # and diagnostic blocks is the other key on top of the R1 digests (value false everywhere).
-    for block in (
+    for transport_block in (
         (payload.get("editor") or {}).get("gemini"),
         (payload.get("requirement_planner") or {}).get("gemini_fallback"),
         diagnostic,
     ):
-        if block is not None:
-            assert block.pop("trust_env") is False
+        if transport_block is not None:
+            assert transport_block.pop("trust_env") is False
     # R3-CONFIG-499: the permissive rights class and the labelled partial result (true, was
     # empty/false) are the other keys on top of the R1 digests.
     assert payload["knowledge"]["index"]["rights_class_uses"]
@@ -1311,6 +1318,8 @@ def test_the_registry_has_one_row_per_current_id_and_each_has_a_factory() -> Non
     assert VLM_PROVIDERS["local"].factory is not None
     assert VLM_PROVIDERS["claude"].factory is not None
     assert VLM_PROVIDERS["gemini"].factory is not None
+    assert VLM_PROVIDERS["openai"].factory is not None
+    assert VLM_PROVIDERS["openai"].cloud and VLM_PROVIDERS["openai"].metered
     with pytest.raises(TypeError):
         VLM_PROVIDERS["x"] = VLM_PROVIDERS["local"]  # type: ignore[index]
 
@@ -1459,6 +1468,6 @@ def test_a_stored_verification_provenance_keeps_its_spelling_and_unknown_ids_are
     # it on the read side like every other alias.
     for spelling in ("qwen", "claude-api", "local", "claude", "gemini", "gemini_flash_lite"):
         assert adapter.validate_python(spelling) == spelling
-    for spelling in ("Gemini", "gemini ", "gemini_vlm", "Claude", "claude ", "", 7, None):
+    for invalid in ("Gemini", "gemini ", "gemini_vlm", "Claude", "claude ", "", 7, None):
         with pytest.raises(ValidationError):
-            adapter.validate_python(spelling)
+            adapter.validate_python(invalid)

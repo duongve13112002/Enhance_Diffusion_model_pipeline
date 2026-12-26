@@ -104,6 +104,8 @@ CLOUD_OPT_IN_FILES = frozenset(
         # 135-call window `c11-edit712`; the inventory grants no runtime cloud access.
         "configs/overlays/c11-haiku-laptop-edit.example.yaml",
         "configs/overlays/planner-effort-ab.example.yaml",
+        # Decision 1122. The selector example still needs consent and an approved manifest.
+        "configs/overlays/openai-vlm.example.yaml",
         # AUD-042: the hosted Vast overlays (vast-edit, vast-generation, vast-knowledge-service)
         # left this list; decision 262 keeps cloud credentials off a rented host.
         "configs/r1-c06-three-route-evaluation.example.yaml",
