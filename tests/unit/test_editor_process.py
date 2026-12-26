@@ -982,7 +982,10 @@ def test_timeline_records_a_timeout_or_a_crash_with_the_exit_code(
     assert events == expected or (mode == "crash" and events == [*expected[:2], "exited"])
     assert records[-1]["exit_code"] != "0"
     if mode == "hang_startup":
-        assert int(records[2]["monotonic_ms"]) - int(records[1]["monotonic_ms"]) >= 500
+        # The startup budget starts just before ``spawn_started`` on Linux and after ``spawned``
+        # on Windows. Measuring from ``spawn_started`` keeps the process launch out of the gap
+        # on Linux; the 100 ms below the 0.6 s budget covers the Linux setup ahead of it.
+        assert int(records[2]["monotonic_ms"]) - int(records[0]["monotonic_ms"]) >= 500
 
 
 @pytest.mark.usefixtures("requires_project_venv")

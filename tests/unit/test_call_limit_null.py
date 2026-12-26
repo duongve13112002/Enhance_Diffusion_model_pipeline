@@ -1835,6 +1835,11 @@ _CAPTURE_LEAF = {
     # existing pins (CI 1125 probe); the leaf is pinned per stack by
     # test_the_frozen_reuse_policy_of_every_shipped_stack_is_refuse below.
     "correction": {"references": {"judge_max_calls_per_job", "frozen_reuse_unproven_negation"}},
+    # The generation count qualification build added the required leaf
+    # ``count_verification.generation`` (``null`` in every committed profile): the only leaf that
+    # moved these stacks, pinned per stack by
+    # test_the_generation_count_reader_of_every_shipped_stack_is_off below.
+    "count_verification": {"generation"},
 }
 _GRANTED_ROLES = {
     # T-LMF-TRANSFER-STAMP: historical stack pins exclude only the new required block.
@@ -1872,6 +1877,13 @@ def test_only_retired_a1_fields_moved_the_historical_stack_identity(
     dump = json.dumps(retired_a1_payload(branch), ensure_ascii=False, separators=(",", ":"))
 
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == RESOLVED_STACK_SHA256[name]
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_generation_count_reader_of_every_shipped_stack_is_off(name: str) -> None:
+    count = STACKS[name]().count_verification
+    assert count is not None
+    assert count.generation is None
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))

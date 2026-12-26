@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1095** in 131 files. Classes: protocol-bound 810, artifact-bound 139, safety-bound 146.
+Total caps: **1097** in 132 files. Classes: protocol-bound 812, artifact-bound 139, safety-bound 146.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1114,6 +1114,8 @@ Total caps: **1095** in 131 files. Classes: protocol-bound 810, artifact-bound 1
 | 1093 | `vast_flow_profile.py` | `bind_evidence` | `raw` | `max_bytes=MAX_CAPABILITY_EVIDENCE_BYTES` | - | protocol-bound | keep | R586 |
 | 1094 | `openai_vlm_settings.py` | `Window` | `max_window_calls` | `CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
 | 1095 | `openai_vlm_settings.py` | `Window` | `max_calls_per_job` | `CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
+| 1096 | `generation_count_reader.py` | `Picture` | `true_total` | `COUNT_VALUE_MAX` | `ge=1` | protocol-bound | keep | R3 |
+| 1097 | `generation_count_reader.py` | `PictureSet` | `cases` | `max_length=MAX_COUNT_QUALIFICATION_CASES` | - | protocol-bound | keep | R587 |
 
 ## Reasons
 
@@ -1121,7 +1123,7 @@ Total caps: **1095** in 131 files. Classes: protocol-bound 810, artifact-bound 1
 |---|---|---|---|
 | R1 | protocol-bound | 19 | Bounded observation-plan representation shared by wire construction and decoding. |
 | R2 | protocol-bound | 18 | index or count field of an evidence record fixed by the qualification protocol |
-| R3 | protocol-bound | 23 | count/coordinate grammar of the observation wire schema |
+| R3 | protocol-bound | 24 | count/coordinate grammar of the observation wire schema |
 | R4 | protocol-bound | 18 | seed range of the sampler or provider wire (signed 32/64-bit integer) |
 | R5 | protocol-bound | 1 | TCP/UDP port range of the socket API (16-bit) |
 | R6 | artifact-bound | 45 | SQLite INTEGER storage limit (signed 64-bit): the largest value the ledger column, count parameter or evidence integer can hold; not a deployment ceiling |
@@ -1705,6 +1707,7 @@ Total caps: **1095** in 131 files. Classes: protocol-bound 810, artifact-bound 1
 | R584 | protocol-bound | 1 | The holder receipt and launch protocol require a positive PID of at most nine ASCII digits. |
 | R585 | safety-bound | 1 | A watcher must not accept a launch cap above the configured host VRAM budget. The budget itself remains configurable. |
 | R586 | protocol-bound | 1 | The Qwen HTTP qualification reader uses the same bounded capability report wire format as the producer. |
+| R587 | protocol-bound | 1 | Declared parser limit of one versioned generation count set file; config.py declares MAX_COUNT_QUALIFICATION_CASES as protocol-bound and CountVerifierSet.cases uses the same constant. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

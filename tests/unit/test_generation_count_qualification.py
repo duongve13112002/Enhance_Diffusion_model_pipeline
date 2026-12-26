@@ -35,7 +35,14 @@ from image_correction.visual_verifier import (
     scoped_text,
 )
 from tests.unit.claude_fixtures import ROOT
-from tests.unit.test_named_generation_verifier import raw_profile
+from tests.unit.test_count_observation import _generation_request
+from tests.unit.test_language_fields_carriers import (
+    _without_language_fields,
+    covered_reply,
+)
+from tests.unit.test_language_fields_carriers import candidate as language_candidate
+from tests.unit.test_named_generation_verifier import MANIFEST, raw_profile
+from tests.unit.test_named_generation_verifier import rows as ledger_rows
 
 
 def qualification() -> dict[str, object]:
@@ -477,7 +484,6 @@ async def test_checked_scope(scope: Any) -> None:
         count_ledger,
         real_verifier,
     )
-    from tests.unit.test_count_observation import _generation_request
 
     prompt, ledger = count_ledger(
         "5 horses",
@@ -566,7 +572,6 @@ async def test_scripted_qualification(tmp_path: Path, monkeypatch: pytest.Monkey
     from tests.support.generation_verifier_doubles import claude_reply
     from tests.unit.claude_fixtures import client
     from tests.unit.test_claude_escalation import ScriptedClaude
-    from tests.unit.test_named_generation_verifier import MANIFEST, rows
     from tests.unit.window_share_support import shared
 
     pictures, _, _ = trials()
@@ -624,10 +629,10 @@ async def test_scripted_qualification(tmp_path: Path, monkeypatch: pytest.Monkey
     assert len(fake.calls) == 0
     report = await gen.run_generation(resolved, pictures, concurrency=1, confirm_live=True)
     assert report.summary.passed
-    assert len(rows(ledger)) == len(fake.calls) == 3
+    assert len(ledger_rows(ledger)) == len(fake.calls) == 3
     with pytest.raises(ValueError):
         await gen.run_generation(resolved, pictures, concurrency=1, confirm_live=True)
-    assert len(rows(ledger)) == len(fake.calls) == 3
+    assert len(ledger_rows(ledger)) == len(fake.calls) == 3
 
 
 _MISSING = "missing"
@@ -940,18 +945,12 @@ def test_merged_planning_refuses_a_scope_it_did_not_request(scope: str, fields: 
 
 @pytest.mark.parametrize("bound", [None, 64])
 def test_the_candidate_check_refuses_a_scope_it_did_not_request(bound: int | None) -> None:
-    from tests.unit.test_language_fields_carriers import (
-        _without_language_fields,
-        candidate,
-        covered_reply,
-    )
-
     content = covered_reply() if bound else _without_language_fields(covered_reply())
-    ledger, reason = candidate(content, bound)
+    ledger, reason = language_candidate(content, bound)
     assert reason == "" and ledger is not None
     body = json.loads(content)
     body["requirements"][0]["count_scope"] = "whole_scene"
-    ledger, reason = candidate(json.dumps(body), bound)
+    ledger, reason = language_candidate(json.dumps(body), bound)
     assert ledger is None and reason == "candidate_verification_invalid_json"
 
 
