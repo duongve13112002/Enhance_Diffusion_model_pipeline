@@ -150,11 +150,7 @@ def prepare_auto_reference_support(
         selected_reference_ids=None
         if reference_pass is None
         else frozenset(reference_pass.reference_ids),
-        canvas_blob_id=(
-            None
-            if support.edit_reference_plan is None
-            else support.edit_reference_plan.canvas_sha256
-        ),
+        edit_plan=support.edit_reference_plan,
         reserved_slots=len(support.user_references or ()),
         transfer_reader_policy=configured_store_transfer_policy(resolved, index=False),
     )

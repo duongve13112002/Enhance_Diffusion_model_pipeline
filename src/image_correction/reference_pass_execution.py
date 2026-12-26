@@ -13,7 +13,7 @@ from image_correction.auto_reference_execution import (
     finalize_auto_reference_result,
     prepare_auto_reference_support,
 )
-from image_correction.auto_references import PreparedAutoReferences, editor_entries
+from image_correction.auto_references import PreparedAutoReferences, planned_editor_entries
 from image_correction.call_limits import fits_within
 from image_correction.candidate_text import Box, ReviewedTextScope
 from image_correction.config import ResolvedRuntimeSettings
@@ -184,10 +184,11 @@ def _run_reference_passes(
         for outcome in material.evidence.keywords:
             if outcome.decision != "reference_edit":
                 continue
-            entries = editor_entries(
+            entries = planned_editor_entries(
                 material.bundle,
                 outcome.requirement_id,
                 kept=material.evidence.catalogue_kept(outcome.requirement_id),
+                edit_plan=support.edit_reference_plan,
             )
             assets = tuple(entry.binding.reference_asset_id for entry, _ in entries)
             for edit_id in outcome.edit_ids:

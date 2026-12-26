@@ -88,6 +88,7 @@ from image_correction.knowledge_auto_bundles import (
 )
 from image_correction.licence_provenance import LicenceEntry, licence_entry
 from image_correction.qwen_client import InlineImageAttachment, QwenClientError
+from image_correction.reference_dispatch import EditReferencePlan
 from image_correction.reference_prompt_compiler import plan_reference_subject
 from image_correction.references import (
     BindingDecision,
@@ -246,11 +247,41 @@ def editor_entries(
     )
 
 
+def _in_edit_plan(entry: AutoBundleEntry, edit_plan: EditReferencePlan) -> bool:
+    return any(
+        row.automatic
+        and row.reference_id == entry.binding.reference_asset_id
+        and row.original_sha256 == entry.blob.blob_id
+        for row in edit_plan.references
+    )
+
+
+def planned_editor_entries(
+    bundle: AutoReferenceBundle,
+    requirement_id: str,
+    *,
+    kept: frozenset[str] | None,
+    edit_plan: EditReferencePlan | None,
+) -> tuple[tuple[AutoBundleEntry, AutoProjectionEntry], ...]:
+    """Project the verified bundle onto the edit roster before budgeting a route or pass."""
+    entries = editor_entries(bundle, requirement_id, kept=kept)
+    if not entries:
+        raise AutoReferenceIntegrityError("a reference edit lost its editor entries")
+    if edit_plan is None:
+        return entries
+    return tuple(
+        pair
+        for pair in entries
+        if pair[0].blob.blob_id != edit_plan.canvas_sha256 and _in_edit_plan(pair[0], edit_plan)
+    )
+
+
 def positive_verifier_entry(
     bundle: AutoReferenceBundle,
     requirement_id: str,
     *,
     kept: frozenset[str] | None = None,
+    edit_plan: EditReferencePlan | None = None,
 ) -> tuple[AutoBundleEntry, AutoProjectionEntry] | None:
     """The best-ranked verifier-projection entry that shows the wanted identity."""
 
@@ -262,6 +293,12 @@ def positive_verifier_entry(
         and item.binding_strength in _POSITIVE_STRENGTHS
     }
     for entry in _keyword_entries(bundle, requirement_id):
+        if (
+            edit_plan is not None
+            and entry.blob.blob_id != edit_plan.canvas_sha256
+            and not _in_edit_plan(entry, edit_plan)
+        ):
+            continue
         if (
             entry.record_id in projected
             and (kept is None or entry.record_id in kept)
@@ -501,7 +538,7 @@ def allocate_references(
     horizon: datetime,
     selected_edit_ids: frozenset[str] | None = None,
     selected_reference_ids: frozenset[str] | None = None,
-    canvas_blob_id: str | None = None,
+    edit_plan: EditReferencePlan | None = None,
     reserved_slots: int = 0,
     transfer_reader_policy: StoreReaderPolicy | None = None,
 ) -> PreparedAutoReferences:
@@ -546,21 +583,22 @@ def allocate_references(
     for outcome in edited:
         assert bundle is not None
         kept = material.evidence.catalogue_kept(outcome.requirement_id)
-        entries = editor_entries(bundle, outcome.requirement_id, kept=kept)
-        canvas_only = False
-        if canvas_blob_id is not None and entries:
-            entries = tuple(pair for pair in entries if pair[0].blob.blob_id != canvas_blob_id)
-            canvas_only = not entries
-        if selected_reference_ids is not None:
+        entries = planned_editor_entries(
+            bundle, outcome.requirement_id, kept=kept, edit_plan=edit_plan
+        )
+        # A planned exclusion is distinct from losing an eligible entry in pass selection.
+        if selected_reference_ids is not None and entries:
             entries = tuple(
                 (entry, projection)
                 for entry, projection in entries
                 if entry.binding.reference_asset_id in selected_reference_ids
             )
-        if not entries and not canvas_only:
-            raise AutoReferenceIntegrityError("a reference edit lost its editor entries")
+            if not entries:
+                raise AutoReferenceIntegrityError("a reference edit lost its editor entries")
         entries_by_keyword[outcome.keyword_id] = entries
-        target = positive_verifier_entry(bundle, outcome.requirement_id, kept=kept)
+        target = positive_verifier_entry(
+            bundle, outcome.requirement_id, kept=kept, edit_plan=edit_plan
+        )
         if target is not None:
             entry, projection = target
             identity_targets.append(

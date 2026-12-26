@@ -82,6 +82,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Final, Literal, NoReturn, Protocol, TypeVar, cast
 
+from image_correction import generation_reference_send
 from image_correction.audit_plan import RequirementStatus
 from image_correction.auto_reference_access import is_release_refusal
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
@@ -214,6 +215,8 @@ from image_correction.generation_reference_verification import (
 )
 from image_correction.generation_references import (
     DROP_CODES_KEY,
+    FROZEN_MEMBER_UNVERIFIED,
+    REFERENCE_VERIFICATION_UNAVAILABLE,
     GenerationReferenceBundle,
     GenerationReferenceRecord,
     GenerationRefillCandidate,
@@ -2436,6 +2439,30 @@ class _Stored:
     data: bytes
 
 
+def _trim_edit_reference_tail(
+    plan: ReferenceSendPlan, records: tuple[GenerationReferenceRecord, ...], count: int
+) -> ReferenceSendPlan:
+    """Keep the admitted prefix and bind the envelope losses to the edit job record."""
+    # The size planner renumbers its survivors. Evidence always names the original roster.
+    excluded = {item.blob_id for item in plan.records[count:]}
+    dropped = list(plan.dropped)
+    dropped.extend(
+        generation_reference_send._dropped(item, "edit_reference_envelope_exceeded")
+        for item in records
+        if item.blob_id in excluded
+    )
+    dropped.sort(key=lambda row: row["source_roster_index"])
+    body = {key: value for key, value in plan.document.items() if key != "sha256"}
+    body.update(sent=list(plan.sent[:count]), dropped=dropped)
+    return ReferenceSendPlan(
+        records=plan.records[:count],
+        payloads=plan.payloads[:count],
+        sent=plan.sent[:count],
+        dropped=tuple(dropped),
+        document={**body, "sha256": generation_reference_send._digest(body)},
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _EditFlow:
     """The edit source that replaces the generation of a job (``kind`` is the record's
@@ -2482,6 +2509,7 @@ class _Run:
     # Decision 567: the rewritten prompt text, memory only; never copied into ``record``.
     prompt_texts: PromptTexts | None = field(default=None, repr=False)
     edit_reference_plan: EditReferencePlan | None = None
+    edit_bundle_withheld: str | None = None
     text_plan: FrozenTextPlan | None = None
     count_receipt: CountReaderReceipt | None = None
     # Decision 929: the n the job generates with once its trusted ledger is known (None until
@@ -4832,10 +4860,17 @@ class GenerationPipelineService:
             else "automatic"
             for item in sent_records
         )
-        # Batch E1b: the edit flow sends nothing to a generator, but its acceptance judges the
-        # same retrieved references as generation acceptance does, so an IDENTITY requirement is
-        # not capped only because this flow skipped the send plan.
+        # Edit acceptance judges admitted originals. Reopening a discarded store image here
+        # would undo the receiver's decode refusal, including on resume.
         accepted_records = kb_references if edit_source is not None else sent_records
+        if edit_source is not None and run.edit_reference_plan is not None:
+            roster = run.edit_reference_plan
+            admitted = {row.reference_id for row in roster.references if row.automatic}
+            accepted_records = tuple(
+                item
+                for item in kb_references
+                if item.reference_asset_id in admitted or item.blob_id == roster.canvas_sha256
+            )
         # P4 (decision 355), on every path (retrieval off, fresh or resumed): an in-scope
         # IDENTITY with no reference to judge against never passes on the checker's memory alone.
         identity_finding = check_unreferenced_identity_finding(
@@ -5487,9 +5522,23 @@ class GenerationPipelineService:
                 raise StageFailureError("edit_reference_envelope_exceeded")
             retrieved = ()
         active = {item.id for item in ledger.requirements} - ledger.negative_carrier_ids()
-        required = {item.blob_id for item in user_records} | {
-            item.blob_id for item in retrieved if active.intersection(item.requirement_ids)
-        }
+        # Correction cannot reuse even the kept members of a partially verified reply.
+        if (
+            user_records
+            and bundle is not None
+            and bundle.service_bundle_sha256 is not None
+            and (
+                bundle.reference_verification is not None
+                or self._settings.retrieval.reference_verification.mode != "off"
+            )
+        ):
+            service, _ = await self._db(self._store.read_artifact, run.job_id, "service_bundle", 0)
+            withheld = self._frozen_withheld(bundle, service)
+            if withheld in (FROZEN_MEMBER_UNVERIFIED, REFERENCE_VERIFICATION_UNAVAILABLE):
+                run.edit_bundle_withheld = withheld
+                if retrieved:
+                    run.caps.add(CAP_REFERENCE_SEND_DROPPED)
+                retrieved = ()
         canvas_digest = source.canvas_sha256
         by_digest: dict[str, GenerationReferenceRecord] = {}
         for item in (*user_records, *retrieved):
@@ -5506,7 +5555,7 @@ class GenerationPipelineService:
         references: tuple[PlannedEditReference, ...] = ()
         if by_digest:
             plan = await self._plan_edit_reference_transport(
-                run, tuple(by_digest.values()), images, required
+                run, tuple(by_digest.values()), images, active
             )
             references = tuple(
                 PlannedEditReference(
@@ -5523,12 +5572,18 @@ class GenerationPipelineService:
                 )
                 for record, row in zip(plan.records, plan.sent, strict=True)
             )
-            run.record["edit_reference_send"] = {"route_id": envelope.route_id, **plan.document}
+            if retrieved and user_records and not any(row.automatic for row in references):
+                # Never let the frozen allocator put a discarded sample back on a user-only edit.
+                run.edit_bundle_withheld = CAP_REFERENCE_SEND_DROPPED
         try:
             binding = EditReferencePlan(
                 source_sha256=source.sha256,
                 ledger_sha256=ledger.sha256,
-                bundle_sha256=None if bundle is None else bundle.service_bundle_sha256,
+                bundle_sha256=(
+                    None
+                    if bundle is None or run.edit_bundle_withheld
+                    else bundle.service_bundle_sha256
+                ),
                 canvas_sha256=canvas_digest,
                 route_id=envelope.route_id,
                 references=references,
@@ -5545,9 +5600,9 @@ class GenerationPipelineService:
         run: _Run,
         records: tuple[GenerationReferenceRecord, ...],
         images: Mapping[str, bytes],
-        required: set[str],
+        active: set[str],
     ) -> ReferenceSendPlan:
-        """The common capacity, geometry and rights check for required edit references."""
+        """Fit store samples around mandatory user references and check transport rights."""
         envelope = self._edit_source_envelope
         assert envelope is not None
         settings = envelope.reference_settings
@@ -5572,26 +5627,47 @@ class GenerationPipelineService:
             raise StageFailureError(REFERENCE_TOO_LARGE_FOR_HARDWARE) from None
         except ReferenceSendBindingError:
             raise StageFailureError("reference_send_binding_mismatch") from None
-        if required.intersection(row["original_sha256"] for row in plan.dropped):
-            raise StageFailureError("edit_mandatory_reference_unusable")
-        if plan.dropped:
-            raise StageFailureError("edit_reference_plan_incomplete")
-        if sum(row["sent_width"] * row["sent_height"] for row in plan.sent) > (
-            envelope.max_total_reference_pixels
-        ):
-            raise StageFailureError("edit_reference_envelope_exceeded")
+        users = {item.blob_id for item in records if is_user_reference(item)}
+        # Only automatic rows after a complete user prefix may yield to the envelope.
+        pixels = 0
+        byte_count = 0
         if run.submission.input_image is not None:
-            if envelope.editor_max_input_image_bytes is not None and any(
-                len(data) > envelope.editor_max_input_image_bytes for data in plan.payloads
-            ):
-                raise StageFailureError("edit_reference_envelope_exceeded")
-            source = run.planning_source
-            assert source is not None
-            if envelope.editor_max_total_input_bytes is not None and (
-                len(source.data) + sum(len(data) for data in plan.payloads)
-                > envelope.editor_max_total_input_bytes
-            ):
-                raise StageFailureError("edit_reference_envelope_exceeded")
+            assert run.planning_source is not None
+            byte_count = len(run.planning_source.data)
+        over_capacity = False
+        for index, (row, data) in enumerate(zip(plan.sent, plan.payloads, strict=True)):
+            pixels += row["sent_width"] * row["sent_height"]
+            byte_count += len(data)
+            over_bytes = run.submission.input_image is not None and (
+                (
+                    envelope.editor_max_input_image_bytes is not None
+                    and len(data) > envelope.editor_max_input_image_bytes
+                )
+                or (
+                    envelope.editor_max_total_input_bytes is not None
+                    and byte_count > envelope.editor_max_total_input_bytes
+                )
+            )
+            if pixels > envelope.max_total_reference_pixels or over_bytes:
+                if users and users.issubset(item.blob_id for item in plan.records[:index]):
+                    plan = _trim_edit_reference_tail(plan, records, index)
+                else:
+                    over_capacity = True
+                break
+        run.record["edit_reference_send"] = {"route_id": envelope.route_id, **plan.document}
+        if plan.dropped:
+            run.caps.add(CAP_REFERENCE_SEND_DROPPED)
+            sent = {item.blob_id for item in plan.records}
+            if not users.issubset(sent):
+                raise StageFailureError("edit_mandatory_reference_unusable")
+            if not users:
+                # Without user samples, preserve the last attachment of each active requirement.
+                needed = {key for item in records for key in item.requirement_ids if key in active}
+                covered = {key for item in plan.records for key in item.requirement_ids}
+                if not needed.issubset(covered):
+                    raise StageFailureError("edit_mandatory_reference_unusable")
+        if over_capacity:
+            raise StageFailureError("edit_reference_envelope_exceeded")
         if run.submission.allow_cloud and plan.downscaled:
             raise StageFailureError("edit_reference_derivative_rights_unproven")
         return plan
@@ -7787,6 +7863,19 @@ class GenerationPipelineService:
             if config.correct_when == "not_passed" and not repair_facts and not planless
             else None
         )
+        # These protocol caps limit the verdict. The user's samples still need an editor call.
+        if (
+            limits
+            and run.edit_reference_plan is not None
+            and run.submission.user_references
+            and set(limits)
+            <= {
+                CAP_REFERENCE_SEND_DROPPED,
+                REFERENCE_VERIFICATION_UNAVAILABLE,
+                "editor_reference_limit",
+            }
+        ):
+            limits = None
         if limits is not None:
             return {
                 "status": "skipped",
@@ -7839,9 +7928,11 @@ class GenerationPipelineService:
                     self._store.read_artifact, run.job_id, "service_bundle", 0
                 )
                 withheld = self._frozen_withheld(bundle, stored_service)
+                if withheld is None and run.edit_bundle_withheld == CAP_REFERENCE_SEND_DROPPED:
+                    withheld = run.edit_bundle_withheld
                 if withheld is None:
                     service_bytes = stored_service
-                elif run.edit_reference_plan is not None:
+                elif run.edit_reference_plan is not None and withheld != run.edit_bundle_withheld:
                     return {
                         "status": "refused",
                         "reason": "edit_reference_plan_incomplete",
