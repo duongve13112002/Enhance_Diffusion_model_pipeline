@@ -131,6 +131,124 @@ def test_idle_project_prints_nothing(world: Path) -> None:
     assert (state(world) / pi.STATE_FILE).is_file()
 
 
+def test_free_slots_reminder_and_reset(world: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    table = state(world) / "next-tasks.md"
+    table.write_text("| Task | Done |\n|---|---|\n| A | |\n| B | yes |\n", encoding="utf-8")
+    workers: list[str] = []
+    monkeypatch.setattr(pi, "busy_cli_workers", lambda _state: workers)
+    cfg = pi.load_config()
+    assert not any(
+        "free worker" in line for line in pi.check(cfg, world, state(world), NOW, procs())
+    )
+    assert not any(
+        "free worker" in line for line in pi.check(cfg, world, state(world), NOW + 899, procs())
+    )
+    lines = pi.check(cfg, world, state(world), NOW + 900, procs())
+    assert any("4 free worker slot(s), 1 open task row(s)" in line for line in lines)
+    assert any(
+        "really needed, independent of running work and touches other files" in line
+        for line in lines
+    )
+    workers.extend(["a", "b", "c", "d"])
+    assert not any(
+        "free worker" in line for line in pi.check(cfg, world, state(world), NOW + 901, procs())
+    )
+    workers.clear()
+    assert not any(
+        "free worker" in line for line in pi.check(cfg, world, state(world), NOW + 902, procs())
+    )
+
+
+def test_free_slots_interactive_registry(
+    world: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Identity:
+        GONE = "gone"
+
+        @staticmethod
+        def as_pid(value: Any) -> Any:
+            return value
+
+        @staticmethod
+        def as_time(value: Any) -> Any:
+            return value
+
+        @staticmethod
+        def process_state(pid: int, created: Any) -> str:
+            return "gone" if pid == 9 else "unknown"
+
+    monkeypatch.setattr(pi, "load_cli_worker", lambda: Identity)
+    monkeypatch.setattr(pi, "busy_cli_workers", lambda _state: ["print"])
+    cfg = pi.load_config(config(tmp_path, interactive_registry_file="alternate.json"))
+    registry = state(world) / "alternate.json"
+    table = state(world) / cfg["task_table_file"]
+    table.write_text("| Task | Done |\n|---|---|\n| A | |\n", encoding="utf-8")
+    entries = {str(i): {"state": "running", "console_pid": i} for i in range(3)}
+    registry.write_text(json.dumps(entries), encoding="utf-8")
+    assert not any(
+        "free worker" in line for line in pi.check(cfg, world, state(world), NOW, procs())
+    )
+    entries.pop("0")
+    entries["gone"] = {"state": "running", "console_pid": 9}
+    entries["idle"] = {"state": "idle", "console_pid": 1}
+    registry.write_text(json.dumps(entries), encoding="utf-8")
+    pi.check(cfg, world, state(world), NOW + 1, procs())
+    lines = pi.check(cfg, world, state(world), NOW + 901, procs())
+    assert any("1 free worker slot(s), 1 open task row(s)" in line for line in lines)
+    registry.write_text("invalid", encoding="utf-8")
+    assert pi.busy_interactive_workers(state(world), "alternate.json") == 0
+    registry.unlink()
+    assert pi.busy_interactive_workers(state(world), "alternate.json") == 0
+
+
+def test_free_slots_run_preserves_timer(world: Path) -> None:
+    table = state(world) / "next-tasks.md"
+    table.write_text("| Task | Done |\n|---|---|\n| A | |\n", encoding="utf-8")
+    assert "free worker" not in go(world, now=NOW)
+    assert "free worker" not in go(world, now=NOW + 600)
+    assert "4 free worker slot(s)" in go(world, now=NOW + 1200)
+
+
+def test_free_slots_table_requires_header_separator(tmp_path: Path) -> None:
+    table = tmp_path / "tasks.md"
+    table.write_text("| Item | State |\n|---|---|\n| A | done |\n| B | |\n", encoding="utf-8")
+    assert pi.open_task_rows(table) == 0
+
+
+def test_free_slots_override_and_missing_or_closed_table(world: Path, tmp_path: Path) -> None:
+    cfg = pi.load_config(
+        config(tmp_path, worker_cap=7, free_slot_minutes=2, task_table_file="other.md")
+    )
+    table = state(world) / "other.md"
+    pi.check(cfg, world, state(world), NOW, procs())
+    assert not any(
+        "free worker" in line for line in pi.check(cfg, world, state(world), NOW + 120, procs())
+    )
+    table.write_text("| Task | Done |\n|---|---|\n| A | yes |\n", encoding="utf-8")
+    assert not any(
+        "free worker" in line for line in pi.check(cfg, world, state(world), NOW + 120, procs())
+    )
+    table.write_text("| Task | Done |\n|---|---|\n| A | |\n", encoding="utf-8")
+    assert any(
+        "7 free worker slot(s), 1 open task row(s)" in line
+        for line in pi.check(cfg, world, state(world), NOW + 120, procs())
+    )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("worker_cap", 0),
+        ("free_slot_minutes", True),
+        ("task_table_file", "../tasks.md"),
+        ("interactive_registry_file", "../registry.json"),
+    ],
+)
+def test_free_slots_invalid_config_is_refused(tmp_path: Path, field: str, value: Any) -> None:
+    with pytest.raises(pi.ConfigError, match=field):
+        pi.load_config(config(tmp_path, **{field: value}))
+
+
 # -- rule (a): supervisor ----------------------------------------------------------------------------------------
 
 

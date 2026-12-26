@@ -28,7 +28,7 @@
   "codex": {
     "sandbox": "danger-full-access",
     "approval": "never",
-    "allowed_models": ["gpt-6-luna"],
+    "allowed_models": ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"],
     "chat": "queue",
     "idle_close_minutes": 30
   },
