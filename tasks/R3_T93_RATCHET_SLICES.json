@@ -3150,7 +3150,17 @@
     ["test-only","User sentences that must reach the editor byte for byte in any language."],
     ["test-only","Verbatim prompt of the recorded lr779 edit-vn-04-r12 run, kept as the regression input; test fixture data, never read by runtime code."],
     ["test-only","Wire field names of a concept-pool-v1 answer before catalogue_state, for the old-peer tests."],
+<<<<<<< ours
     ["test-only","Workflow test fixture or generated test data used exclusively by the test module."]
+=======
+    ["test-only","Workflow test fixture or generated test data used exclusively by the test module."],
+    ["protocol-bound","Python TypeVar name for the typed selector validation callback."],
+    ["protocol-bound","Canonical provider identity used by the backend registry and attribution."],
+    ["test-only","Alternative profile values for required field and refusal tests."],
+    ["protocol-bound","Closed stage role names of the OpenAI provider contract, matched exactly; not a language table."],
+    ["protocol-bound","Closed job mode names of the OpenAI provider contract, matched exactly; not a language table."],
+    ["protocol-bound","Job modes and image counts the OpenAI provider contract admits per closed role name; not a language table."]
+>>>>>>> theirs
   ],
   "slices": [
     {"id": "4B-existing-01", "cluster": "C13", "rows": [
@@ -3833,6 +3843,7 @@
       ["image_correction/method_comparison.py::ComparisonSpec::target_percentile::100",1,349,null,"78132f45075f9f64075b3f98ed12fdc9d0959344a370119cb140b6b0004dbf15","unchanged",1240],
       ["image_correction/mistral_multimodal_embedding_artifacts.py::VerifiedMistralSnapshot.read::-::max_bytes=entry.size_bytes",1,103,null,"0d47a5ab4b987e12a4773f74ecaceee129e8b7f27a11e08368167b4f5a0dad4e","unchanged",63],
       ["image_correction/mistral_multimodal_embedding_artifacts.py::_SnapshotManifest::archives::max_length=0",1,47,null,"e2ca47f6f9c49748726296ae2c4599af36244383457011a486af47d8c9e01ab3","unchanged",65],
+<<<<<<< ours
       ["image_correction/mistral_multimodal_embedding_artifacts.py::open_mistral_snapshot::encoded::max_bytes=_MAX_MANIFEST_BYTES",1,126,null,"2b0b06c33847cce2e7e5b933cf9f31242a82d82e28f57053b125d56c718dbdc7","unchanged",1270],
       ["image_correction/named_edit_manifest.py::NamedEditManifest::jobs::max_length=MAX_ENTRIES",1,130,null,"0c31a1d5f30baa4f7438d03573ed3d3ba0afc0de925f4bb8d3a089b377534b7f","unchanged",1396],
       ["image_correction/named_edit_manifest.py::NamedEditSettings::approvals::max_length=MAX_ENTRIES",1,84,null,"01b7db75fb9a0983a7660b62a4f9db3b69c7bd7f94ba001b072f50f6fbbd0768","unchanged",1396],
@@ -3866,6 +3877,43 @@
       ["image_correction/prompts.py::PromptParseLimits::max_nesting::256",1,163,null,"f4171b7f991f8fee001ed3b48ccadb0452fd2110f6ce550d58e001797be3a7e5","unchanged",1416],
       ["image_correction/prompts.py::SourceLocator::locator::max_length=2048",1,74,null,"c8e9d2386dfa1c6dfcc7497782d224243d9dcb45fea0247c1b8fdcc56f4ee2f6","unchanged",1416],
       ["image_correction/prompts.py::XmlNode::tag::max_length=1024",1,102,null,"5280a7c9031e32cce69355cf7b0ba097a70e049d4f0bffbe376fb4c09a5b4d5a","unchanged",1416]
+=======
+      ["image_correction/mistral_multimodal_embedding_artifacts.py::open_mistral_snapshot::encoded::max_bytes=_MAX_MANIFEST_BYTES",1,126,null,"2b0b06c33847cce2e7e5b933cf9f31242a82d82e28f57053b125d56c718dbdc7","unchanged",1268],
+      ["image_correction/named_edit_manifest.py::NamedEditManifest::jobs::max_length=MAX_ENTRIES",1,130,null,"0c31a1d5f30baa4f7438d03573ed3d3ba0afc0de925f4bb8d3a089b377534b7f","unchanged",1394],
+      ["image_correction/named_edit_manifest.py::NamedEditSettings::approvals::max_length=MAX_ENTRIES",1,84,null,"01b7db75fb9a0983a7660b62a4f9db3b69c7bd7f94ba001b072f50f6fbbd0768","unchanged",1394],
+      ["image_correction/observation_audit.py::<module>::_Coordinate::PLACEMENT_COORDINATE_SCALE",1,4989,null,"496dfb379393d42540f3024f62e1e33f69e319dc85c0ab10aaf69acebdcd9973","unchanged",1223],
+      ["image_correction/observation_audit.py::<module>::_WireBox::max_length=4",1,4990,null,"acb54b2580ad9b312c379ababeb1212b9e3478dafa8a91789117d83a9cea72f8","unchanged",983],
+      ["image_correction/observation_audit.py::_reply_model::-::max_length=COUNT_VALUE_MAX",1,5060,null,"1c93ef33d4f3e45bcd7d41d918b99e28ba98d3f680061de7609a997f8b1a3721","unchanged",968],
+      ["image_correction/observation_audit.py::_reply_model::-::max_length=MAX_SCENE_OBJECTS",1,5053,null,"7d79152b7a4f735d2011014908f5ad73e0904abb7f9e7795accf612a1ab9c3ea","unchanged",969],
+      ["image_correction/observation_audit.py::_reply_model::fields::COUNT_VALUE_MAX",1,5005,null,"25fe58e866e0bceadc4100920b0a6983dc6c30038fec0f881169e9f8f3b938bb","unchanged",1223],
+      ["image_correction/observation_audit.py::_reply_model::fields::COUNT_VALUE_MAX#2",1,5014,null,"7cc61f5bafcbf35f1c9f8d5f3784d8d88d6e881d4c9fa65ed035a2304001c4bf","unchanged",1223],
+      ["image_correction/observation_audit.py::_reply_model::fields::max_length=COUNT_VALUE_MAX",1,5011,null,"7112b2b342f639dd51e42d904d532f74fe77f7168c158ff462212890c379c846","unchanged",968],
+      ["image_correction/observation_audit.py::_reply_model::fields::max_length=MAX_COUNT_SPAN_CHARACTERS",1,5007,null,"dc71d2fb97efc26fdf7c8ea51e1fbdfb3955aa825dd9849e9312a1e5b4e8bb09","unchanged",140],
+      ["image_correction/observation_audit.py::_reply_model::item_model::max_length=MAX_KEEP_BOXES",1,5037,null,"bb95df1ef0aab02ca00b6357c2739d1640462ea9347636302125c69106b585c4","unchanged",969],
+      ["image_correction/ocr_contracts.py::OcrRequest::model::max_length=256",1,83,null,"9b9655ca4a028bca9f22c659f68295f6618d60e117e7a6c128fb2add0968cfa3","unchanged",1188],
+      ["image_correction/openai_vlm_settings.py::Window::max_calls_per_job::CALL_LIMIT_STORAGE_BOUND",1,260,null,"ebf23277514a609ed37a2b838695235222fb7330dcfab2226a1fee5e572cdd98","unchanged",57],
+      ["image_correction/openai_vlm_settings.py::Window::max_window_calls::CALL_LIMIT_STORAGE_BOUND",1,258,null,"ebf23277514a609ed37a2b838695235222fb7330dcfab2226a1fee5e572cdd98","unchanged",57],
+      ["image_correction/planner_attribution.py::EditProviderFailure::status::599",1,69,null,"aa1ab09179e09d76cf08b629a09ccbfee831e1680ab744181719ff25af3eeb02","unchanged",1003],
+      ["image_correction/preservation_calibration.py::<module>::Identifier::max_length=128",1,57,null,"b592f0fd1cf4fc47860fb4a1ee6feb4816797e440c850bb6ce47e678edde0a87","unchanged",897],
+      ["image_correction/preservation_calibration.py::<module>::UnitFloat::1.0",1,59,null,"cf87a2914a3c0ad7bcb04b32e85b933235b1a57ad4526bb5d8af4edf840915b5","unchanged",1239],
+      ["image_correction/preservation_calibration.py::PreservationCalibrationManifest::rows::max_length=MAX_MANIFEST_ROWS",1,120,null,"232885115bcd4429346a2816cb85e71fecc790c320f119fdb404e2c68924f08f","unchanged",1365],
+      ["image_correction/preservation_label_kit.py::<module>::Identifier::max_length=128",1,90,null,"f17696eefc1a73598edca88f59313bcb17d84d0d25753db9c2ad1144be30cda7","unchanged",898],
+      ["image_correction/preservation_label_kit.py::<module>::ProjectRelativePath::max_length=512",1,92,null,"ca6571e3ad2f98b06f029952be4482c5b77894e8ab21bb29cf965344ac62600c","unchanged",1400],
+      ["image_correction/preservation_label_kit.py::LabelRoundConfig::selection_seed::2 ** 63 - 1",1,133,null,"065d1e821c8fb55fb46b128aafeec020308457a268a6b7209cd244b0e411a50f","unchanged",1250],
+      ["image_correction/preservation_metric.py::<module>::UnitRatio::1.0",1,66,null,"4ed080a4ba33ed3932da85fb58dc10b7b7b55ef78205321a650fb6073eff7009","unchanged",1239],
+      ["image_correction/preservation_metric.py::PreservationMeasurement::flagged_tile_origins::max_length=MAX_REPORTED_FLAGGED_TILES",1,179,null,"56a8948b3367f0dea1b2a3c8a45d30c3e31253121bacc551a8dd63cced3354c7","unchanged",899],
+      ["image_correction/preservation_metric.py::PreservationMetricParameters::max_colour_gain_deviation::1.0",1,111,null,"743ec3b801c75a1aa1b659c84ed3fe028c94477cb7b10197c50392140a9d1e6e","unchanged",1239],
+      ["image_correction/preservation_metric.py::PreservationMetricParameters::max_colour_offset::255.0",1,112,null,"f7ab59f24a48a8e25bc5c2d93076c0e2dcda9d33ee13d5206d3f885b24dde543","unchanged",1239],
+      ["image_correction/preservation_metric.py::PreservationMetricParameters::min_measured_exterior_fraction::1.0",1,119,null,"784dba909c564343db5ff6ba724af86d83030a07276fd80ec0923ca5d0525a6c","unchanged",1239],
+      ["image_correction/preservation_metric.py::PreservationMetricParameters::min_tile_exterior_fraction::1.0",1,116,null,"784dba909c564343db5ff6ba724af86d83030a07276fd80ec0923ca5d0525a6c","unchanged",1239],
+      ["image_correction/preservation_metric.py::PreservationMetricParameters::registration_min_overlap_fraction::1.0",1,106,null,"784dba909c564343db5ff6ba724af86d83030a07276fd80ec0923ca5d0525a6c","unchanged",1239],
+      ["image_correction/prompts.py::PromptDiagnostic::message::max_length=256",1,66,null,"4726df3581edfb6b5c71b809318bd3493d839bc2f3a3ce77e5a3b274af3832bb","unchanged",900],
+      ["image_correction/prompts.py::PromptEnvelope::content_type::max_length=256",1,124,null,"4726df3581edfb6b5c71b809318bd3493d839bc2f3a3ce77e5a3b274af3832bb","unchanged",1190],
+      ["image_correction/prompts.py::PromptEnvelope::raw_content::max_length=65536",1,125,null,"1e077e59fb523b627fd6e90f7d0bc90aead0e086e2fe466d471c926d5866866d","unchanged",1414],
+      ["image_correction/prompts.py::PromptParseLimits::max_nesting::256",1,163,null,"f4171b7f991f8fee001ed3b48ccadb0452fd2110f6ce550d58e001797be3a7e5","unchanged",1414],
+      ["image_correction/prompts.py::SourceLocator::locator::max_length=2048",1,74,null,"c8e9d2386dfa1c6dfcc7497782d224243d9dcb45fea0247c1b8fdcc56f4ee2f6","unchanged",1414],
+      ["image_correction/prompts.py::XmlNode::tag::max_length=1024",1,102,null,"5280a7c9031e32cce69355cf7b0ba097a70e049d4f0bffbe376fb4c09a5b4d5a","unchanged",1414]
+>>>>>>> theirs
     ]},
     {"id": "4B-existing-08", "cluster": "C13", "rows": [
       ["image_correction/qwen21_component_mapping.py::prove_qwen21_closure::markers::max_bytes=_MAX_MARKER_BYTES",1,366,null,"d5c2070cbea1efd84ba5f00fac31328d800e73884af4cdd8839a53d72318e2ce","unchanged",902],
@@ -6302,6 +6350,7 @@
       ["src/image_correction/vlm_prompts.py::GENERATION_ENHANCER_PROMPT_IDS",1,21,1,"a00f06df449d94017e011be31a5f21db9682416eae4d979cef5c038f542b8576","unchanged",1195],
       ["src/image_correction/vlm_prompts.py::VlmPromptRenderer._APPROVED_FILES",1,171,1,"1c823c1d4a2e70ca5870292178ae3bb07ab9d774b81582ba337d1df768dad31d","unchanged",40],
       ["src/image_correction/vlm_prompts.py::_IMAGE_LABEL_PATTERN",1,50,1,"16cc3125d74fd845b5deff08ca06d47d8f5001ac02fea393df8206b7b8c6323d","unchanged",55],
+<<<<<<< ours
       ["src/image_correction/vlm_provider_ids.py::LEGACY_PROVIDER_ALIASES",1,43,1,"1056c5afa49ad996b1d4b0efc787b00ca5b2a9eeaf3d8756526e952802afd885","unchanged",1195],
       ["src/image_correction/vlm_provider_ids.py::PROVIDER_CLAUDE",1,32,1,"00ebba0b1b43bff7ed7cf51a991417cfb34632219a5184b51494286ce25c522e","unchanged",1096],
       ["src/image_correction/vlm_provider_ids.py::PROVIDER_GEMINI",1,33,1,"dee58cec271bca20e57a961664617e1a889e362d5e310ba80c6b470d31df3b94","unchanged",1097],
@@ -6313,6 +6362,18 @@
       ["src/image_correction/vlm_providers.py::_REPLY_CODE_OF_CLIENT_CODE",1,85,1,"d0ff79ecbd42fb1a3602b838133227a8ed019ec05ec222ccce6f4925986059cb","unchanged",1195],
       ["src/image_correction/vlm_providers.py::__all__",1,784,11,"9c39571ba76c9242576a6ea1ec0c5590ec65703c932a26ee8cae1664a6fbdd06","unchanged",260],
       ["src/image_correction/vlm_runtime.py::RUNTIME_ADAPTERS",1,324,7,"b5396626e8d780d02eb1943a4746e7704885563e1c64a8aee807273e4554cb10","unchanged",1195],
+=======
+      ["src/image_correction/vlm_provider_ids.py::LEGACY_PROVIDER_ALIASES",1,42,1,"1056c5afa49ad996b1d4b0efc787b00ca5b2a9eeaf3d8756526e952802afd885","unchanged",1193],
+      ["src/image_correction/vlm_provider_ids.py::PROVIDER_CLAUDE",1,32,1,"00ebba0b1b43bff7ed7cf51a991417cfb34632219a5184b51494286ce25c522e","unchanged",1094],
+      ["src/image_correction/vlm_provider_ids.py::PROVIDER_GEMINI",1,33,1,"dee58cec271bca20e57a961664617e1a889e362d5e310ba80c6b470d31df3b94","unchanged",1095],
+      ["src/image_correction/vlm_provider_ids.py::PROVIDER_LOCAL",1,31,1,"1fdf9e47f9746a23d23c8c4be935684054372b944e210798f0be59f67dc812ef","unchanged",1096],
+      ["src/image_correction/vlm_provider_ids.py::__all__",1,207,2,"88382f98a9781dd842cff10e7a2739de86a41305907be4919537e6f747f81efe","unchanged",996],
+      ["src/image_correction/vlm_providers.py::T",1,74,1,"cdce6ea6f7eaf9459286507025747057427564592387a5378b6c7b73f27007bb","unchanged",997],
+      ["src/image_correction/vlm_providers.py::_ARM_GENERATION_MODE",1,78,1,"0048231b7cceecace1c3bbaffec3bedc440d1906c44d50b9642b8978d461b911","unchanged",1097],
+      ["src/image_correction/vlm_providers.py::_REPLY_CODE_OF_CLIENT_CODE",1,84,1,"d0ff79ecbd42fb1a3602b838133227a8ed019ec05ec222ccce6f4925986059cb","unchanged",1193],
+      ["src/image_correction/vlm_providers.py::__all__",1,774,11,"9c39571ba76c9242576a6ea1ec0c5590ec65703c932a26ee8cae1664a6fbdd06","unchanged",259],
+      ["src/image_correction/vlm_runtime.py::RUNTIME_ADAPTERS",1,324,7,"b5396626e8d780d02eb1943a4746e7704885563e1c64a8aee807273e4554cb10","unchanged",1193],
+>>>>>>> theirs
       ["src/image_correction/vlm_runtime.py::SUPPORTED_RUNTIME_PINS",1,44,2,"865e8f15b78ef538ec3d5721739a1bd040fa425a5ad63752a07fcdb031119423","unchanged",40],
       ["src/image_correction/vlm_runtime.py::VLM_RUNTIMES",1,30,2,"92e145bf666a43673a513b7c566485dab24a1b767e01ded3383eb451f8bfbd6a","unchanged",1195],
       ["src/image_correction/vlm_runtime.py::VLM_STAGE_ROLES",1,31,4,"2e26cdc9abbef61c94f1d4b6079e6d6e34a4162772dd583c12616f0f5b80a606","unchanged",1195],
@@ -8936,6 +8997,7 @@
       ["src/image_correction/claude_settings.py::CLAUDE_ESCALATION_ROLES",1,68,1,"eb2aaf1bbf415b1999e133a65a07b4c2a4cb249b4b3dca6dbb1222bd61d2b6ee","changed",1195],
       ["src/image_correction/claude_settings.py::ClaudeEscalationRole",1,67,1,"60253db7254f31c6ceefdf21230f11ce8bc94bd83aa9d46c274c793e595d10aa","changed",1195],
       ["src/image_correction/concurrency.py::_CAUSE_ATTRIBUTES",1,80,2,"9a9a0e8c6a32dde4b30d8e9ac98f01eb739dd52754c693f5b8aa2c49bec4baa7","changed",80],
+<<<<<<< ours
       ["src/image_correction/deterministic_composite.py::MaskDilationOperation",1,65,7,"117a70188695293953aacb6670a13d4b65e577ed7c375d6fffb68014a1edcac3","changed",1195],
       ["src/image_correction/deterministic_composite.py::MaskDilationScope",1,70,1,"cc2786fedb6dcf782a3f7f3befa0a57daf702e149a6a0a467b1bb55330501547","changed",1195],
       ["src/image_correction/gemini_flash_lite_planner.py::GEMINI_POSITION_ATTEMPTS",1,133,1,"147c91dcf9458f497c6c01038a5d021ed1f31957e2ad7d9b02baeaf3ae623b82","changed",1195],
@@ -8943,11 +9005,27 @@
       ["src/image_correction/images_edit_qualification.py::_SERVICE_BATCH_OUTCOMES",1,275,2,"92a837ba9ab3d2738595717cae7c8cbbeef72f18c511db773f83cd331a378196","changed",1195],
       ["src/image_correction/language_fields.py::_REFUSED_CATEGORIES",1,46,3,"0c93dcc6a8af52c69e2fe47d4fbda80ce86c6a3fe870edec73cd75313e673a2c","changed",1399],
       ["src/image_correction/prompt_budget.py::__all__",1,193,7,"d07d07d63bc620d636bf2c455ee5c7929d61d6163436516d750ec632b1f37cf5","changed",992]
+=======
+      ["src/image_correction/deterministic_composite.py::MaskDilationOperation",1,65,7,"117a70188695293953aacb6670a13d4b65e577ed7c375d6fffb68014a1edcac3","changed",1193],
+      ["src/image_correction/deterministic_composite.py::MaskDilationScope",1,70,1,"cc2786fedb6dcf782a3f7f3befa0a57daf702e149a6a0a467b1bb55330501547","changed",1193],
+      ["src/image_correction/gemini_flash_lite_planner.py::GEMINI_POSITION_ATTEMPTS",1,133,1,"147c91dcf9458f497c6c01038a5d021ed1f31957e2ad7d9b02baeaf3ae623b82","changed",1193],
+      ["src/image_correction/gemini_flash_lite_planner.py::GeminiPlannerPosition",1,131,1,"e64b36fc527683f1dfe41691cb0a8abdc43689d40ec697f541c56f64417c899b","changed",1193],
+      ["src/image_correction/images_edit_qualification.py::_SERVICE_BATCH_OUTCOMES",1,275,2,"92a837ba9ab3d2738595717cae7c8cbbeef72f18c511db773f83cd331a378196","changed",1193],
+      ["src/image_correction/language_fields.py::_REFUSED_CATEGORIES",1,46,3,"0c93dcc6a8af52c69e2fe47d4fbda80ce86c6a3fe870edec73cd75313e673a2c","changed",1397],
+      ["src/image_correction/openai_vlm_provider.py::T",1,49,1,"8fda6edb2b9e06b7af871c5710202b5f52ac3ef42606a88f071b7e793fefeca1","unchanged",3148],
+      ["src/image_correction/openai_vlm_settings.py::Mode",1,62,2,"7153eabd0afc355f034fd9673ab7fc0ef8fea49ae3e8a77fd32296271c4e1a3a","unchanged",3152],
+      ["src/image_correction/openai_vlm_settings.py::ROLE_CONTRACTS",1,85,14,"0ddf837a435ba2abdbcdd691e762eafc7c19378056bc3e70afdd86ee21455698","unchanged",3153],
+      ["src/image_correction/openai_vlm_settings.py::Role",1,50,2,"90a56c982dd51a6f0df7e711a1382ed5a76499ebdad8bd68a12d001ef381c807","unchanged",3151],
+      ["src/image_correction/openai_vlm_settings.py::_Profile.model_config",1,39,1,"6381dfc67836b40a5274a74d0cb9e384efbf32cdcc5744c2afe2ebdf0e496045","unchanged",994],
+      ["src/image_correction/prompt_budget.py::__all__",1,193,7,"d07d07d63bc620d636bf2c455ee5c7929d61d6163436516d750ec632b1f37cf5","changed",991],
+      ["src/image_correction/vlm_provider_ids.py::PROVIDER_OPENAI",1,34,1,"6097fb1f322679200d280f81ee08088e20d51a2b3ce963b0fc95af35e5f8612f","unchanged",3149]
+>>>>>>> theirs
     ]},
     {"id": "4C-scripts-01", "cluster": "C25", "rows": [
       ["scripts/retrieval_eval/window_stage.py::__all__",1,27,7,"57f43b70e3053ff2bad25433ce5b7274fc44d1c1c96c061a5a7c2e64ca4dc696","changed",998]
     ]},
     {"id": "4D-tests-01", "cluster": "C25", "rows": [
+<<<<<<< ours
       ["tests/unit/test_attestation_listing_resolve.py::SITES",1,126,9,"e48717bb1b7e2eac9291ffb2ecc034e91723c45cd0630e1efd85ff8ce6956582","changed",1539],
       ["tests/unit/test_c4a_profile_caps.py::RULING_CASES",1,491,7,"4db0f1c4d5ff991492d138e181624b07ab03dfc103a4c767c4f8e5cdfc67699f","changed",3132],
       ["tests/unit/test_call_limit_null.py::STACKS",1,1428,8,"17a1431ab1dbd1d19f145aaaf981b698511b5f50bb73ddc1fa47ef3d738f2c70","changed",3132],
@@ -8956,6 +9034,17 @@
       ["tests/unit/test_planner_v16_role_conflict_repair.py::ROLES",1,41,6,"ac97e1887ca14e715542060fb1d03f7519d0fe95494eaf91a5fdae0ad3377385","changed",3132],
       ["tests/unit/test_r3_e2e_edit_driver.py::BREAKS",1,1345,34,"218152bbd561c5262c13e60e8ae2b74a52b83a6a7b6cd242bb5677fcba6e8b66","changed",2545],
       ["tests/unit/test_verifier_select.py::ATTACKS",1,181,81,"cab1135aeb427648a9f64313ca485268474fbc998dcaa7a47bd5b46d4e66d26e","changed",2869]
+=======
+      ["tests/unit/test_attestation_listing_resolve.py::SITES",1,126,9,"e48717bb1b7e2eac9291ffb2ecc034e91723c45cd0630e1efd85ff8ce6956582","changed",1536],
+      ["tests/unit/test_c4a_profile_caps.py::RULING_CASES",1,491,7,"4db0f1c4d5ff991492d138e181624b07ab03dfc103a4c767c4f8e5cdfc67699f","changed",3129],
+      ["tests/unit/test_call_limit_null.py::STACKS",1,1428,8,"17a1431ab1dbd1d19f145aaaf981b698511b5f50bb73ddc1fa47ef3d738f2c70","changed",3129],
+      ["tests/unit/test_claude_escalation.py::ROLES",1,81,1,"cadb040f2af6fb6d957f0a26fce2cc7b854b13d6312c860ec70be87d0b740f2c","changed",1647],
+      ["tests/unit/test_cloud_audit_service.py::EDIT_REPLY",1,58,6,"d89ba954c05e00afc34d1ef489aa2c21fc8333d7404746e0fbe92120616a882d","changed",3129],
+      ["tests/unit/test_openai_vlm.py::OTHER",1,534,6,"8aaaa06790f012ab7df116c7dd2ec3bee5f88c6e9de9a0527b6014a174827baf","unchanged",3150],
+      ["tests/unit/test_planner_v16_role_conflict_repair.py::ROLES",1,41,6,"ac97e1887ca14e715542060fb1d03f7519d0fe95494eaf91a5fdae0ad3377385","changed",3129],
+      ["tests/unit/test_r3_e2e_edit_driver.py::BREAKS",1,1345,34,"218152bbd561c5262c13e60e8ae2b74a52b83a6a7b6cd242bb5677fcba6e8b66","changed",2542],
+      ["tests/unit/test_verifier_select.py::ATTACKS",1,181,81,"cab1135aeb427648a9f64313ca485268474fbc998dcaa7a47bd5b46d4e66d26e","changed",2866]
+>>>>>>> theirs
     ]}
   ]
 }

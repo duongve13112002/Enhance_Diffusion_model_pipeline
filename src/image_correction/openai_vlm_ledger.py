@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import time
 from collections.abc import Iterator
@@ -14,10 +15,21 @@ from uuid import uuid4
 
 from .arm_window_store import ArmWindowStore, WindowTables
 from .call_limits import CALL_LIMIT_STORAGE_BOUND
-from .openai_vlm_settings import STAGE, Capability, OpenAIVlmSettings, Prices
-from .paths import ProjectPaths
+from .openai_vlm_settings import (
+    ACTIVE_ROLES,
+    AttemptIdentity,
+    CallAdmission,
+    Capability,
+    OpenAIVlmSettings,
+    Prices,
+)
+from .paths import ProjectPaths, _without_extended_drive_prefix
 from .sqlite_driver import SqliteConnection, SqliteDriver, SqlitePolicy, sqlite_ledger_file_identity
 from .wait_limits import bounded_wait, milliseconds_to_seconds
+
+# Artifact-bound layout of the ledger file (``PRAGMA user_version``). Files written before
+# attempts were counted per reviewed variant carry 0 and are refused, never recounted.
+_LAYOUT = 2
 
 
 def quote(prices: Prices, inputs: int, outputs: int, cached: int, writes: int) -> Fraction:
@@ -95,18 +107,27 @@ class OpenAILedger:
 
     Incomplete or lost responses and interrupted reservations keep the full amount.
     Opening this ledger with a different decision, manifest, price or grant is refused.
+
+    Calls, dollars and the decision witness are one total over every reviewed variant. The
+    allowances of one prompt (attempts, picks, retries) and the resume lookup belong to the
+    variant that runs it, so two variants can be compared on the same job.
     """
 
     def __init__(self, paths: ProjectPaths, settings: OpenAIVlmSettings) -> None:
         self._paths = paths
         self.settings = settings
-        self.jobs = settings.registered(paths)
+        self.jobs, self.verify, self.variant = settings.resolve_grant(paths)
         window = settings.window
+        # Pre-reviewed variants can differ in price or transport, never in the pool limits.
+        shared = window.model_dump(
+            mode="json", exclude={"job_manifest_path", "job_manifest_sha256"}
+        )
+        common = json.dumps(shared, sort_keys=True, separators=(",", ":")).encode()
         self._arm = Admission(
             window.authorizing_decision,
             window.arm_id,
             window.max_window_calls,
-            settings.grant_sha256,
+            hashlib.sha256(common).hexdigest(),
             window.job_manifest_sha256,
         )
         policy = settings.ledger
@@ -116,13 +137,15 @@ class OpenAILedger:
             )
         )
         self._roots = {"runs", ".tmp"}
-        path = paths.resolve(settings.ledger.path, approved_directories=self._roots)
-        path.parent.mkdir(exist_ok=True, parents=True)
-        self.path = paths.resolve(settings.ledger.path, approved_directories=self._roots)
-        if self.path != path:
-            raise LedgerError()
+        self._exact(settings.ledger.path, self._roots).parent.mkdir(exist_ok=True, parents=True)
+        self.path = path = self._exact(settings.ledger.path, self._roots)
+        # One decision witness across all ledger directories, including variant changes.
+        self._anchor_name = f"runs/openai-{window.authorizing_decision}.window"
+        self._exact(self._anchor_name, {"runs"}).parent.mkdir(exist_ok=True, parents=True)
+        self._anchor = self._exact(self._anchor_name, {"runs"})
         self._parent = self._identity(path.parent)
         self._file: tuple[int, int] | None = None
+        self._opened = False
         self._store = ArmWindowStore(
             tables=WindowTables(
                 "openai_windows", "openai_calls", "openai_limits", "openai_attempts"
@@ -135,6 +158,7 @@ class OpenAILedger:
         with self._transaction() as db:
             self._file = sqlite_ledger_file_identity(path)
             if not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                db.execute(f"PRAGMA user_version={_LAYOUT}")
                 self._store.create_tables(db)
                 db.execute(
                     "CREATE TABLE openai_grant (instance TEXT, grant_hash TEXT, manifest TEXT)"
@@ -149,7 +173,11 @@ class OpenAILedger:
                     request_sha256 TEXT NOT NULL, owner TEXT NOT NULL, state TEXT NOT NULL,
                     charged TEXT NOT NULL, response_id_sha256 TEXT UNIQUE, reply_sha256 TEXT,
                     input_tokens INTEGER, output_tokens INTEGER, cached_tokens INTEGER,
-                    cache_write_tokens INTEGER)""")
+                    cache_write_tokens INTEGER, mode TEXT NOT NULL, parent_sha256 TEXT NOT NULL,
+                    variant TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                    UNIQUE(variant, mode, original_sha256, role, logical_id, ordinal))""")
+            if db.execute("PRAGMA user_version").fetchone()[0] != _LAYOUT:
+                raise LedgerError("ledger layout predates per-variant counting")
             rows = db.execute("SELECT instance, grant_hash, manifest FROM openai_grant").fetchall()
             if len(rows) != 1 or rows[0][1:] != (
                 self._arm.limits_sha256,
@@ -157,7 +185,39 @@ class OpenAILedger:
             ):
                 raise LedgerError()
             self._instance = str(rows[0][0])
+            self._pin = (
+                f"{self.path.as_uri()} {self._instance} {self._arm.manifest_sha256}".encode()
+            )
+            self._check(db, bound=self._anchor.exists())
+        # Bind the decision only to a verified, committed ledger, so a refused open leaves
+        # nothing behind that would refuse the right file later. The ledger's write lock
+        # keeps a second opener from reading a half-written pin.
+        with self._transaction() as db:
+            self._check(db, bound=False)
+            try:
+                with self._anchor.open("xb") as stream:
+                    stream.write(self._pin)
+                    stream.flush()
+            except FileExistsError:
+                pass
             self._check(db)
+        self._opened = True
+
+    def _exact(self, name: str, roots: set[str], *, require_exists: bool = False) -> Path:
+        """Resolve ``name`` and refuse it when a link leads anywhere but its own spelling.
+
+        Windows leaves an extended drive prefix on a path whose folder another process
+        creates during the call. That is the same file, not a redirect.
+        """
+        expected = self._paths.root / name
+        resolved = self._paths.resolve(
+            name, approved_directories=roots, require_exists=require_exists
+        )
+        if resolved != expected:
+            resolved = Path(_without_extended_drive_prefix(resolved))
+        if resolved != expected:
+            raise LedgerError()
+        return resolved
 
     @staticmethod
     def _identity(path: Path) -> tuple[int, int]:
@@ -167,9 +227,7 @@ class OpenAILedger:
     @contextmanager
     def _transaction(self) -> Iterator[SqliteConnection]:
         try:
-            resolved = self._paths.resolve(
-                self.settings.ledger.path, approved_directories=self._roots
-            )
+            resolved = self._exact(self.settings.ledger.path, self._roots)
             if resolved != self.path or self._identity(resolved.parent) != self._parent:
                 raise LedgerError()
             try:
@@ -192,18 +250,27 @@ class OpenAILedger:
                 try:
                     if identity is not None and sqlite_ledger_file_identity(resolved) != identity:
                         raise LedgerError()
-                    if self._file is not None:
+                    if self._opened:
                         self._check(db)
                     yield db
                     db.commit()
                 except BaseException:
                     db.rollback()
                     raise
-        except (OSError, self.driver.Error, ValueError, OverflowError):
+        except (OSError, self.driver.Error, ValueError, OverflowError) as error:
+            if self.driver.is_busy(error):
+                raise LedgerError("ledger is busy, try again") from None
             raise LedgerError() from None
 
-    def _check(self, db: SqliteConnection) -> None:
+    def _check(self, db: SqliteConnection, *, bound: bool = True) -> None:
         arm = self._arm
+        if bound:
+            anchor = self._exact(self._anchor_name, {"runs"}, require_exists=True)
+            if anchor != self._anchor or anchor.is_symlink() or not anchor.is_file():
+                raise LedgerError()
+            with anchor.open("rb") as stream:
+                if stream.read(len(self._pin) + 1) != self._pin:
+                    raise LedgerError()
         if db.execute("SELECT * FROM openai_grant").fetchall() != [
             (self._instance, arm.limits_sha256, arm.manifest_sha256)
         ]:
@@ -231,9 +298,13 @@ class OpenAILedger:
             return self._capacity(db)
 
     def reservations(self, job: str) -> int:
+        """Attempts this variant already holds for ``job``. Another variant's are no resume."""
         with self._transaction() as db:
             return int(
-                db.execute("SELECT COUNT(*) FROM openai_attempts WHERE job=?", (job,)).fetchone()[0]
+                db.execute(
+                    "SELECT COUNT(*) FROM openai_attempts WHERE variant=? AND job=?",
+                    (self.variant, job),
+                ).fetchone()[0]
             )
 
     def dispatch(
@@ -245,32 +316,66 @@ class OpenAILedger:
         role_cap: int | None,
         output: int,
         logical_id: str | None = None,
+        attempt: AttemptIdentity | None = None,
     ) -> str:
         """Inclusive ceilings. A crash after this commit never frees a possibly billed slot."""
-        if original not in self.jobs or not job or not call_id:
+        admission = (
+            CallAdmission(role="concept_select", mode="generate", original_sha256=original)
+            if attempt is None
+            else attempt.admission
+        )
+        role = admission.role
+        grant = self.jobs.get((admission.mode, original))
+        if (
+            grant is None
+            or admission.original_sha256 != original
+            or role not in ACTIVE_ROLES
+            or role not in grant.roles
+            or grant.receipts(role) != admission.source_receipts
+            or not job
+            or not call_id
+        ):
             raise LedgerError()
         if not 0 < output <= self.settings.max_output_tokens:
             raise LedgerError()
         quote = maximum_cost(self.settings, output)
+        key = grant.parent or grant
+        parent = hashlib.sha256(f"{key.mode}:{key.original_sha256}".encode()).hexdigest()
+        limit = self.settings.window.role_limits[role]
+        if role_cap is not None:
+            limit = min(limit, role_cap)
         arm = self._arm
         owner = uuid4().hex
+        # Two variants of one job build the same wire id. Each still owns its own paid row.
+        row = f"{self.variant}:{call_id}"
         with self._transaction() as db:
+            # A job id names one original prompt, whichever variant runs it.
             if db.execute(
-                "SELECT 1 FROM openai_attempts WHERE job=? AND original_sha256<>?",
-                (job, original),
+                "SELECT 1 FROM openai_attempts WHERE job=? AND parent_sha256<>?",
+                (job, parent),
             ).fetchone():
                 raise LedgerError()
-            # Count the original prompt even when another job id names the same work.
+            # Within the variant, count the original prompt even when another job id names
+            # the same work.
             logical = call_id if logical_id is None else logical_id
-            if not logical:
+            if not logical or (
+                attempt and (attempt.logical_id != logical or attempt.deadline <= time.monotonic())
+            ):
                 raise LedgerError()
-            attempts, picks, retry = db.execute(
-                "SELECT COUNT(*), COUNT(DISTINCT logical_id), MAX(logical_id=?) "
-                "FROM openai_attempts WHERE original_sha256=? AND role=?",
-                (logical, original, STAGE),
+            attempts = db.execute(
+                "SELECT COUNT(*) FROM openai_attempts WHERE variant=? AND parent_sha256=?",
+                (self.variant, parent),
+            ).fetchone()[0]
+            picks, retries = db.execute(
+                "SELECT COUNT(DISTINCT logical_id), COALESCE(SUM(logical_id=?),0) "
+                "FROM openai_attempts WHERE variant=? AND parent_sha256=? AND role=?",
+                (logical, self.variant, parent, role),
             ).fetchone()
+            ordinal = 0 if attempt is None else attempt.ordinal
+            if ordinal != retries or ordinal > self.settings.max_retries:
+                raise LedgerError()
             if attempts >= self.settings.window.max_calls_per_job or (
-                role_cap is not None and not retry and picks >= role_cap
+                not retries and picks >= limit
             ):
                 raise JobLimitError()
             if self._capacity(db).remaining_usd < quote:
@@ -278,21 +383,25 @@ class OpenAILedger:
             self._store.admit(db, arm, time.time(), self._instance)
             db.execute(
                 "INSERT INTO openai_attempts (call_id,job,original_sha256,request_sha256,"
-                "logical_id,role,wire_api,owner,state,charged) "
-                "VALUES (?,?,?,?,?,?,?,?,'dispatched',?)",
+                "logical_id,role,wire_api,owner,state,charged,mode,parent_sha256,variant,ordinal) "
+                "VALUES (?,?,?,?,?,?,?,?,'dispatched',?,?,?,?,?)",
                 (
-                    call_id,
+                    row,
                     job,
                     original,
                     request_sha256,
                     logical,
-                    STAGE,
+                    role,
                     self.settings.wire_api,
                     owner,
                     str(quote),
+                    admission.mode,
+                    parent,
+                    self.variant,
+                    ordinal,
                 ),
             )
-            db.execute("INSERT INTO openai_calls VALUES (?,?)", (call_id, arm.authorizing_decision))
+            db.execute("INSERT INTO openai_calls VALUES (?,?)", (row, arm.authorizing_decision))
             self._store.write_witness(
                 arm, self._store.admitted(db, arm.authorizing_decision), self._instance
             )
@@ -308,7 +417,9 @@ class OpenAILedger:
         )
         with self._transaction() as db:
             row = db.execute(
-                "SELECT charged FROM openai_attempts WHERE owner=? AND state='dispatched'", (owner,)
+                "SELECT charged FROM openai_attempts WHERE owner=? "
+                "AND variant=? AND state='dispatched'",
+                (owner, self.variant),
             ).fetchone()
             if row is None or cost < 0:
                 raise LedgerError()

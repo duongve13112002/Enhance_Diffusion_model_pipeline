@@ -13327,6 +13327,11 @@ class RuntimeSettings(FrozenConfigModel):
                 > block.window.max_calls_per_job
             ):
                 raise ValueError("OpenAI job cap must cover every concept_select attempt")
+            if block.window.role_limits != {"concept_select": selection.max_calls_per_job}:
+                raise ValueError("OpenAI role limits must agree with the active selector")
+            backend = self.vlm_backends.get(self.vlm_role_backends.concept_select or "")
+            if backend is None or backend.capabilities.max_images != 0:
+                raise ValueError("OpenAI selector needs an explicit text-only backend")
             check_selection_schema(selection)
             return self
         if selection is None:

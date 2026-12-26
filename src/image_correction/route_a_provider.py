@@ -43,6 +43,7 @@ from image_correction.vlm_providers import (
     ProviderReply,
     ProviderRequest,
     ProviderSetupError,
+    StageBinding,
     VlmClientContext,
     VlmProvider,
     provider_entry,
@@ -160,6 +161,9 @@ def route_a_provider_from_registry(
             ledger=ledger,
             gemini_stage=gemini_stage if gemini else None,
             backend_role="edit_concept_select" if edit_catalogue else "concept_select",
+            stage_identity=StageBinding("concept_select", "generate")
+            if hosted and not edit_catalogue
+            else None,
         ),
         field="generation concept_selection.provider_id",
     )

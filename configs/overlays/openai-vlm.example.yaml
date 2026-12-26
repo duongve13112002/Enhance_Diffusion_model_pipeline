@@ -1,4 +1,4 @@
-# Offline phase 1. Merge last over merged-concepts + route-a-generation on dev,
+# Offline wave 0. Merge last over merged-concepts + route-a-generation on dev,
 # after legacy roles have been bound. Requires an approved decision and manifest.
 # Replace all example limits and placeholder grants before use. Keep credentials private.
 # The image multiplier is an unverified placeholder. This arm accepts text only.
@@ -34,7 +34,10 @@ openai_vlm:
     max_input_tokens: 922000
     max_output_tokens: 128000
     image_token_multiplier: 1.0
+    vision: null
   base_url: https://api.openai.com/v1
+  tls_ca_bundle_file: null
+  max_retry_after_seconds: 30.0
   wire_api: responses
   credential_required: true
   api_key_file: .secrets/openai.api-key
@@ -59,12 +62,13 @@ openai_vlm:
   window:
     authorizing_decision: '1226'
     arm_id: openai_example
+    role_limits: {concept_select: 3}
     max_window_calls: 500
     max_calls_per_job: 6
     # 500 worst-case holds at USD 0.232036 each. The call ceiling binds first.
     max_window_usd: 116.02
     job_manifest_path: configs/overlays/openai-vlm-jobs.example.json
-    job_manifest_sha256: 'ed1a5e74c79e7e444b83a383e8e934370bd3e87e611a282f8d8e65429284b1bb'
+    job_manifest_sha256: '433867bc3b43e9c1271ffad3217dbf522af0ec2c9a2da0ec4f21fd296e433f95'
   ledger:
     path: runs/openai-example.sqlite3
     sqlite_driver: pysqlite3

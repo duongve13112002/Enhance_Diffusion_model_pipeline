@@ -120,6 +120,7 @@ from image_correction.route_a_provider import (
 from image_correction.route_a_reply_capture import CREDENTIAL_IN_REPLY, ReplyCapture
 from image_correction.route_a_reply_failure import reply_failure_row
 from image_correction.secrets import SecretLoadError
+from image_correction.vlm_providers import JobIdentity, StageBinding
 
 if TYPE_CHECKING:
     from image_correction.config import GenerationConceptSelectionSettings
@@ -283,6 +284,7 @@ class ConceptSelectionJobRecord:
     reply_excerpt_bytes: int
     # The VLM role a ``local`` provider served the calls through (``None`` on Claude).
     vlm_stage: str | None = None
+    admission: JobIdentity | None = field(default=None, repr=False)
     calls_dispatched: int = 0
     calls_ok: int = 0
     ledger_calls: int | None = None
@@ -429,6 +431,9 @@ class ConceptSelectionStage:
         if refusal is not None:
             # Before any pool request, ledger access or transport: nothing is reserved or sent.
             return self._refuse(record, keywords, refusal)
+        record.admission = JobIdentity(
+            StageBinding("concept_select", "generate"), original_prompt_sha256
+        )
         # A job that already holds route-A ledger rows is a resumed run (the crash re-planned it
         # from the request): the stage never spends the job's calls twice, so every keyword takes
         # the cosine path. This also keeps ``existing + dispatched <= max_calls_per_job``: with
@@ -824,6 +829,7 @@ class ConceptSelectionStage:
                 system_text=prompt.system,
                 user_text=user_text,
                 schema=prompt.schema(ids, max_reason),
+                identity=record.admission,
             )
             now = asyncio.get_running_loop().time()
             deadline = now + settings.call_timeout_seconds

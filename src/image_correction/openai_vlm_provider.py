@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
+import re
+import ssl
+import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from email.utils import format_datetime, parsedate_to_datetime
 from typing import Any, TypeVar
 
 import httpx2
@@ -19,16 +24,28 @@ from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from .claude_escalation import escalation_call_id
 from .concept_selection_prompts import read_strict_reply, resolve_prompt, wire_ids
 from .concept_selection_schema import CLOUD_NOT_ALLOWED, JOB_NOT_REGISTERED
+from .image_headers import read_encoded_image_header
 from .job_manifest import reject_constant, reject_duplicate_keys
 from .openai_transport_safety import reject_ambient_openai_configuration
 from .openai_vlm_ledger import (
     CallsExhaustedError,
     DollarsExhaustedError,
     JobLimitError,
+    LedgerError,
     OpenAILedger,
     Usage,
+    image_tokens,
 )
-from .openai_vlm_settings import SDK_VERSION, STAGE, OpenAIVlmSettings, strict_format
+from .openai_vlm_settings import (
+    ROLE_CONTRACTS,
+    SDK_VERSION,
+    STAGE,
+    AttemptIdentity,
+    CallAdmission,
+    JobGrant,
+    OpenAIVlmSettings,
+    strict_format,
+)
 from .requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from .requirement_planner import PlannerProviderError
 from .resources import run_non_abandonable_thread
@@ -40,9 +57,11 @@ from .vlm_provider_ids import PROVIDER_OPENAI
 from .vlm_providers import (
     ArmIdentity,
     ProviderBuild,
+    ProviderImage,
     ProviderReply,
     ProviderRequest,
     ProviderSetupError,
+    StageBinding,
 )
 from .wait_limits import bounded_wait
 
@@ -169,8 +188,129 @@ def _reply(data: dict[str, Any], settings: OpenAIVlmSettings, binding: str) -> s
     return str(part["text"])
 
 
+def _hint_seconds(value: str, *, millis: bool) -> float:
+    """One Retry-After field as a delay. Anything but its exact grammar is refused."""
+    value = value.strip(" \t")
+    # Protocol bound for parsing a single HTTP field, independent of the wait budget.
+    if not value.isascii() or len(value) > 128:
+        raise ValueError("invalid retry advice")
+    if re.fullmatch("[0-9]+", value):
+        return int(value) / (1000 if millis else 1)
+    if millis or not re.fullmatch(
+        r"[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT", value
+    ):
+        raise ValueError("invalid retry advice")
+    date = parsedate_to_datetime(value)
+    if format_datetime(date, usegmt=True) != value:
+        raise ValueError("invalid retry advice")
+    return date.timestamp() - time.time()
+
+
+def retry_at(response: httpx2.Response, ceiling: float) -> float | None:
+    """Convert unambiguous 429 advice into a monotonic target without truncation.
+
+    A server may send the whole-second field and its millisecond form together. They agree
+    when they differ by less than the one second the coarser field can express. The longer
+    one is then used, and a contradiction is no advice.
+    """
+    seconds = response.headers.get_list("retry-after")
+    millis = response.headers.get_list("retry-after-ms")
+    if response.status_code != 429 or len(seconds) > 1 or len(millis) > 1:
+        return None
+    now = asyncio.get_running_loop().time()
+    try:
+        delays = [_hint_seconds(value, millis=False) for value in seconds]
+        delays += [_hint_seconds(value, millis=True) for value in millis]
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+    # Protocol-bound: Retry-After has a resolution of one second.
+    if not delays or min(delays) < 0 or max(delays) - min(delays) >= 1:
+        return None
+    delay = max(delays)
+    return now + delay if delay <= ceiling else None
+
+
 class _RateLimitedError(Exception):
     """The only response eligible for a fresh, separately paid attempt."""
+
+    def __init__(self, target: float | None) -> None:
+        self.target = target
+
+
+def transfer_receipt(index: int, image: ProviderImage) -> str:
+    """Stage consent binds the labelled, ordered bytes exactly as transferred."""
+    return _digest(_encoded([index, image.label, image.mime_type, _digest(image.data)]))
+
+
+def wire_input(
+    request: ProviderRequest,
+    settings: OpenAIVlmSettings,
+    admission: CallAdmission,
+    grant: JobGrant,
+) -> str | list[dict[str, Any]]:
+    """Prepare user parts after the role adapter has validated its prompt and schema."""
+    spec = ROLE_CONTRACTS[admission.role]
+    images = request.images
+    count = len(images)
+    receipts = grant.receipts(admission.role)
+    if (
+        (grant.mode, grant.original_sha256) != (admission.mode, admission.original_sha256)
+        or admission.role not in grant.roles
+        or admission.source_receipts != receipts
+        or count < spec.minimum_images
+        or (spec.maximum_images is not None and count > spec.maximum_images)
+        or count != len(receipts)
+    ):
+        raise ValueError("OpenAI job or transfer scope mismatch")
+    if not images:
+        return request.user_text
+
+    vision = settings.capability.vision
+    if vision is None or count > vision.max_images:
+        raise ValueError("OpenAI image input unavailable")
+    total = sum(len(image.data) for image in images)
+    if total > vision.max_total_bytes:
+        raise ValueError("OpenAI aggregate image budget exceeded")
+    chat = settings.wire_api == "chat_completions"
+    text_type = "text" if chat else "input_text"
+    parts: list[dict[str, Any]] = [{"type": text_type, "text": request.user_text}]
+    patch_tokens = 0
+    for index, image in enumerate(images):
+        if (
+            not image.label.strip()
+            or not image.label.isprintable()
+            or image.mime_type not in vision.mime_types
+            or not 0 < len(image.data) <= vision.max_image_bytes
+            or transfer_receipt(index, image) != receipts[index]
+        ):
+            raise ValueError("OpenAI transfer identity refused")
+        edge = vision.patch_edge_pixels
+        header = read_encoded_image_header(
+            image.data, max_image_pixels=vision.max_patches * edge**2
+        )
+        patches = ((header.width + edge - 1) // edge) * ((header.height + edge - 1) // edge)
+        if header.media_type != image.mime_type or patches > vision.max_patches:
+            raise ValueError("unsupported OpenAI image")
+        patch_tokens += image_tokens(settings.capability, patches)
+        url = f"data:{image.mime_type};base64," + base64.b64encode(image.data).decode("ascii")
+        parts.append({"type": text_type, "text": image.label})
+        if chat:
+            parts.append({"type": "image_url", "image_url": {"url": url, "detail": vision.detail}})
+        else:
+            parts.append({"type": "input_image", "image_url": url, "detail": vision.detail})
+
+    # Charge all framing bytes as potential text tokens. Only the actual base64
+    # payload is represented by the separately reviewed image price.
+    base64_bytes = sum(4 * ((len(image.data) + 2) // 3) for image in images)
+    text_bytes = len(_encoded([request.system_text, parts, request.schema])) - base64_bytes
+    if (
+        text_bytes > vision.max_text_bytes
+        or patch_tokens + text_bytes > settings.capability.max_input_tokens
+    ):
+        raise ValueError("OpenAI image context exhausted")
+    if len(_encoded(parts)) > settings.max_request_bytes:
+        raise ValueError("OpenAI image wire size exceeded")
+    return parts
 
 
 class OpenAIVlmProvider:
@@ -186,7 +326,9 @@ class OpenAIVlmProvider:
         self._settings = ledger.settings
         self._selection = selection
         self._prefix = prefix
-        self._original: ContextVar[str | None] = ContextVar("openai_original", default=None)
+        self._original: ContextVar[CallAdmission | None] = ContextVar(
+            "openai_original", default=None
+        )
         self.model_id = self._settings.model
         window = self._settings.window
         self.arm = ArmIdentity(window.arm_id, window.authorizing_decision, STAGE)
@@ -197,10 +339,15 @@ class OpenAIVlmProvider:
             return CLOUD_NOT_ALLOWED
         if (
             type(original_prompt_sha256) is not str
-            or original_prompt_sha256 not in self._ledger.jobs
+            or ("generate", original_prompt_sha256) not in self._ledger.jobs
+            or STAGE not in self._ledger.jobs[("generate", original_prompt_sha256)].roles
         ):
             return JOB_NOT_REGISTERED
-        self._original.set(original_prompt_sha256)
+        self._original.set(
+            CallAdmission(
+                role="concept_select", mode="generate", original_sha256=original_prompt_sha256
+            )
+        )
         return None
 
     async def call_id(self, job_id: str, keyword_id: str) -> str:
@@ -245,6 +392,15 @@ class OpenAIVlmProvider:
         ):
             raise ValueError("invalid output cap")
         settings = self._settings
+        admission = self._original.get()
+        if admission is None:
+            raise ValueError("missing admission")
+        content = wire_input(
+            request,
+            settings,
+            admission,
+            self._ledger.jobs[(admission.mode, admission.original_sha256)],
+        )
         body: dict[str, Any] = {"model": settings.capability.model_id, "store": False}
         if settings.require_service_tier:
             body["service_tier"] = "default"
@@ -252,7 +408,7 @@ class OpenAIVlmProvider:
             body.update(
                 messages=[
                     {"role": "system", "content": request.system_text},
-                    {"role": "user", "content": request.user_text},
+                    {"role": "user", "content": content},
                 ],
                 response_format={
                     "type": fmt["type"],
@@ -268,7 +424,7 @@ class OpenAIVlmProvider:
         else:
             body.update(
                 instructions=request.system_text,
-                input=request.user_text,
+                input=content,
                 text={"format": fmt},
                 max_output_tokens=output,
                 reasoning={"effort": settings.reasoning_effort},
@@ -287,6 +443,7 @@ class OpenAIVlmProvider:
         seen: ReplyCapture,
         key: str,
         timeout: float,
+        identity: AttemptIdentity,
     ) -> tuple[str, bytes]:
         settings = self._settings
         dispatched = False
@@ -307,16 +464,27 @@ class OpenAIVlmProvider:
             ):
                 raise ValueError("invalid SDK request")
             dispatched = True
-            owner = await run_non_abandonable_thread(
-                self._ledger.dispatch,
-                call_id,
-                job,
-                original,
-                _digest(request.content),
-                role_cap,
-                output,
-                logical_id,
-            )
+            try:
+                owner = await run_non_abandonable_thread(
+                    self._ledger.dispatch,
+                    call_id,
+                    job,
+                    original,
+                    _digest(request.content),
+                    role_cap,
+                    output,
+                    logical_id,
+                    identity,
+                )
+            except (CallsExhaustedError, DollarsExhaustedError):
+                raise
+            except LedgerError:
+                # The wait for the ledger lock can outlast the deadline.
+                if asyncio.get_running_loop().time() >= identity.deadline:
+                    raise TimeoutError() from None
+                raise
+            if asyncio.get_running_loop().time() >= identity.deadline:
+                raise TimeoutError()
             seen.sent = True
 
         async def check_status(response: httpx2.Response) -> None:
@@ -327,11 +495,17 @@ class OpenAIVlmProvider:
             ):
                 await response.aclose()
                 if response.status_code == 429:
-                    raise _RateLimitedError()
+                    raise _RateLimitedError(retry_at(response, settings.max_retry_after_seconds))
                 raise ValueError("OpenAI transport failed")
 
+        # A configured private CA must have produced a verified, pinned context.
+        if settings.tls_ca_bundle_file is not None and not isinstance(
+            self._ledger.verify, ssl.SSLContext
+        ):
+            raise ValueError("OpenAI private trust unavailable")
         async with httpx2.AsyncClient(
             trust_env=False,
+            verify=self._ledger.verify,
             follow_redirects=False,
             timeout=bounded_wait(timeout),
             headers={"Accept-Encoding": "identity"},
@@ -364,8 +538,10 @@ class OpenAIVlmProvider:
                     return owner, bytes(data)
             except openai.APIConnectionError as exc:
                 if isinstance(exc.__cause__, _RateLimitedError):
-                    raise _RateLimitedError() from None
-                if isinstance(exc.__cause__, (CallsExhaustedError, DollarsExhaustedError)):
+                    raise _RateLimitedError(exc.__cause__.target) from None
+                if isinstance(
+                    exc.__cause__, (CallsExhaustedError, DollarsExhaustedError, TimeoutError)
+                ):
                     raise exc.__cause__ from None
                 raise
 
@@ -382,9 +558,17 @@ class OpenAIVlmProvider:
         seen.text = seen.code = None
         seen.sent = False
         seen.image_transfers = ()
-        original = self._original.get()
-        if original is None:
+        admitted = self._original.get()
+        identity = request.identity
+        if (
+            admitted is None
+            or identity is None
+            or identity.stage != StageBinding(STAGE, "generate")
+            or identity.original_sha256 != admitted.original_sha256
+            or identity.source_receipts != admitted.source_receipts
+        ):
             raise ProviderSetupError("OpenAI job requires cloud consent and admission")
+        original = admitted.original_sha256
         settings = self._settings
         try:
             reject_ambient_openai_configuration()
@@ -420,19 +604,23 @@ class OpenAIVlmProvider:
                 raise ProviderSetupError("OpenAI credential setup refused") from None
         for attempt in range(settings.max_retries + 1):
             call_id = f"{request.call_id}-{attempt}"
-            identity = [
-                STAGE,
+            components = [
+                admitted.role,
+                admitted.mode,
+                self._ledger.variant,
                 settings.wire_api,
                 original,
                 job_id,
                 call_id,
                 request.prompt_revision,
             ]
-            binding = _digest(_encoded([*identity, body]))
+            binding = _digest(_encoded([*components, body]))
             wire = dict(body, metadata={"binding": binding}) if settings.require_metadata else body
             remaining = min(settings.timeout_seconds, deadline - asyncio.get_running_loop().time())
             if remaining <= 0:
-                raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
+                raise PlannerProviderError(
+                    PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=seen.sent
+                )
             try:
                 async with asyncio.timeout(remaining):
                     owner, raw = await self._attempt(
@@ -446,6 +634,12 @@ class OpenAIVlmProvider:
                         seen,
                         key,
                         remaining,
+                        AttemptIdentity(
+                            admission=admitted,
+                            logical_id=request.call_id,
+                            ordinal=attempt,
+                            deadline=deadline,
+                        ),
                     )
             except (CallsExhaustedError, DollarsExhaustedError) as exc:
                 if isinstance(exc, JobLimitError):
@@ -459,12 +653,26 @@ class OpenAIVlmProvider:
                     escalation_failure_code=code,
                     request_sent=seen.sent,
                 ) from None
-            except _RateLimitedError:
-                if attempt < settings.max_retries:
-                    continue
-                raise PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED) from None
+            except _RateLimitedError as limited:
+                target = limited.target
+                if (
+                    attempt < settings.max_retries
+                    and target is not None
+                    and target < deadline
+                    and deadline > asyncio.get_running_loop().time()
+                ):
+                    loop = asyncio.get_running_loop()
+                    while (delay := target - loop.time()) > 0:
+                        await asyncio.sleep(delay)
+                    if loop.time() < deadline:
+                        continue
+                raise PlannerProviderError(
+                    PlannerAttemptOutcome.RATE_LIMITED, request_sent=seen.sent
+                ) from None
             except (TimeoutError, openai.APITimeoutError):
-                raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED) from None
+                raise PlannerProviderError(
+                    PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=seen.sent
+                ) from None
             except Exception:
                 if not seen.sent:
                     raise ProviderSetupError("OpenAI dispatch refused") from None
@@ -506,6 +714,7 @@ def openai_provider_from_settings(resolved: Any, build: ProviderBuild) -> OpenAI
     if (
         block is None
         or build.backend_role != STAGE
+        or build.stage_identity != StageBinding(STAGE, "generate")
         or build.arm_role != STAGE
         or build.model_id != block.model
         or build.window_key != block.window.authorizing_decision
@@ -524,5 +733,9 @@ def openai_provider_from_settings(resolved: Any, build: ProviderBuild) -> OpenAI
             selection,
             build.call_prefix,
         )
-    except Exception:
-        raise ProviderSetupError("OpenAI ledger or grant unavailable") from None
+    except Exception as error:
+        message = "OpenAI ledger or grant unavailable"
+        # A ledger reason is a fixed text of this package, never a path or a value.
+        if isinstance(error, LedgerError) and str(error):
+            message = f"{message}: {error}"
+        raise ProviderSetupError(message) from None

@@ -7,6 +7,11 @@ import copy
 import hashlib
 import json
 import logging
+import ntpath
+import os
+import shutil
+import threading
+import time
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
@@ -23,6 +28,9 @@ from pydantic import ValidationError
 from image_correction.concept_selection_prompts import resolve_prompt, wire_ids
 from image_correction.config import RuntimeSettings
 from image_correction.openai_vlm_ledger import (
+    CallsExhaustedError,
+    DollarsExhaustedError,
+    JobLimitError,
     LedgerError,
     OpenAILedger,
     Usage,
@@ -30,14 +38,37 @@ from image_correction.openai_vlm_ledger import (
     maximum_cost,
     quote,
 )
-from image_correction.openai_vlm_provider import OpenAIVlmProvider, _reply, _usage
-from image_correction.openai_vlm_settings import OpenAIVlmSettings, strict_format
+from image_correction.openai_vlm_provider import (
+    OpenAIVlmProvider,
+    _reply,
+    _usage,
+    retry_at,
+    transfer_receipt,
+    wire_input,
+)
+from image_correction.openai_vlm_settings import (
+    ACTIVE_ROLES,
+    ROLE_CONTRACTS,
+    AttemptIdentity,
+    CallAdmission,
+    JobGrant,
+    OpenAIVlmSettings,
+    RoleTransfer,
+    StageIdentity,
+    strict_format,
+)
 from image_correction.paths import ProjectPaths
 from image_correction.requirement_planner import PlannerProviderError
 from image_correction.route_a_provider import route_a_provider_from_registry
 from image_correction.route_a_reply_capture import ReplyCapture
 from image_correction.test_ui.paid_surfaces import runtime_paid_providers
-from image_correction.vlm_providers import ProviderRequest, ProviderSetupError
+from image_correction.vlm_providers import (
+    JobIdentity,
+    ProviderImage,
+    ProviderRequest,
+    ProviderSetupError,
+    StageBinding,
+)
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_claude_escalation import merged
@@ -66,16 +97,27 @@ def test_example_and_digest() -> None:
         == merged(stack(("merged-concepts", "route-a-generation")), EXAMPLE)["vlm_role_backends"]
     )
     manifest = {
-        "schema": "openai-vlm-jobs-v1",
+        "schema": "openai-vlm-jobs-v2",
         "authorizing_decision": block.window.authorizing_decision,
-        "limits": block.grant_sha256,
+        "limits": {
+            "variants": [block.grant_sha256],
+            "grants": [
+                {
+                    "mode": "generate",
+                    "original_sha256": ORIGINAL,
+                    "roles": ["concept_select"],
+                    "parent": None,
+                    "transfers": [],
+                }
+            ],
+        },
         "jobs": [{"mode": "generate", "original_sha256": ORIGINAL}],
     }
     assert (
         json.loads((OVERLAY.parents[2] / block.window.job_manifest_path).read_bytes()) == manifest
     )
 
-    assert block.registered(ProjectPaths(OVERLAY.parents[2])) == {ORIGINAL}
+    assert set(block.registered(ProjectPaths(OVERLAY.parents[2]))) == {("generate", ORIGINAL)}
     assert set(EXAMPLE["generation_pipeline"]) == {"retrieval"}
     assert set(EXAMPLE["generation_pipeline"]["retrieval"]) == {"concept_selection"}
     assert block.window.max_window_calls == 500
@@ -107,7 +149,7 @@ def build_provider(
     manifest = paths.root / block.window.job_manifest_path
     manifest.parent.mkdir(parents=True)
     doc = json.loads((OVERLAY.parents[2] / block.window.job_manifest_path).read_bytes())
-    doc["limits"] = block.grant_sha256
+    doc["limits"]["variants"][0] = block.grant_sha256
     manifest.write_bytes(json.dumps(doc).encode())
     raw["openai_vlm"]["window"]["job_manifest_sha256"] = hashlib.sha256(
         manifest.read_bytes()
@@ -146,6 +188,7 @@ def request_for(adapter: OpenAIVlmProvider) -> ProviderRequest:
         prompt.system,
         "test",
         prompt.schema(wire_ids(1), selection.max_reason_characters),
+        identity=JobIdentity(StageBinding("concept_select", "generate"), ORIGINAL),
     )
 
 
@@ -154,6 +197,7 @@ def mock_sdk(
     replies: list[Any],
     *,
     chat: bool = False,
+    advice: str | None = "0",
     keyless: bool = False,
     base: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -184,7 +228,9 @@ def mock_sdk(
         assert body["store"] is False
         sample = replies.pop(0)
         if isinstance(sample, int):
-            return httpx2.Response(sample, request=request)
+            return httpx2.Response(
+                sample, headers={} if advice is None else {"Retry-After": advice}, request=request
+            )
         if isinstance(sample, Exception):
             raise sample
         data = {
@@ -487,6 +533,19 @@ def test_required_switches_fail_closed(bad: dict[str, Any]) -> None:
 # Each leaf is mandatory, including the credential path (null for keyless servers).
 OTHER: dict[str, Any] = {
     "model": "alt-model",
+    "tls_ca_bundle_file": "configs/private.pem",
+    "max_retry_after_seconds": 2.5,
+    "window.role_limits": {"concept_select": 2},
+    "capability.vision": {
+        "detail": "high",
+        "mime_types": ["image/png"],
+        "max_images": 2,
+        "max_image_bytes": 24000,
+        "max_total_bytes": 48000,
+        "patch_edge_pixels": 32,
+        "max_patches": 1024,
+        "max_text_bytes": 32000,
+    },
     "capability.model_id": "alt-model",
     "capability.max_input_tokens": 800000,
     "capability.max_output_tokens": 90000,
@@ -544,6 +603,10 @@ def test_each_key_is_required_and_explicit(path: str) -> None:
         raw["model"] = raw["capability"]["model_id"] = OTHER[path]
     block = OpenAIVlmSettings.model_validate(raw)
     assert before != OTHER[path]
+    if path == "capability.vision":
+        assert block.capability.vision is not None
+        assert block.capability.vision.model_dump(mode="json") == OTHER[path]
+        return
     assert (
         block.model_dump()[parent][key] == OTHER[path]
         if parent
@@ -615,7 +678,7 @@ def test_dollar_cap_and_manifest_rebinding(provider: OpenAIVlmProvider, tmp_path
     with pytest.raises(ValueError):
         block.registered(ProjectPaths(tmp_path))
     doc = json.loads(path.read_bytes())
-    doc["limits"] = block.grant_sha256
+    doc["limits"]["variants"][0] = block.grant_sha256
     data = json.dumps(doc).encode()
     path.write_bytes(data)
     rebuilt["window"]["job_manifest_sha256"] = hashlib.sha256(data).hexdigest()
@@ -743,8 +806,17 @@ def test_exact_charge_and_limits(provider: OpenAIVlmProvider) -> None:
         quote(prices, 100, 5, 60, 50)
     assert image_tokens(provider._settings.capability, 20) == 20
     ledger = provider._ledger
-    for index in range(6):
-        ledger.dispatch(str(index), "job", ORIGINAL, "1" * 64, None, 24)
+    for index in range(3):
+        ledger.dispatch(str(index), "job", ORIGINAL, "1" * 64, None, 24, str(index))
+        identity = AttemptIdentity(
+            admission=CallAdmission(
+                role="concept_select", mode="generate", original_sha256=ORIGINAL
+            ),
+            logical_id=str(index),
+            ordinal=1,
+            deadline=time.monotonic() + 100,
+        )
+        ledger.dispatch(f"retry-{index}", "job", ORIGINAL, "1" * 64, None, 24, str(index), identity)
     with pytest.raises(LedgerError):
         ledger.dispatch("other", "alias", ORIGINAL, "1" * 64, None, 24)
     with pytest.raises(LedgerError):
@@ -1052,3 +1124,739 @@ def test_chat_empty_tool_calls_settles(tmp_path: Path, monkeypatch: pytest.Monke
     adapter = build_provider(tmp_path, monkeypatch, wire_api="chat_completions")
     reply: dict[str, Any] = {"answer": {"tool_calls": []}}
     assert settled_usage(adapter, monkeypatch, reply) == [Usage(100, 50, 0, 100)]
+
+
+@pytest.mark.parametrize(
+    "bad", [None, "", "-1", "2.1", "9e4", "31", "0" * 200, "Fri, 99 Jan 2027 00:00:00 GMT"]
+)
+def test_retry_after_refuses_bad_advice(bad: str | None) -> None:
+    async def check() -> None:
+        headers = {} if bad is None else {"Retry-After": bad}
+        assert retry_at(httpx2.Response(429, headers=headers), 30.0) is None
+
+    asyncio.run(check())
+
+
+def test_server_delay_and_retry_deadline() -> None:
+    async def check() -> None:
+        before = asyncio.get_running_loop().time()
+        for name, value in (("Retry-After", "2"), ("retry-after-ms", "2000")):
+            reply = httpx2.Response(429, headers={name: value})
+            target = retry_at(reply, 2.0)
+            assert target is not None and target >= before + 2.0
+            assert retry_at(reply, 1.0) is None
+        assert (
+            retry_at(
+                httpx2.Response(429, headers=[("Retry-After", "0"), ("Retry-After", "1")]), 5.0
+            )
+            is None
+        )
+        assert retry_at(httpx2.Response(503, headers={"Retry-After": "1"}), 5.0) is None
+        from email.utils import formatdate
+
+        date = formatdate(time.time() + 3, usegmt=True)
+        target = retry_at(httpx2.Response(429, headers={"Retry-After": date}), 5.0)
+        assert target is not None and target > before + 1
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("value", [None, "1", "999", "oops"])
+def test_rate_limit_retains_hold(
+    provider: OpenAIVlmProvider, monkeypatch: pytest.MonkeyPatch, value: str | None
+) -> None:
+    # No server and no real sleep. Observe the hold while the next send is pending.
+    calls = mock_sdk(monkeypatch, [429, {}], advice=value)
+    marker = provider._ledger.capacity()
+    waited = []
+
+    async def pause(delay: float) -> None:
+        waited.append(delay)
+        assert len(calls) == 1
+        assert provider._ledger.capacity().remaining_usd == marker.remaining_usd - maximum_cost(
+            provider._settings, provider._settings.max_output_tokens
+        )
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(asyncio, "sleep", pause)
+    with (
+        pytest.raises((asyncio.CancelledError,))
+        if value == "1"
+        else pytest.raises(PlannerProviderError)
+    ):
+        asyncio.run(ask(provider, ReplyCapture()))
+    assert len(calls) == 1 and provider._ledger.capacity().remaining_calls == 499
+    assert bool(waited) == (value == "1")
+
+
+def test_selector_identity_refusal(
+    provider: OpenAIVlmProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = mock_sdk(monkeypatch, [])
+    request = request_for(provider)
+
+    async def issue(identity: JobIdentity | None) -> None:
+        await provider.complete(
+            replace(request, identity=identity),
+            lambda x: x,
+            job_id="job",
+            deadline=asyncio.get_running_loop().time() + 10,
+            role_cap=3,
+            seen=ReplyCapture(),
+        )
+
+    for identity in [
+        None,
+        JobIdentity(StageBinding("concept_select", "edit"), ORIGINAL),
+        JobIdentity(StageBinding("audit", "edit"), ORIGINAL),
+        JobIdentity(StageBinding("concept_select", "generate"), "f" * 64),
+    ]:
+        with pytest.raises(ProviderSetupError):
+            asyncio.run(issue(identity))
+    assert not calls and provider._ledger.capacity().remaining_calls == 500
+
+
+@pytest.mark.parametrize("api", ["responses", "chat_completions"])
+def test_ordered_images(api: str) -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    settings = copy.deepcopy(EXAMPLE["openai_vlm"])
+    settings["wire_api"] = api
+    settings["capability"]["vision"] = OTHER["capability.vision"]
+    block = OpenAIVlmSettings.model_validate(settings)
+    stream = BytesIO()
+    Image.new("RGB", (10, 11), "blue").save(stream, format="PNG")
+    images = tuple(
+        ProviderImage(label, "image/png", stream.getvalue()) for label in ("source", "candidate")
+    )
+    receipts = tuple(transfer_receipt(i, item) for i, item in enumerate(images))
+    admission = CallAdmission(
+        role="edit_verifier", mode="edit", original_sha256=ORIGINAL, source_receipts=receipts
+    )
+    scope = JobGrant(
+        mode="edit",
+        original_sha256=ORIGINAL,
+        roles=("edit_verifier",),
+        transfers=(RoleTransfer(role="edit_verifier", receipts=receipts),),
+        parent=None,
+    )
+    request = ProviderRequest("offline", "r1", "sys", "user", {}, images=images)
+    parts = wire_input(request, block, admission, scope)
+    assert isinstance(parts, list)
+    assert [parts[i]["text"] for i in (1, 3)] == ["source", "candidate"]
+    for part in (parts[2], parts[4]):
+        assert part["type"] == ("input_image" if api == "responses" else "image_url")
+        image = part if api == "responses" else part["image_url"]
+        assert image["detail"] == "high"
+        url = image["image_url" if api == "responses" else "url"]
+        assert url.startswith("data:image/png;base64,")
+    for wrong in (
+        images[::-1],
+        images[:1],
+        images + images,
+        (replace(images[0], data=b"x"), images[1]),
+    ):
+        with pytest.raises(ValueError):
+            wire_input(replace(request, images=wrong), block, admission, scope)
+    with pytest.raises(ValueError):
+        wire_input(
+            request, OpenAIVlmSettings.model_validate(EXAMPLE["openai_vlm"]), admission, scope
+        )
+
+
+@pytest.mark.parametrize("field", list(OTHER["capability.vision"]))
+def test_explicit_image_policy(field: str) -> None:
+    raw = copy.deepcopy(EXAMPLE["openai_vlm"])
+    row = copy.deepcopy(OTHER["capability.vision"])
+    raw["capability"]["vision"] = row
+    row.pop(field)
+    with pytest.raises(ValidationError):
+        OpenAIVlmSettings.model_validate(raw)
+    row[field] = False
+    with pytest.raises(ValidationError):
+        OpenAIVlmSettings.model_validate(raw)
+
+
+def test_shared_variants_and_relocated_path(tmp_path: Path) -> None:
+    raw = copy.deepcopy(EXAMPLE["openai_vlm"])
+    base = OpenAIVlmSettings.model_validate(raw)
+    alt = OpenAIVlmSettings.model_validate(raw | {"timeout_seconds": 10.0})
+    assert base.grant_sha256 != alt.grant_sha256
+    root = ProjectPaths(tmp_path)
+    target = root.root / base.window.job_manifest_path
+    target.parent.mkdir(parents=True)
+    manifest = json.loads((OVERLAY.parents[2] / base.window.job_manifest_path).read_bytes())
+    manifest["limits"]["variants"].append(alt.grant_sha256)
+    data = json.dumps(manifest).encode()
+    target.write_bytes(data)
+
+    def settings(block: OpenAIVlmSettings) -> OpenAIVlmSettings:
+        return block.model_copy(
+            update={
+                "window": block.window.model_copy(
+                    update={"job_manifest_sha256": hashlib.sha256(data).hexdigest()}
+                )
+            }
+        )
+
+    one = OpenAILedger(root, settings(base))
+    two = OpenAILedger(root, settings(alt))
+    one.dispatch("one", "job", ORIGINAL, "4" * 64, 3, 500)
+    two.dispatch("two", "job", ORIGINAL, "5" * 64, 3, 500)
+    assert one.capacity() == two.capacity()
+    assert one.capacity().remaining_usd == Fraction("116.02") - 2 * maximum_cost(base, 500)
+    assert two.capacity().remaining_calls == 498
+    changed = base.model_copy(
+        update={"ledger": base.ledger.model_copy(update={"path": "runs/other/fresh.db"})}
+    )
+    manifest["limits"]["variants"].append(changed.grant_sha256)
+    data = json.dumps(manifest).encode()
+    target.write_bytes(data)
+    with pytest.raises(LedgerError):
+        OpenAILedger(root, settings(changed))
+
+
+def test_private_ca_binding(tmp_path: Path) -> None:
+    import ssl
+
+    from image_correction.outbound_tls import resolve_ca_bundle
+
+    raw = copy.deepcopy(EXAMPLE["openai_vlm"])
+    raw["tls_ca_bundle_file"] = "configs/trust.pem"
+    block = OpenAIVlmSettings.model_validate(raw)
+    paths = ProjectPaths(tmp_path)
+    path = tmp_path / "configs/trust.pem"
+    path.parent.mkdir()
+    with pytest.raises(ValueError):
+        block.registered(paths)
+    path.write_bytes(b"invalid public fixture")
+    with pytest.raises(ValueError):
+        block.registered(paths)
+    roots = ssl.create_default_context().get_ca_certs(binary_form=True)
+    assert roots
+    path.write_bytes(ssl.DER_cert_to_PEM_cert(roots[0]).encode())
+    assert resolve_ca_bundle(paths, block.tls_ca_bundle_file) == path.resolve()
+    verify, approved = block.reviewed_transport(paths)
+    assert isinstance(verify, ssl.SSLContext)
+    assert verify.verify_mode == ssl.CERT_REQUIRED and verify.check_hostname
+    assert approved != block.grant_sha256
+    assert len(roots) > 1
+    path.write_bytes(ssl.DER_cert_to_PEM_cert(roots[1]).encode())
+    assert block.reviewed_transport(paths)[1] != approved
+    assert verify.get_ca_certs(binary_form=True) == [roots[0]]
+    with pytest.raises(ValidationError):
+        OpenAIVlmSettings.model_validate(raw | {"base_url": "http://127.0.0.1:8080/v1"})
+    with pytest.raises(ValidationError):
+        OpenAIVlmSettings.model_validate(raw | {"tls_ca_bundle_file": "../outside.pem"})
+
+
+def test_linked_edit_scope_is_checked_without_enabling_dispatch(tmp_path: Path) -> None:
+    # A complete grant can be staged for review before an adapter ships.
+    raw = copy.deepcopy(EXAMPLE["openai_vlm"])
+    raw["capability"]["vision"] = OTHER["capability.vision"]
+    raw["window"]["role_limits"]["edit_verifier"] = 1
+    block = OpenAIVlmSettings.model_validate(raw)
+    paths = ProjectPaths(tmp_path)
+    target = paths.root / block.window.job_manifest_path
+    target.parent.mkdir(parents=True)
+    doc = json.loads((OVERLAY.parents[2] / block.window.job_manifest_path).read_bytes())
+    doc["limits"]["variants"] = [block.grant_sha256]
+    job = {"mode": "edit", "original_sha256": ORIGINAL}
+    doc["jobs"].append(job)
+    receipts = ["1" * 64, "2" * 64]
+    grant = dict(
+        job,
+        roles=["edit_verifier"],
+        parent=doc["jobs"][0],
+        transfers=[{"role": "edit_verifier", "receipts": receipts}],
+    )
+    doc["limits"]["grants"].append(grant)
+
+    def pinned() -> OpenAIVlmSettings:
+        data = json.dumps(doc).encode()
+        target.write_bytes(data)
+        raw["window"]["job_manifest_sha256"] = hashlib.sha256(data).hexdigest()
+        return OpenAIVlmSettings.model_validate(raw)
+
+    ledger = OpenAILedger(paths, pinned())
+    assert set(ledger.jobs) == {("edit", ORIGINAL), ("generate", ORIGINAL)}
+    assert ledger.jobs["edit", ORIGINAL].parent is not None
+    edit = CallAdmission(
+        role="edit_verifier",
+        mode="edit",
+        original_sha256=ORIGINAL,
+        source_receipts=tuple(receipts),
+    )
+    with pytest.raises(LedgerError):
+        ledger.dispatch(
+            "edit",
+            "job",
+            ORIGINAL,
+            "3" * 64,
+            1,
+            500,
+            "read",
+            AttemptIdentity(
+                admission=edit, logical_id="read", ordinal=0, deadline=time.monotonic() + 100
+            ),
+        )
+    assert ledger.capacity().remaining_calls == 500
+    corruptions: list[dict[str, Any]] = [
+        {"parent": dict(doc["jobs"][0], original_sha256="f" * 64)},
+        {"transfers": []},
+        {"mode": "generate"},
+        {"roles": ["concept_select"]},
+    ]
+    for change in corruptions:
+        doc["limits"]["grants"][1] = grant | change
+        with pytest.raises(ValueError):
+            pinned().registered(paths)
+
+
+def test_role_scope_and_unknown_modes() -> None:
+    assert len(ROLE_CONTRACTS) == 10
+    assert {"concept_select"} == ACTIVE_ROLES
+    for role, spec in ROLE_CONTRACTS.items():
+        for mode in ("edit", "generate"):
+            if mode in spec.modes:
+                assert StageIdentity.model_validate({"mode": mode, "role": role}).role == role
+            else:
+                with pytest.raises(ValidationError):
+                    StageIdentity.model_validate({"mode": mode, "role": role})
+    with pytest.raises(ValidationError):
+        StageIdentity.model_validate({"mode": "generate", "role": "concept_select\\u200b"})
+
+
+# Fix round 1: allowances per reviewed variant inside one shared window.
+def pinned_variants(
+    root: Path, raws: list[dict[str, Any]], originals: tuple[str, ...] = (ORIGINAL,)
+) -> list[OpenAIVlmSettings]:
+    """Settings of every variant, all approved by one manifest over ``originals``."""
+    blocks = [OpenAIVlmSettings.model_validate(raw) for raw in raws]
+    jobs = [{"mode": "generate", "original_sha256": original} for original in originals]
+    grants = [dict(job, roles=["concept_select"], parent=None, transfers=[]) for job in jobs]
+    doc = {
+        "schema": "openai-vlm-jobs-v2",
+        "authorizing_decision": blocks[0].window.authorizing_decision,
+        "limits": {"variants": [block.grant_sha256 for block in blocks], "grants": grants},
+        "jobs": jobs,
+    }
+    data = json.dumps(doc).encode()
+    target = root / blocks[0].window.job_manifest_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    pin = {"job_manifest_sha256": hashlib.sha256(data).hexdigest()}
+    return [OpenAIVlmSettings.model_validate(raw | {"window": raw["window"] | pin}) for raw in raws]
+
+
+def variant_raws(**window: Any) -> list[dict[str, Any]]:
+    raws = [copy.deepcopy(EXAMPLE["openai_vlm"]) for _ in range(2)]
+    raws[1]["reasoning_effort"] = "high"
+    for raw in raws:
+        raw["window"].update(window)
+    return raws
+
+
+def reserve(
+    ledger: OpenAILedger, word: str, ordinal: int = 0, original: str = ORIGINAL, job: str = "job"
+) -> str:
+    """One wire attempt with the ids the provider builds, equal for every variant."""
+    identity = AttemptIdentity(
+        admission=CallAdmission(role="concept_select", mode="generate", original_sha256=original),
+        logical_id=word,
+        ordinal=ordinal,
+        deadline=time.monotonic() + 100,
+    )
+    return ledger.dispatch(
+        f"{job}-{word}-{ordinal}", job, original, "1" * 64, 3, 500, word, identity
+    )
+
+
+def test_each_variant_has_the_full_allowance_of_one_job(tmp_path: Path) -> None:
+    blocks = pinned_variants(tmp_path, variant_raws())
+    ledgers = [OpenAILedger(ProjectPaths(tmp_path), block) for block in blocks]
+    for used, ledger in enumerate(ledgers):
+        assert ledger.reservations("job") == 0
+        for word in ("a", "b", "c"):
+            reserve(ledger, word)
+            with pytest.raises(LedgerError):  # the ordinal follows this variant's own attempts
+                reserve(ledger, word, 2)
+            reserve(ledger, word, 1)
+        with pytest.raises(JobLimitError):
+            reserve(ledger, "d")
+        assert ledger.reservations("job") == 6
+        assert ledger.capacity().remaining_calls == 500 - 6 * (used + 1)
+    assert ledgers[0].reservations("job") == 6
+    assert ledgers[0].capacity() == ledgers[1].capacity()
+    hold = maximum_cost(blocks[0], 500)
+    assert ledgers[0].capacity().remaining_usd == Fraction("116.02") - 12 * hold
+
+
+def test_pick_limit_counts_within_the_variant(tmp_path: Path) -> None:
+    first, second = (
+        OpenAILedger(ProjectPaths(tmp_path), block)
+        for block in pinned_variants(tmp_path, variant_raws())
+    )
+    for word in ("a", "b", "c"):
+        reserve(first, word)
+    with pytest.raises(JobLimitError):  # three picks, although three attempts are left
+        reserve(first, "d")
+    reserve(second, "a")
+    with pytest.raises(JobLimitError):  # another job id names the same prompt
+        reserve(first, "d", job="alias")
+    with pytest.raises(LedgerError):  # one job id never names two prompts
+        reserve(second, "a", original="f" * 64)
+
+
+@pytest.mark.parametrize("last", [0, 1])
+@pytest.mark.parametrize("bound", ["calls", "usd"])
+def test_window_total_is_shared_whichever_variant_asks(
+    tmp_path: Path, bound: str, last: int
+) -> None:
+    raws = variant_raws()
+    hold = float(maximum_cost(OpenAIVlmSettings.model_validate(raws[0]), 500))
+    limit = {"max_window_calls": 7} if bound == "calls" else {"max_window_usd": hold * 7.5}
+    originals = tuple(str(index) * 64 for index in range(4))
+    blocks = pinned_variants(tmp_path, variant_raws(**limit), originals)
+    ledgers = [OpenAILedger(ProjectPaths(tmp_path), block) for block in blocks]
+    for index in range(7):
+        # Few attempts per prompt, so only the shared window can refuse.
+        reserve(ledgers[index % 2], "a", original=originals[index // 2], job=f"job-{index // 2}")
+    with pytest.raises(CallsExhaustedError if bound == "calls" else DollarsExhaustedError) as full:
+        reserve(ledgers[last], "b", original=originals[0], job="job-0")
+    assert not isinstance(full.value, JobLimitError)
+    assert ledgers[last].capacity().remaining_calls == (0 if bound == "calls" else 493)
+
+
+def test_second_variant_repeats_job_and_keyword_through_the_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = build_provider(tmp_path, monkeypatch)
+    root = tmp_path / "comparison"
+    root.mkdir()
+    # Response ids come from one server and stay unique over all variants.
+    calls = mock_sdk(monkeypatch, [{"id": "reply-low"}, {"id": "reply-high"}, {"id": "reply-high"}])
+    for block in pinned_variants(root, variant_raws()):
+        adapter._settings = block
+        adapter._ledger = OpenAILedger(ProjectPaths(root), block)
+        # The selector reads a held job as a resumed one and would skip every keyword.
+        assert asyncio.run(adapter.reservations("job")) == 0
+        assert asyncio.run(ask(adapter, ReplyCapture()))
+        assert asyncio.run(adapter.reservations("job")) == 1
+    assert [call["reasoning"]["effort"] for call in calls] == ["low", "high"]
+    with pytest.raises(PlannerProviderError):
+        asyncio.run(ask(adapter, ReplyCapture(), "replayed-response"))
+    assert adapter._ledger.capacity().remaining_calls == 497
+
+
+def test_ledger_from_before_variant_counting_is_refused(tmp_path: Path) -> None:
+    (block, _) = pinned_variants(tmp_path, variant_raws())
+    paths = ProjectPaths(tmp_path)
+    ledger = OpenAILedger(paths, block)
+    reserve(ledger, "a")
+    with ledger._transaction() as db:
+        # Rebuild the former table: no variant in the key and no layout number.
+        sql = db.execute("SELECT sql FROM sqlite_master WHERE name='openai_attempts'").fetchone()[0]
+        assert "UNIQUE(variant, mode" in sql
+        rows = db.execute("SELECT * FROM openai_attempts").fetchall()
+        db.execute("DROP TABLE openai_attempts")
+        db.execute(sql.replace("UNIQUE(variant, mode", "UNIQUE(mode"))
+        marks = ",".join("?" * len(rows[0]))
+        db.execute(f"INSERT INTO openai_attempts VALUES ({marks})", rows[0])
+        db.execute("PRAGMA user_version=0")
+    before = ledger.path.read_bytes()
+    with pytest.raises(LedgerError, match="predates per-variant counting"):
+        OpenAILedger(paths, block)
+    assert ledger.path.read_bytes() == before
+
+
+def advice(*rows: tuple[str, str], ceiling: float = 30.0) -> float | None:
+    """The wait that ``retry_at`` derives, measured from just before the call."""
+
+    async def check() -> float | None:
+        before = asyncio.get_running_loop().time()
+        target = retry_at(httpx2.Response(429, headers=list(rows)), ceiling)
+        return None if target is None else target - before
+
+    return asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "seconds,millis,wait",
+    [
+        ("2", "1840", 2.0),
+        ("2", "2000", 2.0),
+        ("2", "2999", 2.999),
+        ("0", "0", 0.0),
+        ("30", "29001", 30.0),
+        ("2", "3000", None),
+        ("2", "1000", None),
+        ("0", "20000", None),
+        ("30", "30001", None),  # they agree, but the longer one is above the ceiling
+        ("31", "30500", None),
+        ("2", "oops", None),
+        ("oops", "2000", None),
+    ],
+)
+def test_retry_hints_must_agree(seconds: str, millis: str, wait: float | None) -> None:
+    for rows in (
+        (("Retry-After", seconds), ("retry-after-ms", millis)),
+        (("retry-after-ms", millis), ("Retry-After", seconds)),
+    ):
+        got = advice(*rows)
+        if wait is None:
+            assert got is None
+        else:
+            assert got is not None and wait <= got < wait + 0.5
+
+
+def test_repeated_hint_is_refused_beside_an_agreeing_one() -> None:
+    pair = (("Retry-After", "2"), ("retry-after-ms", "1840"))
+    assert advice(*pair) is not None
+    assert advice(*pair, pair[0]) is None and advice(*pair, pair[1]) is None
+
+
+@given(seconds=st.integers(0, 40), millis=st.integers(0, 40_000), ceiling=st.floats(0.001, 40.0))
+def test_property_two_hints_use_the_longer_within_the_ceiling(
+    seconds: int, millis: int, ceiling: float
+) -> None:
+    got = advice(("Retry-After", str(seconds)), ("retry-after-ms", str(millis)), ceiling=ceiling)
+    longer = max(seconds, millis / 1000)
+    if abs(seconds - millis / 1000) < 1 and longer <= ceiling:
+        assert got is not None and got >= longer - 1e-6
+    else:
+        assert got is None
+
+
+@pytest.mark.parametrize("ordinal", [0, 1])
+def test_agreeing_hints_never_wait_past_the_deadline(
+    provider: OpenAIVlmProvider, monkeypatch: pytest.MonkeyPatch, ordinal: int
+) -> None:
+    calls = mock_sdk(monkeypatch, [429, {}])
+    send = httpx2.AsyncHTTPTransport.handle_async_request
+    waits: list[float] = []
+
+    async def both(transport: Any, request: httpx2.Request) -> httpx2.Response:
+        response = await send(transport, request)
+        if response.status_code == 429:
+            response.headers.update({"Retry-After": "20", "retry-after-ms": "19500"})
+        return response
+
+    async def pause(delay: float) -> None:
+        waits.append(delay)
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", both)
+    monkeypatch.setattr(asyncio, "sleep", pause)
+
+    async def run() -> None:
+        await provider.complete(
+            request_for(provider),
+            lambda value: value,
+            job_id="job",
+            deadline=asyncio.get_running_loop().time() + (10 if ordinal == 0 else 200),
+            role_cap=3,
+            seen=ReplyCapture(),
+        )
+
+    with pytest.raises(PlannerProviderError if ordinal == 0 else asyncio.CancelledError):
+        asyncio.run(run())
+    assert len(calls) == 1 and len(waits) == ordinal
+    assert all(19 < delay <= 20 for delay in waits)
+
+
+def edit_grant(roles: tuple[str, ...], *transfers: tuple[str, tuple[str, ...]]) -> JobGrant:
+    return JobGrant.model_validate(
+        {
+            "mode": "edit",
+            "original_sha256": ORIGINAL,
+            "roles": roles,
+            "parent": None,
+            "transfers": [{"role": role, "receipts": receipts} for role, receipts in transfers],
+        }
+    )
+
+
+def test_text_role_in_a_mixed_grant_sends_no_image() -> None:
+    pair = ("1" * 64, "2" * 64)
+    mixed = edit_grant(("reviewed_second_reader", "edit_verifier"), ("edit_verifier", pair))
+    alone = edit_grant(("reviewed_second_reader",))
+    block = OpenAIVlmSettings.model_validate(EXAMPLE["openai_vlm"])
+    request = ProviderRequest("offline", "r1", "sys", "user", {})
+
+    def scope(role: str, receipts: tuple[str, ...]) -> CallAdmission:
+        return CallAdmission.model_validate(
+            {
+                "role": role,
+                "mode": "edit",
+                "original_sha256": ORIGINAL,
+                "source_receipts": receipts,
+            }
+        )
+
+    for grant in (mixed, alone):
+        assert grant.receipts("reviewed_second_reader") == ()
+        assert wire_input(request, block, scope("reviewed_second_reader", ()), grant) == "user"
+        with pytest.raises(ValueError):  # another role's receipts are no consent for this one
+            wire_input(request, block, scope("reviewed_second_reader", pair), grant)
+    assert mixed.receipts("edit_verifier") == pair
+    with pytest.raises(ValueError):
+        wire_input(request, block, scope("edit_verifier", ()), mixed)
+
+
+@pytest.mark.parametrize(
+    "roles,transfers",
+    [
+        (("reviewed_second_reader",), [("reviewed_second_reader", ("1" * 64,))]),
+        (("reviewed_second_reader",), [("edit_verifier", ("1" * 64, "2" * 64))]),
+        (("edit_verifier",), []),
+        (("edit_verifier",), [("edit_verifier", ("1" * 64,))]),
+        (("edit_verifier",), [("edit_verifier", ("1" * 64, "2" * 64, "3" * 64))]),
+        (("audit", "edit_verifier"), [("edit_verifier", ("1" * 64, "2" * 64))]),
+        (("audit",), [("audit", ("1" * 64,)), ("audit", ("1" * 64,))]),
+        (("edit_planner",), [("edit_planner", ())]),
+    ],
+)
+def test_role_transfers_match_the_role_contract(
+    roles: tuple[str, ...], transfers: list[tuple[str, tuple[str, ...]]]
+) -> None:
+    with pytest.raises(ValidationError):
+        edit_grant(roles, *transfers)
+
+
+def test_refused_open_leaves_the_right_ledger_usable(tmp_path: Path) -> None:
+    (block, _) = pinned_variants(tmp_path, variant_raws())
+    paths = ProjectPaths(tmp_path)
+    ledger = OpenAILedger(paths, block)
+    reserve(ledger, "a")
+    keep = tmp_path / "keep"
+    shutil.copyfile(ledger.path, keep)
+    ledger.path.unlink()
+    ledger._anchor.unlink()
+    with pytest.raises(LedgerError):  # the window witness refuses a fresh counter
+        OpenAILedger(paths, block)
+    assert not ledger._anchor.exists()
+    shutil.copyfile(keep, ledger.path)
+    restored = OpenAILedger(paths, block)
+    assert restored.capacity().remaining_calls == 499
+    assert restored._anchor.read_bytes() == restored._pin
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows resolution keeps an extended prefix")
+def test_folder_created_during_resolution_is_no_redirect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (block, _) = pinned_variants(tmp_path, variant_raws())
+    paths = ProjectPaths(tmp_path)
+    folder = (paths.root / block.ledger.path).parent
+    real = ntpath._getfinalpathname  # type: ignore[attr-defined]
+
+    def lookup(path: str) -> Any:
+        try:
+            return real(path)
+        except OSError:
+            # The other process creates the folder between the two system calls of one resolve.
+            folder.mkdir(exist_ok=True)
+            raise
+
+    monkeypatch.setattr(ntpath, "_getfinalpathname", lookup)
+    assert str(paths.resolve(block.ledger.path)).startswith("\\\\?\\")
+    folder.rmdir()
+    ledger = OpenAILedger(paths, block)
+    assert ledger.path == paths.root / block.ledger.path
+    assert ledger.capacity().remaining_calls == 500
+
+
+def test_concurrent_first_open_of_a_missing_folder(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    raws = variant_raws()
+    for raw in raws:
+        raw["ledger"]["busy_timeout_ms"] = 60_000
+    blocks = pinned_variants(tmp_path, raws)
+    paths = ProjectPaths(tmp_path)
+    assert not (tmp_path / "runs").exists()
+    gate = threading.Barrier(4)
+
+    def start(index: int) -> OpenAILedger:
+        gate.wait()
+        return OpenAILedger(paths, blocks[index % 2])
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        ledgers = list(pool.map(start, range(4)))
+    assert len({ledger._instance for ledger in ledgers}) == 1
+    reserve(ledgers[0], "a")
+    assert [ledger.capacity().remaining_calls for ledger in ledgers] == [499] * 4
+
+
+def test_busy_ledger_says_try_again(tmp_path: Path) -> None:
+    raws = variant_raws()
+    raws[0]["ledger"]["busy_timeout_ms"] = 20
+    (block, _) = pinned_variants(tmp_path, raws)
+    paths = ProjectPaths(tmp_path)
+    with (
+        OpenAILedger(paths, block)._transaction(),
+        pytest.raises(LedgerError, match="busy, try again"),
+    ):
+        OpenAILedger(paths, block)
+    assert OpenAILedger(paths, block).capacity().remaining_calls == 500
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "[::1]"])
+def test_loopback_https_needs_an_explicit_bundle(host: str) -> None:
+    raw = EXAMPLE["openai_vlm"] | {"base_url": f"https://{host}:8443/v1"}
+    with pytest.raises(ValidationError, match="requires tls_ca_bundle_file"):
+        OpenAIVlmSettings.model_validate(raw)
+    assert OpenAIVlmSettings.model_validate(raw | {"tls_ca_bundle_file": "configs/ca.pem"})
+
+
+@pytest.mark.parametrize("case", ["refused", "busy", "committed"])
+def test_deadline_passed_at_the_ledger_is_a_deadline(
+    provider: OpenAIVlmProvider, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    calls = mock_sdk(monkeypatch, [])
+    dispatch, unlimited = provider._ledger.dispatch, asyncio.timeout
+
+    def late(*args: Any) -> str:
+        """Outlast the deadline before, during or after the reservation."""
+        owner = dispatch(*args) if case == "committed" else ""
+        time.sleep(max(0.0, args[-1].deadline - time.monotonic()) + 0.02)
+        if case == "busy":
+            raise LedgerError("ledger is busy, try again")
+        return owner or dispatch(*args)
+
+    monkeypatch.setattr(provider._ledger, "dispatch", late)
+    # The ledger answers before the loop's own timer fires.
+    monkeypatch.setattr(asyncio, "timeout", lambda _: unlimited(None))
+
+    async def run() -> None:
+        await provider.complete(
+            request_for(provider),
+            lambda value: value,
+            job_id="job",
+            deadline=asyncio.get_running_loop().time() + 3,
+            role_cap=3,
+            seen=ReplyCapture(),
+        )
+
+    with pytest.raises(PlannerProviderError) as caught:
+        asyncio.run(run())
+    assert str(caught.value.outcome) == "deadline_exceeded" and not caught.value.request_sent
+    assert not calls
+    assert provider._ledger.capacity().remaining_calls == (499 if case == "committed" else 500)
+
+
+def test_ledger_refusal_before_the_deadline_stays_a_setup_error(
+    provider: OpenAIVlmProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = mock_sdk(monkeypatch, [])
+
+    def refuse(*_: Any) -> str:
+        raise LedgerError()
+
+    monkeypatch.setattr(provider._ledger, "dispatch", refuse)
+    with pytest.raises(ProviderSetupError):
+        asyncio.run(ask(provider, ReplyCapture()))
+    assert not calls

@@ -31,7 +31,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, TypeVar
 
 from image_correction.call_limits import admits
 from image_correction.claude_arm_manifest import ArmJobManifest, admit_primary_job
@@ -130,6 +130,23 @@ class ProviderSetupError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class StageBinding:
+    """Role and flow fixed by the stage factory."""
+
+    role: str
+    mode: Literal["generate", "edit"]
+
+
+@dataclass(frozen=True, slots=True)
+class JobIdentity:
+    """The input digest comes from the admitted job before any rewrite."""
+
+    stage: StageBinding
+    original_sha256: str
+    source_receipts: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderImage:
     """One encoded image of a call; only a provider whose profile sets ``send_images`` accepts any,
     and it fits each to its own ``image_transfer`` bound before anything leaves the host. The
@@ -154,6 +171,7 @@ class ProviderRequest:
     # Decision 755 (D4): a completion bound below the provider's own for this call (the rewrite
     # bound); ``None`` keeps the provider's. A provider that cannot honour it refuses the call.
     max_output_tokens: int | None = None
+    identity: JobIdentity | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -544,6 +562,7 @@ class ProviderBuild:
     # ``gemini_vlm.stages`` must list it).
     gemini_stage: str | None = None
     backend_role: str | None = None
+    stage_identity: StageBinding | None = None
 
 
 ProviderFactory = Callable[[Any, ProviderBuild], VlmProvider]

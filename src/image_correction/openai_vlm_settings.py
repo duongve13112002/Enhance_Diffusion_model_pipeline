@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import ssl
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Final, Literal, Self
 from urllib.parse import urlsplit
@@ -22,21 +23,170 @@ from pydantic import (
 from .call_limits import CALL_LIMIT_STORAGE_BOUND
 from .job_manifest import MAX_MANIFEST_BYTES, ManifestRules, parse_job_manifest
 from .openai_transport_safety import validate_openai_model_identifier
-from .outbound_tls import is_loopback_ip_literal
+from .outbound_tls import (
+    client_verify,
+    is_loopback_ip_literal,
+    resolve_ca_bundle,
+    validate_ca_bundle_setting,
+)
 from .paths import ProjectPaths
 from .sqlite_driver import SqlitePolicy
 
 # Protocol-bound role, SDK artifact and manifest vocabulary.
-STAGE: Final = "concept_select"
+STAGE: Final[Role] = "concept_select"
 SDK_VERSION: Final = "3.13.0"  # Artifact-bound to requirements.txt.
-MANIFEST_SCHEMA: Final = "openai-vlm-jobs-v1"
+MANIFEST_SCHEMA: Final = "openai-vlm-jobs-v2"
 Positive = Annotated[StrictInt, Field(gt=0)]
 Money = Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)]
+RetryWait = Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)]
 Rate = Annotated[StrictFloat, Field(ge=0, allow_inf_nan=False)]
 
 
 class _Profile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+# Registry keys are protocol vocabulary. Only roles with a reviewed adapter may send.
+Role = Literal[
+    "concept_select",
+    "reviewed_second_reader",
+    "model_text_reader",
+    "edit_planner",
+    "audit",
+    "prompt_enhancement",
+    "edit_verifier",
+    "generation_verifier",
+    "reference_verifier",
+    "count",
+]
+Mode = Literal["generate", "edit"]
+
+
+class StageIdentity(_Profile):
+    role: Role
+    mode: Mode
+
+    @model_validator(mode="after")
+    def validate_pair(self) -> Self:
+        if self.mode not in ROLE_CONTRACTS[self.role].modes:
+            raise ValueError("invalid role and job mode")
+        return self
+
+
+Digest = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class RoleContract(_Profile):
+    modes: frozenset[Mode]
+    minimum_images: int
+    maximum_images: int | None
+
+
+ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
+    "concept_select": RoleContract(
+        modes=frozenset({"generate"}), minimum_images=0, maximum_images=0
+    ),
+    "reviewed_second_reader": RoleContract(
+        modes=frozenset({"edit"}), minimum_images=0, maximum_images=0
+    ),
+    "model_text_reader": RoleContract(
+        modes=frozenset({"edit"}), minimum_images=0, maximum_images=0
+    ),
+    "edit_planner": RoleContract(modes=frozenset({"edit"}), minimum_images=0, maximum_images=1),
+    "audit": RoleContract(modes=frozenset({"edit"}), minimum_images=1, maximum_images=1),
+    "prompt_enhancement": RoleContract(
+        modes=frozenset({"generate", "edit"}), minimum_images=0, maximum_images=None
+    ),
+    "edit_verifier": RoleContract(modes=frozenset({"edit"}), minimum_images=2, maximum_images=2),
+    "generation_verifier": RoleContract(
+        modes=frozenset({"generate"}), minimum_images=1, maximum_images=1
+    ),
+    "reference_verifier": RoleContract(
+        modes=frozenset({"generate"}), minimum_images=1, maximum_images=2
+    ),
+    "count": RoleContract(
+        modes=frozenset({"generate", "edit"}), minimum_images=1, maximum_images=2
+    ),
+}
+ACTIVE_ROLES: Final = frozenset({STAGE})
+
+
+class Vision(_Profile):
+    detail: Literal["high", "low", "auto", "original"]
+    mime_types: tuple[Literal["image/png", "image/jpeg"], ...] = Field(min_length=1)
+    max_images: Positive
+    max_image_bytes: Positive
+    max_total_bytes: Positive
+    patch_edge_pixels: Positive
+    max_patches: Positive
+    max_text_bytes: Positive
+
+    @model_validator(mode="after")
+    def check_limits(self) -> Self:
+        if (
+            len(set(self.mime_types)) != len(self.mime_types)
+            or self.max_image_bytes > self.max_total_bytes
+        ):
+            raise ValueError("inconsistent OpenAI image limits")
+        return self
+
+
+class CallAdmission(StageIdentity):
+    original_sha256: Digest
+    source_receipts: tuple[Digest, ...] = ()
+
+
+class AttemptIdentity(_Profile):
+    admission: CallAdmission
+    logical_id: StrictStr = Field(min_length=1)
+    ordinal: Annotated[StrictInt, Field(ge=0)]
+    deadline: StrictFloat = Field(allow_inf_nan=False)
+
+
+class JobKey(_Profile):
+    mode: Mode
+    original_sha256: Digest
+
+
+class RoleTransfer(_Profile):
+    """The ordered images one role may send. No other role inherits them."""
+
+    role: Role
+    receipts: tuple[Digest, ...] = Field(min_length=1)
+
+
+class JobGrant(JobKey):
+    roles: tuple[Role, ...] = Field(min_length=1)
+    parent: JobKey | None
+    transfers: tuple[RoleTransfer, ...]
+
+    @model_validator(mode="after")
+    def validate_scope(self) -> Self:
+        if len(set(self.roles)) != len(self.roles) or any(
+            self.mode not in ROLE_CONTRACTS[role].modes for role in self.roles
+        ):
+            raise ValueError("invalid OpenAI role scope")
+        if self.parent is not None and (self.mode != "edit" or self.parent.mode != "generate"):
+            raise ValueError("only edits can link to a generation")
+        bound = [item.role for item in self.transfers]
+        if len(set(bound)) != len(bound) or not set(bound) <= set(self.roles):
+            raise ValueError("OpenAI transfers need one entry per granted role")
+        for role in self.roles:
+            spec, count = ROLE_CONTRACTS[role], len(self.receipts(role))
+            if count < spec.minimum_images:
+                raise ValueError("OpenAI image role requires its source receipts")
+            if spec.maximum_images is not None and count > spec.maximum_images:
+                raise ValueError("OpenAI role cannot transfer that many images")
+        return self
+
+    def receipts(self, role: Role) -> tuple[str, ...]:
+        """What ``role`` may send, empty for a role without an entry."""
+        return next((item.receipts for item in self.transfers if item.role == role), ())
+
+
+class GrantTable(_Profile):
+    variants: tuple[Digest, ...] = Field(min_length=1)
+    grants: tuple[JobGrant, ...] = Field(min_length=1)
 
 
 class Capability(_Profile):
@@ -46,6 +196,7 @@ class Capability(_Profile):
     max_input_tokens: Positive
     max_output_tokens: Positive
     image_token_multiplier: Money
+    vision: Vision | None
 
 
 class Prices(_Profile):
@@ -105,6 +256,7 @@ class Window(_Profile):
     authorizing_decision: StrictStr = Field(pattern=r"^[1-9][0-9]{0,5}$")
     arm_id: StrictStr = Field(pattern=r"^[a-z0-9_-]{3,64}$")
     max_window_calls: StrictInt = Field(ge=1, le=CALL_LIMIT_STORAGE_BOUND)
+    role_limits: dict[Role, Positive]
     max_calls_per_job: StrictInt = Field(ge=1, le=CALL_LIMIT_STORAGE_BOUND)
     max_window_usd: Rate
     job_manifest_path: StrictStr
@@ -113,6 +265,10 @@ class Window(_Profile):
     @model_validator(mode="after")
     def check(self) -> Self:
         _path(self.job_manifest_path, {"configs"})
+        if not self.role_limits or any(
+            cap > self.max_calls_per_job for cap in self.role_limits.values()
+        ):
+            raise ValueError("OpenAI needs finite role allowances within the job limit")
         if self.max_calls_per_job > self.max_window_calls:
             raise ValueError("OpenAI job limit exceeds its window")
         return self
@@ -148,6 +304,8 @@ def _endpoint(value: str) -> None:
 class OpenAIVlmSettings(_Profile):
     model: StrictStr
     capability: Capability
+    tls_ca_bundle_file: StrictStr | None
+    max_retry_after_seconds: RetryWait
     base_url: StrictStr
     wire_api: Literal["responses", "chat_completions"]
     credential_required: StrictBool
@@ -168,6 +326,22 @@ class OpenAIVlmSettings(_Profile):
     @model_validator(mode="after")
     def coherent(self) -> Self:
         _endpoint(self.base_url)
+        # Null is checked too: loopback HTTPS has no public CA and needs an explicit bundle.
+        validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label="OpenAI")
+        vision = self.capability.vision
+        if vision is not None:
+            if self.wire_api == "chat_completions" and vision.detail == "original":
+                raise ValueError("unsupported Chat image detail")
+            if (
+                vision.max_text_bytes > self.capability.max_input_tokens
+                or vision.max_text_bytes + 4 * ((vision.max_total_bytes + 2) // 3)
+                > self.max_request_bytes
+            ):
+                raise ValueError("invalid OpenAI image request budget")
+        for role in self.window.role_limits:
+            spec = ROLE_CONTRACTS[role]
+            if spec.minimum_images and (vision is None or spec.minimum_images > vision.max_images):
+                raise ValueError("OpenAI role requires reviewed image capability")
         if self.credential_required != (self.api_key_file is not None):
             raise ValueError("OpenAI credential requirement and key path disagree")
         if self.api_key_file is not None:
@@ -185,7 +359,7 @@ class OpenAIVlmSettings(_Profile):
             raise ValueError("OpenAI output cap exceeds model capability")
         if self.max_retries >= self.window.max_calls_per_job:
             raise ValueError("OpenAI job cap cannot hold the configured attempts")
-        if self.max_request_bytes > self.capability.max_input_tokens:
+        if vision is None and self.max_request_bytes > self.capability.max_input_tokens:
             raise ValueError("OpenAI text byte budget exceeds reviewed input capacity")
         return self
 
@@ -201,7 +375,28 @@ class OpenAIVlmSettings(_Profile):
         data = json.dumps(self.grant(), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(data.encode()).hexdigest()
 
-    def registered(self, paths: ProjectPaths) -> frozenset[str]:
+    def registered(self, paths: ProjectPaths) -> dict[tuple[Mode, str], JobGrant]:
+        return self.resolve_grant(paths)[0]
+
+    def reviewed_transport(self, paths: ProjectPaths) -> tuple[ssl.SSLContext | bool, str]:
+        """Produce the grant row for review, including the loaded private trust set."""
+        bundle = resolve_ca_bundle(paths, self.tls_ca_bundle_file)
+        verify = client_verify(bundle)
+        variant = self.grant_sha256
+        if isinstance(verify, ssl.SSLContext):
+            # Pin the loaded trust anchors. Reopening the PEM after admission would race rotation.
+            roots = sorted(
+                hashlib.sha256(cert).digest() for cert in verify.get_ca_certs(binary_form=True)
+            )
+            if not roots:
+                raise ValueError("OpenAI private trust needs CA certificates")
+            variant = hashlib.sha256(bytes.fromhex(variant) + b"".join(roots)).hexdigest()
+        return verify, variant
+
+    def resolve_grant(
+        self, paths: ProjectPaths
+    ) -> tuple[dict[tuple[Mode, str], JobGrant], ssl.SSLContext | bool, str]:
+        verify, variant = self.reviewed_transport(paths)
         window = self.window
         path = paths.resolve(
             window.job_manifest_path, approved_directories={"configs"}, require_exists=True
@@ -211,22 +406,40 @@ class OpenAIVlmSettings(_Profile):
                 data = stream.read(MAX_MANIFEST_BYTES + 1)
         except OSError:
             raise ValueError("OpenAI manifest unavailable") from None
+        accepted: list[GrantTable] = []
+
+        def read_limits(value: object) -> str:
+            limits = GrantTable.model_validate(value)
+            if len(set(limits.variants)) != len(limits.variants) or variant not in limits.variants:
+                raise ValueError("OpenAI variant outside approved manifest")
+            accepted.append(limits)
+            return variant
+
         parsed = parse_job_manifest(
             data,
             rules=ManifestRules(
                 schema=MANIFEST_SCHEMA,
                 legacy_schema=None,
                 legacy_decisions=frozenset(),
-                modes=("generate",),
+                modes=("generate", "edit"),
             ),
             pinned_sha256=window.job_manifest_sha256,
             decision=window.authorizing_decision,
             window_calls=window.max_window_calls,
-            parse_limits=lambda value: value if isinstance(value, str) else None,
-            expected_limits=self.grant_sha256,
+            parse_limits=read_limits,
+            expected_limits=variant,
             fail=ValueError,
         )
-        return frozenset(digest for _, digest in parsed.jobs)
+        (limits,) = accepted
+        jobs = {(g.mode, g.original_sha256): g for g in limits.grants}
+        if len(jobs) != len(limits.grants) or set(jobs) != set(parsed.jobs):
+            raise ValueError("OpenAI job scopes disagree")
+        for grant in jobs.values():
+            if grant.parent and (grant.parent.mode, grant.parent.original_sha256) not in jobs:
+                raise ValueError("unregistered OpenAI parent")
+            if not set(grant.roles) <= self.window.role_limits.keys():
+                raise ValueError("unbudgeted OpenAI role")
+        return jobs, verify, variant
 
 
 def strict_format(schema: Any) -> dict[str, Any]:
@@ -244,6 +457,18 @@ def strict_format(schema: Any) -> dict[str, Any]:
         if type(node) is not dict or depth > 10:
             raise ValueError("OpenAI schema nesting or node unsupported")
         kind = node.get("type")
+        if set(node) == {"anyOf"} and type(node["anyOf"]) is list and node["anyOf"]:
+            for choice in node["anyOf"]:
+                check(choice, depth + 1)
+            return
+        if kind in ("boolean", "null", "integer") and set(node) == {"type"}:
+            return
+        if kind == "integer" and set(node) <= {"type", "minimum", "maximum"}:
+            if any(type(v) is not int for k, v in node.items() if k != "type") or (
+                "minimum" in node and "maximum" in node and node["minimum"] > node["maximum"]
+            ):
+                raise ValueError("invalid integer limits")
+            return
         if kind == "object" and set(node) == {
             "type",
             "properties",
@@ -296,7 +521,7 @@ def strict_format(schema: Any) -> dict[str, Any]:
 
     check(schema, 1)
     if (
-        schema["type"] != "object"
+        schema.get("type") != "object"
         or properties > 5_000
         or enum_count > 1_000
         or characters > 120_000

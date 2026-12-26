@@ -204,6 +204,11 @@ _RECORD = (
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
+        "openai_vlm_settings.GrantTable",
+        "Pinned job manifest scope and approved variant digests. Operational settings are "
+        "scanned under OpenAIVlmSettings. The grant table is admission evidence.",
+    ),
+    (
         "curator_retrieval._Manifest",
         "Pinned operator-published authorization evidence. Its loading and receipt limits "
         "are scanned under config.KnowledgeCuratorContextSettings.",

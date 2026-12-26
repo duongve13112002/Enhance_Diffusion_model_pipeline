@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1093** in 130 files. Classes: protocol-bound 810, artifact-bound 137, safety-bound 146.
+Total caps: **1095** in 131 files. Classes: protocol-bound 810, artifact-bound 139, safety-bound 146.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1112,6 +1112,8 @@ Total caps: **1093** in 130 files. Classes: protocol-bound 810, artifact-bound 1
 | 1091 | `vast_host.py` | `_cmd_holder_state` | `pid` | `maximum=999999999` | - | protocol-bound | keep | R584 |
 | 1092 | `vast_host.py` | `_cmd_watch` | `cap` | `maximum=profile.vram.budget_bytes` | - | safety-bound | keep | R585 |
 | 1093 | `vast_flow_profile.py` | `bind_evidence` | `raw` | `max_bytes=MAX_CAPABILITY_EVIDENCE_BYTES` | - | protocol-bound | keep | R586 |
+| 1094 | `openai_vlm_settings.py` | `Window` | `max_window_calls` | `CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
+| 1095 | `openai_vlm_settings.py` | `Window` | `max_calls_per_job` | `CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
 
 ## Reasons
 
@@ -1122,7 +1124,7 @@ Total caps: **1093** in 130 files. Classes: protocol-bound 810, artifact-bound 1
 | R3 | protocol-bound | 23 | count/coordinate grammar of the observation wire schema |
 | R4 | protocol-bound | 18 | seed range of the sampler or provider wire (signed 32/64-bit integer) |
 | R5 | protocol-bound | 1 | TCP/UDP port range of the socket API (16-bit) |
-| R6 | artifact-bound | 43 | SQLite INTEGER storage limit (signed 64-bit): the largest value the ledger column, count parameter or evidence integer can hold; not a deployment ceiling |
+| R6 | artifact-bound | 45 | SQLite INTEGER storage limit (signed 64-bit): the largest value the ledger column, count parameter or evidence integer can hold; not a deployment ceiling |
 | R7 | protocol-bound | 13 | documented parameter range of the OpenAI-compatible, Gemini or Anthropic API |
 | R8 | protocol-bound | 78 | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
 | R9 | protocol-bound | 7 | 16-bit socket port domain with zero disallowed for a configured listener. |

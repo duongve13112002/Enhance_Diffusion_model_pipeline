@@ -31,6 +31,7 @@ from typing import Annotated, Any, Final, Literal, Self
 from pydantic import Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
 
 from .claude_settings import CLAUDE_CALL_ROLES
+from .openai_vlm_settings import ACTIVE_ROLES
 from .verifier_attestation import verifier_may_attest
 from .vlm_provider_ids import (
     PROVIDER_CLAUDE,
@@ -554,7 +555,7 @@ def _has_grant(
     if backend.provider == PROVIDER_LOCAL:
         return True
     if backend.provider == PROVIDER_OPENAI:
-        return facts.openai_model is not None and role == "concept_select"
+        return facts.openai_model is not None and role in ACTIVE_ROLES and not via_verifier
     if backend.provider == PROVIDER_CLAUDE:
         grant = CLAUDE_ROLE_GRANTS["edit_verifier" if via_verifier else role]
         return facts.claude_enabled and grant is not None and grant in facts.claude_grants
@@ -616,7 +617,7 @@ def validate_role_bindings(
                     CODE_UNKNOWN, f"role {role} names backend {name!r}, which is not defined"
                 )
             if backends[name].provider == PROVIDER_OPENAI and (
-                role != "concept_select" or reading is None
+                role not in ACTIVE_ROLES or reading is None
             ):
                 raise _refuse(
                     CODE_BUDGET, f"OpenAI supports only active concept_select, got {role}"
