@@ -12,6 +12,7 @@ import os
 import shutil
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
@@ -179,6 +180,7 @@ def test_ledger(provider: OpenAIVlmProvider) -> None:
 
 def request_for(adapter: OpenAIVlmProvider) -> ProviderRequest:
     selection = adapter._selection
+    assert selection is not None
     prompt, _ = resolve_prompt(
         selection.prompt_id, selection.prompt_sha256, selection.pick_relations
     )
@@ -1551,6 +1553,85 @@ def test_second_variant_repeats_job_and_keyword_through_the_provider(
     assert adapter._ledger.capacity().remaining_calls == 497
 
 
+def test_resume_count_is_scoped_to_the_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second role is a labelled test double. The manifest, grants and ledger are real."""
+    from image_correction import openai_vlm_settings as registry
+    from image_correction.openai_vlm_settings import Registration, StageContract
+
+    class ReaderDouble:
+        schemas: tuple[dict[str, Any], ...] = ()
+
+        def __call__(self, request: ProviderRequest, admission: CallAdmission) -> StageContract:
+            raise AssertionError("the ledger never loads or calls a codec")
+
+    reader = "reviewed_second_reader"
+    monkeypatch.setattr(
+        registry,
+        "REGISTRY",
+        dict(registry.REGISTRY)
+        | {reader: Registration("reviewed_second_reader", lambda _: ReaderDouble())},
+    )
+    raw = copy.deepcopy(EXAMPLE["openai_vlm"])
+    raw["window"].update(role_limits={"concept_select": 3, reader: 3}, max_calls_per_job=4)
+    block = OpenAIVlmSettings.model_validate(raw)
+    generation = {"mode": "generate", "original_sha256": ORIGINAL}
+    edit = {"mode": "edit", "original_sha256": "a" * 64}
+    document = {
+        "schema": "openai-vlm-jobs-v2",
+        "authorizing_decision": block.window.authorizing_decision,
+        "limits": {
+            "variants": [block.grant_sha256],
+            "grants": [
+                dict(generation, roles=["concept_select", reader], parent=None, transfers=[]),
+                dict(edit, roles=[reader], parent=generation, transfers=[]),
+            ],
+        },
+        "jobs": [generation, edit],
+    }
+    target = tmp_path / block.window.job_manifest_path
+    target.parent.mkdir(parents=True)
+    target.write_bytes(json.dumps(document).encode())
+    raw["window"]["job_manifest_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
+    block = OpenAIVlmSettings.model_validate(raw)
+
+    def opened(role: str, job: dict[str, str]) -> OpenAILedger:
+        stage = StageIdentity.model_validate({"role": role, "mode": job["mode"]})
+        return OpenAILedger(ProjectPaths(tmp_path), block, stage=stage)
+
+    selector = opened("concept_select", generation)
+    reads = opened(reader, generation)
+    edit_reads = opened(reader, edit)
+
+    def send(ledger: OpenAILedger, job: dict[str, str], word: str) -> None:
+        admission = CallAdmission(
+            role=ledger.stage.role, mode=ledger.stage.mode, original_sha256=job["original_sha256"]
+        )
+        attempt = AttemptIdentity(
+            admission=admission, logical_id=word, ordinal=0, deadline=time.monotonic() + 100
+        )
+        ledger.dispatch(word, "job", job["original_sha256"], "1" * 64, None, 500, word, attempt)
+
+    def seen() -> list[int]:
+        return [ledger.reservations("job") for ledger in (selector, reads, edit_reads)]
+
+    send(reads, generation, "read-1")
+    send(reads, generation, "read-2")
+    assert seen() == [0, 2, 0]  # an earlier stage is no resumed selector run
+    send(selector, generation, "pick")
+    send(edit_reads, edit, "edit-read")  # the same role in the linked edit is another stage
+    assert seen() == [1, 2, 1]
+
+    # The job cap, the call pool and the dollars still count every stage.
+    with pytest.raises(JobLimitError):
+        send(selector, generation, "second-pick")
+    hold = maximum_cost(block, 500)
+    assert selector.capacity() == reads.capacity() == edit_reads.capacity()
+    assert selector.capacity().remaining_calls == 496
+    assert selector.capacity().remaining_usd == Fraction("116.02") - 4 * hold
+
+
 def test_ledger_from_before_variant_counting_is_refused(tmp_path: Path) -> None:
     (block, _) = pinned_variants(tmp_path, variant_raws())
     paths = ProjectPaths(tmp_path)
@@ -1860,3 +1941,505 @@ def test_ledger_refusal_before_the_deadline_stays_a_setup_error(
     with pytest.raises(ProviderSetupError):
         asyncio.run(ask(provider, ReplyCapture()))
     assert not calls
+
+
+@pytest.mark.parametrize(
+    "api,digest",
+    [
+        ("responses", "1785b8cb64a2045d4c7ed2fb39096cd2273c44b92ff4a00929b499f2db1d0cd7"),
+        ("chat_completions", "ef7381abec12e16d416f84b24251610115d7076dde80ec5533bbe7bce3587102"),
+    ],
+)
+def test_selector_wire_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: str, digest: str
+) -> None:
+    adapter = build_provider(tmp_path, monkeypatch, wire_api=api)
+    calls = mock_sdk(monkeypatch, [{}], chat=api == "chat_completions")
+    asyncio.run(ask(adapter, ReplyCapture()))
+    raw = json.dumps(calls[0], sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    assert hashlib.sha256(raw.encode()).hexdigest() == digest
+
+
+def test_closed_flow_matrix() -> None:
+    from image_correction.openai_vlm_settings import registered_stage
+
+    for role, spec in ROLE_CONTRACTS.items():
+        modes = {"generate", "edit"}
+        if role in ("concept_select", "generation_verifier", "reference_verifier"):
+            modes = {"generate"}
+        if role in ("audit", "edit_verifier"):
+            modes = {"edit"}
+        assert spec.modes == modes
+        if role != "concept_select":
+            for mode in modes:
+                with pytest.raises(ValueError):
+                    registered_stage(role, mode)
+
+
+@given(st.text(), st.sampled_from(["generate", "edit", "Generate", "generate "]))
+def test_activation_intersection(suffix: str, mode: str) -> None:
+    from image_correction.openai_vlm_settings import registered_stage
+
+    role = "concept_select" + suffix
+    if suffix == "" and mode == "generate":
+        assert registered_stage(role, mode).role == role
+    else:
+        with pytest.raises(ValueError):
+            registered_stage(role, mode)
+
+
+def test_reader_schema_projection() -> None:
+    from image_correction.model_text_contract import ReadingReply
+    from image_correction.reader_judges import _validate_reader_payload
+
+    schema = ReadingReply.model_json_schema()
+    original = copy.deepcopy(schema)
+    fmt = strict_format(schema, "model_text_reader")
+    assert schema == original and fmt["name"] == "model_text_reader"
+    text = json.dumps(fmt["schema"])
+    assert all(word not in text for word in ("$ref", "$defs", "title", "maxItems", "minLength"))
+    row = fmt["schema"]["properties"]["fields"]["items"]
+    assert row["required"] == list(row["properties"])
+    assert row["properties"]["outside_roster"] == {"anyOf": [{"type": "boolean"}, {"type": "null"}]}
+    assert row["properties"]["indexes"]["items"]["properties"]["index"]["minimum"] == 1
+    reply = {
+        "request_sha256": ORIGINAL,
+        "binding_sha256": ORIGINAL,
+        "fields": [{"field_id": "", "presence": "unknown", "outside_roster": None, "indexes": []}],
+    }
+    with pytest.raises(ValueError):
+        _validate_reader_payload(reply, schema)
+
+
+@given(st.text(min_size=1), st.integers(min_value=0), st.booleans())
+def test_projection_is_closed(field: str, minimum: int, bound: bool) -> None:
+    item = {"type": "string", "minLength": minimum, "description": "annotation"}
+    node: dict[str, Any] = {"type": "array", "items": item}
+    if bound:
+        node["maxItems"] = minimum
+    original = {
+        "type": "object",
+        "required": [field],
+        "additionalProperties": False,
+        "properties": {field: node},
+    }
+    wire = strict_format(original, "reviewed_second_reader")["schema"]
+    assert wire["properties"][field]["items"] == {"type": "string"}
+    assert ("maxItems" in wire["properties"][field]) == bound
+    assert strict_format(wire, "reviewed_second_reader")["schema"] == wire
+    assert item["minLength"] == minimum
+    with pytest.raises(ValueError):
+        strict_format(original | {"oneOf": [node]})
+    with pytest.raises(ValueError):
+        strict_format(original | {"required": []})
+
+
+def test_codec_load_refuses_unsupported_schema() -> None:
+    from types import SimpleNamespace
+
+    from image_correction.openai_vlm_settings import Registration
+
+    nodes: tuple[dict[str, Any], ...] = (
+        {"type": "string", "minLength": True},
+        {"type": "array", "items": {}, "uniqueItems": True},
+        {"type": "object", "additionalProperties": True},
+        {"$ref": "#/$defs/A"},
+        {"$ref": "https://invalid.invalid"},
+        {"type": "string", "enum": [False]},
+        {"anyOf": []},
+        {"type": "string", "pattern": False},
+        {"not": {}},
+    )
+    for node in nodes:
+        root = {
+            "type": "object",
+            "required": ["a"],
+            "properties": {"a": node},
+            "additionalProperties": False,
+        }
+        bad = Registration("model_text_reader", lambda settings: settings)
+        with pytest.raises(ValueError):
+            bad.checked(SimpleNamespace(schemas=(root,)))
+    with pytest.raises(ValueError):
+        strict_format(
+            root
+            | {"$defs": {"A": {"$ref": "#/$defs/A"}}, "properties": {"a": {"$ref": "#/$defs/A"}}}
+        )
+
+
+def test_denied_stage_never_loads_key(
+    provider: OpenAIVlmProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[bool] = []
+    monkeypatch.setattr(type(provider._loader), "load", lambda *_: reads.append(True))
+    calls = mock_sdk(monkeypatch, [])
+    req = request_for(provider)
+    identity = req.identity
+    assert identity is not None
+
+    async def run() -> None:
+        for changes in (
+            {"stage": StageBinding("concept_select ", "generate")},
+            {"stage": StageBinding("concept_select", "edit")},
+            {"stage": StageBinding("audit", "edit")},
+            {"original_sha256": "f" * 64},
+            {"source_receipts": ("0" * 64,)},
+        ):
+            forged = replace(identity, **changes)
+            with pytest.raises(ProviderSetupError):
+                await provider.complete(
+                    replace(req, identity=forged),
+                    dict,
+                    job_id="job",
+                    deadline=time.monotonic() + 100,
+                    role_cap=None,
+                    seen=ReplyCapture(),
+                )
+
+    asyncio.run(run())
+    assert not reads and not calls
+    assert provider._ledger.capacity().remaining_calls == 500
+
+
+@pytest.mark.parametrize("api", ["responses", "chat_completions"])
+@pytest.mark.parametrize("invalid", [False, True])
+def test_offline_reader_codec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: str, invalid: bool
+) -> None:
+    """Exercise the real path with a test-only registration and synthetic reviewed grant."""
+    from image_correction import openai_vlm_settings as registry
+    from image_correction.openai_vlm_provider import openai_provider_from_settings
+    from image_correction.openai_vlm_settings import Registration, StageContract
+    from image_correction.vlm_providers import ProviderBuild
+
+    role = "reviewed_second_reader"
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["relations", "reason"],
+        "properties": {
+            "relations": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["C1"],
+                "properties": {"C1": {"type": "string", "enum": ["same"]}},
+            },
+            "reason": {"type": "string", "minLength": 1},
+        },
+    }
+    checks: list[str] = []
+
+    class ReaderDouble:
+        schemas = (schema,)
+
+        def __call__(self, request: ProviderRequest, admission: CallAdmission) -> StageContract:
+            def semantic(reply: Any) -> None:
+                if invalid or reply["reason"] != "ok":
+                    raise ValueError("wrong evidence")
+                checks.append(admission.role)
+
+            return StageContract("r1", "sys", schema, (), semantic)
+
+    registration = Registration("reviewed_second_reader", lambda _: ReaderDouble())
+    monkeypatch.setattr(registry, "REGISTRY", dict(registry.REGISTRY) | {role: registration})
+    raw = profile()
+    raw["openai_vlm"]["wire_api"] = api
+    settings = RuntimeSettings.model_validate(raw)
+    block = settings.openai_vlm
+    assert block is not None
+    build = ProviderBuild(
+        model_id=block.model,
+        call_prefix="fixture",
+        arm_role=role,
+        window_key=block.window.authorizing_decision,
+        backend_role=role,
+        stage_identity=StageBinding(role, "generate"),
+    )
+    resolved = SimpleNamespace(settings=settings, project_paths=ProjectPaths(tmp_path))
+    with pytest.raises(ProviderSetupError):
+        openai_provider_from_settings(resolved, build)
+    # Labelled profile double for a role whose production leaf is still closed.
+    window = block.window.model_copy(update={"role_limits": {role: 1}})
+    block = block.model_copy(update={"window": window})
+    document = json.loads((OVERLAY.parents[2] / window.job_manifest_path).read_bytes())
+    document["limits"]["grants"][0]["roles"] = [role]
+    document["limits"]["variants"] = [block.grant_sha256]
+    manifest = tmp_path / window.job_manifest_path
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_bytes(json.dumps(document).encode())
+    pin = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    block = block.model_copy(
+        update={"window": window.model_copy(update={"job_manifest_sha256": pin})}
+    )
+    assert block.registered(ProjectPaths(tmp_path))[("generate", ORIGINAL)].roles == (role,)
+    bindings = settings.vlm_role_backends
+    assert bindings is not None
+    selector = bindings.concept_select
+    resolved.settings = settings.model_copy(
+        update={
+            "openai_vlm": block,
+            "vlm_role_backends": bindings.model_copy(
+                update={role: selector, "concept_select": None}
+            ),
+        }
+    )
+    for wrong in (
+        replace(build, backend_role="concept_select"),
+        replace(build, arm_role="concept_select"),
+        replace(build, model_id="alias"),
+        replace(build, stage_identity=StageBinding(role, "edit")),
+    ):
+        if wrong.stage_identity == StageBinding(role, "edit"):
+            denied = openai_provider_from_settings(resolved, wrong)
+            assert (
+                denied.admission_refusal(allow_cloud=True, original_prompt_sha256=ORIGINAL)
+                is not None
+            )
+        else:
+            with pytest.raises(ProviderSetupError):
+                openai_provider_from_settings(resolved, wrong)
+    adapter = openai_provider_from_settings(resolved, build)
+    assert adapter.admission_refusal(allow_cloud=True, original_prompt_sha256=ORIGINAL) is None
+    monkeypatch.setattr(type(adapter._loader), "load", lambda *_: SimpleNamespace(value=DUMMY))
+    calls = mock_sdk(monkeypatch, [{}], chat=api == "chat_completions")
+    identity = adapter.bind_transfers(job_id="job", produced={})
+    request = ProviderRequest("offline", "r1", "sys", "text", schema, identity=identity)
+    admission = adapter._original.get()
+    assert admission is not None
+
+    async def send() -> None:
+        await adapter.complete(
+            request,
+            dict,
+            job_id="job",
+            deadline=time.monotonic() + 100,
+            role_cap=1,
+            seen=ReplyCapture(),
+        )
+
+    if invalid:
+        with pytest.raises(PlannerProviderError):
+            asyncio.run(send())
+        assert checks == []
+    else:
+        asyncio.run(send())
+        assert checks == [role]
+    fmt = (
+        calls[0]["text"]["format"]
+        if api == "responses"
+        else calls[0]["response_format"]["json_schema"]
+    )
+    assert fmt["name"] == role and fmt["strict"]
+    assert adapter._ledger.capacity().remaining_calls == 499
+    if invalid:
+        window_usd = Fraction(str(block.window.max_window_usd))
+        assert adapter._ledger.capacity().remaining_usd == (
+            window_usd - maximum_cost(block, block.max_output_tokens)
+        )
+
+
+@pytest.mark.parametrize("api", ["responses", "chat_completions"])
+def test_runtime_source_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: str) -> None:
+    """The stage and composition are doubles. The manifest, grant, transport and ledger are real."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    from image_correction import openai_vlm_settings as registry
+    from image_correction.openai_vlm_provider import StageImage
+    from image_correction.openai_vlm_settings import JobKey, Registration, StageContract
+
+    role = "edit_verifier"
+    stream = BytesIO()
+    Image.new("RGB", (10, 11), "green").save(stream, format="PNG")
+    source = ProviderImage("source", "image/png", stream.getvalue())
+    candidate = replace(source, label="candidate")
+    parent = JobKey(mode="generate", original_sha256=ORIGINAL)
+    child = JobKey(mode="edit", original_sha256="a" * 64)
+    parent_data = parent.model_dump()
+    child_data = child.model_dump()
+    raw = copy.deepcopy(EXAMPLE["openai_vlm"])
+    raw["wire_api"] = api
+    raw["capability"]["vision"] = OTHER["capability.vision"]
+    raw["window"]["role_limits"][role] = 1
+    block = OpenAIVlmSettings.model_validate(raw)
+    scope = dict(
+        child_data,
+        roles=[role],
+        parent=parent_data,
+        transfers=[{"role": role, "receipts": [{"runtime": "source"}, {"runtime": "candidate"}]}],
+    )
+    for bad in (
+        {"parent": None},
+        {
+            "transfers": [
+                {"role": role, "receipts": [{"runtime": "candidate"}, {"runtime": "source"}]}
+            ]
+        },
+        {
+            "transfers": [
+                {"role": role, "receipts": [{"runtime": "source"}, {"runtime": "unknown"}]}
+            ]
+        },
+        {
+            "transfers": [
+                {"role": role, "receipts": [{"runtime": "source"}, {"runtime": "partner"}]}
+            ]
+        },
+    ):
+        with pytest.raises(ValidationError):
+            JobGrant.model_validate(scope | bad)
+
+    document = json.loads((OVERLAY.parents[2] / block.window.job_manifest_path).read_bytes())
+    document["limits"]["variants"] = [block.grant_sha256]
+    document["limits"]["grants"].append(scope)
+    document["jobs"].append(child_data)
+    target = tmp_path / block.window.job_manifest_path
+    target.parent.mkdir(parents=True)
+    target.write_bytes(json.dumps(document).encode())
+    raw["window"]["job_manifest_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
+    block = OpenAIVlmSettings.model_validate(raw)
+    paths = ProjectPaths(tmp_path)
+    stage = StageIdentity.model_validate({"mode": "edit", "role": role})
+    with pytest.raises(ValueError):
+        OpenAILedger(paths, block, stage=stage)
+
+    schema = {
+        "type": "object",
+        "required": ["ok"],
+        "additionalProperties": False,
+        "properties": {"ok": {"type": "boolean"}},
+    }
+
+    class VerifierDouble:
+        schemas: tuple[dict[str, Any], ...] = (schema,)
+
+        def __call__(self, request: ProviderRequest, admission: CallAdmission) -> StageContract:
+            def semantic(reply: Mapping[str, Any]) -> None:
+                dict(reply)
+
+            images = ("source", "candidate")
+            return StageContract("fixture", "sys", request.schema, images, semantic)
+
+    monkeypatch.setattr(
+        registry,
+        "REGISTRY",
+        dict(registry.REGISTRY) | {role: Registration("edit_verifier", lambda _: VerifierDouble())},
+    )
+    ledger = OpenAILedger(paths, block, stage=stage)
+    from image_correction.secrets import SecretLoader
+
+    adapter = OpenAIVlmProvider(ledger, SecretLoader(paths), VerifierDouble(), "offline")
+    record = StageImage("job", parent, "source", 0, source)
+    second = StageImage("job", child, "candidate", 1, candidate)
+
+    def consent() -> None:
+        assert (
+            adapter.admission_refusal(
+                allow_cloud=True, original_prompt_sha256=child.original_sha256
+            )
+            is None
+        )
+
+    for bad_pair in (
+        {0: record},
+        {0: record, 1: second, 2: second},
+        {0: record, 1: replace(second, job_id="alien")},
+        {0: replace(record, origin=child), 1: second},
+        {0: record, 1: replace(second, origin=parent)},
+        {0: second, 1: record},
+        {0: record, 1: replace(second, index=0)},
+        {0: record, 1: replace(second, kind="source")},
+    ):
+        consent()
+        with pytest.raises(ProviderSetupError):
+            adapter.bind_transfers(job_id="job", produced=bad_pair)
+        assert adapter._original.get() is None
+    consent()
+    identity = adapter.bind_transfers(job_id="job", produced={0: record, 1: second})
+    admitted = adapter._original.get()
+    assert admitted is not None
+    assert identity.source_receipts == (transfer_receipt(0, source), transfer_receipt(1, candidate))
+    assert ledger.authorize(admitted, "job")
+    assert not ledger.authorize(admitted, "alien")
+    for changes in (
+        {"runtime_proof": None},
+        {"runtime_job": "alien"},
+        {"source_receipts": admitted.source_receipts[::-1]},
+        {"source_receipts": ("0" * 64, "1" * 64)},
+        {"role": "audit"},
+    ):
+        forged = admitted.model_copy(update=dict(changes))
+        assert not ledger.authorize(forged, "job")
+        attempt = AttemptIdentity(
+            admission=forged, logical_id="audit", ordinal=0, deadline=time.monotonic() + 100
+        )
+        with pytest.raises(LedgerError):
+            ledger.dispatch(
+                "forged", "job", child.original_sha256, "1" * 64, None, 10, "audit", attempt
+            )
+    req = ProviderRequest(
+        "id", "fixture", "sys", "x", schema, (source, candidate), identity=identity
+    )
+    calls = mock_sdk(monkeypatch, [])
+    reviewed = ledger.jobs["edit", child.original_sha256]
+    for images in ((candidate, source), (source, replace(candidate, data=b"other"))):
+        with pytest.raises(ValueError):
+            wire_input(replace(req, images=images), block, admitted, reviewed, ledger=ledger)
+    with pytest.raises(ValueError):
+        wire_input(
+            req,
+            block,
+            admitted.model_copy(update={"runtime_proof": "0" * 64}),
+            reviewed,
+            ledger=ledger,
+        )
+    fmt, _, _ = adapter._prepare(req, admitted)
+    assert ("messages" if api == "chat_completions" else "input") in fmt
+    assert not calls and ledger.capacity().remaining_calls == 500
+    attempt = AttemptIdentity(
+        admission=admitted, logical_id="valid", ordinal=0, deadline=time.monotonic() + 100
+    )
+    ledger.dispatch("valid", "job", child.original_sha256, "1" * 64, None, 10, "valid", attempt)
+    assert ledger.capacity().remaining_calls == 499
+
+
+def test_grant_gate_before_hold(
+    provider: OpenAIVlmProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction import openai_vlm_settings as registry
+
+    queue = provider._ledger
+    initial = queue.capacity()
+    grant = queue.jobs[("generate", ORIGINAL)]
+    assert (
+        provider.admission_refusal(allow_cloud=False, original_prompt_sha256=ORIGINAL) is not None
+    )
+    monkeypatch.setitem(
+        queue.jobs,
+        ("generate", ORIGINAL),
+        grant.model_copy(update={"roles": ("reviewed_second_reader",)}),
+    )
+    assert provider.admission_refusal(allow_cloud=True, original_prompt_sha256=ORIGINAL) is not None
+    with pytest.raises(LedgerError):
+        reserve(queue, "foreign")
+    monkeypatch.setitem(queue.jobs, ("generate", ORIGINAL), grant)
+    monkeypatch.setattr(registry, "REGISTRY", {})
+    with pytest.raises(ValueError):
+        reserve(queue, "revoked")
+    assert queue.capacity() == initial
+
+
+def test_task_local_consent_isolation(provider: OpenAIVlmProvider) -> None:
+    async def check() -> None:
+        async def job(allowed: bool) -> None:
+            reason = provider.admission_refusal(
+                allow_cloud=allowed, original_prompt_sha256=ORIGINAL
+            )
+            await asyncio.sleep(0)
+            assert (reason is None) == allowed
+            assert (provider._original.get() is not None) == allowed
+
+        await asyncio.gather(job(True), job(False))
+
+    asyncio.run(check())

@@ -31,7 +31,7 @@ from typing import Annotated, Any, Final, Literal, Self
 from pydantic import Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
 
 from .claude_settings import CLAUDE_CALL_ROLES
-from .openai_vlm_settings import ACTIVE_ROLES
+from .openai_vlm_settings import ROLE_CONTRACTS, load_codec, registered_role
 from .verifier_attestation import verifier_may_attest
 from .vlm_provider_ids import (
     PROVIDER_CLAUDE,
@@ -399,6 +399,7 @@ class FamilyFacts:
     # (the vision gateway or the attached server); a connection absent here has no declared limit.
     local_max_images: Mapping[str, int] = field(default_factory=dict)
     openai_model: str | None = None
+    openai_max_images: int | None = None
 
 
 # Protocol-bound: which family grant a role needs (a Claude call role or a Gemini stage). ``None``
@@ -468,8 +469,12 @@ def _check_backend(name: str, backend: VlmBackendDefinition, facts: FamilyFacts)
     if backend.provider == PROVIDER_OPENAI:
         if backend.model_id != facts.openai_model:
             raise _refuse(CODE_FAMILY, "OpenAI backend needs matching openai_vlm.model")
-        if caps.image_input or caps.structured_output != "json_schema":
-            raise _refuse(CODE_OVERDECLARED, "OpenAI concept_select needs text-only json_schema")
+        if (
+            (caps.image_input and facts.openai_max_images is None)
+            or (facts.openai_max_images is not None and caps.max_images > facts.openai_max_images)
+            or caps.structured_output != "json_schema"
+        ):
+            raise _refuse(CODE_OVERDECLARED, "OpenAI needs reviewed image capacity and json_schema")
         return
     rank = STRUCTURED_RANK[caps.structured_output]
     if backend.provider == PROVIDER_LOCAL:
@@ -555,7 +560,11 @@ def _has_grant(
     if backend.provider == PROVIDER_LOCAL:
         return True
     if backend.provider == PROVIDER_OPENAI:
-        return facts.openai_model is not None and role in ACTIVE_ROLES and not via_verifier
+        return (
+            facts.openai_model is not None
+            and registered_role(role) is not None
+            and not via_verifier
+        )
     if backend.provider == PROVIDER_CLAUDE:
         grant = CLAUDE_ROLE_GRANTS["edit_verifier" if via_verifier else role]
         return facts.claude_enabled and grant is not None and grant in facts.claude_grants
@@ -576,7 +585,9 @@ def _attest_ok(reading: RoleReading, backend: VlmBackendDefinition, facts: Famil
             if reading.attesting_providers is None
             else reading.attesting_providers
         )
-        return verifier_may_attest(backend.provider, listing)
+        return backend.provider != PROVIDER_OPENAI and verifier_may_attest(
+            backend.provider, listing
+        )
     return True
 
 
@@ -616,12 +627,18 @@ def validate_role_bindings(
                 raise _refuse(
                     CODE_UNKNOWN, f"role {role} names backend {name!r}, which is not defined"
                 )
-            if backends[name].provider == PROVIDER_OPENAI and (
-                role not in ACTIVE_ROLES or reading is None
-            ):
-                raise _refuse(
-                    CODE_BUDGET, f"OpenAI supports only active concept_select, got {role}"
-                )
+            if backends[name].provider == PROVIDER_OPENAI:
+                active_role = registered_role(role)
+                if active_role is None or reading is None:
+                    raise _refuse(
+                        CODE_BUDGET, f"OpenAI needs an active registered role, got {role}"
+                    )
+                capabilities = backends[name].capabilities
+                spec = ROLE_CONTRACTS[active_role]
+                if capabilities.max_images < spec.minimum_images or (
+                    spec.maximum_images == 0 and capabilities.image_input
+                ):
+                    raise _refuse(CODE_CAPABILITY, "OpenAI stage image contract mismatch")
         if reading is None:
             continue
         if names is None:
@@ -1346,6 +1363,11 @@ def family_facts(settings: Any) -> FamilyFacts:
             add_image_limits(name, VisionSettings.model_validate(connection_data))
     return FamilyFacts(
         openai_model=settings.openai_vlm.model if getattr(settings, "openai_vlm", None) else None,
+        openai_max_images=(
+            settings.openai_vlm.capability.vision.max_images
+            if getattr(settings, "openai_vlm", None) and settings.openai_vlm.capability.vision
+            else None
+        ),
         claude_enabled=claude_enabled,
         gemini_planner_model=(
             None
@@ -1398,4 +1420,18 @@ def bind_settings(settings: Any) -> tuple[SharingRecord, ...]:
         raise _refuse(CODE_PAIRING, "vlm_backends and vlm_role_backends are declared together")
     readings = role_readings(settings)
     validate_role_bindings(backends, bindings, readings, family_facts(settings))
+    block = getattr(settings, "openai_vlm", None)
+    if block is not None:
+        active = {
+            role
+            for role in readings
+            if any(
+                backends[name].provider == PROVIDER_OPENAI
+                for name in role_bound(bindings, role) or ()
+            )
+        }
+        if active != set(block.window.role_limits):
+            raise _refuse(CODE_BUDGET, "OpenAI limits must match the bound roles")
+        for role in block.window.role_limits:
+            load_codec(role, settings)
     return sharing_records(backends, bindings, readings)

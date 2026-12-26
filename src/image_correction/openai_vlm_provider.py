@@ -1,4 +1,4 @@
-"""Generation concept selection through the pinned OpenAI SDK."""
+"""Strict, job-scoped VLM stages through the pinned OpenAI SDK."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, replace
 from email.utils import format_datetime, parsedate_to_datetime
 from typing import Any, TypeVar
 
@@ -22,7 +23,7 @@ import openai
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 
 from .claude_escalation import escalation_call_id
-from .concept_selection_prompts import read_strict_reply, resolve_prompt, wire_ids
+from .concept_selection_prompts import read_strict_reply
 from .concept_selection_schema import CLOUD_NOT_ALLOWED, JOB_NOT_REGISTERED
 from .image_headers import read_encoded_image_header
 from .job_manifest import reject_constant, reject_duplicate_keys
@@ -43,7 +44,13 @@ from .openai_vlm_settings import (
     AttemptIdentity,
     CallAdmission,
     JobGrant,
+    JobKey,
     OpenAIVlmSettings,
+    RoleCodec,
+    RuntimeSlot,
+    StageContract,
+    load_codec,
+    registered_stage,
     strict_format,
 )
 from .requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
@@ -56,6 +63,7 @@ from .vlm_backends import bound_backend
 from .vlm_provider_ids import PROVIDER_OPENAI
 from .vlm_providers import (
     ArmIdentity,
+    JobIdentity,
     ProviderBuild,
     ProviderImage,
     ProviderReply,
@@ -237,6 +245,17 @@ class _RateLimitedError(Exception):
         self.target = target
 
 
+@dataclass(frozen=True, slots=True)
+class StageImage:
+    """Trusted producer evidence. The index belongs to the destination stage."""
+
+    job_id: str
+    origin: JobKey
+    kind: str
+    index: int
+    image: ProviderImage
+
+
 def transfer_receipt(index: int, image: ProviderImage) -> str:
     """Stage consent binds the labelled, ordered bytes exactly as transferred."""
     return _digest(_encoded([index, image.label, image.mime_type, _digest(image.data)]))
@@ -247,16 +266,25 @@ def wire_input(
     settings: OpenAIVlmSettings,
     admission: CallAdmission,
     grant: JobGrant,
+    *,
+    ledger: OpenAILedger | None = None,
 ) -> str | list[dict[str, Any]]:
     """Prepare user parts after the role adapter has validated its prompt and schema."""
     spec = ROLE_CONTRACTS[admission.role]
     images = request.images
     count = len(images)
-    receipts = grant.receipts(admission.role)
+    receipts = admission.source_receipts
     if (
-        (grant.mode, grant.original_sha256) != (admission.mode, admission.original_sha256)
-        or admission.role not in grant.roles
-        or admission.source_receipts != receipts
+        not grant.permits(admission)
+        or (
+            any(isinstance(item, RuntimeSlot) for item in grant.receipts(admission.role))
+            and (
+                ledger is None
+                or grant != ledger.jobs.get((admission.mode, admission.original_sha256))
+                or not admission.runtime_job
+                or not ledger.authorize(admission, admission.runtime_job)
+            )
+        )
         or count < spec.minimum_images
         or (spec.maximum_images is not None and count > spec.maximum_images)
         or count != len(receipts)
@@ -268,6 +296,14 @@ def wire_input(
     vision = settings.capability.vision
     if vision is None or count > vision.max_images:
         raise ValueError("OpenAI image input unavailable")
+    if any(
+        type(image) is not ProviderImage
+        or type(image.data) is not bytes
+        or type(image.label) is not str
+        or type(image.mime_type) is not str
+        for image in images
+    ):
+        raise ValueError("invalid OpenAI transfer record")
     total = sum(len(image.data) for image in images)
     if total > vision.max_total_bytes:
         raise ValueError("OpenAI aggregate image budget exceeded")
@@ -319,36 +355,94 @@ class OpenAIVlmProvider:
     vlm_stage = None
 
     def __init__(
-        self, ledger: OpenAILedger, loader: SecretLoader, selection: Any, prefix: str
+        self, ledger: OpenAILedger, loader: SecretLoader, codec: RoleCodec, prefix: str
     ) -> None:
         self._ledger = ledger
         self._loader = loader
         self._settings = ledger.settings
-        self._selection = selection
+        self._codec = codec
+        self.stage = StageBinding(ledger.stage.role, ledger.stage.mode)
+        self._selection = getattr(codec, "selection", None)
         self._prefix = prefix
         self._original: ContextVar[CallAdmission | None] = ContextVar(
             "openai_original", default=None
         )
         self.model_id = self._settings.model
         window = self._settings.window
-        self.arm = ArmIdentity(window.arm_id, window.authorizing_decision, STAGE)
+        self.arm = ArmIdentity(window.arm_id, window.authorizing_decision, self.stage.role)
 
     def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
+        """Only trusted composition supplies the pre-rewrite digest and job consent."""
         self._original.set(None)
         if allow_cloud is not True:
             return CLOUD_NOT_ALLOWED
-        if (
-            type(original_prompt_sha256) is not str
-            or ("generate", original_prompt_sha256) not in self._ledger.jobs
-            or STAGE not in self._ledger.jobs[("generate", original_prompt_sha256)].roles
-        ):
+        stage = self._ledger.stage
+        if type(original_prompt_sha256) is not str:
             return JOB_NOT_REGISTERED
+        grant = self._ledger.jobs.get((stage.mode, original_prompt_sha256))
+        if grant is None or stage.role not in grant.roles:
+            return JOB_NOT_REGISTERED
+        slots = grant.receipts(stage.role)
         self._original.set(
             CallAdmission(
-                role="concept_select", mode="generate", original_sha256=original_prompt_sha256
+                role=stage.role,
+                mode=stage.mode,
+                original_sha256=original_prompt_sha256,
+                source_receipts=tuple(item for item in slots if isinstance(item, str)),
             )
         )
         return None
+
+    def bind_transfers(self, *, job_id: str, produced: Mapping[int, StageImage]) -> JobIdentity:
+        """Trusted producer seam. Never take ownership metadata from a model or request."""
+        admission = self._original.get()
+        self._original.set(None)
+        if admission is None or type(job_id) is not str or not job_id.strip():
+            raise ProviderSetupError("OpenAI requires a trusted job for transfers")
+        grant = self._ledger.jobs[(admission.mode, admission.original_sha256)]
+        slots = grant.receipts(admission.role)
+        pending = {i for i, item in enumerate(slots) if isinstance(item, RuntimeSlot)}
+        if set(produced) != pending or any(type(i) is not int for i in produced):
+            raise ProviderSetupError("OpenAI transfer slots differ from grant")
+        receipts: list[str] = []
+        for index, slot in enumerate(slots):
+            if isinstance(slot, str):
+                receipts.append(slot)
+                continue
+            record = produced[index]
+            source = grant.parent if slot.runtime == "source" else grant
+            if (
+                source is None
+                or type(record) is not StageImage
+                or type(record.job_id) is not str
+                or type(record.index) is not int
+                or type(record.kind) is not str
+                or type(record.image) is not ProviderImage
+                or record.job_id != job_id
+                or record.origin != JobKey(mode=source.mode, original_sha256=source.original_sha256)
+                or record.kind != slot.runtime
+                or record.index != index
+                or type(record.image.data) is not bytes
+                or type(record.image.label) is not str
+                or type(record.image.mime_type) is not str
+            ):
+                raise ProviderSetupError("foreign OpenAI transfer")
+            receipts.append(transfer_receipt(index, record.image))
+        if pending and admission.runtime_proof is not None:
+            raise ProviderSetupError("OpenAI runtime transfers require fresh admission")
+        if pending:
+            admission = admission.model_copy(
+                update={
+                    "source_receipts": tuple(receipts),
+                    "runtime_job": job_id,
+                    "runtime_proof": None,
+                }
+            )
+            admission = self._ledger.seal(admission)
+        if not self._ledger.authorize(admission, job_id):
+            raise ProviderSetupError("OpenAI transfer scope refused")
+        self._original.set(admission)
+        return JobIdentity(self.stage, admission.original_sha256, admission.source_receipts)
 
     async def call_id(self, job_id: str, keyword_id: str) -> str:
         return escalation_call_id(self._prefix, job_id, keyword_id)
@@ -363,27 +457,27 @@ class OpenAIVlmProvider:
     async def session(self, seconds: float) -> AsyncIterator[None]:
         yield
 
-    def _prepare(self, request: ProviderRequest) -> tuple[dict[str, Any], int]:
-        selection = self._selection
-        prompt, _ = resolve_prompt(
-            selection.prompt_id, selection.prompt_sha256, selection.pick_relations
-        )
-        fmt = strict_format(request.schema)
-        fields = request.schema["properties"]
-        count = (
-            len(fields["relations"]["properties"])
-            if "relations" in fields
-            else len(fields["picks"]["items"]["enum"])
-        )
+    def _prepare(
+        self, request: ProviderRequest, admission: CallAdmission
+    ) -> tuple[dict[str, Any], int, StageContract]:
+        registered_stage(admission.role, admission.mode)
+        contract = self._codec(request, admission)
+        # Keep property order, including a stage's non-alphabetical required list.
+        schema = _document(json.dumps(contract.schema, ensure_ascii=False).encode())
+        contract = replace(contract, schema=schema)
         if (
-            request.images
-            or request.prompt_revision != prompt.prompt_id
-            or request.system_text != prompt.system
+            request.prompt_revision != contract.revision
+            or request.system_text != contract.system
             or not request.user_text.strip()
-            or not 0 < count <= selection.max_pool_candidates
-            or request.schema != prompt.schema(wire_ids(count), selection.max_reason_characters)
+            or tuple(image.label for image in request.images) != contract.images
+            or _encoded(request.schema) != _encoded(schema)
         ):
-            raise ValueError("unsupported OpenAI selector input")
+            raise ValueError("unsupported OpenAI stage input")
+        if contract.validate is None and admission.role != STAGE:
+            raise ValueError("missing stage validator")
+        if type(request.images) is not tuple:
+            raise ValueError("ordered immutable image records required")
+        fmt = strict_format(schema, admission.role)
         output = request.max_output_tokens
         if output is None:
             output = self._settings.max_output_tokens
@@ -392,14 +486,12 @@ class OpenAIVlmProvider:
         ):
             raise ValueError("invalid output cap")
         settings = self._settings
-        admission = self._original.get()
-        if admission is None:
-            raise ValueError("missing admission")
         content = wire_input(
-            request,
+            replace(request, schema=fmt["schema"]),
             settings,
             admission,
             self._ledger.jobs[(admission.mode, admission.original_sha256)],
+            ledger=self._ledger,
         )
         body: dict[str, Any] = {"model": settings.capability.model_id, "store": False}
         if settings.require_service_tier:
@@ -429,7 +521,7 @@ class OpenAIVlmProvider:
                 max_output_tokens=output,
                 reasoning={"effort": settings.reasoning_effort},
             )
-        return body, output
+        return body, output, contract
 
     async def _attempt(
         self,
@@ -486,6 +578,10 @@ class OpenAIVlmProvider:
             if asyncio.get_running_loop().time() >= identity.deadline:
                 raise TimeoutError()
             seen.sent = True
+            seen.image_transfers = tuple(
+                {"index": i, "receipt": receipt, "role": identity.admission.role}
+                for i, receipt in enumerate(identity.admission.source_receipts)
+            )
 
         async def check_status(response: httpx2.Response) -> None:
             # Prevent SDK error handling from buffering arbitrary error bodies.
@@ -562,8 +658,15 @@ class OpenAIVlmProvider:
         identity = request.identity
         if (
             admitted is None
-            or identity is None
-            or identity.stage != StageBinding(STAGE, "generate")
+            or type(identity) is not JobIdentity
+            or type(identity.stage) is not StageBinding
+            or type(identity.stage.role) is not str
+            or type(identity.stage.mode) is not str
+            or identity.stage != self.stage
+            or type(identity.original_sha256) is not str
+            or type(identity.source_receipts) is not tuple
+            or any(type(item) is not str for item in identity.source_receipts)
+            or not self._ledger.authorize(admitted, job_id)
             or identity.original_sha256 != admitted.original_sha256
             or identity.source_receipts != admitted.source_receipts
         ):
@@ -582,9 +685,9 @@ class OpenAIVlmProvider:
         ):
             raise ProviderSetupError("OpenAI debug logging refused")
         try:
-            body, output = self._prepare(request)
+            body, output, contract = self._prepare(request, admitted)
         except Exception:
-            raise ProviderSetupError("OpenAI selector request refused") from None
+            raise ProviderSetupError("OpenAI stage request refused") from None
         key = ""
         if settings.credential_required:
             if settings.api_key_file is None:
@@ -682,7 +785,12 @@ class OpenAIVlmProvider:
         try:
             data = _document(raw)
             content = _reply(data, settings, binding)
-            payload, defect = read_strict_reply(content)
+            # A nested JSON document already fits the bounded outer wire envelope.
+            # Preserve the selector parser's additional evidence byte bound.
+            if contract.validate is None:
+                payload, defect = read_strict_reply(content)
+            else:
+                payload, defect = _document(content.encode()), None
             if (
                 defect
                 or not isinstance(payload, dict)
@@ -690,6 +798,11 @@ class OpenAIVlmProvider:
                 or secret_value_shaped(content)
             ):
                 raise ValueError("unsafe or malformed structured output")
+            if contract.validate is not None:
+                from .reader_judges import _validate_reader_payload
+
+                _validate_reader_payload(payload, contract.schema)
+                contract.validate(payload)
             validate(payload)
             usage = _usage(data, settings, output)
             digest = _digest(content.encode())
@@ -710,27 +823,43 @@ class OpenAIVlmProvider:
 def openai_provider_from_settings(resolved: Any, build: ProviderBuild) -> OpenAIVlmProvider:
     settings = resolved.settings
     block = settings.openai_vlm
-    backend = bound_backend(settings, STAGE)
+    stage = build.stage_identity
+    try:
+        if type(stage) is not StageBinding:
+            raise ValueError("missing stage")
+        registered = registered_stage(stage.role, stage.mode)
+    except ValueError:
+        raise ProviderSetupError("OpenAI stage unavailable") from None
+    role = registered.role
+    backend = bound_backend(settings, role)
     if (
         block is None
-        or build.backend_role != STAGE
-        or build.stage_identity != StageBinding(STAGE, "generate")
-        or build.arm_role != STAGE
+        or type(build.backend_role) is not str
+        or build.backend_role != role
+        or type(build.arm_role) is not str
+        or build.arm_role != role
+        or role not in block.window.role_limits
+        or type(build.model_id) is not str
         or build.model_id != block.model
+        or type(build.window_key) is not str
         or build.window_key != block.window.authorizing_decision
         or build.vlm_stage is not None
+        or build.claude_role is not None
+        or build.gemini_stage is not None
         or backend is None
         or backend.provider != PROVIDER_OPENAI
-        or not settings.policy.allow_cloud
+        or backend.model_id != block.model
+        or settings.policy.allow_cloud is not True
+        or settings.loopback_test_security is not None
     ):
-        raise ProviderSetupError("OpenAI supports only its configured generation concept_select")
+        raise ProviderSetupError("OpenAI stage requires explicit profile authorization")
     try:
         paths = resolved.project_paths
-        selection = settings.generation_pipeline.retrieval.concept_selection
+        codec = load_codec(role, settings)
         return OpenAIVlmProvider(
-            OpenAILedger(paths, block),
+            OpenAILedger(paths, block, stage=registered),
             SecretLoader(paths),
-            selection,
+            codec,
             build.call_prefix,
         )
     except Exception as error:

@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import ssl
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Annotated, Any, Final, Literal, Self
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, Protocol, Self
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -31,6 +35,9 @@ from .outbound_tls import (
 )
 from .paths import ProjectPaths
 from .sqlite_driver import SqlitePolicy
+
+if TYPE_CHECKING:
+    from .vlm_providers import ProviderRequest
 
 # Protocol-bound role, SDK artifact and manifest vocabulary.
 STAGE: Final[Role] = "concept_select"
@@ -87,12 +94,14 @@ ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
         modes=frozenset({"generate"}), minimum_images=0, maximum_images=0
     ),
     "reviewed_second_reader": RoleContract(
-        modes=frozenset({"edit"}), minimum_images=0, maximum_images=0
+        modes=frozenset({"generate", "edit"}), minimum_images=0, maximum_images=0
     ),
     "model_text_reader": RoleContract(
-        modes=frozenset({"edit"}), minimum_images=0, maximum_images=0
+        modes=frozenset({"generate", "edit"}), minimum_images=0, maximum_images=0
     ),
-    "edit_planner": RoleContract(modes=frozenset({"edit"}), minimum_images=0, maximum_images=1),
+    "edit_planner": RoleContract(
+        modes=frozenset({"generate", "edit"}), minimum_images=0, maximum_images=1
+    ),
     "audit": RoleContract(modes=frozenset({"edit"}), minimum_images=1, maximum_images=1),
     "prompt_enhancement": RoleContract(
         modes=frozenset({"generate", "edit"}), minimum_images=0, maximum_images=None
@@ -108,7 +117,105 @@ ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
         modes=frozenset({"generate", "edit"}), minimum_images=1, maximum_images=2
     ),
 }
-ACTIVE_ROLES: Final = frozenset({STAGE})
+
+
+@dataclass(frozen=True)
+class StageContract:
+    """Trusted stage output. The validator raises on structural or semantic refusal."""
+
+    revision: str
+    system: str
+    schema: Mapping[str, Any]
+    images: tuple[str, ...]
+    # Route A's dispatcher supplies its existing strict semantic validator. Every other
+    # codec owns its stage-specific parser as well as the caller's evidence checks.
+    validate: Callable[[Mapping[str, Any]], None] | None
+
+
+class RoleCodec(Protocol):
+    @property
+    def schemas(self) -> tuple[dict[str, Any], ...]:
+        """All static shapes, with the maximum reviewed dynamic pool or batch."""
+        ...
+
+    def __call__(self, request: ProviderRequest, admission: CallAdmission) -> StageContract: ...
+
+
+@dataclass(frozen=True)
+class Registration:
+    role: Role
+    load: Callable[[Any], RoleCodec]
+
+    def checked(self, settings: Any) -> RoleCodec:
+        codec = self.load(settings)
+        schemas = codec.schemas
+        if not schemas:
+            raise ValueError("OpenAI codec requires a reviewed schema family")
+        for schema in schemas:
+            strict_format(schema, self.role)
+        return codec
+
+
+class SelectionCodec:
+    def __init__(self, settings: Any) -> None:
+        self.selection = settings.generation_pipeline.retrieval.concept_selection
+        self.schemas = (_selection_schema(self.selection),)
+
+    def __call__(self, request: ProviderRequest, admission: CallAdmission) -> StageContract:
+        from .concept_selection_prompts import resolve_prompt, wire_ids
+
+        selection = self.selection
+        prompt, _ = resolve_prompt(
+            selection.prompt_id, selection.prompt_sha256, selection.pick_relations
+        )
+        fields = request.schema["properties"]
+        count = (
+            len(fields["relations"]["properties"])
+            if "relations" in fields
+            else len(fields["picks"]["items"]["enum"])
+        )
+        if not 0 < count <= selection.max_pool_candidates:
+            raise ValueError("unsupported OpenAI selector pool")
+        ids = wire_ids(count)
+
+        # generation_concept_selection.validated already owns the parser and its
+        # diagnostic evidence. Preserve its exact verdict and error-code lifecycle.
+        return StageContract(
+            prompt.prompt_id,
+            prompt.system,
+            prompt.schema(ids, selection.max_reason_characters),
+            (),
+            None,
+        )
+
+
+# A lane adds exactly one reviewed import factory here. No caller-supplied registrations.
+REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
+    {
+        STAGE: Registration(STAGE, SelectionCodec),
+    }
+)
+ACTIVE_ROLES: Final = frozenset(REGISTRY)
+
+
+def registered_role(role: object) -> Role | None:
+    if type(role) is not str:
+        return None
+    return next((name for name, item in REGISTRY.items() if name == role == item.role), None)
+
+
+def registered_stage(role: object, mode: object) -> StageIdentity:
+    active = registered_role(role)
+    if active is None or type(mode) is not str:
+        raise ValueError("invalid or unavailable OpenAI stage")
+    return StageIdentity.model_validate({"role": active, "mode": mode})
+
+
+def load_codec(role: object, settings: Any) -> RoleCodec:
+    active = registered_role(role)
+    if active is None:
+        raise ValueError("no registered OpenAI codec")
+    return REGISTRY[active].checked(settings)
 
 
 class Vision(_Profile):
@@ -131,9 +238,17 @@ class Vision(_Profile):
         return self
 
 
+class RuntimeSlot(_Profile):
+    """Reviewed placeholder for a stage-owned transfer unavailable at review time."""
+
+    runtime: Literal["source", "candidate", "partner"]
+
+
 class CallAdmission(StageIdentity):
     original_sha256: Digest
     source_receipts: tuple[Digest, ...] = ()
+    runtime_job: StrictStr | None = None
+    runtime_proof: Digest | None = Field(default=None, repr=False)
 
 
 class AttemptIdentity(_Profile):
@@ -152,7 +267,7 @@ class RoleTransfer(_Profile):
     """The ordered images one role may send. No other role inherits them."""
 
     role: Role
-    receipts: tuple[Digest, ...] = Field(min_length=1)
+    receipts: tuple[Digest | RuntimeSlot, ...] = Field(min_length=1)
 
 
 class JobGrant(JobKey):
@@ -168,20 +283,46 @@ class JobGrant(JobKey):
             raise ValueError("invalid OpenAI role scope")
         if self.parent is not None and (self.mode != "edit" or self.parent.mode != "generate"):
             raise ValueError("only edits can link to a generation")
+        if self.mode == "generate" and self.receipts("edit_planner"):
+            raise ValueError("generation planning is text-only")
         bound = [item.role for item in self.transfers]
         if len(set(bound)) != len(bound) or not set(bound) <= set(self.roles):
             raise ValueError("OpenAI transfers need one entry per granted role")
         for role in self.roles:
             spec, count = ROLE_CONTRACTS[role], len(self.receipts(role))
+            for index, slot in enumerate(self.receipts(role)):
+                if isinstance(slot, RuntimeSlot):
+                    if slot.runtime == "source" and (self.parent is None or index != 0):
+                        raise ValueError("invalid runtime source position or parent")
+                    if slot.runtime == "partner" and (role != "reference_verifier" or index != 1):
+                        raise ValueError("invalid runtime partner position")
+                    if slot.runtime == "candidate" and not (
+                        (role == "generation_verifier" and index == 0)
+                        or (role == "edit_verifier" and index == 1)
+                        or (role == "count" and index == count - 1)
+                    ):
+                        raise ValueError("invalid runtime candidate role or position")
             if count < spec.minimum_images:
                 raise ValueError("OpenAI image role requires its source receipts")
             if spec.maximum_images is not None and count > spec.maximum_images:
                 raise ValueError("OpenAI role cannot transfer that many images")
         return self
 
-    def receipts(self, role: Role) -> tuple[str, ...]:
+    def receipts(self, role: Role) -> tuple[str | RuntimeSlot, ...]:
         """What ``role`` may send, empty for a role without an entry."""
         return next((item.receipts for item in self.transfers if item.role == role), ())
+
+    def permits(self, admission: CallAdmission) -> bool:
+        slots = self.receipts(admission.role)
+        return (
+            (self.mode, self.original_sha256) == (admission.mode, admission.original_sha256)
+            and admission.role in self.roles
+            and len(slots) == len(admission.source_receipts)
+            and all(
+                isinstance(slot, RuntimeSlot) or slot == actual
+                for slot, actual in zip(slots, admission.source_receipts, strict=True)
+            )
+        )
 
 
 class GrantTable(_Profile):
@@ -442,101 +583,157 @@ class OpenAIVlmSettings(_Profile):
         return jobs, verify, variant
 
 
-def strict_format(schema: Any) -> dict[str, Any]:
-    """Identity projection of the closed route-A subset. Reject every unknown constraint.
+def strict_format(schema: Any, role: Role = STAGE) -> dict[str, Any]:
+    """Project closed stage schemas. Validate replies locally against the original.
 
-    Protocol limits below are conservative admission checks from the lead's structured
-    outputs guide summary. Route A has at most two objects and a single layer of arrays.
+    Protocol limits from the lead's Structured Outputs guide summary. Inline local,
+    non-recursive definitions so size accounting measures exactly what goes on wire.
     """
-    properties = 0
-    enum_count = 0
-    characters = 0
+    if (
+        type(role) is not str
+        or role not in ROLE_CONTRACTS
+        or type(schema) is not dict
+        or schema.get("type") != "object"
+    ):
+        raise ValueError("OpenAI requires an object root and known format")
+    definitions = schema.get("$defs", {})
+    if type(definitions) is not dict or ("$defs" in schema and not definitions):
+        raise ValueError("invalid OpenAI definitions")
+    for name in definitions:
+        if type(name) is not str or not name or "/" in name or "~" in name:
+            raise ValueError("invalid OpenAI definition name")
+    used: set[str] = set()
+    properties = enum_count = characters = 0
 
-    def check(node: Any, depth: int) -> None:
+    def project(node: Any, depth: int, active: frozenset[str]) -> dict[str, Any]:
         nonlocal properties, enum_count, characters
         if type(node) is not dict or depth > 10:
             raise ValueError("OpenAI schema nesting or node unsupported")
-        kind = node.get("type")
-        if set(node) == {"anyOf"} and type(node["anyOf"]) is list and node["anyOf"]:
-            for choice in node["anyOf"]:
-                check(choice, depth + 1)
-            return
-        if kind in ("boolean", "null", "integer") and set(node) == {"type"}:
-            return
-        if kind == "integer" and set(node) <= {"type", "minimum", "maximum"}:
-            if any(type(v) is not int for k, v in node.items() if k != "type") or (
-                "minimum" in node and "maximum" in node and node["minimum"] > node["maximum"]
-            ):
-                raise ValueError("invalid integer limits")
-            return
-        if kind == "object" and set(node) == {
+        local = node.copy()
+        for annotation in ("title", "description"):
+            if annotation in local and type(local.pop(annotation)) is not str:
+                raise ValueError("invalid schema annotation")
+        if local.get("default", False) is None:
+            del local["default"]
+        if set(local) == {"$ref"}:
+            ref = local["$ref"]
+            if type(ref) is not str or not ref.startswith("#/$defs/"):
+                raise ValueError("invalid OpenAI reference")
+            name = ref.removeprefix("#/$defs/")
+            if name not in definitions or name in active:
+                raise ValueError("recursive or missing OpenAI definition")
+            used.add(name)
+            return project(definitions[name], depth, active | {name})
+        if set(local) == {"anyOf"}:
+            branches = local["anyOf"]
+            if type(branches) is not list or not branches:
+                raise ValueError("invalid OpenAI alternatives")
+            return {"anyOf": [project(child, depth + 1, active) for child in branches]}
+        kind = local.get("type")
+        if kind == "object" and set(local) == {
             "type",
             "properties",
             "required",
             "additionalProperties",
         }:
-            fields = node["properties"]
+            fields = local["properties"]
             if (
-                node["additionalProperties"] is not False
+                local["additionalProperties"] is not False
                 or type(fields) is not dict
                 or not fields
-                or node["required"] != list(fields)
-                or any(type(name) is not str or not name for name in fields)
+                or type(local["required"]) is not list
+                or len(local["required"]) != len(fields)
+                or any(type(key) is not str for key in local["required"])
+                or set(local["required"]) != set(fields)
+                or any(type(key) is not str or not key for key in fields)
             ):
                 raise ValueError("OpenAI requires closed objects and every property required")
             properties += len(fields)
             characters += sum(map(len, fields))
-            for child in fields.values():
-                check(child, depth + 1)
-            return
-        if kind == "array" and set(node) == {"type", "items", "maxItems"}:
-            if type(node["maxItems"]) is not int or node["maxItems"] <= 0:
-                raise ValueError("OpenAI schema has invalid array bounds")
-            check(node["items"], depth + 1)
-            return
-        if kind == "string" and set(node) == {"type", "minLength", "maxLength"}:
-            if (
-                type(node["minLength"]) is not int
-                or type(node["maxLength"]) is not int
-                or not 0 < node["minLength"] <= node["maxLength"]
+            if properties > 5_000 or characters > 120_000:
+                raise ValueError("unsupported OpenAI strict schema size")
+            local["properties"] = {
+                key: project(child, depth + 1, active) for key, child in fields.items()
+            }
+            return local
+        if kind == "array" and set(local) <= {"type", "items", "minItems", "maxItems"}:
+            if "items" not in local:
+                raise ValueError("missing OpenAI array items")
+            for key in ("minItems", "maxItems"):
+                if key in local and (type(local[key]) is not int or local[key] < 0):
+                    raise ValueError("invalid OpenAI array bound")
+            if "maxItems" in local and local.get("minItems", 0) > local["maxItems"]:
+                raise ValueError("inconsistent OpenAI array bounds")
+            local["items"] = project(local["items"], depth + 1, active)
+            return local
+        if kind in ("boolean", "null") and set(local) == {"type"}:
+            return local
+        if kind in ("integer", "number") and set(local) <= {"type", "minimum", "maximum"}:
+            for key in ("minimum", "maximum"):
+                if key in local and not (
+                    type(local[key]) is int
+                    or (type(local[key]) is float and math.isfinite(local[key]))
+                ):
+                    raise ValueError("invalid numeric limit")
+            if "minimum" in local and "maximum" in local and local["minimum"] > local["maximum"]:
+                raise ValueError("invalid numeric limits")
+            return local
+        if kind == "string":
+            if "const" in local and "enum" not in local:
+                local["enum"] = [local.pop("const")]
+            if "enum" in local:
+                choices = local["enum"]
+                if (
+                    type(choices) is not list
+                    or not choices
+                    or any(type(value) is not str or not value for value in choices)
+                    or len(set(choices)) != len(choices)
+                ):
+                    raise ValueError("OpenAI schema needs distinct string choices")
+                size = sum(map(len, choices))
+                if len(choices) > 250 and size > 15_000:
+                    raise ValueError("OpenAI schema enum too large")
+                enum_count += len(choices)
+                characters += size
+                if enum_count > 1_000 or characters > 120_000:
+                    raise ValueError("unsupported OpenAI strict enum size")
+            if "pattern" in local and (
+                type(local["pattern"]) is not str or local["pattern"] != r"^[0-9a-f]{64}$"
             ):
-                raise ValueError("OpenAI schema has invalid string bounds")
-            return
-        if kind == "string" and set(node) == {"type", "enum"}:
-            choices = node["enum"]
-            if (
-                type(choices) is not list
-                or not choices
-                or any(type(value) is not str or not value for value in choices)
-                or len(set(choices)) != len(choices)
-            ):
-                raise ValueError("OpenAI schema needs distinct string choices")
-            size = sum(map(len, choices))
-            if len(choices) > 250 and size > 15_000:
-                raise ValueError("OpenAI schema enum too large")
-            enum_count += len(choices)
-            characters += size
-            return
+                raise ValueError("unreviewed strict schema pattern")
+            for key in ("minLength", "maxLength"):
+                if key in local and (type(local[key]) is not int or local[key] < 0):
+                    raise ValueError("invalid OpenAI string bound")
+            if "maxLength" in local and local.get("minLength", 0) > local["maxLength"]:
+                raise ValueError("inconsistent OpenAI string bounds")
+            if set(local) <= {"type", "enum", "pattern", "minLength", "maxLength"}:
+                # Preserve selector bytes. Enforce other roles' lengths locally.
+                if role != STAGE:
+                    local.pop("minLength", None)
+                    local.pop("maxLength", None)
+                return local
         raise ValueError("unsupported OpenAI strict schema keyword or shape")
 
-    check(schema, 1)
-    if (
-        schema.get("type") != "object"
-        or properties > 5_000
-        or enum_count > 1_000
-        or characters > 120_000
-    ):
-        raise ValueError("unsupported OpenAI strict schema root or size")
-    return {"type": "json_schema", "strict": True, "name": STAGE, "schema": schema}
+    try:
+        root = project(
+            {key: value for key, value in schema.items() if key != "$defs"}, 1, frozenset()
+        )
+    except RecursionError:
+        raise ValueError("recursive or excessive OpenAI schema") from None
+    if used != set(definitions):
+        raise ValueError("unreachable OpenAI definition")
+    return {"type": "json_schema", "strict": True, "name": role, "schema": root}
 
 
-def check_selection_schema(selection: Any) -> None:
+def _selection_schema(selection: Any) -> dict[str, Any]:
     from .concept_selection_prompts import resolve_prompt, wire_ids
 
     prompt, _ = resolve_prompt(
         selection.prompt_id, selection.prompt_sha256, selection.pick_relations
     )
     # Each smaller pool removes object properties or enum entries only.
-    strict_format(
-        prompt.schema(wire_ids(selection.max_pool_candidates), selection.max_reason_characters)
-    )
+    return prompt.schema(wire_ids(selection.max_pool_candidates), selection.max_reason_characters)
+
+
+def check_selection_schema(selection: Any) -> None:
+    strict_format(_selection_schema(selection))

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import math
+import secrets
 import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -16,12 +18,15 @@ from uuid import uuid4
 from .arm_window_store import ArmWindowStore, WindowTables
 from .call_limits import CALL_LIMIT_STORAGE_BOUND
 from .openai_vlm_settings import (
-    ACTIVE_ROLES,
+    STAGE,
     AttemptIdentity,
     CallAdmission,
     Capability,
     OpenAIVlmSettings,
     Prices,
+    RuntimeSlot,
+    StageIdentity,
+    registered_stage,
 )
 from .paths import ProjectPaths, _without_extended_drive_prefix
 from .sqlite_driver import SqliteConnection, SqliteDriver, SqlitePolicy, sqlite_ledger_file_identity
@@ -113,7 +118,22 @@ class OpenAILedger:
     variant that runs it, so two variants can be compared on the same job.
     """
 
-    def __init__(self, paths: ProjectPaths, settings: OpenAIVlmSettings) -> None:
+    def __init__(
+        self,
+        paths: ProjectPaths,
+        settings: OpenAIVlmSettings,
+        *,
+        stage: StageIdentity | None = None,
+    ) -> None:
+        self.stage = (
+            registered_stage(STAGE, "generate")
+            if stage is None
+            else registered_stage(stage.role, stage.mode)
+        )
+        if self.stage.role not in settings.window.role_limits:
+            raise LedgerError()
+        # Safety-bound SHA-256 key width. Runtime grants never survive this provider instance.
+        self._receipt_key = secrets.token_bytes(hashlib.sha256().digest_size)
         self._paths = paths
         self.settings = settings
         self.jobs, self.verify, self.variant = settings.resolve_grant(paths)
@@ -298,14 +318,51 @@ class OpenAILedger:
             return self._capacity(db)
 
     def reservations(self, job: str) -> int:
-        """Attempts this variant already holds for ``job``. Another variant's are no resume."""
+        """Attempts this stage already holds for ``job`` in this variant.
+
+        Another stage's or variant's calls under the job id are not a resumed run.
+        """
         with self._transaction() as db:
             return int(
                 db.execute(
-                    "SELECT COUNT(*) FROM openai_attempts WHERE variant=? AND job=?",
-                    (self.variant, job),
+                    "SELECT COUNT(*) FROM openai_attempts "
+                    "WHERE variant=? AND job=? AND role=? AND mode=?",
+                    (self.variant, job, self.stage.role, self.stage.mode),
                 ).fetchone()[0]
             )
+
+    def seal(self, admission: CallAdmission) -> CallAdmission:
+        """Seal ordered receipts assembled at the trusted producer boundary."""
+        return admission.model_copy(update={"runtime_proof": self._proof(admission)})
+
+    def _proof(self, admission: CallAdmission) -> str:
+        grant = self.jobs[(admission.mode, admission.original_sha256)]
+        scope = [
+            self.variant,
+            self._arm.manifest_sha256,
+            grant.model_dump(mode="json"),
+            admission.model_dump(mode="json", exclude={"runtime_proof"}),
+        ]
+        return hmac.digest(
+            self._receipt_key, json.dumps(scope, sort_keys=True).encode(), "sha256"
+        ).hex()
+
+    def authorize(self, admission: CallAdmission, job: str) -> bool:
+        grant = self.jobs.get((admission.mode, admission.original_sha256))
+        if (
+            grant is None
+            or (admission.role, admission.mode) != (self.stage.role, self.stage.mode)
+            or not grant.permits(admission)
+        ):
+            return False
+        if not any(isinstance(slot, RuntimeSlot) for slot in grant.receipts(admission.role)):
+            return admission.runtime_job is None and admission.runtime_proof is None
+        return (
+            admission.runtime_job == job
+            and bool(job)
+            and admission.runtime_proof is not None
+            and hmac.compare_digest(self._proof(admission), admission.runtime_proof)
+        )
 
     def dispatch(
         self,
@@ -320,7 +377,7 @@ class OpenAILedger:
     ) -> str:
         """Inclusive ceilings. A crash after this commit never frees a possibly billed slot."""
         admission = (
-            CallAdmission(role="concept_select", mode="generate", original_sha256=original)
+            CallAdmission(role=STAGE, mode="generate", original_sha256=original)
             if attempt is None
             else attempt.admission
         )
@@ -329,9 +386,10 @@ class OpenAILedger:
         if (
             grant is None
             or admission.original_sha256 != original
-            or role not in ACTIVE_ROLES
-            or role not in grant.roles
-            or grant.receipts(role) != admission.source_receipts
+            or role != self.stage.role
+            or registered_stage(role, admission.mode) != self.stage
+            or role not in self.settings.window.role_limits
+            or not self.authorize(admission, job)
             or not job
             or not call_id
         ):
