@@ -892,6 +892,29 @@ def test_timeline_records_a_cold_start_and_the_exit(project_root: Path) -> None:
 
 
 @pytest.mark.usefixtures("requires_project_venv")
+def test_a_stalled_ready_record_does_not_hold_back_readiness(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root)
+    started_during_write: list[bool] = []
+
+    def stall(_kind: str, body: str) -> None:
+        if "event=ready " not in body:
+            return
+        # The write lasts until the start is counted; only a signalled start gets that far.
+        limit = time.monotonic() + CI_NORMAL_CHILD_DEADLINE_SECONDS / 2
+        while adapter._startups_total == 0 and time.monotonic() < limit:
+            time.sleep(0.01)
+        started_during_write.append(adapter._startups_total == 1)
+
+    with record_sink(stall):
+        try:
+            adapter.edit_batch((work(),))
+        finally:
+            adapter.unload()
+
+    assert started_during_write == [True]
+
+
+@pytest.mark.usefixtures("requires_project_venv")
 @pytest.mark.parametrize(
     ("mode", "expected"),
     [

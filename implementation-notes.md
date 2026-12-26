@@ -1,5 +1,14 @@
 # Implementation Notes
 
+## Generation count instruction V05 and diagnostic records (1116, 1120; task accept1226, 2026-12-26; R-261, R-267)
+
+CPU tests only; live runs are `not_run`.
+
+- **V05 (decision 1120):** `GEN_OBSERVATION_VERIFY_V05` changes the generation count call only, by the approved sentence; the edit and SOURCE count texts are unchanged. Text: [prompt contracts](prompts/README.md).
+- **Limit, attestation:** today's qualified count route cannot attest a generation count (qualification is edit-flow only). Open user question; nothing is built.
+- **Limit, row content:** a count row carries only the noun label, not the requirement text; effect unmeasured.
+- **Diagnostic records:** the three records and their limits are in [deployment](docs/deployment.md) (Diagnostic records).
+
 ## Reference names and split repairs (1101–1103, R-261, R-267)
 
 The [binding note](docs/note/R3-named-reference-1226.md) covers ledger-bound edit names, tag inheritance on edit splits and the sent-reference rewrite policy. Committed profiles select `enhance`. The six-job comparison needs fresh FLUX qualification.

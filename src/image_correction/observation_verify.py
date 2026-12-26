@@ -52,7 +52,7 @@ GEN_OBSERVATION_VERIFY_REVISION: Literal["GEN_OBSERVATION_VERIFY_V01"] = (
 )
 # Decision 295 F1: a call that asks at least one COUNT item reads the count too. Only such
 # calls change, so a count-free prompt keeps its earlier revision and its evidence.
-# Decision 940: V12-V15 and GEN V04 are the BLIND count protocol (the verifier is never shown the
+# Decision 940: V12-V15 and GEN V05 are the BLIND count protocol (the verifier is never shown the
 # number: it reports its own count and the application compares). V08-V11 and GEN V03 showed
 # the number and anchored the reply; they are retired, so a count qualification made under them
 # is stale.

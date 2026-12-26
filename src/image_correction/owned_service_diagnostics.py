@@ -59,16 +59,16 @@ _LOG_BYTES = 65536
 _PHASE_LINES = {
     f"startup_phase_{phase}".encode("ascii"): cast(StartupPhase, phase) for phase in PHASES
 }
-# Safety-bound: records per process and kind (one more line says the limit was reached),
-# and the longest child line that can be a stage warning.
+# Safety-bound: records per process and kind (one more line says the limit was reached).
 _RECORD_LIMITS = {STAGE_WARNING_RECORD: 32, TIMELINE_RECORD: 256}
 _RECORD_PREFIXES = tuple(f"{kind} ".encode("ascii") for kind in _RECORD_LIMITS)
+# Protocol-bound: the longest child line that can be a stage warning, and the only stage
+# warnings kept, the ones behind the pool code ``embedder_failed``, as
+# ``concept_pool_stack.log_stage_failure`` writes them.
 _WARNING_LINE_BYTES = 256
-# Protocol-bound: the only stage warnings kept, the ones behind the pool code
-# ``embedder_failed``, as ``concept_pool_stack.log_stage_failure`` writes them.
 _WARNING_FRAME = re.compile(
     rb"concept_stage_failed stage=([a-z]+) failure=([a-z_]+) "
-    rb"exception=([A-Za-z_]+) code=(None|[a-z0-9_]+)\r?"
+    rb"exception=([A-Za-z_][A-Za-z0-9_]*) code=(None|[a-z0-9_]+)\r?"
 )
 _WARNING_PAIRS = frozenset(
     {

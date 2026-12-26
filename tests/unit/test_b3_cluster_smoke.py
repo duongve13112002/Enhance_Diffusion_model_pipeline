@@ -4426,6 +4426,11 @@ _WARNING = (
             ),
             "exception=unlisted code=unlisted",
         ),
+        # A digit after the first character is part of a class name like any other.
+        (
+            _WARNING.replace(b"KnowledgeApiError", b"Http2Error"),
+            "exception=unlisted code=embedding_timeout",
+        ),
     ],
 )
 def test_the_concept_stage_warning_is_rewritten_from_allowlisted_tokens(
@@ -4449,6 +4454,7 @@ def test_the_concept_stage_warning_is_rewritten_from_allowlisted_tokens(
         _WARNING.replace(b"KnowledgeApiError", b"Knowledge Api Error"),
         _WARNING.replace(b"KnowledgeApiError", "KnowlédgeApiError".encode()),
         _WARNING.replace(b"KnowledgeApiError", b"A" * 300),
+        _WARNING.replace(b"KnowledgeApiError", b"2HttpError"),
         _WARNING.replace(b"stage=embedder", b"stage=reranker"),
         _WARNING.replace(b"failure=embedder_failed", b"failure=reranker_failed"),
         _WARNING.replace(b"stage=embedder", b"stage=catalogue"),
@@ -4500,6 +4506,21 @@ def test_nothing_outside_the_allowlist_leaves_the_warning_parser(line: bytes) ->
     assert (fields["stage"], fields["failure"]) in diagnostics._WARNING_PAIRS
     assert fields["exception"] in diagnostics._WARNING_EXCEPTIONS | {"unlisted"}
     assert fields["code"] in diagnostics._WARNING_CODES | {"none", "unlisted"}
+
+
+@hypothesis_settings(max_examples=200, derandomize=True)
+@given(name=st.from_regex(r"[A-Za-z_][A-Za-z0-9_]{0,40}", fullmatch=True))
+def test_every_class_name_keeps_the_warning_as_listed_or_unlisted(name: str) -> None:
+    from image_correction import owned_service_diagnostics as diagnostics
+
+    record = diagnostics.stage_warning_record(
+        _WARNING.replace(b"KnowledgeApiError", name.encode("ascii"))
+    )
+
+    kept = name if name in diagnostics._WARNING_EXCEPTIONS else "unlisted"
+    assert record == (
+        f"stage=embedder failure=embedder_failed exception={kept} code=embedding_timeout"
+    )
 
 
 @hypothesis_settings(max_examples=100, derandomize=True)

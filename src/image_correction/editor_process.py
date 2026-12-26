@@ -888,9 +888,10 @@ class EditorProcessAdapter:
                     def on_ready() -> None:
                         ready_at.append(time.monotonic())
                         self._telemetry_ready()
-                        emit_timeline("ready", generation=self._generation, cold=int(not reuse))
                         ready.set()
                         progressed.set()
+                        # After the signal: a stalled log write must not delay the start.
+                        emit_timeline("ready", generation=self._generation, cold=int(not reuse))
 
                     first = read_generation_frames(
                         stdout,
