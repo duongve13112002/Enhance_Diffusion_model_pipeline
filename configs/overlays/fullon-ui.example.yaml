@@ -1,0 +1,61 @@
+# R-267 (decisions 1087, 1088): the keys that turn a named-window round profile into the runtime
+# profile of the web test page (catalog evaluation/r3-test-ui-fullon.example.yaml). Recipe:
+# scripts/r3_e2e/README.md "Round flow on the page".
+#
+# Not a runtime profile and never loaded alone. Two uses:
+# - The laptop round flow: copy the round's configs/evaluation/fullon-edit.local.yaml to
+#   fullon-ui.local.yaml and set the keys below in the copy. The ledger block (path, window,
+#   ceilings) stays as it is, so the page spends from the round's own window.
+# - The tracked chain the tests load: configs/evaluation/r3-gen-8gb-correction.example.yaml, then
+#   configs/overlays/demo-8gb-generation-flow.yaml, demo-8gb-store-reader.yaml (its
+#   role_ceiling_raise belongs to another window and is dropped), c11-haiku-laptop-gen.example.yaml,
+#   -2-gen, -3-gen, then this file. That chain has no Claude audit or concept selection and its
+#   per-job limits are not the round's.
+#
+# Also needed, and not stated here because it is the user's money:
+# claude.escalation.budget.usd.monthly_credit_usd must name the month of the run.
+requirement_planner:
+  # An edit's plan sees the source picture; a job without a picture still plans from its text.
+  include_source_image: true
+generation_pipeline:
+  # The page's cloud permission reaches a generation through the profile's default (no Gemini).
+  admission:
+    default_allow_cloud: true
+  # Stores of the web page's service: a round job and a page job never share a job store.
+  store:
+    database_path: ./runs/test-ui-service/generation/jobs.sqlite3
+    artifact_root: ./runs/test-ui-service/generation/artifacts
+editor:
+  # The page's entry is billed to Claude only. A profile that leaves the Gemini editor on can reach
+  # Gemini when a run asks for cloud, and the page then refuses every run (paid_surface_undeclared).
+  # Change only this flag of an existing block; a profile with no Gemini editor block needs nothing.
+  gemini:
+    enabled: false
+    trust_env: false
+correction:
+  store:
+    database_path: ./runs/test-ui-service/correction/jobs.sqlite3
+    artifact_root: ./runs/test-ui-service/correction/artifacts
+claude:
+  ledger:
+    # At most 120 calls of the window (decision 1088). A new share_id, or another max_calls,
+    # restarts or widens the count: the user approves it.
+    window_share:
+      share_id: webui-typed
+      max_calls: 120
+  escalation:
+    named_primary_roles:
+      unregistered_prompts: admit_in_share
+      # The most calls of each role one edit may need. These values are the tracked chain's. On
+      # another profile state its own per-job limits: a role that is on needs at least 1 (audit on
+      # the round profile), a role that is off 0. concept_select_primary and
+      # reference_verify_primary are not checked against the per-job limits, so a low value
+      # quotes an edit too low (the share and the window still cap every call).
+      edit_call_demand:
+        planner: 3
+        audit: 0
+        verification: 2
+        reader: 3
+        prompt_enhancement_primary: 0
+        reference_verify_primary: 2
+        concept_select_primary: 0

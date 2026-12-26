@@ -875,7 +875,7 @@ A named ledger window may host several enabled evaluation roles (decision 658): 
 
 ### Claude window share
 
-Typed prompts on a named window (decisions 1087, 1088; rules: [R3-window-share](../docs/note/R3-window-share.md)). Both committed named primary overlays state `refuse` and no share.
+Typed prompts on a named window (decisions 1087, 1088; rules: [R3-window-share](../docs/note/R3-window-share.md)). Both committed named primary overlays state `refuse` and no share. [`overlays/fullon-ui.example.yaml`](overlays/fullon-ui.example.yaml) states the keys of a web-page profile ([recipe](../scripts/r3_e2e/README.md#round-flow-on-the-page)).
 
 | Key | Values | Effect |
 |---|---|---|

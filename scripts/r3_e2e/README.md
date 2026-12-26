@@ -725,6 +725,45 @@ python scripts/r3_e2e/test_ui_launch.py --project-root . --config configs/evalua
 ```
 
 - **Limits:** the page script is not executed by the CPU tests; no live service, paid call or GPU was used to build it (`not_run`). The generation runtime profile must have `generation_pipeline.enabled: true` (tracked examples keep it false, so use a local copy, step 2). A run record still `running` after a UI crash is marked `interrupted` (`ui_interrupted`) the next time the page starts and holds its port (a second `serve` that fails to bind leaves the live page's records alone); its services' jobs are not cancelled by that. Mask input is out of scope of this page.
+### Round flow on the page
+
+The laptop round's own flow with typed prompts (decisions 1087, 1088): the [Test UI](#test-ui-test_ui_servepy-r-267-decision-542) above on a [window share](../../docs/note/R3-window-share.md), one service on port 8070 for all three flows. `not_run` against live services.
+
+**Rules**
+- Never open the page during a round job: the round runner counts every new ledger row as that job's call.
+- Run round jobs only through the round profile, never through the web profile.
+- A changed `share_id` or `max_calls` restarts or widens the share's count: it needs the user's approval.
+
+**Files** (all ignored by Git; `configs/evaluation/`)
+
+| Local file | Copy of | What to set |
+|---|---|---|
+| `fullon-ui.local.yaml` | the round's `fullon-edit.local.yaml` | every key of [`overlays/fullon-ui.example.yaml`](../../configs/overlays/fullon-ui.example.yaml), with `edit_call_demand` from this profile's own per-job limits; a `claude.escalation.budget.usd.monthly_credit_usd` entry for the month of the run; leave `claude.ledger` path, window and ceilings unchanged |
+| `fullon-embedding.local.yaml` | the round's embedding profile (same name) | nothing |
+| `r3-test-ui-fullon.local.yaml` | `r3-test-ui-fullon.example.yaml` | `paid.calls_per_run` (below) |
+| `r3-test-ui-launch-fullon.local.yaml` | `r3-test-ui-launch-fullon.example.yaml` | nothing |
+
+`paid.window_decision` (`1062`) must equal the profile's `named_primary_roles.authorizing_decision`. The pinned job manifest, the key files under `.secrets/` and current FLUX evidence are the round's; check the new profile with `scripts/check_evidence_composition.py --project-root . configs/evaluation/fullon-ui.local.yaml`.
+
+**`calls_per_run`.** Print the two inputs (`PYTHONPATH=src`):
+
+```
+python -c "from image_correction.config import load_runtime_settings as load; s = load('configs/evaluation/fullon-ui.local.yaml', '.').settings; print(s.named_generation_call_demand(candidates=1), s.claude.escalation.named_primary_roles.edit_call_demand)"
+```
+
+`edit` = the sum of `edit_call_demand`; `generation` = the sum of the first figure plus `audit`, `verification` and `reader` of `edit_call_demand`; `generate_edit` = both added. A lower value refuses every run (`paid_allowance_too_low`).
+
+**Start and stop.** The launcher passes your shell's environment on and can set no cache or offline variable from the profile, so first set in the shell `HF_HOME` (to `.cache/huggingface` in the project, as an absolute path), `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `DIFFUSERS_OFFLINE=1` and `PYTHONUTF8=1`.
+
+```
+python scripts/r3_e2e/test_ui_launch.py --project-root . --config configs/evaluation/r3-test-ui-launch-fullon.local.yaml up
+python scripts/r3_e2e/test_ui_launch.py --project-root . --config configs/evaluation/r3-test-ui-launch-fullon.local.yaml down --log-dir <log_dir of up>
+```
+
+Then open `http://127.0.0.1:8765`. `up` can take many minutes (start limits are in the launch file).
+
+**Confirmation.** Each paid run shows the calls it may use, the share left and its cap, the window left and its cap, and the smallest role left; with reference pictures it says they also go to the cloud judge ([quote rules](#test-ui-test_ui_servepy-r-267-decision-542)).
+
 ## Named-window edit CLI (decisions 798, 799)
 
 Use `register_named_edit_jobs.py --project-root . --draft-profile <profile> --template <edit-template> --bound-plan <new-plan>` to create the manifest at the draft's configured path and a source-bound FLUX plan. Supply the reported manifest SHA-256 in the evaluation-local runtime profile. Start with one approved case and reconcile weighted reservation states before proceeding. The named run uses both profile approval pins and takes no `--source-approval` argument.

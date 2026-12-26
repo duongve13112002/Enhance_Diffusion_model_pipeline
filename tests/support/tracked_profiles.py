@@ -76,6 +76,9 @@ FLUX_REFERENCE_LAPTOP_OVERLAY = "flux-ref-laptop.yaml"
 SOURCE_MARKS_SHADOW_OVERLAY = "source-marks-shadow.example.yaml"
 # Decision 840: the enforce fragment adds an enabled local mark inventory over a full profile.
 SOURCE_MARKS_ENFORCE_OVERLAY = "source-marks-enforce.example.yaml"
+# Decision 1087: the web-page keys of the round flow, applied over a full laptop profile and
+# tested by ``test_ui_fullon_examples.py``; never loaded alone.
+FULLON_UI_OVERLAY = "fullon-ui.example.yaml"
 
 
 def is_partial_overlay(path: str) -> bool:
@@ -109,6 +112,7 @@ def is_partial_overlay(path: str) -> bool:
                 FLUX_REFERENCE_LAPTOP_OVERLAY,
                 SOURCE_MARKS_SHADOW_OVERLAY,
                 SOURCE_MARKS_ENFORCE_OVERLAY,
+                FULLON_UI_OVERLAY,
                 *DEMO_FLOW_OVERLAYS,
                 *CORRECTION_REFERENCES_OVERLAYS,
             }

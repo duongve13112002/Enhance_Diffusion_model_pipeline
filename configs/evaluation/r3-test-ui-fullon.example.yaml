@@ -1,0 +1,70 @@
+# R-267 (decisions 1087, 1088): the web test page running the laptop round's own flow (Haiku roles,
+# store retrieval, FLUX.2 Klein) for typed prompts with an optional source and reference pictures.
+# Same contract and rules as r3-test-ui.example.yaml (every field required; its header explains
+# them). Copy to r3-test-ui-fullon.local.yaml and set calls_per_run from your runtime profile.
+# Recipe: scripts/r3_e2e/README.md "Round flow on the page".
+contract: r3-test-ui/1
+bind_host: 127.0.0.1
+port: 8765
+allowed_hosts:
+- 127.0.0.1:8765
+- localhost:8765
+allowed_origins:
+- http://127.0.0.1:8765
+- http://localhost:8765
+max_concurrent_runs: 1
+max_prompt_characters: 4000
+# The pipeline's own per-picture limit (16 MiB and as many pixels).
+max_upload_bytes: 16777216
+max_upload_pixels: 16777216
+max_reference_bytes: 16777216
+max_reference_pixels: 16777216
+max_reference_label_characters: 256
+accepted_image_media_types: [image/png, image/jpeg, image/webp]
+max_note_characters: 2000
+# Source and two references as base64 are 3 x 16777216 x 4/3 = 67108864 bytes; then the text.
+max_request_bytes: 68157440
+confirm_token_lifetime_seconds: 120.0
+shutdown_grace_seconds: 30.0
+runs_subdir: runs/test-ui
+profiles:
+- profile_id: round-flow
+  label: Round flow (Haiku roles, store retrieval, FLUX.2 Klein; paid)
+  flows: [generation, edit, generate_edit]
+  # One service (port 8070) for all three flows, as the round sends them.
+  edit_route: pipeline
+  generation_runtime_profile: configs/evaluation/fullon-ui.local.yaml
+  edit_runtime_profile: configs/evaluation/fullon-ui.local.yaml
+  generation_client_config: configs/evaluation/r3-gen-8gb-correction-client.example.yaml
+  edit_client_config: configs/evaluation/r3-gen-8gb-correction-client.example.yaml
+  job_deadline_seconds: 3600.0
+  run_deadline_seconds: 14400.0
+  cancel_grace_seconds: 120.0
+  poll_interval_seconds: 5.0
+  inter_job_cooldown_seconds: 0.0
+  success_budget: 0
+  images: 1
+  generator_id: flux2-klein
+  seed: null
+  allow_cloud: true
+  aspect_ratio: null
+  size: null
+  edit_provider_profile_id: null
+  edit_policy: null
+  paid:
+    provider: claude
+    window_decision: '1062'
+    # The quote of the tracked chain named in overlays/fullon-ui.example.yaml, one image:
+    #   generation = planner 3 + reader 3 + verification 1 + rewrite 2 + reference check 2 = 11,
+    #                plus its correction: verification 2 + reader 3 (audit off) = 16
+    #   edit = sum of edit_call_demand: 3 + 0 + 2 + 3 + 0 + 2 + 0 = 10
+    #   generate_edit = 16 + 10 = 26
+    # A run quoted above its value is refused (paid_allowance_too_low). Recompute for your profile:
+    # generation = named_generation_call_demand(candidates = images) plus the audit, verification
+    # and reader values of edit_call_demand; edit = sum of edit_call_demand.
+    calls_per_run: {generation: 16, edit: 10, generate_edit: 26}
+  max_reference_images: 2
+  # The reference pictures also go to the cloud judge, as in the round.
+  reference_cloud_comparison: true
+  # The round starts no OCR service. Name its profile only if the runtime lists a claude text reader.
+  ocr_service_profile: null

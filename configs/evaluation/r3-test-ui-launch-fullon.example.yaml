@@ -1,0 +1,132 @@
+# R-267 (decisions 1087, 1094): the services of the laptop round flow and the web test page, in the
+# round's start order, for scripts/r3_e2e/test_ui_launch.py. Same contract and rules as
+# r3-test-ui-launch.example.yaml (every field required; its header explains them). Copy to
+# r3-test-ui-launch-fullon.local.yaml. Recipe: scripts/r3_e2e/README.md "Round flow on the page".
+#
+# Ports: embedding 8099, knowledge 8092, FLUX editor 8101, SAM 3 8090, correction with the
+# generation pipeline 8070, page 8765; 8080 is the on-demand local VLM, watched only. The
+# @path: profiles are ignored local files: a missing one refuses `up` before anything starts.
+schema_version: r3-test-ui-launch/1
+log_root: runs/test-ui-launch
+stop_grace_seconds: 30.0
+stop_command_timeout_seconds: 30.0
+stop_poll_seconds: 0.2
+gates:
+  max_gpu_used_mib: 1024
+  # The round's value.
+  min_free_ram_mb: 12288
+sample:
+  interval_seconds: 1.0
+  ports: [8080]
+  gpu_command: [nvidia-smi, "--query-gpu=memory.used", "--format=csv,noheader,nounits"]
+  gpu_timeout_seconds: 10.0
+  probe_timeout_seconds: 2.0
+services:
+- name: embedding
+  command:
+  - -m
+  - image_correction
+  - embedding-serve
+  - --project-root
+  - .
+  - --config
+  - "@path:configs/evaluation/fullon-embedding.local.yaml"
+  port: 8099
+  health_url: http://127.0.0.1:8099/health
+  health_timeout_seconds: 1500.0
+  health_poll_seconds: 2.0
+  environment: {PYTHONHASHSEED: "0"}
+  ready_probe: null
+- name: knowledge
+  command:
+  - -m
+  - image_correction
+  - knowledge-serve
+  - --project-root
+  - .
+  - --config
+  - "@path:configs/evaluation/fullon-ui.local.yaml"
+  port: 8092
+  health_url: http://127.0.0.1:8092/health
+  health_timeout_seconds: 1500.0
+  health_poll_seconds: 2.0
+  environment: {PYTHONHASHSEED: "0"}
+  # The service is healthy before its first catalogue build ends; wait for one pool answer before
+  # the editor takes RAM and the GPU.
+  ready_probe:
+    command:
+    - "@path:scripts/r3_e2e/concept_pool_ready.py"
+    - --project-root
+    - .
+    - --config
+    - "@path:configs/evaluation/fullon-ui.local.yaml"
+    # A name the round's catalogue holds (the round's own warm-up text).
+    - --text
+    - nón lá
+    - --wait-seconds
+    - "900"
+    - --poll-seconds
+    - "5"
+    timeout_seconds: 960.0
+- name: flux-editor
+  command:
+  - -m
+  - image_correction
+  - editor-serve
+  - --project-root
+  - .
+  - --config
+  - "@path:configs/evaluation/fullon-ui.local.yaml"
+  - --service-id
+  - flux2-klein-editor
+  port: 8101
+  health_url: http://127.0.0.1:8101/health
+  health_timeout_seconds: 600.0
+  health_poll_seconds: 2.0
+  environment: {PYTHONHASHSEED: "0"}
+  ready_probe: null
+- name: sam3
+  command:
+  - -m
+  - image_correction
+  - sam3-serve
+  - --project-root
+  - .
+  - --config
+  - "@path:configs/evaluation/fullon-ui.local.yaml"
+  port: 8090
+  health_url: http://127.0.0.1:8090/health
+  health_timeout_seconds: 600.0
+  health_poll_seconds: 2.0
+  environment: {PYTHONHASHSEED: "0"}
+  ready_probe: null
+- name: correction
+  command:
+  - -m
+  - image_correction
+  - correction-serve
+  - --project-root
+  - .
+  - --config
+  - "@path:configs/evaluation/fullon-ui.local.yaml"
+  port: 8070
+  health_url: http://127.0.0.1:8070/health/live
+  health_timeout_seconds: 600.0
+  health_poll_seconds: 2.0
+  environment: {PYTHONHASHSEED: "0"}
+  ready_probe: null
+- name: test-ui
+  command:
+  - "@path:scripts/r3_e2e/test_ui_serve.py"
+  - --project-root
+  - .
+  - --config
+  - "@path:configs/evaluation/r3-test-ui-fullon.local.yaml"
+  - serve
+  - --confirm-live
+  port: 8765
+  health_url: http://127.0.0.1:8765/
+  health_timeout_seconds: 420.0
+  health_poll_seconds: 1.0
+  environment: {PYTHONHASHSEED: "0"}
+  ready_probe: null

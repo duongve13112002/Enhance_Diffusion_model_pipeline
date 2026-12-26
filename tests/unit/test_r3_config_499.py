@@ -79,6 +79,10 @@ CLOUD_OPT_IN_FILES = frozenset(
         "configs/evaluation/r3-gen-8gb.example.yaml",
         # Decision 755: the labelled generation-only Haiku window in the test UI example.
         "configs/evaluation/r3-test-ui.example.yaml",
+        # Decision 1087: the round flow on the page (Haiku roles on a capped window share); the
+        # overlay is a fragment and the inventory grants no runtime cloud access.
+        "configs/evaluation/r3-test-ui-fullon.example.yaml",
+        "configs/overlays/fullon-ui.example.yaml",
         "configs/evaluation/sprint4-cases.yaml",
         "configs/external-openai-images.example.yaml",
         "configs/overlays/claude-haiku-primary-arm.example.yaml",
