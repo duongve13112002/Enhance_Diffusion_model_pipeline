@@ -738,12 +738,12 @@ The laptop round's own flow with typed prompts (decisions 1087, 1088): the [Test
 
 | Local file | Copy of | What to set |
 |---|---|---|
-| `fullon-ui.local.yaml` | the round's `fullon-edit.local.yaml` | every key of [`overlays/fullon-ui.example.yaml`](../../configs/overlays/fullon-ui.example.yaml), with `edit_call_demand` covering the most calls of each role over the edit job and its correction; a `claude.escalation.budget.usd.monthly_credit_usd` entry for the month of the run; leave `claude.ledger` path, window and ceilings unchanged |
+| `fullon-ui.local.yaml` | the round's `fullon-edit.local.yaml` | every key of [`overlays/fullon-ui.example.yaml`](../../configs/overlays/fullon-ui.example.yaml), with `edit_call_demand` from this profile's own per-job limits; a `claude.escalation.budget.usd.monthly_credit_usd` entry for the month of the run; leave `claude.ledger` path, window and ceilings unchanged |
 | `fullon-embedding.local.yaml` | the round's embedding profile (same name) | nothing |
 | `r3-test-ui-fullon.local.yaml` | `r3-test-ui-fullon.example.yaml` | `paid.calls_per_run` (below) |
 | `r3-test-ui-launch-fullon.local.yaml` | `r3-test-ui-launch-fullon.example.yaml` | nothing |
 
-`paid.window_decision` (`1062`) must equal the profile's `named_primary_roles.authorizing_decision`. The pinned job manifest, the key files under `.secrets/` and current FLUX evidence are the round's; check the new profile with `scripts/check_evidence_composition.py --project-root . configs/evaluation/fullon-ui.local.yaml`. The output must show `listener flux2-klein OK` with `+http` and `route flux2-klein-images-edit OK`; unrelated checks can fail and make the command exit 1. The checker does not compare `window_decision`.
+`paid.window_decision` (`1062`) must equal the profile's `named_primary_roles.authorizing_decision`. The pinned job manifest, the key files under `.secrets/` and current FLUX evidence are the round's; check the new profile with `scripts/check_evidence_composition.py --project-root . configs/evaluation/fullon-ui.local.yaml`.
 
 **`calls_per_run`.** Print the two inputs (`PYTHONPATH=src`):
 
@@ -753,7 +753,7 @@ python -c "from image_correction.config import load_runtime_settings as load; s 
 
 `edit` = the sum of `edit_call_demand`; `generation` = the sum of the first figure plus `audit`, `verification` and `reader` of `edit_call_demand`; `generate_edit` = both added. A lower value refuses every run (`paid_allowance_too_low`).
 
-**Start and stop.** The launcher passes your shell's environment on and can set no cache or offline variable from the profile, so first set in the shell `HF_HOME`, `HF_HUB_CACHE`, `HF_XET_CACHE`, `TORCH_HOME`, `XDG_CACHE_HOME`, `CUDA_CACHE_PATH`, `PYTHONPYCACHEPREFIX`, `TRITON_CACHE_DIR`, `TORCHINDUCTOR_CACHE_DIR`, `HOME`, `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` to absolute paths inside the project (for example, `HF_HOME` to the project's `.cache/huggingface`); also set `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `DIFFUSERS_OFFLINE=1` and `PYTHONUTF8=1`.
+**Start and stop.** The launcher passes your shell's environment on and can set no cache or offline variable from the profile, so first set in the shell `HF_HOME` (to `.cache/huggingface` in the project, as an absolute path), `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `DIFFUSERS_OFFLINE=1` and `PYTHONUTF8=1`.
 
 ```
 python scripts/r3_e2e/test_ui_launch.py --project-root . --config configs/evaluation/r3-test-ui-launch-fullon.local.yaml up
