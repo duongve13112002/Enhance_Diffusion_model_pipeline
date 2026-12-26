@@ -687,7 +687,10 @@ class GenerationVerificationProvenance(VerificationModel):
     evidence_source: Literal[VerificationEvidenceSource.LIVE_SERVICE]
     # V02 (decision 295 F1) is the same call with count fields on COUNT items.
     prompt_revision: Literal[
-        "GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V03", "GEN_OBSERVATION_VERIFY_V04"
+        "GEN_OBSERVATION_VERIFY_V01",
+        "GEN_OBSERVATION_VERIFY_V03",
+        "GEN_OBSERVATION_VERIFY_V04",
+        "GEN_OBSERVATION_VERIFY_V05",
     ]
     prompt_sha256: Sha256Digest
     ledger_sha256: Sha256Digest
@@ -1742,7 +1745,7 @@ def _validate_observation_output(
 
 
 _GENERATION_REVISIONS: Final = frozenset(
-    {"GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V04"}
+    {"GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V04", "GEN_OBSERVATION_VERIFY_V05"}
 )
 
 

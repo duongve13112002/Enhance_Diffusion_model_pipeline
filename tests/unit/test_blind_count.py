@@ -36,6 +36,7 @@ from image_correction.observation_verify import (
     COUNT_REVISIONS,
     COUNT_SYSTEM_TEXT,
     GEN_BLIND_VERIFY_SYSTEM_TEXT,
+    GEN_COUNT_SYSTEM_TEXT,
     GEN_COUNT_VERIFY_REVISION,
     SOURCE_COUNT_SYSTEM_TEXT,
     SOURCE_REVISIONS,
@@ -201,7 +202,7 @@ def test_property_the_generation_prompt_is_independent_of_the_expected_number(
     assert sorted(_shown_requirements(call_a.user_text)) == sorted([LABEL, NOUN])
     assert "original_prompt" not in json.loads(call_a.user_text)
     # The only count in the system text is the one the model reports (no numeral at all).
-    assert call_a.system_text.endswith(COUNT_SYSTEM_TEXT)
+    assert call_a.system_text.endswith(GEN_COUNT_SYSTEM_TEXT)
     assert call_a.system_text.startswith(GEN_BLIND_VERIFY_SYSTEM_TEXT)
 
 

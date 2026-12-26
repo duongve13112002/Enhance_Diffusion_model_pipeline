@@ -203,7 +203,7 @@ def test_a_count_ledger_call_reads_counts() -> None:
     )
     call = real_verifier(ScriptedTransport()).build_generation_call(request)
     # The planner-bound ledger has a COUNT item ("Two horses"), so the call reads counts.
-    assert call.prompt_revision == GEN_COUNT_VERIFY_REVISION == "GEN_OBSERVATION_VERIFY_V04"
+    assert call.prompt_revision == GEN_COUNT_VERIFY_REVISION == "GEN_OBSERVATION_VERIFY_V05"
     # Decision 940: a count call drops the number clause from the base text (blind head).
     assert call.system_text == GEN_BLIND_VERIFY_SYSTEM_TEXT + "\n\n" + GEN_COUNT_SYSTEM_TEXT
     assert GEN_BLIND_VERIFY_SYSTEM_TEXT != GEN_VERIFY_SYSTEM_TEXT

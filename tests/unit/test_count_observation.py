@@ -43,6 +43,7 @@ from image_correction.observation_verify import (
     GEN_COUNT_SYSTEM_TEXT,
     GEN_OBSERVATION_VERIFY_REVISION,
     OBSERVATION_VERIFY_REVISION,
+    SOURCE_COUNT_SYSTEM_TEXT,
     STRUCTURAL_VERIFY_REVISION,
     VERIFY_SYSTEM_TEXT,
     ObservationVerifyError,
@@ -512,7 +513,7 @@ def test_only_a_call_that_asks_a_count_changes_revision() -> None:
     # Decision 940: the blind count protocol is V12-V15 / GEN V04; V08-V11 / GEN V03 are retired.
     assert edit_revision(counted, structural=False) == "OBSERVATION_VERIFY_V12"
     assert edit_revision(counted, structural=True) == "OBSERVATION_VERIFY_V13"
-    assert generation_revision(counted) == "GEN_OBSERVATION_VERIFY_V04"
+    assert generation_revision(counted) == "GEN_OBSERVATION_VERIFY_V05"
     # Decision 302c: only a call that also asks a SOURCE count takes V14/V15.
     sourced = frozenset({1})
     assert edit_revision(counted, structural=False, sources=sourced) == "OBSERVATION_VERIFY_V14"
@@ -542,6 +543,7 @@ def test_only_a_call_that_asks_a_count_changes_revision() -> None:
         "OBSERVATION_VERIFY_V20",
         "OBSERVATION_VERIFY_V21",
         "GEN_OBSERVATION_VERIFY_V04",
+        "GEN_OBSERVATION_VERIFY_V05",
     } == COUNT_REVISIONS
 
 
@@ -693,7 +695,7 @@ async def test_a_live_generation_surplus_is_recorded_and_never_passes(read: bool
     )
     transport = ScriptedTransport(counts={f"r{index}": {"counted": 7}})
     report = await real_verifier(transport).verify_generation_live(request)
-    assert report.provenance.prompt_revision == "GEN_OBSERVATION_VERIFY_V04"
+    assert report.provenance.prompt_revision == "GEN_OBSERVATION_VERIFY_V05"
     assert transport.calls[0].system_text.endswith(GEN_COUNT_SYSTEM_TEXT)
     check = report.payload.checks[index]
     assert check.count is not None
@@ -712,7 +714,28 @@ async def test_a_live_generation_surplus_is_recorded_and_never_passes(read: bool
 
 def test_edit_system_text_gains_the_count_text_only_for_counts() -> None:
     assert COUNT_SYSTEM_TEXT not in VERIFY_SYSTEM_TEXT
-    # Decision 940: one blind count text for edit and generation; it names no number or answer.
-    assert GEN_COUNT_SYSTEM_TEXT == COUNT_SYSTEM_TEXT
+    # The generation-only rule does not change the edit or SOURCE instructions.
+    assert GEN_COUNT_SYSTEM_TEXT != COUNT_SYSTEM_TEXT
+    assert (
+        "Count only the instances the named requirement refers to: the main subject or subjects "
+        "of the picture. Do not count small, unrelated figures far in the background, unless "
+        "the requirement is about the whole scene."
+    ) in GEN_COUNT_SYSTEM_TEXT
+    assert COUNT_SYSTEM_TEXT == (
+        "Every rN item that has a counted field names a kind of thing to count; it states no "
+        "number and asks no yes or no question. For it write evidence (one short English sentence "
+        "describing the things you counted), then counted (how many of the named things "
+        'CANDIDATE shows, counted one by one, as digits) and count_status ("counted one by '
+        'one" when you counted them, or "cannot count" when you cannot (the number beside '
+        "it is then ignored)). Report only what you see; the application compares your count "
+        "with the request."
+    )
+    assert SOURCE_COUNT_SYSTEM_TEXT == (
+        "Every rN item that has a source_counted field also counts the same named things in "
+        "SOURCE. Before counted, write source_counted (how many of the named things SOURCE shows, "
+        'counted one by one, as digits) and source_count_status ("counted one by one" when '
+        'you counted them, or "cannot count" when you cannot (the number beside it is then '
+        "ignored))."
+    )
     assert "requested" not in COUNT_SYSTEM_TEXT
     assert "SOURCE" not in COUNT_SYSTEM_TEXT

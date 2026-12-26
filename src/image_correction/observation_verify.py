@@ -58,7 +58,7 @@ GEN_OBSERVATION_VERIFY_REVISION: Literal["GEN_OBSERVATION_VERIFY_V01"] = (
 # is stale.
 COUNT_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V12"] = "OBSERVATION_VERIFY_V12"
 COUNT_STRUCTURAL_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V13"] = "OBSERVATION_VERIFY_V13"
-GEN_COUNT_VERIFY_REVISION: Literal["GEN_OBSERVATION_VERIFY_V04"] = "GEN_OBSERVATION_VERIFY_V04"
+GEN_COUNT_VERIFY_REVISION: Literal["GEN_OBSERVATION_VERIFY_V05"] = "GEN_OBSERVATION_VERIFY_V05"
 # Decision 302c: V12/V13 plus the SOURCE count on the rows whose change the application
 # reads (relative COUNT items and counted removals); only such calls change.
 SOURCE_COUNT_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V14"] = "OBSERVATION_VERIFY_V14"
@@ -72,6 +72,7 @@ COUNT_REVISIONS: frozenset[str] = frozenset(
         COUNT_STRUCTURAL_VERIFY_REVISION,
         SOURCE_COUNT_VERIFY_REVISION,
         SOURCE_COUNT_STRUCTURAL_VERIFY_REVISION,
+        "GEN_OBSERVATION_VERIFY_V04",
         GEN_COUNT_VERIFY_REVISION,
         "OBSERVATION_VERIFY_V18",
         "OBSERVATION_VERIFY_V19",
@@ -264,7 +265,18 @@ NOT_APPLICABLE_SYSTEM_TEXT = (
     "that CANDIDATE could visibly show, such as a feeling or an intention; a requirement "
     "about how something looks, its color, count or position must be answered from the image."
 )
-GEN_COUNT_SYSTEM_TEXT = COUNT_SYSTEM_TEXT
+# V05 is generation-only; the shared edit and SOURCE instructions retain their bytes.
+GEN_COUNT_SYSTEM_TEXT = (
+    "Every rN item that has a counted field names a kind of thing to count; it states no "
+    "number and asks no yes or no question. For it write evidence (one short English sentence "
+    "describing the things you counted), then counted (how many of the named things "
+    "CANDIDATE shows, counted one by one, as digits) and "
+    f"count_status ({_COUNT_STATUS_TEXT}). "
+    "Count only the instances the named requirement refers to: the main subject or subjects "
+    "of the picture. Do not count small, unrelated figures far in the background, unless "
+    "the requirement is about the whole scene. "
+    "Report only what you see; the application compares your count with the request."
+)
 
 
 # Protocol-bound closed reasons of a refused verification (b1fix B): what broke, never a value.
@@ -344,7 +356,10 @@ EditRevision = Literal[
     "OBSERVATION_VERIFY_V21",
 ]
 GenerationRevision = Literal[
-    "GEN_OBSERVATION_VERIFY_V01", "GEN_OBSERVATION_VERIFY_V03", "GEN_OBSERVATION_VERIFY_V04"
+    "GEN_OBSERVATION_VERIFY_V01",
+    "GEN_OBSERVATION_VERIFY_V03",
+    "GEN_OBSERVATION_VERIFY_V04",
+    "GEN_OBSERVATION_VERIFY_V05",
 ]
 
 
