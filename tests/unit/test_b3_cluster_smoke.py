@@ -20,6 +20,7 @@ import time
 from dataclasses import replace
 from email import policy
 from email.parser import BytesParser
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, cast
@@ -4402,3 +4403,243 @@ def test_b3_service_deadline_overrides_preserve_coupled_budgets(root: Path) -> N
             RuntimeSettings.model_validate(embedding)
     finally:
         owned.remove()
+
+
+# --- DIAG-1226: the concept stage warning survives the owned log, and nothing else does ----
+
+_WARNING = (
+    b"concept_stage_failed stage=embedder failure=embedder_failed "
+    b"exception=KnowledgeApiError code=embedding_timeout"
+)
+
+
+@pytest.mark.parametrize(
+    ("line", "kept"),
+    [
+        (_WARNING, "exception=KnowledgeApiError code=embedding_timeout"),
+        (_WARNING + b"\r", "exception=KnowledgeApiError code=embedding_timeout"),
+        (_WARNING.replace(b"embedding_timeout", b"None"), "exception=KnowledgeApiError code=none"),
+        # A well-framed value outside the closed sets is named only as ``unlisted``.
+        (
+            _WARNING.replace(b"KnowledgeApiError", b"SecretToken").replace(
+                b"embedding_timeout", b"sk_live_abc123"
+            ),
+            "exception=unlisted code=unlisted",
+        ),
+    ],
+)
+def test_the_concept_stage_warning_is_rewritten_from_allowlisted_tokens(
+    line: bytes, kept: str
+) -> None:
+    from image_correction.owned_service_diagnostics import stage_warning_record
+
+    assert stage_warning_record(line) == f"stage=embedder failure=embedder_failed {kept}"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        _WARNING + b" query=private words",
+        _WARNING + b" ",
+        _WARNING + b"\r\r",
+        b" " + _WARNING,
+        b"WARNING:root:" + _WARNING,
+        _WARNING.replace(b" code=", b"  code="),
+        _WARNING.replace(b"embedding_timeout", b"C:/private/key"),
+        _WARNING.replace(b"KnowledgeApiError", b"Knowledge Api Error"),
+        _WARNING.replace(b"KnowledgeApiError", "KnowlédgeApiError".encode()),
+        _WARNING.replace(b"KnowledgeApiError", b"A" * 300),
+        _WARNING.replace(b"stage=embedder", b"stage=reranker"),
+        _WARNING.replace(b"failure=embedder_failed", b"failure=reranker_failed"),
+        _WARNING.replace(b"stage=embedder", b"stage=catalogue"),
+        _WARNING[:-1] + b"\x00",
+        b"concept_stage_failed",
+    ],
+)
+def test_a_near_miss_or_a_line_with_text_is_discarded(line: bytes) -> None:
+    from image_correction.owned_service_diagnostics import stage_warning_record
+
+    assert stage_warning_record(line) is None
+
+
+@hypothesis_settings(max_examples=300, derandomize=True)
+@given(
+    line=st.one_of(
+        st.binary(max_size=400),
+        st.builds(
+            lambda prefix, stage, failure, exception, code, suffix: (
+                prefix
+                + f"concept_stage_failed stage={stage} failure={failure} "
+                f"exception={exception} code={code}".encode()
+                + suffix
+            ),
+            st.sampled_from([b"", b"x", b" "]),
+            st.one_of(st.sampled_from(["embedder", "catalogue"]), st.text(max_size=12)),
+            st.one_of(
+                st.sampled_from(["embedder_failed", "embedder_batch_failed"]), st.text(max_size=12)
+            ),
+            st.one_of(st.sampled_from(["ValueError", "KnowledgeApiError"]), st.text(max_size=40)),
+            st.one_of(
+                st.sampled_from(["None", "embedding_timeout"]),
+                st.from_regex(r"[a-z_0-9]{1,70}", fullmatch=True),
+                st.text(max_size=40),
+            ),
+            st.sampled_from([b"", b"\r", b"x", b" extra"]),
+        ),
+    )
+)
+def test_nothing_outside_the_allowlist_leaves_the_warning_parser(line: bytes) -> None:
+    from image_correction import owned_service_diagnostics as diagnostics
+
+    record = diagnostics.stage_warning_record(line)
+    if record is None:
+        return
+    assert diagnostics._WARNING_FRAME.fullmatch(line) and len(line) <= 256
+    fields = dict(item.split("=") for item in record.split(" "))
+    assert list(fields) == ["stage", "failure", "exception", "code"]
+    assert (fields["stage"], fields["failure"]) in diagnostics._WARNING_PAIRS
+    assert fields["exception"] in diagnostics._WARNING_EXCEPTIONS | {"unlisted"}
+    assert fields["code"] in diagnostics._WARNING_CODES | {"none", "unlisted"}
+
+
+@hypothesis_settings(max_examples=100, derandomize=True)
+@given(
+    lines=st.lists(
+        st.sampled_from([_WARNING, _WARNING + b"\r", b"noise", b"", b"y" * 600, _WARNING + b"z"]),
+        max_size=6,
+    ),
+    cuts=st.lists(st.integers(min_value=0, max_value=4000), max_size=8),
+)
+def test_pipe_chunk_boundaries_do_not_change_what_is_kept(
+    lines: list[bytes], cuts: list[int]
+) -> None:
+    from image_correction import owned_service_diagnostics as diagnostics
+
+    data = b"".join(line + b"\n" for line in lines)
+    edges = [0, *sorted(min(cut, len(data)) for cut in cuts), len(data)]
+    scanner = diagnostics._StageWarningScanner()
+    found = [record for start, end in pairwise(edges) for record in scanner.feed(data[start:end])]
+
+    assert found == [
+        record for line in lines if (record := diagnostics.stage_warning_record(line)) is not None
+    ]
+    assert len(scanner._line) <= 256
+
+
+def test_every_fixed_embedding_code_of_the_raising_modules_is_allowlisted() -> None:
+    from image_correction import knowledge_production as production
+    from image_correction import owned_service_diagnostics as diagnostics
+    from image_correction.service_signal_front import TRANSIENT_503_CODES
+
+    source = Path(diagnostics.__file__).parent
+    written = {
+        code
+        for name in ("openai_embeddings.py", "managed_embeddings.py", "knowledge_production.py")
+        for code in re.findall(
+            r'"((?:managed_)?embedding_[a-z_]+)"', (source / name).read_text(encoding="utf-8")
+        )
+    }
+    written |= TRANSIENT_503_CODES | production._EMBEDDING_TIMEOUT_CODES
+
+    assert written - diagnostics._WARNING_CODES == set()
+
+
+def _owned_log_of(tmp_path: Path, body: str) -> list[str]:
+    """Run ``body`` in a real child under the owned capture and return its log lines."""
+
+    source = Path(driver.__file__).resolve().parents[1]
+    program = (
+        "import logging, logging.config, pathlib, sys\n"
+        "import uvicorn.config\n"
+        "import image_correction.knowledge_server\n"
+        "import image_correction.owned_service_diagnostics as diagnostics\n"
+        "assert pathlib.Path(diagnostics.__file__).resolve().parents[1] == "
+        "pathlib.Path(sys.argv[2]).resolve()\n"
+        "logging.config.dictConfig(uvicorn.config.LOGGING_CONFIG)\n"
+        "with pathlib.Path(sys.argv[1]).open('xb') as log, diagnostics._capture(log) as event:\n"
+        + "".join(f"    {line}\n" for line in body.splitlines())
+    )
+    log_path = tmp_path / "owned.events"
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", program, str(log_path), str(source)],
+        env={**os.environ, "PYTHONPATH": str(source)},
+        capture_output=True,
+        timeout=HANG_GUARD_SECONDS,
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (0, b"", b"")
+    return log_path.read_text(encoding="ascii").splitlines()
+
+
+def test_the_real_warning_reaches_the_owned_log_and_the_other_output_does_not(
+    tmp_path: Path,
+) -> None:
+    lines = _owned_log_of(
+        tmp_path,
+        "from image_correction.concept_pool_stack import log_stage_failure\n"
+        "from image_correction.knowledge_api import KnowledgeApiError\n"
+        "print('private prompt words', flush=True)\n"
+        "error = KnowledgeApiError(504, 'embedding_timeout', 'private message')\n"
+        "log_stage_failure('embedder', 'embedder_failed', error)\n"
+        "logging.getLogger('image_correction.other').warning('private query words')",
+    )
+
+    (warning,) = [line for line in lines if line.startswith("concept_stage_warning ")]
+    assert re.fullmatch(
+        r"concept_stage_warning at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z stage=embedder "
+        r"failure=embedder_failed exception=KnowledgeApiError code=embedding_timeout",
+        warning,
+    )
+    assert [line for line in lines if line != warning] == ["child_output_redacted"]
+
+
+def test_record_floods_are_bounded_and_keep_the_startup_events_readable(tmp_path: Path) -> None:
+    from image_correction import owned_service_diagnostics as diagnostics
+
+    path = tmp_path / "owned.events"
+    lines = _owned_log_of(
+        tmp_path,
+        "from image_correction.concept_pool_stack import log_stage_failure\n"
+        "from image_correction.owned_service_events import emit_timeline\n"
+        "event('startup_phase_bind')\n"
+        "for index in range(300):\n"
+        "    emit_timeline('exited', generation=index, exit_code=2**32 - 1)\n"
+        "for index in range(50):\n"
+        "    log_stage_failure('embedder', 'embedder_failed', ValueError())\n"
+        "event('owned_child_setup_refused')",
+    )
+
+    timeline = [line for line in lines if line.startswith("editor_timeline ")]
+    warnings = [line for line in lines if line.startswith("concept_stage_warning ")]
+    assert (len(timeline), len(warnings)) == (257, 33)
+    assert timeline[-1].endswith(" limit_reached") and warnings[-1].endswith(" limit_reached")
+    assert path.stat().st_size <= diagnostics._LOG_BYTES
+    assert diagnostics.failure_events(path) == ("owned_child_setup_refused", "startup_phase_bind")
+
+
+def test_a_record_between_a_phase_and_its_refusal_keeps_the_pair(tmp_path: Path) -> None:
+    from image_correction.owned_service_diagnostics import startup_refusal
+
+    path = tmp_path / "owned.events"
+    path.write_bytes(
+        b"startup_phase_bind\neditor_timeline at=x event=ready\n"
+        b"concept_stage_warning at=x limit_reached\nowned_child_setup_refused\n"
+    )
+
+    assert startup_refusal(path) == ("owned_child_setup_refused", "bind")
+
+
+def test_the_timeline_takes_only_known_events_and_integer_fields() -> None:
+    from image_correction.owned_service_events import emit_timeline, record_sink
+
+    records: list[tuple[str, str]] = []
+    emit_timeline("ready")  # outside an owned log nothing happens
+    with record_sink(lambda kind, body: records.append((kind, body))):
+        emit_timeline("exited", generation=2, exit_code=None, slot=True, cold=2**40)
+        with pytest.raises(ValueError, match="unknown timeline record"):
+            emit_timeline("private words")
+        with pytest.raises(ValueError, match="unknown timeline record"):
+            emit_timeline("ready", path=1)
+
+    ((kind, body),) = records
+    assert kind == "editor_timeline"
+    assert re.fullmatch(r"event=exited monotonic_ms=\d+ generation=2", body)

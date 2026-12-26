@@ -25,8 +25,14 @@ from image_correction.editor_service import (
     _WarmSlot,
     editor_service_config_from_settings,
 )
-from image_correction.gpu_lease import GpuLeaseManager, GpuLeasePolicy, SlotGpuLeases
+from image_correction.gpu_lease import (
+    GpuLeaseManager,
+    GpuLeasePolicy,
+    GpuLeaseTimeoutError,
+    SlotGpuLeases,
+)
 from image_correction.local_editor import EditorBackendRegistry, EditorWorkItem, LocalEditorError
+from image_correction.owned_service_events import record_sink
 from image_correction.sam3_worker_protocol import WorkerResidencyReport
 from tests.config_factories import make_editor_service_config
 
@@ -607,6 +613,52 @@ def test_a_warm_child_keeps_its_lease_and_serves_the_next_batch_without_reacquir
     finally:
         service.close()
     assert leases.service.snapshot()["held_gpu_ids"] == []
+
+
+def test_the_timeline_records_the_lease_wait_and_marks_a_kept_lease(
+    declared_peer: _Leases,
+) -> None:
+    service = shared_service(WarmBackend(report()), declared_peer)
+    records: list[str] = []
+    try:
+        with record_sink(lambda _kind, body: records.append(body)):
+            edit(service, "complete-1")
+            edit(service, "complete-2")
+    finally:
+        service.close()
+
+    steps = [dict(item.split("=", 1) for item in body.split(" ")) for body in records]
+    assert [(item["event"], item.get("new_lease")) for item in steps] == [
+        ("lease_wait_started", None),
+        ("lease_acquired", "1"),
+        ("lease_wait_started", None),
+        ("lease_acquired", "0"),
+    ]
+    assert {item["slot"] for item in steps} == {"0"}
+
+
+def test_the_timeline_records_a_refused_lease(
+    declared_peer: _Leases, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise GpuLeaseTimeoutError("labelled lease timeout double")
+
+    monkeypatch.setattr(declared_peer.slots, "acquire", refuse)
+    service = shared_service(WarmBackend(report()), declared_peer)
+    records: list[str] = []
+    try:
+        with (
+            record_sink(lambda _kind, body: records.append(body)),
+            pytest.raises(GpuLeaseTimeoutError),
+        ):
+            edit(service, "complete-1")
+    finally:
+        service.close()
+
+    assert [body.split(" ")[0] for body in records] == [
+        "event=lease_wait_started",
+        "event=lease_failed",
+    ]
 
 
 def test_dispatch_yields_to_a_peer_seen_before_the_idle_monitor(

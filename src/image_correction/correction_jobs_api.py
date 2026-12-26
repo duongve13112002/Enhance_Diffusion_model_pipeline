@@ -36,6 +36,7 @@ from image_correction.candidate_coordinator import (
     CandidateCoordinatorError,
     CandidateReviewDecision,
     RelationCandidateAttestation,
+    read_unplanned_record,
 )
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, RegistryId
 from image_correction.correction_api import CorrectionApiLimits, _read_multipart
@@ -69,7 +70,7 @@ from image_correction.correction_runtime import (
     CorrectionSubmission,
     DurableCorrectionRuntime,
 )
-from image_correction.deliverable_label import REASON_REQUEST_AMBIGUOUS
+from image_correction.deliverable_label import MAX_REASON_CODES, REASON_REQUEST_AMBIGUOUS
 from image_correction.json_depth import (
     MAX_REQUEST_JSON_DEPTH,
     MAX_STORED_JSON_DEPTH,
@@ -2281,6 +2282,27 @@ def _details_timings(value: object) -> list[Any] | None:
     return list(value)
 
 
+def _first_stop_details(store: CorrectionJobStore, job: DurableCorrectionJob) -> dict[str, Any]:
+    """Why a plan-less dispatch began: codes only, ``None`` when its record does not re-verify.
+
+    A job without that record gets no key.
+    """
+    try:
+        if not any(
+            item.kind is CorrectionArtifactKind.UNPLANNED_DISPATCH
+            for item in store.artifacts_for_job(job.job_id)
+        ):
+            return {}
+        record = read_unplanned_record(store, job)
+    except (CorrectionJobStoreError, OSError, ValueError, TypeError):
+        record = None
+    return {
+        "first_stop_reasons": None
+        if record is None
+        else list(record.evidence.first_stop_reasons[:MAX_REASON_CODES])
+    }
+
+
 def planning_details(
     store: CorrectionJobStore, job: DurableCorrectionJob, *, diagnostics: bool = False
 ) -> dict[str, Any]:
@@ -2408,6 +2430,8 @@ def _job_details(
     }
     if planning:
         document["planning"] = planning_details(store, job, diagnostics=diagnostics)
+        if diagnostics:
+            document["planning"].update(_first_stop_details(store, job))
     try:
         deliverable = store.current_deliverable(job.job_id)
         if deliverable is None:

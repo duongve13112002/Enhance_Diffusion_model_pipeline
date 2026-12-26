@@ -71,6 +71,7 @@ from .local_editor import (
     SdxlBackendConfig,
     SdxlDiffusersBackend,
 )
+from .owned_service_events import emit_timeline
 from .paths import managed_worker_environment_paths, resolve_project_path, resolve_project_root
 from .process_origin import child_origin_environment
 from .qwen21_editor import (
@@ -847,6 +848,7 @@ class EditorProcessAdapter:
                     self._step_clock = _StepClock(spawned_at, reused_worker=True)
                 with self._state_lock:
                     self._last_startup_seconds = None
+                emit_timeline("reused", generation=self._generation, cold=0)
             elif sys.platform == "linux":
                 spawned_at = time.monotonic()
                 process = self._start(
@@ -886,6 +888,7 @@ class EditorProcessAdapter:
                     def on_ready() -> None:
                         ready_at.append(time.monotonic())
                         self._telemetry_ready()
+                        emit_timeline("ready", generation=self._generation, cold=int(not reuse))
                         ready.set()
                         progressed.set()
 
@@ -950,10 +953,16 @@ class EditorProcessAdapter:
                 if not wait_for(progressed, min(startup_limit, deadline)):
                     if startup_limit <= deadline:
                         reason = "startup_timed_out"
+                        emit_timeline(reason, generation=self._generation, cold=int(not reuse))
                         raise WorkerStartupTimeoutError(
                             "editor compute child did not become ready within its startup budget"
                         )
                     reason = "deadline_exceeded"
+                    emit_timeline(
+                        "startup_deadline_exceeded",
+                        generation=self._generation,
+                        cold=int(not reuse),
+                    )
                     raise ServiceDeadlineError(
                         "editor compute child exceeded its batch deadline during startup"
                     )
@@ -966,6 +975,7 @@ class EditorProcessAdapter:
                     inference_limit = ready_at[0] + self.config.request_timeout_seconds
                     if not wait_for(completed, min(inference_limit, deadline)):
                         reason = "deadline_exceeded"
+                        emit_timeline("batch_deadline_exceeded", generation=self._generation)
                         raise ServiceDeadlineError(
                             "editor compute child exceeded its batch deadline"
                         )
@@ -1112,6 +1122,7 @@ class EditorProcessAdapter:
             self._escalated = False
             # Linux: set only once every argument is built and spawn is about to run.
             spawn_entered = False
+            emit_timeline("spawn_started", generation=self._generation, cold=1)
             try:
                 if sys.platform == "win32":
                     self._job = WindowsJob()
@@ -1152,8 +1163,10 @@ class EditorProcessAdapter:
                         inherit_fds=self._inherited_descriptors,
                     )
                     self._ownership = "linux_subreaper_guardian"
+                emit_timeline("spawned", generation=self._generation, cold=1)
                 return self._process
             except BaseException as error:
+                emit_timeline("spawn_failed", generation=self._generation, cold=1)
                 if sys.platform == "linux":
                     self._ownership = "linux_subreaper_guardian"
                     if isinstance(error, LinuxLaunchError):
@@ -1299,6 +1312,7 @@ class EditorProcessAdapter:
                             process.kill()
                             process.wait(timeout=bounded_wait(self.config.kill_seconds))
                     self._exit_code = process.wait(timeout=bounded_wait(self.config.kill_seconds))
+                    emit_timeline("exited", generation=self._generation, exit_code=self._exit_code)
                     if not self._reaped:
                         self._generations_reaped += 1
                     self._reaped = True
@@ -1328,6 +1342,7 @@ class EditorProcessAdapter:
             except BaseException as error:
                 self._healthy = False
                 self._cleanup_verified = False
+                emit_timeline("exit_unverified", generation=self._generation)
                 raise LocalEditorError(
                     "cleanup_failed", "Editor compute cleanup is unverified."
                 ) from error

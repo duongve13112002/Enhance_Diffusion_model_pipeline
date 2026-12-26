@@ -10,12 +10,16 @@ import io
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 from path_b_rig import MASK, PROMPT, SOURCE, STOP, Rig, mask_png
 from PIL import Image, ImageChops
 from test_automatic_mode import disposition
+from test_correction_jobs_api import api_limits, authorize
 
+from image_correction.correction_http_client import _planning_shape
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
+from image_correction.correction_jobs_api import create_correction_jobs_app
 from image_correction.planning_dispatch import (
     MAX_EDITOR_DISPATCHES,
     REFUSED_GENERATION_LEG,
@@ -208,3 +212,85 @@ async def test_an_oversized_source_is_downscaled_and_still_changes_nothing_outsi
     # An ``all`` dilation scope is clipped back to the user's own mask.
     assert _outside_changed(image, mask) == 0
     await rig.runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_details_project_the_first_stop_codes_to_the_owner_only(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = Rig(project_tmp, monkeypatch)
+    rig.planning("stop-job")
+    rig.settle("stop-job")
+    (artifact,) = rig.artifacts("stop-job", Kind.UNPLANNED_DISPATCH)
+    stored = rig.store.read_artifact(artifact.artifact_id)
+    codes = list(UnplannedDispatchRecord.model_validate_json(stored).evidence.first_stop_reasons)
+    url = "/v1/correction/jobs/stop-job/details?version=2"
+    async with _details_client(rig) as client:
+        owner = await client.get(f"{url}&diagnostics=1", headers={"x-actor": "actor-1"})
+        plain = await client.get(url, headers={"x-actor": "actor-1"})
+        outsider = await client.get(f"{url}&diagnostics=1", headers={"x-actor": "actor-2"})
+        anonymous = await client.get(f"{url}&diagnostics=1")
+
+    assert codes == [STOP]
+    assert owner.json()["planning"]["first_stop_reasons"] == codes
+    assert _planning_shape(owner.json()["planning"])
+    assert "first_stop_reasons" not in plain.json()["planning"]
+    assert (outsider.status_code, outsider.json()) == (403, {"error": "correction_job_forbidden"})
+    assert anonymous.status_code == 401 and STOP not in anonymous.text
+
+    # The record is intact, but the job's stored source is not the one it was admitted for: the
+    # binding check refuses, so no code is shown, only that the record is unreadable.
+    rig.replace_bytes("stop-job", Kind.SOURCE_IMAGE, mask_png())
+    async with _details_client(rig) as client:
+        refused = await client.get(f"{url}&diagnostics=1", headers={"x-actor": "actor-1"})
+    assert refused.json()["planning"]["first_stop_reasons"] is None
+    await rig.runtime.close()
+
+
+def _details_client(rig: Rig) -> httpx.AsyncClient:
+    app = create_correction_jobs_app(
+        runtime=rig.runtime,
+        limits=api_limits(),
+        planning_factory=lambda *_args: pytest.fail("reading details never plans"),
+        review_resolver=lambda *_args: pytest.fail("reading details never reviews"),
+        review_importer=lambda *_args: pytest.fail("reading details never imports"),
+        authorize_request=authorize,
+    )
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+@pytest.mark.asyncio
+async def test_a_job_without_a_planless_dispatch_has_no_first_stop_key(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = Rig(project_tmp, monkeypatch, key=False)
+    rig.planning("off-job")
+    rig.settle("off-job")
+
+    async with _details_client(rig) as client:
+        owner = await client.get(
+            "/v1/correction/jobs/off-job/details?version=2&diagnostics=1",
+            headers={"x-actor": "actor-1"},
+        )
+    assert owner.status_code == 200
+    assert "first_stop_reasons" not in owner.json()["planning"]
+    await rig.runtime.close()
+
+
+@pytest.mark.parametrize(
+    ("codes", "accepted"),
+    [
+        (None, True),
+        ([], True),
+        (["planning_requires_review", "audit_error:ValueError"], True),
+        (["two words"], False),
+        (["x" * 129], False),
+        ([1], False),
+        (["code"] * 33, False),
+        ("planning_requires_review", False),
+    ],
+)
+def test_the_client_takes_only_bounded_stop_codes(codes: object, accepted: bool) -> None:
+    value = {"status": "missing", "planner_attribution": None, "audit_codes": []}
+
+    assert _planning_shape({**value, "first_stop_reasons": codes}) is accepted

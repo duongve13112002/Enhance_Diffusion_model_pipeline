@@ -2378,6 +2378,11 @@
   {"file": "src/image_correction/editor_progress.py", "name": "EditPhase.DENOISE", "class": "protocol-bound", "entries": 1, "reason": "wire-vocabulary"},
   {"file": "src/image_correction/editor_progress.py", "name": "EditPhase.ENCODE", "class": "protocol-bound", "entries": 1, "reason": "wire-vocabulary"},
   {"file": "src/image_correction/owned_service_diagnostics.py", "name": "_PHASE_LINES", "class": "protocol-bound", "entries": 1, "reason": "wire-vocabulary"},
+  {"file": "src/image_correction/owned_service_diagnostics.py", "name": "_RECORD_PREFIXES", "class": "protocol-bound", "entries": 1, "reason": "wire-vocabulary"},
+  {"file": "src/image_correction/owned_service_diagnostics.py", "name": "_WARNING_PAIRS", "class": "protocol-bound", "entries": 3, "reason": "wire-vocabulary"},
+  {"file": "src/image_correction/owned_service_diagnostics.py", "name": "_WARNING_EXCEPTIONS", "class": "protocol-bound", "entries": 26, "reason": "wire-vocabulary"},
+  {"file": "src/image_correction/owned_service_events.py", "name": "TIMELINE_EVENTS", "class": "protocol-bound", "entries": 4, "reason": "wire-vocabulary"},
+  {"file": "src/image_correction/owned_service_events.py", "name": "TIMELINE_FIELDS", "class": "protocol-bound", "entries": 3, "reason": "wire-vocabulary"},
   {"file": "src/image_correction/editor_smoke.py", "name": "_CASE_NAMES", "class": "protocol-bound", "entries": 3, "reason": "Fixed case identities validated by both the editor qualification child and report readers."},
   {
    "file": "src/image_correction/embedding_families.py",

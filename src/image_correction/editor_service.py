@@ -125,6 +125,7 @@ from .local_editor import (
     LocalEditorError,
     SdxlBackendConfig,
 )
+from .owned_service_events import emit_timeline
 from .qwen21_artifacts import (
     Qwen21PackageError,
     Qwen21RuntimeBundle,
@@ -1049,7 +1050,16 @@ class EditorManagedService:
             self._check_warm_dispatch(slot, registry, warm)
         lease_started = time.monotonic()
         deadline = earliest_deadline(item.deadline_monotonic for item in work_items)
-        new_lease = self._acquire_slot_lease(slot, deadline)
+        leased = self._gpu_leases is not None
+        if leased:
+            emit_timeline("lease_wait_started", slot=slot)
+        try:
+            new_lease = self._acquire_slot_lease(slot, deadline)
+        except BaseException:
+            emit_timeline("lease_failed", slot=slot)
+            raise
+        if leased:
+            emit_timeline("lease_acquired", slot=slot, new_lease=int(new_lease is not None))
         started = time.monotonic()
         outcome = "completed"
         try:

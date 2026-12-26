@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -26,6 +28,7 @@ from image_correction.editor_worker_protocol import (
     minimum_result_frame_bytes,
 )
 from image_correction.local_editor import EditorWorkItem, LocalEditorError
+from image_correction.owned_service_events import record_sink
 from image_correction.reference_generation import ReferenceGenerationLimits
 from image_correction.resource_envelope import ResourceAdmissionError
 from image_correction.sam3_process_ownership import WindowsOwnedProcess
@@ -848,3 +851,125 @@ def test_huge_finite_poll_and_deadlines_reach_the_platform_wait_capped(project_r
         assert_reaped(adapter)
     finally:
         adapter.unload()
+
+
+# --- DIAG-1226: the worker start timeline of an owned editor log -----------------------
+
+
+@contextlib.contextmanager
+def timeline() -> Iterator[list[dict[str, str]]]:
+    """Collect timeline records the way the owned log receives them."""
+
+    records: list[dict[str, str]] = []
+
+    def keep(kind: str, body: str) -> None:
+        assert kind == "editor_timeline"
+        records.append(dict(item.split("=", 1) for item in body.split(" ")))
+
+    with record_sink(keep):
+        yield records
+
+
+def _events(records: list[dict[str, str]]) -> list[str]:
+    stamps = [int(item["monotonic_ms"]) for item in records]
+    assert stamps == sorted(stamps)
+    return [item["event"] for item in records]
+
+
+@pytest.mark.usefixtures("requires_project_venv")
+def test_timeline_records_a_cold_start_and_the_exit(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root)
+    with timeline() as records:
+        try:
+            adapter.edit_batch((work(),))
+        finally:
+            adapter.unload()
+
+    assert _events(records) == ["spawn_started", "spawned", "ready", "exited"]
+    assert [item.get("cold") for item in records] == ["1", "1", "1", None]
+    assert {item["generation"] for item in records} == {"1"}
+    assert records[-1]["exit_code"] == "0"
+
+
+@pytest.mark.usefixtures("requires_project_venv")
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("hang_startup", ["spawn_started", "spawned", "startup_timed_out", "exited"]),
+        ("hang", ["spawn_started", "spawned", "ready", "batch_deadline_exceeded", "exited"]),
+        ("crash", ["spawn_started", "spawned", "ready", "exited"]),
+    ],
+)
+def test_timeline_records_a_timeout_or_a_crash_with_the_exit_code(
+    project_root: Path, mode: str, expected: list[str]
+) -> None:
+    adapter = FixtureProcess(project_root, mode)
+    if mode == "hang_startup":
+        adapter.config = replace(adapter.config, startup_timeout_seconds=0.6)
+    if mode == "hang":
+        adapter.config = replace(adapter.config, request_timeout_seconds=0.5)
+    with timeline() as records:
+        try:
+            with pytest.raises((ServiceDeadlineError, EditorWorkerProtocolError, LocalEditorError)):
+                adapter.edit_batch((work(),))
+        finally:
+            adapter.unload()
+
+    events = _events(records)
+    # A crash may come before or after the ready frame; the exit code is what names it.
+    assert events == expected or (mode == "crash" and events == [*expected[:2], "exited"])
+    assert records[-1]["exit_code"] != "0"
+    if mode == "hang_startup":
+        assert int(records[2]["monotonic_ms"]) - int(records[1]["monotonic_ms"]) >= 500
+
+
+@pytest.mark.usefixtures("requires_project_venv")
+def test_timeline_records_a_caller_deadline_during_startup(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root, "hang_startup")
+    with timeline() as records:
+        try:
+            with pytest.raises(ServiceDeadlineError):
+                adapter.edit_batch((work(deadline=time.monotonic() + 0.5),))
+        finally:
+            adapter.unload()
+
+    assert _events(records) == ["spawn_started", "spawned", "startup_deadline_exceeded", "exited"]
+
+
+@pytest.mark.usefixtures("requires_project_venv")
+def test_timeline_records_a_refused_spawn(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FixtureProcess(project_root)
+
+    def refuse(_generation: int) -> list[str]:
+        raise OSError("private path words")
+
+    monkeypatch.setattr(adapter, "_command", refuse)
+    with timeline() as records:
+        try:
+            with pytest.raises(OSError, match="private path"):
+                adapter.edit_batch((work(),))
+        finally:
+            monkeypatch.undo()
+            adapter.unload()
+
+    assert _events(records) == ["spawn_started", "spawn_failed"]
+    assert "private" not in str(records)
+
+
+@pytest.mark.usefixtures("requires_project_venv")
+def test_timeline_marks_a_reused_child_as_not_cold(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root, "persistent", persistent=True)
+    adapter.config = replace(
+        adapter.config, request_timeout_seconds=CI_NORMAL_CHILD_DEADLINE_SECONDS
+    )
+    with timeline() as records:
+        try:
+            adapter.edit_batch((work(),))
+            adapter.edit_batch((work(2),))
+        finally:
+            adapter.unload()
+
+    assert _events(records) == ["spawn_started", "spawned", "ready", "reused", "ready", "exited"]
+    assert [item.get("cold") for item in records] == ["1", "1", "1", "0", "0", None]

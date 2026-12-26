@@ -50,7 +50,7 @@ from image_correction.config import (
     validate_knowledge_client_url,
 )
 from image_correction.correction_jobs import CorrectionJobState
-from image_correction.deliverable_label import SHA256_HEX
+from image_correction.deliverable_label import MAX_REASON_CODES, SHA256_HEX
 from image_correction.edit_e2e_service import (
     EditImage,
     EditJob,
@@ -124,9 +124,19 @@ def _planning_shape(value: object) -> bool:
         "planner_attribution",
         "audit_codes",
     }
-    if not isinstance(value, dict) or set(value) not in (
-        required,
-        required | {"provider_failures"},
+    if not isinstance(value, dict) or not (
+        required <= set(value) <= required | {"provider_failures", "first_stop_reasons"}
+    ):
+        return False
+    stops = value.get("first_stop_reasons")
+    if stops is not None and not (
+        isinstance(stops, list)
+        and len(stops) <= MAX_REASON_CODES
+        and all(
+            isinstance(code, str)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", code) is not None
+            for code in stops
+        )
     ):
         return False
     failures = value.get("provider_failures", [])
@@ -628,6 +638,7 @@ class HttpEditService:
                 return {key: value for key, value in document.items() if key != "planning"}
             if not diagnostics:
                 evidence.pop("provider_failures", None)
+                evidence.pop("first_stop_reasons", None)
             return document
         return None
 

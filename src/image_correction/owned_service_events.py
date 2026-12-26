@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import logging
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from typing import Any, Literal
@@ -53,8 +54,65 @@ EVENTS = frozenset(
     | {f"descendant_startup_{phase}_refused" for phase in PHASES}
     | {f"descendant_reason_{reason}" for reason in STARTUP_REASONS}
 )
+# Protocol-bound: the two kinds of bounded diagnostic record kept beside the fixed events.
+STAGE_WARNING_RECORD = "concept_stage_warning"
+TIMELINE_RECORD = "editor_timeline"
+# Protocol-bound: the editor worker start timeline. A record holds one of these events, a
+# monotonic reading and integer fields; never text, paths or request identities.
+TIMELINE_EVENTS = frozenset(
+    {
+        "lease_wait_started",
+        "lease_acquired",
+        "lease_failed",
+        "spawn_started",
+        "spawned",
+        "spawn_failed",
+        "reused",
+        "ready",
+        "startup_timed_out",
+        "startup_deadline_exceeded",
+        "batch_deadline_exceeded",
+        "exited",
+        "exit_unverified",
+    }
+)
+TIMELINE_FIELDS = ("slot", "generation", "cold", "new_lease", "exit_code")
+# Safety-bound: a field outside 32-bit signed or unsigned range (every exit code fits) is left out.
+_FIELD_MIN, _FIELD_MAX = -(2**31), 2**32 - 1
 _lock = threading.RLock()
 _sink: Callable[[str], None] | None = None
+_record_sink: Callable[[str, str], None] | None = None
+
+
+@contextmanager
+def record_sink(sink: Callable[[str, str], None]) -> Iterator[None]:
+    """Register the owned log's bounded record writer, restore it on exit."""
+    global _record_sink
+    with _lock:
+        if _record_sink is not None:
+            raise RuntimeError("owned diagnostic capture is already active")
+        _record_sink = sink
+    try:
+        yield
+    finally:
+        with _lock:
+            _record_sink = None
+
+
+def emit_timeline(event: str, **fields: int | None) -> None:
+    """Record one worker start step in an owned log; nothing happens outside one."""
+    if event not in TIMELINE_EVENTS or not set(fields) <= set(TIMELINE_FIELDS):
+        raise ValueError("unknown timeline record")
+    values = [f"event={event}", f"monotonic_ms={int(time.monotonic() * 1000)}"]
+    for name in TIMELINE_FIELDS:
+        value = fields.get(name)
+        if type(value) is int and _FIELD_MIN <= value <= _FIELD_MAX:
+            values.append(f"{name}={value}")
+    with _lock:
+        if _record_sink is not None:
+            # A broken diagnostic disk must never change what the editor does.
+            with suppress(OSError, ValueError):
+                _record_sink(TIMELINE_RECORD, " ".join(values))
 
 
 @contextmanager

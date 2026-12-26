@@ -1,7 +1,9 @@
 """Fail-closed credential preflight and redacted logs for owned serve children.
 
-Only fixed events reach disk. Arbitrary Python/native stdout and stderr are consumed
-in memory and discarded: substring scrubbing cannot safely handle encoded keys.
+Only fixed events and bounded records built here from closed vocabularies reach disk.
+Arbitrary Python/native stdout and stderr are consumed in memory and discarded:
+substring scrubbing cannot safely handle encoded keys. The one exception is the concept
+stage warning, read only as a whole line and rewritten from allowlisted tokens.
 The Windows Job launcher still receives only supported PIPE/DEVNULL handles.
 """
 
@@ -10,9 +12,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import re
 import sys
 import threading
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Literal, cast
 
@@ -31,9 +35,12 @@ from .owned_service_events import (
 from .owned_service_events import (
     EVENTS,
     PHASES,
+    STAGE_WARNING_RECORD,
+    TIMELINE_RECORD,
     StartupPhase,
     emit_failure,
     event_sink,
+    record_sink,
 )
 from .owned_service_events import (
     SETUP_REFUSED as SETUP_REFUSED,
@@ -45,12 +52,161 @@ from .service_boundary import ServiceBoundaryError, load_inbound_security
 # Protocol-bound diagnostic vocabulary shared with the owning launcher/qualifier.
 _EVENTS = EVENTS
 # Safety-bound drain deadline, read size and log-read ceiling; no inference policy.
+# The read ceiling covers every fixed event plus every record the limits below allow.
 _DRAIN_SECONDS = 5.0
 _READ_BYTES = 4096
-_LOG_BYTES = 8192
+_LOG_BYTES = 65536
 _PHASE_LINES = {
     f"startup_phase_{phase}".encode("ascii"): cast(StartupPhase, phase) for phase in PHASES
 }
+# Safety-bound: records per process and kind (one more line says the limit was reached),
+# and the longest child line that can be a stage warning.
+_RECORD_LIMITS = {STAGE_WARNING_RECORD: 32, TIMELINE_RECORD: 256}
+_RECORD_PREFIXES = tuple(f"{kind} ".encode("ascii") for kind in _RECORD_LIMITS)
+_WARNING_LINE_BYTES = 256
+# Protocol-bound: the only stage warnings kept, the ones behind the pool code
+# ``embedder_failed``, as ``concept_pool_stack.log_stage_failure`` writes them.
+_WARNING_FRAME = re.compile(
+    rb"concept_stage_failed stage=([a-z]+) failure=([a-z_]+) "
+    rb"exception=([A-Za-z_]+) code=(None|[a-z0-9_]+)\r?"
+)
+_WARNING_PAIRS = frozenset(
+    {
+        ("embedder", "embedder_failed"),
+        ("catalogue", "embedder_identity_failed"),
+        ("catalogue", "embedder_batch_failed"),
+    }
+)
+# Protocol-bound: exception classes and fixed package codes the embedding path raises.
+# A value outside them is recorded as ``unlisted``, never as the text the child wrote.
+_WARNING_EXCEPTIONS = frozenset(
+    {
+        "AssertionError",
+        "AttributeError",
+        "ConnectionError",
+        "EmbeddingIdentityError",
+        "ExceptionGroup",
+        "GpuLeaseConflictError",
+        "GpuLeaseError",
+        "GpuLeaseStrandedError",
+        "GpuLeaseTimeoutError",
+        "GpuLedgerError",
+        "IndexError",
+        "KeyError",
+        "KnowledgeApiError",
+        "KnowledgeRuntimeConfigurationError",
+        "ManagedEmbeddingError",
+        "ManagedEmbeddingWorkerExhaustedError",
+        "MemoryError",
+        "OpenAIEmbeddingError",
+        "OSError",
+        "RuntimeError",
+        "ServiceBusyError",
+        "ServiceDeadlineError",
+        "TimeoutError",
+        "TypeError",
+        "ValidationError",
+        "ValueError",
+    }
+)
+_WARNING_CODES = frozenset(
+    {
+        "drain_cancelled",
+        "embedding_batch_size_invalid",
+        "embedding_client_closed",
+        "embedding_close_failed",
+        "embedding_close_timeout",
+        "embedding_closed",
+        "embedding_count_mismatch",
+        "embedding_dimension_mismatch",
+        "embedding_extension_forbidden",
+        "embedding_identity_mismatch",
+        "embedding_identity_unavailable",
+        "embedding_image_unsupported",
+        "embedding_index_mismatch",
+        "embedding_input_invalid",
+        "embedding_input_kind_required",
+        "embedding_input_too_large",
+        "embedding_model_mismatch",
+        "embedding_overloaded",
+        "embedding_probe_policy_mismatch",
+        "embedding_request_failed",
+        "embedding_response_invalid",
+        "embedding_response_too_large",
+        "embedding_result_incomplete",
+        "embedding_role_not_acknowledged",
+        "embedding_role_not_processed",
+        "embedding_timeout",
+        "embedding_unavailable",
+        "embedding_vector_invalid",
+        "embedding_vector_non_finite",
+        "gpu_lease_conflict",
+        "gpu_lease_failed",
+        "gpu_lease_timeout",
+        "managed_embedding_backend_unavailable",
+        "managed_embedding_cancelled",
+        "managed_embedding_cleanup_failed",
+        "managed_embedding_close_timeout",
+        "managed_embedding_closed",
+        "managed_embedding_failed",
+        "managed_embedding_invalid_input",
+        "managed_embedding_invalid_response",
+        "managed_embedding_modality_unsupported",
+        "managed_embedding_overloaded",
+        "managed_embedding_prime_unload_timeout",
+        "managed_embedding_timeout",
+        "service_busy",
+        "service_draining",
+        "service_shutting_down",
+        "service_starting",
+        "store_capacity_exhausted",
+        "upstream_unavailable",
+    }
+)
+
+
+def stage_warning_record(line: bytes) -> str | None:
+    """Rewrite one whole child line from allowlisted tokens, or ``None`` to discard it."""
+    if len(line) > _WARNING_LINE_BYTES or (match := _WARNING_FRAME.fullmatch(line)) is None:
+        return None
+    stage, failure, exception, code = (group.decode("ascii") for group in match.groups())
+    if (stage, failure) not in _WARNING_PAIRS:
+        return None
+    if exception not in _WARNING_EXCEPTIONS:
+        exception = "unlisted"
+    if code == "None":
+        code = "none"
+    elif code not in _WARNING_CODES:
+        code = "unlisted"
+    return f"stage={stage} failure={failure} exception={exception} code={code}"
+
+
+class _StageWarningScanner:
+    """Reassemble child lines from pipe chunks, holding at most one bounded line."""
+
+    def __init__(self) -> None:
+        self._line = bytearray()
+        self._overlong = False
+
+    def feed(self, chunk: bytes) -> Iterator[str]:
+        *complete, rest = chunk.split(b"\n")
+        for part in complete:
+            self._keep(part)
+            if not self._overlong:
+                record = stage_warning_record(bytes(self._line))
+                if record is not None:
+                    yield record
+            self._line.clear()
+            self._overlong = False
+        self._keep(rest)
+
+    def _keep(self, part: bytes) -> None:
+        if self._overlong or len(self._line) + len(part) > _WARNING_LINE_BYTES:
+            self._overlong = True
+            self._line.clear()
+        else:
+            self._line += part
+
 
 type StartupFailureReason = Literal["owned_child_credentials_refused", "owned_child_setup_refused"]
 
@@ -95,9 +251,9 @@ def startup_refusal(log_path: Path) -> tuple[StartupFailureReason, StartupPhase 
                     )
                 if line == SETUP_REFUSED.encode("ascii"):
                     return "owned_child_setup_refused", phase if phase != "credentials" else None
-                # The stream drainer may write between a phase and its refusal. A descendant
-                # refusal or any other intervening line ends the candidate phase.
-                if line != b"child_output_redacted":
+                # The stream drainer and the record writer may write between a phase and
+                # its refusal. A descendant refusal or any other line ends the candidate phase.
+                if line != b"child_output_redacted" and not line.startswith(_RECORD_PREFIXES):
                     phase = _PHASE_LINES.get(line)
     except OSError:
         pass
@@ -120,16 +276,34 @@ def _capture(log: BinaryIO) -> Iterator[Callable[[str], None]]:
             log.write((code + "\n").encode("ascii"))
             log.flush()
 
+    written = dict.fromkeys(_RECORD_LIMITS, 0)
+
+    def record(kind: str, body: str) -> None:
+        with lock:
+            written[kind] += 1
+            if written[kind] > _RECORD_LIMITS[kind] + 1:
+                return
+            if written[kind] > _RECORD_LIMITS[kind]:
+                body = "limit_reached"
+            at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            log.write(f"{kind} at={at} {body}\n".encode("ascii"))
+            log.flush()
+
     read_fd, write_fd = os.pipe()
     saved: list[int] = []
 
     def consume() -> None:
         recorded = False
+        warnings = _StageWarningScanner()
         with os.fdopen(read_fd, "rb", buffering=0) as stream:
-            while stream.read(_READ_BYTES):
+            while chunk := stream.read(_READ_BYTES):
                 if not recorded:
                     event("child_output_redacted")
                     recorded = True
+                for body in warnings.feed(chunk):
+                    # The drain must go on when the log disk fails, or the child blocks.
+                    with contextlib.suppress(OSError):
+                        record(STAGE_WARNING_RECORD, body)
 
     reader = threading.Thread(target=consume, name="owned-child-log", daemon=True)
     try:
@@ -141,7 +315,8 @@ def _capture(log: BinaryIO) -> Iterator[Callable[[str], None]]:
         os.close(write_fd)
         write_fd = -1
         reader.start()
-        yield event
+        with record_sink(record):
+            yield event
     finally:
         sys.stdout.flush()
         sys.stderr.flush()
