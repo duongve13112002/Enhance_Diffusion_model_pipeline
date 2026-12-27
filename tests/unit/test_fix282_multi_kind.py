@@ -232,6 +232,7 @@ def _place(
         policy=c2.approved(placement_approval="review_required", max_extra_vlm_calls=0),
         original_prompt=prompt,
         request_id="fix282-placement",
+        source_sha256=c2._manifest().sha256,
     )
     outcome, _, evidence = _service(limits)._place_missing_objects(
         cast(Any, client),

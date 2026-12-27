@@ -319,6 +319,8 @@ LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
     "planner_repair_skipped_unreadable_scope": _MODEL,
     # T-E2d: a repair added, moved or dropped a text carrier of the first reply (model).
     "planner_repair_changed_text": _MODEL,
+    # Decision 1137: a repair changed a checked relation anchor role of the first reply (model).
+    "planner_repair_changed_anchor_role": _MODEL,
     COVERAGE_NOT_TRUSTED_CODE: _MODEL,
     DEADLINE_DIAGNOSTIC: _SYSTEM,
     # The merged route's review marker (``MERGED_VLM_UNAVAILABLE``): a local attempt that did not

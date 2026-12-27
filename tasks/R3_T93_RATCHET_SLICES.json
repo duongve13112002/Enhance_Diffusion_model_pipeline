@@ -6679,7 +6679,7 @@
       ["tests/unit/test_audit_failure_capture.py::ALLOWED_CATEGORIES",1,45,2,"c2ec4f7ee4583c6562bd68415630d983453daa6a878125446158cf557b2e0047","unchanged",1562],
       ["tests/unit/test_audit_plan_count.py::_LOWER",1,166,1,"5766c68d6883f8bd9367f9b5caf9800322e55cf2930c3acd8366743540b26f78","unchanged",1563],
       ["tests/unit/test_audit_receipt_binding.py::PROVIDERS",1,52,3,"ffc6404978669b11681a1dc1570a6bdb7acf3b491fa762a866131b5b5c496265","unchanged",1564],
-      ["tests/unit/test_audit_receipt_binding.py::STAGES",1,543,3,"6b0ea40d462f84987c79c2acba335312f70ecbd20589c5a83442a921f627cf07","unchanged",1565],
+      ["tests/unit/test_audit_receipt_binding.py::STAGES",1,548,3,"6b0ea40d462f84987c79c2acba335312f70ecbd20589c5a83442a921f627cf07","unchanged",1565],
       ["tests/unit/test_audit_reply_failure_codes.py::GEMINI_KEY_SHAPE",1,32,1,"5d3d583ba228f04db7b62855d6e87caae11c6f9f275221efdac3706093ef8e14","unchanged",1566],
       ["tests/unit/test_audit_reply_failure_codes.py::TEXT",1,33,1,"8adb5747d385fce17b4cbef9ca89fc93eb22cb009c57a2228d4fa4c408aeaecc","unchanged",1567],
       ["tests/unit/test_auto_bundle_outlives_job.py::AO_TU_THAN",1,498,1,"c53534845b80bcf9919d58d38a70d437ac8802afd6cd6e686e8d7a5273d36b82","unchanged",1568],

@@ -133,7 +133,7 @@
       "action": "keep",
       "owner": "",
       "reason": "A cast that narrows the audit service's configured provider id to the receipt's literal when it builds the v2 receipt; the provider comes from validated service settings and this annotation selects nothing.",
-      "source_sha256": "63bc30e97e904f32a75adacad413a9d1fd82ef3fce97a0a9bcd2d25c1b0eb54f"
+      "source_sha256": "49fb1280ba76f58d2c2d2933279f836d9159f8f7c6422171bef4d3741c544909"
     },
     {
       "key": "image_correction/auto_reference_judge_receipt.py::JudgeExecutionReceipt::name-set::claude,gemini",

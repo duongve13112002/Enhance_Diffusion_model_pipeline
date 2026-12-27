@@ -55,6 +55,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.requirement_planner import (
     PLANNER_RETAG_REPAIR_REVISION,
+    PLANNER_V15_ANCHOR_ROLE_RETAG_REVISION,
     PlannerProviderKind,
     _OperationPlanningStoppedError,
     _PlanningAttempts,
@@ -171,13 +172,16 @@ def test_retag_uses_its_own_prompt_pins_and_the_same_wire_schema(required: bool)
     }
     base = render_requirement_planner_prompt(work, **common)
     retag = render_requirement_planner_prompt(work, operation_retag_allowed=True, **common)
-    assert retag.prompt_revision == PLANNER_RETAG_REPAIR_REVISION
+    # Decision 1137: an edit with a source image and the required fields asks for anchor roles.
+    assert retag.prompt_revision == (
+        PLANNER_V15_ANCHOR_ROLE_RETAG_REVISION if required else PLANNER_RETAG_REPAIR_REVISION
+    )
     assert retag.response_schema == base.response_schema and retag.user_text == base.user_text
     assert (
         retag.sha256
         == {
             False: "bd8c8abfb18501ff8d3a3da5d71874aab453bea110ebeea1512275ca7b10b702",
-            True: "12a04b49b8070b12b6562fc040a2ff6dd1caee105861254fd28845e8f591a992",
+            True: "1f8845b4434856e5db596e0fb1df5c7f5b792cccc1b392cba4eff1c4aab987c8",
         }[required]
     )
     assert MERGED_VLM_RETAG_REPAIR_TEMPLATE_SHA256 == (

@@ -78,13 +78,15 @@ ENHANCED = "Replace the lamp with a red paper lantern."
 SOURCE_KEY = "source_image_shown"
 
 # (include_source_image, has an image, edit) -> digest of every rendered prompt, on 81e4df0b.
+# The two edit-with-image rows are from 21ac7de9 (decision 1137): such an edit asks for anchor
+# roles when the language fields are required, whether or not the image is shown.
 FROZEN_PROMPTS: dict[tuple[bool, bool, bool], str] = {
     (False, False, False): "fa4b129ac3be37a1be515d1e5215b4443b74138882855ba71a628886b11b43f0",
     (False, False, True): "92082d46cf3900bb4995baf6d5a3afefe9bd89119de2d80aac39be90fde7be22",
     (False, True, False): "fa4b129ac3be37a1be515d1e5215b4443b74138882855ba71a628886b11b43f0",
-    (False, True, True): "92082d46cf3900bb4995baf6d5a3afefe9bd89119de2d80aac39be90fde7be22",
+    (False, True, True): "21c393d279b1541cc9ff17342c22f3c231edd1cdfced9b3191c3dabcc0502e84",
     (True, True, False): "ec4ba18808254409eb47409c62a4ac5c76d2f42949f9ddf2612a8eb465104d6a",
-    (True, True, True): "d2f8f884947ca38ed4629ce767fa4bc6875b5420c7adc570dc72278bc2564817",
+    (True, True, True): "fbbdec73143ac98bf66e69ab183ddc8e933aafb0bd417b0c80830bdc526b0887",
 }
 # (include_source_image, edit with its image) -> digest of the provider request and job record.
 FROZEN_JOBS: dict[tuple[bool, bool], str] = {
