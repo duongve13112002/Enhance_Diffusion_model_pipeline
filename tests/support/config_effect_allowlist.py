@@ -206,7 +206,8 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
         "openai_vlm_settings.StageIdentity",
         "Internal role and mode pair checked against the codec registry at composition and "
-        "dispatch. Profile choices are scanned under VlmRoleBackendsSettings and OpenAIVlmSettings.",
+        "dispatch. Profile choices are scanned under VlmRoleBackendsSettings and "
+        "OpenAIVlmSettings.",
     ),
     (
         "openai_vlm_settings.GrantTable",
