@@ -2801,6 +2801,7 @@ class ReviewedExecutionRegistry:
             request_prompt_envelopes,
             require_qwen_failure_proof,
             require_reviewed_negative_operations,
+            reviewed_child_matches,
         )
         from image_correction.reviewed_plan_lineage import (
             LEDGER_LINEAGE_MEDIA_TYPE,
@@ -2972,10 +2973,12 @@ class ReviewedExecutionRegistry:
             provider_id=review.planner_provider_id,
             edit_instruction=parent_request.edit_instruction,
         )
-        # A legacy review (no authority_basis) stored a ledger without the checked record.
         legacy = review.authority_basis is None
-        if (computed.model_copy(update={"language_fields": None}) if legacy else computed) != (
-            bundle.ledger
+        if not reviewed_child_matches(
+            computed,
+            bundle.ledger,
+            legacy=legacy,
+            child_sha256=review.child_ledger_sha256,
         ):
             raise ReviewedAuthorizationError("ledger lineage recomputation changed")
         try:

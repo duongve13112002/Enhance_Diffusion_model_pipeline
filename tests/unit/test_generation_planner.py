@@ -201,6 +201,61 @@ def run(coroutine: Any) -> Any:
     return asyncio.run(coroutine)
 
 
+@pytest.mark.parametrize(
+    ("mode", "polarity", "job", "expected"),
+    [
+        ("required", "predicate", "generate", True),
+        ("required", "predicate", "edit", False),
+        ("required", "predicate", "correct", False),
+        ("off", "predicate", "generate", False),
+        ("required", "legacy", "generate", False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_generation_profile_selects_the_inventory_only_for_checked_generation(
+    mode: str, polarity: str, job: str, expected: bool, project_tmp: Path
+) -> None:
+    from image_correction.config import RuntimeSettings, resolve_runtime_settings
+    from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
+    from tests.support.reviewed_fork_profile import required_language_fields
+    from tests.unit.test_requirement_runtime import (
+        _resolved,
+        _unused_async_qwen_context,
+        _unused_qwen_context,
+    )
+
+    class RecordingProvider(ScriptedProvider):
+        async def complete(self, **kwargs: Any) -> PlannerProviderCompletion:
+            prompt = kwargs["prompt"]
+            assert prompt.inventories is expected
+            assert ("negation_evidence" in prompt.system_text) is expected
+            return await super().complete(**kwargs)
+
+    raw = _resolved(project_tmp).settings.model_dump(mode="python")
+    raw["generation_pipeline"]["acceptance"]["predicate_negatives"] = polarity
+    if mode == "required":
+        raw["requirement_planner"]["language_fields"] = required_language_fields(reader=False)
+    settings = RuntimeSettings.model_validate(raw)
+    runtime = requirement_audit_runtime_from_settings(
+        resolve_runtime_settings(settings, Path(__file__).resolve().parents[2]),
+        qwen_client_context=_unused_qwen_context,
+        qwen_planner_client_context=_unused_async_qwen_context,
+    )
+    provider = RecordingProvider(PlannerProviderKind.LOCAL, [valid_payload()] * 4)
+    try:
+        runtime.planner._primary = provider
+        request = text_only_invocation().model_copy(
+            update={
+                "source_image": None if job == "generate" else source_image(),
+                "edit_instruction": job == "edit",
+            }
+        )
+        await runtime.planner.plan(request)
+        assert provider.calls
+    finally:
+        runtime.close()
+
+
 def test_source_image_field_is_required_but_nullable() -> None:
     with pytest.raises(ValidationError):
         RequirementPlanningInvocation(  # type: ignore[call-arg]

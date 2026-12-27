@@ -207,6 +207,7 @@ from image_correction.reviewed_ledger import (
     require_affirmative_relation_group,
     require_qwen_failure_proof,
     require_reviewed_negative_operations,
+    reviewed_child_matches,
 )
 from image_correction.reviewed_placement import placement_replies_bound
 from image_correction.reviewed_plan_lineage import (
@@ -3199,8 +3200,12 @@ def _verify_child_lineage(
         except (TypeError, ValueError) as error:
             raise OperatorReviewError("ledger_reverification_failed") from error
         legacy = review.authority_basis is None
-        stored = computed.model_copy(update={"language_fields": None}) if legacy else computed
-        if stored != bundle.ledger or stored.sha256 != review.child_ledger_sha256:
+        if not reviewed_child_matches(
+            computed,
+            bundle.ledger,
+            legacy=legacy,
+            child_sha256=review.child_ledger_sha256,
+        ):
             raise OperatorReviewError("ledger_lineage_binding_mismatch")
         try:
             require_reviewed_negative_operations(

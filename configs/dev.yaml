@@ -2413,6 +2413,7 @@ generation_pipeline:
   # selection_deadline_seconds for a choice, then takes the top-ranked one as deadline_default.
   # A verdict is never changed by selection.
   acceptance:
+    predicate_negatives: legacy
     identity_metric: report
     selection: automatic
     selection_deadline_seconds: 3600

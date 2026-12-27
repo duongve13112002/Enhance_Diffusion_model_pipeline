@@ -24,6 +24,7 @@ from image_correction.requirement_ledger import (
     MAX_FIELD_COUNT_VALUE,
     MAX_FIELD_IMAGE_INDEX,
     MAX_LEDGER_REQUIREMENTS,
+    MAX_LEDGER_TEXT,
     MAX_PAYLOAD_LANGUAGES,
     PLANNER_PAYLOAD_CONTRACT_VERSION,
     CountBasisName,
@@ -89,6 +90,28 @@ def planner_wire_schema_revision(
         if wire_revision == "v16"
         else PLANNER_WIRE_SCHEMA_REVISION
     )
+
+
+# Protocol-bound extension of the v15 and v16 generation row. Payload versions stay 5 and 6.
+NEGATION_WIRE_SUFFIX: Final = ".generation-negations-1"
+
+
+def require_negation_inventories(schema: dict[str, Any]) -> None:
+    """Replace the singleton in every role branch without adding optional parameters."""
+    for branch in schema["properties"]["requirements"]["items"]["anyOf"]:
+        properties = branch["properties"]
+        quote = properties.pop("negation_quote")
+        properties["negation_evidence"] = {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "complete": {"type": "boolean"},
+                "count": {"type": "integer", "minimum": 0, "maximum": MAX_LEDGER_TEXT},
+                "quotes": {"type": "array", "items": quote, "maxItems": MAX_LEDGER_TEXT},
+            },
+            "required": ["complete", "count", "quotes"],
+        }
+        branch["required"].append("negation_evidence")
 
 
 def _canonical_bytes(value: object) -> bytes:

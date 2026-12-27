@@ -52,6 +52,7 @@ def test_the_factory_block_is_the_committed_baseline() -> None:
     ("field", "value"),
     [
         ("identity_metric", "off"),
+        ("predicate_negatives", "predicate"),
         ("selection", "manual"),
         ("selection_deadline_seconds", 120),
         ("selection_deadline_seconds", 604_800),
@@ -151,7 +152,8 @@ def test_a_configured_dino_client_is_not_silently_ignored_when_the_metric_is_off
 
 
 @pytest.mark.parametrize(
-    "field", ["identity_metric", "selection", "selection_deadline_seconds", "dino"]
+    "field",
+    ["identity_metric", "predicate_negatives", "selection", "selection_deadline_seconds", "dino"],
 )
 def test_every_acceptance_field_must_be_declared(field: str) -> None:
     payload = generation_acceptance_payload()
@@ -187,6 +189,7 @@ def test_every_dino_client_field_must_be_declared_and_names_the_client(field: st
     ("updates", "message"),
     [
         ({"identity_metric": "calibrated"}, "identity_metric"),
+        ({"predicate_negatives": "unknown"}, "predicate_negatives"),
         ({"identity_metric": None}, "identity_metric"),
         ({"selection": "ask"}, "selection"),
         ({"selection_deadline_seconds": 0}, "greater than or equal to 1"),
@@ -291,6 +294,18 @@ def test_the_acceptance_block_is_part_of_the_dump_and_so_of_the_profile_digest(
     changed["generation_pipeline"]["acceptance"]["selection"] = "manual"
     other = RuntimeSettings.model_validate(changed).model_dump(mode="json")
     assert other != dump
+
+
+def test_predicate_mode_alone_changes_the_generation_profile_identity() -> None:
+    from image_correction.config import runtime_settings_identity_payload
+
+    legacy = load_runtime_settings("configs/dev.yaml", ROOT).settings
+    raw = legacy.model_dump(mode="python")
+    raw["generation_pipeline"]["acceptance"]["predicate_negatives"] = "predicate"
+    enabled = RuntimeSettings.model_validate(raw)
+    current = runtime_settings_identity_payload(enabled)
+    assert current["generation_pipeline"]["acceptance"].pop("predicate_negatives") == "predicate"
+    assert current == runtime_settings_identity_payload(legacy)
 
 
 def test_a_non_default_acceptance_block_round_trips_through_the_runtime_settings() -> None:

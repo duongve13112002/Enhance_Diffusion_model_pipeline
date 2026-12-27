@@ -545,6 +545,8 @@ def test_only_a_call_that_asks_a_count_changes_revision() -> None:
         "GEN_OBSERVATION_VERIFY_V04",
         "GEN_OBSERVATION_VERIFY_V05",
         "GEN_OBSERVATION_VERIFY_V06",
+        "GEN_OBSERVATION_VERIFY_V08",
+        "GEN_OBSERVATION_VERIFY_V09",
     } == COUNT_REVISIONS
 
 

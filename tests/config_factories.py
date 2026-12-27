@@ -617,6 +617,7 @@ def generation_acceptance_payload(**overrides: object) -> dict[str, object]:
 
     block: dict[str, object] = {
         "identity_metric": "report",
+        "predicate_negatives": "legacy",
         "selection": "automatic",
         "selection_deadline_seconds": 3_600,
         "dino": None,

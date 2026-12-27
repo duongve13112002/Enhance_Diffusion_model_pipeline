@@ -1851,6 +1851,7 @@ _GRANTED_ROLES = {
         "role_inference": {"sam_concept"},
     },
     "generation_pipeline": {
+        "acceptance": {"predicate_negatives"},
         "retrieval": {"reference_verification": {"max_calls_per_job"}},
         "admission": _PROMPT_TEXT_HOLD,
     },
@@ -1877,6 +1878,12 @@ def test_only_retired_a1_fields_moved_the_historical_stack_identity(
     dump = json.dumps(retired_a1_payload(branch), ensure_ascii=False, separators=(",", ":"))
 
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == RESOLVED_STACK_SHA256[name]
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_every_shipped_stack_keeps_legacy_predicate_negatives(name: str) -> None:
+    pipeline = STACKS[name]().generation_pipeline
+    assert pipeline is not None and pipeline.acceptance.predicate_negatives == "legacy"
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
@@ -2011,6 +2018,7 @@ def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(
     exclude = {
         **_GRANTED_ROLES,
         "generation_pipeline": {
+            "acceptance": {"predicate_negatives"},
             "retrieval": {
                 "untrusted_ledger": True,
                 "reference_verification": {"max_calls_per_job"},

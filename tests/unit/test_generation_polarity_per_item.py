@@ -35,9 +35,11 @@ from image_correction.language_fields import (
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
     ExtractionMethod,
+    FieldStatusName,
     LanguageFieldsRecord,
     LanguageItemRecord,
     LanguageShapeRecord,
+    PolarityName,
     RequirementLedger,
     RequirementPlannerPayload,
     ledger_from_planner_payload,
@@ -58,6 +60,7 @@ def _ledger(
     *,
     negation_quotes: dict[int, str] | None = None,
     scopes: dict[int, tuple[int | str, list[int]]] | None = None,
+    inventories: dict[int, tuple[str, ...]] | None = None,
 ) -> tuple[PromptEnvelope, RequirementLedger]:
     """A labelled planner double: an explicit payload with model-stated polarity, bound by the
     real ledger code; a typed ENTITY may be stated negative (the model's reading, not a word).
@@ -80,14 +83,22 @@ def _ledger(
         requirements.append(entry)
     for index, (target, participants) in (scopes or {}).items():
         requirements[index].update(negative_target=target, depends_on=participants)
-    body = {
+    body: dict[str, Any] = {
         "contract_version": "3",
         "coverage_complete": True,
         "requirements": with_fields(requirements, negation_quotes=negation_quotes),
     }
-    payload = RequirementPlannerPayload.model_validate(
-        current_planner_reply(body) if scopes is not None else body
-    )
+    response = current_planner_reply(body) if scopes is not None else body
+    if inventories is not None:
+        for index, row in enumerate(response["requirements"]):
+            old = row.pop("negation_quote", None)
+            quotes = inventories.get(index, () if old is None else (old,))
+            row["negation_evidence"] = {
+                "complete": True,
+                "count": len(quotes),
+                "quotes": list(quotes),
+            }
+    payload = RequirementPlannerPayload.model_validate(response)
     ledger = ledger_from_planner_payload(
         edit_instruction=False,
         original=envelope,
@@ -315,8 +326,12 @@ def test_mode_off_or_no_record_admits_nothing_and_is_reported() -> None:
 # Property: admission iff the item conditions and ``affirmed`` all hold (a hand-built record, no
 # planner reply: the rule over its inputs).
 
-_POLARITIES = st.sampled_from(["affirmative", "negative", "mixed", "unknown", None])
-_STATUSES = st.sampled_from(["ok", "absent", "unknown", "mixed", "refused"])
+_POLARITIES: st.SearchStrategy[PolarityName | None] = st.sampled_from(
+    ["affirmative", "negative", "mixed", "unknown", None]
+)
+_STATUSES: st.SearchStrategy[FieldStatusName] = st.sampled_from(
+    ["ok", "absent", "unknown", "mixed", "refused"]
+)
 _REASONS = st.sampled_from([(), ("item_not_located",)])
 _VERDICTS = st.sampled_from(["affirmed", "negated", "unknown", None])
 

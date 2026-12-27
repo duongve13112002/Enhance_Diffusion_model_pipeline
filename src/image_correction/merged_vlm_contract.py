@@ -32,9 +32,11 @@ from image_correction.planner_schema_diagnostics import (
     classify_planner_validation_error,
 )
 from image_correction.planner_wire_schema import (
+    NEGATION_WIRE_SUFFIX,
     excerpt_character_pattern,
     planner_wire_schema_revision,
     project_requirement_planner_wire_schema,
+    require_negation_inventories,
 )
 from image_correction.prompt_segments import PromptSegment
 from image_correction.prompts import PromptEnvelope, PromptRole
@@ -47,11 +49,13 @@ from image_correction.requirement_ledger import (
     PLANNER_PAYLOAD_CONTRACT_VERSION,
     PlannerAttemptKind,
     RequirementPlannerPayload,
+    check_negation_wire,
     untyped_planner_segments,
 )
 from image_correction.requirement_planner import (
     _GENERATION_FLAGS_TEXT,
     _GENERATION_SELECTORS_TEXT,
+    _NEGATION_INVENTORY_TEXT,
     _PLANNER_COUNT_NOUN_TEXT,
     _PLANNER_EDIT_OPERATION_TEXT,
     _PLANNER_EDIT_PRESERVATION_TEXT,
@@ -76,6 +80,7 @@ MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v5"
 # Artifact-bound: the template id and its digest are recorded in evidence.
 MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v26"
 MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v27"
+MERGED_VLM_TEMPLATE_ID_V3: Final = "merged_vlm_v28"
 _SELECTOR_TEMPLATE_DIGESTS: Final = {
     # n7fix8 replaced the relation-negative clause of the planner structure text, so v24 and v25
     # keep the digests their stored evidence was written under.
@@ -252,11 +257,12 @@ _SYSTEM_WITHOUT_PLAN: Final = (
 _PLANNER_RULES_HEAD = "\n\nPlanner rules for the plan field ({revision}):\n"
 
 
-def _planner_rules_head(language_fields: bool) -> str:
+def _planner_rules_head(language_fields: bool, inventories: bool = False) -> str:
+    revision = planner_wire_schema_revision(
+        language_fields, count_noun=language_fields, relation=language_fields
+    )
     return _PLANNER_RULES_HEAD.format(
-        revision=planner_wire_schema_revision(
-            language_fields, count_noun=language_fields, relation=language_fields
-        ),
+        revision=revision + NEGATION_WIRE_SUFFIX if inventories else revision
     )
 
 
@@ -278,6 +284,8 @@ def _template_fingerprint(template_id: str, language_fields: bool) -> str:
     )
     if language_fields:
         parts += (_PLANNER_FIELDS_TEXT, _PLANNER_COUNT_NOUN_TEXT, _PLANNER_RELATION_TEXT)
+    if template_id == MERGED_VLM_TEMPLATE_ID_V3:
+        parts += (NEGATION_WIRE_SUFFIX, _NEGATION_INVENTORY_TEXT)
     parts += (
         _PLANNER_EDIT_OPERATION_TEXT,
         _PLANNER_EDIT_PRESERVATION_TEXT,
@@ -291,6 +299,7 @@ def _template_fingerprint(template_id: str, language_fields: bool) -> str:
 
 MERGED_VLM_TEMPLATE_SHA256: Final = _template_fingerprint(MERGED_VLM_TEMPLATE_ID, False)
 MERGED_VLM_TEMPLATE_SHA256_V2: Final = _template_fingerprint(MERGED_VLM_TEMPLATE_ID_V2, True)
+MERGED_VLM_TEMPLATE_SHA256_V3: Final = _template_fingerprint(MERGED_VLM_TEMPLATE_ID_V3, True)
 
 
 def merged_template_sha256(language_fields: bool) -> str:
@@ -305,6 +314,8 @@ def template_identity(prompt_revision: str) -> tuple[str, str]:
     An unknown revision is refused: evidence never names a template it cannot bind to a digest.
     """
 
+    if prompt_revision == MERGED_VLM_TEMPLATE_ID_V3:
+        return prompt_revision, MERGED_VLM_TEMPLATE_SHA256_V3
     for language_fields in (False, True):
         if merged_template_id(language_fields) == prompt_revision:
             return prompt_revision, merged_template_sha256(language_fields)
@@ -459,6 +470,7 @@ class MergedRequest:
     source_image: PlannerImage | None = field(default=None, repr=False)
     # The production caller passes its configured language-field mode explicitly.
     language_fields: bool = False
+    inventories: bool = False
 
     @property
     def concept_ids(self) -> tuple[str, ...]:
@@ -589,6 +601,7 @@ def build_merged_request(
     limits: MergedVlmLimits,
     source_image: PlannerImage | None = None,
     language_fields: bool = False,
+    predicate_generation: bool = False,
 ) -> MergedRequest:
     """Validate the inputs of one merged call; refuse instead of truncating or guessing."""
 
@@ -632,6 +645,9 @@ def build_merged_request(
         plan_required=plan_required,
         source_image=source_image,
         language_fields=plan_required and language_fields,
+        inventories=(
+            plan_required and language_fields and predicate_generation and mode == "generate"
+        ),
     )
 
 
@@ -679,6 +695,8 @@ def _plan_schema(request: MergedRequest) -> dict[str, Any]:
         count_noun=request.language_fields,
         relation=request.language_fields,
     )
+    if request.inventories:
+        require_negation_inventories(wire)
     for key in _PLAN_WIRE_ONLY_KEYS:
         del wire["properties"][key]
         wire["required"].remove(key)
@@ -768,6 +786,8 @@ def _render(request: MergedRequest, edit_instruction: bool) -> RenderedMergedReq
         count_noun=request.language_fields,
         relation=request.language_fields,
     )
+    if request.inventories:
+        plan_wire += NEGATION_WIRE_SUFFIX
     revision = MERGED_VLM_CONTRACT_VERSION + (f"+{plan_wire}" if request.plan_required else "")
     schema_sha256 = hashlib.sha256(f"{revision}\n{_canonical(schema)}".encode()).hexdigest()
     system_text = _SYSTEM_WITHOUT_PLAN
@@ -799,10 +819,11 @@ def _render(request: MergedRequest, edit_instruction: bool) -> RenderedMergedReq
             language_fields=request.language_fields,
             count_noun=request.language_fields,
             relation=request.language_fields,
+            predicate_generation=request.inventories,
         )
         system_text = (
             _SYSTEM_WITH_PLAN
-            + _planner_rules_head(request.language_fields)
+            + _planner_rules_head(request.language_fields, request.inventories)
             + _merged_planner_rules(planner.system_text)
         )
         payload["original_prompt"] = request.original.raw_content
@@ -829,7 +850,11 @@ def _render(request: MergedRequest, edit_instruction: bool) -> RenderedMergedReq
             "height": request.source_image.height,
         }
     user_text = _canonical(payload)
-    template_id = merged_template_id(request.language_fields)
+    template_id = (
+        MERGED_VLM_TEMPLATE_ID_V3
+        if request.inventories
+        else merged_template_id(request.language_fields)
+    )
     digest = hashlib.sha256(f"{template_id}\n{system_text}\n{user_text}".encode()).hexdigest()
     return RenderedMergedRequest(
         request=request,
@@ -881,7 +906,11 @@ def validate_merged_payload(
     if payload["contract_version"] != MERGED_VLM_CONTRACT_VERSION:
         raise MergedReplyError("contract_version")
     plan = (
-        _validate_plan(payload["plan"], language_fields=request.language_fields)
+        _validate_plan(
+            payload["plan"],
+            language_fields=request.language_fields,
+            inventories=request.inventories,
+        )
         if request.plan_required
         else None
     )
@@ -915,7 +944,11 @@ def _validate_image_references(value: object) -> tuple[EnhancerImageReference, .
 
 
 def _validate_plan(
-    plan: object, *, language_fields: bool = False, historical: bool = False
+    plan: object,
+    *,
+    language_fields: bool = False,
+    historical: bool = False,
+    inventories: bool = False,
 ) -> RequirementPlannerPayload:
     # V13 requires the model's coverage declaration; no span/width rule supplies it.
     optional = {"clarification", "language"} if language_fields else {"clarification"}
@@ -938,6 +971,7 @@ def _validate_plan(
                 **plan,
             }
         )
+        check_negation_wire(parsed, inventories=inventories)
     except ValidationError as invalid:
         raise MergedReplyError("plan_invalid", classify_planner_validation_error(invalid)) from None
     if not parsed.requirements:

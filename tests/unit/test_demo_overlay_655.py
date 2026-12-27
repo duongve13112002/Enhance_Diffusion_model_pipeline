@@ -202,7 +202,10 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
     data = data.replace(curator_context, b"\n")
     # Post-pin inert declarations (host_contact_base_fraction, off/off candidate_leak_check,
     # Decision 980 glossary: null): each occurs once so any other byte change still moves the pin.
+    # Generation count qualification also added its explicit off value after these pins.
     for inert_block in (
+        b"\n  generation: null\n",
+        b"\n    predicate_negatives: legacy\n",
         b"\n  host_contact_base_fraction: 1.0\n",
         (
             b"\n    candidate_leak_check:\n"

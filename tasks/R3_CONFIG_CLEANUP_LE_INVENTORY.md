@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1097** in 132 files. Classes: protocol-bound 812, artifact-bound 139, safety-bound 146.
+Total caps: **1102** in 132 files. Classes: protocol-bound 817, artifact-bound 139, safety-bound 146.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1116,6 +1116,11 @@ Total caps: **1097** in 132 files. Classes: protocol-bound 812, artifact-bound 1
 | 1095 | `openai_vlm_settings.py` | `Window` | `max_calls_per_job` | `CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
 | 1096 | `generation_count_reader.py` | `Picture` | `true_total` | `COUNT_VALUE_MAX` | `ge=1` | protocol-bound | keep | R3 |
 | 1097 | `generation_count_reader.py` | `PictureSet` | `cases` | `max_length=MAX_COUNT_QUALIFICATION_CASES` | - | protocol-bound | keep | R587 |
+| 1098 | `requirement_ledger.py` | `CheckedNegations` | `count` | `MAX_LEDGER_TEXT` | `ge=0` | protocol-bound | keep | R588 |
+| 1099 | `requirement_ledger.py` | `CheckedNegations` | `spans` | `max_length=MAX_LEDGER_TEXT` | - | protocol-bound | keep | R589 |
+| 1100 | `requirement_ledger.py` | `NegationEvidence` | `count` | `MAX_LEDGER_TEXT` | `ge=0` | protocol-bound | keep | R590 |
+| 1101 | `requirement_ledger.py` | `NegationEvidence` | `quotes` | `max_length=MAX_LEDGER_TEXT` | - | protocol-bound | keep | R591 |
+| 1102 | `requirement_ledger.py` | `NegationEvidence` | `quotes` | `max_length=MAX_LEDGER_TEXT` | - | protocol-bound | keep | R592 |
 
 ## Reasons
 
@@ -1708,6 +1713,11 @@ Total caps: **1097** in 132 files. Classes: protocol-bound 812, artifact-bound 1
 | R585 | safety-bound | 1 | A watcher must not accept a launch cap above the configured host VRAM budget. The budget itself remains configurable. |
 | R586 | protocol-bound | 1 | The Qwen HTTP qualification reader uses the same bounded capability report wire format as the producer. |
 | R587 | protocol-bound | 1 | Declared parser limit of one versioned generation count set file; config.py declares MAX_COUNT_QUALIFICATION_CASES as protocol-bound and CountVerifierSet.cases uses the same constant. |
+| R588 | protocol-bound | 1 | Stored negation count is bounded by the ledger text limit because each checked cue consumes at least one source character. |
+| R589 | protocol-bound | 1 | Stored negation span list uses the ledger text limit because each distinct, non-overlapping span consumes at least one source character. |
+| R590 | protocol-bound | 1 | Planner reply declares a negation count that must match its quote list and fit within the ledger text limit. |
+| R591 | protocol-bound | 1 | Each planner negation quote is limited to the existing ledger text field width. |
+| R592 | protocol-bound | 1 | Planner negation quote list uses the ledger text limit because each distinct, non-overlapping cue consumes at least one source character. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

@@ -10326,6 +10326,8 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
     """
 
     identity_metric: Literal["off", "report", "gate"]
+    # Generation only. The ledger's typed predicate target selects the clause grammar.
+    predicate_negatives: Literal["legacy", "predicate"]
     selection: Literal["automatic", "manual"]
     selection_deadline_seconds: StrictInt = Field(ge=1)
     dino: GenerationDinoClientSettings | None
@@ -17981,6 +17983,9 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
             if preservation_payload.get("mask_dilation_scope") == "all":
                 preservation_payload.pop("mask_dilation_scope", None)
     if settings.generation_pipeline is not None:
+        # Legacy sends the pre-selector grammar and retains its qualification identity.
+        if settings.generation_pipeline.acceptance.predicate_negatives == "legacy":
+            payload["generation_pipeline"]["acceptance"].pop("predicate_negatives")
         retrieval = settings.generation_pipeline.retrieval
         if not retrieval.catalogue_required:
             payload["generation_pipeline"]["retrieval"].pop("catalogue_required", None)

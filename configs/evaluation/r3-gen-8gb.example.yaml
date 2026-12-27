@@ -2410,6 +2410,7 @@ generation_pipeline:
   # GEN-SELECT-ACCEPT (R-221, R-222): candidate selection and acceptance. The DINO identity
   # metric is report-only and never changes a verdict; dino: null records not_configured.
   acceptance:
+    predicate_negatives: legacy
     identity_metric: report  # off | report (gate is refused until a calibrated threshold exists)
     selection: automatic  # automatic | manual (manual: deadline_default after the wait)
     selection_deadline_seconds: 3600  # manual waits this long, then the top-ranked candidate is taken

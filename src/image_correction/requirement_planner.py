@@ -67,14 +67,17 @@ from image_correction.planner_schema_diagnostics import (
     MAX_REFUSAL_PROBLEMS,
     PlannerSchemaClassification,
     classify_failed_planner_text,
+    classify_planner_validation_error,
     planner_field_problems_of_text,
     planner_refusal_repairable,
     schema_evidence_fields,
 )
 from image_correction.planner_wire_schema import (
+    NEGATION_WIRE_SUFFIX,
     excerpt_character_pattern,
     planner_wire_schema_revision,
     project_requirement_planner_wire_schema,
+    require_negation_inventories,
     requirement_planner_wire_schema_sha256,
 )
 from image_correction.prompts import PromptEnvelope, PromptRole
@@ -97,6 +100,7 @@ from image_correction.requirement_ledger import (
     BoundRequirement,
     CoverageVerdict,
     ExtractionMethod,
+    LanguageItemRecord,
     LedgerDiagnostic,
     LedgerRequirement,
     LedgerStatus,
@@ -407,6 +411,10 @@ class RenderedPlannerPrompt:
     # call; a provider reads it only to name that call apart from its siblings.
     fresh_ordinal: int = 0
 
+    @property
+    def inventories(self) -> bool:
+        return self.prompt_revision.endswith("_GEN_NEGATIONS_V01")
+
 
 def supports_fresh_attempts(provider: object) -> bool:
     """True when ``provider`` can serve a further, separately named normal call of one request."""
@@ -677,6 +685,7 @@ class _OperationPlanningStoppedError(RuntimeError):
 
 class _PlanningAttempts(list[PlannerAttemptEvidence]):
     retag: OperationRetagBaseline | None = None
+    first_ledger: RequirementLedger | None = None
 
 
 class RequirementPlannerService:
@@ -706,6 +715,7 @@ class RequirementPlannerService:
         language_fields_max_quote_characters: int | None = None,
         wire_revision: PlannerWireRevision = "v15",
         scoped_generation: bool = False,
+        predicate_generation: bool = False,
         stage_count_review: bool = False,
         primary_fresh_attempts: int = 0,
         primary_safety_reask_attempts: int = 0,
@@ -820,6 +830,7 @@ class RequirementPlannerService:
         self._language_fields_max_quote = language_fields_max_quote_characters
         self._wire_revision = wire_revision
         self._scoped_generation = scoped_generation
+        self._predicate_generation = predicate_generation and language_fields_mode == "required"
         self._stage_count_review = stage_count_review
         self._state_lock = threading.Lock()
         self._admitted = 0
@@ -1406,6 +1417,7 @@ class RequirementPlannerService:
         str | None,
         tuple[PlannerIssue, ...],
     ]:
+        is_first_attempt = not attempts
         first_operation_issue = operation_issue_from_attempts(attempts)
         retag = attempts.retag if first_operation_issue is not None else None
         if first_operation_issue is not None and (
@@ -1486,6 +1498,11 @@ class RequirementPlannerService:
             count_noun=self._language_fields_mode == "required",
             relation=self._language_fields_mode == "required",
             scoped_generation=self._scoped_generation and not invocation.edit_instruction,
+            predicate_generation=(
+                self._predicate_generation
+                and invocation.source_image is None
+                and not invocation.edit_instruction
+            ),
             operation_retag_allowed=retag is not None,
             wire_revision=self._wire_revision,
         )
@@ -1566,10 +1583,12 @@ class RequirementPlannerService:
         payload: RequirementPlannerPayload | None = None
         response_failure_code: PlannerQwenFailureCode | None = None
         unrequested_fields = False
+        unrequested_inventory = False
         wrong_payload_version = False
+        validation_failure: PlannerSchemaClassification | None = None
         try:
             raw = parse_single_json_object(completion.content, self._max_response_bytes)
-            payload = decode_planner_reply(raw, self._wire_revision)
+            payload = decode_planner_reply(raw, self._wire_revision, inventories=prompt.inventories)
             scoped = self._scoped_generation and not invocation.edit_instruction
             for row in payload.requirements:
                 if scoped and row.kind is RequirementKind.COUNT:
@@ -1583,9 +1602,22 @@ class RequirementPlannerService:
                 payload = None
                 outcome = PlannerAttemptOutcome.SCHEMA_FAILURE
         except ValidationError as error:
+            # Classify against the requested wire. A downgraded reply can satisfy
+            # the shared payload model while failing this generation contract.
+            errors = error.errors(include_input=False)
+            if prompt.inventories:
+                validation_failure = classify_planner_validation_error(error)
+            else:
+                # The legacy payload model treated the inventory key as an unknown extra.
+                unrequested_inventory = any(
+                    item["type"] == "extra_forbidden"
+                    and item["loc"][:1] == ("requirements",)
+                    and item["loc"][-1:] == ("negation_evidence",)
+                    for item in errors
+                )
             wrong_payload_version = any(
                 item["type"] == "planner_binding_version" and item["loc"] == ("contract_version",)
-                for item in error.errors(include_input=False)
+                for item in errors
             )
             outcome = PlannerAttemptOutcome.SCHEMA_FAILURE
         except JsonStructureError:
@@ -1612,7 +1644,12 @@ class RequirementPlannerService:
                         ("binding_version",) if wrong_payload_version else (),
                     )
                     if unrequested_fields or wrong_payload_version
-                    else classify_failed_planner_text(completion.content, self._max_response_bytes)
+                    else PlannerSchemaClassification(
+                        "payload_validation", ("requirements.item.unknown",), ("field_extra",)
+                    )
+                    if unrequested_inventory
+                    else validation_failure
+                    or classify_failed_planner_text(completion.content, self._max_response_bytes)
                 )
                 category = classified.category
                 locations = classified.locations
@@ -1916,6 +1953,11 @@ class RequirementPlannerService:
             ledger = self._with_language_record(
                 ledger, payload, invocation.original_prompt, analysis.source_spans
             )
+            if prompt.inventories:
+                if is_first_attempt:
+                    attempts.first_ledger = ledger
+                else:
+                    ledger = hold_negation_inventories(ledger, attempts.first_ledger)
         return outcome, ledger, completion.content, issues
 
     def _with_language_record(
@@ -2032,6 +2074,49 @@ def _trusted(ledger: RequirementLedger | None) -> bool:
         and ledger.coverage_verdict is CoverageVerdict.TRUSTED
         and ledger.upgraded_from_version is None
     )
+
+
+def hold_negation_inventories(
+    later: RequirementLedger, first: RequirementLedger | None
+) -> RequirementLedger:
+    """Keep a later inventory only when the first reply bound the same evidence."""
+    record = later.language_fields
+    if record is None:
+        return later
+
+    first_rows: dict[tuple[int | None, int | None], LanguageItemRecord | None] = {}
+    if (
+        first is not None
+        and first.language_fields is not None
+        and first.original_prompt_sha256 == later.original_prompt_sha256
+    ):
+        bound = {
+            (item.source.start, item.source.end)
+            for item in first.requirements
+            if item.kind is RequirementKind.NEGATIVE and item.negative_target == "predicate"
+        }
+        for row in first.language_fields.items:
+            span = row.start, row.end
+            if span in bound:
+                first_rows[span] = None if span in first_rows else row
+
+    rows: list[LanguageItemRecord] = []
+    for row in record.items:
+        before = first_rows.get((row.start, row.end))
+        if row.negation_evidence is not None and (
+            before is None
+            or before.status != "ok"
+            or before.reasons
+            or before.polarity != "negative"
+            or before.negation_evidence != row.negation_evidence
+        ):
+            # Preserve other checked fields while withholding neutral-clause authority.
+            row = row.model_copy(update={"negation_evidence": None})
+        rows.append(row)
+    items = tuple(rows)
+    if items == record.items:
+        return later
+    return later.model_copy(update={"language_fields": record.model_copy(update={"items": items})})
 
 
 class ReplyObligation(NamedTuple):
@@ -2580,6 +2665,10 @@ def _reply_negative_scopes(
                 row.get("kind") == RequirementKind.NEGATIVE.value
                 or row.get("polarity") in ("negative", "mixed")
                 or row.get("negation_quote") is not None
+                or (
+                    isinstance(row.get("negation_evidence"), dict)
+                    and row["negation_evidence"].get("count") != 0
+                )
             )
             for row in requirements
         ):
@@ -3062,12 +3151,24 @@ OPERATION_RETAG_REPAIR_TEXT: Final = (
 # T-LANG-MODEL-FIRST (decisions 576/577): appended only under ``language_fields.mode: required``.
 # The model reads the prompt in whatever language it is written and reports structure; the
 # application validates exact NFC quotes and structured output, never prose numerals.
+_SINGLE_NEGATION_TEXT = "For negative and mixed copy the negating text exactly into negation_quote."
+_NEGATION_INVENTORY_TEXT = (
+    "For every requirement give negation_evidence. Count every separate negation governing "
+    "this requirement in the entire original prompt, including instructions outside the "
+    "excerpt and cues inside it. Give the total in count. In quotes copy each cue verbatim "
+    "once in source order, one distinct minimal quote per occurrence. Include both outer "
+    "and inner cues even when they reverse each other. Include state cues. Do not merge cues, "
+    "translate, invent offsets or drop repeated cues. Set complete true only if the list "
+    "covers the entire scope and every quote binds uniquely. Use count 0 and [] for none. "
+    "If unsure set complete false and polarity unknown."
+)
 _PLANNER_FIELDS_TEXT = (
     " Every requirement states polarity: affirmative when the prompt asks for the thing to be "
     "present or done; negative when the prompt, in its own language, excludes it (any negating "
     "word, affix, particle or construction, in any script); mixed when one requirement holds a "
-    "wanted and an excluded part; unknown when you cannot tell. For negative and mixed copy "
-    "the negating text exactly into negation_quote. Judge from the prompt's own words, never "
+    "wanted and an excluded part; unknown when you cannot tell. "
+    + _SINGLE_NEGATION_TEXT
+    + " Judge from the prompt's own words, never "
     "from a translation. A count requirement gives count_basis (total: the whole number of "
     "that thing in the picture; added or removed: how many more or fewer; at_least; at_most; "
     "range, with count_value_high as the upper end; ordinal: a position), count_value as an "
@@ -3324,6 +3425,7 @@ def render_requirement_planner_prompt(
     count_noun: bool = False,
     relation: bool = False,
     scoped_generation: bool = False,
+    predicate_generation: bool = False,
     operation_retag_allowed: bool = False,
     wire_revision: PlannerWireRevision = "v15",
 ) -> RenderedPlannerPrompt:
@@ -3348,6 +3450,7 @@ def render_requirement_planner_prompt(
         count_noun=count_noun,
         relation=relation,
         scoped_generation=scoped_generation,
+        predicate_generation=predicate_generation,
         operation_retag_allowed=operation_retag_allowed,
         wire_revision=wire_revision,
     )
@@ -3386,6 +3489,7 @@ def render_requirement_planner_prompt_for_envelopes(
     count_noun: bool = False,
     relation: bool = False,
     scoped_generation: bool = False,
+    predicate_generation: bool = False,
     operation_retag_allowed: bool = False,
     wire_revision: PlannerWireRevision = "v15",
 ) -> RenderedPlannerPrompt:
@@ -3496,6 +3600,13 @@ def render_requirement_planner_prompt_for_envelopes(
         )
         schema_revision += ".generation-scope-1"
         prompt_revision += "_GEN_SCOPE_V01"
+    if predicate_generation:
+        if edit_instruction or not language_fields:
+            raise ValueError("negation inventories require checked generation fields")
+        require_negation_inventories(schema)
+        system_text = system_text.replace(_SINGLE_NEGATION_TEXT, _NEGATION_INVENTORY_TEXT)
+        schema_revision += NEGATION_WIRE_SUFFIX
+        prompt_revision += "_GEN_NEGATIONS_V01"
     payload: dict[str, Any] = {
         "stage": "requirement_planning",
         "attempt": attempt.value,

@@ -551,6 +551,10 @@ def requirement_audit_runtime_from_settings(
         gemini_client_pin=GEMINI_API_ORIGIN,
     )
     order_check_timeout = fold_check.timeout_seconds if fold_check.mode == "cross_check" else None
+    generation = resolved.settings.generation_pipeline
+    predicate_generation = (
+        generation is not None and generation.acceptance.predicate_negatives == "predicate"
+    )
     planner = RequirementPlannerService(
         primary=primary,
         max_concurrency=planner_settings.max_concurrent_requests,
@@ -571,6 +575,7 @@ def requirement_audit_runtime_from_settings(
         ),
         order_check_timeout_seconds=order_check_timeout,
         language_fields_mode=language_fields.mode,
+        predicate_generation=predicate_generation,
         scoped_generation=(
             resolved.settings.count_verification is not None
             and resolved.settings.count_verification.generation is not None
@@ -633,7 +638,9 @@ def requirement_audit_runtime_from_settings(
                 request_timeout_seconds=settings.merged_vlm.local_timeout_seconds,
             ),
             settings=settings.merged_vlm,
-            planning=MergedPlanningLimits.from_settings(planner_settings),
+            planning=MergedPlanningLimits.from_settings(
+                planner_settings, predicate_generation=predicate_generation
+            ),
             attesting_providers=settings.verification.attesting_providers,
             independence_scope=settings.verification.independence_scope,
             failure_capture=planner_failure_capture_from_settings(

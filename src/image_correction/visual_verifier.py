@@ -50,8 +50,13 @@ from image_correction.language_fields import CountReading as FieldCountReading
 from image_correction.observation_verify import (
     BOUND_CONSTRAINT_SYSTEM_TEXT,
     COUNT_SYSTEM_TEXT,
+    GEN_BLIND_PREDICATE_SYSTEM_TEXT,
     GEN_BLIND_VERIFY_SYSTEM_TEXT,
     GEN_COUNT_SYSTEM_TEXT,
+    GEN_PREDICATE_COUNT_REVISION,
+    GEN_PREDICATE_REVISION,
+    GEN_PREDICATE_SCOPED_REVISION,
+    GEN_PREDICATE_SYSTEM_TEXT,
     GEN_SCOPED_REVISION,
     GEN_VERIFY_SYSTEM_TEXT,
     GEN_WATERMARK_CHECK_TEXT,
@@ -506,6 +511,8 @@ class GenerationVerificationRequest(VerificationModel):
     allow_cloud: StrictBool = False
     original_prompt: str = Field(min_length=1, repr=False)
     ledger_sha256: Sha256Digest
+    # Application-owned ledger IDs, in judged order. No edit SOURCE bindings.
+    predicate_ids: tuple[RegistryId, ...] = Field(default=(), exclude_if=lambda ids: not ids)
     requirements: Annotated[
         tuple[VerificationRequirementInput, ...], Field(min_length=1, max_length=512)
     ]
@@ -547,6 +554,12 @@ class GenerationVerificationRequest(VerificationModel):
         reference_ids = [item.reference_id for item in self.references]
         if len(requirement_ids) != len(set(requirement_ids)):
             raise ValueError("visual requirement IDs must be unique")
+        if self.predicate_ids != tuple(
+            item.requirement_id
+            for item in self.requirements
+            if item.kind is RequirementKind.NEGATIVE and item.requirement_id in self.predicate_ids
+        ):
+            raise ValueError("generation predicates must name unique negative rows in order")
         if len(reference_ids) != len(set(reference_ids)):
             raise ValueError("visual reference IDs must be unique")
         image_ids = [self.candidate.descriptor.image_id]
@@ -584,7 +597,9 @@ class GenerationVerificationRequest(VerificationModel):
         )
 
 
-def generation_requirements_sha256(rows: Iterable[tuple[str, str, str]]) -> str:
+def generation_requirements_sha256(
+    rows: Iterable[tuple[str, str, str]], *, predicate_ids: tuple[str, ...] = ()
+) -> str:
     """Digest of the ordered ``(requirement id, kind, judged text)`` rows of a generation check.
 
     The producer (the verifier, from the request it dispatched) and the consumer (the
@@ -593,7 +608,8 @@ def generation_requirements_sha256(rows: Iterable[tuple[str, str, str]]) -> str:
     """
 
     encoded = json.dumps(
-        [list(row) for row in rows],
+        # An extra wire tag binds the answer vocabulary even for identical clause text.
+        [list(row) + (["predicate"] if row[0] in predicate_ids else []) for row in rows],
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -696,6 +712,9 @@ class GenerationVerificationProvenance(VerificationModel):
         "GEN_OBSERVATION_VERIFY_V04",
         "GEN_OBSERVATION_VERIFY_V05",
         "GEN_OBSERVATION_VERIFY_V06",
+        "GEN_OBSERVATION_VERIFY_V07",
+        "GEN_OBSERVATION_VERIFY_V08",
+        "GEN_OBSERVATION_VERIFY_V09",
     ]
     prompt_sha256: Sha256Digest
     ledger_sha256: Sha256Digest
@@ -1119,8 +1138,15 @@ class VisualVerifier:
                 prompt_sha256=call.prompt_sha256,
                 ledger_sha256=request.ledger_sha256,
                 requirements_sha256=generation_requirements_sha256(
-                    (item.requirement_id, item.kind.value, scoped_text(item.text, item.count_scope))
-                    for item in request.requirements
+                    (
+                        (
+                            item.requirement_id,
+                            item.kind.value,
+                            scoped_text(item.text, item.count_scope),
+                        )
+                        for item in request.requirements
+                    ),
+                    predicate_ids=request.predicate_ids,
                 ),
                 original_prompt_sha256=generation_prompt_sha256(request.original_prompt),
                 references_sha256=generation_references_sha256(
@@ -1404,9 +1430,12 @@ class VisualVerifier:
             for item in request.requirements
         )
         try:
-            response_schema = verification_schema(requirements, (), generation=True)
+            response_schema = verification_schema(
+                requirements, (), generation=True, predicate_rows=_predicate_rows(request)
+            )
             user_text = render_generation_verification_user_text(
                 scoped=scoped,
+                predicates=bool(request.predicate_ids),
                 original_prompt=request.original_prompt,
                 requirements=requirements,
                 image_manifest=manifest,
@@ -1417,12 +1446,12 @@ class VisualVerifier:
                 "visual_json_invalid",
                 "Visual verification data is not finite canonical JSON.",
             ) from error
-        system_text = GEN_VERIFY_SYSTEM_TEXT
+        predicates = bool(request.predicate_ids)
+        system_text = GEN_PREDICATE_SYSTEM_TEXT if predicates else GEN_VERIFY_SYSTEM_TEXT
         if asks_count(requirements):
             # Decision 940: no sentence of a count call compares anything with a number.
-            system_text = GEN_BLIND_VERIFY_SYSTEM_TEXT + "\n\n" + GEN_COUNT_SYSTEM_TEXT
-            if scoped:
-                system_text = GEN_BLIND_VERIFY_SYSTEM_TEXT + "\n\n" + SCOPED_COUNT_TEXT
+            head = GEN_BLIND_PREDICATE_SYSTEM_TEXT if predicates else GEN_BLIND_VERIFY_SYSTEM_TEXT
+            system_text = head + "\n\n" + (SCOPED_COUNT_TEXT if scoped else GEN_COUNT_SYSTEM_TEXT)
         if self._settings.watermark_check == "vlm_prompt":
             system_text = system_text + "\n\n" + GEN_WATERMARK_CHECK_TEXT
         prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
@@ -1437,7 +1466,7 @@ class VisualVerifier:
         return VisualVerifierCall(
             allow_cloud=request.allow_cloud,
             request_id=request.request_id,
-            prompt_revision=generation_revision(requirements, scoped=scoped),
+            prompt_revision=generation_revision(requirements, scoped=scoped, predicates=predicates),
             evidence_source=self._evidence_source(),
             model_id=self._settings.verifier_model_id,
             system_text=system_text,
@@ -1759,6 +1788,9 @@ _GENERATION_REVISIONS: Final = frozenset(
         "GEN_OBSERVATION_VERIFY_V04",
         "GEN_OBSERVATION_VERIFY_V05",
         GEN_SCOPED_REVISION,
+        GEN_PREDICATE_REVISION,
+        GEN_PREDICATE_COUNT_REVISION,
+        GEN_PREDICATE_SCOPED_REVISION,
     }
 )
 
@@ -1861,6 +1893,14 @@ def _count_entities(
     }
 
 
+def _predicate_rows(request: GenerationVerificationRequest) -> frozenset[int]:
+    return frozenset(
+        index
+        for index, item in enumerate(request.requirements)
+        if item.requirement_id in request.predicate_ids
+    )
+
+
 def _validate_generation_output(
     raw: object,
     *,
@@ -1873,6 +1913,7 @@ def _validate_generation_output(
         value = parse_single_json_object(raw, max_response_bytes)
         assembled = assemble_generation_verification_payload(
             value,
+            predicate_rows=_predicate_rows(request),
             requirements=tuple(
                 (
                     item.requirement_id,

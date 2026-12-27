@@ -2648,6 +2648,7 @@ class ProductionGenerationStages:
                         planner_provider_id=plan.planner_provider_id,
                         planner_model_id=plan.planner_model_id,
                         allow_cloud=allow_cloud,
+                        predicates=acceptance.predicate_negatives == "predicate",
                         scoped_counts=(
                             self._count_gate is not None and self._count_gate.scoped_counts
                         ),

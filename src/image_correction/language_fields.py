@@ -26,6 +26,7 @@ from image_correction.prompt_segments import (
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import (
     CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
+    CheckedNegations,
     CountScope,
     LanguageCountRecord,
     LanguageFieldsRecord,
@@ -116,6 +117,7 @@ class ItemVerdict:
     image_index: int | None
     plain_noun_phrase: bool | None
     relation: RelationReading | None = None
+    negation_evidence: CheckedNegations | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +181,7 @@ def _quote_shape_problem(quote: str, max_characters: int) -> str | None:
 _FIELD_NAMES: Final = (
     "polarity",
     "negation_quote",
+    "negation_evidence",
     "count_basis",
     "count_value",
     "count_value_high",
@@ -374,6 +377,34 @@ def segment_windows(prompt: str, segments: Sequence[PromptSegment]) -> Mapping[i
     return {segment.index: (prompt, segment.start, segment.end) for segment in segments}
 
 
+def _bind_negations(
+    item: PlannerRequirementItem,
+    source: str,
+    offset: int,
+    limit: int,
+    reasons: list[str],
+) -> CheckedNegations | None:
+    """Bind the entire inventory on one source, including cues outside a contextual row."""
+    evidence = item.negation_evidence
+    if evidence is None:
+        return None
+    spans: list[tuple[int, int]] = []
+    for quote in evidence.quotes:
+        problem = _quote_shape_problem(quote, limit)
+        hit = None if problem else _unique_span(source, quote)
+        if problem:
+            reasons.append(problem)
+        elif hit is None:
+            reasons.append("quote_not_in_segment")
+        elif hit == "ambiguous" or (spans and spans[-1][1] > hit[0] + offset):
+            reasons.append("quote_ambiguous")
+        else:
+            spans.append((hit[0] + offset, hit[1] + offset))
+    if len(spans) != evidence.count:
+        return None
+    return CheckedNegations(complete=evidence.complete, count=evidence.count, spans=tuple(spans))
+
+
 def evaluate_fields(
     payload: RequirementPlannerPayload,
     segment_texts: Mapping[int, str],
@@ -420,7 +451,10 @@ def evaluate_fields(
         raw = segment_texts.get(item.segment)
         window = None if windows is None else windows.get(item.segment)
         span = spans[index]
-        quote_offset = 0 if window is None else -window[1]
+        inventory_source = raw if window is None else window[0]
+        inventory_offset = 0 if window is None else -window[1]
+        checked: CheckedNegations | None = None
+        quote_offset = inventory_offset
         if contextual:
             window = None
             raw = None if raw is None or span is None else raw[span[0] : span[1]]
@@ -450,9 +484,18 @@ def evaluate_fields(
                 reasons.append("requested_edit_beside_affirmative")
             if item.kind is RequirementKind.NEGATIVE and item.polarity == "affirmative":
                 reasons.append("negative_kind_affirmative")
-            if negative and item.negation_quote is None:
+            quote_present = item.negation_quote is not None
+            if item.negation_evidence is not None:
+                quote_present = bool(item.negation_evidence.quotes)
+                if inventory_source is not None:
+                    checked = _bind_negations(
+                        item, inventory_source, inventory_offset, max_quote_characters, reasons
+                    )
+                    if checked is not None and checked.spans:
+                        quote_span = checked.spans[0]
+            if negative and not quote_present:
                 reasons.append("negation_quote_missing")
-            if not negative and item.negation_quote is not None:
+            if not negative and quote_present:
                 reasons.append("quote_beside_affirmative")
             if item.negation_quote is not None:
                 problem = _quote_shape_problem(item.negation_quote, max_quote_characters)
@@ -493,6 +536,7 @@ def evaluate_fields(
                 item.image_index,
                 item.plain_noun_phrase,
                 relation,
+                checked,
             )
         )
     _refuse_duplicate_conflicts(items, verdicts)
@@ -537,6 +581,7 @@ def _refuse_duplicate_conflicts(
                     old.image_index,
                     old.plain_noun_phrase,
                     old.relation,
+                    old.negation_evidence,
                 )
 
 
@@ -810,6 +855,23 @@ def _item_record(
     base = segment_starts.get(verdict.segment)
     span = verdict.span
     bounds = None if span is None or base is None else (base + span[0], base + span[1])
+    quote = verdict.quote_span
+    negation_span = None
+    if (
+        base is not None
+        and quote is not None
+        and verdict.status is FieldStatus.OK
+        and verdict.polarity == "negative"
+    ):
+        # The quote can be in a different segment. Preserve its checked prompt position.
+        negation_span = (base + quote[0], base + quote[1])
+    evidence = verdict.negation_evidence
+    if base is None or verdict.status is not FieldStatus.OK or not evidence or not evidence.spans:
+        evidence = None
+    else:
+        evidence = evidence.model_copy(
+            update={"spans": tuple((base + a, base + b) for a, b in evidence.spans)}
+        )
     return LanguageItemRecord(
         item=verdict.index,
         segment=verdict.segment,
@@ -819,6 +881,8 @@ def _item_record(
         image_index=_image_record(verdict, segment_starts),
         plain_noun_phrase=verdict.plain_noun_phrase,
         relation=_relation_record(verdict, verdicts, segment_starts),
+        negation_span=negation_span,
+        negation_evidence=evidence,
         polarity=verdict.polarity,  # type: ignore[arg-type]  # wire enum checked upstream
         start=None if bounds is None else bounds[0],
         end=None if bounds is None else bounds[1],

@@ -142,7 +142,11 @@ class ClaudeRequirementPlannerProvider:
         try:
             completion = await self._client.complete(
                 request,
-                partial(decode_planner_reply, wire_revision=prompt.wire_revision),
+                partial(
+                    decode_planner_reply,
+                    wire_revision=prompt.wire_revision,
+                    inventories=prompt.inventories,
+                ),
                 deadline=work_deadline or deadline,
             )
         except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError) as error:

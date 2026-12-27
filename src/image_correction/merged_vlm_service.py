@@ -114,6 +114,7 @@ from image_correction.requirement_planner import (
     RequirementPlanningResult,
     _reply_negative_scopes,
     bind_merged_plan,
+    hold_negation_inventories,
     merged_repair_drops_bindings,
     merged_review_ledger,
     provider_failure_detail,
@@ -506,6 +507,7 @@ class MergedPlanningLimits:
     # ``requirement_planner.language_fields.max_quote_characters`` under ``required``; the bound the
     # carried ledger record was checked with. Set exactly when ``language_fields`` is true.
     language_fields_max_quote_characters: int | None = None
+    predicate_generation: bool = False
 
     def __post_init__(self) -> None:
         if type(self.language_fields) is not bool:
@@ -532,13 +534,16 @@ class MergedPlanningLimits:
             raise ValueError("merged cleanup reserve must be a positive finite number")
 
     @classmethod
-    def from_settings(cls, planner: RequirementPlannerSettings) -> MergedPlanningLimits:
+    def from_settings(
+        cls, planner: RequirementPlannerSettings, *, predicate_generation: bool = False
+    ) -> MergedPlanningLimits:
         return cls(
             max_concurrent_requests=planner.max_concurrent_requests,
             max_queue_depth=planner.max_queue_depth,
             cleanup_timeout_seconds=planner.cleanup_timeout_seconds,
             max_response_bytes=planner.max_response_bytes,
             language_fields=planner.language_fields.mode == "required",
+            predicate_generation=predicate_generation,
             language_fields_max_quote_characters=(
                 planner.language_fields.max_quote_characters
                 if planner.language_fields.mode == "required"
@@ -1041,6 +1046,7 @@ class MergedVlmService:
             limits=self._limits,
             source_image=step.source_image if step.mode == "edit" else None,
             language_fields=planning.language_fields,
+            predicate_generation=planning.predicate_generation and not step.edit_instruction,
         )
         rendered = render_merged_request(request, edit_instruction=step.edit_instruction)
         # A cloud route is never skipped: without the cloud permission it refuses the call, it
@@ -1198,8 +1204,7 @@ class MergedVlmService:
                     )
                     work_deadline = loop.time() + min(timeout, remaining)
                     state.calls += 1
-                    # A failed attempt keeps nothing of an earlier one: the standing result is
-                    # rebuilt from the attempt that succeeds, or not at all.
+                    # The successful attempt supplies the standing result.
                     state.failure = None
                     try:
                         completion = await self._transport.complete(
@@ -1533,6 +1538,7 @@ class MergedVlmService:
 
         planning = self._planning
         local = descriptor.provider_kind is PlannerProviderKind.LOCAL
+        is_first_attempt = not state.attempts
         repair_baseline = None if negative_scopes is None else negative_scopes.repair_evidence
         if hold and plan_required:
             state.repair_text = repair_text_baseline(
@@ -1733,6 +1739,8 @@ class MergedVlmService:
                 evidence = evidence.model_copy(update={"operation_retag": proof})
             _record_attempt(state.attempts, evidence)
             if not binding.trusted or binding.ledger is None:
+                if is_first_attempt and rendered.request.inventories and binding.ledger is not None:
+                    state.first_bound_plan = reply.plan, binding.ledger
                 operation_issue = operation_issue_from_attempts((evidence,))
                 if (
                     operation_issue is not None
@@ -1759,6 +1767,17 @@ class MergedVlmService:
                     step.original,
                     max_quote_characters=planning.language_fields_max_quote_characters,
                 )
+                if not is_first_attempt and rendered.request.inventories:
+                    first_ledger = None
+                    if state.first_bound_plan is not None:
+                        first_plan, bound_ledger = state.first_bound_plan
+                        first_ledger = attach_language_record(
+                            bound_ledger,
+                            first_plan,
+                            step.original,
+                            max_quote_characters=planning.language_fields_max_quote_characters,
+                        )
+                    state.ledger = hold_negation_inventories(state.ledger, first_ledger)
         else:
             _record_attempt(
                 state.attempts,
@@ -1889,6 +1908,7 @@ class _CallState:
         "claude_calls",
         "claude_failure",
         "failure",
+        "first_bound_plan",
         "ledger",
         "local_failure",
         "model",
@@ -1908,6 +1928,7 @@ class _CallState:
         self.replies: list[StoredReply] = []
         self.calls = 0
         self.failure: str | None = None
+        self.first_bound_plan: tuple[RequirementPlannerPayload, RequirementLedger] | None = None
         self.ledger: RequirementLedger | None = None
         self.reply: MergedReply | None = None
         self.model: str | None = None

@@ -23,6 +23,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from image_correction.add_counts import EDIT_COUNT_VERDICT_REQUIRED, PromptCountVerdict
@@ -1180,6 +1181,14 @@ class LanguageRelationRecord(LedgerModel):
     anchor_end: StrictInt = Field(ge=0)
 
 
+class CheckedNegations(LedgerModel):
+    """Checked half-open prompt positions and the planner's declaration of completeness."""
+
+    complete: StrictBool
+    count: StrictInt = Field(ge=0, le=MAX_LEDGER_TEXT)
+    spans: tuple[tuple[StrictInt, StrictInt], ...] = Field(max_length=MAX_LEDGER_TEXT)
+
+
 class LanguageItemRecord(LedgerModel):
     """The structure verdict of one planner item (index in reply order); no text, no quotes."""
 
@@ -1201,6 +1210,13 @@ class LanguageItemRecord(LedgerModel):
     # Omitted while None: a record minted before this carrier keeps its bytes and grants no
     # per-item authority.
     polarity: PolarityName | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Checked half-open prompt coordinates, never the quote itself. Older records omit them.
+    negation_span: tuple[StrictInt, StrictInt] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    negation_evidence: CheckedNegations | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     start: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     end: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     # The model's statement that the item's noun phrase holds no spelled number (G2d); the edit
@@ -2067,6 +2083,22 @@ class PlannerSourceContext(LedgerModel):
         return self.left_context, self.right_context
 
 
+class NegationEvidence(LedgerModel):
+    """Generation inventory. Each non-overlapping quote costs at least one text unit."""
+
+    complete: StrictBool
+    count: StrictInt = Field(ge=0, le=MAX_LEDGER_TEXT)
+    quotes: tuple[
+        Annotated[str, Field(strict=True, min_length=1, max_length=MAX_LEDGER_TEXT)], ...
+    ] = Field(max_length=MAX_LEDGER_TEXT, repr=False)
+
+    @model_validator(mode="after")
+    def check_count(self) -> Self:
+        if self.count != len(self.quotes):
+            raise ValueError("negation inventory count differs from quote list")
+        return self
+
+
 class PlannerRequirementItem(PlannerSourceContext):
     """One model-proposed obligation bound to an application-owned segment index."""
 
@@ -2101,6 +2133,10 @@ class PlannerRequirementItem(PlannerSourceContext):
     # (exact NFC quote binding, structured fields and model polarity consistency).
     polarity: PolarityName | None = Field(default=None, exclude_if=lambda value: value is None)
     negation_quote: _OptionalQuote = None
+    # Only the generation extension projects this object. Preserve the legacy provider schema.
+    negation_evidence: SkipJsonSchema[NegationEvidence | None] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     count_basis: CountBasisName | None = Field(default=None, exclude_if=lambda value: value is None)
     count_value: _OptionalCountValue = None
     count_value_high: _OptionalCountValue = None
@@ -2413,8 +2449,30 @@ class RequirementPlannerPayload(LedgerModel):
             raise PydanticCustomError("planner_binding_kind", "v6 selector carrier role invalid")
 
 
+def check_negation_wire(payload: RequirementPlannerPayload, *, inventories: bool) -> None:
+    """Bind each active row to the requested wire, including merged and repaired replies."""
+    for index, row in enumerate(payload.requirements):
+        present = row.model_fields_set
+        if inventories:
+            if (
+                row.negation_evidence is not None
+                and "negation_quote" not in present
+                and row.polarity is not None
+            ):
+                continue
+            code: Literal["missing", "extra_forbidden"] = "missing"
+        elif "negation_evidence" in present:
+            code = "extra_forbidden"
+        else:
+            continue
+        raise ValidationError.from_exception_data(
+            RequirementPlannerPayload.__name__,
+            [{"type": code, "loc": ("requirements", index, "negation_evidence"), "input": None}],
+        )
+
+
 def decode_planner_reply(
-    raw: object, wire_revision: PlannerWireRevision
+    raw: object, wire_revision: PlannerWireRevision, *, inventories: bool = False
 ) -> RequirementPlannerPayload:
     """Decode an active reply under the revision in the request, including repairs.
 
@@ -2437,6 +2495,7 @@ def decode_planner_reply(
             absent.extend({"type": "missing", "loc": line["loc"], "input": None} for line in lines)
         raise ValidationError.from_exception_data(RequirementPlannerPayload.__name__, absent)
     payload = RequirementPlannerPayload.model_validate(raw)
+    check_negation_wire(payload, inventories=inventories)
     if payload.contract_version != expected:
         raise ValidationError.from_exception_data(
             RequirementPlannerPayload.__name__,
@@ -3328,6 +3387,7 @@ CONTEXTUAL_DIGEST_SCALARS = frozenset(
         "requested_edit",
         "polarity",
         "negation_quote",
+        "negation_evidence",
         "count_basis",
         "count_value",
         "count_value_high",
@@ -3750,6 +3810,20 @@ def repair_changes_operation_declarations(
     )
 
 
+def _raw_negation_inventory_is_empty(row: dict[str, Any]) -> bool:
+    if "negation_evidence" not in row:
+        return True
+    inventory = row["negation_evidence"]
+    return (
+        isinstance(inventory, dict)
+        and inventory.keys() == NegationEvidence.model_fields.keys()
+        and type(inventory["complete"]) is bool
+        and type(inventory["count"]) is int
+        and inventory["count"] == 0
+        and inventory["quotes"] == []
+    )
+
+
 def _scope_free_contextual_declarations(
     original: PromptEnvelope, plan: object, *, protect_root: bool = False
 ) -> frozenset[str] | None:
@@ -3771,6 +3845,7 @@ def _scope_free_contextual_declarations(
         and row.get("negative_target", "none") == "none"
         and row.get("polarity") not in ("negative", "mixed")
         and row.get("negation_quote") is None
+        and _raw_negation_inventory_is_empty(row)
         for row in rows
     ):
         return None

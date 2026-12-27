@@ -92,6 +92,7 @@ from image_correction.merged_reference_leak import (
     reference_match_lines,
 )
 from image_correction.merged_vlm_contract import RetrievedConcept
+from image_correction.observation_verify import GEN_PREDICATE_REVISIONS, generation_revision
 from image_correction.ocr_client import OcrClientError
 from image_correction.ocr_contracts import CLOUD_OCR_READERS
 from image_correction.qwen_client import InlineImageAttachment
@@ -1127,32 +1128,65 @@ def has_count_requirement(ledger: RequirementLedger) -> bool:
     return any(kind is RequirementKind.COUNT for _, kind, _ in _ledger_rows(ledger))
 
 
-def _ledger_rows(ledger: RequirementLedger) -> tuple[tuple[str, RequirementKind, str], ...]:
+def _predicate_ids(ledger: RequirementLedger, enabled: bool) -> tuple[str, ...]:
+    """Use the exact clause only if it carries its own checked negation evidence."""
+    record = ledger.language_fields
+    if not enabled or record is None:
+        return ()
+    selected: list[str] = []
+    for item in ledger.requirements:
+        if item.kind is not RequirementKind.NEGATIVE or item.negative_target != "predicate":
+            continue
+        start, end = item.source.start, item.source.end
+        if start is None or end is None:
+            continue
+        hits = [row for row in record.items if row.start == start and row.end == end]
+        if len(hits) != 1:
+            continue
+        row = hits[0]
+        if row.status != "ok" or row.reasons or row.polarity != "negative":
+            continue
+        span = row.negation_span
+        evidence = row.negation_evidence
+        if (
+            evidence is not None
+            and evidence.complete
+            and evidence.count == len(evidence.spans) == 1
+            and span is not None
+            and evidence.spans[0] == span
+            and start <= span[0] < span[1] <= end
+        ):
+            selected.append(item.id)
+    return tuple(selected)
+
+
+def _ledger_rows(
+    ledger: RequirementLedger, *, predicate_ids: tuple[str, ...] = ()
+) -> tuple[tuple[str, RequirementKind, str], ...]:
     """The ``(id, kind, judged text)`` rows a verifier must judge for this ledger, in order."""
 
     texts = {item.id: item.text for item in ledger.requirements}
     carriers = ledger.negative_carrier_ids()
+
+    def label(item: LedgerRequirement) -> str:
+        if item.id in predicate_ids:
+            return _requirement_label(item.text, item.depends_on, texts)
+        if item.kind is RequirementKind.NEGATIVE and (
+            item.negative_target is not None
+            or item.source.extraction_method is not ExtractionMethod.STRUCTURED
+        ):
+            return negative_requirement_label(
+                item.text, item.negative_target, item.depends_on, texts
+            )
+        return _requirement_label(item.text, item.depends_on, texts)
+
     items = ledger.requirements
     # Match the two-row qualification call independently of the ledger's internal ID order.
     if len(items) == 2 and any(
         row.scope is not None for row in ledger_count_readings(ledger).values()
     ):
         items = tuple(sorted(items, key=lambda item: item.kind is RequirementKind.COUNT))
-    return tuple(
-        (
-            item.id,
-            item.kind,
-            negative_requirement_label(item.text, item.negative_target, item.depends_on, texts)
-            if item.kind is RequirementKind.NEGATIVE
-            and (
-                item.negative_target is not None
-                or item.source.extraction_method is not ExtractionMethod.STRUCTURED
-            )
-            else _requirement_label(item.text, item.depends_on, texts),
-        )
-        for item in items
-        if item.id not in carriers
-    )
+    return tuple((item.id, item.kind, label(item)) for item in items if item.id not in carriers)
 
 
 def _reference_role(item: GenerationReferenceItem) -> str:
@@ -1205,7 +1239,9 @@ def _row_count_scope(
     return "unresolved" if scope is None and scoped_counts else scope
 
 
-def ledger_requirements_sha256(ledger: RequirementLedger, *, scoped_counts: bool = False) -> str:
+def ledger_requirements_sha256(
+    ledger: RequirementLedger, *, scoped_counts: bool = False, predicates: bool = False
+) -> str:
     """Digest of the rows the acceptance code expects a report to have judged.
 
     Computed here from the trusted ledger with the verifier's own digest function, never
@@ -1213,15 +1249,19 @@ def ledger_requirements_sha256(ledger: RequirementLedger, *, scoped_counts: bool
     """
 
     readings = ledger_count_readings(ledger)
+    predicate_ids = _predicate_ids(ledger, predicates)
     return generation_requirements_sha256(
         (
-            rid,
-            kind.value,
-            scoped_text(text, _row_count_scope(readings.get(rid), scoped_counts=scoped_counts))
-            if kind is RequirementKind.COUNT
-            else text,
-        )
-        for rid, kind, text in _ledger_rows(ledger)
+            (
+                rid,
+                kind.value,
+                scoped_text(text, _row_count_scope(readings.get(rid), scoped_counts=scoped_counts))
+                if kind is RequirementKind.COUNT
+                else text,
+            )
+            for rid, kind, text in _ledger_rows(ledger, predicate_ids=predicate_ids)
+        ),
+        predicate_ids=predicate_ids,
     )
 
 
@@ -1252,6 +1292,7 @@ def build_generation_verification_request(
     comparisons: tuple[VerificationReference, ...] = (),
     allow_cloud: bool = False,
     scoped_counts: bool = False,
+    predicates: bool = False,
 ) -> GenerationVerificationRequest:
     """Build the verification request of one candidate from the ORIGINAL trusted ledger.
 
@@ -1295,6 +1336,7 @@ def build_generation_verification_request(
         for item in ledger.requirements
         if item.kind is RequirementKind.COUNT
     }
+    predicate_ids = _predicate_ids(ledger, predicates)
     requirements = tuple(
         VerificationRequirementInput(
             requirement_id=requirement_id,
@@ -1324,13 +1366,14 @@ def build_generation_verification_request(
                 else None
             ),
         )
-        for requirement_id, kind, text in _ledger_rows(ledger)
+        for requirement_id, kind, text in _ledger_rows(ledger, predicate_ids=predicate_ids)
     )
     return GenerationVerificationRequest(
         request_id=candidate_request_id(job_id, candidate.index),
         allow_cloud=allow_cloud,
         original_prompt=original_prompt,
         ledger_sha256=ledger.sha256,
+        predicate_ids=predicate_ids,
         requirements=requirements,
         candidate=candidate.image,
         references=_visual_references(references, comparisons),
@@ -1885,6 +1928,7 @@ def judge_candidate(
     cap_reasons: Collection[str] = (),
     dino: DinoMetric | None = None,
     count_gate: GenerationCountGate | None = None,
+    predicates: bool = False,
     second_look: Mapping[str, SecondLookReading] | None = None,
     leak_check: CandidateLeakEvidence | None = None,
     comparisons: tuple[VerificationReference, ...] = (),
@@ -1965,10 +2009,14 @@ def judge_candidate(
     digest = hashlib.sha256(candidate.image.data).hexdigest()
     if digest != candidate.image.descriptor.sha256 or digest != candidate.expected_sha256:
         raise GenerationAcceptanceError("candidate_bytes_changed")
-    requirement_ids = tuple(identifier for identifier, _, _ in _ledger_rows(ledger))
+    predicate_ids = _predicate_ids(ledger, predicates)
+    rows = _ledger_rows(ledger, predicate_ids=predicate_ids)
+    requirement_ids = tuple(identifier for identifier, _, _ in rows)
     total = len(requirement_ids)
     request_id = candidate_request_id(job_id, candidate.index)
-    requirements_sha256 = ledger_requirements_sha256(ledger, scoped_counts=gate.scoped_counts)
+    requirements_sha256 = ledger_requirements_sha256(
+        ledger, scoped_counts=gate.scoped_counts, predicates=predicates
+    )
     refs = tuple(references)
     if len({item.keyword_id for item in refs}) != len(refs):
         raise GenerationAcceptanceError("reference_keyword_ids_not_unique")
@@ -2046,6 +2094,17 @@ def judge_candidate(
             raise GenerationAcceptanceError("verification_claude_unlabelled")
         # The report must have judged the rows and prompt this ledger yields, as computed
         # here; a declared ledger digest alone binds nothing.
+        if predicate_ids or provenance.prompt_revision in GEN_PREDICATE_REVISIONS:
+            scoped = gate.scoped_counts or any(
+                reading.scope is not None for reading in ledger_count_readings(ledger).values()
+            )
+            expected_revision = generation_revision(
+                tuple((text, True, kind) for _, kind, text in rows),
+                scoped=scoped,
+                predicates=bool(predicate_ids),
+            )
+            if provenance.prompt_revision != expected_revision:
+                raise GenerationAcceptanceError("verification_requirement_binding_mismatch")
         if (
             provenance.requirements_sha256 != requirements_sha256
             or provenance.original_prompt_sha256 != ledger.original_prompt_sha256
@@ -2282,7 +2341,14 @@ def second_look_rows(
     refuses it by name (it has no byte accessor and no release to a provider).
     """
 
-    texts = {identifier: text for identifier, _, text in _ledger_rows(ledger)}
+    # Follow the protocol actually judged, including mixed calls with excluded rows.
+    predicates = report.provenance.prompt_revision in GEN_PREDICATE_REVISIONS
+    texts = {
+        identifier: text
+        for identifier, _, text in _ledger_rows(
+            ledger, predicate_ids=_predicate_ids(ledger, predicates)
+        )
+    }
     return tuple(
         SecondLookRow(
             identifier,
@@ -2728,6 +2794,7 @@ def _judge(
     refs: tuple[GenerationReferenceItem, ...],
     cap_reasons: Collection[str],
     count_gate: GenerationCountGate | None = None,
+    predicates: bool,
     extra_references: Sequence[ImagePayload | AutomaticReferenceImage] = (),
 ) -> CandidateVerdict:
     return judge_candidate(
@@ -2742,6 +2809,7 @@ def _judge(
         cap_reasons=cap_reasons,
         dino=local.dino,
         count_gate=count_gate,
+        predicates=predicates,
         second_look=local.second_look,
         comparisons=local.comparisons,
         leak_check=local.leak_check,
@@ -2763,6 +2831,7 @@ async def _second_look(
     mode: Literal["off", "report"],
     cap_reasons: Collection[str],
     count_gate: GenerationCountGate | None,
+    predicates: bool,
     deadline_monotonic: float | None,
     extra_references: Sequence[ImagePayload | AutomaticReferenceImage] = (),
     media_authority: GenerationMediaAuthority | None = None,
@@ -2822,6 +2891,7 @@ async def _second_look(
             refs=refs,
             cap_reasons=cap_reasons,
             count_gate=count_gate,
+            predicates=predicates,
             extra_references=extra_references,
         )
 
@@ -2886,6 +2956,7 @@ async def accept_generation_candidates(
     if settings.identity_metric not in ("off", "report"):
         raise GenerationAcceptanceError("identity_metric_mode_invalid")
     mode: Literal["off", "report"] = settings.identity_metric
+    predicates = settings.predicate_negatives == "predicate"
     refs = tuple(references)
     extra_refs = tuple(extra_reference_images)
     if any(
@@ -2905,6 +2976,10 @@ async def accept_generation_candidates(
             local.failure = CLOUD_MEDIA_NOT_AUTHORIZED
         elif trusted and verification_requests is not None:
             local.request = verification_requests.get(candidate_request_id(job_id, candidate.index))
+            if local.request is not None and local.request.predicate_ids != _predicate_ids(
+                ledger, predicates
+            ):
+                raise GenerationAcceptanceError("verification_requirement_binding_mismatch")
             if comparisons and (
                 local.request is None
                 or local.request.references != _visual_references(refs, comparisons)
@@ -2923,6 +2998,7 @@ async def accept_generation_candidates(
                 planner_model_id=planner_model_id,
                 allow_cloud=allow_cloud,
                 scoped_counts=count_gate is not None and count_gate.scoped_counts,
+                predicates=predicates,
             )
         if candidate.index not in verification_media_refused:
             await _verify_locally(local, verifier=verifier, deadline_monotonic=deadline_monotonic)
@@ -2970,6 +3046,7 @@ async def accept_generation_candidates(
                 refs=refs,
                 cap_reasons=cap_reasons,
                 count_gate=count_gate,
+                predicates=predicates,
                 extra_references=extra_refs,
             )
         )
@@ -2987,6 +3064,7 @@ async def accept_generation_candidates(
             mode=mode,
             cap_reasons=cap_reasons,
             count_gate=count_gate,
+            predicates=predicates,
             deadline_monotonic=deadline_monotonic,
             extra_references=extra_refs,
             media_authority=media_authority,

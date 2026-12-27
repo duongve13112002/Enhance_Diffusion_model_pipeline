@@ -40,6 +40,7 @@ from image_correction.requirement_ledger import (
     PlannerQwenFailureCode,
     RequirementLedger,
     RequirementPlannerPayload,
+    check_negation_wire,
     ledger_from_planner_payload,
     planner_segments,
     resolve_planner_payload_traced,
@@ -95,6 +96,8 @@ class ReviewedLedgerProposal(BaseModel):
         # Reviewed omissions cannot be excused by a model's non-visual assertion.
         if self.payload.non_visual:
             raise ValueError("reviewed ledger proposals cannot suppress source coverage")
+        # The reviewed edit proposal has no generation-planner wire negotiation.
+        check_negation_wire(self.payload, inventories=False)
         return self
 
 
@@ -289,6 +292,38 @@ def construct_reviewed_ledger(
         max_quote_characters=fields.max_quote_characters,
         source_spans=trace.item_spans if contextual else None,
     )
+
+
+def reviewed_child_matches(
+    computed: RequirementLedger,
+    stored: RequirementLedger,
+    *,
+    legacy: bool,
+    child_sha256: str,
+) -> bool:
+    """Compare in the stored format without changing the ledger used for authority."""
+    if stored.sha256 != child_sha256:
+        return False
+    checked = computed.language_fields
+    prior = stored.language_fields
+    if legacy:
+        computed = computed.model_copy(update={"language_fields": None})
+    elif checked is not None and prior is not None:
+        if len(checked.items) != len(prior.items):
+            return False
+        rows = []
+        for current, original in zip(checked.items, prior.items, strict=True):
+            # Only the pre-coordinate encoding may omit this key. A supplied null
+            # cannot stand in for a missing span, even though dumps omit None.
+            if "negation_span" not in original.model_fields_set:
+                current = current.model_copy(update={"negation_span": None})
+            elif original.negation_span is None:
+                return False
+            rows.append(current)
+        computed = computed.model_copy(
+            update={"language_fields": checked.model_copy(update={"items": tuple(rows)})}
+        )
+    return computed == stored and computed.sha256 == child_sha256
 
 
 @dataclass(frozen=True, slots=True)
