@@ -27,7 +27,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from image_correction.audit_provider_clients import READER_CALL_KIND
 from image_correction.auto_reference_negation_judge import (
@@ -48,7 +48,12 @@ from image_correction.verification_contracts import (
     verification_relation,
 )
 from image_correction.vlm_prompts import RenderedVlmPrompt
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
+)
 
 # Protocol-bound: closed failure codes of a refused cloud reader call (no text in a failure).
 READER_CLOUD_NOT_ALLOWED: Final = "reader_cloud_not_allowed"
@@ -95,6 +100,12 @@ def configured_reader_identity(
         if runtime.gemini_vlm is None or not runtime.gemini_vlm.enabled:
             raise ValueError("the Gemini reader has no enabled profile")
         return ReaderIdentity(PROVIDER_GEMINI, runtime.gemini_vlm.model)
+    if settings.provider_id == PROVIDER_OPENAI and backend_role == "model_text_reader":
+        from image_correction.vlm_backends import bound_backend
+
+        backend = bound_backend(runtime, backend_role)
+        if backend is not None and backend.provider == PROVIDER_OPENAI:
+            return ReaderIdentity(backend.provider, backend.model_id)
     raise ValueError("the reader provider has no identity resolver")
 
 
@@ -107,6 +118,29 @@ def bound_reader_request_policy(allow_cloud: bool) -> Iterator[None]:
         yield
     finally:
         READER_REQUEST_ALLOW_CLOUD.reset(token)
+
+
+@dataclass(frozen=True, slots=True)
+class ReaderJob:
+    """Trusted caller identity and liveness for the metered text readers."""
+
+    mode: Literal["generate", "edit"]
+    job_id: str
+    original_sha256: str
+    active: Callable[[], bool]
+    send_once: bool = False
+
+
+READER_JOB: ContextVar[ReaderJob | None] = ContextVar("reader_job", default=None)
+
+
+@contextmanager
+def bound_reader_job(job: ReaderJob) -> Iterator[None]:
+    token = READER_JOB.set(job)
+    try:
+        yield
+    finally:
+        READER_JOB.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,6 +263,9 @@ def reader_judge(
         return qwen_negation_judge(client_context)
     if provider_id in {PROVIDER_CLAUDE, PROVIDER_GEMINI}:
         return _cloud_negation_judge(client_context, profile_allow_cloud=profile_allow_cloud)
+    if provider_id == PROVIDER_OPENAI:
+        with client_context() as judge:
+            return cast(NegationJudgeCallable, judge)
     raise ValueError(f"the reader provider {provider_id!r} has no judge adapter")
 
 

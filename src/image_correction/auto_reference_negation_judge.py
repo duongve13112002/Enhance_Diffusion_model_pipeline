@@ -29,6 +29,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
@@ -38,6 +39,11 @@ from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.qwen_client import OwnedRawResponse, QwenClient, QwenClientError
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.wait_limits import bounded_wait
+
+# Safety-bound: the edit runner owns cancellation for metered judge attempts.
+NEGATION_READER_CANCELLED: ContextVar[Callable[[], bool] | None] = ContextVar(
+    "negation_reader_cancelled", default=None
+)
 
 # Code-owned prompt template (artifact-bound: its digest is recorded in evidence).
 CORRECTION_NEGATION_JUDGE_TEMPLATE_ID: Final = "correction_negation_judge_v01"
@@ -240,6 +246,7 @@ def run_negation_judgement(
     )
     sent = hashlib.sha256(user_text.encode("utf-8")).hexdigest()
     system_text = _COUNT_ONLY_SYSTEM if not questions and count_enabled else _SYSTEM
+    token = NEGATION_READER_CANCELLED.set(cancelled)
     try:
         reply = judge(
             system_text=system_text,
@@ -254,6 +261,8 @@ def run_negation_judgement(
         return NegationRun(None, code, 1, None, kept, sent)
     except Exception:
         return NegationRun(None, "vlm_failed", 1, None, (), sent)
+    finally:
+        NEGATION_READER_CANCELLED.reset(token)
     if not _bound(reply):
         return NegationRun(None, "vlm_reply_unbound", 1, None, (), sent)
     parsed = parse_negation_verdicts(

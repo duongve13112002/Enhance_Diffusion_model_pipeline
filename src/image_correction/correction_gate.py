@@ -872,6 +872,7 @@ class RequirementAuditCoordinator:
                     else invocation.deadline_monotonic - time.monotonic()
                 ),
                 replay=invocation.prior is not None,
+                mode="edit",
             ),
         ):
             try:

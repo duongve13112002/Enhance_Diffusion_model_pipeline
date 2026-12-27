@@ -4499,6 +4499,7 @@ class GenerationPipelineService:
                     remaining_seconds=lambda: self._remaining(run),
                     replay=run.resumes > 0,
                     generation=True,
+                    mode="edit" if run.submission.input_image is not None else "generate",
                 ):
                     await self._execute(run, resume)
             return

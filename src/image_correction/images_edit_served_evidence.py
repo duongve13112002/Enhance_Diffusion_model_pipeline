@@ -616,6 +616,8 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "openai_vlm_settings.py",
     "openai_vlm_ledger.py",
     "openai_planner_schema.py",
+    "openai_reader_provider.py",
+    "generation_untrusted_keywords.py",
     "openai_requirement_provider.py",
     "openai_vlm_provider.py",
     "gemini_vlm_usd.py",

@@ -181,7 +181,16 @@ from .model_memory_pass import provider_refusal as model_memory_provider_refusal
 from .named_edit_manifest import NamedEditSettings
 from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
 from .openai_transport_safety import validate_openai_model_identifier
-from .openai_vlm_settings import PLANNER_STAGE, OpenAIVlmSettings, check_selection_schema
+from .openai_vlm_settings import (
+    MODEL_TEXT_READER_STAGE,
+    PLANNER_STAGE,
+    REVIEWED_READER_STAGE,
+    OpenAIVlmSettings,
+    check_selection_schema,
+)
+from .openai_vlm_settings import (
+    Role as OpenAIRole,
+)
 from .outbound_tls import (
     OutboundTlsError,
     validate_ca_bundle_location,
@@ -5328,11 +5337,13 @@ class ReviewedSecondReaderSettings(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def validate_provider_id(cls, value: object) -> str:
-        return role_provider_id(value, field="reviewed_second_reader.provider_id")
+        return profile_provider_id(value, field="reviewed_second_reader.provider_id")
 
     @field_validator("role")
     @classmethod
-    def validate_role(cls, value: str) -> str:
+    def validate_role(cls, value: str, info: ValidationInfo) -> str:
+        if info.data.get("provider_id") == PROVIDER_OPENAI and value == REVIEWED_READER_STAGE:
+            return value
         if value not in STAGE_TO_ROLE:
             raise ValueError(
                 f"reviewed_second_reader.role must be one of the VLM stages {sorted(STAGE_TO_ROLE)}"
@@ -5372,11 +5383,9 @@ class ReaderPolicySettings(FrozenConfigModel):
 
     @field_validator("role")
     @classmethod
-    def validate_role(cls, value: str) -> str:
+    def validate_role(cls, value: str, _info: ValidationInfo) -> str:
         if value not in STAGE_TO_ROLE:
-            raise ValueError(
-                f"image_reader.role must be one of the VLM stages {sorted(STAGE_TO_ROLE)}"
-            )
+            raise ValueError(f"reader role must be one of the VLM stages {sorted(STAGE_TO_ROLE)}")
         return value
 
 
@@ -5390,6 +5399,18 @@ class ImageReaderSettings(ReaderPolicySettings):
     """
 
     max_unbound_rereads: StrictInt = Field(ge=0)
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def validate_provider_id(cls, value: object) -> str:
+        return profile_provider_id(value, field="provider_id")
+
+    @field_validator("role")
+    @classmethod
+    def validate_role(cls, value: str, _info: ValidationInfo) -> str:
+        if _info.data.get("provider_id") == PROVIDER_OPENAI and value == MODEL_TEXT_READER_STAGE:
+            return value
+        return super().validate_role(value, _info)
 
     @property
     def max_total_calls(self) -> int:
@@ -14755,6 +14776,52 @@ class RuntimeSettings(FrozenConfigModel):
             )
         return self
 
+    def _validate_openai_readers(self, fields: LanguageFieldsSettings) -> None:
+        if fields.image_reader.provider_id == PROVIDER_OPENAI:
+            raise ValueError("image_reader has no OpenAI adapter")
+        reviewed = fields.reviewed_second_reader
+        model_text = fields.model_text_reader
+        demands: dict[
+            OpenAIRole, tuple[ReviewedSecondReaderSettings | ImageReaderSettings, int, int]
+        ]
+        demands = {
+            REVIEWED_READER_STAGE: (reviewed, reviewed.max_calls_per_job or 0, 0),
+            MODEL_TEXT_READER_STAGE: (
+                model_text,
+                model_text.max_calls,
+                model_text.max_unbound_rereads,
+            ),
+        }
+        block = self.openai_vlm
+        rereads = 0
+        used = False
+        for role, (reader, primary, reread) in demands.items():
+            if reader.provider_id != PROVIDER_OPENAI:
+                continue
+            used = True
+            backend = bound_backend(self, role)
+            if (
+                reader.mode != "judge"
+                or reader.role != role
+                or block is None
+                or not block.credential_required
+                or not block.base_url.startswith("https://")
+                or backend is None
+                or backend.provider != PROVIDER_OPENAI
+                or self.policy.allow_cloud is not True
+                or self.loopback_test_security is not None
+                or self.named_edit_verification is not None
+            ):
+                raise ValueError("OpenAI reader needs an explicit role, binding and cloud grant")
+            # Generation and its linked edit can each consume the full stage allowance.
+            if block.window.role_limits.get(role) != 2 * (primary + reread):
+                raise ValueError("OpenAI reader role cap must match the two linked legs")
+            rereads += 2 * reread
+        if used and block is not None:
+            attempts = sum(block.window.role_limits.values()) * (1 + block.max_retries)
+            if attempts - rereads * block.max_retries > block.window.max_calls_per_job:
+                raise ValueError("OpenAI job cap must cover linked reader attempts")
+
     @model_validator(mode="after")
     def validate_cloud_readers(self) -> RuntimeSettings:
         """Decision 589: a cloud reader runs on its provider's own ``reader`` role or stage.
@@ -14768,6 +14835,8 @@ class RuntimeSettings(FrozenConfigModel):
 
         planner = self.requirement_planner
         fields = None if planner is None else planner.language_fields
+        if fields is not None:
+            self._validate_openai_readers(fields)
         if planner is not None and planner.count_verdict.route == "reader":
             count_reader = planner.language_fields.reviewed_second_reader
             if (
@@ -14826,11 +14895,14 @@ class RuntimeSettings(FrozenConfigModel):
                     calls.get(store_reader.provider_id, 0), store_reader.max_calls
                 )
             if fields is not None and fields.model_text_reader.mode == "judge":
-                assert planner is not None
-                expected = StoreTransferReaderSettings.from_consumer(
-                    fields.model_text_reader, max_envelope_bytes=planner.max_response_bytes
-                )
-                if store_reader != expected:
+                if fields.model_text_reader.provider_id == PROVIDER_OPENAI:
+                    matches = store_reader.mode == "off"
+                else:
+                    assert planner is not None
+                    matches = store_reader == StoreTransferReaderSettings.from_consumer(
+                        fields.model_text_reader, max_envelope_bytes=planner.max_response_bytes
+                    )
+                if not matches:
                     raise ValueError(
                         "knowledge.index.transfer_reader must match "
                         "the active consumer reader policy"

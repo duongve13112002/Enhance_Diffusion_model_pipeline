@@ -1438,7 +1438,12 @@ def test_linked_edit_scope_is_checked_without_enabling_dispatch(tmp_path: Path) 
 
 def test_role_scope_and_unknown_modes() -> None:
     assert len(ROLE_CONTRACTS) == 10
-    assert {"concept_select", "edit_planner"} == ACTIVE_ROLES
+    assert {
+        "concept_select",
+        "edit_planner",
+        "reviewed_second_reader",
+        "model_text_reader",
+    } == ACTIVE_ROLES
     for role, spec in ROLE_CONTRACTS.items():
         for mode in ("edit", "generate"):
             if mode in spec.modes:

@@ -42,7 +42,10 @@ if TYPE_CHECKING:
 # Protocol-bound role, SDK artifact and manifest vocabulary.
 STAGE: Final[Role] = "concept_select"
 PLANNER_STAGE: Final[Role] = "edit_planner"
+REVIEWED_READER_STAGE: Final = "reviewed_second_reader"
+MODEL_TEXT_READER_STAGE: Final = "model_text_reader"
 SDK_VERSION: Final = "3.13.0"  # Artifact-bound to requirements.txt.
+MAX_STRICT_ENUM_CHOICES: Final = 1000  # Protocol-bound Structured Outputs enum budget.
 MANIFEST_SCHEMA: Final = "openai-vlm-jobs-v2"
 Positive = Annotated[StrictInt, Field(gt=0)]
 Money = Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)]
@@ -197,10 +200,24 @@ def _planner_codec(settings: Any) -> RoleCodec:
     return PlannerCodec(settings)
 
 
+def _reviewed_reader_codec(settings: Any) -> RoleCodec:
+    from .openai_reader_provider import ReaderCodec
+
+    return ReaderCodec(settings, REVIEWED_READER_STAGE)
+
+
+def _model_text_reader_codec(settings: Any) -> RoleCodec:
+    from .openai_reader_provider import ReaderCodec
+
+    return ReaderCodec(settings, MODEL_TEXT_READER_STAGE)
+
+
 REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
     {
         STAGE: Registration(STAGE, SelectionCodec),
         PLANNER_STAGE: Registration(PLANNER_STAGE, _planner_codec),
+        REVIEWED_READER_STAGE: Registration(REVIEWED_READER_STAGE, _reviewed_reader_codec),
+        MODEL_TEXT_READER_STAGE: Registration(MODEL_TEXT_READER_STAGE, _model_text_reader_codec),
     }
 )
 ACTIVE_ROLES: Final = frozenset(REGISTRY)
@@ -622,6 +639,11 @@ class OpenAIVlmSettings(_Profile):
             PLANNER_STAGE in job.roles for job in jobs.values()
         ):
             raise ValueError("OpenAI planner requires a registered job grant")
+        for role in (REVIEWED_READER_STAGE, MODEL_TEXT_READER_STAGE):
+            if role in self.window.role_limits and not any(
+                role in job.roles for job in jobs.values()
+            ):
+                raise ValueError("OpenAI reader requires a registered job grant")
         return jobs, verify, variant
 
 
@@ -737,7 +759,7 @@ def strict_format(schema: Any, role: Role = STAGE) -> dict[str, Any]:
                     raise ValueError("OpenAI schema enum too large")
                 enum_count += len(choices)
                 characters += size
-                if enum_count > 1_000 or characters > 120_000:
+                if enum_count > MAX_STRICT_ENUM_CHOICES or characters > 120_000:
                     raise ValueError("unsupported OpenAI strict enum size")
             if "pattern" in local and (
                 type(local["pattern"]) is not str or local["pattern"] != r"^[0-9a-f]{64}$"

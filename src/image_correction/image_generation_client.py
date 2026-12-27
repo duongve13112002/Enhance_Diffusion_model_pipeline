@@ -354,6 +354,7 @@ class AsyncImageGenerationClient:
                         cancelled=cancellation.is_set,
                         remaining_seconds=lambda: deadline - loop.time(),
                         replay=False,
+                        mode="generate",
                     )
                 )
                 with scope:

@@ -10,7 +10,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -36,12 +36,16 @@ from image_correction.model_text_contract import (
     store_batch_answers,
     store_batch_binding,
 )
+from image_correction.openai_vlm_settings import Mode
 from image_correction.reader_judges import (
     ReaderIdentity,
+    ReaderJob,
+    bound_reader_job,
     bound_reader_request_policy,
     reader_relation,
 )
 from image_correction.references import StoreReaderPolicy, StoreTransferBatch, StoreTransferSource
+from image_correction.vlm_provider_ids import PROVIDER_OPENAI
 
 # Protocol-bound, versioned task instructions; this is not the object-negation judge's prompt.
 MODEL_TEXT_READER_REVISION = "MODEL_TEXT_IMAGE_READER_V1"
@@ -95,6 +99,7 @@ class ModelTextSession:
     cancelled: Callable[[], bool]
     remaining_seconds: Callable[[], float]
     replay: bool
+    mode: Mode
     spent: int = 0
     rereads: int = 0
     # One (code, detail) pair assigned in a single store, so a lock-free reader never sees the
@@ -152,6 +157,13 @@ class ModelTextSession:
             self.spent += 1
             return min(settings.timeout_seconds, remaining)
 
+    def active(self) -> bool:
+        try:
+            self.require_active()
+        except ModelTextReadingError:
+            return False
+        return True
+
     def reserve_reread(self, settings: ImageReaderSettings, policy_sha256: str) -> float | None:
         """Spend one extra call on re-reading an unbound reply, or ``None`` when none is left.
 
@@ -197,6 +209,7 @@ def bound_model_text_job(
     remaining_seconds: Callable[[], float],
     replay: bool,
     generation: bool = False,
+    mode: Mode | None = None,
 ) -> Iterator[ModelTextSession]:
     current = _SESSION.get()
     if current is not None and current.request_id == request_id:
@@ -205,6 +218,7 @@ def bound_model_text_job(
             or current.allow_cloud != allow_cloud
             or current.replay != replay
             or (generation and not current.generation)
+            or (mode is not None and mode != current.mode)
         ):
             current.invalidate("model_text_reader_job_binding_changed")
             raise ModelTextReadingError("model_text_reader_job_binding_changed")
@@ -219,6 +233,7 @@ def bound_model_text_job(
         remaining_seconds,
         replay,
         generation=generation,
+        mode=mode or ("generate" if generation else "edit"),
     )
     token = _SESSION.set(session)
     try:
@@ -249,6 +264,7 @@ def bound_model_text_candidate() -> Iterator[ModelTextSession]:
         parent.remaining_seconds,
         parent.replay,
         generation=parent.generation,
+        mode=parent.mode,
         _parent=parent,
     )
     token = _SESSION.set(session)
@@ -333,6 +349,8 @@ class ModelTextReader:
         from image_correction.knowledge_contracts import canonical_json_bytes
 
         if self.settings.mode != "judge" or self.judge is None:
+            raise ModelTextReadingError("store_transfer_reader_unavailable")
+        if self.settings.provider_id == PROVIDER_OPENAI:
             raise ModelTextReadingError("store_transfer_reader_unavailable")
         if self.settings.provider_id != self.reader.provider_id:
             raise ModelTextReadingError("store_transfer_reader_provider_mismatch")
@@ -476,9 +494,23 @@ class ModelTextReader:
         judge = self.judge
         if judge is None:
             raise ModelTextReadingError("model_text_reader_unavailable")
+        uses_openai = self.reader.provider_id == PROVIDER_OPENAI
         while True:
             try:
-                with bound_reader_request_policy(session.allow_cloud):
+                scope = (
+                    bound_reader_job(
+                        ReaderJob(
+                            session.mode,
+                            session.request_id,
+                            session.request_sha256,
+                            session.active,
+                            send_once=not retry,
+                        )
+                    )
+                    if uses_openai
+                    else nullcontext()
+                )
+                with scope, bound_reader_request_policy(session.allow_cloud):
                     return judge(
                         system_text=_SYSTEM,
                         user_text=user_text,
@@ -493,7 +525,11 @@ class ModelTextReader:
                 # received reply is never repaired here; a re-read (decision 936) is decided
                 # by ``read`` and is a single request.
                 session.require_active()
-                if not retry or session.primary_calls_spent >= self.settings.max_calls:
+                if (
+                    uses_openai
+                    or not retry
+                    or session.primary_calls_spent >= self.settings.max_calls
+                ):
                     raise
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:

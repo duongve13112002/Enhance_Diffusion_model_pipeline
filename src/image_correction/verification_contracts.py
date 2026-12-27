@@ -26,6 +26,7 @@ from image_correction.count_observation import (
     CountDirection,
     CountObservation,
 )
+from image_correction.vlm_provider_ids import PROVIDER_OPENAI
 
 MAX_VERIFICATION_ITEMS = 512
 MAX_EVIDENCE_TEXT = 4_096
@@ -354,6 +355,8 @@ _PROVIDER_LINEAGES = {
 
 
 def provider_lineage_identity(provider_id: str) -> str:
+    if provider_id == PROVIDER_OPENAI:
+        return provider_id
     try:
         return _PROVIDER_LINEAGES[provider_id]
     except KeyError:

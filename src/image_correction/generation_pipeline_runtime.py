@@ -1496,7 +1496,27 @@ class ProductionGenerationStages:
         reader = fields.reviewed_second_reader
         if fields.mode != "required" or reader.mode != "judge":
             return JudgeOutcome(None, JUDGE_UNAVAILABLE)
-        with bound_reader_request_policy(context.submission.allow_cloud is True):
+        from .reader_judges import ReaderJob, bound_reader_job
+        from .vlm_provider_ids import PROVIDER_OPENAI
+
+        scope = (
+            bound_reader_job(
+                ReaderJob(
+                    "edit" if context.submission.input_image is not None else "generate",
+                    context.job_id,
+                    before.original_prompt_sha256,
+                    lambda: (
+                        not context.cancelled() and time.monotonic() < context.deadline_monotonic
+                    ),
+                )
+            )
+            if reader.provider_id == PROVIDER_OPENAI
+            else nullcontext()
+        )
+        with (
+            scope,
+            bound_reader_request_policy(context.submission.allow_cloud is True),
+        ):
             return judge_segments(
                 before,
                 prompt=context.submission.prompt,

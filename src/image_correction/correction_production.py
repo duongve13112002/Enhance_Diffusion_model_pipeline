@@ -1223,6 +1223,7 @@ def _replan_automatic_placement(
                                 job.deadline_at - datetime.now(UTC)
                             ).total_seconds(),
                             replay=False,
+                            mode="edit",
                         ):
                             new_reading = read_plan_texts(
                                 route_k_plan,

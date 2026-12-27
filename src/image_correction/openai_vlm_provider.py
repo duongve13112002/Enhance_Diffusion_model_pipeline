@@ -581,6 +581,7 @@ class OpenAIVlmProvider:
         key: str,
         timeout: float,
         identity: AttemptIdentity,
+        is_active: Callable[[], bool] | None = None,
     ) -> tuple[str, bytes]:
         settings = self._settings
         dispatched = False
@@ -591,6 +592,8 @@ class OpenAIVlmProvider:
 
         async def authorize(request: httpx2.Request) -> None:
             nonlocal dispatched, owner
+            if is_active is not None and not is_active():
+                raise TimeoutError()
             if (
                 dispatched
                 or request.method != "POST"
@@ -620,7 +623,9 @@ class OpenAIVlmProvider:
                 if asyncio.get_running_loop().time() >= identity.deadline:
                     raise TimeoutError() from None
                 raise
-            if asyncio.get_running_loop().time() >= identity.deadline:
+            if asyncio.get_running_loop().time() >= identity.deadline or (
+                is_active is not None and not is_active()
+            ):
                 raise TimeoutError()
             seen.sent = True
             seen.image_transfers = tuple(
@@ -697,6 +702,7 @@ class OpenAIVlmProvider:
         seen: ReplyCapture,
         send_once: bool = False,
         capture_text: Callable[[str], None] | None = None,
+        is_active: Callable[[], bool] | None = None,
     ) -> ProviderReply:
         seen.text = seen.code = None
         seen.sent = False
@@ -735,6 +741,8 @@ class OpenAIVlmProvider:
             body, output, contract = self._prepare(request, admitted)
         except Exception:
             raise ProviderSetupError("OpenAI stage request refused") from None
+        if is_active is not None and not is_active():
+            raise ProviderSetupError("OpenAI stage inactive")
         key = ""
         if settings.credential_required:
             if settings.api_key_file is None:
@@ -765,7 +773,7 @@ class OpenAIVlmProvider:
                 revision=request.prompt_revision,
             )
             remaining = min(settings.timeout_seconds, deadline - asyncio.get_running_loop().time())
-            if remaining <= 0:
+            if remaining <= 0 or (is_active is not None and not is_active()):
                 raise PlannerProviderError(
                     PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=seen.sent
                 )
@@ -788,6 +796,7 @@ class OpenAIVlmProvider:
                             ordinal=attempt,
                             deadline=deadline,
                         ),
+                        is_active,
                     )
             except (CallsExhaustedError, DollarsExhaustedError) as exc:
                 if isinstance(exc, JobLimitError):
@@ -808,6 +817,7 @@ class OpenAIVlmProvider:
                     and target is not None
                     and target < deadline
                     and deadline > asyncio.get_running_loop().time()
+                    and (is_active is None or is_active())
                 ):
                     loop = asyncio.get_running_loop()
                     while (delay := target - loop.time()) > 0:
@@ -860,6 +870,10 @@ class OpenAIVlmProvider:
         except Exception:
             seen.code = "content_blocks_invalid"
             raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE) from None
+        if is_active is not None and not is_active():
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=seen.sent
+            )
         seen.text = content
         return ProviderReply(content, digest, True)
 

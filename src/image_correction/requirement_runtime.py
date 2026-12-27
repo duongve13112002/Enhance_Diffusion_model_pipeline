@@ -825,9 +825,12 @@ def requirement_audit_runtime_from_settings(
             )
 
         def reader_clients(surface: ReaderSurface) -> dict[str, ReaderStageClient]:
+            reader = getattr(language_fields_block, surface)
+            openai_reader = _openai_reader_client(source_resolved, surface, reader)
+            if openai_reader is not None:
+                return {openai_reader.provider_id: openai_reader}
             if not named_edit:
                 return cloud_readers
-            reader = getattr(language_fields_block, surface)
             if reader.mode != "judge" or reader.provider_id != PROVIDER_CLAUDE:
                 return {}
             if claude_settings is None:
@@ -1161,6 +1164,27 @@ def reader_stage_from_settings(
     return stage
 
 
+def _openai_reader_client(
+    resolved: ResolvedRuntimeSettings,
+    surface: str | None,
+    settings: ReviewedSecondReaderSettings | ImageReaderSettings,
+) -> ReaderStageClient | None:
+    from contextlib import nullcontext
+
+    from image_correction.vlm_provider_ids import PROVIDER_OPENAI
+
+    if settings.mode != "judge" or settings.provider_id != PROVIDER_OPENAI:
+        return None
+    if surface not in ("reviewed_second_reader", "model_text_reader"):
+        raise ValueError("this surface has no OpenAI reader grant")
+    if resolved.settings.named_edit_verification is not None:
+        raise ValueError("named edit cannot authorize an OpenAI reader")
+    from image_correction.openai_reader_provider import OpenAIReader, ReaderRole
+
+    reader = OpenAIReader(resolved, cast(ReaderRole, surface))
+    return ReaderStageClient(PROVIDER_OPENAI, reader.model_id, lambda: nullcontext(reader))
+
+
 def model_text_reader_from_clients(
     settings: ImageReaderSettings,
     *,
@@ -1339,6 +1363,15 @@ def _configured_text_reader(
 ) -> ModelTextReader | None:
     if settings.mode == "off":
         return None
+    openai_reader = _openai_reader_client(resolved, backend_role, settings)
+    if openai_reader is not None:
+        return model_text_reader_from_clients(
+            settings,
+            stage_clients={},
+            cloud_clients={openai_reader.provider_id: openai_reader},
+            profile_allow_cloud=resolved.settings.policy.allow_cloud is True,
+            max_envelope_bytes=max_envelope_bytes,
+        )
     stages: Mapping[str, ReaderStageClient] = reader_stage_clients(
         resolved,
         planner_context=_external_stage_context_factory(resolved, "planner"),
