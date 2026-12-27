@@ -7,10 +7,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from image_correction import reference_dispatch
 from image_correction.auto_reference_access import AutomaticReferenceImage, AutoReferenceBlob
 from image_correction.auto_reference_execution import attach_user_references
+from image_correction.auto_references import planned_editor_entries
 from image_correction.correction_pipeline import SourceGeometryBounds
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.editor_contracts import EditorReferenceBinding, EditRequest, ImagePayload
@@ -30,7 +33,7 @@ from image_correction.reference_multipass import ReferencePass
 from image_correction.reference_pass_execution import run_reference_passes
 from image_correction.support_assembly import assemble_correction_pipeline_input
 from image_correction.user_supplied_references import UserSuppliedReference
-from tests.unit.auto_reference_doubles import Ref
+from tests.unit.auto_reference_doubles import Ref, build_bundle
 from tests.unit.auto_reference_doubles import png as sample_png
 from tests.unit.test_auto_reference_execution import Stored, _prepare, _resolved, _support
 from tests.unit.test_generation_batch_e1_pipeline import (
@@ -587,7 +590,8 @@ def test_bound_allocation_through_assembly(
     assert prepared.overlay.assignments or not originals
 
 
-def test_edit_roster_excludes_store_id_with_wrong_original(tmp_path: Path) -> None:
+@pytest.mark.parametrize("route", ["single-pass", "pass-planning", "pass-allocation"])
+def test_edit_roster_refuses_store_id_with_wrong_original(tmp_path: Path, route: str) -> None:
     support = _support()
     stored = Stored(tmp_path, support)
     data = sample_png(99)
@@ -604,10 +608,118 @@ def test_edit_roster_excludes_store_id_with_wrong_original(tmp_path: Path) -> No
             _planned_row("asset-hat-1", sample_png(98), automatic=True),
         ),
     )
-    _, prepared = _prepare(stored, replace(support, edit_reference_plan=binding), _resolved())
-    assert prepared is not None
-    assert prepared.overlay.assignments == ()
-    assert prepared.overlay.identity_targets == ()
+    support = replace(support, edit_reference_plan=binding)
+    resolved = _resolved()
+    if route == "pass-planning":
+        correction = resolved.settings.correction
+        correction.review = SimpleNamespace(automatic_add=None)
+        correction.references = correction.references.model_copy(
+            update={
+                "multipass": correction.references.multipass.model_copy(update={"enabled": True})
+            }
+        )
+        with pytest.raises(
+            reference_dispatch.EditReferencePlanMismatchError,
+            match=r"^edit_reference_plan_mismatch$",
+        ):
+            run_reference_passes(
+                composer=None,  # type: ignore[arg-type]
+                registry=stored.registry,
+                authorization=stored.authorization,
+                resolved=resolved,
+                support=support,
+                service_id="route-local",
+                visual=None,  # type: ignore[arg-type]
+                deadline_monotonic=time.monotonic() + 60,
+                cancelled=lambda: False,
+                select_transport_source=lambda *_: None,
+            )
+        return
+    scope = None
+    if route == "pass-allocation":
+        scope = ReferencePass(
+            "q1",
+            (support.reviewed_plan.plan.edits[0].id,),
+            tuple(row.reference_id for row in binding.references),
+            (),
+        )
+    with pytest.raises(
+        reference_dispatch.EditReferencePlanMismatchError, match=r"^edit_reference_plan_mismatch$"
+    ):
+        _prepare(stored, support, resolved, reference_pass=scope)
+
+
+@pytest.mark.parametrize("automatic", [False, True], ids=["user-kind", "other-keyword"])
+def test_roster_checks_automatic_originals_across_the_frozen_bundle(automatic: bool) -> None:
+    built = build_bundle([("q1", "hat", [Ref("hat-1")]), ("q2", "coat", [Ref("coat-1")])])
+    binding = reference_dispatch.EditReferencePlan(
+        source_sha256="1" * 64,
+        ledger_sha256=built.bundle.ledger_sha256,
+        bundle_sha256=built.bundle.bundle_sha256,
+        canvas_sha256=None,
+        route_id="primary",
+        references=(_planned_row("asset-coat-1", sample_png(98), automatic=automatic),),
+    )
+    if automatic:
+        with pytest.raises(
+            reference_dispatch.EditReferencePlanMismatchError,
+            match=r"^edit_reference_plan_mismatch$",
+        ):
+            planned_editor_entries(built.bundle, "q1", kept=None, edit_plan=binding)
+    else:
+        assert planned_editor_entries(built.bundle, "q2", kept=None, edit_plan=binding) == ()
+
+
+@given(
+    first=st.sampled_from(("unplanned", "match", "mismatch")),
+    second=st.sampled_from(("unplanned", "match", "mismatch")),
+)
+def test_ready_edit_roster_includes_planned_assets_present_in_bundle(
+    tmp_path_factory: pytest.TempPathFactory, first: str, second: str
+) -> None:
+    support = _support()
+    stored = Stored(tmp_path_factory.mktemp("bound-roster"), support)
+    data = sample_png(99)
+    supplied = UserSuppliedReference(sha(data), "image/png", "hat", data)
+    support = attach_user_references(support, (supplied,), cloud_route=False)
+    absent = "asset-absent"
+    rows = [_planned_row(supplied.reference_id, data, automatic=False)]
+    entries = stored.built.bundle.keywords[0].entries
+    for entry, mode in zip(entries, (first, second), strict=True):
+        if mode == "unplanned":
+            continue
+        original = stored.built.blobs[entry.blob.blob_id] if mode == "match" else sample_png(98)
+        row = _planned_row(entry.binding.reference_asset_id, original, automatic=True)
+        # A transport transform can change the sent digest without changing the original.
+        rows.append(row.model_copy(update={"sent_sha256": sha(sample_png(97))}))
+    rows.append(_planned_row(absent, sample_png(96), automatic=True))
+    binding = reference_dispatch.EditReferencePlan(
+        source_sha256=sha(support.source_bytes),
+        ledger_sha256=stored.built.bundle.ledger_sha256,
+        bundle_sha256=stored.built.bundle.bundle_sha256,
+        canvas_sha256=None,
+        route_id="primary",
+        references=tuple(rows),
+    )
+    support = replace(support, edit_reference_plan=binding)
+    resolved = _resolved(total_reference_limit=3)
+    try:
+        routed, _ = _prepare(stored, support, resolved)
+    except reference_dispatch.EditReferencePlanMismatchError as error:
+        assert "mismatch" in (first, second)
+        assert str(error) == reference_dispatch.EDIT_REFERENCE_PLAN_MISMATCH
+        return
+    work = assemble_correction_pipeline_input(
+        routed,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        placement_authority=stored.placement_authority,
+        host_contact_base_fraction=1.0,
+    )
+    assert work.support_status.value == "ready", work.support_reason_code
+    assert work.edit_request is not None
+    assert tuple(row.reference_id for row in work.edit_request.references) == tuple(
+        row.reference_id for row in binding.references if row.reference_id != absent
+    )
 
 
 def test_canvas_only_reference_is_kept_as_evidence_without_an_attachment(tmp_path: Path) -> None:

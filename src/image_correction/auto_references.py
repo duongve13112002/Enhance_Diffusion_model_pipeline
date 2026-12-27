@@ -88,7 +88,11 @@ from image_correction.knowledge_auto_bundles import (
 )
 from image_correction.licence_provenance import LicenceEntry, licence_entry
 from image_correction.qwen_client import InlineImageAttachment, QwenClientError
-from image_correction.reference_dispatch import EditReferencePlan
+from image_correction.reference_dispatch import (
+    EDIT_REFERENCE_PLAN_MISMATCH,
+    EditReferencePlan,
+    EditReferencePlanMismatchError,
+)
 from image_correction.reference_prompt_compiler import plan_reference_subject
 from image_correction.references import (
     BindingDecision,
@@ -264,6 +268,18 @@ def planned_editor_entries(
     edit_plan: EditReferencePlan | None,
 ) -> tuple[tuple[AutoBundleEntry, AutoProjectionEntry], ...]:
     """Project the verified bundle onto the edit roster before budgeting a route or pass."""
+    if edit_plan is not None:
+        planned_originals = {
+            row.reference_id: row.original_sha256 for row in edit_plan.references if row.automatic
+        }
+        # Check the frozen bundle before projection can hide a conflicting original.
+        if planned_originals and any(
+            planned_originals.get(entry.binding.reference_asset_id, entry.blob.blob_id)
+            != entry.blob.blob_id
+            for keyword in bundle.keywords
+            for entry in keyword.entries
+        ):
+            raise EditReferencePlanMismatchError(EDIT_REFERENCE_PLAN_MISMATCH)
     entries = editor_entries(bundle, requirement_id, kept=kept)
     if not entries:
         raise AutoReferenceIntegrityError("a reference edit lost its editor entries")

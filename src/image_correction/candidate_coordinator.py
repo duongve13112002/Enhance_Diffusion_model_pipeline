@@ -131,7 +131,11 @@ from image_correction.planning_dispatch import (
     unplanned_trigger,
     unsent_request_inputs,
 )
-from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_MISMATCH, unique_edit_dispatches
+from image_correction.reference_dispatch import (
+    EDIT_REFERENCE_PLAN_MISMATCH,
+    EditReferencePlanMismatchError,
+    unique_edit_dispatches,
+)
 from image_correction.reference_prompt_compiler import editor_prompt_record
 from image_correction.requirement_ledger import CLARIFICATION_USABLE
 from image_correction.resources import run_non_abandonable_thread
@@ -1155,6 +1159,9 @@ class CandidateCoordinator:
                     unplanned is not None and getattr(error, "code", None) == REFUSED_RECORD_INVALID
                 ):
                     route_refusal = error.code
+            except EditReferencePlanMismatchError:
+                execution_error = True
+                route_refusal = EDIT_REFERENCE_PLAN_MISMATCH
             except Exception:
                 execution_error = True
             finally:
