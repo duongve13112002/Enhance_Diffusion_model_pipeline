@@ -2088,6 +2088,10 @@ class PlannerSourceContext(LedgerModel):
         return self.left_context, self.right_context
 
 
+# Protocol-bound names in the flat generation planner reply.
+NEGATION_INVENTORY_FIELDS: Final = ("negation_complete", "negation_count", "negation_quotes")
+
+
 class NegationEvidence(LedgerModel):
     """Generation inventory. Each non-overlapping quote costs at least one text unit."""
 
@@ -2457,6 +2461,43 @@ class RequirementPlannerPayload(LedgerModel):
             raise PydanticCustomError("planner_binding_kind", "v6 selector carrier role invalid")
 
 
+def normalize_negation_inventory_reply(raw: object, *, require_flat: bool = False) -> object:
+    """Translate wire fields before strict validation or read-only repair baseline extraction."""
+    if not isinstance(raw, dict):
+        return raw
+    requirements = raw.get("requirements")
+    if not isinstance(requirements, list) or len(requirements) > MAX_LEDGER_REQUIREMENTS:
+        return raw
+    rows: list[object] = []
+    for index, row in enumerate(requirements):
+        if isinstance(row, dict) and "negation_evidence" in row and require_flat:
+            raise ValidationError.from_exception_data(
+                RequirementPlannerPayload.__name__,
+                [
+                    {
+                        "type": "extra_forbidden",
+                        "loc": ("requirements", index, "negation_evidence"),
+                        "input": None,
+                    }
+                ],
+            )
+        if (
+            isinstance(row, dict)
+            and "negation_evidence" not in row
+            and row.keys() & NEGATION_INVENTORY_FIELDS
+        ):
+            row = dict(row)
+            row["negation_evidence"] = {
+                name: row.pop(field)
+                for field, name in zip(
+                    NEGATION_INVENTORY_FIELDS, ("complete", "count", "quotes"), strict=True
+                )
+                if field in row
+            }
+        rows.append(row)
+    return {**raw, "requirements": rows}
+
+
 def check_negation_wire(payload: RequirementPlannerPayload, *, inventories: bool) -> None:
     """Bind each active row to the requested wire, including merged and repaired replies."""
     for index, row in enumerate(payload.requirements):
@@ -2493,6 +2534,8 @@ def decode_planner_reply(
     would otherwise fill in "2" and hide the absence behind a final ``binding_version``.
     """
     expected = planner_payload_version(wire_revision)
+    if inventories:
+        raw = normalize_negation_inventory_reply(raw, require_flat=True)
     if isinstance(raw, dict) and "contract_version" not in raw:
         absent: list[InitErrorDetails] = [
             {"type": "missing", "loc": ("contract_version",), "input": None}

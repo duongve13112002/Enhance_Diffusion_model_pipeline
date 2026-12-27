@@ -228,7 +228,7 @@ async def test_generation_profile_selects_the_inventory_only_for_checked_generat
         async def complete(self, **kwargs: Any) -> PlannerProviderCompletion:
             prompt = kwargs["prompt"]
             assert prompt.inventories is expected
-            assert ("negation_evidence" in prompt.system_text) is expected
+            assert ("negation_complete" in prompt.system_text) is expected
             return await super().complete(**kwargs)
 
     raw = _resolved(project_tmp).settings.model_dump(mode="python")

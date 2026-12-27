@@ -2,6 +2,8 @@
 
 With generation count qualification selected, standalone generation appends `_GEN_SCOPE_V01` to the planner revision and `.generation-scope-1` to the wire revision. Each row requires `count_scope`. COUNT uses `main_subject`, `whole_scene` or `unresolved` from the user's stated intent. Other rows require `inapplicable`. Only an affirmative checked reading carries scope. [Count protocol](../docs/note/GENCOUNT-1226.md).
 
+Checked generation with the predicate inventory selected uses `.generation-negations-3`. Each requirement supplies `negation_complete` (boolean), `negation_count` (integer), and `negation_quotes` (array of strings). The application rebuilds `negation_evidence` before validating the count, quotes, and source binding. `source_selectors` must be empty. Repair feedback uses the provider field names, and inventory evidence remains subject to the first-reply hold.
+
 ## Payload v6, wire v16
 
 Sourced standalone edits requesting checked relations use wire v15.1 or v16.2. An affirmative `on` or `in` relation binding one ADD subject and its anchor requires `relation_anchor_role` with `free_region`, `physical` or `uncertain`. The checked relation and participant index share the row. The ledger binds the vote to the relation and anchor by span. A repair cannot supply or change a vote. The existing v15 and v16 profile selectors and payload versions remain supported. [Automatic placement use](../docs/note/R3-auto-add.md#named-empty-placement-regions)

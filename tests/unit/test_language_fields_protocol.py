@@ -21,6 +21,8 @@ from typing import Any
 
 import pytest
 import yaml
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.claude_schema import (
@@ -34,6 +36,7 @@ from image_correction.config import (
     load_runtime_settings,
     runtime_settings_identity_payload,
 )
+from image_correction.contracts import PlannerWireRevision
 from image_correction.gemini_flash_lite_planner import _project_provider_json_schema
 from image_correction.language_fields import (
     LMF_REPORT_KIND,
@@ -56,10 +59,13 @@ from image_correction.planner_wire_schema import (
     EXCERPT_CHARACTER_PATTERN,
     PLANNER_WIRE_SCHEMA_REVISION,
     project_requirement_planner_wire_schema,
+    require_negation_inventories,
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
+    MAX_FIELD_IMAGE_INDEX,
     MAX_LEDGER_TEXT,
+    NEGATION_INVENTORY_FIELDS,
     PlannerAttemptKind,
     decode_planner_reply,
 )
@@ -71,7 +77,6 @@ from image_correction.requirement_planner import (
 from tests.config_factories import make_requirement_planner_service
 from tests.support.tracked_configs import tracked_configs
 from tests.support.vlm_backend_profiles import with_gemini_planner
-from tests.unit.test_language_fields_runtime import reply
 from tests.unit.test_merged_count_noun import LIMITS as COUNT_LIMITS
 from tests.unit.test_merged_count_noun import original, reply_payload
 
@@ -189,37 +194,96 @@ def test_predicate_generation_binds_the_complete_inventory_wire(wire: str, scope
     }
     baseline = render(**options)
     current = render(predicate_generation=True, **options)
-    assert current.prompt_revision == baseline.prompt_revision + "_GEN_NEGATIONS_V01"
+    assert current.prompt_revision == baseline.prompt_revision + "_GEN_NEGATIONS_V03"
+    assert current.inventories and not baseline.inventories
     body = json.loads(current.user_text)
     assert body["output_schema_revision"] == (
-        json.loads(baseline.user_text)["output_schema_revision"] + ".generation-negations-1"
+        json.loads(baseline.user_text)["output_schema_revision"] + ".generation-negations-3"
     )
     assert current.sha256 != baseline.sha256
     digests = {
-        ("v15", False): "a39fd5d8b798cf06689eaef1268961be715b6ced89d71a5465728337fb6722c7",
-        ("v15", True): "7c2bc35e2e1701960c6d9409423902cde420b80eabf0d7adc894a4e4f8fac54b",
-        ("v16", False): "772c9a2db80d7ca8bf00a7b6f2e80ae4fffefb6bc8e8213a347e47a00d59bd42",
-        ("v16", True): "8fc09f820a28f1f9caf29c0ce01cc216143f37f767914590bad8825d93aa4a0c",
+        ("v15", False): "ce2c43543d87c31736f5c9d47940b34b6f4df1f17e10722382890f02873f3384",
+        ("v15", True): "f5961b4e32e06b302ea51d5189e32826ec818285b70681fa9259d6f368523033",
+        ("v16", False): "349869c3fb4adb5a49d06534ce5508646586ae51775109c4f87bc28915aefe2a",
+        ("v16", True): "232e992e179099bbad358c84b486d8c22d8088cfefb8234c0fc796439240eabc",
     }
     assert current.sha256 == digests[wire, scoped]
     assert "negation_quote" in baseline.system_text
-    assert "negation_quote" not in current.system_text
-    assert "negation_evidence" in current.system_text
+    assert all(field in current.system_text for field in NEGATION_INVENTORY_FIELDS)
     for branch in current.response_schema["properties"]["requirements"]["items"]["anyOf"]:
         assert "negation_quote" not in branch["properties"]
-        assert "negation_evidence" in branch["required"]
-        evidence = branch["properties"]["negation_evidence"]
-        assert set(evidence["required"]) == {"complete", "count", "quotes"}
-        assert evidence["properties"]["quotes"]["items"]["type"] == "string"
-        assert evidence["additionalProperties"] is False
+        assert set(NEGATION_INVENTORY_FIELDS) <= set(branch["required"])
+        assert "negation_evidence" not in branch["properties"]
     projected = project_claude_response_schema(current.response_schema)
     if wire == "v16":
         simplify_claude_v16_planner_schema(projected)
     validate_claude_schema_budget(projected)
-    assert "negation_evidence" in json.dumps(projected)
-    assert "negation_evidence" in json.dumps(
+    assert "negation_complete" in json.dumps(projected)
+    assert "negation_complete" in json.dumps(
         _project_provider_json_schema(current.response_schema, {})
     )
+
+
+def _expanded_kind_cells(branches: list[dict[str, Any]]) -> set[str]:
+    return {
+        json.dumps(
+            {
+                **branch,
+                "properties": {
+                    **branch["properties"],
+                    "kind": {"type": "string", "enum": [kind]},
+                },
+            },
+            sort_keys=True,
+        )
+        for branch in branches
+        for kind in branch["properties"]["kind"]["enum"]
+    }
+
+
+@given(
+    segments=st.lists(st.integers(0, 100), min_size=1, max_size=8, unique=True),
+    wire=st.sampled_from(("v15", "v16")),
+)
+def test_inventory_projection_only_erases_audited_grammar_keywords(
+    segments: list[int], wire: PlannerWireRevision
+) -> None:
+    schema = project_requirement_planner_wire_schema(
+        segments,
+        EXCERPT_CHARACTER_PATTERN,
+        language_fields=True,
+        count_noun=True,
+        relation=True,
+        wire_revision=wire,
+        edit_instruction=False,
+    )
+    legacy = copy.deepcopy(schema)
+    legacy_root = legacy["properties"]
+    legacy_items = legacy_root["requirements"]["items"]
+    legacy_branches = legacy_items.pop("anyOf")
+    singleton = legacy_branches[0]["properties"]["negation_quote"]
+    require_negation_inventories(schema)
+    root = schema["properties"]
+    assert root["source_selectors"] == {"type": "array", "items": {"type": "string"}, "maxItems": 0}
+    root["source_selectors"] = legacy_root["source_selectors"]
+    branches = root["requirements"]["items"].pop("anyOf")
+    for branch in branches:
+        properties = branch["properties"]
+        assert "enum" not in properties["image_index"]
+        properties["image_index"]["enum"] = list(range(1, MAX_FIELD_IMAGE_INDEX + 1))
+        assert properties.pop("negation_complete") == {"type": "boolean"}
+        assert properties.pop("negation_count") == {"type": "integer"}
+        assert properties.pop("negation_quotes") == {"type": "array", "items": {"type": "string"}}
+        assert set(NEGATION_INVENTORY_FIELDS) <= set(branch["required"])
+        for field in NEGATION_INVENTORY_FIELDS:
+            branch["required"].remove(field)
+        assert "negation_quote" not in properties
+        properties["negation_quote"] = singleton
+    assert schema == legacy
+    assert _expanded_kind_cells(branches) == _expanded_kind_cells(legacy_branches)
+
+
+EMPTY_INVENTORY = {"negation_complete": True, "negation_count": 0, "negation_quotes": []}
 
 
 def test_inventory_reply_shape_cannot_cross_revisions() -> None:
@@ -239,43 +303,110 @@ def test_inventory_reply_shape_cannot_cross_revisions() -> None:
         predicate_generation=True,
     )
     rendered = render_merged_request(request)
-    assert rendered.prompt_revision == "merged_vlm_v28"
+    assert rendered.prompt_revision == "merged_vlm_v30"
     assert template_identity(rendered.prompt_revision) == (
         rendered.prompt_revision,
+        "6a534d9fa78f1331414c8e201b779700af95f604c21a35825b37c4c63455bbb3",
+    )
+    assert template_identity("merged_vlm_v29") == (
+        "merged_vlm_v29",
+        "2b0a1d8370531414f913bf4749c1cefc5a6b714cd09d129232d1520b12d34a05",
+    )
+    assert template_identity("merged_vlm_v28") == (
+        "merged_vlm_v28",
         "6bcece8ac41a25844128b5db037b6de7e3103684c88b469407ac776a223ac3a6",
     )
-    assert "generation-negations-1" in rendered.user_text
-    assert "negation_evidence" in rendered.system_text
+    assert "generation-negations-3" in rendered.user_text
+    assert "negation_complete" in rendered.system_text
     validate_claude_schema_budget(project_claude_response_schema(rendered.response_schema))
     with pytest.raises(ValidationError):
         decode_planner_reply(full, "v15", inventories=True)
     with pytest.raises(MergedReplyError, match="plan_invalid"):
         validate_merged_payload(raw, request, reply_sha256="0" * 64)
     row = plan["requirements"][0]
-    row["negation_evidence"] = {"count": 0, "complete": True, "quotes": []}
-    assert decode_planner_reply(full, "v15", inventories=True).requirements[0].negation_evidence
+    row["negation_evidence"] = {"complete": True, "count": 0, "quotes": []}
+    with pytest.raises(ValidationError, match="negation_evidence"):
+        decode_planner_reply(full, "v15", inventories=True)
+    with pytest.raises(MergedReplyError, match="plan_invalid"):
+        validate_merged_payload(raw, request, reply_sha256="0" * 64)
+    del row["negation_evidence"]
+    row.update(EMPTY_INVENTORY)
+    evidence = decode_planner_reply(full, "v15", inventories=True).requirements[0].negation_evidence
+    assert evidence is not None and (evidence.complete, evidence.count, evidence.quotes) == (
+        True,
+        0,
+        (),
+    )
     assert validate_merged_payload(raw, request, reply_sha256="0" * 64).plan
     with pytest.raises(ValidationError):
         decode_planner_reply(full, "v15")
     with pytest.raises(MergedReplyError, match="plan_invalid"):
         validate_merged_plan(plan, language_fields=True)
-    for patch in (
-        {"count": 1},
-        {"complete": 1},
-        {"count": True},
-        {"quotes": [""]},
-        {"count": 1, "quotes": [b"cue"]},
-        {"count": -1},
-        {"count": MAX_LEDGER_TEXT + 1, "quotes": ["cue"] * (MAX_LEDGER_TEXT + 1)},
-        {"count": 1, "quotes": ["x" * (MAX_LEDGER_TEXT + 1)]},
-        {"other": 1},
-        {"quotes": "cue"},
+    for invalid in (
+        {"negation_count": 1},
+        {"negation_complete": 1},
+        {"negation_count": True},
+        {"negation_quotes": [""]},
+        {"negation_count": 1, "negation_quotes": [b"cue"]},
+        {"negation_count": 1, "negation_quotes": ["x" * (MAX_LEDGER_TEXT + 1)]},
+        {"negation_quotes": "cue"},
+        {"negation_evidence": {"count": 0, "complete": True, "quotes": []}},
+        {"negation_quote": "cue"},
     ):
-        row["negation_evidence"] = {"count": 0, "complete": True, "quotes": [], **patch}
+        row.update(invalid)
         with pytest.raises(ValidationError):
             decode_planner_reply(full, "v15", inventories=True)
         with pytest.raises(MergedReplyError, match="plan_invalid"):
             validate_merged_payload(raw, request, reply_sha256="0" * 64)
+        for key in invalid:
+            del row[key]
+        row.update(EMPTY_INVENTORY)
+    for field in EMPTY_INVENTORY:
+        del row[field]
+        with pytest.raises(ValidationError):
+            decode_planner_reply(full, "v15", inventories=True)
+        with pytest.raises(MergedReplyError, match="plan_invalid"):
+            validate_merged_payload(raw, request, reply_sha256="0" * 64)
+        row.update(EMPTY_INVENTORY)
+    full["source_selectors"] = plan["source_selectors"] = ["not a selector"]
+    with pytest.raises(ValidationError, match="source_selectors"):
+        decode_planner_reply(full, "v15", inventories=True)
+    with pytest.raises(MergedReplyError, match="plan_invalid"):
+        validate_merged_payload(raw, request, reply_sha256="0" * 64)
+
+
+@pytest.mark.parametrize(
+    ("change", "path", "error_type"),
+    [
+        ({"count": -1}, ("negation_evidence", "count"), "greater_than_equal"),
+        ({"count": MAX_LEDGER_TEXT + 1}, ("negation_evidence", "count"), "less_than_equal"),
+        (
+            {"quotes": ["cue"] * (MAX_LEDGER_TEXT + 1)},
+            ("negation_evidence", "quotes"),
+            "too_long",
+        ),
+        ({"image_index": 0}, ("image_index",), "greater_than_equal"),
+        ({"image_index": MAX_FIELD_IMAGE_INDEX + 1}, ("image_index",), "less_than_equal"),
+        ({"image_index": True}, ("image_index",), "int_type"),
+    ],
+)
+def test_inventory_decoder_refuses_each_projected_bound(
+    change: dict[str, Any], path: tuple[str, ...], error_type: str
+) -> None:
+    plan = reply_payload("three cups", "three", "cups")["plan"]
+    raw = {"contract_version": "5", "stage": "requirement_planning", **plan}
+    row = plan["requirements"][0]
+    row.update(EMPTY_INVENTORY)
+    decode_planner_reply(raw, "v15", inventories=True)
+    if path[0] == "negation_evidence":
+        row.update({f"negation_{field}": value for field, value in change.items()})
+    else:
+        row.update(change)
+    with pytest.raises(ValidationError) as caught:
+        decode_planner_reply(raw, "v15", inventories=True)
+    assert [(error["loc"], error["type"]) for error in caught.value.errors()] == [
+        (("requirements", 0, *path), error_type)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -302,24 +433,25 @@ def test_inventory_opt_in_keeps_unchecked_edits_and_planless_requests_identical(
 
     before, after = request(False), request(True)
     assert before == after
-    assert "negation_evidence" not in after.system_text + after.user_text
+    assert "negation_complete" not in after.system_text + after.user_text
 
 
 @pytest.mark.parametrize("bound", [1, 2])
 @pytest.mark.asyncio
 async def test_repair_keeps_the_requested_wire_and_checks_each_quote_bound(bound: int) -> None:
     from image_correction.requirement_planner import PlannerProviderKind, RequirementPlannerService
+    from tests.unit.test_language_fields_runtime import reply
     from tests.unit.test_requirement_planner import ScriptedProvider, invocation
 
     previous = reply()
     body = json.loads(previous)
     for row in body["requirements"]:
         cue = row.pop("negation_quote", None)
-        row["negation_evidence"] = {
-            "complete": True,
-            "count": int(cue is not None),
-            "quotes": [] if cue is None else [cue],
-        }
+        row.update(
+            negation_complete=True,
+            negation_count=int(cue is not None),
+            negation_quotes=[] if cue is None else [cue],
+        )
     provider = ScriptedProvider(PlannerProviderKind.LOCAL, [previous, json.dumps(body)])
     service: RequirementPlannerService = make_requirement_planner_service(
         primary=provider,

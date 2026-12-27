@@ -24,8 +24,8 @@ from image_correction.requirement_ledger import (
     MAX_FIELD_COUNT_VALUE,
     MAX_FIELD_IMAGE_INDEX,
     MAX_LEDGER_REQUIREMENTS,
-    MAX_LEDGER_TEXT,
     MAX_PAYLOAD_LANGUAGES,
+    NEGATION_INVENTORY_FIELDS,
     PLANNER_PAYLOAD_CONTRACT_VERSION,
     CountBasisName,
     CountUnitName,
@@ -103,25 +103,42 @@ def planner_wire_schema_revision(
 
 
 # Protocol-bound extension of the v15 and v16 generation row. Payload versions stay 5 and 6.
-NEGATION_WIRE_SUFFIX: Final = ".generation-negations-1"
+NEGATION_WIRE_SUFFIX: Final = ".generation-negations-3"
 
 
 def require_negation_inventories(schema: dict[str, Any]) -> None:
-    """Replace the singleton in every role branch without adding optional parameters."""
-    for branch in schema["properties"]["requirements"]["items"]["anyOf"]:
+    """Keep the inventory flat and omit the unreachable generation selector item shape."""
+    root = schema["properties"]
+    # An inventory job has no source to select. Even if the provider omits maxItems,
+    # the local decoder refuses string selector items and the binder checks emptiness.
+    root["source_selectors"] = {"type": "array", "items": {"type": "string"}, "maxItems": 0}
+    complete, count, quotes = NEGATION_INVENTORY_FIELDS
+    items = root["requirements"]["items"]
+    for branch in items["anyOf"]:
         properties = branch["properties"]
-        quote = properties.pop("negation_quote")
-        properties["negation_evidence"] = {
-            "type": "object",
-            "additionalProperties": False,
-            "properties": {
-                "complete": {"type": "boolean"},
-                "count": {"type": "integer", "minimum": 0, "maximum": MAX_LEDGER_TEXT},
-                "quotes": {"type": "array", "items": quote, "maxItems": MAX_LEDGER_TEXT},
-            },
-            "required": ["complete", "count", "quotes"],
-        }
-        branch["required"].append("negation_evidence")
+        # Each role branch would otherwise compile a large ordinal enum alongside the inventory.
+        # The local reply model still enforces the integer type and exact ordinal range.
+        properties["image_index"].pop("enum")
+        del properties["negation_quote"]
+        properties[complete] = {"type": "boolean"}
+        properties[count] = {"type": "integer"}
+        properties[quotes] = {"type": "array", "items": {"type": "string"}}
+        branch["required"].extend(NEGATION_INVENTORY_FIELDS)
+    if "role" in items["anyOf"][0]["properties"]:
+        items["anyOf"] = _coalesce_inventory_role_cells(items["anyOf"])
+
+
+def _coalesce_inventory_role_cells(branches: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Join cells that differ only by kind, preserving their exact union of rows."""
+    by_shape: dict[bytes, dict[str, Any]] = {}
+    for branch in branches:
+        properties = branch["properties"]
+        shape = {**branch, "properties": {**properties, "kind": {"type": "string"}}}
+        first = by_shape.setdefault(_canonical_bytes(shape), branch)
+        if first is not branch:
+            kinds = first["properties"]["kind"]["enum"]
+            kinds[:] = dict.fromkeys([*kinds, *properties["kind"]["enum"]])
+    return list(by_shape.values())
 
 
 def _canonical_bytes(value: object) -> bytes:

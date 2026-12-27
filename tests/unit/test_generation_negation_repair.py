@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -12,9 +13,14 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.change_kinds import ChangeKind
+from image_correction.claude_requirement_provider import ClaudeRequirementPlannerProvider
 from image_correction.config import GenerationAcceptanceSettings
+from image_correction.contracts import PlannerWireRevision
 from image_correction.generation_acceptance import accept_generation_candidates
 from image_correction.generation_planning import is_trusted_generation_ledger
+from image_correction.merged_vlm_repair import repair_text_baseline
+from image_correction.planner_schema_diagnostics import planner_field_problems_of_text
 from image_correction.requirement_ledger import (
     PlannerAttemptKind,
     PlannerAttemptOutcome,
@@ -22,8 +28,20 @@ from image_correction.requirement_ledger import (
     planner_segments,
     raw_selector_baseline,
 )
-from image_correction.requirement_planner import PlannerProviderError, PlannerProviderKind
+from image_correction.requirement_planner import (
+    PlannerProviderError,
+    PlannerProviderKind,
+    RequirementPlannerService,
+    _decode_reply_for_repair_baseline,
+    _reply_entity_kinds,
+    _reply_flagged_events,
+    _reply_flagged_negatives,
+    _reply_negative_scopes,
+    _reply_obligations,
+    _reply_text_carriers,
+)
 from tests.config_factories import generation_acceptance_payload, make_requirement_planner_service
+from tests.unit.claude_fixtures import FakeClient, client, message, settings
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
     LISTED_GATE,
@@ -55,13 +73,17 @@ def _inventory(*quotes: str, complete: bool = True) -> dict[str, Any]:
     return {"complete": complete, "count": len(quotes), "quotes": list(quotes)}
 
 
+def _flat_inventory(inventory: dict[str, Any]) -> dict[str, Any]:
+    return {f"negation_{field}": value for field, value in inventory.items()}
+
+
 def _plan(cues: dict[str, Any], *, covered: bool) -> dict[str, Any]:
     entity = {
         "kind": "entity",
         "atomic": True,
         "polarity": "affirmative",
         "plain_noun_phrase": True,
-        "negation_evidence": _inventory(),
+        **_flat_inventory(_inventory()),
     }
     rows = [] if not covered else [{**entity, "segment": 0, "excerpt": "A canvas"}]
     lid = len(rows)
@@ -76,7 +98,7 @@ def _plan(cues: dict[str, Any], *, covered: bool) -> dict[str, Any]:
                 "depends_on": [lid],
                 "negative_target": "predicate",
                 "polarity": "negative",
-                "negation_evidence": cues,
+                **_flat_inventory(cues),
             },
         ]
     )
@@ -170,9 +192,10 @@ async def _reask(
             step_for(original=natural(PROMPT), allow_cloud=True, escalation_job_id="job-1")
         )
         assert [(call.prompt_revision, call.repair) for call in hosted.calls] == [
-            ("merged_vlm_v28", False),
+            ("merged_vlm_v30", False),
             ("merged_vlm_repair_v04", True),
         ]
+        assert hosted.calls[0].response_schema == hosted.calls[1].response_schema
         return result.ledger
     fresh = route_name in {"fresh-v15", "fresh-v16"}
     safety_reask = route_name == "safety-fresh"
@@ -392,21 +415,27 @@ async def test_legacy_repair_keeps_failure_label_and_prompt_digest(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("repair_version", ["5", "6"])
-async def test_v16_repair_cannot_replace_a_nonempty_inventory(repair_version: str) -> None:
+@pytest.mark.parametrize(
+    ("repair_version", "cues", "trusted"),
+    [("5", ("not",), False), ("6", ("not",), False), ("6", ("Avoid", "not"), True)],
+    ids=["downgrade", "changed-inventory", "unchanged-inventory"],
+)
+async def test_v16_repair_cannot_replace_a_nonempty_inventory(
+    repair_version: str, cues: tuple[str, ...], trusted: bool
+) -> None:
     request = invocation(raw=PROMPT).model_copy(
         update={"source_image": None, "enhanced_prompt": None}
     )
+    first = json.loads(_contextual_reply(_plan(_inventory("Avoid", "not"), covered=True)))
+    del first["requirements"][2]["negative_target"]
     provider = ScriptedProvider(
         PlannerProviderKind.LOCAL,
         [
-            _contextual_reply(
-                {**_plan(_inventory("Avoid", "not"), covered=True), "coverage_complete": False}
-            ),
-            _contextual_reply(_plan(_inventory("not"), covered=True), version=repair_version),
+            json.dumps(first),
+            _contextual_reply(_plan(_inventory(*cues), covered=True), version=repair_version),
         ],
     )
-    planner = make_requirement_planner_service(
+    planner: RequirementPlannerService = make_requirement_planner_service(
         primary=provider,
         include_source_image=False,
         primary_repair_attempts=0,
@@ -418,7 +447,157 @@ async def test_v16_repair_cannot_replace_a_nonempty_inventory(repair_version: st
     )
     result = await planner.plan(request)
     assert provider.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
-    assert not is_trusted_generation_ledger(result.ledger)
+    assert is_trusted_generation_ledger(result.ledger) is trusted
+    if trusted:
+        assert not _request(PROMPT, ledger=result.ledger).predicate_ids
+
+
+class _ClaudeReplies(FakeClient):
+    """Scripted SDK boundary for inspection of the actual repair request."""
+
+    def __init__(self, *replies: str) -> None:
+        super().__init__()
+        self._replies = iter(replies)
+
+    async def create(self, **kwargs: Any) -> Any:
+        self.reply = message(next(self._replies))
+        return await super().create(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_claude_inventory_repair_request_names_the_real_binding_fault(tmp_path: Path) -> None:
+    plan = _plan(_inventory("not"), covered=True)
+    repaired = _standalone_reply(plan)
+    del plan["requirements"][2]["negative_target"]
+    fake = _ClaudeReplies(_standalone_reply(plan), repaired)
+    configured = settings()
+    raw = configured.model_dump(mode="json")
+    raw["roles"]["planner_primary"]["repair_attempts"] = 1
+    transport, _, _ = client(tmp_path, fake=fake, configured=type(configured).model_validate(raw))
+    planner: RequirementPlannerService = make_requirement_planner_service(
+        primary=ClaudeRequirementPlannerProvider(transport),
+        include_source_image=False,
+        local_attempts=1,
+        primary_repair_attempts=1,
+        max_attempts=2,
+        language_fields_mode="required",
+        language_fields_max_quote_characters=64,
+        predicate_generation=True,
+    )
+    result = await planner.plan(
+        invocation(raw=PROMPT, allow_cloud=True).model_copy(
+            update={"source_image": None, "enhanced_prompt": None}
+        )
+    )
+    assert len(fake.calls) == 2
+    first = result.ledger.planner_attempts[0]
+    assert first.schema_error_codes == ("negative_target_binding",)
+    repair = json.loads(fake.calls[1]["messages"][0]["content"][0]["text"])
+    assert repair["schema_validation_problems"] == [
+        "requirements[2].negative_target: dependent item requires negative_target"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "path"),
+    [
+        ("negation_complete", 1, "negation_complete"),
+        ("negation_count", None, "negation_count"),
+        ("negation_quotes", [None], "negation_quotes[0]"),
+    ],
+)
+def test_inventory_field_feedback_uses_wire_paths(field: str, value: object, path: str) -> None:
+    plan = _plan(_inventory("not"), covered=True)
+    plan["requirements"][2][field] = value
+    problems = planner_field_problems_of_text(_standalone_reply(plan), 100_000, inventories=True)
+    assert problems == (f"requirements[2].{path}: has the wrong type",)
+
+
+@pytest.mark.parametrize("wire", ["v15", "v16"])
+def test_flat_inventory_is_read_by_standalone_repair_baselines(wire: PlannerWireRevision) -> None:
+    original = invocation(raw=PROMPT).original_prompt
+    plan = _plan(_inventory("not"), covered=True)
+    plan["requirements"][0]["change_kind"] = "attribute"
+    content = (_contextual_reply if wire == "v16" else _standalone_reply)(plan)
+    payload = _decode_reply_for_repair_baseline(
+        content, max_response_bytes=100_000, wire_revision=wire
+    )
+    assert payload is not None
+    evidence = payload.requirements[2].negation_evidence
+    assert evidence is not None and evidence.quotes == ("not",)
+    obligations = _reply_obligations(
+        original, content, max_response_bytes=100_000, wire_revision=wire
+    )
+    assert len(obligations) == 3
+    kinds = _reply_entity_kinds(original, content, max_response_bytes=100_000, wire_revision=wire)
+    assert {item.change_kind for item in kinds} == {ChangeKind.ATTRIBUTE}
+    scopes = _reply_negative_scopes(original, content, 100_000, wire_revision=wire)
+    assert scopes.repair_skip_reason is None and len(scopes.declared) == 1
+
+
+def test_flat_inventory_is_read_by_flag_and_text_baselines() -> None:
+    original = invocation(raw="Remove hat and show OPEN").original_prompt
+    empty = _flat_inventory(_inventory())
+    plan: dict[str, Any] = {
+        "source_selectors": [],
+        "coverage_complete": True,
+        "requirements": [
+            {"segment": 0, "kind": "entity", "excerpt": "hat", "atomic": True, **empty},
+            {
+                "segment": 0,
+                "kind": "negative",
+                "excerpt": "Remove hat",
+                "atomic": True,
+                "depends_on": [0],
+                "negative_target": 0,
+                "change_kind": "object_remove",
+                "requested_edit": True,
+                **empty,
+            },
+            {
+                "segment": 0,
+                "kind": "event",
+                "excerpt": "Remove",
+                "atomic": True,
+                "depends_on": [0],
+                "negative_target": "none",
+                "change_kind": "object_remove",
+                "requested_edit": True,
+                "covered_by": [1],
+                **empty,
+            },
+            {
+                "segment": 0,
+                "kind": "identity",
+                "excerpt": "OPEN",
+                "atomic": True,
+                "depends_on": [],
+                "negative_target": "none",
+                "change_kind": "text",
+                **empty,
+            },
+        ],
+        "non_visual": [],
+    }
+    content = _standalone_reply(plan)
+    assert _reply_flagged_negatives(
+        original, content, max_response_bytes=100_000, wire_revision="v15"
+    ) == {(0, 10)}
+    assert _reply_flagged_events(
+        original, content, max_response_bytes=100_000, wire_revision="v15"
+    ) == {(0, 6)}
+    bound = _reply_text_carriers(original, content, max_response_bytes=100_000, wire_revision="v15")
+    assert bound is not None and bound.carriers and not bound.unresolved
+    # Merged raw recovery is intentionally declaration-only after strict admission fails.
+    plan["requirements"][0]["atomic"] = "invalid"
+    unresolved = _reply_text_carriers(
+        original, _standalone_reply(plan), max_response_bytes=100_000, wire_revision="v15"
+    )
+    assert unresolved is not None and unresolved.carriers is None and unresolved.unresolved
+    assert (
+        repair_text_baseline(original, None, json.dumps({"plan": plan}), max_response_bytes=100_000)
+        == unresolved
+    )
 
 
 @pytest.mark.asyncio
@@ -440,7 +619,7 @@ async def test_v16_repairs_a_schema_refusal_without_negation(
         "change_kind": "attribute",
     }
     if inventories:
-        row["negation_evidence"] = _inventory()
+        row.update(_flat_inventory(_inventory()))
     body = {
         "contract_version": "6",
         "source_selectors": [],

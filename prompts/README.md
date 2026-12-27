@@ -2,6 +2,8 @@
 
 `GEN_OBSERVATION_VERIFY_V05` (1116/1120) counts named subjects by default. `GEN_OBSERVATION_VERIFY_V06` (1128) adds the planner's scope to the blind noun in opted-in generation. Both omit the user's original count prompt. Each reader revision needs its own evidence.
 
+Generation that requests the negation inventory (1132/1148) uses the standalone suffix `_GEN_NEGATIONS_V03` or the merged template `merged_vlm_v30`. Merged repair v04 carries the revised base request. [Planner wire and repair feedback](../contracts/REQUIREMENT_PLANNER.md)
+
 For direct canvas edits (1040), standalone v15 and v16 use `REQUIREMENT_LEDGER_V58` and `REQUIREMENT_LEDGER_V59`, with matching `REQUIREMENT_LEDGER_RETAG_REPAIR_V58` and `REQUIREMENT_LEDGER_RETAG_REPAIR_V59`. The shared merged fragment also changes its fingerprint. Older qualification records retain their original identities.
 
 Sourced edits requesting checked relation roles use `REQUIREMENT_LEDGER_V60` and `V61`, with corresponding retag repair revisions. Eligible SOURCE observations use `OBSERVATION_AUDIT_OBSERVE_V10` around the selected observation variant. Placement requests that ask for the third vote use `PLACEMENT_REFINE_V13`. [Named-region protocol](../docs/note/R3-auto-add.md#named-empty-placement-regions)

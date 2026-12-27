@@ -51,6 +51,7 @@ from image_correction.requirement_ledger import (
     RequirementPlannerPayload,
     check_anchor_role_wire,
     check_negation_wire,
+    normalize_negation_inventory_reply,
     untyped_planner_segments,
 )
 from image_correction.requirement_planner import (
@@ -81,8 +82,11 @@ MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v5"
 # Artifact-bound: the template id and its digest are recorded in evidence.
 MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v26"
 MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v27"
-MERGED_VLM_TEMPLATE_ID_V3: Final = "merged_vlm_v28"
+MERGED_VLM_TEMPLATE_ID_V3: Final = "merged_vlm_v30"
 _SELECTOR_TEMPLATE_DIGESTS: Final = {
+    "merged_vlm_v29": "2b0a1d8370531414f913bf4749c1cefc5a6b714cd09d129232d1520b12d34a05",
+    # Inventory schema before the hosted grammar reduction.
+    "merged_vlm_v28": "6bcece8ac41a25844128b5db037b6de7e3103684c88b469407ac776a223ac3a6",
     # n7fix8 replaced the relation-negative clause of the planner structure text, so v24 and v25
     # keep the digests their stored evidence was written under.
     "merged_vlm_v24": "4ae57165aa77668dd16d6ad6521943953bec7300419d39c542d328de37417dbb",
@@ -965,12 +969,13 @@ def _validate_plan(
     try:
         # The planner model refuses a lone surrogate in any plan string (pydantic str type);
         # test_a_lone_surrogate_anywhere_in_the_plan_is_refused pins it.
+        raw = {
+            "contract_version": "4" if historical else PLANNER_PAYLOAD_CONTRACT_VERSION,
+            "stage": "requirement_planning",
+            **plan,
+        }
         parsed = RequirementPlannerPayload.model_validate(
-            {
-                "contract_version": "4" if historical else PLANNER_PAYLOAD_CONTRACT_VERSION,
-                "stage": "requirement_planning",
-                **plan,
-            }
+            normalize_negation_inventory_reply(raw, require_flat=True) if inventories else raw
         )
         check_negation_wire(parsed, inventories=inventories)
         check_anchor_role_wire(parsed, anchor_roles=False)

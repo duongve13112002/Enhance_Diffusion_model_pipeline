@@ -15,6 +15,7 @@ from image_correction.qwen_client import (
 )
 from image_correction.requirement_ledger import (
     CONTEXTUAL_PLANNER_PAYLOAD_VERSION,
+    NEGATION_INVENTORY_FIELDS,
     NEGATIVE_TARGET_ERRORS,
     TYPED_NEGATIVE_PAYLOAD_VERSIONS,
     PlannerCaptureLabel,
@@ -24,6 +25,7 @@ from image_correction.requirement_ledger import (
     PlannerSourceSelector,
     RequirementPlannerPayload,
     contextual_role_conflict_facts,
+    normalize_negation_inventory_reply,
     planner_binding_failures,
     selector_carrier_conflicts,
     selector_carrier_roles,
@@ -464,7 +466,7 @@ def planner_role_problems(
 
 
 def planner_field_problems(
-    error: ValidationError, *, limit: int = MAX_REFUSAL_PROBLEMS
+    error: ValidationError, *, limit: int = MAX_REFUSAL_PROBLEMS, inventories: bool = False
 ) -> tuple[str, ...]:
     """``requirements[3].image_index_quote: is shorter than the minimum length`` per refusal.
 
@@ -487,11 +489,31 @@ def planner_field_problems(
         if error_type == "extra_forbidden":
             # The last part of this location is the offending key itself: point at its object.
             location = location[:-1]
+        if (
+            inventories
+            and location[:1] == ("requirements",)
+            and location[2:3] == ("negation_evidence",)
+        ):
+            wire_name = next(
+                (
+                    field
+                    for field in NEGATION_INVENTORY_FIELDS
+                    if location[3:4] == (field.removeprefix("negation_"),)
+                ),
+                None,
+            )
+            if wire_name is not None:
+                location = (*location[:2], wire_name, *location[4:])
         for part in location:
             if isinstance(part, int):
                 path += f"[{part}]"
             else:
-                name = part if isinstance(part, str) and part in _LOCATION_FIELDS else "unknown"
+                name = (
+                    part
+                    if part in _LOCATION_FIELDS
+                    or (inventories and part in NEGATION_INVENTORY_FIELDS)
+                    else "unknown"
+                )
                 path += f".{name}" if path else name
         if path == "clarification.question" and error_type == "string_too_short":
             # b1fix C1: an empty question is a clear prompt that still wrote the optional
@@ -506,19 +528,24 @@ def planner_field_problems(
     return tuple(problems)
 
 
-def planner_field_problems_of_text(content: str, max_response_bytes: int) -> tuple[str, ...]:
+def planner_field_problems_of_text(
+    content: str, max_response_bytes: int, *, inventories: bool = False
+) -> tuple[str, ...]:
     """The field problems of a stored refused reply; empty when it parses and validates, or is not
     JSON (the caller then repairs without a problem list)."""
 
     try:
-        parsed = parse_single_json_object(content, max_response_bytes)
+        raw = parse_single_json_object(content, max_response_bytes)
     except (JsonStructureError, QwenClientError):
         return ()
+    parsed: object = raw
     try:
+        if inventories:
+            parsed = normalize_negation_inventory_reply(raw, require_flat=True)
         RequirementPlannerPayload.model_validate(parsed)
     except ValidationError as error:
-        problems = planner_field_problems(error)
-        if any(
+        problems = planner_field_problems(error, inventories=inventories)
+        if isinstance(parsed, dict) and any(
             str(item.get("type")).startswith("planner_binding_")
             or item.get("type") in NEGATIVE_TARGET_ERRORS
             for item in error.errors(include_url=False, include_context=False, include_input=False)

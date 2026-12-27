@@ -131,6 +131,7 @@ from image_correction.requirement_ledger import (
     flagged_negative_spans,
     ledger_from_planner_payload,
     negative_scope_baseline,
+    normalize_negation_inventory_reply,
     operation_issue_from_attempts,
     operation_retag_baseline,
     planner_order_candidates,
@@ -401,6 +402,9 @@ class RequirementPlanningInvocation(PlannerModel):
         return self
 
 
+_NEGATION_PROMPT_SUFFIX: Final = "_GEN_NEGATIONS_V03"
+
+
 @dataclass(frozen=True, slots=True)
 class RenderedPlannerPrompt:
     stage: str
@@ -418,7 +422,7 @@ class RenderedPlannerPrompt:
 
     @property
     def inventories(self) -> bool:
-        return self.prompt_revision.endswith("_GEN_NEGATIONS_V01")
+        return self.prompt_revision.endswith(_NEGATION_PROMPT_SUFFIX)
 
 
 def supports_fresh_attempts(provider: object) -> bool:
@@ -1474,8 +1478,15 @@ class RequirementPlannerService:
         # Decision 580: the repair of a reply the payload model refused names each refused field and
         # the bound it broke (fixed wording, no value, no limit); every other repair prompt is
         # unchanged.
+        inventories = (
+            self._predicate_generation
+            and invocation.source_image is None
+            and not invocation.edit_instruction
+        )
         refused_fields = (
-            planner_field_problems_of_text(previous_content, self._max_response_bytes)
+            planner_field_problems_of_text(
+                previous_content, self._max_response_bytes, inventories=inventories
+            )
             if attempt is PlannerAttemptKind.REPAIR
             and previous_content is not None
             and _refused_field_attempt(attempts)
@@ -1503,11 +1514,7 @@ class RequirementPlannerService:
             count_noun=self._language_fields_mode == "required",
             relation=self._language_fields_mode == "required",
             scoped_generation=self._scoped_generation and not invocation.edit_instruction,
-            predicate_generation=(
-                self._predicate_generation
-                and invocation.source_image is None
-                and not invocation.edit_instruction
-            ),
+            predicate_generation=inventories,
             operation_retag_allowed=retag is not None,
             wire_revision=self._wire_revision,
         )
@@ -2589,11 +2596,12 @@ def _decode_reply_for_repair_baseline(
         raw = parse_single_json_object(content, max_response_bytes)
     except (JsonStructureError, QwenClientError):
         return None
+    normalized = normalize_negation_inventory_reply(raw)
     try:
-        return RequirementPlannerPayload.model_validate(raw)
+        return RequirementPlannerPayload.model_validate(normalized)
     except ValidationError:
         if wire_revision == "v16":
-            return decode_contextual_repair_baseline(raw)
+            return decode_contextual_repair_baseline(normalized)
         return None
 
 
@@ -2693,7 +2701,7 @@ def _reply_negative_scopes(
             return UNSAFE_NEGATIVE_SCOPE
         except QwenClientError:
             return UNREADABLE_REPAIR_SCOPE if wire_revision == "v16" else UNSAFE_NEGATIVE_SCOPE
-        plan = raw.get("plan") if merged else raw
+        plan = normalize_negation_inventory_reply(raw.get("plan") if merged else raw)
         if wire_revision == "v16":
             decoded_plan = decode_contextual_repair_baseline(plan)
         elif not merged:
@@ -2779,14 +2787,15 @@ def _reply_text_carriers(
         raw = parse_single_json_object(content, max_response_bytes)
     except (JsonStructureError, QwenClientError):
         return None
+    normalized = normalize_negation_inventory_reply(raw)
     try:
-        payload = RequirementPlannerPayload.model_validate(raw)
+        payload = RequirementPlannerPayload.model_validate(normalized)
     except ValidationError:
         if wire_revision == "v16":
-            baseline_payload = decode_contextual_repair_baseline(raw)
+            baseline_payload = decode_contextual_repair_baseline(normalized)
             if baseline_payload is not None:
                 return text_baseline(original, baseline_payload)
-        return unreadable_text_baseline(raw)
+        return unreadable_text_baseline(normalized)
     return text_baseline(original, payload)
 
 
@@ -3219,14 +3228,16 @@ OPERATION_RETAG_REPAIR_TEXT: Final = (
 # application validates exact NFC quotes and structured output, never prose numerals.
 _SINGLE_NEGATION_TEXT = "For negative and mixed copy the negating text exactly into negation_quote."
 _NEGATION_INVENTORY_TEXT = (
-    "For every requirement give negation_evidence. Count every separate negation governing "
+    "For every requirement give negation_complete, negation_count and negation_quotes. "
+    "Count every separate negation governing "
     "this requirement in the entire original prompt, including instructions outside the "
-    "excerpt and cues inside it. Give the total in count. In quotes copy each cue verbatim "
-    "once in source order, one distinct minimal quote per occurrence. Include both outer "
-    "and inner cues even when they reverse each other. Include state cues. Do not merge cues, "
-    "translate, invent offsets or drop repeated cues. Set complete true only if the list "
-    "covers the entire scope and every quote binds uniquely. Use count 0 and [] for none. "
-    "If unsure set complete false and polarity unknown."
+    "excerpt and cues inside it. Give the total in negation_count. In negation_quotes copy "
+    "each cue verbatim once in source order, one distinct minimal quote per occurrence. "
+    "Include both outer and inner cues even when they reverse each other. Include state cues. "
+    "Do not merge cues, "
+    "translate, invent offsets or drop repeated cues. Set negation_complete true only if the list "
+    "covers the entire scope and every quote binds uniquely. Use negation_count 0 and "
+    "negation_quotes [] for none. If unsure set negation_complete false and polarity unknown."
 )
 _PLANNER_FIELDS_TEXT = (
     " Every requirement states polarity: affirmative when the prompt asks for the thing to be "
@@ -3710,7 +3721,7 @@ def render_requirement_planner_prompt_for_envelopes(
         require_negation_inventories(schema)
         system_text = system_text.replace(_SINGLE_NEGATION_TEXT, _NEGATION_INVENTORY_TEXT)
         schema_revision += NEGATION_WIRE_SUFFIX
-        prompt_revision += "_GEN_NEGATIONS_V01"
+        prompt_revision += _NEGATION_PROMPT_SUFFIX
     payload: dict[str, Any] = {
         "stage": "requirement_planning",
         "attempt": attempt.value,
