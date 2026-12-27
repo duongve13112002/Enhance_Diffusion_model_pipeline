@@ -1640,12 +1640,127 @@ def mailbox_targets(row: Mapping[str, Any]) -> list[Path]:
     return targets
 
 
+def transcript_target(row: Mapping[str, Any]) -> Path | None:
+    """Bind to the same Claude session as usage(). Never search for a matching filename."""
+    if row.get("backend") != "claude" or not row.get("session"):
+        return None
+    session = row["session"]
+    try:
+        canonical = str(uuid.UUID(session)) if isinstance(session, str) else None
+    except ValueError:
+        canonical = None
+    if not canonical or session != canonical:
+        refuse("invalid Claude session ID")
+    raw = row.get("cwd")
+    if not isinstance(raw, str) or "\0" in raw:
+        refuse("invalid transcript cwd")
+    cwd = Path(raw)
+    if str(cwd) != raw:
+        refuse("non-canonical transcript cwd")
+    if not cwd.is_relative_to(ROOT) or ".." in cwd.parts or row.get("launch_cwd", raw) != raw:
+        refuse("transcript cwd is outside this project or differs from the launch directory")
+    # Check the configured spelling before resolve() can hide a junction.
+    projects = Path(cw.guard_config()["worker_runtime"]["claude_projects"]).expanduser()
+    if not projects.is_absolute() or ".." in projects.parts:
+        refuse("invalid Claude projects directory")
+    target = projects / cw.project_slug(cwd) / f"{session}.jsonl"
+    if "transcript" in row and row["transcript"] != str(target):
+        refuse("recorded transcript differs from the worker session")
+    return target
+
+
+def require_session_exit(session: str) -> None:
+    """A dead console can leave Claude running. Both launch and resume carry the session UUID."""
+    try:
+        timeout = pm_invariants.load_config()["process_list_timeout_seconds"]
+        commands = pm_invariants.process_command_lines(timeout, strict=True)
+    except (OSError, subprocess.SubprocessError, pm_invariants.ConfigError):
+        commands = None
+    if commands is None:
+        refuse("purge requires an available process list")
+    if any(session in command.casefold() for command in commands):
+        refuse("Claude session is still in use; close it before purging")
+
+
+def purge_session(target: Path) -> None:
+    """Validate the whole session before deletion. Never glob or follow a redirected path."""
+    folder = target.parent
+    session_dir = target.with_suffix("")
+    try:
+        shared_file.check_path(folder)
+        shared_file.check_path(target)
+        shared_file.check_path(session_dir)
+        if target.exists() and (not target.is_file() or target.lstat().st_nlink != 1):
+            refuse("transcript must be a single regular file")
+        if session_dir.exists() and not session_dir.is_dir():
+            refuse("invalid session directory")
+        pending = [session_dir] if session_dir.is_dir() else []
+        entries = []
+        while pending:
+            directory = pending.pop()
+            shared_file.check_path(directory)
+            entries.append(directory)
+            for child in directory.iterdir():
+                shared_file.check_path(child)
+                if child.is_dir():
+                    pending.append(child)
+                elif child.is_file() and child.lstat().st_nlink == 1:
+                    entries.append(child)
+                else:
+                    refuse("invalid session artifact")
+        if target.is_file():
+            entries.append(target)
+        if not entries:
+            print("nothing to purge")
+            return
+        for entry in reversed(entries):
+            shared_file.check_path(entry)
+            if entry.is_dir():
+                entry.rmdir()
+            else:
+                entry.unlink()
+            print(f"deleted {entry}")
+        if folder.name.lower() not in cw.protected_project_slugs():
+            shared_file.check_path(folder)
+            if not any(folder.iterdir()):
+                folder.rmdir()
+                print(f"deleted {folder}")
+    except OSError as exc:
+        refuse(f"transcript purge refused: {exc}")
+
+
+def purge_retired(
+    cfg: Mapping[str, Any], name: str, retired: Mapping[str, Any], target: Path
+) -> None:
+    path = registry_path(cfg)
+    with shared_file.locked(path):
+        rows = read_registry(path)
+        if rows.get(name) != retired or retired["state"] != "retired":
+            refuse("worker changed after retirement")
+        if any(
+            other != name and entry.get("session") == retired["session"]
+            for other, entry in rows.items()
+        ):
+            refuse("session belongs to more than one worker")
+        purge_session(target)
+
+
 def stop(cfg: dict[str, Any], a: argparse.Namespace, *, final: str = "closed") -> int:
     data = read_registry(registry_path(cfg))
     row = data.get(a.name) or refuse(f"worker {a.name} is not registered")
     if not managed(row):
         refuse(f"worker {a.name}: {UNMANAGED}")
-    state = console_state(row) if row.get("state") in LIVE_STATES else cw.GONE
+    purge = final == "retired" and getattr(a, "purge_transcript", False)
+    state = console_state(row) if purge or row.get("state") in LIVE_STATES else cw.GONE
+    if purge and (state != cw.GONE or row.get("state") not in STATES):
+        refuse("purge requires a verified stopped console and a known worker state")
+    transcript = transcript_target(row) if purge else None
+    if transcript is not None:
+        require_session_exit(row["session"])
+    if transcript is not None and any(
+        name != a.name and entry.get("session") == row["session"] for name, entry in data.items()
+    ):
+        refuse("session belongs to more than one worker")
     reason = None
     if state == cw.UNKNOWN:
         if not (final == "retired" and getattr(a, "force_unknown", False)):
@@ -1665,7 +1780,8 @@ def stop(cfg: dict[str, Any], a: argparse.Namespace, *, final: str = "closed") -
         "closed": stamp(),
         "close_reason": reason or ("stop" if killed else "gone"),
     }
-    if update_row(cfg, a.name, change, expect=row) is None:
+    updated = update_row(cfg, a.name, change, expect=row)
+    if updated is None:
         refuse(f"worker {a.name} changed while stopping (a resume?); check status and retry")
     if final == "retired":
         # Nothing of a retired worker admits calls or feeds a later worker of the same name (review F5, F8).
@@ -1675,6 +1791,13 @@ def stop(cfg: dict[str, Any], a: argparse.Namespace, *, final: str = "closed") -
             target.unlink(missing_ok=True)
     how = reason or ("console stopped" if killed else "console already gone")
     print(f"{a.name}: {final} ({how})")
+    if purge:
+        if transcript is None:
+            print("nothing to purge")
+        elif updated != {**row, **change}:
+            refuse("worker session changed while retiring")
+        else:
+            purge_retired(cfg, a.name, updated, transcript)
     return 0
 
 
@@ -1946,6 +2069,11 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         sub.add_parser(verb).add_argument("--name", required=True)
     r = sub.add_parser("retire")
     r.add_argument("--name", required=True)
+    r.add_argument(
+        "--purge-transcript",
+        action="store_true",
+        help="after verified console exit and retirement, purge this Claude session only",
+    )
     r.add_argument(
         "--force-unknown",
         action="store_true",

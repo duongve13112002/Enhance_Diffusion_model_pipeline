@@ -57,6 +57,8 @@ def _git_ceiling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def world(tmp_path: Path) -> Path:
     root = tmp_path / "proj"
     (root / ".tmp" / "pm-state").mkdir(parents=True)
+    registry = pi.load_config()["interactive_registry_file"]
+    (state(root) / registry).write_text("{}", encoding="utf-8")
     return root
 
 
@@ -84,7 +86,7 @@ def go(
 
 
 def busy_worker(root: Path, pid: int | None = os.getpid()) -> None:
-    entry: dict[str, Any] = {"status": "busy", "label": "T"}
+    entry: dict[str, Any] = {"status": "busy", "label": "T", "cwd": str(root)}
     if pid is not None:
         entry["launcher_pid"] = pid
     (state(root) / "cli-workers.json").write_text(
@@ -124,6 +126,169 @@ def forget_check(root: Path) -> None:
 
 
 # -- silence ----------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "contents,reason",
+    [
+        (None, "missing"),
+        ("not json", "unreadable"),
+        ("[]", "invalid registry"),
+        ('{"row": 7}', "invalid row"),
+        ('{"row": {"state": "closed"}}', "cwd"),
+        ('{"row": {"state": "idle", "cwd": "relative"}}', "cwd"),
+        ('{"row": {"state": "running", "cwd": 7}}', "cwd"),
+    ],
+)
+def test_cleanup_unverified_registry(
+    world: Path, tmp_path: Path, contents: str | None, reason: str
+) -> None:
+    cfg = pi.load_config(config(tmp_path, claude_projects=str(tmp_path / "projects")))
+    registry = state(world) / cfg["interactive_registry_file"]
+    tree = world / ".tmp" / "worktrees" / "candidate"
+    tree.mkdir(parents=True)
+    chat = tmp_path / "projects" / pi.load_cli_worker().project_slug(tree)
+    chat.mkdir(parents=True)
+    if contents is None:
+        registry.unlink()
+    else:
+        registry.write_text(contents, encoding="utf-8")
+    assert pi.cleanup_owed(cfg, world, state(world)) == []
+    lines = pi.check(cfg, world, state(world), NOW, procs())
+    warnings = [line for line in lines if "Cleanup could not be checked" in line]
+    assert len(warnings) == 1 and reason in warnings[0] and registry.name in warnings[0]
+    assert all("Cleanup owed" not in line and "candidate" not in line for line in lines)
+
+
+def test_cleanup_exception_preserves_other_reminders(
+    world: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("unexpected listing error")
+
+    monkeypatch.setattr(pi, "cleanup_owed", broken)
+    result(world, "001.result.md")
+    lines = pi.check(pi.load_config(), world, state(world), NOW, procs())
+    assert any("001.result.md" in line for line in lines)
+    assert all("Cleanup owed" not in line for line in lines)
+
+
+def test_strict_process_listing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pi, "NATIVE_WINDOWS", True)
+    monkeypatch.setattr(pi.shutil, "which", lambda name: "powershell")
+    calls = []
+
+    def cim(args: list[str], timeout: int) -> list[str]:
+        calls.append((args, timeout))
+        return ["claude --resume test-id"]
+
+    monkeypatch.setattr(pi, "_run_lines", cim)
+    assert pi.process_command_lines(17, strict=True) == ["claude --resume test-id"]
+    assert "Win32_Process" in calls[0][0][-1] and calls[0][1] == 17
+    monkeypatch.setattr(pi, "_run_lines", lambda args, timeout: [])
+    assert pi.process_command_lines(17, strict=True) is None
+    monkeypatch.setattr(pi.shutil, "which", lambda name: None)
+    assert pi.process_command_lines(17, strict=True) is None
+
+    monkeypatch.setattr(pi, "NATIVE_WINDOWS", False)
+    proc = tmp_path / "proc"
+    (proc / "self").mkdir(parents=True)
+    (proc / "123").mkdir()
+    cmdline = proc / "123" / "cmdline"
+    cmdline.write_bytes(b"claude\0--session-id\0test-id")
+    monkeypatch.setattr(pi, "Path", lambda value: proc if value == "/proc" else Path(value))
+    assert pi.process_command_lines(17, strict=True) == ["claude --session-id test-id"]
+    cmdline.unlink()
+    cmdline.mkdir()
+    assert pi.process_command_lines(17, strict=True) is None
+
+
+def test_cleanup_owed(world: Path, tmp_path: Path) -> None:
+    projects = tmp_path / "projects"
+    trees = world / ".tmp" / "worktrees"
+    cfg = pi.load_config(config(tmp_path, claude_projects=str(projects)))
+    slug = pi.load_cli_worker().project_slug
+    for name in [*cfg["cleanup_keep_worktrees"], "cli", "warm", "gone"]:
+        (trees / name).mkdir(parents=True)
+        (projects / slug(trees / name)).mkdir(parents=True)
+    (projects / slug(world)).mkdir()
+    (projects / "foreign-project").mkdir()
+    (projects / (slug(world) + "-file")).touch()
+    (state(world) / pi.CLI_REGISTRY).write_text(
+        json.dumps({"a": {"status": "idle", "cwd": str(trees / "cli")}}), encoding="utf-8"
+    )
+    registry = state(world) / cfg["interactive_registry_file"]
+    registry.write_text(
+        json.dumps(
+            {
+                "b": {"state": "closed", "cwd": str(trees / "warm")},
+                "c": {"state": "retired", "cwd": str(trees / "gone")},
+            }
+        ),
+        encoding="utf-8",
+    )
+    line = go(world, cfg=config(tmp_path, claude_projects=str(projects)))
+    assert line.count("[pm-invariants] Cleanup owed (2):") == 1
+    assert "worktree gone" in line and slug(trees / "gone") in line
+    assert "foreign" not in line
+    cfg = pi.load_config(
+        config(
+            tmp_path,
+            claude_projects=str(projects),
+            cleanup_max_names=1,
+            cleanup_keep_worktrees=[*cfg["cleanup_keep_worktrees"], "gone"],
+        )
+    )
+    assert pi.cleanup_owed(cfg, world, state(world)) == []
+    (trees / "extra").mkdir()
+    (projects / slug(trees / "extra")).mkdir()
+    assert pi.cleanup_owed(cfg, world, state(world)) == [
+        "worktree extra",
+        f"chat {slug(trees / 'extra')}",
+    ]
+    lines = pi.check(cfg, world, state(world), NOW, procs())
+    assert next(line for line in lines if "Cleanup owed (2)" in line).count("extra") == 1
+    registry.write_text("broken", encoding="utf-8")
+    assert pi.cleanup_owed(cfg, world, state(world)) == []
+
+
+def test_cleanup_busy_and_descendant(world: Path, tmp_path: Path) -> None:
+    projects = tmp_path / "projects"
+    tree = world / ".tmp" / "worktrees" / "live"
+    tree.mkdir(parents=True)
+    (projects / pi.load_cli_worker().project_slug(tree)).mkdir(parents=True)
+    cfg = pi.load_config(config(tmp_path, claude_projects=str(projects)))
+    registry = state(world) / cfg["interactive_registry_file"]
+    for file, key, value in (
+        (pi.CLI_REGISTRY, "status", "busy"),
+        (cfg["interactive_registry_file"], "state", "running"),
+    ):
+        path = state(world) / file
+        path.write_text(
+            json.dumps({"active": {key: value, "cwd": str(tree / "src")}}), encoding="utf-8"
+        )
+        assert pi.cleanup_owed(cfg, world, state(world)) == []
+        path.unlink()
+        registry.write_text("{}", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("cleanup_max_names", False),
+        ("cleanup_keep_worktrees", ["../outside"]),
+        ("claude_projects", "../outside"),
+    ],
+)
+def test_cleanup_config_required(tmp_path: Path, field: str, value: Any) -> None:
+    path = config(tmp_path, **{field: value})
+    with pytest.raises(pi.ConfigError, match=field):
+        pi.load_config(path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data[field]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(pi.ConfigError, match=field):
+        pi.load_config(path)
 
 
 def test_idle_project_prints_nothing(world: Path) -> None:
@@ -465,10 +630,12 @@ def test_running_ci_watcher_counts_as_work(world: Path) -> None:
 
 
 @pytest.mark.parametrize("registry", ["", "not json", "[1]", '{"a": 1}', "null"])
-def test_damaged_registries_are_ignored(world: Path, registry: str) -> None:
+def test_damaged_registries_only_warn_about_cleanup(world: Path, registry: str) -> None:
     (state(world) / "cli-workers.json").write_text(registry, encoding="utf-8")
     (state(world) / "agents.json").write_text(registry, encoding="utf-8")
-    quiet(world)
+    lines = pi.check(pi.load_config(), world, state(world), NOW, procs())
+    assert len(lines) == 1 and "Cleanup could not be checked" in lines[0]
+    assert pi.CLI_REGISTRY in lines[0]
 
 
 # -- rule (d): continuation note ---------------------------------------------------------------------------------

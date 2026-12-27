@@ -94,10 +94,11 @@ INT_FIELDS = (
     "note_age_minutes",
     "result_lookback_minutes",
     "max_paths_listed",
+    "cleanup_max_names",
     "git_timeout_seconds",
     "process_list_timeout_seconds",
 )
-LIST_FIELDS = ("supervisor_markers", "ci_watcher_markers")
+LIST_FIELDS = ("supervisor_markers", "ci_watcher_markers", "cleanup_keep_worktrees")
 STR_FIELDS = ("supervisor_heartbeat_file", "task_table_file", "interactive_registry_file")
 
 
@@ -123,7 +124,7 @@ def load_config(path: Path = DEFAULT_CONFIG) -> dict[str, Any]:
         raise ConfigError(f"{path.name} is not valid JSON: {exc}") from None
     if not isinstance(data, dict):
         raise ConfigError(f"{path.name} must be an object")
-    expected = {"schema_version", *INT_FIELDS, *LIST_FIELDS, *STR_FIELDS}
+    expected = {"schema_version", *INT_FIELDS, *LIST_FIELDS, *STR_FIELDS, "claude_projects"}
     if sorted(set(data) - expected):
         raise ConfigError(
             f"{path.name} has unknown keys: {', '.join(sorted(set(data) - expected))}"
@@ -143,6 +144,18 @@ def load_config(path: Path = DEFAULT_CONFIG) -> dict[str, Any]:
         cfg[name] = _markers(data[name], name)
     for name in STR_FIELDS:
         cfg[name] = _file_name(data[name], name)
+    for item in cfg["cleanup_keep_worktrees"]:
+        _file_name(item, "cleanup_keep_worktrees")
+    projects = data["claude_projects"]
+    if (
+        not isinstance(projects, str)
+        or not projects.strip()
+        or "\0" in projects
+        or ".." in Path(projects).parts
+        or not (Path(projects).is_absolute() or projects.startswith("~/"))
+    ):
+        raise ConfigError("claude_projects must be an absolute or ~/ directory without '..'")
+    cfg["claude_projects"] = projects
     return cfg
 
 
@@ -277,34 +290,49 @@ def _run_lines(argv: list[str], timeout: int) -> list[str] | None:
     return [ln.strip() for ln in proc.stdout.decode("utf-8", "replace").splitlines() if ln.strip()]
 
 
-def process_command_lines(timeout: int) -> list[str] | None:
+def process_command_lines(timeout: int, *, strict: bool = False) -> list[str] | None:
     """Command line of every running process, or None when the platform gives no list. Windows: CIM through
     PowerShell (`wmic` is gone from current Windows); Linux: /proc; others: `ps`."""
     if NATIVE_WINDOWS:
         shell = shutil.which("powershell") or shutil.which("pwsh")
         if not shell:
             return None
-        return _run_lines(
+        query = "Get-CimInstance Win32_Process"
+        if strict:
+            query += " -ErrorAction Stop"
+        commands = _run_lines(
             [
                 shell,
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }",
+                query + " | ForEach-Object { $_.CommandLine }",
             ],
             timeout,
         )
+        # A real CIM query must at least see the shell doing the enumeration.
+        if strict and not commands:
+            return None
+        return commands
     proc_dir = Path("/proc")
     if (proc_dir / "self").exists():
         lines = []
         for entry in proc_dir.iterdir():
             if not entry.name.isdigit():
                 continue
-            with contextlib.suppress(OSError):
+            try:
                 raw = (entry / "cmdline").read_bytes()
-                if raw:
-                    lines.append(raw.replace(b"\0", b" ").decode("utf-8", "replace").strip())
+            except (FileNotFoundError, ProcessLookupError):
+                continue  # Process exited during enumeration.
+            except OSError:
+                if strict:
+                    return None
+                continue
+            if raw:
+                lines.append(raw.replace(b"\0", b" ").decode("utf-8", "replace").strip())
         return lines
+    if strict:
+        return None  # A truncated ps listing cannot establish that a session is gone.
     return _run_lines(["ps", "-eo", "args="], timeout)
 
 
@@ -342,6 +370,72 @@ def record_read(state: Path, path: str) -> None:
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(path, encoding="utf-8")
     os.utime(marker)  # rewriting the same text may keep the old time on some file systems
+
+
+def cleanup_owed(
+    cfg: dict[str, Any], root: Path, state: Path, reminders: list[str] | None = None
+) -> list[str]:
+    """One shallow listing per location. A corrupt snapshot cannot establish disuse."""
+    trees = root / ".tmp" / "worktrees"
+    keep = {norm(trees / name) for name in cfg["cleanup_keep_worktrees"]}
+    projects = Path(cfg["claude_projects"]).expanduser()
+    slug = load_cli_worker().project_slug
+    protected = {slug(trees / name).casefold() for name in cfg["cleanup_keep_worktrees"]}
+
+    def unavailable(file: str, reason: str) -> list[str]:
+        if reminders is not None:
+            reminders.append(f"[pm-invariants] Cleanup could not be checked: {file} {reason}.")
+        return []
+
+    for file, field in ((CLI_REGISTRY, "status"), (cfg["interactive_registry_file"], "state")):
+        try:
+            data = json.loads((state / file).read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            if field == "state":
+                return unavailable(file, "missing")
+            continue
+        except (OSError, ValueError, RecursionError):
+            return unavailable(file, "unreadable")
+        if not isinstance(data, dict):
+            return unavailable(file, "invalid registry")
+        for row in data.values():
+            if not isinstance(row, dict):
+                return unavailable(file, "invalid row")
+            if row.get(field) == "retired":
+                continue
+            cwd = row.get("cwd")
+            if not isinstance(cwd, str) or "\0" in cwd or not Path(cwd).is_absolute():
+                return unavailable(file, "worker has no usable cwd")
+            path = Path(norm(cwd))
+            protected.add(slug(Path(cwd)).casefold())
+            if path.is_relative_to(trees):
+                parts = path.relative_to(trees).parts
+                if parts:
+                    tree = trees / parts[0]
+                    keep.add(norm(tree))
+                    protected.add(slug(tree).casefold())
+
+    def folders(parent: Path, prefix: str = "") -> list[str]:
+        try:
+            if parent.is_symlink() or parent.is_junction():
+                return []
+            return sorted(
+                p.name
+                for p in parent.iterdir()
+                if p.name.casefold().startswith(prefix)
+                and not p.is_symlink()
+                and not p.is_junction()
+                and p.is_dir()
+            )
+        except OSError:
+            return []
+
+    owed = [f"worktree {name}" for name in folders(trees) if norm(trees / name) not in keep]
+    prefix = slug(root).casefold() + "-"
+    owed.extend(
+        f"chat {name}" for name in folders(projects, prefix) if name.casefold() not in protected
+    )
+    return owed
 
 
 def busy_cli_workers(state: Path) -> list[str]:
@@ -535,6 +629,11 @@ def check(
             + (f" (+{more} older)" if more else "")
             + "."
         )
+    with contextlib.suppress(Exception):  # Independent of the other reminders on unreadable inputs.
+        owed = cleanup_owed(cfg, root, state, lines)
+        if owed:
+            shown = ", ".join(ascii(name)[1:-1] for name in owed[: cfg["cleanup_max_names"]])
+            lines.append(f"[pm-invariants] Cleanup owed ({len(owed)}): {shown}")
     return lines
 
 

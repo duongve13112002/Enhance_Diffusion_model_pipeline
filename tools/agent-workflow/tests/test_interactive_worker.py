@@ -18,6 +18,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import make_link
+from hypothesis import given
+from hypothesis import strategies as st
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -797,6 +800,321 @@ def test_chat_refusals(
 
 
 # --- stop / retire / watch ----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, Any], Path]:
+    root = tmp_path / "repo"
+    cwd = root / ".tmp" / "worktrees" / "worker"
+    cwd.mkdir(parents=True)
+    projects = tmp_path / "projects"
+    row = {
+        "backend": "claude",
+        "state": "running",
+        "session": str(uuid.uuid4()),
+        "console_pid": 123,
+        "console_created": 123.0,
+        "cwd": str(cwd),
+        "launch_cwd": str(cwd),
+    }
+    path = projects / cw.project_slug(cwd) / f"{row['session']}.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("mine", encoding="utf-8")
+    monkeypatch.setattr(iw, "ROOT", root)
+    monkeypatch.setattr(cw, "ROOT", root)
+    monkeypatch.setattr(iw, "registry_path", lambda cfg: tmp_path / "reg.json")
+    monkeypatch.setattr(iw, "mailbox_dir", lambda: tmp_path / "mail")
+    monkeypatch.setattr(iw, "console_state", lambda row: cw.GONE)
+    monkeypatch.setattr(pm_invariants, "process_command_lines", lambda timeout, *, strict: [])
+    monkeypatch.setattr(
+        cw, "guard_config", lambda: {"worker_runtime": {"claude_projects": str(projects)}}
+    )
+    return row, path
+
+
+def purge_row(row: dict[str, Any], **others: Any) -> int:
+    iw.write_registry(iw.registry_path({}), {"one": row, **others})
+    return iw.retire({}, iw.parse_args(["retire", "--name", "one", "--purge-transcript"]))
+
+
+@pytest.mark.parametrize("flag", ["--session-id", "--resume"])
+def test_purge_dead_wrapper_live_session(
+    transcript: tuple[dict[str, Any], Path], monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    row, path = transcript
+    session = row["session"]
+    commands = ["unrelated", f"claude {flag} {session.upper()} -- busy"]
+    monkeypatch.setattr(pm_invariants, "process_command_lines", lambda *args, **kw: commands)
+    mail = iw.mailbox_file(session)
+    mail.parent.mkdir(parents=True, exist_ok=True)
+    mail.write_text("pending", encoding="utf-8")
+    with pytest.raises(iw.Refused, match="still in use"):
+        purge_row(row)
+    assert registry({}) == {"one": row}
+    assert path.read_text(encoding="utf-8") == "mine" and mail.is_file()
+
+
+@pytest.mark.parametrize("failure", ["unavailable", "error"])
+def test_purge_unavailable_process_list(
+    transcript: tuple[dict[str, Any], Path], monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    row, path = transcript
+
+    def unavailable(timeout: int, *, strict: bool) -> None:
+        assert strict
+        if failure == "error":
+            raise PermissionError
+        return None
+
+    monkeypatch.setattr(pm_invariants, "process_command_lines", unavailable)
+    with pytest.raises(iw.Refused, match="process list"):
+        purge_row(row)
+    assert registry({}) == {"one": row} and path.is_file()
+
+
+def test_purge_no_process(
+    transcript: tuple[dict[str, Any], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row, path = transcript
+    calls = []
+    cfg = pm_invariants.load_config()
+    cfg["process_list_timeout_seconds"] += 1
+    monkeypatch.setattr(pm_invariants, "load_config", lambda: cfg)
+
+    def empty(timeout: int, *, strict: bool) -> list[str]:
+        calls.append((timeout, strict))
+        assert registry({}) == {"one": row}
+        return []
+
+    monkeypatch.setattr(pm_invariants, "process_command_lines", empty)
+    assert purge_row(row) == 0
+    assert calls == [(cfg["process_list_timeout_seconds"], True)]
+    assert registry({})["one"]["state"] == "retired"
+    assert not path.exists()
+
+
+def test_purge_wrong_launch_cwd(transcript: tuple[dict[str, Any], Path]) -> None:
+    row, path = transcript
+    row["launch_cwd"] = str(iw.ROOT)
+    with pytest.raises(iw.Refused):
+        purge_row(row)
+    assert registry({}) == {"one": row} and path.is_file()
+
+
+@pytest.mark.parametrize("relative", [True, False])
+def test_purge_projects_spelling(
+    transcript: tuple[dict[str, Any], Path], monkeypatch: pytest.MonkeyPatch, relative: bool
+) -> None:
+    row, path = transcript
+    projects = path.parent.parent
+    monkeypatch.chdir(projects.parent)
+    configured = Path(projects.name) if relative else projects / ".." / projects.name
+    monkeypatch.setattr(
+        cw, "guard_config", lambda: {"worker_runtime": {"claude_projects": str(configured)}}
+    )
+    with pytest.raises(iw.Refused, match="projects"):
+        purge_row(row)
+    assert registry({}) == {"one": row} and path.is_file()
+
+
+def test_purge_unknown_state(transcript: tuple[dict[str, Any], Path]) -> None:
+    row, path = transcript
+    row["state"] = "unrecognized"
+    with pytest.raises(iw.Refused):
+        purge_row(row)
+    assert registry({}) == {"one": row} and path.is_file()
+
+
+def test_purge_force_unknown(
+    transcript: tuple[dict[str, Any], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row, path = transcript
+    monkeypatch.setattr(iw, "console_state", lambda row: cw.UNKNOWN)
+    monkeypatch.setattr(iw, "unknown_verdict", lambda row: None)
+    iw.write_registry(iw.registry_path({}), {"one": row})
+    args = iw.parse_args(["retire", "--name", "one", "--force-unknown", "--purge-transcript"])
+    with pytest.raises(iw.Refused, match="purge requires"):
+        iw.retire({}, args)
+    assert registry({}) == {"one": row} and path.is_file()
+
+
+def test_purge_nested_hard_link(transcript: tuple[dict[str, Any], Path], tmp_path: Path) -> None:
+    row, path = transcript
+    evidence = tmp_path / "evidence"
+    evidence.touch()
+    child = path.with_suffix("") / "subagents" / "agent.jsonl"
+    child.parent.mkdir(parents=True)
+    child.hardlink_to(evidence)
+    with pytest.raises(iw.Refused):
+        purge_row(row)
+    assert path.is_file() and child.is_file() and evidence.is_file()
+
+
+def test_purge_exact_session(
+    transcript: tuple[dict[str, Any], Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    row, path = transcript
+    other = path.with_name(f"{uuid.uuid4()}.jsonl")
+    other.touch()
+    sibling = path.with_suffix("")
+    sibling.mkdir()
+    (sibling / "tool").touch()
+    assert purge_row(row, second=dict(row, session=other.stem)) == 0
+    assert registry({})["one"]["state"] == "retired"
+    assert not path.exists() and not sibling.exists() and other.is_file()
+    assert str(path) in capsys.readouterr().out
+    assert purge_row(dict(row, session=other.stem)) == 0
+    assert not other.parent.exists()
+
+
+@pytest.mark.parametrize("backend", ["codex", "claude"])
+def test_purge_missing(
+    transcript: tuple[dict[str, Any], Path], backend: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    row, path = transcript
+    if backend == "claude":
+        path.unlink()
+    assert purge_row(dict(row, backend=backend)) == 0
+    assert registry({})["one"]["state"] == "retired"
+    assert "nothing to purge" in capsys.readouterr().out
+    assert path.exists() == (backend == "codex")
+    assert path.parent.exists()
+
+
+@pytest.mark.parametrize("identity", [cw.ALIVE, cw.UNKNOWN])
+def test_purge_busy(
+    transcript: tuple[dict[str, Any], Path], monkeypatch: pytest.MonkeyPatch, identity: str
+) -> None:
+    row, path = transcript
+    monkeypatch.setattr(iw, "console_state", lambda row: identity)
+    monkeypatch.setattr(iw, "kill_console", lambda row: pytest.fail("live worker"))
+    with pytest.raises(iw.Refused):
+        purge_row(row)
+    assert path.exists() and registry({})["one"]["state"] == "running"
+
+
+def test_purge_failed_retire(
+    transcript: tuple[dict[str, Any], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row, path = transcript
+    monkeypatch.setattr(iw, "update_row", lambda *args, **kw: None)
+    with pytest.raises(iw.Refused):
+        purge_row(row)
+    assert path.exists()
+
+
+@pytest.mark.parametrize("attack", ["outside", "foreign", "traversal", "cwd", "session", "other"])
+def test_purge_refuses_wrong_target(
+    transcript: tuple[dict[str, Any], Path], tmp_path: Path, attack: str
+) -> None:
+    row, path = transcript
+    foreign = path.parent.parent / "other-project" / path.name
+    foreign.parent.mkdir()
+    foreign.touch()
+    outside = tmp_path / path.name
+    outside.touch()
+    if attack == "cwd":
+        row["cwd"] = row["launch_cwd"] = str(tmp_path / "other-project")
+    elif attack == "session":
+        row["session"] = "../" + path.stem
+    elif attack == "other":
+        row["transcript"] = str(path.with_name(f"{uuid.uuid4()}.jsonl"))
+    else:
+        row["transcript"] = str(
+            {
+                "outside": outside,
+                "foreign": foreign,
+                "traversal": foreign.parent / ".." / path.parent.name / path.name,
+            }[attack]
+        )
+    with pytest.raises(iw.Refused):
+        purge_row(row)
+    assert path.is_file() and foreign.is_file() and outside.is_file()
+
+
+@pytest.mark.parametrize("place", ["projects", "folder", "file", "nested"])
+def test_purge_link(transcript: tuple[dict[str, Any], Path], tmp_path: Path, place: str) -> None:
+    row, path = transcript
+    target = tmp_path / "elsewhere"
+    if place == "nested":
+        path.with_suffix("").mkdir()
+        link = path.with_suffix("") / "link"
+        target.mkdir()
+        (target / "evidence").touch()
+    else:
+        link = {"projects": path.parent.parent, "folder": path.parent, "file": path}[place]
+        link.rename(target)
+    if target.is_dir():
+        assert make_link(link, target, record=True)
+    else:
+        try:
+            link.symlink_to(target)
+        except OSError as exc:
+            pytest.skip(str(exc))
+    with pytest.raises(iw.Refused):
+        purge_row(row)
+    assert target.exists() and path.is_file() and (link.is_symlink() or link.is_junction())
+
+
+@given(st.text())
+def test_purge_exact_binding(recorded: str) -> None:
+    row = {"backend": "claude", "session": str(uuid.UUID(int=0)), "cwd": str(iw.ROOT)}
+    with pytest.MonkeyPatch.context() as patch:
+        root = iw.ROOT / "projects"
+        patch.setattr(
+            cw, "guard_config", lambda: {"worker_runtime": {"claude_projects": str(root)}}
+        )
+        expected = root / cw.project_slug(iw.ROOT) / f"{row['session']}.jsonl"
+        if recorded != str(expected):
+            with pytest.raises(iw.Refused):
+                iw.transcript_target(dict(row, transcript=recorded))
+
+
+def test_purge_hard_link(transcript: tuple[dict[str, Any], Path], tmp_path: Path) -> None:
+    row, path = transcript
+    alias = tmp_path / "hard"
+    alias.hardlink_to(path)
+    with pytest.raises(iw.Refused):
+        purge_row(row)
+    assert path.is_file() and alias.is_file()
+
+
+def test_purge_replaced_row(
+    transcript: tuple[dict[str, Any], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row, path = transcript
+    update = iw.update_row
+
+    def replace(*args: Any, **kwargs: Any) -> Any:
+        result = update(*args, **kwargs)
+        iw.write_registry(iw.registry_path({}), {"one": dict(row, session=str(uuid.uuid4()))})
+        return result
+
+    monkeypatch.setattr(iw, "update_row", replace)
+    with pytest.raises(iw.Refused):
+        purge_row(row)
+    assert path.is_file()
+
+
+def test_purge_main_folder(transcript: tuple[dict[str, Any], Path]) -> None:
+    row, path = transcript
+    row["cwd"] = row["launch_cwd"] = str(iw.ROOT)
+    log = path.parent.parent / cw.project_slug(iw.ROOT) / path.name
+    log.parent.mkdir()
+    log.touch()
+    assert purge_row(row) == 0
+    assert not log.exists() and log.parent.is_dir() and path.is_file()
+
+
+def test_purge_shared_session_and_default(
+    transcript: tuple[dict[str, Any], Path],
+) -> None:
+    row, path = transcript
+    with pytest.raises(iw.Refused):
+        purge_row(row, second=row)
+    assert path.exists()
+    assert iw.retire({}, iw.parse_args(["retire", "--name", "one"])) == 0
+    assert path.exists()
 
 
 def test_stop_and_retire(
