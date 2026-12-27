@@ -426,7 +426,9 @@ def test_anchor_evidence_replay_requires_the_original_reply_and_matching_receipt
                     prompt_revision=ANCHOR_ROLE_PLACEMENT_REVISION,
                     response_call_index=3,
                     response_sha256="a" * 64,
-                    response_artifact_relative_path="runs/anchor/vlm/audit_plan-03-aaaaaaaaaaaaaaaa.txt",
+                    response_artifact_relative_path=(
+                        "runs/anchor/vlm/audit_plan-03-aaaaaaaaaaaaaaaa.txt"
+                    ),
                 ),
             ),
         ),
