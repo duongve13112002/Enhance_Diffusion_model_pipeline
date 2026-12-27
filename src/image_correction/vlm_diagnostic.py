@@ -64,8 +64,10 @@ from image_correction.image_headers import read_encoded_image_header
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.language_fields import ledger_count_readings
 from image_correction.observation_audit import (
+    ANCHOR_OBSERVE_REVISION,
     BOUND_CONSTRAINT_OBSERVE_REVISION,
     OBSERVATION_AUDIT_OBSERVE_REVISION,
+    observation_anchor_ids,
     parse_observations,
     render_observation_prompt,
 )
@@ -1701,7 +1703,9 @@ def audit_stage(
         stage_role="audit",
         stage_name=prompt.stage,
         prompt_revision=(
-            BOUND_CONSTRAINT_OBSERVE_REVISION
+            ANCHOR_OBSERVE_REVISION
+            if observation_anchor_ids(ledger)
+            else BOUND_CONSTRAINT_OBSERVE_REVISION
             if ledger.edit_job is not None
             and any(item.negative_target == "predicate" for item in ledger.requirements)
             else OBSERVATION_AUDIT_OBSERVE_REVISION
@@ -1713,7 +1717,12 @@ def audit_stage(
     )
 
     def validate(payload: Mapping[str, Any]) -> object:
-        return parse_observations(ledger, payload, not_applicable_kinds=not_applicable_kinds)
+        return parse_observations(
+            ledger,
+            payload,
+            not_applicable_kinds=not_applicable_kinds,
+            anchor_source_sha256=manifest.sha256,
+        )
 
     return request, validate
 

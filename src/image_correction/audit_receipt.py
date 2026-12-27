@@ -1,7 +1,8 @@
 """The provider-neutral audit receipt and the one verifier every consumer shares (decision 555).
 
-A reference-free local (OpenAI-compatible) audit keeps its ``qwen-audit-execution-v1`` receipt
-byte for byte. Required user comparisons enrich that receipt with ordered image-call evidence.
+A local (OpenAI-compatible) audit uses ``qwen-audit-execution-v1``. User comparisons bind
+ordered image-call evidence. A placement using SOURCE anchor observations also binds the
+original observation and ordered placement replies.
 A Claude or Gemini audit writes ``audit-execution-v2``, which binds EVERY call of the audit (the
 observation call, the edit call, each placement, count-selection or re-plan call), not only the
 last reply. Both are read through ``verify_audit_receipt``: it checks the receipt against the
@@ -239,6 +240,42 @@ class AuditCallRecord(BaseModel):
         return _clean_text(value, "audit call text")
 
 
+class AuditAnchorPlacementCall(BaseModel):
+    """The accepted wire reply of a scheduled placement call."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    prompt_revision: Literal["PLACEMENT_REFINE_V12", "PLACEMENT_REFINE_V13"]
+    # The observation and draft each occupy a call before any placement.
+    response_call_index: StrictInt = Field(ge=3)
+    response_sha256: Sha256Digest
+    response_artifact_relative_path: StrictStr = Field(min_length=1, max_length=2_048)
+
+
+class AuditAnchorObservationCall(BaseModel):
+    """Application binding to the original SOURCE observation call."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    prompt_revision: Literal["OBSERVATION_AUDIT_OBSERVE_V10"]
+    ledger_sha256: Sha256Digest
+    response_sha256: Sha256Digest
+    response_artifact_relative_path: StrictStr = Field(min_length=1, max_length=2_048)
+    placement_calls: tuple[AuditAnchorPlacementCall, ...] = Field(min_length=1)
+
+    @pydantic_model_validator(mode="after")
+    def check_placement_calls(self) -> AuditAnchorObservationCall:
+        paths = [item.response_artifact_relative_path for item in self.placement_calls]
+        indices = [item.response_call_index for item in self.placement_calls]
+        if (
+            self.response_artifact_relative_path in paths
+            or len(set(paths)) != len(paths)
+            or indices != sorted(set(indices))
+        ):
+            raise ValueError("anchor placement calls have ambiguous artifact order")
+        return self
+
+
 class AuditExecutionReceiptV2(BaseModel):
     """A Claude or Gemini audit: every call bound to one completed plan."""
 
@@ -256,6 +293,9 @@ class AuditExecutionReceiptV2(BaseModel):
     # No source ceiling (decisions 315, 889): one record per received reply, repairs included,
     # so the length follows the profile's audit call and repair budgets that the ledger enforces.
     calls: tuple[AuditCallRecord, ...] = Field(min_length=1)
+    anchor_observation: AuditAnchorObservationCall | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("model_id")
     @classmethod
@@ -276,6 +316,35 @@ class AuditExecutionReceiptV2(BaseModel):
             item.image_transfers is None for item in self.calls
         ):
             raise ValueError("audit transfer attribution is incomplete")
+        anchor = self.anchor_observation
+        if anchor is not None:
+            first = self.calls[0]
+            placement = tuple(
+                (index, item)
+                for index, item in enumerate(self.calls, start=1)
+                if item.stage == STAGE_PLACEMENT
+            )
+            if (
+                first.stage != STAGE_OBSERVATIONS
+                or first.prompt_revision.split(":")[:2]
+                != [STAGE_OBSERVATIONS, anchor.prompt_revision]
+                or not first.identity_verified
+                or first.response_sha256 != anchor.response_sha256
+                or first.response_artifact_relative_path != anchor.response_artifact_relative_path
+                or len(placement) != len(anchor.placement_calls)
+                or any(
+                    index != bound.response_call_index
+                    or actual.prompt_revision.split(":")[:2]
+                    != [STAGE_PLACEMENT, bound.prompt_revision]
+                    or actual.response_sha256 != bound.response_sha256
+                    or actual.response_artifact_relative_path
+                    != bound.response_artifact_relative_path
+                    for (index, actual), bound in zip(
+                        placement, anchor.placement_calls, strict=True
+                    )
+                )
+            ):
+                raise ValueError("anchor observation does not bind the first audit call")
         return self
 
 
@@ -306,6 +375,7 @@ class AuditReceiptView:
     protocol: str | None = None
     stages: tuple[str, ...] = ()
     answering_models: tuple[str, ...] = ()
+    anchor_observation: AuditAnchorObservationCall | None = None
 
 
 def audit_receipt_view(receipt: object) -> AuditReceiptView:
@@ -315,6 +385,7 @@ def audit_receipt_view(receipt: object) -> AuditReceiptView:
     from image_correction.audit_service import QwenAuditExecutionReceipt
 
     if type(receipt) is QwenAuditExecutionReceipt:
+        anchor = receipt.anchor_observation
         return AuditReceiptView(
             provider_id=PROVIDER_LOCAL,
             evidence_source="local_live",
@@ -324,13 +395,14 @@ def audit_receipt_view(receipt: object) -> AuditReceiptView:
             plan_sha256=receipt.plan_sha256,
             model_id=receipt.model_id,
             artifacts=(
-                ((receipt.response_artifact_relative_path, receipt.response_sha256),)
+                _local_anchor_artifacts(receipt)
                 if receipt.image_calls is None
                 else tuple(
                     (item.response_artifact_relative_path, item.response_sha256)
                     for item in receipt.image_calls
                 )
             ),
+            anchor_observation=anchor,
         )
     if type(receipt) is AuditExecutionReceiptV2:
         return AuditReceiptView(
@@ -348,8 +420,24 @@ def audit_receipt_view(receipt: object) -> AuditReceiptView:
             protocol=receipt.protocol,
             stages=tuple(item.stage for item in receipt.calls),
             answering_models=tuple(item.answering_model_id for item in receipt.calls),
+            anchor_observation=receipt.anchor_observation,
         )
     raise AuditReceiptError("audit receipt has an unknown type")
+
+
+def _local_anchor_artifacts(
+    receipt: QwenAuditExecutionReceipt,
+) -> tuple[tuple[str, str], ...]:
+    anchor = receipt.anchor_observation
+    if anchor is None:
+        return ((receipt.response_artifact_relative_path, receipt.response_sha256),)
+    return (
+        (anchor.response_artifact_relative_path, anchor.response_sha256),
+        *(
+            (item.response_artifact_relative_path, item.response_sha256)
+            for item in anchor.placement_calls
+        ),
+    )
 
 
 def planner_evidence_source(audit_source: str) -> PlannerEvidenceSource:

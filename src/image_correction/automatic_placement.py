@@ -26,15 +26,20 @@ from image_correction.add_counts import COUNT_VALUE_MAX, CountForm
 from image_correction.audit_plan import (
     AuditPlan,
     AuditPlanValidationContext,
+    ObservationType,
     PlacementPlanData,
     RegionKind,
     RequirementKind,
+    RequirementStatus,
 )
 from image_correction.audit_receipt import (
     AuditExecutionReceiptV2,
     AuditReceiptError,
     audit_receipt_view,
+    bind_audit_receipt,
+    configured_audit_identity,
     parse_audit_receipt,
+    verify_audit_receipt,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.auto_reference_artifacts import StoredReplyError, verify_stored_replies
@@ -45,6 +50,7 @@ from image_correction.config import (
     AutomaticAddSettings,
     PlacementPlanningSettings,
     PlacementSemanticGuardSettings,
+    ResolvedRuntimeSettings,
 )
 from image_correction.contracts import (
     CorrectionRequest,
@@ -67,6 +73,7 @@ from image_correction.language_fields import ledger_count_readings
 from image_correction.observation_audit import (
     MAX_PLAN_KINDS,
     PLACEMENT_COORDINATE_SCALE,
+    AnchorObservation,
     EditProposal,
     ObservationVerdict,
     PlacementCode,
@@ -74,11 +81,14 @@ from image_correction.observation_audit import (
     PlacementLimits,
     PlacementSession,
     assemble_audit_plan,
+    placement_prompt_revision,
     placement_proposal_groups,
+    verify_anchor_observation_evidence,
 )
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.reviewed_placement import PendingPlacementEvidence, canonical_data
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam3_contracts import NormalizedBox
 
 if TYPE_CHECKING:
@@ -477,6 +487,7 @@ def derive_selection(
     guard: PlacementSemanticGuardSettings | None,
     limits: AutomaticAddSettings,
     auto_references: AutoReferenceEvidence | None = None,
+    anchor_replay: VerifiedAnchorReplay | None = None,
 ) -> DerivedSelection:
     """Re-run C2 on the stored evidence, then apply the automatic limits.
 
@@ -538,10 +549,18 @@ def derive_selection(
         limits=placement_limit,
         original_prompt=request.original_prompt,
         count_verdicts=count_verdicts,
+        anchor_observations=() if anchor_replay is None else anchor_replay.observations,
+        source_sha256=request.source_sha256,
     )
     pending = list(payloads)
     while (call := session.next_call()) is not None:
         if not pending:
+            raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+        if anchor_replay is not None and (
+            call.index >= len(anchor_replay.placement_revisions)
+            or anchor_replay.placement_revisions[call.index]
+            != placement_prompt_revision(ledger, call.groups)
+        ):
             raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
         try:
             replies = session.parse(call, pending.pop(0))
@@ -809,6 +828,106 @@ def planning_inputs(
     return ledger, evidence, stopped
 
 
+@dataclass(frozen=True, slots=True)
+class VerifiedAnchorReplay:
+    """In-process observations and call order checked against the original audit artifacts."""
+
+    observations: tuple[AnchorObservation, ...]
+    placement_revisions: tuple[str, ...]
+
+
+def verify_placement_anchor_source(
+    resolved: ResolvedRuntimeSettings,
+    request: CorrectionRequest | CorrectionRequestV06,
+    ledger: RequirementLedger,
+    evidence: PendingPlacementEvidence,
+    stopped_plan_sha256: str,
+    planning_bytes: bytes,
+) -> VerifiedAnchorReplay | None:
+    """Re-establish the SOURCE and placement replies for an original source-only audit."""
+    stored = evidence.anchor_observation_evidence
+    if stored is None:
+        return None
+    raw = _decode_planning_dict(planning_bytes)
+    if (
+        PLACEMENT_ROUTE_KEY in raw
+        or raw.get("auto_references") is not None
+        or request.explicit_reference_ids
+        or (isinstance(request, CorrectionRequestV06) and request.reference_bundle is not None)
+    ):
+        return None
+    from image_correction.qwen_client import QwenClientError, parse_single_json_object
+
+    planner = resolved.settings.requirement_planner
+    if planner is None:
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    try:
+        receipt = parse_audit_receipt(raw.get("placement_receipt"))
+        identity = configured_audit_identity(resolved)
+        paths = resolved.project_paths
+        view = verify_audit_receipt(paths, receipt, request.output_dir, expected=identity)
+        bind_audit_receipt(
+            view,
+            request_id=request.request_id,
+            source_sha256=request.source_sha256,
+            original_prompt_sha256=ledger.original_prompt_sha256,
+            plan_sha256=stopped_plan_sha256,
+        )
+        binding = view.anchor_observation
+        if binding is None or len(binding.placement_calls) != len(evidence.reply_payloads):
+            raise ValueError("anchor replay lacks the original calls")
+        directory = (
+            paths.resolve(request.output_dir, approved_directories={"runs"}, require_exists=True)
+            / "vlm"
+        )
+
+        def read_reply(relative_path: str, expected_sha256: str) -> bytes:
+            path = paths.resolve(relative_path, approved_directories={"runs"}, require_exists=True)
+            if path.parent != directory:
+                raise ValueError("anchor evidence is outside its audit namespace")
+            with path.open("rb") as stream:
+                reply = read_at_most(stream, identity.max_response_bytes + 1)
+            if (
+                len(reply) > identity.max_response_bytes
+                or hashlib.sha256(reply).hexdigest() != expected_sha256
+            ):
+                raise ValueError("anchor evidence bytes changed")
+            return reply
+
+        observations = verify_anchor_observation_evidence(
+            stored,
+            ledger,
+            view,
+            read_reply(binding.response_artifact_relative_path, binding.response_sha256),
+            not_applicable_kinds=planner.audit_not_applicable_kinds,
+            reference_comparison=False,
+            max_response_bytes=identity.max_response_bytes,
+        )
+        if len(evidence.observations) != len(ledger.requirements):
+            raise ValueError("anchor replay observation coverage changed")
+        stored_verdicts = {
+            row.id: verdict
+            for row, verdict in zip(ledger.requirements, evidence.observations, strict=True)
+        }
+        if any(
+            stored_verdicts[item.requirement_id].status is not RequirementStatus.SATISFIED
+            or stored_verdicts[item.requirement_id].observation_type is not ObservationType.VISIBLE
+            for item in observations
+            if item.role == "vacant_region"
+        ):
+            raise ValueError("anchor replay verdict was changed")
+        for call, payload in zip(binding.placement_calls, evidence.reply_payloads, strict=True):
+            reply = read_reply(call.response_artifact_relative_path, call.response_sha256)
+            parsed = parse_single_json_object(reply.decode("utf-8"), identity.max_response_bytes)
+            if canonical_data(parsed) != canonical_data(payload):
+                raise ValueError("anchor placement reply differs from the original response")
+    except (OSError, QwenClientError, TypeError, ValueError) as error:
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
+    return VerifiedAnchorReplay(
+        observations, tuple(item.prompt_revision for item in binding.placement_calls)
+    )
+
+
 def _verify_auto_reference_placement_binding(
     *,
     planning_bytes: bytes,
@@ -1054,6 +1173,7 @@ def verify_stored_record(
     limits: AutomaticAddSettings,
     config_sha256: str,
     policy_sha256: str,
+    resolved: ResolvedRuntimeSettings | None = None,
 ) -> VerifiedAutomaticPlacement:
     """Decode a stored record and prove it equals a fresh derivation from stored evidence.
 
@@ -1085,6 +1205,13 @@ def verify_stored_record(
         guard=guard,
         limits=limits,
         auto_references=auto_references,
+        anchor_replay=(
+            None
+            if resolved is None
+            else verify_placement_anchor_source(
+                resolved, request, ledger, evidence, stopped, planning_evidence
+            )
+        ),
     )
     expected = build_record(
         job_id=job_id,
@@ -1156,6 +1283,7 @@ def accept_automatic_placement(
     service_id: str,
     capability_id: str,
     editor_seed: int | None,
+    resolved: ResolvedRuntimeSettings | None = None,
 ) -> CorrectionReviewBundle:
     """Record the automatic selection of a stopped ADD plan and return its review bundle.
 
@@ -1211,6 +1339,7 @@ def accept_automatic_placement(
         capability_id=capability_id,
         editor_seed=editor_seed,
         record_kind=CorrectionArtifactKind.AUTOMATIC_PLACEMENT,
+        resolved=resolved,
     )
 
 
@@ -1326,6 +1455,7 @@ def _record_selection(
     capability_id: str,
     editor_seed: int | None,
     record_kind: CorrectionArtifactKind,
+    resolved: ResolvedRuntimeSettings | None = None,
 ) -> CorrectionReviewBundle:
     from image_correction.support_assembly import policy_sha256 as policy_digest
 
@@ -1355,6 +1485,13 @@ def _record_selection(
             guard=guard,
             limits=limits,
             auto_references=auto_references,
+            anchor_replay=(
+                None
+                if resolved is None
+                else verify_placement_anchor_source(
+                    resolved, request, ledger, evidence, stopped, planning_bytes
+                )
+            ),
         )
     except AutomaticPlacementError as error:
         raise AutomaticRefusal("G02", error.reason_code, error.detail) from None

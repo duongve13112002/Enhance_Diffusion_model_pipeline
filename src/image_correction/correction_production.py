@@ -996,6 +996,7 @@ def _accept_automatic_placement(
         service_id=service_id,
         capability_id=capability_id,
         editor_seed=correction.review.placement_editor_seed,
+        resolved=resolved,
     )
 
 

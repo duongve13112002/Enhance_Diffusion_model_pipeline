@@ -61,12 +61,14 @@ from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.language_tag import LanguageTag
 from image_correction.observation_audit import (
+    ANCHOR_ROLE_PLACEMENT_REVISION,
     MAX_ADDED_INSTANCES,
     MAX_EXISTING_INSTANCES,
     MAX_PLACEMENT_CALLS,
     MAX_PLAN_KINDS,
     PLACEMENT_COORDINATE_SCALE,
     PLACEMENT_REVISION,
+    AnchorObservationEvidence,
     EditProposal,
     EditScope,
     ObservationVerdict,
@@ -75,6 +77,7 @@ from image_correction.observation_audit import (
     assemble_audit_plan,
     finalize_placements,
     parse_placement_reply,
+    placement_prompt_revision,
     placement_proposal_groups,
     validate_placement,
 )
@@ -194,6 +197,9 @@ class PendingPlacementEvidence(_PlacementData):
     prompt_counts: CountReaderReceipt | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    anchor_observation_evidence: AnchorObservationEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     def count_verdicts(
         self, request: CorrectionRequest | CorrectionRequestV06, ledger: RequirementLedger
@@ -246,6 +252,7 @@ class PendingPlacementEvidence(_PlacementData):
             candidate_plan_payload=deep_thaw(evidence.candidate_plan_payload),
             additional_reply_payloads=tuple(deep_thaw(item) for item in replies[1:]),
             prompt_counts=prompt_counts,
+            anchor_observation_evidence=evidence.anchor_observation_evidence,
         )
 
 
@@ -422,6 +429,12 @@ def revalidate_proposal(proposal: PlacementProposal) -> PlacementPlanData:
     if len(grouped.groups) != 1 or grouped.failures:
         raise ValueError("placement group no longer validates")
     group = grouped.groups[0]
+    revision = placement_prompt_revision(ledger, (group,))
+    if (
+        ANCHOR_ROLE_PLACEMENT_REVISION in (proposal.prompt_revision, revision)
+        and proposal.prompt_revision != revision
+    ):
+        raise ValueError("placement proposal prompt revision changed")
     reply = parse_placement_reply(ledger, group, limits, evidence.reply_payload)
     original_prompt = proposal.parent_request.original_prompt
     count_verdicts = evidence.count_verdicts(proposal.parent_request, ledger)
@@ -710,7 +723,7 @@ def validate_proposal_configuration(
         or not route_chain
         or route_chain[0] != proposal.service_id
         or proposal.implementation_sha256 != placement_implementation_sha256()
-        or proposal.prompt_revision != PLACEMENT_REVISION
+        or proposal.prompt_revision not in {PLACEMENT_REVISION, ANCHOR_ROLE_PLACEMENT_REVISION}
     ):
         raise ValueError("placement configuration or implementation changed")
 
@@ -1003,6 +1016,12 @@ def publish_pending_placement(
             response_bytes,
         )
         response_ids.append(response_record.artifact_id)
+    anchor = outcome.placement_proposal.reply_payload.get("anchor")
+    prompt_revision = (
+        ANCHOR_ROLE_PLACEMENT_REVISION
+        if isinstance(anchor, dict) and "role" in anchor
+        else PLACEMENT_REVISION
+    )
     proposal = PlacementProposal(
         schema_version=PLACEMENT_PROPOSAL_V3,
         proposal_id=proposal_id,
@@ -1031,7 +1050,7 @@ def publish_pending_placement(
         expected_sam_provenance=_configured_sam_provenance(settings.segmentation),
         planner_provider_id=audit_receipt_view(outcome.placement_receipt).provider_id,
         planner_model_id=outcome.placement_receipt.model_id,
-        prompt_revision=PLACEMENT_REVISION,
+        prompt_revision=prompt_revision,
         prompt_sha256=outcome.placement_prompt_sha256,
         response_sha256s=outcome.placement_response_sha256s,
         response_artifact_ids=tuple(response_ids),

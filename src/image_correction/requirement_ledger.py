@@ -1124,6 +1124,8 @@ PolarityName = Literal["affirmative", "negative", "mixed", "unknown"]
 # refuses. The model reads the relation in the prompt's own language; no word of any language
 # maps to a value in source.
 RelationTypeName = Literal["on", "in", "above", "below", "left of", "right of", "next to", "other"]
+RelationAnchorRole = Literal["free_region", "physical", "uncertain"]
+HOST_RELATION_TYPES: Final = frozenset({"on", "in"})
 # Safety-bound: one record never lists more reasons per item than the checker has distinct checks.
 MAX_FIELD_REASONS: Final = 16
 _REASON_CODE: Final = r"^[a-z][a-z0-9_]{0,63}$"
@@ -1179,6 +1181,9 @@ class LanguageRelationRecord(LedgerModel):
     relation: RelationTypeName
     anchor_start: StrictInt = Field(ge=0)
     anchor_end: StrictInt = Field(ge=0)
+    anchor_role: SkipJsonSchema[RelationAnchorRole | None] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class CheckedNegations(LedgerModel):
@@ -2162,6 +2167,9 @@ class PlannerRequirementItem(PlannerSourceContext):
     relation_anchor: StrictInt | None = Field(
         default=None, ge=0, lt=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
     )
+    relation_anchor_role: SkipJsonSchema[RelationAnchorRole | None] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("excerpt")
     @classmethod
@@ -2472,7 +2480,11 @@ def check_negation_wire(payload: RequirementPlannerPayload, *, inventories: bool
 
 
 def decode_planner_reply(
-    raw: object, wire_revision: PlannerWireRevision, *, inventories: bool = False
+    raw: object,
+    wire_revision: PlannerWireRevision,
+    *,
+    inventories: bool = False,
+    anchor_roles: bool = False,
 ) -> RequirementPlannerPayload:
     """Decode an active reply under the revision in the request, including repairs.
 
@@ -2496,6 +2508,7 @@ def decode_planner_reply(
         raise ValidationError.from_exception_data(RequirementPlannerPayload.__name__, absent)
     payload = RequirementPlannerPayload.model_validate(raw)
     check_negation_wire(payload, inventories=inventories)
+    check_anchor_role_wire(payload, anchor_roles=anchor_roles)
     if payload.contract_version != expected:
         raise ValidationError.from_exception_data(
             RequirementPlannerPayload.__name__,
@@ -2510,6 +2523,26 @@ def decode_planner_reply(
             ],
         )
     return payload
+
+
+def check_anchor_role_wire(payload: RequirementPlannerPayload, *, anchor_roles: bool) -> None:
+    """Enforce the role's conditional wire presence after decoding participant indices."""
+    faults: list[InitErrorDetails] = []
+    rows = payload.requirements
+    for index, row in enumerate(rows):
+        present = "relation_anchor_role" in row.model_fields_set
+        eligible = anchor_roles and planner_add_anchor_index(row, rows) is not None
+        if eligible and row.relation_anchor_role is None:
+            code: Literal["missing", "extra_forbidden"] = "missing"
+        elif not eligible and present:
+            code = "extra_forbidden"
+        else:
+            continue
+        faults.append(
+            {"type": code, "loc": ("requirements", index, "relation_anchor_role"), "input": None}
+        )
+    if faults:
+        raise ValidationError.from_exception_data(RequirementPlannerPayload.__name__, faults)
 
 
 def decode_contextual_repair_baseline(raw: object) -> RequirementPlannerPayload | None:
@@ -2923,6 +2956,34 @@ def planner_relation_binding_problem(
         return "relation_on_wrong_kind"
     if not 0 <= item.relation_anchor < count or item.relation_anchor not in dependencies:
         return "relation_anchor_not_participant"
+    return None
+
+
+def planner_add_anchor_index(
+    relation: PlannerRequirementItem, rows: Sequence[PlannerRequirementItem]
+) -> int | None:
+    """Identify an affirmative on/in relation with exactly one explicit ADD subject."""
+    participants = relation.depends_on or ()
+    anchor = relation.relation_anchor
+    if (
+        relation.polarity != "affirmative"
+        or relation.relation_type not in HOST_RELATION_TYPES
+        or planner_relation_binding_problem(relation, participants, len(rows)) is not None
+        or anchor is None
+        or len(participants) != 2
+        or participants[0] == participants[1]
+        or any(not 0 <= index < len(rows) for index in participants)
+    ):
+        return None
+    (subject,) = (index for index in participants if index != anchor)
+    if (
+        rows[anchor].kind is RequirementKind.ENTITY
+        and rows[anchor].polarity == "affirmative"
+        and rows[subject].kind is RequirementKind.ENTITY
+        and rows[subject].polarity == "affirmative"
+        and rows[subject].change_kind is ChangeKind.OBJECT_ADD
+    ):
+        return anchor
     return None
 
 
@@ -3399,6 +3460,7 @@ CONTEXTUAL_DIGEST_SCALARS = frozenset(
         "image_index_quote",
         "plain_noun_phrase",
         "relation_type",
+        "relation_anchor_role",
     }
 )
 CONTEXTUAL_DIGEST_EDGES = frozenset(

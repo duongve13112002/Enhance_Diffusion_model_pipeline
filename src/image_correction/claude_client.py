@@ -42,6 +42,7 @@ from image_correction.claude_capabilities import (
     resolve_claude_storage,
 )
 from image_correction.claude_schema import (
+    compact_claude_planner_schema,
     project_claude_response_schema,
     simplify_claude_v16_planner_schema,
     validate_claude_planner_branches,
@@ -697,6 +698,7 @@ class ClaudeStageRequest:
     # ``claude.max_output_tokens``. Inside ``max_tokens`` of the request hash.
     max_output_tokens: int | None = None
     planner_payload_version: Literal["5", "6"] | None = None
+    planner_anchor_roles: bool = False
 
     @property
     def contextual_planner(self) -> bool:
@@ -1113,6 +1115,8 @@ class ClaudeStageClient:
             try:
                 if request.contextual_planner:
                     simplify_claude_v16_planner_schema(projected)
+                elif request.planner_anchor_roles:
+                    compact_claude_planner_schema(projected)
                 validate_claude_schema_budget(projected)
             except ValueError as error:
                 raise ClaudeSetupError(str(error)) from None
@@ -1591,7 +1595,7 @@ class ClaudeStageClient:
                 if credential in _canonical(payload).decode("utf-8"):
                     raise ValueError("Claude response contains credential material")
                 value = validator(payload)
-                if request.contextual_planner:
+                if request.contextual_planner or request.planner_anchor_roles:
                     validate_claude_planner_branches(request.schema, payload)
             except JsonStructureError:
                 classified = PlannerSchemaClassification("json_structure", ())

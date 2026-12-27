@@ -46,6 +46,7 @@ SETTING_OVERRIDES = (
     ("max_box_area_fraction", 0.4),
     ("max_occlusion_fraction", 0.1),
     ("min_host_contact_fraction", 0.5),
+    ("host_match_min_iou", 0.75),
     ("host_contact_base_fraction", 0.25),
     ("max_adjacency_gap_fraction", 0.1),
     ("max_instance_scale_ratio", 2.0),

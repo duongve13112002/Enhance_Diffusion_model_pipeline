@@ -204,6 +204,11 @@ _RECORD = (
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
+        "observation_audit._AnchorObservationWire",
+        "Strict SOURCE audit reply. The role enum and 0 to 1000 grid are protocol values. "
+        "No field is loaded from a profile.",
+    ),
+    (
         "openai_vlm_settings.StageIdentity",
         "Internal role and mode pair checked against the codec registry at composition and "
         "dispatch. Profile choices are scanned under VlmRoleBackendsSettings and "

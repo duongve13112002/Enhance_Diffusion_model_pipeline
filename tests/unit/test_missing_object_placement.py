@@ -78,6 +78,7 @@ from image_correction.observation_audit import (
     MAX_ADDED_INSTANCES,
     MAX_SCENE_OBJECTS,
     PLACEMENT_REVISION,
+    AnchorObservation,
     EditProposal,
     ObservationVerdict,
     PlacementAnchor,
@@ -86,6 +87,8 @@ from image_correction.observation_audit import (
     PlacementGroup,
     PlacementLimits,
     PlacementOutcome,
+    PlacementPlan,
+    PlacementSession,
     _relation_holds,
     assemble_audit_plan,
     edit_schema,
@@ -9627,3 +9630,315 @@ def test_in_relation_keeps_full_box_contact_when_base_fraction_is_narrowed() -> 
     ):
         with pytest.raises(ValidationError, match="host_relation requires a hosted placement"):
             RegionProposal.model_validate(bad_payload)
+
+
+def _vacant_region_case(
+    planner_role: str = "free_region", *, relation_change_kind: str = "layout"
+) -> tuple[RequirementLedger, PlacementGroup, dict[str, Any], AnchorObservation]:
+    from tests.unit.test_free_region_wire import ANCHOR_BOX, SOURCE, placed_ledger
+
+    ledger = placed_ledger(planner_role, relation_change_kind=relation_change_kind)
+    anchor = next(
+        i for i, item in enumerate(ledger.requirements) if item.text == "empty right area"
+    )
+    added = next(i for i, item in enumerate(ledger.requirements) if item.text == "bowl")
+    row = ledger.requirements[anchor]
+    group = PlacementGroup(
+        0,
+        "bowl",
+        (added,),
+        (anchor,),
+        (),
+        "on",
+        row.text,
+        (anchor,),
+        row.id,
+    )
+    wire = {
+        "object": "bowl",
+        "count_form": "unquantified",
+        "count_value": 1,
+        "count_span": "bowl",
+        "existing_boxes": [],
+        "visible_count": 0,
+        "anchor": {
+            "name": row.text,
+            "relation": "on",
+            "keep_item": "k0",
+            "box": ANCHOR_BOX.copy(),
+            "role": "free_region",
+        },
+        "keep": {"k0": {"item": row.text, "boxes": [ANCHOR_BOX.copy()]}},
+        "scene_objects": [{"name": "table", "box": [0, 110, 1000, 1000]}],
+        "new_boxes": [[600, 520, 900, 700]],
+        "status": "proposed",
+    }
+    witness = AnchorObservation(
+        row.id, "vacant_region", tuple(ANCHOR_BOX), SOURCE.sha256, ledger.sha256
+    )
+    return ledger, group, wire, witness
+
+
+@pytest.mark.parametrize(
+    "dissent", ["planner", "source", "placement", "missing", "source_hash", "scene", None]
+)
+def test_x01_free_region_exemption_requires_all_three_votes(dissent: str | None) -> None:
+    ledger, group, wire, witness = _vacant_region_case(
+        "physical" if dissent == "planner" else "free_region"
+    )
+    if dissent == "source":
+        witness = replace(witness, role="occupied", box=None)
+    if dissent == "placement":
+        wire["anchor"]["role"] = "uncertain"
+    if dissent == "scene":
+        wire["scene_objects"].append({"name": "sign", "box": wire["anchor"]["box"]})
+    limits = replace(LIMITS, max_occlusion_fraction=0.2)
+    reply = parse_placement_reply(ledger, group, limits, wire)
+    decision = validate_placement(
+        ledger,
+        group,
+        reply,
+        limits,
+        original_prompt="Add a bowl on the empty right area.",
+        anchor_observations=() if dissent == "missing" else (witness,),
+        source_sha256="a" * 64 if dissent == "source_hash" else witness.source_sha256,
+    )
+    assert decision.code is (None if dissent is None else PlacementCode.OCCLUSION_EXCEEDED)
+    if dissent is None:
+        assert decision.occludables == reply.scene_boxes
+        assert decision.vacant_region == witness
+
+
+@pytest.mark.parametrize("edge", [0, 1, 2, 3])
+def test_free_region_refuses_a_one_grid_unit_spill(edge: int) -> None:
+    ledger, group, wire, witness = _vacant_region_case()
+    footprint = wire["new_boxes"][0]
+    footprint[edge] = wire["anchor"]["box"][edge]
+    limits = replace(LIMITS, max_occlusion_fraction=0.2)
+    for spill in (False, True):
+        if spill:
+            footprint[edge] += -1 if edge < 2 else 1
+        wire["new_boxes"] = [footprint]
+        result = validate_placement(
+            ledger,
+            group,
+            parse_placement_reply(ledger, group, limits, wire),
+            limits,
+            original_prompt="Add a bowl on the empty right area.",
+            anchor_observations=(witness,),
+            source_sha256=witness.source_sha256,
+        )
+        assert result.code is (PlacementCode.RELATION_UNSATISFIED if spill else None)
+
+
+def test_free_region_witness_iou_follows_the_existing_profile_gate() -> None:
+    ledger, group, wire, witness = _vacant_region_case()
+    witness = replace(witness, box=(580, 450, 940, 880))
+    for gate, expected in ((0.8, None), (0.9, PlacementCode.OCCLUSION_EXCEEDED)):
+        limits = replace(LIMITS, max_occlusion_fraction=0.2, host_match_min_iou=gate)
+        result = validate_placement(
+            ledger,
+            group,
+            parse_placement_reply(ledger, group, limits, wire),
+            limits,
+            original_prompt="Add a bowl on the empty right area.",
+            anchor_observations=(witness,),
+            source_sha256=witness.source_sha256,
+        )
+        assert result.code is expected
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_free_region_chunk_replay_checks_stable_role_and_physical_inventory(drift: bool) -> None:
+    ledger, group, wire, witness = _vacant_region_case()
+    region = (100, 100, 900, 900)
+    witness = replace(witness, box=region)
+    wire["anchor"]["box"] = list(region)
+    wire["keep"]["k0"]["boxes"] = [list(region)]
+    wire["count_value"] = MAX_ADDED_INSTANCES + 1
+    wire["scene_objects"] = [{"name": "vase", "box": [0, 0, 100, 100]}]
+    wire["new_boxes"] = [
+        [x, y, x + 50, y + 50] for x in range(100, 700, 75) for y in range(100, 700, 75)
+    ]
+    assert len(wire["new_boxes"]) == MAX_ADDED_INSTANCES
+    limits = replace(LIMITS, max_occlusion_fraction=0.2, automatic=True)
+    session = PlacementSession(
+        ledger=ledger,
+        plan=PlacementPlan((group,), {}),
+        limits=limits,
+        original_prompt="Add a bowl on the empty right area.",
+        anchor_observations=(witness,),
+        source_sha256=witness.source_sha256,
+    )
+    first = session.next_call()
+    assert first is not None
+    session.record(first, session.parse(first, wire))
+    second = session.next_call()
+    assert second is not None
+    wire["new_boxes"] = [[800, 800, 850, 850]]
+    if drift:
+        wire["scene_objects"][0]["name"] = "globe"
+    session.record(second, session.parse(second, wire))
+    (result,) = session.outcome().decisions
+    assert result.code is (PlacementCode.RELATION_UNSATISFIED if drift else None)
+    if not drift:
+        assert len(result.new_boxes) == MAX_ADDED_INSTANCES + 1
+
+
+def test_source_only_audit_and_automatic_replay_agree_on_x01_geometry(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from image_correction.audit_receipt import ConfiguredAuditIdentity
+    from image_correction.automatic_placement import (
+        derive_selection,
+        verify_placement_anchor_source,
+    )
+    from image_correction.paths import ProjectPaths
+    from image_correction.reviewed_placement import PendingPlacementEvidence
+    from tests.unit.reviewed_placement_fixtures import placement_fixture
+    from tests.unit.test_automatic_add_selection import LIMITS as AUTO_LIMITS
+    from tests.unit.test_free_region_wire import ORIGINAL, observation_reply
+
+    ledger, group, wire, _ = _vacant_region_case(relation_change_kind="object_add")
+    _, observed = observation_reply(ledger)
+    subject = ledger.requirements[group.indices[0]]
+    draft = {}
+    for index, requirement in enumerate(ledger.requirements):
+        if requirement.kind is RequirementKind.RELATION or requirement.id == subject.id:
+            observed[f"r{index}"]["answer"] = "no - missing"
+            draft[f"r{index}"] = {
+                "requirement": requirement.text,
+                "instruction": "Place the bowl in the requested position.",
+                "action": "add_missing_object",
+                "target": "bowl",
+                "target_requirement_id": subject.id,
+            }
+    transport = ScriptedTransport([json.dumps(observed), json.dumps(draft), json.dumps(wire)])
+    request, source = request_and_source(project_tmp, "free-region-x01")
+    request = request.model_copy(
+        update={
+            "original_prompt": ORIGINAL.raw_content,
+            "enhanced_prompt": None,
+            "policy": reviewed(max_extra_vlm_calls=1),
+        }
+    )
+    execution = _service(
+        project_tmp,
+        transport,
+        replace(
+            LIMITS,
+            max_occlusion_fraction=0.2,
+            automatic=True,
+            planning_budget_seconds=120.0,
+        ),
+    ).audit(
+        AuditInvocation(
+            request=request,
+            source_image=source,
+            change_kind_ceiling=UNGATED_CHANGE_KINDS,
+            trusted_requirement_ledger=ledger,
+        )
+    )
+    assert len(transport.calls) == 3
+    assert execution.review_reason_codes == (PlacementCode.NOT_PERMITTED.value,)
+    proposal = execution.placement_proposal
+    receipt = execution.qwen_live_receipt
+    assert proposal is not None and receipt is not None and receipt.anchor_observation is not None
+    evidence = PendingPlacementEvidence.from_execution(proposal)
+    planning_bytes = json.dumps(
+        {
+            "status": "needs_review",
+            "placement_receipt": receipt.model_dump(mode="json"),
+        }
+    ).encode()
+    resolved = SimpleNamespace(
+        settings=SimpleNamespace(
+            requirement_planner=SimpleNamespace(
+                audit_not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS
+            ),
+        ),
+        project_paths=ProjectPaths(project_tmp),
+    )
+    monkeypatch.setattr(
+        "image_correction.automatic_placement.configured_audit_identity",
+        lambda _: ConfiguredAuditIdentity("local", "local_live", receipt.model_id, 65_536),
+    )
+    replay = verify_placement_anchor_source(
+        resolved,
+        request,
+        ledger,
+        evidence,
+        receipt.plan_sha256,
+        planning_bytes,
+    )
+    profile = placement_fixture("A3").proposal.placement_settings.model_copy(
+        update={"max_occlusion_fraction": 0.2}
+    )
+    derived = derive_selection(
+        request=request,
+        ledger=ledger,
+        evidence=evidence,
+        stopped_plan_sha256=receipt.plan_sha256,
+        planning=profile,
+        guard=None,
+        limits=AUTO_LIMITS,
+        anchor_replay=replay,
+    )
+    assert derived.boxes == ((600, 520, 900, 700),)
+
+
+@given(
+    footprints=st.lists(
+        st.tuples(st.integers(2, 5), st.integers(2, 5)), min_size=1, max_size=3, unique=True
+    ),
+    target=st.tuples(st.integers(2, 4), st.integers(2, 4)),
+    cap=st.sampled_from([0.0, 0.125, 0.25, 0.5, 0.75]),
+    represented_by=st.sampled_from(["physical_host", "scene", "identical_scene", "existing"]),
+)
+def test_property_free_region_preserves_physical_union_limit(
+    footprints: list[tuple[int, int]],
+    target: tuple[int, int],
+    cap: float,
+    represented_by: str,
+) -> None:
+    ledger, group, wire, witness = _vacant_region_case(
+        "physical" if represented_by == "physical_host" else "free_region"
+    )
+    scale = 125
+    region_cells = {(x, y) for x in range(2, 6) for y in range(2, 6)}
+    region_box = (250, 250, 750, 750)
+    keep = wire["keep"]["k0"]
+    wire["anchor"]["box"] = list(region_box)
+    keep["boxes"] = [list(region_box)]
+    witness = replace(witness, box=region_box)
+    wire["new_boxes"] = [
+        [x * scale, y * scale, (x + 1) * scale, (y + 1) * scale] for x, y in footprints
+    ]
+    wire["count_value"] = len(footprints)
+    x, y = target
+    physical_box = [x * scale, y * scale, (x + 2) * scale, (y + 2) * scale]
+    physical_cells = {(dx, dy) for dx in range(x, x + 2) for dy in range(y, y + 2)}
+    wire["scene_objects"] = []
+    if represented_by in ("physical_host", "identical_scene"):
+        physical_box = list(region_box)
+        physical_cells = region_cells
+    if represented_by in ("scene", "identical_scene"):
+        wire["scene_objects"] = [{"name": "physical object", "box": physical_box}]
+    if represented_by == "existing":
+        wire["existing_boxes"] = [physical_box]
+        wire["visible_count"] = 1
+    limits = replace(LIMITS, max_occlusion_fraction=cap, max_instance_scale_ratio=4.0)
+    result = validate_placement(
+        ledger,
+        group,
+        parse_placement_reply(ledger, group, limits, wire),
+        limits,
+        original_prompt="Add a bowl on the empty right area.",
+        anchor_observations=(witness,),
+        source_sha256=witness.source_sha256,
+    )
+    above_cap = len(physical_cells.intersection(footprints)) > cap * len(physical_cells)
+    assert result.code is (PlacementCode.OCCLUSION_EXCEEDED if above_cap else None)

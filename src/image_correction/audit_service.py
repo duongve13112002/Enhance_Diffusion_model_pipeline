@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path, PurePosixPath
 from threading import Lock
@@ -48,12 +48,15 @@ from image_correction.audit_receipt import (
     STAGE_FULL_AUDIT,
     STAGE_OBSERVATIONS,
     STAGE_PLACEMENT,
+    AuditAnchorObservationCall,
+    AuditAnchorPlacementCall,
     AuditCallRecord,
     AuditExecutionReceiptV2,
     AuditImageCall,
     AuditImageTransfer,
     AuditReceiptError,
     audit_artifact_name,
+    audit_receipt_view,
     bind_image_transfers,
     stage_sequence_valid,
 )
@@ -89,6 +92,7 @@ from image_correction.immutables import deep_freeze
 from image_correction.named_edit_verification import bind_edit_audit_slot, current_edit_audit_slot
 from image_correction.observation_audit import (
     REFERENCE_AMBIGUOUS_REASON,
+    AnchorObservation,
     AttestedRemovalRoute,
     AttestedViolation,
     AuditComparisonReference,
@@ -109,14 +113,18 @@ from image_correction.observation_audit import (
     assemble_audit_plan,
     attested_removal_ids,
     attested_removal_scopes,
+    capture_anchor_observation_evidence,
     check_attested_violations,
+    observation_anchor_ids,
     parse_edit_proposals,
     parse_observations,
     placement_groups,
+    placement_prompt_revision,
     placement_proposal_groups,
     render_edit_prompt,
     render_observation_prompt,
     render_placement_call,
+    verify_anchor_observation_evidence,
     violated_indices,
 )
 from image_correction.orchestration import (
@@ -198,6 +206,9 @@ class QwenAuditExecutionReceipt(BaseModel):
     image_calls: tuple[AuditImageCall, ...] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    anchor_observation: AuditAnchorObservationCall | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("model_id")
     @classmethod
@@ -225,6 +236,33 @@ class QwenAuditExecutionReceipt(BaseModel):
             )
         ):
             raise ValueError("local audit image-call attribution does not bind the reply")
+        anchor = self.anchor_observation
+        if anchor is not None and (
+            anchor.response_artifact_relative_path == self.response_artifact_relative_path
+            or PurePosixPath(anchor.response_artifact_relative_path).name
+            != audit_artifact_name("audit_plan", 1, anchor.response_sha256)
+            or anchor.placement_calls[-1].response_sha256 != self.response_sha256
+            or anchor.placement_calls[-1].response_artifact_relative_path
+            != self.response_artifact_relative_path
+            or any(
+                PurePosixPath(item.response_artifact_relative_path).name
+                not in {
+                    audit_artifact_name(stage, item.response_call_index, item.response_sha256)
+                    for stage in ("audit_plan", "schema_repair")
+                }
+                for item in anchor.placement_calls
+            )
+            or (
+                calls is not None
+                and (
+                    calls[0].stage != STAGE_OBSERVATIONS
+                    or calls[0].response_sha256 != anchor.response_sha256
+                    or calls[0].response_artifact_relative_path
+                    != anchor.response_artifact_relative_path
+                )
+            )
+        ):
+            raise ValueError("anchor observation does not bind the first audit call")
         return self
 
 
@@ -899,6 +937,7 @@ class QwenAuditService:
                                 payload,
                                 not_applicable_kinds=kinds,
                                 reference_comparison=bool(invocation.comparison_references),
+                                anchor_source_sha256=source.sha256,
                             ),
                             expected_schema=schema,
                         )
@@ -972,6 +1011,19 @@ class QwenAuditService:
                                     planned.value, violated, placement=True
                                 ),
                                 placement_slot_base=2,
+                                anchor_observations=(
+                                    tuple(
+                                        item.anchor_observation
+                                        for item in verdicts
+                                        if item.anchor_observation is not None
+                                        and item.source_target is None
+                                    )
+                                    if len(observed.raw_responses) == 1
+                                    and not invocation.comparison_references
+                                    and self._placement is not None
+                                    and self._placement.automatic
+                                    else ()
+                                ),
                             )
                     else:
                         placements = None
@@ -1037,6 +1089,13 @@ class QwenAuditService:
                 )
             ),
             placement_proposal=placement_proposal,
+            anchor_observation_reply=(
+                observed.raw_responses[0]
+                if placement_proposal is not None
+                and len(observed.raw_responses) == 1
+                and observation_anchor_ids(ledger)
+                else None
+            ),
             observation=verdicts,
             proposals=proposals,
             count_review=count_review,
@@ -1406,6 +1465,7 @@ class QwenAuditService:
         count_verdicts: tuple[PromptCountVerdict, ...] = (),
         read_placement_counts: Callable[[], tuple[PromptCountVerdict, ...]] | None = None,
         placement_slot_base: int | None = None,
+        anchor_observations: tuple[AnchorObservation, ...] = (),
     ) -> tuple[PlacementOutcome, RenderedVlmPrompt, PlacementProposalEvidence | None]:
         """Spend the placement calls of the plan, each with at most the configured repair.
 
@@ -1446,8 +1506,11 @@ class QwenAuditService:
             limits=limits,
             original_prompt=request.original_prompt,
             count_verdicts=count_verdicts,
+            anchor_observations=anchor_observations,
+            source_sha256=request.source_sha256,
         )
         reply_payloads: list[Mapping[str, Any]] = []
+        placement_calls: list[tuple[int, str]] = []
         # Repairs share the request's extra-call budget across every placement call.
         remaining_extra_calls = extra_call_budget
         budget = limits.planning_budget_seconds if budget_seconds is None else budget_seconds
@@ -1536,6 +1599,9 @@ class QwenAuditService:
             session.record(call, placed.value)
             assert captured_payload is not None
             reply_payloads.append(captured_payload)
+            placement_calls.append(
+                (len(responses) - 1, placement_prompt_revision(ledger, call.groups))
+            )
         outcome = session.outcome()
         evidence = None
         # Safety-bound admission: no partially resolved audit becomes a reviewable exact
@@ -1572,6 +1638,7 @@ class QwenAuditService:
                     proposals=proposals,
                     placement_reply_payloads=tuple(reply_payloads),
                     candidate_plan_payload=candidate,
+                    placement_calls=tuple(placement_calls),
                 )
         # The ordinary AuditPlan always stops at REVIEW under review_required. Retain
         # validation failures when there is no candidate, so refusal reasons stay useful.
@@ -1622,6 +1689,7 @@ class QwenAuditService:
         observation: tuple[ObservationVerdict, ...] | None = None,
         proposals: Mapping[int, EditProposal] | None = None,
         count_review: StagedCountReview | None = None,
+        anchor_observation_reply: OwnedRawResponse | None = None,
     ) -> AuditExecution:
         artifacts = self._persist_raw_responses_redacted(
             invocation.request,
@@ -1633,6 +1701,54 @@ class QwenAuditService:
             raise AuditExecutionError("qwen-audit-response-artifact-missing")
         final_response = raw_responses[-1]
         final_artifact = artifacts[-1]
+        anchor_evidence = None
+        anchor_call = None
+        ledger = invocation.trusted_requirement_ledger
+        if (
+            anchor_observation_reply is not None
+            and placement_proposal is not None
+            and ledger is not None
+        ):
+            observation_artifact = artifacts[0]
+            if (
+                anchor_observation_reply is not raw_responses[0]
+                or anchor_observation_reply.owner_run_id != invocation.request.request_id
+                or observation_artifact.owner_job_id != invocation.request.request_id
+                or observation_artifact.run_directory != invocation.request.output_dir
+                or observation_artifact.sha256 != anchor_observation_reply.sha256
+            ):
+                raise AuditExecutionError("anchor-observation-artifact-mismatch", artifacts)
+            anchor_evidence = capture_anchor_observation_evidence(
+                placement_proposal.verdicts,
+                source_sha256=invocation.request.source_sha256,
+                ledger_sha256=ledger.sha256,
+                observation_reply_sha256=observation_artifact.sha256,
+            )
+            if anchor_evidence is not None:
+                if len(placement_proposal.placement_calls) != len(
+                    placement_proposal.placement_reply_payloads
+                ):
+                    raise AuditExecutionError("anchor-placement-artifact-mismatch", artifacts)
+                placement_proposal = replace(
+                    placement_proposal, anchor_observation_evidence=anchor_evidence
+                )
+                anchor_call = AuditAnchorObservationCall(
+                    prompt_revision=anchor_evidence.observation_prompt_revision,
+                    ledger_sha256=ledger.sha256,
+                    response_sha256=observation_artifact.sha256,
+                    response_artifact_relative_path=observation_artifact.relative_path,
+                    placement_calls=tuple(
+                        AuditAnchorPlacementCall(
+                            prompt_revision=cast(
+                                Literal["PLACEMENT_REFINE_V12", "PLACEMENT_REFINE_V13"], revision
+                            ),
+                            response_call_index=index + 1,
+                            response_sha256=artifacts[index].sha256,
+                            response_artifact_relative_path=artifacts[index].relative_path,
+                        )
+                        for index, revision in placement_proposal.placement_calls
+                    ),
+                )
         original_prompt_sha256 = hashlib.sha256(
             invocation.request.original_prompt.encode("utf-8")
         ).hexdigest()
@@ -1684,6 +1800,7 @@ class QwenAuditService:
                 response_sha256=final_artifact.sha256,
                 response_artifact_relative_path=final_artifact.relative_path,
                 image_calls=image_calls,
+                anchor_observation=anchor_call,
             )
         else:
             cloud_receipt = self._cloud_receipt(
@@ -1695,6 +1812,19 @@ class QwenAuditService:
                 image_calls=image_calls,
                 route_index=route_index,
                 region_attempt=region_attempt,
+                anchor_observation=anchor_call,
+            )
+        if anchor_evidence is not None:
+            assert ledger is not None and anchor_observation_reply is not None
+            reply_bytes = anchor_observation_reply.content.encode("utf-8")
+            verify_anchor_observation_evidence(
+                anchor_evidence,
+                ledger,
+                audit_receipt_view(receipt if receipt is not None else cloud_receipt),
+                reply_bytes,
+                not_applicable_kinds=self._not_applicable_kinds,
+                reference_comparison=bool(invocation.comparison_references),
+                max_response_bytes=anchor_observation_reply.utf8_bytes,
             )
         reconciliation = (
             None
@@ -1734,6 +1864,7 @@ class QwenAuditService:
         image_calls: tuple[AuditImageCall, ...] | None,
         route_index: int | None,
         region_attempt: int | None,
+        anchor_observation: AuditAnchorObservationCall | None,
     ) -> AuditExecutionReceiptV2:
         """The v2 receipt: every call of the audit, bound to its stored reply and ledger row."""
 
@@ -1796,6 +1927,7 @@ class QwenAuditService:
             model_id=model_id,
             protocol=self._protocol,
             calls=tuple(calls),
+            anchor_observation=anchor_observation,
         )
 
     def _ask(self, client: QwenClient, kind: str, **arguments: Any) -> Any:

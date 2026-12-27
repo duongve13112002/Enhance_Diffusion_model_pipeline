@@ -4,6 +4,8 @@ With generation count qualification selected, standalone generation appends `_GE
 
 ## Payload v6, wire v16
 
+Sourced standalone edits requesting checked relations use wire v15.1 or v16.2. An affirmative `on` or `in` relation binding one ADD subject and its anchor requires `relation_anchor_role` with `free_region`, `physical` or `uncertain`. The checked relation and participant index share the row. The ledger binds the vote to the relation and anchor by span. A repair cannot supply or change a vote. The existing v15 and v16 profile selectors and payload versions remain supported. [Automatic placement use](../docs/note/R3-auto-add.md#named-empty-placement-regions)
+
 `requirement_planner.wire_revision: v16` selects `requirement-planner-wire-v16.1`
 (v16.1: the row `anyOf` is split into the cells of the one role rule, each narrowing `kind`,
 `change_kind` and `role`, so a schema reader never sees `negative` on an entity row; the

@@ -138,6 +138,7 @@ class ClaudeRequirementPlannerProvider:
             images=_source_images(invocation, prompt),
             attempt="repair" if attempt is PlannerAttemptKind.REPAIR else "first",
             planner_payload_version=planner_payload_version(prompt.wire_revision),
+            planner_anchor_roles=prompt.anchor_roles,
         )
         try:
             completion = await self._client.complete(
@@ -146,6 +147,7 @@ class ClaudeRequirementPlannerProvider:
                     decode_planner_reply,
                     wire_revision=prompt.wire_revision,
                     inventories=prompt.inventories,
+                    anchor_roles=prompt.anchor_roles,
                 ),
                 deadline=work_deadline or deadline,
             )

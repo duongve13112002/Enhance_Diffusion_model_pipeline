@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [Named empty placement regions](R3-auto-add.md#named-empty-placement-regions) describes the three independent votes, integer-grid containment and receipt-bound automatic replay. Use it to diagnose hosted ADD occlusion refusals. Synthetic CPU checks cover the protocol and geometry. Live qualification is pending.
+
 - [Generation count scope and qualification](GENCOUNT-1226.md) describes set registration, route pins and measured cells. CPU contracts use doubles. Live reader quality is unmeasured.
 
 - [Named reference subjects and repair coverage](R3-named-reference-1226.md) covers stored edit names, edit permissions and rewrite settings. CPU doubles cover G09/G02 and the review cases. Picture quality awaits live evaluation.

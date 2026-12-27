@@ -893,6 +893,7 @@ class ReviewedExecutionRegistry:
                 limits=automatic_add,
                 config_sha256=self._config_sha256,
                 policy_sha256=policy_sha256(request.policy),
+                resolved=self._resolved,
             )
             _, _, _, auto_references = planning_inputs_with_references(planning_bytes)
             if auto_references is not None and auto_references.placement_response_sha256s:

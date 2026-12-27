@@ -288,7 +288,8 @@ class AuthoritySettings(_Strict):
 # Artifact-bound qualification and independently versioned placement wire shapes.
 QualifiedPlacementRevision = Literal["PLACEMENT_REFINE_V09"]
 PlacementProposalRevision = (
-    QualifiedPlacementRevision | Literal["PLACEMENT_REFINE_V11", "PLACEMENT_REFINE_V12"]
+    QualifiedPlacementRevision
+    | Literal["PLACEMENT_REFINE_V11", "PLACEMENT_REFINE_V12", "PLACEMENT_REFINE_V13"]
 )
 
 

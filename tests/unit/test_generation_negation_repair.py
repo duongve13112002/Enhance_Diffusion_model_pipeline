@@ -375,7 +375,10 @@ async def test_legacy_repair_keeps_failure_label_and_prompt_digest(
         language_fields_max_quote_characters=64 if fields else None,
         predicate_generation=mode in {"edit", "edit-fields", "fields-off"},
     )
-    request = invocation().model_copy(update={"edit_instruction": mode.startswith("edit")})
+    # The historical text-only edit must not request the sourced anchor-role wire.
+    request = invocation().model_copy(
+        update={"edit_instruction": mode.startswith("edit"), "source_image": None}
+    )
     result = await planner.plan(request)
     assert provider.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
     first = result.ledger.planner_attempts[0]

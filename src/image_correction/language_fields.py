@@ -35,8 +35,10 @@ from image_correction.requirement_ledger import (
     LanguageRelationRecord,
     LanguageShapeRecord,
     PlannerRequirementItem,
+    RelationAnchorRole,
     RequirementLedger,
     RequirementPlannerPayload,
+    planner_add_anchor_index,
     planner_relation_binding_problem,
 )
 from image_correction.vlm_provider_ids import PROVIDER_GEMINI, PROVIDER_LOCAL
@@ -102,6 +104,7 @@ class RelationReading:
 
     relation: str
     anchor: int
+    anchor_role: RelationAnchorRole | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,6 +197,7 @@ _FIELD_NAMES: Final = (
     "plain_noun_phrase",
     "relation_type",
     "relation_anchor",
+    "relation_anchor_role",
 )
 
 
@@ -368,7 +372,10 @@ def _relation_problem(
     anchor = item.relation_anchor
     if span is None or spans[anchor] is None:
         return "relation_anchor_not_located", None
-    return None, RelationReading(item.relation_type, anchor)
+    role = item.relation_anchor_role
+    if role is not None and planner_add_anchor_index(item, items) != anchor:
+        return "relation_anchor_role_unbound", None
+    return None, RelationReading(item.relation_type, anchor, role)
 
 
 def segment_windows(prompt: str, segments: Sequence[PromptSegment]) -> Mapping[int, QuoteWindow]:
@@ -839,11 +846,17 @@ def _relation_record(
     base = segment_starts.get(anchor.segment)
     if anchor.span is None or base is None:
         return None
+    role = reading.anchor_role if _affirmative_item(anchor) else None
     return LanguageRelationRecord(
         relation=reading.relation,  # type: ignore[arg-type]  # wire enum checked upstream
         anchor_start=base + anchor.span[0],
         anchor_end=base + anchor.span[1],
+        anchor_role=role,
     )
+
+
+def _affirmative_item(item: ItemVerdict | LanguageItemRecord) -> bool:
+    return item.status == FieldStatus.OK and not item.reasons and item.polarity == "affirmative"
 
 
 def _item_record(
@@ -998,6 +1011,7 @@ class LedgerRelation:
 
     relation: str
     anchor_id: str
+    anchor_role: RelationAnchorRole | None = None
 
 
 def ledger_relation_readings(ledger: RequirementLedger) -> Mapping[str, LedgerRelation]:
@@ -1019,7 +1033,7 @@ def ledger_relation_readings(ledger: RequirementLedger) -> Mapping[str, LedgerRe
         if requirement.kind is not RequirementKind.RELATION or start is None or end is None:
             continue
         hits = [
-            item.relation
+            item
             for item in record.items
             if item.relation is not None
             and item.start is not None
@@ -1029,7 +1043,9 @@ def ledger_relation_readings(ledger: RequirementLedger) -> Mapping[str, LedgerRe
         ]
         if len(hits) != 1:
             continue
-        relation = hits[0]
+        row = hits[0]
+        relation = row.relation
+        assert relation is not None
         anchors = [
             entity
             for entity in ledger.requirements
@@ -1040,7 +1056,21 @@ def ledger_relation_readings(ledger: RequirementLedger) -> Mapping[str, LedgerRe
             and entity.source.end == relation.anchor_end
         ]
         if len(anchors) == 1:
-            found[requirement.id] = LedgerRelation(relation.relation, anchors[0].id)
+            anchor = anchors[0]
+            anchor_rows = [
+                item
+                for item in record.items
+                if (item.start, item.end) == (relation.anchor_start, relation.anchor_end)
+            ]
+            role = relation.anchor_role
+            if role is not None and (
+                anchor.id not in requirement.depends_on
+                or not _affirmative_item(row)
+                or len(anchor_rows) != 1
+                or not _affirmative_item(anchor_rows[0])
+            ):
+                role = None
+            found[requirement.id] = LedgerRelation(relation.relation, anchor.id, role)
     return found
 
 

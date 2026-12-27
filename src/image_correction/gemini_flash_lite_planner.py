@@ -240,7 +240,9 @@ class GeminiFlashLitePlannerProvider:
                         response_json_schema=(
                             (
                                 _project_provider_json_schema(prompt.response_schema, {})
-                                if prompt.wire_revision == "v16" or prompt.inventories
+                                if prompt.wire_revision == "v16"
+                                or prompt.inventories
+                                or prompt.anchor_roles
                                 else _provider_response_json_schema()
                             )
                             if self._settings.response_format_mode == "provider_json_schema"

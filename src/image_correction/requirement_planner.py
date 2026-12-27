@@ -174,6 +174,10 @@ PLANNER_REQUIRED_PROMPT_REVISION = PLANNER_PROMPT_REVISION
 # The standalone v15 edit prompt includes per-segment coverage and bound preservation.
 PLANNER_V15_EDIT_PROMPT_REVISION: Final = "REQUIREMENT_LEDGER_V58"
 PLANNER_V16_EDIT_PROMPT_REVISION: Final = "REQUIREMENT_LEDGER_V59"
+PLANNER_V15_ANCHOR_ROLE_REVISION: Final = "REQUIREMENT_LEDGER_V60"
+PLANNER_V16_ANCHOR_ROLE_REVISION: Final = "REQUIREMENT_LEDGER_V61"
+PLANNER_V15_ANCHOR_ROLE_RETAG_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V60"
+PLANNER_V16_ANCHOR_ROLE_RETAG_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V61"
 # Wire v16 generation (V47 before n7fix6) and the wire v16 retag repair (V48 before n7fix6).
 PLANNER_V16_GENERATION_REVISION: Final = "REQUIREMENT_LEDGER_V51"
 PLANNER_V16_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V59"
@@ -410,6 +414,7 @@ class RenderedPlannerPrompt:
     # 1-based position of a fresh attempt among the request's fresh attempts, 0 for every other
     # call; a provider reads it only to name that call apart from its siblings.
     fresh_ordinal: int = 0
+    anchor_roles: bool = False
 
     @property
     def inventories(self) -> bool:
@@ -1588,7 +1593,12 @@ class RequirementPlannerService:
         validation_failure: PlannerSchemaClassification | None = None
         try:
             raw = parse_single_json_object(completion.content, self._max_response_bytes)
-            payload = decode_planner_reply(raw, self._wire_revision, inventories=prompt.inventories)
+            payload = decode_planner_reply(
+                raw,
+                self._wire_revision,
+                inventories=prompt.inventories,
+                anchor_roles=prompt.anchor_roles,
+            )
             scoped = self._scoped_generation and not invocation.edit_instruction
             for row in payload.requirements:
                 if scoped and row.kind is RequirementKind.COUNT:
@@ -1605,7 +1615,7 @@ class RequirementPlannerService:
             # Classify against the requested wire. A downgraded reply can satisfy
             # the shared payload model while failing this generation contract.
             errors = error.errors(include_input=False)
-            if prompt.inventories:
+            if prompt.inventories or prompt.anchor_roles:
                 validation_failure = classify_planner_validation_error(error)
             else:
                 # The legacy payload model treated the inventory key as an unknown extra.
@@ -1953,6 +1963,21 @@ class RequirementPlannerService:
             ledger = self._with_language_record(
                 ledger, payload, invocation.original_prompt, analysis.source_spans
             )
+            if prompt.anchor_roles:
+                if is_first_attempt:
+                    attempts.first_ledger = ledger
+                else:
+                    ledger, changed = _hold_anchor_roles(ledger, attempts.first_ledger)
+                    if changed and _trusted(ledger):
+                        outcome = PlannerAttemptOutcome.DOMAIN_FAILURE
+                        attempts[-1] = attempts[-1].model_copy(update={"outcome": outcome})
+                        ledger = _review_ledger(
+                            ledger,
+                            attempts=tuple(attempts),
+                            code="planner_repair_changed_anchor_role",
+                            message="The repair changed a checked relation anchor role or binding.",
+                            coverage_verdict=CoverageVerdict.NEEDS_REVIEW,
+                        )
             if prompt.inventories:
                 if is_first_attempt:
                     attempts.first_ledger = ledger
@@ -2117,6 +2142,47 @@ def hold_negation_inventories(
     if items == record.items:
         return later
     return later.model_copy(update={"language_fields": record.model_copy(update={"items": items})})
+
+
+def _hold_anchor_roles(
+    later: RequirementLedger, first: RequirementLedger | None
+) -> tuple[RequirementLedger, bool]:
+    """A repair cannot mint or change a vote that was absent or different in the first read."""
+    from image_correction.language_fields import ledger_relation_readings
+
+    record = later.language_fields
+    if record is None:
+        return later, False
+    baseline = (
+        ledger_relation_readings(first)
+        if first is not None and first.original_prompt_sha256 == later.original_prompt_sha256
+        else {}
+    )
+    current = ledger_relation_readings(later)
+    changed = any(
+        reading.anchor_role is not None and current.get(key) != reading
+        for key, reading in baseline.items()
+    )
+    held_spans = {
+        (req.source.start, req.source.end)
+        for req in later.requirements
+        if (reading := current.get(req.id)) is not None
+        and reading.anchor_role is not None
+        and baseline.get(req.id) == reading
+    }
+    items = tuple(
+        row.model_copy(update={"relation": row.relation.model_copy(update={"anchor_role": None})})
+        if row.relation is not None
+        and row.relation.anchor_role is not None
+        and (row.start, row.end) not in held_spans
+        else row
+        for row in record.items
+    )
+    if items == record.items:
+        return later, changed
+    return later.model_copy(
+        update={"language_fields": record.model_copy(update={"items": items})}
+    ), changed
 
 
 class ReplyObligation(NamedTuple):
@@ -3428,6 +3494,7 @@ def render_requirement_planner_prompt(
     predicate_generation: bool = False,
     operation_retag_allowed: bool = False,
     wire_revision: PlannerWireRevision = "v15",
+    anchor_roles: bool | None = None,
 ) -> RenderedPlannerPrompt:
     """Serialize untrusted prompt segments only as JSON data.
 
@@ -3436,6 +3503,13 @@ def render_requirement_planner_prompt(
     """
 
     shown = shows_source_image(invocation, include_source_image=include_source_image)
+    if anchor_roles is None:
+        anchor_roles = (
+            invocation.edit_instruction
+            and invocation.source_image is not None
+            and language_fields
+            and relation
+        )
     rendered = render_requirement_planner_prompt_for_envelopes(
         invocation.original_prompt,
         invocation.enhanced_prompt,
@@ -3453,16 +3527,24 @@ def render_requirement_planner_prompt(
         predicate_generation=predicate_generation,
         operation_retag_allowed=operation_retag_allowed,
         wire_revision=wire_revision,
+        anchor_roles=anchor_roles,
     )
     if wire_revision != "v15" or not invocation.edit_instruction:
         return rendered
     # Only the standalone planner uses this coverage revision. Merged planning has
     # its own template identity and the common envelope renderer remains pinned.
-    revision = (
-        PLANNER_RETAG_REPAIR_REVISION
-        if operation_retag_allowed
-        else PLANNER_V15_EDIT_PROMPT_REVISION
-    )
+    if anchor_roles:
+        revision = (
+            PLANNER_V15_ANCHOR_ROLE_RETAG_REVISION
+            if operation_retag_allowed
+            else PLANNER_V15_ANCHOR_ROLE_REVISION
+        )
+    else:
+        revision = (
+            PLANNER_RETAG_REPAIR_REVISION
+            if operation_retag_allowed
+            else PLANNER_V15_EDIT_PROMPT_REVISION
+        )
     system_text = rendered.system_text + _PLANNER_V15_EDIT_COVERAGE_TEXT
     return replace(
         rendered,
@@ -3492,6 +3574,7 @@ def render_requirement_planner_prompt_for_envelopes(
     predicate_generation: bool = False,
     operation_retag_allowed: bool = False,
     wire_revision: PlannerWireRevision = "v15",
+    anchor_roles: bool = False,
 ) -> RenderedPlannerPrompt:
     """Render the planner prompt for prompt envelopes; the image is optional context."""
 
@@ -3525,6 +3608,7 @@ def render_requirement_planner_prompt_for_envelopes(
         relation=language_fields and relation,
         wire_revision=wire_revision,
         edit_instruction=edit_instruction,
+        anchor_roles=anchor_roles,
     )
     system_text = (
         _PLANNER_SYSTEM_TEXT if edit_instruction else _generation_system_text(_PLANNER_SYSTEM_TEXT)
@@ -3568,7 +3652,11 @@ def render_requirement_planner_prompt_for_envelopes(
                 else _PLANNER_OPERATION_REPAIR_TEXT
             )
     schema_revision = planner_wire_schema_revision(
-        language_fields, count_noun=count_noun, relation=relation, wire_revision=wire_revision
+        language_fields,
+        count_noun=count_noun,
+        relation=relation,
+        wire_revision=wire_revision,
+        anchor_roles=anchor_roles,
     )
     prompt_revision = planner_prompt_revision(
         language_fields, count_noun=count_noun, relation=relation
@@ -3583,6 +3671,22 @@ def render_requirement_planner_prompt_for_envelopes(
             if edit_instruction
             else PLANNER_V16_GENERATION_REVISION
         )
+    if anchor_roles:
+        system_text += (
+            "\nFor an affirmative on/in relation with one added entity, give relation_anchor_role "
+            "on the relation row: free_region for an explicitly requested empty destination, "
+            "physical for an object or surface, uncertain if unclear. Omit it on other rows."
+        )
+        if operation_retag_allowed:
+            system_text += " Keep each previously stated anchor role and its binding."
+        if wire_revision == "v16":
+            prompt_revision = (
+                PLANNER_V16_ANCHOR_ROLE_RETAG_REVISION
+                if operation_retag_allowed
+                else PLANNER_V16_ANCHOR_ROLE_REVISION
+            )
+        else:
+            prompt_revision += "_ANCHOR_ROLE_V01"
     if scoped_generation:
         if edit_instruction or not language_fields or not count_noun:
             raise ValueError("scoped generation needs checked generation fields")
@@ -3681,6 +3785,7 @@ def render_requirement_planner_prompt_for_envelopes(
         sha256=digest,
         include_source_image=include_source_image,
         wire_revision=wire_revision,
+        anchor_roles=anchor_roles,
     )
 
 

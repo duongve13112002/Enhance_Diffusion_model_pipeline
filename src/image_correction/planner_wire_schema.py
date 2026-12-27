@@ -31,6 +31,7 @@ from image_correction.requirement_ledger import (
     CountUnitName,
     NegativeTargetTag,
     PolarityName,
+    RelationAnchorRole,
     RelationTypeName,
     contextual_role_branches,
     planner_payload_version,
@@ -47,6 +48,8 @@ PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v15"
 # ``change_kind`` and ``role``); the config value stays ``wire_revision: v16`` and the validator is
 # unchanged. The label keeps a report made under the full seven-role enum distinguishable.
 CONTEXTUAL_PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v16.1"
+ANCHOR_ROLE_PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v15.1"
+CONTEXTUAL_ANCHOR_ROLE_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v16.2"
 # Historical language-field revisions: v8 added optional flat scalars
 # (LMF-1 run 1: the hosted provider accepted it, but its structured-output projection drops
 # ``minLength``/``minimum``, so a model could fill an optional quote with ``""`` or the image index
@@ -82,9 +85,16 @@ def planner_wire_schema_revision(
     count_noun: bool = False,
     relation: bool = False,
     wire_revision: PlannerWireRevision = "v15",
+    anchor_roles: bool = False,
 ) -> str:
     """The wire revision a request with (or without) the language fields is projected under."""
 
+    if anchor_roles:
+        return (
+            CONTEXTUAL_ANCHOR_ROLE_WIRE_SCHEMA_REVISION
+            if wire_revision == "v16"
+            else ANCHOR_ROLE_PLANNER_WIRE_SCHEMA_REVISION
+        )
     return (
         CONTEXTUAL_PLANNER_WIRE_SCHEMA_REVISION
         if wire_revision == "v16"
@@ -300,6 +310,7 @@ def project_requirement_planner_wire_schema(
     relation: bool = False,
     wire_revision: PlannerWireRevision = "v15",
     edit_instruction: bool = True,
+    anchor_roles: bool = False,
 ) -> dict[str, Any]:
     """Return the reply schema that admits only the given untyped segment indices.
 
@@ -412,6 +423,16 @@ def project_requirement_planner_wire_schema(
                                 if key.startswith("count_") and key != "count_value_high"
                             }
                         )
+    if anchor_roles:
+        if not (edit_instruction and language_fields and relation):
+            raise ValueError("anchor roles require checked edit relations")
+        for branch in schema["properties"]["requirements"]["items"]["anyOf"]:
+            properties = branch["properties"]
+            if RequirementKind.RELATION.value in properties["kind"]["enum"]:
+                properties["relation_anchor_role"] = {
+                    "type": "string",
+                    "enum": list(get_args(RelationAnchorRole)),
+                }
     return schema
 
 

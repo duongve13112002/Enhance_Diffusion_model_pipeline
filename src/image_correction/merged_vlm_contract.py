@@ -49,6 +49,7 @@ from image_correction.requirement_ledger import (
     PLANNER_PAYLOAD_CONTRACT_VERSION,
     PlannerAttemptKind,
     RequirementPlannerPayload,
+    check_anchor_role_wire,
     check_negation_wire,
     untyped_planner_segments,
 )
@@ -972,6 +973,7 @@ def _validate_plan(
             }
         )
         check_negation_wire(parsed, inventories=inventories)
+        check_anchor_role_wire(parsed, anchor_roles=False)
     except ValidationError as invalid:
         raise MergedReplyError("plan_invalid", classify_planner_validation_error(invalid)) from None
     if not parsed.requirements:

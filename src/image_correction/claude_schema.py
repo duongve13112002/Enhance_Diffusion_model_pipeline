@@ -142,11 +142,13 @@ def validate_claude_schema_budget(schema: Mapping[str, Any]) -> None:
 
 
 def compact_claude_planner_schema(projected: dict[str, Any]) -> None:
-    """Write a single closed requirement row in place for the Claude v16 compiler."""
+    """Write a single closed requirement row in place for the Claude compiler."""
     branches = _planner_branches(projected)
     properties: dict[str, Any] = {}
     # The closed enums a wire v16.1 role cell narrows; the compact row offers their union.
-    unions: dict[str, list[str]] = {"kind": [], "change_kind": [], "role": []}
+    unions: dict[str, list[str]] = {"kind": [], "change_kind": []}
+    if "role" in branches[0]["properties"]:
+        unions["role"] = []
     pairs: set[tuple[str, str]] = set()
     required = set(branches[0]["required"])
     for branch in branches:
