@@ -19,7 +19,11 @@ from image_correction.audit_receipt import (
     ConfiguredAuditIdentity,
     verify_audit_receipt,
 )
-from image_correction.audit_service import execution_audit_receipt
+from image_correction.audit_service import (
+    UNGATED_CHANGE_KINDS,
+    AuditInvocation,
+    execution_audit_receipt,
+)
 from image_correction.auto_reference_evidence import (
     AUTO_REFERENCE_EVIDENCE_VERSION,
     AutoReferenceEvidence,
@@ -45,8 +49,10 @@ from image_correction.requirement_ledger import (
     ledger_from_planner_payload,
 )
 from image_correction.reviewed_placement import PendingPlacementEvidence
+from tests.integration.test_qwen_audit_service import request_and_source
 from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.support.count_model_context import explicit_count_models  # noqa: F401
+from tests.support.free_region_fixtures import ANCHOR_BOX, ORIGINAL, SOURCE, planner_payload
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.planner_payload import prompt_envelope
 from tests.unit import test_cloud_audit_features as cloud
@@ -54,13 +60,8 @@ from tests.unit import test_missing_object_placement as placement
 from tests.unit.audit_provider_rig import PROVIDERS, cloud_invocation
 from tests.unit.reviewed_placement_fixtures import placement_fixture
 from tests.unit.test_automatic_add_selection import LIMITS as AUTO_LIMITS
-from tests.unit.test_free_region_wire import (
-    ANCHOR_BOX,
-    ORIGINAL,
-    SOURCE,
-    observation_reply,
-    planner_payload,
-)
+from tests.unit.test_free_region_wire import observation_reply
+from tests.unit.test_observation_audit import ScriptedTransport
 
 pytestmark = [
     pytest.mark.usefixtures("no_network"),
@@ -81,6 +82,98 @@ def test_worktree_import() -> None:
         .resolve()
         .is_relative_to(Path(__file__).resolve().parents[2] / "src")
     )
+
+
+def test_source_only_audit_and_automatic_replay_agree_on_x01_geometry(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ledger, group, wire, _ = placement._vacant_region_case(relation_change_kind="object_add")
+    _, observed = observation_reply(ledger)
+    subject = ledger.requirements[group.indices[0]]
+    draft = {}
+    for index, requirement in enumerate(ledger.requirements):
+        if requirement.kind is RequirementKind.RELATION or requirement.id == subject.id:
+            observed[f"r{index}"]["answer"] = "no - missing"
+            draft[f"r{index}"] = {
+                "requirement": requirement.text,
+                "instruction": "Place the bowl in the requested position.",
+                "action": "add_missing_object",
+                "target": "bowl",
+                "target_requirement_id": subject.id,
+            }
+    transport = ScriptedTransport([json.dumps(observed), json.dumps(draft), json.dumps(wire)])
+    request, source = request_and_source(project_tmp, "free-region-x01")
+    request = request.model_copy(
+        update={
+            "original_prompt": ORIGINAL.raw_content,
+            "enhanced_prompt": None,
+            "policy": placement.reviewed(max_extra_vlm_calls=1),
+        }
+    )
+    execution = placement._service(
+        project_tmp,
+        transport,
+        replace(
+            placement.LIMITS,
+            max_occlusion_fraction=0.2,
+            automatic=True,
+            planning_budget_seconds=120.0,
+        ),
+    ).audit(
+        AuditInvocation(
+            request=request,
+            source_image=source,
+            change_kind_ceiling=UNGATED_CHANGE_KINDS,
+            trusted_requirement_ledger=ledger,
+        )
+    )
+    assert len(transport.calls) == 3
+    assert execution.review_reason_codes == (PlacementCode.NOT_PERMITTED.value,)
+    proposal = execution.placement_proposal
+    receipt = execution.qwen_live_receipt
+    assert proposal is not None and receipt is not None and receipt.anchor_observation is not None
+    evidence = PendingPlacementEvidence.from_execution(proposal)
+    planning_bytes = json.dumps(
+        {
+            "status": "needs_review",
+            "placement_receipt": receipt.model_dump(mode="json"),
+        }
+    ).encode()
+    resolved = SimpleNamespace(
+        settings=SimpleNamespace(
+            requirement_planner=SimpleNamespace(
+                audit_not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS
+            ),
+        ),
+        project_paths=ProjectPaths(project_tmp),
+    )
+    monkeypatch.setattr(
+        "image_correction.automatic_placement.configured_audit_identity",
+        lambda _: ConfiguredAuditIdentity("local", "local_live", receipt.model_id, 65_536),
+    )
+    replay = ap.verify_placement_anchor_source(
+        resolved,
+        request,
+        ledger,
+        evidence,
+        receipt.plan_sha256,
+        planning_bytes,
+    )
+    profile = placement_fixture("A3").proposal.placement_settings.model_copy(
+        update={"max_occlusion_fraction": 0.2}
+    )
+    derived = ap.derive_selection(
+        request=request,
+        ledger=ledger,
+        evidence=evidence,
+        stopped_plan_sha256=receipt.plan_sha256,
+        planning=profile,
+        guard=None,
+        limits=AUTO_LIMITS,
+        anchor_replay=replay,
+    )
+    assert derived.boxes == ((600, 520, 900, 700),)
 
 
 @pytest.fixture(params=PROVIDERS)

@@ -139,6 +139,7 @@ from image_correction.support_preview import (
 )
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source
+from tests.support import free_region_fixtures
 from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.support.generation_polarity import carry, with_fields
 from tests.support.model_ledger_fixtures import declare_standalone_exclusions
@@ -9635,9 +9636,10 @@ def test_in_relation_keeps_full_box_contact_when_base_fraction_is_narrowed() -> 
 def _vacant_region_case(
     planner_role: str = "free_region", *, relation_change_kind: str = "layout"
 ) -> tuple[RequirementLedger, PlacementGroup, dict[str, Any], AnchorObservation]:
-    from tests.unit.test_free_region_wire import ANCHOR_BOX, SOURCE, placed_ledger
-
-    ledger = placed_ledger(planner_role, relation_change_kind=relation_change_kind)
+    anchor_box = free_region_fixtures.ANCHOR_BOX
+    ledger = free_region_fixtures.placed_ledger(
+        planner_role, relation_change_kind=relation_change_kind
+    )
     anchor = next(
         i for i, item in enumerate(ledger.requirements) if item.text == "empty right area"
     )
@@ -9665,16 +9667,20 @@ def _vacant_region_case(
             "name": row.text,
             "relation": "on",
             "keep_item": "k0",
-            "box": ANCHOR_BOX.copy(),
+            "box": anchor_box.copy(),
             "role": "free_region",
         },
-        "keep": {"k0": {"item": row.text, "boxes": [ANCHOR_BOX.copy()]}},
+        "keep": {"k0": {"item": row.text, "boxes": [anchor_box.copy()]}},
         "scene_objects": [{"name": "table", "box": [0, 110, 1000, 1000]}],
         "new_boxes": [[600, 520, 900, 700]],
         "status": "proposed",
     }
     witness = AnchorObservation(
-        row.id, "vacant_region", tuple(ANCHOR_BOX), SOURCE.sha256, ledger.sha256
+        row.id,
+        "vacant_region",
+        tuple(anchor_box),
+        free_region_fixtures.SOURCE.sha256,
+        ledger.sha256,
     )
     return ledger, group, wire, witness
 
@@ -9783,111 +9789,6 @@ def test_free_region_chunk_replay_checks_stable_role_and_physical_inventory(drif
     assert result.code is (PlacementCode.RELATION_UNSATISFIED if drift else None)
     if not drift:
         assert len(result.new_boxes) == MAX_ADDED_INSTANCES + 1
-
-
-def test_source_only_audit_and_automatic_replay_agree_on_x01_geometry(
-    project_tmp: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from types import SimpleNamespace
-
-    from image_correction.audit_receipt import ConfiguredAuditIdentity
-    from image_correction.automatic_placement import (
-        derive_selection,
-        verify_placement_anchor_source,
-    )
-    from image_correction.paths import ProjectPaths
-    from image_correction.reviewed_placement import PendingPlacementEvidence
-    from tests.unit.reviewed_placement_fixtures import placement_fixture
-    from tests.unit.test_automatic_add_selection import LIMITS as AUTO_LIMITS
-    from tests.unit.test_free_region_wire import ORIGINAL, observation_reply
-
-    ledger, group, wire, _ = _vacant_region_case(relation_change_kind="object_add")
-    _, observed = observation_reply(ledger)
-    subject = ledger.requirements[group.indices[0]]
-    draft = {}
-    for index, requirement in enumerate(ledger.requirements):
-        if requirement.kind is RequirementKind.RELATION or requirement.id == subject.id:
-            observed[f"r{index}"]["answer"] = "no - missing"
-            draft[f"r{index}"] = {
-                "requirement": requirement.text,
-                "instruction": "Place the bowl in the requested position.",
-                "action": "add_missing_object",
-                "target": "bowl",
-                "target_requirement_id": subject.id,
-            }
-    transport = ScriptedTransport([json.dumps(observed), json.dumps(draft), json.dumps(wire)])
-    request, source = request_and_source(project_tmp, "free-region-x01")
-    request = request.model_copy(
-        update={
-            "original_prompt": ORIGINAL.raw_content,
-            "enhanced_prompt": None,
-            "policy": reviewed(max_extra_vlm_calls=1),
-        }
-    )
-    execution = _service(
-        project_tmp,
-        transport,
-        replace(
-            LIMITS,
-            max_occlusion_fraction=0.2,
-            automatic=True,
-            planning_budget_seconds=120.0,
-        ),
-    ).audit(
-        AuditInvocation(
-            request=request,
-            source_image=source,
-            change_kind_ceiling=UNGATED_CHANGE_KINDS,
-            trusted_requirement_ledger=ledger,
-        )
-    )
-    assert len(transport.calls) == 3
-    assert execution.review_reason_codes == (PlacementCode.NOT_PERMITTED.value,)
-    proposal = execution.placement_proposal
-    receipt = execution.qwen_live_receipt
-    assert proposal is not None and receipt is not None and receipt.anchor_observation is not None
-    evidence = PendingPlacementEvidence.from_execution(proposal)
-    planning_bytes = json.dumps(
-        {
-            "status": "needs_review",
-            "placement_receipt": receipt.model_dump(mode="json"),
-        }
-    ).encode()
-    resolved = SimpleNamespace(
-        settings=SimpleNamespace(
-            requirement_planner=SimpleNamespace(
-                audit_not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS
-            ),
-        ),
-        project_paths=ProjectPaths(project_tmp),
-    )
-    monkeypatch.setattr(
-        "image_correction.automatic_placement.configured_audit_identity",
-        lambda _: ConfiguredAuditIdentity("local", "local_live", receipt.model_id, 65_536),
-    )
-    replay = verify_placement_anchor_source(
-        resolved,
-        request,
-        ledger,
-        evidence,
-        receipt.plan_sha256,
-        planning_bytes,
-    )
-    profile = placement_fixture("A3").proposal.placement_settings.model_copy(
-        update={"max_occlusion_fraction": 0.2}
-    )
-    derived = derive_selection(
-        request=request,
-        ledger=ledger,
-        evidence=evidence,
-        stopped_plan_sha256=receipt.plan_sha256,
-        planning=profile,
-        guard=None,
-        limits=AUTO_LIMITS,
-        anchor_replay=replay,
-    )
-    assert derived.boxes == ((600, 520, 900, 700),)
 
 
 @given(

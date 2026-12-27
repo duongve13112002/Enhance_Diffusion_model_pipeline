@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1102** in 132 files. Classes: protocol-bound 817, artifact-bound 139, safety-bound 146.
+Total caps: **1106** in 132 files. Classes: protocol-bound 819, artifact-bound 139, safety-bound 148.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1121,6 +1121,10 @@ Total caps: **1102** in 132 files. Classes: protocol-bound 817, artifact-bound 1
 | 1100 | `requirement_ledger.py` | `NegationEvidence` | `count` | `MAX_LEDGER_TEXT` | `ge=0` | protocol-bound | keep | R590 |
 | 1101 | `requirement_ledger.py` | `NegationEvidence` | `quotes` | `max_length=MAX_LEDGER_TEXT` | - | protocol-bound | keep | R591 |
 | 1102 | `requirement_ledger.py` | `NegationEvidence` | `quotes` | `max_length=MAX_LEDGER_TEXT` | - | protocol-bound | keep | R592 |
+| 1103 | `audit_receipt.py` | `AuditAnchorPlacementCall` | `response_artifact_relative_path` | `max_length=2048` | - | safety-bound | keep | R583 |
+| 1104 | `audit_receipt.py` | `AuditAnchorObservationCall` | `response_artifact_relative_path` | `max_length=2048` | - | safety-bound | keep | R583 |
+| 1105 | `observation_audit.py` | `_AnchorObservationWire` | `box_xyxy_1000` | `max_length=4` | - | protocol-bound | keep | R593 |
+| 1106 | `observation_audit.py` | `StoredAnchorObservation` | `box_xyxy_1000` | `max_length=4` | - | protocol-bound | keep | R594 |
 
 ## Reasons
 
@@ -1708,7 +1712,7 @@ Total caps: **1102** in 132 files. Classes: protocol-bound 817, artifact-bound 1
 | R580 | protocol-bound | 2 | Mathematical downscale/no-upscale invariant for sent_width/width and sent_height/height (le=1 allows a one-axis size_multiple snap while paired with expected == (self.width, self.height) refusal at deterministic_composite.py:1248). |
 | R581 | safety-bound | 1 | The migrated overlay remains subject to the shared configuration document parser byte integrity limit. |
 | R582 | protocol-bound | 1 | Closed audit call stage identifier, same wire length as AuditCallRecord. |
-| R583 | safety-bound | 1 | Bounded relative path for the same stored response artifact as AuditCallRecord. |
+| R583 | safety-bound | 3 | Bounded relative path for the same stored response artifact as AuditCallRecord. |
 | R584 | protocol-bound | 1 | The holder receipt and launch protocol require a positive PID of at most nine ASCII digits. |
 | R585 | safety-bound | 1 | A watcher must not accept a launch cap above the configured host VRAM budget. The budget itself remains configurable. |
 | R586 | protocol-bound | 1 | The Qwen HTTP qualification reader uses the same bounded capability report wire format as the producer. |
@@ -1718,6 +1722,8 @@ Total caps: **1102** in 132 files. Classes: protocol-bound 817, artifact-bound 1
 | R590 | protocol-bound | 1 | Planner reply declares a negation count that must match its quote list and fit within the ledger text limit. |
 | R591 | protocol-bound | 1 | Each planner negation quote is limited to the existing ledger text field width. |
 | R592 | protocol-bound | 1 | Planner negation quote list uses the ledger text limit because each distinct, non-overlapping cue consumes at least one source character. |
+| R593 | protocol-bound | 1 | A box on the observation wire has exactly four coordinates (x0, y0, x1, y1) on the 1000 grid. |
+| R594 | protocol-bound | 1 | A stored anchor box has exactly four coordinates (x0, y0, x1, y1) on the 1000 grid. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

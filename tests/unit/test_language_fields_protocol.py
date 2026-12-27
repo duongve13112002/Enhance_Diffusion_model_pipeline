@@ -71,6 +71,7 @@ from image_correction.requirement_planner import (
 from tests.config_factories import make_requirement_planner_service
 from tests.support.tracked_configs import tracked_configs
 from tests.support.vlm_backend_profiles import with_gemini_planner
+from tests.unit.test_language_fields_runtime import reply
 from tests.unit.test_merged_count_noun import LIMITS as COUNT_LIMITS
 from tests.unit.test_merged_count_noun import original, reply_payload
 
@@ -308,7 +309,6 @@ def test_inventory_opt_in_keeps_unchecked_edits_and_planless_requests_identical(
 @pytest.mark.asyncio
 async def test_repair_keeps_the_requested_wire_and_checks_each_quote_bound(bound: int) -> None:
     from image_correction.requirement_planner import PlannerProviderKind, RequirementPlannerService
-    from tests.unit.test_language_fields_runtime import reply
     from tests.unit.test_requirement_planner import ScriptedProvider, invocation
 
     previous = reply()
