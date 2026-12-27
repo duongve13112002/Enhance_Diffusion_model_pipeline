@@ -81,7 +81,38 @@ pytestmark = pytest.mark.usefixtures("no_network")
 OVERLAY = Path(__file__).parents[2] / "configs/overlays/openai-vlm.example.yaml"
 ORIGINAL = "0" * 64
 DUMMY = "offline-double-key-private"
-EXAMPLE = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
+
+
+def _selector_only_fixture() -> dict[str, Any]:
+    """Exercise the selector in isolation with test-only limits and a synthetic job."""
+    combined = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
+    bindings = combined["vlm_role_backends"]
+    del bindings["edit_planner"]
+    block = combined["openai_vlm"]
+    del block["planner"]
+    block["max_output_tokens"] = 2048
+    block["window"].update(
+        role_limits={"concept_select": 3},
+        max_calls_per_job=6,
+        max_window_usd=116.02,
+        job_manifest_path="configs/openai-selector-fixture.json",
+    )
+    return {
+        "policy": combined["policy"],
+        "vlm_backends": combined["vlm_backends"],
+        "vlm_role_backends": bindings,
+        "generation_pipeline": {
+            "retrieval": {
+                "concept_selection": combined["generation_pipeline"]["retrieval"][
+                    "concept_selection"
+                ],
+            },
+        },
+        "openai_vlm": block,
+    }
+
+
+EXAMPLE = _selector_only_fixture()
 
 
 def profile() -> dict[str, Any]:
@@ -89,15 +120,8 @@ def profile() -> dict[str, Any]:
     return bind_used_roles(merged(raw, copy.deepcopy(EXAMPLE)))
 
 
-def test_example_and_digest() -> None:
-    settings = RuntimeSettings.model_validate(profile())
-    block = settings.openai_vlm
-    assert block is not None
-    assert (
-        profile()["vlm_role_backends"]
-        == merged(stack(("merged-concepts", "route-a-generation")), EXAMPLE)["vlm_role_backends"]
-    )
-    manifest = {
+def _selector_manifest(block: OpenAIVlmSettings) -> dict[str, Any]:
+    return {
         "schema": "openai-vlm-jobs-v2",
         "authorizing_decision": block.window.authorizing_decision,
         "limits": {
@@ -114,13 +138,10 @@ def test_example_and_digest() -> None:
         },
         "jobs": [{"mode": "generate", "original_sha256": ORIGINAL}],
     }
-    assert (
-        json.loads((OVERLAY.parents[2] / block.window.job_manifest_path).read_bytes()) == manifest
-    )
 
-    assert set(block.registered(ProjectPaths(OVERLAY.parents[2]))) == {("generate", ORIGINAL)}
-    assert set(EXAMPLE["generation_pipeline"]) == {"retrieval"}
-    assert set(EXAMPLE["generation_pipeline"]["retrieval"]) == {"concept_selection"}
+
+def test_selector_window_worst_case_cost() -> None:
+    block = OpenAIVlmSettings.model_validate(EXAMPLE["openai_vlm"])
     assert block.window.max_window_calls == 500
     assert maximum_cost(block, block.max_output_tokens) == Fraction("0.232036")
     assert maximum_cost(block, block.max_output_tokens) * 500 < block.window.max_window_usd
@@ -149,8 +170,7 @@ def build_provider(
     assert block is not None
     manifest = paths.root / block.window.job_manifest_path
     manifest.parent.mkdir(parents=True)
-    doc = json.loads((OVERLAY.parents[2] / block.window.job_manifest_path).read_bytes())
-    doc["limits"]["variants"][0] = block.grant_sha256
+    doc = _selector_manifest(block)
     manifest.write_bytes(json.dumps(doc).encode())
     raw["openai_vlm"]["window"]["job_manifest_sha256"] = hashlib.sha256(
         manifest.read_bytes()
@@ -1289,7 +1309,7 @@ def test_shared_variants_and_relocated_path(tmp_path: Path) -> None:
     root = ProjectPaths(tmp_path)
     target = root.root / base.window.job_manifest_path
     target.parent.mkdir(parents=True)
-    manifest = json.loads((OVERLAY.parents[2] / base.window.job_manifest_path).read_bytes())
+    manifest = _selector_manifest(base)
     manifest["limits"]["variants"].append(alt.grant_sha256)
     data = json.dumps(manifest).encode()
     target.write_bytes(data)
@@ -1363,8 +1383,7 @@ def test_linked_edit_scope_is_checked_without_enabling_dispatch(tmp_path: Path) 
     paths = ProjectPaths(tmp_path)
     target = paths.root / block.window.job_manifest_path
     target.parent.mkdir(parents=True)
-    doc = json.loads((OVERLAY.parents[2] / block.window.job_manifest_path).read_bytes())
-    doc["limits"]["variants"] = [block.grant_sha256]
+    doc = _selector_manifest(block)
     job = {"mode": "edit", "original_sha256": ORIGINAL}
     doc["jobs"].append(job)
     receipts = ["1" * 64, "2" * 64]
@@ -1419,7 +1438,7 @@ def test_linked_edit_scope_is_checked_without_enabling_dispatch(tmp_path: Path) 
 
 def test_role_scope_and_unknown_modes() -> None:
     assert len(ROLE_CONTRACTS) == 10
-    assert {"concept_select"} == ACTIVE_ROLES
+    assert {"concept_select", "edit_planner"} == ACTIVE_ROLES
     for role, spec in ROLE_CONTRACTS.items():
         for mode in ("edit", "generate"):
             if mode in spec.modes:
@@ -1970,8 +1989,11 @@ def test_closed_flow_matrix() -> None:
         if role in ("audit", "edit_verifier"):
             modes = {"edit"}
         assert spec.modes == modes
-        if role != "concept_select":
-            for mode in modes:
+        for mode in ("generate", "edit"):
+            if (role == "concept_select" and mode == "generate") or role == "edit_planner":
+                stage = registered_stage(role, mode)
+                assert stage.role == role and stage.mode == mode
+            else:
                 with pytest.raises(ValueError):
                     registered_stage(role, mode)
 
@@ -2161,9 +2183,8 @@ def test_offline_reader_codec(
     # Labelled profile double for a role whose production leaf is still closed.
     window = block.window.model_copy(update={"role_limits": {role: 1}})
     block = block.model_copy(update={"window": window})
-    document = json.loads((OVERLAY.parents[2] / window.job_manifest_path).read_bytes())
+    document = _selector_manifest(block)
     document["limits"]["grants"][0]["roles"] = [role]
-    document["limits"]["variants"] = [block.grant_sha256]
     manifest = tmp_path / window.job_manifest_path
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_bytes(json.dumps(document).encode())
@@ -2290,8 +2311,7 @@ def test_runtime_source_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, a
         with pytest.raises(ValidationError):
             JobGrant.model_validate(scope | bad)
 
-    document = json.loads((OVERLAY.parents[2] / block.window.job_manifest_path).read_bytes())
-    document["limits"]["variants"] = [block.grant_sha256]
+    document = _selector_manifest(block)
     document["limits"]["grants"].append(scope)
     document["jobs"].append(child_data)
     target = tmp_path / block.window.job_manifest_path

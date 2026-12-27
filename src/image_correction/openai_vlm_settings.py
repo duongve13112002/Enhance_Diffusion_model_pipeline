@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 
 # Protocol-bound role, SDK artifact and manifest vocabulary.
 STAGE: Final[Role] = "concept_select"
+PLANNER_STAGE: Final[Role] = "edit_planner"
 SDK_VERSION: Final = "3.13.0"  # Artifact-bound to requirements.txt.
 MANIFEST_SCHEMA: Final = "openai-vlm-jobs-v2"
 Positive = Annotated[StrictInt, Field(gt=0)]
@@ -190,9 +191,16 @@ class SelectionCodec:
 
 
 # A lane adds exactly one reviewed import factory here. No caller-supplied registrations.
+def _planner_codec(settings: Any) -> RoleCodec:
+    from .openai_requirement_provider import PlannerCodec
+
+    return PlannerCodec(settings)
+
+
 REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
     {
         STAGE: Registration(STAGE, SelectionCodec),
+        PLANNER_STAGE: Registration(PLANNER_STAGE, _planner_codec),
     }
 )
 ACTIVE_ROLES: Final = frozenset(REGISTRY)
@@ -442,6 +450,15 @@ def _endpoint(value: str) -> None:
         raise ValueError("cleartext transport requires loopback")
 
 
+class PlannerAttempts(_Profile):
+    repair_attempts: StrictInt = Field(ge=0)
+    fresh_attempts: StrictInt = Field(ge=0)
+
+    @property
+    def calls_per_leg(self) -> int:
+        return 1 + self.repair_attempts + self.fresh_attempts
+
+
 class OpenAIVlmSettings(_Profile):
     model: StrictStr
     capability: Capability
@@ -463,9 +480,23 @@ class OpenAIVlmSettings(_Profile):
     prices_usd_per_mtok: Prices
     window: Window
     ledger: Ledger
+    planner: PlannerAttempts | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def coherent(self) -> Self:
+        if (PLANNER_STAGE in self.window.role_limits) != (self.planner is not None):
+            raise ValueError("OpenAI edit_planner requires its explicit planner attempt settings")
+        if self.planner is not None:
+            # The standalone service implements one lineage-preserving repair. Generation
+            # and its linked edit reserve separate sequences on the same parent.
+            if self.planner.repair_attempts > 1:
+                raise ValueError("the standalone planner supports at most one repair")
+            planner_calls = 2 * self.planner.calls_per_leg
+            if self.window.role_limits[PLANNER_STAGE] < planner_calls:
+                raise ValueError("OpenAI planner role cap must cover both linked legs")
+            shared_calls = planner_calls + self.window.role_limits.get(STAGE, 0)
+            if shared_calls * (1 + self.max_retries) > self.window.max_calls_per_job:
+                raise ValueError("OpenAI job cap must cover linked planning and selection attempts")
         _endpoint(self.base_url)
         # Null is checked too: loopback HTTPS has no public CA and needs an explicit bundle.
         validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label="OpenAI")
@@ -580,6 +611,17 @@ class OpenAIVlmSettings(_Profile):
                 raise ValueError("unregistered OpenAI parent")
             if not set(grant.roles) <= self.window.role_limits.keys():
                 raise ValueError("unbudgeted OpenAI role")
+            if self.planner is not None and PLANNER_STAGE in grant.roles:
+                receipts = grant.receipts(PLANNER_STAGE)
+                if receipts and (
+                    self.capability.vision is None
+                    or any(isinstance(receipt, RuntimeSlot) for receipt in receipts)
+                ):
+                    raise ValueError("OpenAI planner requires an exact reviewed SOURCE receipt")
+        if self.planner is not None and not any(
+            PLANNER_STAGE in job.roles for job in jobs.values()
+        ):
+            raise ValueError("OpenAI planner requires a registered job grant")
         return jobs, verify, variant
 
 

@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [OpenAI requirement planning](OAIPLAN-1227.md) covers the shared selector and planner window, flat inventory limits and main-checkout probe. Wire limits have offline evidence. Live acceptance is pending.
+
 - [Named empty placement regions](R3-auto-add.md#named-empty-placement-regions) describes the three independent votes, integer-grid containment and receipt-bound automatic replay. Use it to diagnose hosted ADD occlusion refusals. Synthetic CPU checks cover the protocol and geometry. Live qualification is pending.
 
 - [Generation count scope and qualification](GENCOUNT-1226.md) describes set registration, route pins and measured cells. CPU contracts use doubles. Live reader quality is unmeasured.

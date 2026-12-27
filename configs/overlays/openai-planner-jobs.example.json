@@ -1,0 +1,38 @@
+{
+  "schema": "openai-vlm-jobs-v2",
+  "authorizing_decision": "1226",
+  "limits": {
+    "variants": [
+      "0aa31d922baad3b0b62fba52f75cd046fd9d72c28621c4c7bc9dc921549d2113"
+    ],
+    "grants": [
+      {
+        "mode": "generate",
+        "original_sha256": "d8fc8dd00978c17eceebd78a05146815542d3e8d82756084e6cb146f448e608f",
+        "roles": ["concept_select", "edit_planner"],
+        "parent": null,
+        "transfers": []
+      },
+      {
+        "mode": "edit",
+        "original_sha256": "e08fba85198ce27870bbcc03c686fd31353b83f4ae388291af948fa4ade89837",
+        "roles": ["edit_planner"],
+        "parent": {
+          "mode": "generate",
+          "original_sha256": "d8fc8dd00978c17eceebd78a05146815542d3e8d82756084e6cb146f448e608f"
+        },
+        "transfers": []
+      }
+    ]
+  },
+  "jobs": [
+    {
+      "mode": "generate",
+      "original_sha256": "d8fc8dd00978c17eceebd78a05146815542d3e8d82756084e6cb146f448e608f"
+    },
+    {
+      "mode": "edit",
+      "original_sha256": "e08fba85198ce27870bbcc03c686fd31353b83f4ae388291af948fa4ade89837"
+    }
+  ]
+}

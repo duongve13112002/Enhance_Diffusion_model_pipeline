@@ -196,6 +196,32 @@ def _reply(data: dict[str, Any], settings: OpenAIVlmSettings, binding: str) -> s
     return str(part["text"])
 
 
+def bound_attempt_body(
+    body: dict[str, Any],
+    settings: OpenAIVlmSettings,
+    admission: CallAdmission,
+    *,
+    variant: str,
+    job_id: str,
+    call_id: str,
+    revision: str,
+) -> tuple[dict[str, Any], str]:
+    components = [
+        admission.role,
+        admission.mode,
+        variant,
+        settings.wire_api,
+        admission.original_sha256,
+        job_id,
+        call_id,
+        revision,
+    ]
+    binding = _digest(_encoded([*components, body]))
+    return (
+        dict(body, metadata={"binding": binding}) if settings.require_metadata else body
+    ), binding
+
+
 def _hint_seconds(value: str, *, millis: bool) -> float:
     """One Retry-After field as a delay. Anything but its exact grammar is refused."""
     value = value.strip(" \t")
@@ -457,11 +483,19 @@ class OpenAIVlmProvider:
     async def session(self, seconds: float) -> AsyncIterator[None]:
         yield
 
-    def _prepare(
-        self, request: ProviderRequest, admission: CallAdmission
+    @staticmethod
+    def prepare(
+        request: ProviderRequest,
+        admission: CallAdmission,
+        *,
+        settings: OpenAIVlmSettings,
+        codec: RoleCodec,
+        grant: JobGrant,
+        ledger: OpenAILedger | None = None,
     ) -> tuple[dict[str, Any], int, StageContract]:
+        """Prepare the exact stage body before touching credentials or the spend ledger."""
         registered_stage(admission.role, admission.mode)
-        contract = self._codec(request, admission)
+        contract = codec(request, admission)
         # Keep property order, including a stage's non-alphabetical required list.
         schema = _document(json.dumps(contract.schema, ensure_ascii=False).encode())
         contract = replace(contract, schema=schema)
@@ -480,18 +514,17 @@ class OpenAIVlmProvider:
         fmt = strict_format(schema, admission.role)
         output = request.max_output_tokens
         if output is None:
-            output = self._settings.max_output_tokens
+            output = settings.max_output_tokens
         if type(output) is not int or not 0 < output <= min(
-            self._settings.max_output_tokens, self._settings.capability.max_output_tokens
+            settings.max_output_tokens, settings.capability.max_output_tokens
         ):
             raise ValueError("invalid output cap")
-        settings = self._settings
         content = wire_input(
             replace(request, schema=fmt["schema"]),
             settings,
             admission,
-            self._ledger.jobs[(admission.mode, admission.original_sha256)],
-            ledger=self._ledger,
+            grant,
+            ledger=ledger,
         )
         body: dict[str, Any] = {"model": settings.capability.model_id, "store": False}
         if settings.require_service_tier:
@@ -522,6 +555,18 @@ class OpenAIVlmProvider:
                 reasoning={"effort": settings.reasoning_effort},
             )
         return body, output, contract
+
+    def _prepare(
+        self, request: ProviderRequest, admission: CallAdmission
+    ) -> tuple[dict[str, Any], int, StageContract]:
+        return self.prepare(
+            request,
+            admission,
+            settings=self._settings,
+            codec=self._codec,
+            grant=self._ledger.jobs[(admission.mode, admission.original_sha256)],
+            ledger=self._ledger,
+        )
 
     async def _attempt(
         self,
@@ -650,6 +695,8 @@ class OpenAIVlmProvider:
         deadline: float,
         role_cap: int | None,
         seen: ReplyCapture,
+        send_once: bool = False,
+        capture_text: Callable[[str], None] | None = None,
     ) -> ProviderReply:
         seen.text = seen.code = None
         seen.sent = False
@@ -705,20 +752,18 @@ class OpenAIVlmProvider:
                     raise ValueError("credential rejected")
             except Exception:
                 raise ProviderSetupError("OpenAI credential setup refused") from None
-        for attempt in range(settings.max_retries + 1):
+        max_retries = 0 if send_once else settings.max_retries
+        for attempt in range(max_retries + 1):
             call_id = f"{request.call_id}-{attempt}"
-            components = [
-                admitted.role,
-                admitted.mode,
-                self._ledger.variant,
-                settings.wire_api,
-                original,
-                job_id,
-                call_id,
-                request.prompt_revision,
-            ]
-            binding = _digest(_encoded([*components, body]))
-            wire = dict(body, metadata={"binding": binding}) if settings.require_metadata else body
+            wire, binding = bound_attempt_body(
+                body,
+                settings,
+                admitted,
+                variant=self._ledger.variant,
+                job_id=job_id,
+                call_id=call_id,
+                revision=request.prompt_revision,
+            )
             remaining = min(settings.timeout_seconds, deadline - asyncio.get_running_loop().time())
             if remaining <= 0:
                 raise PlannerProviderError(
@@ -759,7 +804,7 @@ class OpenAIVlmProvider:
             except _RateLimitedError as limited:
                 target = limited.target
                 if (
-                    attempt < settings.max_retries
+                    attempt < max_retries
                     and target is not None
                     and target < deadline
                     and deadline > asyncio.get_running_loop().time()
@@ -785,18 +830,17 @@ class OpenAIVlmProvider:
         try:
             data = _document(raw)
             content = _reply(data, settings, binding)
+            if (key and contains_key(content, key)) or secret_value_shaped(content):
+                raise ValueError("unsafe structured output")
+            if capture_text is not None:
+                capture_text(content)
             # A nested JSON document already fits the bounded outer wire envelope.
             # Preserve the selector parser's additional evidence byte bound.
             if contract.validate is None:
                 payload, defect = read_strict_reply(content)
             else:
                 payload, defect = _document(content.encode()), None
-            if (
-                defect
-                or not isinstance(payload, dict)
-                or (key and contains_key(content, key))
-                or secret_value_shaped(content)
-            ):
+            if defect or not isinstance(payload, dict):
                 raise ValueError("unsafe or malformed structured output")
             if contract.validate is not None:
                 from .reader_judges import _validate_reader_payload

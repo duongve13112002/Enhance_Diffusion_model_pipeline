@@ -121,10 +121,10 @@ def same_stored_identity(left: object, right: object) -> bool:
 
 
 def role_provider_id(value: object, *, field: str) -> str:
-    """Existing non-selector roles have no OpenAI adapter or attestation grant."""
+    """Read a provider for roles without an OpenAI adapter."""
     provider = profile_provider_id(value, field=field)
     if provider == PROVIDER_OPENAI:
-        raise ProviderIdError("OpenAI supports only generation concept_select in this build")
+        raise ProviderIdError(f"OpenAI has no adapter for {field}")
     return provider
 
 

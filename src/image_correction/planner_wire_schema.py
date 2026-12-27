@@ -141,6 +141,16 @@ def _coalesce_inventory_role_cells(branches: list[dict[str, Any]]) -> list[dict[
     return list(by_shape.values())
 
 
+def require_generation_count_scopes(schema: dict[str, Any]) -> None:
+    """Carry the same closed count-scope declarations in each requirement branch."""
+    for branch in schema["properties"]["requirements"]["items"]["anyOf"]:
+        branch["properties"]["count_scope"] = {
+            "type": "string",
+            "enum": ["main_subject", "whole_scene", "unresolved", "inapplicable"],
+        }
+        branch["required"].append("count_scope")
+
+
 def _canonical_bytes(value: object) -> bytes:
     try:
         return json.dumps(

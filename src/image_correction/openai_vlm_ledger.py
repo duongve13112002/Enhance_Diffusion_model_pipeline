@@ -72,6 +72,12 @@ class LedgerError(RuntimeError):
     """Only a closed reason leaves a failed transaction."""
 
 
+def require_openai_spend_root(paths: ProjectPaths) -> None:
+    # A linked worktree has its own filesystem root and would pin a second spend window.
+    if (paths.root / ".git").is_file():
+        raise LedgerError("OpenAI paid sends require the main checkout")
+
+
 class CallsExhaustedError(LedgerError):
     """The finite grant cannot hold another attempt."""
 
@@ -125,6 +131,7 @@ class OpenAILedger:
         *,
         stage: StageIdentity | None = None,
     ) -> None:
+        require_openai_spend_root(paths)
         self.stage = (
             registered_stage(STAGE, "generate")
             if stage is None

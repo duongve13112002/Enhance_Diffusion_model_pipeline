@@ -146,6 +146,7 @@ from image_correction.vlm_backends import (
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+from image_correction.vlm_providers import provider_entry
 from image_correction.vlm_runtime import VlmStageRole
 from image_correction.vlm_selection import STAGE_TO_ROLE
 
@@ -453,7 +454,10 @@ def requirement_audit_runtime_from_settings(
     primary_repair_attempts = 0
     primary_fresh_attempts = 0
     primary_safety_reask_attempts = 0
-    if planner_provider == PROVIDER_GEMINI:
+    factory = provider_entry(planner_provider).planner_factory
+    if factory is not None:
+        primary, primary_repair_attempts, primary_fresh_attempts = factory(source_resolved)
+    elif planner_provider == PROVIDER_GEMINI:
         gemini_planner = planner_settings.gemini_planner
         if ledger is None:
             raise ValueError("named edit does not grant a Gemini planner")

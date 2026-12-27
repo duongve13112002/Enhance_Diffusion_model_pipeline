@@ -70,6 +70,8 @@ from image_correction.vlm_runtime import VlmStageRole
 
 if TYPE_CHECKING:
     from image_correction.claude_call_ledger import ClaudeCallLedger
+    from image_correction.config import ResolvedRuntimeSettings
+    from image_correction.requirement_planner import PlannerProvider
 
 T = TypeVar("T")
 
@@ -566,6 +568,7 @@ class ProviderBuild:
 
 
 ProviderFactory = Callable[[Any, ProviderBuild], VlmProvider]
+PlannerFactory = Callable[["ResolvedRuntimeSettings"], tuple["PlannerProvider", int, int]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -578,6 +581,7 @@ class ProviderEntry:
     metered: bool
     factory: ProviderFactory | None
     edit_catalogue_role: str | None = None
+    planner_factory: PlannerFactory | None = None
 
 
 def _claude_factory(resolved: Any, build: ProviderBuild) -> VlmProvider:
@@ -664,6 +668,15 @@ def _openai_factory(resolved: Any, build: ProviderBuild) -> VlmProvider:
     return openai_provider_from_settings(resolved, build)
 
 
+def _openai_planner_factory(
+    resolved: ResolvedRuntimeSettings,
+) -> tuple[PlannerProvider, int, int]:
+    from image_correction.openai_requirement_provider import OpenAIRequirementPlannerProvider
+
+    planner = OpenAIRequirementPlannerProvider(resolved)
+    return planner, planner.attempts.repair_attempts, planner.attempts.fresh_attempts
+
+
 # Protocol-bound registry of the families. The keys are the current ids of
 # ``vlm_provider_ids``; a row without a factory is refused, never substituted.
 VLM_PROVIDERS: Final[Mapping[str, ProviderEntry]] = MappingProxyType(
@@ -682,7 +695,11 @@ VLM_PROVIDERS: Final[Mapping[str, ProviderEntry]] = MappingProxyType(
             edit_catalogue_role=GEMINI_EDIT_CONCEPT_STAGE,
         ),
         PROVIDER_OPENAI: ProviderEntry(
-            PROVIDER_OPENAI, cloud=True, metered=True, factory=_openai_factory
+            PROVIDER_OPENAI,
+            cloud=True,
+            metered=True,
+            factory=_openai_factory,
+            planner_factory=_openai_planner_factory,
         ),
     }
 )

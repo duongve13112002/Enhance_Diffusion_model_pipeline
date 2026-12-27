@@ -1080,6 +1080,8 @@ def role_readings(settings: Any) -> dict[str, RoleReading]:
             member = _cloud_or_bound_stage(settings, "edit_planner", provider, "planner")
         elif provider == PROVIDER_GEMINI and planner.gemini_planner is not None:
             member = LegacyMember(provider, planner.gemini_planner.model)
+        elif provider == PROVIDER_OPENAI and settings.openai_vlm is not None:
+            member = LegacyMember(provider, settings.openai_vlm.model)
         else:
             member = LegacyMember(provider, None)
         found["edit_planner"] = RoleReading(

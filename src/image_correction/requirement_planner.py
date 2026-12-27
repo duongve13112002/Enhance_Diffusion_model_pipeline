@@ -77,6 +77,7 @@ from image_correction.planner_wire_schema import (
     excerpt_character_pattern,
     planner_wire_schema_revision,
     project_requirement_planner_wire_schema,
+    require_generation_count_scopes,
     require_negation_inventories,
     requirement_planner_wire_schema_sha256,
 )
@@ -160,6 +161,7 @@ from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
     PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
     stored_provider_id,
 )
 
@@ -229,6 +231,7 @@ class PlannerProviderKind(StrEnum):
     LOCAL = PROVIDER_LOCAL
     GEMINI = PROVIDER_GEMINI
     CLAUDE = PROVIDER_CLAUDE
+    OPENAI = PROVIDER_OPENAI
     LUNA_AGENT_SIMULATION = "luna_agent_simulation"
 
     @classmethod
@@ -695,6 +698,7 @@ class _OperationPlanningStoppedError(RuntimeError):
 class _PlanningAttempts(list[PlannerAttemptEvidence]):
     retag: OperationRetagBaseline | None = None
     first_ledger: RequirementLedger | None = None
+    normalized_reply: tuple[str, str] | None = None
 
 
 class RequirementPlannerService:
@@ -1437,6 +1441,10 @@ class RequirementPlannerService:
             or attempts[-1].model_id != provider.descriptor.model_id
         ):
             raise _OperationPlanningStoppedError(first_operation_issue)
+        if attempts.normalized_reply is not None:
+            wire_reply, normalized = attempts.normalized_reply
+            if previous_content == wire_reply:
+                previous_content = normalized
         negative_scopes = None
         if attempt is PlannerAttemptKind.REPAIR:
             negative_scopes = _reply_negative_scopes(
@@ -1600,6 +1608,12 @@ class RequirementPlannerService:
         validation_failure: PlannerSchemaClassification | None = None
         try:
             raw = parse_single_json_object(completion.content, self._max_response_bytes)
+            normalize = getattr(provider, "normalize_reply", None)
+            if normalize is not None:
+                # Remove provider placeholders while the original flat wire schema still applies.
+                raw = normalize(raw, prompt)
+                normalized = json.dumps(raw, ensure_ascii=False, separators=(",", ":"))
+                attempts.normalized_reply = (completion.content, normalized)
             payload = decode_planner_reply(
                 raw,
                 self._wire_revision,
@@ -3701,12 +3715,7 @@ def render_requirement_planner_prompt_for_envelopes(
     if scoped_generation:
         if edit_instruction or not language_fields or not count_noun:
             raise ValueError("scoped generation needs checked generation fields")
-        for branch in schema["properties"]["requirements"]["items"]["anyOf"]:
-            branch["properties"]["count_scope"] = {
-                "type": "string",
-                "enum": ["main_subject", "whole_scene", "unresolved", "inapplicable"],
-            }
-            branch["required"].append("count_scope")
+        require_generation_count_scopes(schema)
         system_text += (
             "\nFor each count, infer count_scope from the user's intent. Use main_subject "
             "for the main subject or subjects, whole_scene for every instance of the named "

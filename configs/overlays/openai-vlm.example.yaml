@@ -1,10 +1,21 @@
-# Offline wave 0. Merge last over merged-concepts + route-a-generation on dev,
-# after legacy roles have been bound. Requires an approved decision and manifest.
-# Replace all example limits and placeholder grants before use. Keep credentials private.
-# The image multiplier is an unverified placeholder. This arm accepts text only.
-# Recompute limits with OpenAIVlmSettings.grant_sha256 and pin the new manifest bytes.
+# Shared text-only selector and planner example over configs/dev.yaml.
+# Obtain lead authorization and pin the approved manifest and variant before any paid send.
 policy:
   allow_cloud: true
+merged_vlm:
+  mode: "off"
+requirement_planner:
+  local_attempts: null
+  gemini_planner: null
+  include_source_image: false
+  edit_fold_check:
+    mode: "off"
+  language_fields:
+    mode: "required"
+    authority: []
+    mixed_span_repair_max_calls: 0
+    mixed_span_repair_timeout_seconds: 30.0
+    mixed_span_repair_max_split_items: 64
 vlm_backends:
   luna:
     provider: openai
@@ -17,8 +28,20 @@ vlm_role_backends:
   identity_judge: local_vlm
   reviewed_second_reader: local_vlm
   concept_select: luna
+  edit_planner: luna
 generation_pipeline:
+  enabled: true
+  generators:
+    flux2-klein:
+      client:
+        request:
+          mode: qualification
+  acceptance:
+    predicate_negatives: predicate
+  deadlines:
+    job_seconds: 8900
   retrieval:
+    catalogue_required: true
     concept_selection:
       provider_id: openai
       label: experimental_openai_route_a
@@ -27,8 +50,28 @@ generation_pipeline:
       window_key: '1226'
       vlm_stage: null
       max_calls_per_job: 3
+      prompt_id: concept_select_guard_pc_r1
+      prompt_sha256: f9e0d77664933467b515e638baf7ba630520274bcabc11f734bde644c2ee6f0c
+      pick_relations: [same]
+      max_reason_characters: 200
+      max_pool_candidates: 32
+      call_timeout_seconds: 60.0
+      pool_timeout_seconds: 105.0
+      pool_retry_interval_seconds: 5.0
+      catalogue_wait_seconds: 900.0
+      stage_seconds: 1500
+      max_pool_response_bytes: 1048576
+      order_policy: planner_order
+      context_mode: none
+      context_max_characters: 400
+      missing_context: keyword_only
+      pool_concurrency: 1
+      reply_excerpt_bytes: 512
 openai_vlm:
   model: gpt-6-luna
+  planner:
+    repair_attempts: 1
+    fresh_attempts: 1
   capability:
     model_id: gpt-6-luna
     max_input_tokens: 922000
@@ -48,7 +91,7 @@ openai_vlm:
   max_retries: 1
   max_request_bytes: 120000
   max_response_bytes: 65536
-  max_output_tokens: 2048
+  max_output_tokens: 16384
   reasoning_effort: low
   prices_usd_per_mtok:
     input: 0.1
@@ -62,13 +105,12 @@ openai_vlm:
   window:
     authorizing_decision: '1226'
     arm_id: openai_example
-    role_limits: {concept_select: 3}
+    role_limits: {concept_select: 3, edit_planner: 6}
     max_window_calls: 500
-    max_calls_per_job: 6
-    # 500 worst-case holds at USD 0.232036 each. The call ceiling binds first.
-    max_window_usd: 116.02
-    job_manifest_path: configs/overlays/openai-vlm-jobs.example.json
-    job_manifest_sha256: '433867bc3b43e9c1271ffad3217dbf522af0ec2c9a2da0ec4f21fd296e433f95'
+    max_calls_per_job: 18
+    max_window_usd: 121.40
+    job_manifest_path: configs/overlays/openai-planner-jobs.example.json
+    job_manifest_sha256: '1287b4341877d6591085552401efefb6f740e7ab2d206aef49bcca73eb0bf7f4'
   ledger:
     path: runs/openai-example.sqlite3
     sqlite_driver: pysqlite3

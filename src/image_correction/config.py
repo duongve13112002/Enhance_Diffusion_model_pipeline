@@ -181,7 +181,7 @@ from .model_memory_pass import provider_refusal as model_memory_provider_refusal
 from .named_edit_manifest import NamedEditSettings
 from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
 from .openai_transport_safety import validate_openai_model_identifier
-from .openai_vlm_settings import OpenAIVlmSettings, check_selection_schema
+from .openai_vlm_settings import PLANNER_STAGE, OpenAIVlmSettings, check_selection_schema
 from .outbound_tls import (
     OutboundTlsError,
     validate_ca_bundle_location,
@@ -5255,7 +5255,7 @@ class LanguageFieldAuthorityIdentity(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def require_current_provider_id(cls, value: object) -> str:
-        return role_provider_id(
+        return profile_provider_id(
             value, field="requirement_planner.language_fields.authority.provider_id"
         )
 
@@ -5638,7 +5638,7 @@ class RequirementPlannerSettings(SqliteSettings):
     @field_validator("planner_provider_id", mode="before")
     @classmethod
     def require_current_planner_provider_id(cls, value: object) -> str:
-        return role_provider_id(value, field="requirement_planner.planner_provider_id")
+        return profile_provider_id(value, field="requirement_planner.planner_provider_id")
 
     @field_validator("audit_not_applicable_kinds")
     @classmethod
@@ -13305,11 +13305,7 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "named concept_select_primary requires Claude generation concept_selection"
             )
-        if self.openai_vlm is not None or (
-            selection is not None and selection.provider_id == PROVIDER_OPENAI
-        ):
-            if selection is None or selection.provider_id != PROVIDER_OPENAI:
-                raise ValueError("openai_vlm requires generation concept_select bound to openai")
+        if selection is not None and selection.provider_id == PROVIDER_OPENAI:
             block = self.openai_vlm
             if block is None or not self.vlm_backends or self.vlm_role_backends is None:
                 raise ValueError("OpenAI concept_select needs openai_vlm and named role bindings")
@@ -13317,7 +13313,13 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError(
                     "openai_vlm requires policy.allow_cloud and excludes loopback test"
                 )
-            if self.merged_vlm is None or self.merged_vlm.mode != "on":
+            assert pipeline is not None
+            standalone_catalogue = (
+                block.planner is not None and pipeline.retrieval.catalogue_required
+            )
+            if not standalone_catalogue and (
+                self.merged_vlm is None or self.merged_vlm.mode != "on"
+            ):
                 raise ValueError("OpenAI concept_select requires merged_vlm.mode on")
             if (
                 selection.model_id != block.model
@@ -13329,7 +13331,7 @@ class RuntimeSettings(FrozenConfigModel):
                 > block.window.max_calls_per_job
             ):
                 raise ValueError("OpenAI job cap must cover every concept_select attempt")
-            if block.window.role_limits != {"concept_select": selection.max_calls_per_job}:
+            if block.window.role_limits.get("concept_select") != selection.max_calls_per_job:
                 raise ValueError("OpenAI role limits must agree with the active selector")
             backend = self.vlm_backends.get(self.vlm_role_backends.concept_select or "")
             if backend is None or backend.capabilities.max_images != 0:
@@ -17649,6 +17651,25 @@ class RuntimeSettings(FrozenConfigModel):
                 "vlm_role_backends with the edit_planner and audit roles bound (decision 1011)"
             )
         provider = planner.planner_provider_id
+        openai = self.openai_vlm
+        if provider == PROVIDER_OPENAI:
+            if (
+                openai is None
+                or openai.planner is None
+                or not planner.enabled
+                or not self.policy.allow_cloud
+                or self.loopback_test_security is not None
+                or not openai.credential_required
+                or not openai.base_url.startswith("https://")
+            ):
+                raise ValueError("OpenAI planning requires its enabled planner and cloud grant")
+            backend = bound_backend(self, PLANNER_STAGE)
+            if backend is None or backend.provider != provider or backend.model_id != openai.model:
+                raise ValueError("OpenAI planner binding needs the reviewed model")
+            if planner.edit_fold_check.mode != "off":
+                raise ValueError("OpenAI planning does not implement the edit order cross-check")
+            if planner.include_source_image and openai.capability.vision is None:
+                raise ValueError("OpenAI planner SOURCE requires reviewed image capability")
         claude = getattr(self, "claude", None)
         roles = claude.roles if claude is not None and claude.enabled else None
         primary_claude = roles is not None and roles.planner_primary.enabled
@@ -17665,6 +17686,9 @@ class RuntimeSettings(FrozenConfigModel):
         elif provider == PROVIDER_GEMINI:
             assert planner.gemini_planner is not None
             attempts = 1 + planner.gemini_planner.repair_attempts
+        elif provider == PROVIDER_OPENAI:
+            assert openai is not None and openai.planner is not None
+            attempts = openai.planner.calls_per_leg
         else:
             assert roles is not None
             attempts = roles.planner_primary.calls_per_job
@@ -18588,7 +18612,19 @@ def resolve_runtime_settings(
         components["openai_vlm_job_manifest"] = project_paths.resolve(
             block.window.job_manifest_path, approved_directories={"configs"}, require_exists=True
         )
-        block.registered(project_paths)
+        grants = block.registered(project_paths)
+        if block.planner is not None:
+            planner = settings.requirement_planner
+            assert planner is not None
+            if any(
+                grant.mode == "edit"
+                and PLANNER_STAGE in grant.roles
+                and bool(grant.receipts(PLANNER_STAGE)) != planner.include_source_image
+                for grant in grants.values()
+            ):
+                raise ConfigurationError(
+                    "OpenAI planner SOURCE grants must match the planner profile"
+                )
     if settings.requirement_planner is not None:
         components["gemini_call_ledger"] = project_paths.resolve(
             settings.requirement_planner.gemini_call_ledger_path,

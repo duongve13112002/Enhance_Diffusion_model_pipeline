@@ -60,6 +60,7 @@ from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
     PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
     stored_provider_id,
 )
 
@@ -135,6 +136,7 @@ class ExtractionMethod(StrEnum):
     LOCAL = PROVIDER_LOCAL
     GEMINI = PROVIDER_GEMINI
     CLAUDE = PROVIDER_CLAUDE
+    OPENAI = PROVIDER_OPENAI
     REVIEWED_REPLAY = "reviewed_replay"
 
     @classmethod
