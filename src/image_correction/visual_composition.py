@@ -1236,6 +1236,7 @@ def visual_pipeline_verifier_from_settings(
     count_source_references: Mapping[str, int] | None = None,
     count_readings: Mapping[str, CountReading] | None = None,
     named_edit_route_id: str | None = None,
+    cancel_requested: Callable[[], bool] | None = None,
 ) -> PipelineVisualVerifier:
     """Compose the one verifier named by ``verification.provider_id``.
 
@@ -1244,6 +1245,8 @@ def visual_pipeline_verifier_from_settings(
     (decision 1011: a ``local`` verifier never escalates to Claude).
     ``count_source_references`` (decision 304 method B) is the stored SAM count of each
     relative COUNT (``count_source.count_source_references``); empty under method A.
+    ``cancel_requested`` is the owning job's live predicate: the OpenAI transport owns its paid
+    retries, so it reads the predicate before each send.
     """
 
     provider_id = resolved.settings.verification.provider_id
@@ -1273,6 +1276,7 @@ def visual_pipeline_verifier_from_settings(
                 else VisualEvidenceStore(),
                 transfers=ImageTransferLog(),
                 source_sha256=context.source_sha256,
+                is_active=None if cancel_requested is None else lambda: not cancel_requested(),
             )
         elif named_edit is not None:
             source = current_edit_source()

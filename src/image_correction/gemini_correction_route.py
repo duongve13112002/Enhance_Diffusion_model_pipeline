@@ -374,6 +374,7 @@ class GeminiCorrectionRouteExecutor:
                 count_source_references=editor_count_source_references(
                     runtime_settings, authorization.support_request
                 ),
+                cancel_requested=lambda: owned.cancelled.is_set() or context.cancel_requested(),
             )
             owned.own_cleanup(visual.close)
             # Edf1008: no editor work without a verifier slot (fail before the GPU, not after).

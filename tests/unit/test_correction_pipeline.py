@@ -880,6 +880,39 @@ def _whole_verification(
     return pipeline.verify_multipass_whole(work, first, ())
 
 
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_whole_verifier_stopped_by_a_cancellation_is_a_cancelled_result(cancelled: bool) -> None:
+    """A verifier error stays a review unless the job was cancelled during the call."""
+
+    stop = False
+
+    def stopped(*_args, **_kwargs) -> VerificationReport:
+        nonlocal stop
+        stop = cancelled
+        raise RuntimeError("verifier stopped")
+
+    def pipeline(visual) -> CorrectionPipeline:
+        return CorrectionPipeline(
+            editor=lambda _request, _instruction: editor_result(),
+            technical_verifier=lambda _request, _result: technical_report(),
+            visual_verifier=visual,
+            capability_preflight=lambda _request: (),
+            cancel_requested=lambda: stop,
+            preservation=NATIVE_ONLY_PRESERVATION,
+        )
+
+    first = pipeline(lambda _request, _result, _technical: visual_report()).run(pipeline_input())
+    assert first.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    result = pipeline(stopped).verify_multipass_whole(pipeline_input(), first, ())
+    if cancelled:
+        assert result.status is PipelineStatus.CANCELLED
+        assert result.reason_codes == ("cancellation_requested",)
+    else:
+        assert result.status is PipelineStatus.NEEDS_REVIEW
+        assert result.reason_codes == ("multipass_whole_verification_failed",)
+    assert result.visual_report is None
+
+
 @pytest.mark.parametrize("global_region", [False, True])
 def test_multipass_whole_never_ignores_a_reported_structure_change(global_region: bool) -> None:
     """A structural comparison that reports a change blocks the whole-request pass."""

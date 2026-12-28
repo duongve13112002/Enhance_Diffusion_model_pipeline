@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import shutil
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,18 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
+from image_correction.correction_pipeline import (
+    CorrectionPipeline,
+    CorrectionPipelineInput,
+    PipelineStatus,
+    SupportStatus,
+)
+from image_correction.deterministic_composite import (
+    NATIVE_ONLY_PRESERVATION,
+    PreservationStrategyName,
+)
 from image_correction.editor_contracts import ImageRole
+from image_correction.editor_projection import editor_requirements, preservation_bindings
 from image_correction.generation_verifier_route import OpenAIGenerationVerifierSource
 from image_correction.image_transfer import ImageTransferLog
 from image_correction.immutables import deep_thaw
@@ -40,6 +52,7 @@ from image_correction.openai_vlm_settings import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import SecretLoader
+from image_correction.verification_contracts import FrozenPreservationGoal, FrozenRequirement
 from image_correction.visual_composition import (
     VisualEvidenceStore,
     build_visual_verification_request,
@@ -807,6 +820,119 @@ def test_normal_edit_composition_uses_the_reviewed_pair(
     )
     assert len(calls) == 1
     pipeline.close()
+
+
+@pytest.mark.usefixtures("credential_double")
+@pytest.mark.parametrize("chat", [False, True])
+@pytest.mark.parametrize("enclosed", [False, True], ids=["verifier", "pipeline"])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_live_cancellation_stops_an_edit_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chat: bool, enclosed: bool, cancelled: bool
+) -> None:
+    """A cancel that lands with the 429 reply: one send, one debit, no second picture transfer."""
+
+    context, request, result, technical, plan = _editor_inputs()
+    authority = _review_bundle(plan)
+    _, generated = requests()
+    # The pipeline refuses a request that is not the projection of its reviewed plan.
+    planned = plan.plan.edits
+    requirements, _ = editor_requirements(plan.plan, planned)
+    preservation, _ = preservation_bindings(planned)
+    request = request.model_copy(
+        update={
+            "references": (),
+            "requirements": requirements,
+            "preservation": preservation,
+            "regions": (
+                request.regions[0].model_copy(
+                    update={
+                        "region_id": plan.plan.regions[0].id,
+                        "edit_ids": (planned[0].id,),
+                    }
+                ),
+            ),
+            "edits": (
+                request.edits[0].model_copy(
+                    update={
+                        "edit_id": planned[0].id,
+                        "region_ids": planned[0].region_ids,
+                        "reference_ids": (),
+                        "preservation_ids": tuple(item.preservation_id for item in preservation),
+                        "change_instruction": planned[0].change_instruction,
+                    }
+                ),
+            ),
+        }
+    )
+    edit = build_visual_verification_request(
+        context,
+        request,
+        result,
+        technical,
+        reviewed_plan=plan,
+        authority=authority,
+        allow_cloud=True,
+    )
+    resolved = resolved_profile(tmp_path, raw_profile(chat=chat), edit=edit, generated=generated)
+    cancel = threading.Event()
+
+    def rate_limited(_: dict[str, Any]) -> int:
+        if cancelled:
+            cancel.set()
+        return 429
+
+    reply = _sample(chat, json.dumps(_content(observation_prompt(edit).response_schema)))
+    calls = mock_sdk(monkeypatch, [rate_limited, reply], chat=chat)
+    ledger = _ledger(resolved, EDIT, "edit")
+    start = ledger.capacity().remaining_calls
+    visual = visual_pipeline_verifier_from_settings(
+        resolved,
+        context=context,
+        reviewed_plan=plan,
+        authority=authority,
+        allow_cloud=True,
+        escalation_job_id=authority.job_id,
+        cancel_requested=cancel.is_set,
+    )
+    if enclosed:
+        outcome = CorrectionPipeline(
+            editor=lambda _request, _instruction: result,
+            technical_verifier=lambda _request, _result: technical,
+            visual_verifier=visual,
+            capability_preflight=lambda _request: (),
+            cancel_requested=cancel.is_set,
+            preservation=NATIVE_ONLY_PRESERVATION,
+        ).run(
+            CorrectionPipelineInput(
+                job_id=authority.job_id,
+                reviewed_plan=plan,
+                config_sha256=plan.provenance.config_sha256,
+                support_status=SupportStatus.READY,
+                edit_request=request,
+                requirements=(FrozenRequirement(requirement_id="q1", mandatory=True),),
+                preservation_goals=tuple(
+                    FrozenPreservationGoal(preservation_id=item.preservation_id, mandatory=True)
+                    for item in preservation
+                ),
+                requested_preservation_mode="semantic",
+                preservation_strategy=PreservationStrategyName.NATIVE_ONLY,
+            )
+        )
+        assert (outcome.status is PipelineStatus.CANCELLED) is cancelled, outcome.reason_codes
+        assert (outcome.visual_report is None) is cancelled, outcome.reason_codes
+        if cancelled:
+            assert outcome.reason_codes == ("cancellation_requested",)
+    elif cancelled:
+        with pytest.raises(VisualVerificationUnverifiedError) as stopped:
+            visual(request, result, technical)
+        assert stopped.value.reason == "rate_limited"
+    else:
+        assert visual(request, result, technical).provenance.verifier_provider_id == "openai"
+    sends = 1 if cancelled else 2
+    assert len(calls) == sends
+    assert ledger.capacity().remaining_calls == start - sends
+    assert (visual.evidence_store.for_request(edit.request_id) is None) is cancelled
+    visual.close()
 
 
 @given(st.text(min_size=1).filter(lambda value: value != "The cap has the approved emblem."))

@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import threading
 import time
+from collections.abc import Callable
 from contextvars import copy_context
 from dataclasses import replace
 from pathlib import Path
@@ -579,6 +580,36 @@ def test_a_refused_verifier_slot_stops_the_gemini_job_before_any_editor_work(
     assert composed == []
     assert closed == ["visual"]
     assert executor._calls == {}
+
+
+def test_the_gemini_route_composes_the_verifier_with_the_live_job_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R-261: the verifier sees a cancel of this job and the end of the owned call."""
+
+    executor, context, _registry, _capabilities = _executor(monkeypatch)
+    job = threading.Event()
+    predicates: list[Callable[[], bool]] = []
+
+    class Visual(_NoExteriorJudge):
+        def verification_slot_refusal(self) -> str:
+            return "window_exhausted"
+
+        def close(self) -> None:
+            return None
+
+    def compose(*_args: object, cancel_requested: Callable[[], bool], **_kwargs: object) -> Visual:
+        assert cancel_requested() is False
+        job.set()
+        assert cancel_requested() is True
+        job.clear()
+        predicates.append(cancel_requested)
+        return Visual()
+
+    monkeypatch.setattr(route_module, "visual_pipeline_verifier_from_settings", compose)
+    with pytest.raises(route_module.VerifierSlotRefusalError):
+        executor.execute(replace(context, cancel_requested=job.is_set))
+    assert [predicate() for predicate in predicates] == [True]
 
 
 @pytest.mark.parametrize(

@@ -54,6 +54,7 @@ from image_correction.vlm_providers import ProviderImage, ProviderRequest, Provi
 from tests.support.generation_media import fixture_media_authority
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.test_generation_reference_second_look import PROMPT, _ask, _row
+from tests.unit.test_generation_retrieval import _keyword_set
 from tests.unit.test_openai_audit_enhancement import digest, profile, response, user_parts
 from tests.unit.test_openai_vlm import DUMMY, mock_sdk
 from tests.unit.test_reference_refill import PAIR, Scenario, scenario, sent
@@ -607,7 +608,6 @@ def test_a_webp_reference_leaves_the_whole_check_unverified(
     """Ruling Q6: a format the reviewed row does not list is never converted or skipped."""
 
     from tests.unit.auto_reference_doubles import Ref
-    from tests.unit.test_generation_retrieval import _keyword_set
 
     target = rig(tmp_path, monkeypatch)
     cat, hat = (item.requirement_id for item in _keyword_set(PAIR).keywords)

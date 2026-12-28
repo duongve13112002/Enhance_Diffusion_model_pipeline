@@ -2409,6 +2409,19 @@ class CorrectionPipeline:
         except AutoReferenceRevokedError:
             raise
         except Exception:
+            # A verifier that stopped because the job was cancelled leaves nothing to review.
+            stop = self._stop_result(
+                work,
+                result.replay_key,
+                PipelineStage.RESULT_GATE,
+                result.replay_disposition,
+                compiled=result.compiled_instruction,
+                editor_result=editor,
+                technical=technical,
+                composite=result.composite,
+            )
+            if stop is not None and stop.status is PipelineStatus.CANCELLED:
+                return stop
             return result.model_copy(
                 update={
                     "status": PipelineStatus.NEEDS_REVIEW,

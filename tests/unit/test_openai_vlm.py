@@ -1764,15 +1764,22 @@ def test_ledger_from_before_variant_counting_is_refused(tmp_path: Path) -> None:
     assert ledger.path.read_bytes() == before
 
 
+def advice_target(*rows: tuple[str, str], ceiling: float = 30.0) -> tuple[float, float] | None:
+    """The loop time just before the call and the target that ``retry_at`` derives."""
+
+    async def check() -> tuple[float, float] | None:
+        before = asyncio.get_running_loop().time()
+        target = retry_at(httpx2.Response(429, headers=list(rows)), ceiling)
+        return None if target is None else (before, target)
+
+    return asyncio.run(check())
+
+
 def advice(*rows: tuple[str, str], ceiling: float = 30.0) -> float | None:
     """The wait that ``retry_at`` derives, measured from just before the call."""
 
-    async def check() -> float | None:
-        before = asyncio.get_running_loop().time()
-        target = retry_at(httpx2.Response(429, headers=list(rows)), ceiling)
-        return None if target is None else target - before
-
-    return asyncio.run(check())
+    window = advice_target(*rows, ceiling=ceiling)
+    return None if window is None else window[1] - window[0]
 
 
 @pytest.mark.parametrize(
@@ -1797,11 +1804,15 @@ def test_retry_hints_must_agree(seconds: str, millis: str, wait: float | None) -
         (("Retry-After", seconds), ("retry-after-ms", millis)),
         (("retry-after-ms", millis), ("Retry-After", seconds)),
     ):
-        got = advice(*rows)
+        window = advice_target(*rows)
         if wait is None:
-            assert got is None
+            assert window is None
         else:
-            assert got is not None and wait <= got < wait + 0.5
+            # Compare targets, not waits: float addition is monotonic, so a later clock reading
+            # plus the same wait is never below ``before + wait``. Subtracting would round.
+            assert window is not None
+            before, target = window
+            assert before + wait <= target < before + wait + 0.5
 
 
 def test_repeated_hint_is_refused_beside_an_agreeing_one() -> None:

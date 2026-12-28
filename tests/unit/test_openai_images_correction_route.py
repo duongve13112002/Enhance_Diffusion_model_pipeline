@@ -16,6 +16,7 @@ import io
 import json
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -113,6 +114,8 @@ def qwen_dispatch(
     merged_mode: str | None = None,
     rewrite_binding: Any = None,
     prompt_projection: str = "edit_instruction_v06",
+    compose_visual: Callable[..., Any] | None = None,
+    cancel_requested: Callable[[], bool] = lambda: False,
     **limits: int,
 ) -> tuple[EditorResult, list[tuple[EditRequest, Any]]]:
     """Real execute entry; labelled authority/composer/transport, no sockets or child.
@@ -314,7 +317,9 @@ def qwen_dispatch(
     monkeypatch.setattr(route_module, "global_structure_parameters_from", lambda _settings: None)
     monkeypatch.setattr(route_module, "global_structure_decides_from", lambda _settings: False)
     monkeypatch.setattr(
-        route_module, "visual_pipeline_verifier_from_settings", lambda *_a, **_k: Visual()
+        route_module,
+        "visual_pipeline_verifier_from_settings",
+        compose_visual or (lambda *_a, **_k: Visual()),
     )
     now = time.monotonic()
     context = CandidateExecutionContext(
@@ -330,7 +335,7 @@ def qwen_dispatch(
         retry_ambiguous_outcomes=False,
         gpu_ids=(),
         max_gpu_workers=1,
-        cancel_requested=lambda: False,
+        cancel_requested=cancel_requested,
     )
     result = executor.execute(context)
     assert executor._calls == {} and executor._transport_slots._active == 0
@@ -387,6 +392,37 @@ def test_a_refused_verifier_slot_stops_the_job_before_any_editor_work(
     assert caught.value.code == VERIFIER_SLOT_UNAVAILABLE
     assert composed == []
     assert Visual.closed == closed_before + 1
+
+
+def test_the_route_composes_the_verifier_with_the_live_job_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R-261: the verifier sees a cancel of this job and the end of the owned call."""
+    from test_qwen_condition_size import FakeTokenizer, contract, request
+
+    from image_correction.edit_compiler import compile_edit_instruction
+
+    job = threading.Event()
+    predicates: list[Callable[[], bool]] = []
+
+    def compose(*_args: Any, cancel_requested: Callable[[], bool], **_kwargs: Any) -> Any:
+        assert cancel_requested() is False
+        job.set()
+        assert cancel_requested() is True
+        job.clear()
+        predicates.append(cancel_requested)
+        return Visual()
+
+    req = request("runtime_default")
+    qwen_dispatch(
+        monkeypatch,
+        req,
+        compile_edit_instruction(req),
+        QwenPromptCounter(FakeTokenizer(), contract("runtime_default")),
+        compose_visual=compose,
+        cancel_requested=job.is_set,
+    )
+    assert [predicate() for predicate in predicates] == [True]
 
 
 def _user_references(*, required: bool = True) -> tuple[Any, ...]:
