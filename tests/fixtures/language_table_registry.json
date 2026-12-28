@@ -7485,7 +7485,7 @@
   {"file": "tests/unit/auto_reference_doubles.py", "name": "Ref.transfers", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:79."},
   {"file": "tests/unit/auto_reference_doubles.py", "name": "ScriptedJudge.default_consistency", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:80."},
   {"file": "tests/unit/ceiling_free_int_fields.py", "name": "CAPPED_INT_FIELDS", "class": "test-only", "entries": 30, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:81."},
-  {"file": "tests/unit/ceiling_free_int_fields.py", "name": "CEILING_FREE_INT_FIELDS", "class": "test-only", "entries": 631, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/ceiling_free_int_fields.py", "name": "CEILING_FREE_INT_FIELDS", "class": "test-only", "entries": 632, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/count_qualification_doubles.py", "name": "ENGLISH_SIGNATURES", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:83."},
   {"file": "tests/unit/count_qualification_doubles.py", "name": "LOCAL_COUNT_VLM", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:85."},
   {"file": "tests/unit/count_qualification_doubles.py", "name": "REPORT_SHA256", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:86."},
