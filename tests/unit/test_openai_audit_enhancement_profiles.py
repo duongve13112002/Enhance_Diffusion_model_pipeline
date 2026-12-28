@@ -70,11 +70,15 @@ def test_openai_audit_binding_must_match_provider() -> None:
         RuntimeSettings.model_validate(raw)
 
 
-def test_openai_attestation_is_refused_at_load() -> None:
+@pytest.mark.parametrize("role", ["edit_verifier", "count", "generation_verifier"])
+def test_listing_openai_never_binds_an_unselected_or_unregistered_role(role: str) -> None:
+    # The verification provider stays local here, and count has no OpenAI adapter.
     raw = profile()
-    RuntimeSettings.model_validate(raw)
     raw["verification"]["attesting_providers"] = ["local", "openai"]
-    with pytest.raises(ValidationError, match="attesting_providers"):
+    RuntimeSettings.model_validate(raw)
+    raw["vlm_role_backends"][role] = "luna_vision"
+    raw["openai_vlm"]["window"]["role_limits"][role] = 1
+    with pytest.raises(ValidationError):
         RuntimeSettings.model_validate(raw)
 
 

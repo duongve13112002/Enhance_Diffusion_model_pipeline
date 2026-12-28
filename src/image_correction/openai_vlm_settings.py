@@ -46,6 +46,9 @@ STAGE: Final[Role] = "concept_select"
 PLANNER_STAGE: Final[Role] = "edit_planner"
 REVIEWED_READER_STAGE: Final = "reviewed_second_reader"
 MODEL_TEXT_READER_STAGE: Final = "model_text_reader"
+REFERENCE_STAGE: Final = "reference_verifier"
+# Safety-bound: these OpenAI verdicts require proof of which request produced them.
+ATTESTING_ROLES: Final = frozenset({REFERENCE_STAGE, "edit_verifier", "generation_verifier"})
 SDK_VERSION: Final = "3.13.0"  # Artifact-bound to requirements.txt.
 MAX_STRICT_ENUM_CHOICES: Final = 1000  # Protocol-bound Structured Outputs enum budget.
 MANIFEST_SCHEMA: Final = "openai-vlm-jobs-v2"
@@ -117,7 +120,7 @@ ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
         modes=frozenset({"generate"}), minimum_images=1, maximum_images=1
     ),
     "reference_verifier": RoleContract(
-        modes=frozenset({"generate"}), minimum_images=1, maximum_images=2
+        modes=frozenset({"generate"}), minimum_images=1, maximum_images=None
     ),
     "count": RoleContract(
         modes=frozenset({"generate", "edit"}), minimum_images=1, maximum_images=2
@@ -228,6 +231,24 @@ def _enhancement_codec(settings: Any) -> RoleCodec:
     return EnhancementCodec(settings)
 
 
+def _edit_verifier_codec(settings: Any) -> RoleCodec:
+    from .openai_visual_verifier import VisualVerifierCodec
+
+    return VisualVerifierCodec(settings, "edit_verifier")
+
+
+def _generation_verifier_codec(settings: Any) -> RoleCodec:
+    from .openai_visual_verifier import VisualVerifierCodec
+
+    return VisualVerifierCodec(settings, "generation_verifier")
+
+
+def _reference_codec(settings: Any) -> RoleCodec:
+    from .openai_reference_verifier import ReferenceCodec
+
+    return ReferenceCodec(settings)
+
+
 REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
     {
         STAGE: Registration(STAGE, SelectionCodec),
@@ -236,6 +257,11 @@ REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
         MODEL_TEXT_READER_STAGE: Registration(MODEL_TEXT_READER_STAGE, _model_text_reader_codec),
         "audit": Registration("audit", _audit_codec, dynamic_schema=True),
         "prompt_enhancement": Registration("prompt_enhancement", _enhancement_codec),
+        "edit_verifier": Registration("edit_verifier", _edit_verifier_codec, dynamic_schema=True),
+        "generation_verifier": Registration(
+            "generation_verifier", _generation_verifier_codec, dynamic_schema=True
+        ),
+        REFERENCE_STAGE: Registration(REFERENCE_STAGE, _reference_codec),
     }
 )
 ACTIVE_ROLES: Final = frozenset(REGISTRY)
@@ -282,9 +308,13 @@ class Vision(_Profile):
 
 
 class RuntimeSlot(_Profile):
-    """Reviewed placeholder for a stage-owned transfer unavailable at review time."""
+    """Reviewed placeholder for a stage-owned transfer unavailable at review time.
 
-    runtime: Literal["source", "candidate", "partner"]
+    ``reference`` stands for one or more retrieved references of the reference verifier. The
+    media authority of the job still has to permit each of them.
+    """
+
+    runtime: Literal["source", "candidate", "reference"]
 
 
 class CallAdmission(StageIdentity):
@@ -332,13 +362,20 @@ class JobGrant(JobKey):
         if len(set(bound)) != len(bound) or not set(bound) <= set(self.roles):
             raise ValueError("OpenAI transfers need one entry per granted role")
         for role in self.roles:
+            if role == REFERENCE_STAGE:
+                # A candidate is what the second look adds. Without it the grant permits the first
+                # check and its refills only.
+                kinds = [getattr(slot, "runtime", None) for slot in self.receipts(role)]
+                if kinds not in (["reference"], ["candidate", "reference"]):
+                    raise ValueError("OpenAI reference verifier needs its runtime reference slots")
+                continue
             spec, count = ROLE_CONTRACTS[role], len(self.receipts(role))
             for index, slot in enumerate(self.receipts(role)):
                 if isinstance(slot, RuntimeSlot):
                     if slot.runtime == "source" and (self.parent is None or index != 0):
                         raise ValueError("invalid runtime source position or parent")
-                    if slot.runtime == "partner" and (role != "reference_verifier" or index != 1):
-                        raise ValueError("invalid runtime partner position")
+                    if slot.runtime == "reference":
+                        raise ValueError("runtime references belong to the reference verifier")
                     if slot.runtime == "candidate" and not (
                         (role == "generation_verifier" and index == 0)
                         or (role == "edit_verifier" and index == 1)
@@ -355,8 +392,21 @@ class JobGrant(JobKey):
         """What ``role`` may send, empty for a role without an entry."""
         return next((item.receipts for item in self.transfers if item.role == role), ())
 
+    def call_slots(self, role: Role, count: int, *, candidate: bool) -> tuple[Any, ...]:
+        """The slots of one call. Only the reference verifier's last slot repeats."""
+        slots = self.receipts(role)
+        lead = slots[:-1] if candidate else ()
+        if role != REFERENCE_STAGE or count <= len(lead):
+            return slots
+        return (*lead, *slots[-1:] * (count - len(lead)))
+
     def permits(self, admission: CallAdmission) -> bool:
         slots = self.receipts(admission.role)
+        if admission.role == REFERENCE_STAGE and admission.source_receipts:
+            # Which picture fills which slot is proved by the ledger's seal over these receipts.
+            slots = self.call_slots(
+                REFERENCE_STAGE, len(admission.source_receipts), candidate=False
+            )
         return (
             (self.mode, self.original_sha256) == (admission.mode, admission.original_sha256)
             and admission.role in self.roles

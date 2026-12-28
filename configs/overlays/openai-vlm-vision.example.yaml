@@ -1,6 +1,41 @@
 # Offline illustration layered over dev.yaml and openai-vlm.example.yaml.
 # Synthetic limits and grants are not a claim about the model's capabilities.
 # Paid activation requires a lead-reviewed combined manifest and dated official limits.
+#
+# Generation reference check, its refills and the second look on OpenAI (decision 1151). Off
+# here: uncomment these lines in an own overlay on top of this one. The job manifest must then
+# grant reference_verifier with `receipts: [{runtime: reference}]`, or with
+# `[{runtime: candidate}, {runtime: reference}]` when second_look.mode is on. The synthetic
+# limits below hold that second look: the candidate plus total_reference_limit pictures.
+# reference-block-begin
+# verification:
+#   attesting_providers: [local, openai]
+# vlm_backends:
+#   luna_vision:
+#     capabilities: {max_images: 5}
+# vlm_role_backends:
+#   reference_verifier: luna_vision
+# generation_pipeline:
+#   retrieval:
+#     reference_verification:
+#       mode: "on"
+#       provider_id: openai
+#       max_calls_per_job: 6
+#       max_image_bytes: 20000
+#       max_image_pixels: 1048576
+#       second_look:
+#         mode: "on"
+#         max_calls_per_job: 4
+#         max_image_bytes: 20000
+#         max_image_pixels: 1048576
+# openai_vlm:
+#   max_request_bytes: 200000
+#   capability:
+#     vision: {max_images: 5, max_total_bytes: 120000}
+#   window:
+#     role_limits: {reference_verifier: 12}
+#     max_calls_per_job: 60
+# reference-block-end
 requirement_planner:
   audit_provider_id: openai
 vlm:

@@ -1,0 +1,471 @@
+"""OpenAI observation verification through the shared metered VLM provider."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
+
+from .claude_capabilities import ClaudeSetupError, refuse_noncanonical_spatial_exif
+from .image_transfer import ImageTransferLog, ImageTransferRecord
+from .immutables import deep_thaw
+from .observation_audit import EVIDENCE_PATTERN
+from .openai_vlm_settings import CallAdmission, JobGrant, JobKey, RuntimeSlot, StageContract
+from .qwen_client import OwnedRawResponse
+from .requirement_ledger import PlannerAttemptOutcome
+from .requirement_planner import PlannerProviderError
+from .resources import run_non_abandonable_thread
+from .route_a_reply_capture import ReplyCapture
+from .verification_contracts import StructuralObjectCount
+from .verifier_attestation import VERIFIER_NOT_LISTED_REASON, verifier_may_attest
+from .visual_verifier import (
+    GenerationVerificationRequest,
+    ObservationPrompt,
+    VisualImageAttachment,
+    VisualVerificationRequest,
+    VisualVerifier,
+    VisualVerifierCall,
+    VisualVerifierError,
+    _attachment,
+    _canonical_json,
+    _manifest_value,
+    _validate_generation_output,
+    _validate_observation_output,
+    generation_prompt_sha256,
+    observation_prompt,
+)
+from .vlm_provider_ids import PROVIDER_OPENAI
+from .vlm_providers import ProviderImage, ProviderRequest, ProviderSetupError
+
+if TYPE_CHECKING:
+    from .config import ResolvedRuntimeSettings, RuntimeSettings, VerificationSettings
+    from .visual_composition import VisualEvidenceStore
+
+VerifierRole = Literal["edit_verifier", "generation_verifier"]
+ObservationRequest = VisualVerificationRequest | GenerationVerificationRequest
+
+
+def _selection(settings: RuntimeSettings, role: VerifierRole) -> VerificationSettings:
+    return settings.verification if role == "edit_verifier" else settings.generation_verification
+
+
+def _images(request: ObservationRequest) -> tuple[VisualImageAttachment, ...]:
+    if request.references:
+        raise VisualVerifierError(
+            "openai_verifier_references_unsupported",
+            "The OpenAI picture verifier cannot transfer comparison references.",
+        )
+    candidate = request.candidate
+    inputs = (
+        (candidate,)
+        if isinstance(request, GenerationVerificationRequest)
+        else (
+            request.source,
+            candidate,
+        )
+    )
+    for image in inputs:
+        try:
+            refuse_noncanonical_spatial_exif(image.data)
+        except ClaudeSetupError:
+            raise VisualVerifierError(
+                "visual_image_header_invalid", "The image orientation or header is invalid."
+            ) from None
+    if isinstance(request, GenerationVerificationRequest):
+        return (_attachment(0, "CANDIDATE", candidate),)
+    return (_attachment(0, "SOURCE", request.source), _attachment(1, "CANDIDATE", candidate))
+
+
+def _wire_schema(node: dict[str, Any]) -> dict[str, Any]:
+    """Send the supported schema subset. The original local contract verifies the reply."""
+
+    result = node.copy()
+    if result.get("pattern") == EVIDENCE_PATTERN:
+        del result["pattern"]
+    for children in ("properties", "$defs"):
+        if children in result:
+            result[children] = {key: _wire_schema(value) for key, value in result[children].items()}
+    if "items" in result:
+        result["items"] = _wire_schema(result["items"])
+    if "anyOf" in result:
+        result["anyOf"] = [_wire_schema(value) for value in result["anyOf"]]
+    return result
+
+
+def _observation_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
+    projected = _wire_schema(deep_thaw(schema))
+    # The local StructuralObjectCount validator checks its registry ID grammar.
+    if "StructuralObjectCount" in projected.get("$defs", {}):
+        identity = projected["$defs"]["StructuralObjectCount"]["properties"]["object_id"]
+        original = StructuralObjectCount.model_json_schema()["properties"]["object_id"]
+        if identity.get("pattern") == original["pattern"]:
+            del identity["pattern"]
+    return projected
+
+
+def _validate(text: str, request: ObservationRequest, max_response_bytes: int) -> None:
+    if isinstance(request, GenerationVerificationRequest):
+        _validate_generation_output(text, request=request, max_response_bytes=max_response_bytes)
+    else:
+        _validate_observation_output(text, request=request, max_response_bytes=max_response_bytes)
+
+
+def _wire_images(images: tuple[VisualImageAttachment, ...]) -> tuple[ProviderImage, ...]:
+    return tuple(ProviderImage(image.label, image.media_type, image.data) for image in images)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class VisualStageRequest(ProviderRequest):
+    observation: ObservationRequest = field(repr=False)
+
+
+class VisualVerifierCodec:
+    """Reconstruct the observation contract before the SDK can use credentials or spend."""
+
+    # The exact requirement keys, choices and structural branch depend on the frozen job.
+    schemas: tuple[dict[str, Any], ...] = ()
+
+    def __init__(self, settings: RuntimeSettings, role: VerifierRole) -> None:
+        self.role = role
+        self.selection = _selection(settings, role)
+        if settings.openai_vlm is None:
+            raise ValueError("OpenAI picture verification needs its configured window")
+        if (
+            self.selection.provider_id != PROVIDER_OPENAI
+            or self.selection.protocol != "observation_first_v1"
+            or not verifier_may_attest(PROVIDER_OPENAI, self.selection.attesting_providers)
+        ):
+            raise ValueError("OpenAI picture verification requires a listed observation verifier")
+        pipeline = settings.generation_pipeline
+        self.watermark_check = (
+            "off" if pipeline is None else pipeline.acceptance.candidate_leak_check.watermark_check
+        )
+
+    def __call__(self, request: ProviderRequest, admission: CallAdmission) -> StageContract:
+        if type(request) is not VisualStageRequest or admission.role != self.role:
+            raise ValueError("OpenAI verifier stage refused")
+        visual = request.observation
+        if (
+            visual.allow_cloud is not True
+            or generation_prompt_sha256(visual.original_prompt) != admission.original_sha256
+        ):
+            raise ValueError("OpenAI verifier prompt or consent refused")
+        images = _images(visual)
+        expected: ObservationPrompt | VisualVerifierCall
+        if (
+            type(visual) is GenerationVerificationRequest
+            and self.role == "generation_verifier"
+            and admission.mode == "generate"
+        ):
+            expected = VisualVerifier.render_generation_observation(
+                visual,
+                images,
+                watermark_check=self.watermark_check,
+                model_id=self.selection.model_id,
+                evidence_source="openai_live",
+            )
+        elif (
+            type(visual) is VisualVerificationRequest
+            and self.role == "edit_verifier"
+            and admission.mode == "edit"
+        ):
+            expected = observation_prompt(visual, images)
+        else:
+            raise ValueError("OpenAI verifier job mode refused")
+        if (
+            request.user_text != expected.user_text
+            or request.images != _wire_images(images)
+            or len(images) > self.selection.max_images
+            or len(expected.system_text.encode()) + len(expected.user_text.encode())
+            > self.selection.max_prompt_bytes
+        ):
+            raise ValueError("OpenAI verifier request binding refused")
+
+        def validate(payload: Mapping[str, Any]) -> None:
+            # The transport separately checks the raw byte bound before the document is reduced.
+            _validate(_canonical_json(payload), visual, self.selection.max_response_bytes)
+
+        return StageContract(
+            expected.prompt_revision,
+            expected.system_text,
+            _observation_schema(expected.response_schema),
+            tuple(image.label for image in images),
+            validate,
+        )
+
+
+class OpenAIVisualTransport:
+    """One job's immutable authorization and observed transfers."""
+
+    def __init__(
+        self,
+        resolved: ResolvedRuntimeSettings,
+        *,
+        role: VerifierRole,
+        job_id: str,
+        original_sha256: str,
+        allow_cloud: bool,
+        evidence_store: VisualEvidenceStore,
+        transfers: ImageTransferLog,
+        source_sha256: str | None = None,
+        candidate_sha256s: Mapping[str, str] | None = None,
+        is_active: Callable[[], bool] | None = None,
+    ) -> None:
+        self._resolved = resolved
+        self._role = role
+        self._mode: Literal["edit", "generate"] = "edit" if role == "edit_verifier" else "generate"
+        self._job_id = job_id
+        self._original = original_sha256
+        self._allow_cloud = allow_cloud
+        self._evidence_store = evidence_store
+        self._transfers = transfers
+        self._source_sha256 = source_sha256
+        self._candidate_sha256s = None if candidate_sha256s is None else dict(candidate_sha256s)
+        self._is_active = is_active
+        self.ledger_calls: int | None = None
+
+    @property
+    def evidence_store(self) -> VisualEvidenceStore:
+        return self._evidence_store
+
+    def _grant(self) -> tuple[JobGrant | None, str | None]:
+        settings = self._resolved.settings
+        selection = _selection(settings, self._role)
+        if not verifier_may_attest(selection.provider_id, selection.attesting_providers):
+            return None, VERIFIER_NOT_LISTED_REASON
+        block = settings.openai_vlm
+        if (
+            selection.provider_id != PROVIDER_OPENAI
+            or selection.protocol != "observation_first_v1"
+            or block is None
+            or self._role not in block.window.role_limits
+        ):
+            return None, "openai_verifier_profile_invalid"
+        if settings.policy.allow_cloud is not True or self._allow_cloud is not True:
+            return None, "openai_cloud_not_allowed"
+        try:
+            grant = block.registered(self._resolved.project_paths).get((self._mode, self._original))
+        except (OSError, ValueError):
+            return None, "openai_verifier_grant_invalid"
+        if grant is None or self._role not in grant.roles:
+            return None, "openai_verifier_job_not_registered"
+        if self._role == "edit_verifier" and self._source_sha256 is None:
+            return None, "openai_verifier_image_binding"
+        if any(
+            isinstance(slot, RuntimeSlot) and slot.runtime != "candidate"
+            for slot in grant.receipts(self._role)
+        ):
+            # The correction request carries no verified owner for a runtime parent source.
+            return None, "openai_verifier_source_provenance_required"
+        return grant, None
+
+    def verification_slot_refusal(self) -> str | None:
+        return self._grant()[1]
+
+    async def __call__(self, call: VisualVerifierCall) -> str:
+        from .openai_audit_enhancement import role_provider
+        from .openai_vlm_provider import StageImage, transfer_receipt
+        from .visual_composition import VisualRawEvidence
+
+        visual = call.observation_request
+        settings = self._resolved.settings
+        selection = _selection(settings, self._role)
+        if visual is None or self._allow_cloud is not True or call.allow_cloud is not True:
+            raise VisualVerifierError(
+                "openai_cloud_not_allowed", "OpenAI verification was refused."
+            )
+        if (
+            call.model_id != selection.model_id
+            or call.request_id != visual.request_id
+            or generation_prompt_sha256(visual.original_prompt) != self._original
+        ):
+            raise VisualVerifierError("openai_verifier_job_binding", "OpenAI verifier job differs.")
+        if isinstance(visual, VisualVerificationRequest):
+            bound = self._role == "edit_verifier" and (
+                self._source_sha256 == visual.source.descriptor.sha256
+            )
+        else:
+            bound = (
+                self._role == "generation_verifier"
+                and self._candidate_sha256s is not None
+                and self._candidate_sha256s.get(visual.request_id)
+                == visual.candidate.descriptor.sha256
+            )
+        if not bound:
+            raise VisualVerifierError(
+                "openai_verifier_image_binding", "The verifier image differs."
+            )
+        images = _images(visual)
+        manifest = _canonical_json([_manifest_value(image) for image in images])
+        prompt_bytes = call.system_text.encode() + b"\x00" + call.user_text.encode()
+        if (
+            call.images != images
+            or call.evidence_source != "openai_live"
+            or call.image_manifest_sha256 != hashlib.sha256(manifest.encode()).hexdigest()
+            or call.prompt_sha256 != hashlib.sha256(prompt_bytes).hexdigest()
+        ):
+            raise VisualVerifierError("openai_verifier_job_binding", "OpenAI verifier job differs.")
+        wire = _wire_images(images)
+        remaining = selection.timeout_seconds
+        if call.deadline_monotonic is not None:
+            remaining = min(remaining, call.deadline_monotonic - time.monotonic())
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + remaining
+        if remaining <= 0 or (self._is_active is not None and not self._is_active()):
+            raise TimeoutError
+        grant, refusal = await run_non_abandonable_thread(self._grant)
+        if grant is None:
+            raise VisualVerifierError(
+                "openai_verifier_request_refused",
+                "OpenAI verification was refused.",
+                reason=refusal,
+            )
+
+        pending: dict[int, StageImage] = {}
+        origin = JobKey(mode=self._mode, original_sha256=self._original)
+        for index, (slot, image) in enumerate(zip(grant.receipts(self._role), wire, strict=True)):
+            if isinstance(slot, RuntimeSlot):
+                if slot.runtime != "candidate" or image.label != "CANDIDATE":
+                    raise VisualVerifierError(
+                        "openai_verifier_image_binding", "The verifier image differs."
+                    )
+                pending[index] = StageImage(self._job_id, origin, slot.runtime, index, image)
+            elif transfer_receipt(index, image) != slot:
+                raise VisualVerifierError(
+                    "openai_verifier_image_binding", "The verifier image differs."
+                )
+        if deadline <= loop.time() or (self._is_active is not None and not self._is_active()):
+            raise TimeoutError
+
+        seen = ReplyCapture()
+        transfers: tuple[Mapping[str, Any], ...] = ()
+        raw: str | None = None
+
+        def check_raw(text: str) -> None:
+            nonlocal raw
+            raw = text
+            if len(text.encode()) > selection.max_response_bytes:
+                raise ValueError("OpenAI verifier reply exceeds its byte allowance")
+
+        provider = None
+        try:
+            provider = await run_non_abandonable_thread(
+                role_provider, self._resolved, self._role, self._mode
+            )
+            refusal = provider.admission_refusal(
+                allow_cloud=True, original_prompt_sha256=self._original
+            )
+            if refusal is not None:
+                raise ProviderSetupError("OpenAI verifier job was not admitted")
+            identity = provider.bind_transfers(job_id=self._job_id, produced=pending)
+            request = VisualStageRequest(
+                call_id=await provider.call_id(self._job_id, call.request_id),
+                prompt_revision=call.prompt_revision,
+                system_text=call.system_text,
+                user_text=call.user_text,
+                schema=_observation_schema(call.response_schema),
+                images=wire,
+                identity=identity,
+                observation=visual,
+            )
+            block = settings.openai_vlm
+            assert block is not None  # _grant checked the immutable settings.
+            reply = await provider.complete(
+                request,
+                lambda _: None,
+                job_id=self._job_id,
+                deadline=deadline,
+                role_cap=block.window.role_limits[self._role],
+                seen=seen,
+                capture_text=check_raw,
+                is_active=self._is_active,
+            )
+        except ProviderSetupError:
+            raise VisualVerifierError(
+                "openai_verifier_request_refused", "OpenAI verification was refused."
+            ) from None
+        except PlannerProviderError as failure:
+            if failure.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED:
+                raise TimeoutError from None
+            if raw is not None and failure.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE:
+                try:
+                    _validate(raw, visual, selection.max_response_bytes)
+                except VisualVerifierError as invalid:
+                    if call.record_output_failure is not None:
+                        call.record_output_failure(invalid, raw, call)
+                    raise invalid from None
+            reason = failure.escalation_failure_code
+            raise VisualVerifierError(
+                "openai_verifier_unavailable",
+                "OpenAI verification did not produce an attested reply.",
+                reason=failure.outcome.value if reason is None else reason.value,
+            ) from None
+        finally:
+            if seen.image_transfers:
+                transfers = tuple(
+                    {
+                        **receipt,
+                        **ImageTransferRecord.of(
+                            image.data,
+                            (image.width, image.height),
+                            image.data,
+                            (image.width, image.height),
+                        ).as_dict(),
+                    }
+                    for receipt, image in zip(seen.image_transfers, images, strict=True)
+                )
+                self._transfers.add(call.request_id, self._role, transfers)
+            if provider is not None and self._role == "generation_verifier":
+                self.ledger_calls = await provider.reservations(self._job_id)
+        if (
+            reply.identity_verified is not True
+            or hashlib.sha256(reply.content.encode()).hexdigest() != reply.sha256
+            or reply.ledger_call_id is None
+            or reply.request_sha256 is None
+        ):
+            raise VisualVerifierError(
+                "openai_verifier_reply_unverified", "Unverified OpenAI reply."
+            )
+        call_id_sha256 = hashlib.sha256(reply.ledger_call_id.encode()).hexdigest()
+        self.evidence_store.register(
+            VisualRawEvidence(
+                call.request_id,
+                call.prompt_sha256,
+                call.image_manifest_sha256,
+                OwnedRawResponse(
+                    owner_run_id=call.request_id,
+                    stage="verify",
+                    content=reply.content,
+                    sha256=reply.sha256,
+                    utf8_bytes=len(reply.content.encode()),
+                    response_id=None,
+                    model=call.model_id,
+                    finish_reason="stop",
+                    image_transfers=transfers,
+                    provider_id=PROVIDER_OPENAI,
+                    request_sha256=reply.request_sha256,
+                    call_id_sha256=call_id_sha256,
+                    prompt_revision=call.prompt_revision,
+                    identity_verified=True,
+                ),
+            )
+        )
+        return reply.content
+
+    def complete_inline(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[Any],
+        owner_run_id: str,
+        response_schema: Mapping[str, Any],
+        deadline_monotonic: float | None = None,
+    ) -> tuple[str, str]:
+        raise ValueError("OpenAI picture verification does not cover inline identity judgments")
+
+    def close(self) -> None:
+        """The shared SDK transport owns the lifetime of each request."""

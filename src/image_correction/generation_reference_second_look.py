@@ -49,12 +49,18 @@ from image_correction.generation_reference_verification import (
     ReferenceVerifierError,
     ReferenceVerifyCallable,
     VerifierReply,
+    reference_verifier_for_call,
 )
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.verification_contracts import MAX_EVIDENCE_TEXT, RequirementCheck
 from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
+)
 
 # Artifact-bound: the id of the code-owned system text; ``config.py`` pins the same id (a test
 # compares them) and the digest below is what the evidence records.
@@ -437,7 +443,7 @@ def _ask_chunk(
     if cancelled():
         return all_unavailable(CANCELLED)
     if (
-        provider_id not in (PROVIDER_LOCAL, PROVIDER_CLAUDE, PROVIDER_GEMINI)
+        provider_id not in (PROVIDER_LOCAL, PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI)
         or (stage.backend is not None and stage.backend.provider != provider_id)
         or (provider_id == PROVIDER_LOCAL and stage.admission is not None)
         or (provider_id != PROVIDER_LOCAL and (allow_cloud is not True or stage.admission is None))
@@ -463,7 +469,7 @@ def _ask_chunk(
                 return all_unavailable(REFERENCE_NOT_RELEASABLE)
             key = reference.image.descriptor.sha256
             if key not in positions:
-                # Protocol-bound label alphabet: the Claude and Gemini verifiers send it as
+                # Protocol-bound label alphabet: the cloud verifiers send it as
                 # ``REFERENCE:<label>``, which accepts no space (the label ``REFERENCE 1`` made
                 # every Claude second look refuse at setup).
                 attachment = _attachment(
@@ -495,7 +501,7 @@ def _ask_chunk(
     budget.calls += 1
     call = budget.calls
     try:
-        reply = stage.verifier(
+        reply = reference_verifier_for_call(stage.verifier, cancelled)(
             system_text=TEMPLATES[settings.template_id],
             user_text=text,
             images=tuple(attachments),

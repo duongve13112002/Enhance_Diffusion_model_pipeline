@@ -55,8 +55,8 @@ class _StrSubclass(str):
 # --- the one check ---
 
 
-def test_the_table_knows_exactly_the_three_providers_the_check_judges() -> None:
-    assert set(KNOWN) == {"local", "claude", "gemini"}
+def test_the_table_knows_exactly_the_four_providers_the_check_judges() -> None:
+    assert set(KNOWN) == {"local", "claude", "gemini", "openai"}
 
 
 @pytest.mark.parametrize("provider", KNOWN)
@@ -94,7 +94,7 @@ def test_a_listed_provider_without_a_verifier_rule_attests_nothing(
         "gem\u0131ni",
         "\uff47emini",
         "gemini_vlm",
-        "openai",
+        "OpenAI",
         "",
         None,
         5,
@@ -104,7 +104,7 @@ def test_a_listed_provider_without_a_verifier_rule_attests_nothing(
 def test_no_other_spelling_or_type_attests_even_when_every_known_id_is_listed(
     provider: Any,
 ) -> None:
-    assert verifier_may_attest(provider, ("local", "claude", "gemini")) is False
+    assert verifier_may_attest(provider, KNOWN) is False
     # An id with no rule is left to the older allowlist refusals, never judged here.
     require_listed_verifier(provider, ())
 

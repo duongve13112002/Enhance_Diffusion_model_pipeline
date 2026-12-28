@@ -309,9 +309,9 @@ def test_the_claude_provider_composes_the_arm_verifier_and_its_admission_rule(
 
 
 def test_an_unknown_provider_is_refused_by_name_and_never_served_locally() -> None:
-    with pytest.raises(ClaudeSetupError, match=r"reference_verification\.provider_id 'openai'"):
+    with pytest.raises(ClaudeSetupError, match=r"reference_verification\.provider_id 'other'"):
         reference_verifier_from_settings(
-            stub("openai", attesting=("local", "claude", "openai")),
+            stub("other", attesting=("local", "claude", "other")),
             local_context=lambda: None,
             ledger=None,
         )

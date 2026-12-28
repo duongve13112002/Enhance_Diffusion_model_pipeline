@@ -120,6 +120,7 @@ from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
     PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
     profile_provider_id,
     same_provider,
 )
@@ -856,6 +857,8 @@ class VisualVerifierSettings(VerificationModel):
 
     @model_validator(mode="after")
     def validate_provider_revision(self) -> Self:
+        if self.verifier_provider_id == PROVIDER_OPENAI and self.protocol != "observation_first_v1":
+            raise ValueError("OpenAI verification requires observation_first_v1")
         # Allowlist: the pinned SDK revision binds claude evidence and only that.
         expected = CLAUDE_RUNTIME_REVISION if self.verifier_provider_id == PROVIDER_CLAUDE else None
         if self.verifier_runtime_revision != expected:
@@ -944,6 +947,10 @@ class VisualVerifierCall:
     )
     allow_cloud: bool = False
     deadline_monotonic: float | None = None
+    observation_request: VisualVerificationRequest | GenerationVerificationRequest | None = None
+    record_output_failure: (
+        Callable[[VisualVerifierError, object, VisualVerifierCall], None] | None
+    ) = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "response_schema", deep_freeze(self.response_schema))
@@ -1060,10 +1067,16 @@ class VisualVerifier:
                 request.allow_cloud,
                 [request.source, request.candidate, *(item.image for item in request.references)],
             )
+        elif self.provider_id == PROVIDER_OPENAI:
+            self._openai_preflight(request)
         observation_first = self._settings.protocol == "observation_first_v1"
         call = (
             self.build_observation_call(request) if observation_first else self.build_call(request)
         )
+        if self.provider_id == PROVIDER_OPENAI:
+            call = replace(
+                call, observation_request=request, record_output_failure=self._record_output_failure
+            )
         call, raw = await self._dispatch(call, deadline_monotonic)
         try:
             if observation_first:
@@ -1109,6 +1122,10 @@ class VisualVerifier:
         """Run one bounded call on one generated candidate; no retry, no fallback."""
 
         call = self.build_generation_call(request)
+        if self.provider_id == PROVIDER_OPENAI:
+            call = replace(
+                call, observation_request=request, record_output_failure=self._record_output_failure
+            )
         call, raw = await self._dispatch(call, deadline_monotonic)
         try:
             payload = _validate_generation_output(
@@ -1178,6 +1195,20 @@ class VisualVerifier:
 
     def _evidence_source(self) -> VerifierEvidenceSource:
         return self._provider_rule().evidence_source
+
+    @staticmethod
+    def _openai_preflight(
+        request: VisualVerificationRequest | GenerationVerificationRequest,
+    ) -> None:
+        if request.allow_cloud is not True:
+            raise VisualVerifierError(
+                "openai_cloud_not_allowed", "Request policy forbids cloud verification."
+            )
+        if request.references:
+            raise VisualVerifierError(
+                "openai_verifier_references_unsupported",
+                "OpenAI picture verification does not support comparison references.",
+            )
 
     def _claude_preflight(
         self, allow_cloud: bool, images: Sequence[ImagePayload | AutomaticReferenceImage]
@@ -1257,6 +1288,9 @@ class VisualVerifier:
         by the ledger (fail closed) and never spends twice.
         """
 
+        if self.provider_id == PROVIDER_OPENAI:
+            # The metered transport owns every retry and its reservation.
+            return await asyncio.wait_for(self._transport(call), timeout=timeout)
         retries_left = self._settings.transport_error_retries
         while True:
             try:
@@ -1319,6 +1353,8 @@ class VisualVerifier:
                 "Visual verification exceeded its deadline.",
             ) from error
         except Exception as error:
+            if self.provider_id == PROVIDER_OPENAI and isinstance(error, VisualVerifierError):
+                raise
             reason = failure_reason(error)
             if reason in IMAGE_TRANSFER_CODES:
                 # A local client refused to send an image it could not fit: a property of the
@@ -1416,12 +1452,40 @@ class VisualVerifier:
                 request.allow_cloud,
                 [request.candidate, *(item.image for item in request.references)],
             )
+        elif self.provider_id == PROVIDER_OPENAI:
+            self._openai_preflight(request)
         elif self._settings.verifier_provider_id != PROVIDER_LOCAL:
             raise VisualVerifierError(
                 "generation_verification_provider_unsupported",
                 "Generation verification is qualified only for Qwen and the Claude escalation.",
             )
         images = self._check_budgets(_generation_attachments(request))
+        call = self.render_generation_observation(
+            request,
+            images,
+            watermark_check=self._settings.watermark_check,
+            model_id=self._settings.verifier_model_id,
+            evidence_source=self._evidence_source(),
+        )
+        prompt_bytes = len(call.system_text.encode("utf-8")) + len(call.user_text.encode("utf-8"))
+        if prompt_bytes > self._settings.max_prompt_bytes:
+            raise VisualVerifierError(
+                "visual_prompt_too_large",
+                "Visual verification prompt exceeds its byte budget.",
+            )
+        return call
+
+    @staticmethod
+    def render_generation_observation(
+        request: GenerationVerificationRequest,
+        images: tuple[VisualImageAttachment, ...],
+        *,
+        watermark_check: Literal["off", "vlm_prompt"],
+        model_id: str,
+        evidence_source: VerifierEvidenceSource,
+    ) -> VisualVerifierCall:
+        """Render one generation observation from the candidate and frozen requirement rows."""
+
         manifest = [_manifest_value(item) for item in images]
         manifest_json = _canonical_json(manifest)
         scoped = any(item.count_scope is not None for item in request.requirements)
@@ -1452,14 +1516,8 @@ class VisualVerifier:
             # Decision 940: no sentence of a count call compares anything with a number.
             head = GEN_BLIND_PREDICATE_SYSTEM_TEXT if predicates else GEN_BLIND_VERIFY_SYSTEM_TEXT
             system_text = head + "\n\n" + (SCOPED_COUNT_TEXT if scoped else GEN_COUNT_SYSTEM_TEXT)
-        if self._settings.watermark_check == "vlm_prompt":
+        if watermark_check == "vlm_prompt":
             system_text = system_text + "\n\n" + GEN_WATERMARK_CHECK_TEXT
-        prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
-        if prompt_bytes > self._settings.max_prompt_bytes:
-            raise VisualVerifierError(
-                "visual_prompt_too_large",
-                "Visual verification prompt exceeds its byte budget.",
-            )
         prompt_sha256 = hashlib.sha256(
             system_text.encode("utf-8") + b"\x00" + user_text.encode("utf-8")
         ).hexdigest()
@@ -1467,8 +1525,8 @@ class VisualVerifier:
             allow_cloud=request.allow_cloud,
             request_id=request.request_id,
             prompt_revision=generation_revision(requirements, scoped=scoped, predicates=predicates),
-            evidence_source=self._evidence_source(),
-            model_id=self._settings.verifier_model_id,
+            evidence_source=evidence_source,
+            model_id=model_id,
             system_text=system_text,
             user_text=user_text,
             prompt_sha256=prompt_sha256,

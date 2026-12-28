@@ -13,7 +13,7 @@ import dataclasses
 import hashlib
 import json
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, get_args
 
@@ -178,7 +178,7 @@ def _ask(
     *,
     budget: SecondLookBudget | None = None,
     remaining: float = 600.0,
-    cancelled: bool = False,
+    cancelled: bool | Callable[[], bool] = False,
     allow_cloud: bool = True,
     original_prompt_sha256: str = "0" * 64,
 ) -> tuple[SecondLookReading, ...]:
@@ -194,7 +194,7 @@ def _ask(
         allow_cloud=allow_cloud,
         original_prompt_sha256=original_prompt_sha256,
         remaining_seconds=lambda: remaining,
-        cancelled=lambda: cancelled,
+        cancelled=cancelled if callable(cancelled) else lambda: cancelled,
         media_authority=fixture_media_authority(
             JOB_ID,
             original_prompt_sha256,

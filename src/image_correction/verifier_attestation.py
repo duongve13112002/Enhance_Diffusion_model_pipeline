@@ -33,12 +33,13 @@ from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
     PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
     is_provider_id,
     may_attest,
     stored_provider_id,
 )
 
-VerifierEvidenceSource = Literal["local_live", "claude_live", "gemini_live"]
+VerifierEvidenceSource = Literal["local_live", "claude_live", "gemini_live", "openai_live"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,12 +61,14 @@ class UnlistedVerifierProviderError(ValueError):
 # Protocol-bound: the providers of this build that can run a visual verifier. ``gemini`` verifies
 # an edit inside its own ``gemini_vlm`` window (decision 526, stage ``edit_verifier``); route-A
 # concept selection (decisions 454, 456, 475) is a different surface of the same provider and
-# never attests. A provider without a row verifies nothing and attests nothing.
+# never attests. ``openai`` serves only the roles registered in ``openai_vlm_settings`` (decision
+# 1151). A provider without a row verifies nothing and attests nothing.
 VERIFIER_PROVIDER_RULES: Final[Mapping[str, VerifierProviderRule]] = MappingProxyType(
     {
         PROVIDER_LOCAL: VerifierProviderRule(cloud=False, evidence_source="local_live"),
         PROVIDER_CLAUDE: VerifierProviderRule(cloud=True, evidence_source="claude_live"),
         PROVIDER_GEMINI: VerifierProviderRule(cloud=True, evidence_source="gemini_live"),
+        PROVIDER_OPENAI: VerifierProviderRule(cloud=True, evidence_source="openai_live"),
     }
 )
 

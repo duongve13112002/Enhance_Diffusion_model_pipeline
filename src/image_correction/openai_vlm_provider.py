@@ -38,6 +38,7 @@ from .openai_vlm_ledger import (
     image_tokens,
 )
 from .openai_vlm_settings import (
+    ATTESTING_ROLES,
     ROLE_CONTRACTS,
     SDK_VERSION,
     STAGE,
@@ -135,7 +136,7 @@ def _usage(data: dict[str, Any], settings: OpenAIVlmSettings, output: int) -> Us
     return Usage(inputs, outputs, cached, writes)
 
 
-def _reply(data: dict[str, Any], settings: OpenAIVlmSettings, binding: str) -> str:
+def _reply(data: dict[str, Any], settings: OpenAIVlmSettings, binding: str, *, role: str) -> str:
     if (
         data["model"] != settings.model
         or not _absent(data.get("error"))
@@ -146,13 +147,14 @@ def _reply(data: dict[str, Any], settings: OpenAIVlmSettings, binding: str) -> s
     # A compatible server may omit an echo the profile does not require. A contradicting
     # metadata or store echo still fails. An unrequired service tier is not checked.
     for field, expected, required in (
-        ("metadata", {"binding": binding}, settings.require_metadata),
+        ("metadata", {"binding": binding}, role in ATTESTING_ROLES or settings.require_metadata),
         ("service_tier", "default", settings.require_service_tier),
         ("store", False, settings.require_store),
     ):
-        if not required and (field == "service_tier" or _absent(data.get(field))):
+        actual = data.get(field)
+        if not required and (field == "service_tier" or _absent(actual)):
             continue
-        if type(data[field]) is not type(expected) or data[field] != expected:
+        if type(actual) is not type(expected) or actual != expected:
             raise ValueError("unverified OpenAI echo")
     if settings.wire_api == "chat_completions":
         if data["object"] != "chat.completion" or type(data["choices"]) is not list:
@@ -366,18 +368,20 @@ def wire_input(
         else:
             parts.append({"type": "input_image", "image_url": url, "detail": vision.detail})
 
+    # Responses takes message items. Chat Completions wraps these parts in prepare().
+    content = parts if chat else [{"role": "user", "content": parts}]
     # Charge all framing bytes as potential text tokens. Only the actual base64
     # payload is represented by the separately reviewed image price.
     base64_bytes = sum(4 * ((len(image.data) + 2) // 3) for image in images)
-    text_bytes = len(_encoded([request.system_text, parts, request.schema])) - base64_bytes
+    text_bytes = len(_encoded([request.system_text, content, request.schema])) - base64_bytes
     if (
         text_bytes > vision.max_text_bytes
         or patch_tokens + text_bytes > settings.capability.max_input_tokens
     ):
         raise ValueError("OpenAI image context exhausted")
-    if len(_encoded(parts)) > settings.max_request_bytes:
+    if len(_encoded(content)) > settings.max_request_bytes:
         raise ValueError("OpenAI image wire size exceeded")
-    return parts
+    return content
 
 
 class OpenAIVlmProvider:
@@ -435,7 +439,12 @@ class OpenAIVlmProvider:
         if admission is None or type(job_id) is not str or not job_id.strip():
             raise ProviderSetupError("OpenAI requires a trusted job for transfers")
         grant = self._ledger.jobs[(admission.mode, admission.original_sha256)]
-        slots = grant.receipts(admission.role)
+        first = produced.get(0)
+        slots = grant.call_slots(
+            admission.role,
+            len(produced),
+            candidate=type(first) is StageImage and first.kind == "candidate",
+        )
         pending = {i for i, item in enumerate(slots) if isinstance(item, RuntimeSlot)}
         if set(produced) != pending or any(type(i) is not int for i in produced):
             raise ProviderSetupError("OpenAI transfer slots differ from grant")
@@ -860,7 +869,7 @@ class OpenAIVlmProvider:
 
         try:
             data = _document(raw)
-            content = _reply(data, settings, binding)
+            content = _reply(data, settings, binding, role=admitted.role)
             if (key and contains_key(content, key)) or secret_value_shaped(content):
                 raise ValueError("unsafe structured output")
             if capture_text is not None:
@@ -936,6 +945,8 @@ def openai_provider_from_settings(resolved: Any, build: ProviderBuild) -> OpenAI
         or settings.loopback_test_security is not None
     ):
         raise ProviderSetupError("OpenAI stage requires explicit profile authorization")
+    if role in ATTESTING_ROLES and block.require_metadata is not True:
+        raise ProviderSetupError("OpenAI attesting roles require openai_vlm.require_metadata=true")
     try:
         paths = resolved.project_paths
         codec = load_codec(role, settings)

@@ -36,7 +36,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
-from typing import Any, Final, Literal, Protocol
+from typing import Any, Final, Literal, Protocol, runtime_checkable
 
 from image_correction.auto_reference_client import AutoReferenceClientError
 from image_correction.call_limits import admits
@@ -77,7 +77,12 @@ from image_correction.reply_failure_evidence import (
 )
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
+)
 
 # Code-owned prompt templates (artifact-bound: the selected id and digest are recorded in
 # evidence). The profile value ``template_id`` selects one; v01 stays for replay and pinned runs.
@@ -194,7 +199,7 @@ class ReferenceVerifierError(RuntimeError):
     (the verification binds only the last one). ``capture`` is what a capturing client wrapper
     saw of the failed call (a provider whose client discards the reply; ``None`` when the
     provider keeps none), for the failure evidence only. ``call_id`` is the provider's own id of
-    the failed call when it made one."""
+    the failed call when it made one. ``image_transfers`` records observed dispatches."""
 
     def __init__(
         self,
@@ -202,12 +207,15 @@ class ReferenceVerifierError(RuntimeError):
         reply_sha256s: Sequence[str] = (),
         capture: ObservedReply | None = None,
         call_id: str | None = None,
+        *,
+        image_transfers: Sequence[Mapping[str, Any]] = (),
     ) -> None:
         super().__init__(code)
         self.code = code
         self.reply_sha256s = tuple(reply_sha256s)
         self.capture = capture
         self.call_id = call_id
+        self.image_transfers = tuple(image_transfers)
 
 
 class ReferenceVerifyCallable(Protocol):
@@ -224,6 +232,19 @@ class ReferenceVerifyCallable(Protocol):
         response_schema: Mapping[str, Any],
         timeout_seconds: float,
     ) -> VerifierReply: ...
+
+
+@runtime_checkable
+class CancellableReferenceVerifier(Protocol):
+    def with_cancellation(self, cancelled: Callable[[], bool]) -> ReferenceVerifyCallable: ...
+
+
+def reference_verifier_for_call(
+    verifier: ReferenceVerifyCallable, cancelled: Callable[[], bool]
+) -> ReferenceVerifyCallable:
+    if isinstance(verifier, CancellableReferenceVerifier):
+        return verifier.with_cancellation(cancelled)
+    return verifier
 
 
 def qwen_reference_verifier(
@@ -935,7 +956,7 @@ class _Verification:
         if provider == PROVIDER_LOCAL:
             return None
         if (
-            provider not in (PROVIDER_CLAUDE, PROVIDER_GEMINI)
+            provider not in (PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI)
             or self.allow_cloud is not True
             or self.role_approved is not True
         ):
@@ -1192,7 +1213,7 @@ class _Verification:
         )
         self.calls += 1
         try:
-            reply = verifier(
+            reply = reference_verifier_for_call(verifier, cancelled)(
                 system_text=self.template.system,
                 user_text=user_text,
                 images=tuple(attachments),
@@ -1206,6 +1227,13 @@ class _Verification:
             received = [item for item in error.reply_sha256s if _SHA256.fullmatch(item)]
             self.reply_sha256s.extend(received[-1:])
             self.call_id = error.call_id
+            self.image_transfers.extend(
+                transfer_entries(
+                    "reference_verification",
+                    f"{owner_run_id}#{self.calls}",
+                    error.image_transfers,
+                )
+            )
             if error.capture is not None and (
                 error.capture.code is not None or error.capture.text is not None
             ):

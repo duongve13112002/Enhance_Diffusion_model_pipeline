@@ -182,6 +182,9 @@ from .named_edit_manifest import NamedEditSettings
 from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
 from .openai_transport_safety import validate_openai_model_identifier
 from .openai_vlm_settings import (
+    ATTESTING_ROLES as OPENAI_ATTESTING_ROLES,
+)
+from .openai_vlm_settings import (
     MODEL_TEXT_READER_STAGE,
     PLANNER_STAGE,
     REVIEWED_READER_STAGE,
@@ -9635,7 +9638,8 @@ class GenerationReferenceVerificationSettings(FrozenConfigModel):
     of ``verification.provider_id`` (decisions 454, 457): ``local`` leases ``vlm_stage``'s role,
     ``claude`` books the calls in the primary Haiku arm window under the arm role
     ``reference_verify_primary``, ``gemini`` in the profile's ``gemini_vlm`` window under the stage
-    ``reference_verify`` (``RuntimeSettings.validate_reference_verification_provider``).
+    ``reference_verify``, ``openai`` in the ``openai_vlm`` window under the role
+    ``reference_verifier`` (``RuntimeSettings.validate_reference_verification_provider``).
     ``max_refills_per_concept`` (decision 477) is how many times a reference the verifier dropped
     may be replaced by the next approved asset of the same concept; each refill is one more
     verification call, and ``0`` keeps every dropped reference dropped (decision 286b).
@@ -9696,7 +9700,7 @@ class GenerationReferenceVerificationSettings(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def require_current_provider_id(cls, value: object) -> str:
-        return role_provider_id(
+        return profile_provider_id(
             value, field="generation_pipeline.retrieval.reference_verification.provider_id"
         )
 
@@ -11035,7 +11039,7 @@ class VerificationSettings(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def require_current_provider_id(cls, value: object) -> str:
-        return role_provider_id(value, field="verification.provider_id")
+        return profile_provider_id(value, field="verification.provider_id")
 
     @field_validator("attesting_providers", mode="before")
     @classmethod
@@ -13460,8 +13464,9 @@ class RuntimeSettings(FrozenConfigModel):
         books every call in the primary Haiku arm window, or in the decision-755 named window with
         a finite per-job limit, under ``reference_verify_primary``, so it
         needs the Claude profile, the cloud policy, the arm window granting that role and an SDK
-        without retries (the window counts calls, not attempts). ``local`` needs none of that and
-        reads no Claude block. Every provider's verdict is an attestation (decision 537), so it
+        without retries (the window counts calls, not attempts). ``openai`` needs its role in the
+        ``openai_vlm`` window (``_require_openai_reference_window``). ``local`` needs none of that
+        and reads no cloud block. Every provider's verdict is an attestation (decision 537), so it
         must be listed in ``verification.attesting_providers``.
         """
 
@@ -13500,6 +13505,8 @@ class RuntimeSettings(FrozenConfigModel):
             )
             self._require_reference_provider_listed(block.provider_id)
             return self
+        if block.provider_id == PROVIDER_OPENAI:
+            self._require_openai_reference_window(pipeline)
         if block.provider_id != CLAUDE_PROVIDER_ID:
             self._require_reference_provider_listed(block.provider_id)
             return self
@@ -13560,6 +13567,60 @@ class RuntimeSettings(FrozenConfigModel):
             )
         self._require_reference_provider_listed(block.provider_id)
         return self
+
+    def _require_openai_reference_window(self, pipeline: GenerationPipelineSettings) -> None:
+        """Decision 1151: the reference check, its refills and the second look on ``openai``.
+
+        They share the role ``reference_verifier`` of the one OpenAI window. Its limit must hold
+        every call the profile allows, and the reviewed image capability must hold every picture
+        a call can carry, so no profile states a limit the ledger or the transport would cut.
+        """
+
+        check = pipeline.retrieval.reference_verification
+        openai = self.openai_vlm
+        backend = bound_backend(self, "reference_verifier")
+        vision = None if openai is None else openai.capability.vision
+        if (
+            openai is None
+            or vision is None
+            or backend is None
+            or backend.provider != PROVIDER_OPENAI
+            or backend.model_id != openai.model
+            or not openai.credential_required
+            or not openai.base_url.startswith("https://")
+            or self.policy.allow_cloud is not True
+            or self.loopback_test_security is not None
+        ):
+            raise ValueError(
+                "reference_verification.provider_id openai requires its named vision binding, "
+                "an HTTPS credential and policy.allow_cloud"
+            )
+        calls = pipeline.reference_role_calls(PROVIDER_OPENAI)
+        if calls is None or calls > openai.window.role_limits.get("reference_verifier", 0):
+            raise ValueError(
+                "openai_vlm.window.role_limits.reference_verifier cannot hold "
+                "reference_verification.max_calls_per_job plus the second look's"
+            )
+        demands: list[
+            tuple[
+                str,
+                GenerationReferenceVerificationSettings | GenerationReferenceSecondLookSettings,
+                int,
+            ]
+        ] = [("reference_verification", check, check.max_references_per_call)]
+        if check.second_look.mode == "on":
+            demands.append(
+                ("second_look", check.second_look, 1 + pipeline.retrieval.total_reference_limit)
+            )
+        for name, bounds, images in demands:
+            if images > min(vision.max_images, backend.capabilities.max_images):
+                raise ValueError(f"OpenAI {name} needs room for {images} image(s) per call")
+            if (
+                bounds.max_image_bytes > vision.max_image_bytes
+                or images * bounds.max_image_bytes > vision.max_total_bytes
+                or bounds.max_image_pixels > vision.max_patches * vision.patch_edge_pixels**2
+            ):
+                raise ValueError(f"OpenAI {name} image bounds exceed the reviewed vision limits")
 
     def _identity_judge_in_use(self) -> GenerationIdentityJudgeSettings | None:
         """The identity route of a pipeline that runs acceptance, else ``None``."""
@@ -14188,6 +14249,14 @@ class RuntimeSettings(FrozenConfigModel):
         claude = self.claude
         claude_role = claude is not None and claude.roles.verification.enabled
         self._validate_attesting_providers(selection)
+        if selection.provider_id == PROVIDER_OPENAI:
+            role: Literal["edit_verifier", "generation_verifier"] = (
+                "generation_verifier" if self.correction is None else "edit_verifier"
+            )
+            if role == "edit_verifier" and self.named_edit_verification is not None:
+                raise ValueError("named edit verification cannot bind the ordinary OpenAI verifier")
+            self._validate_openai_picture_verifier(selection, role)
+            return self
         if selection.provider_id == PROVIDER_LOCAL:
             if claude_role and self.named_generation_verification is None:
                 raise ValueError(
@@ -14277,6 +14346,53 @@ class RuntimeSettings(FrozenConfigModel):
                 "verification.timeout_seconds cannot be below claude.request_timeout_seconds"
             )
         return self
+
+    def _validate_openai_picture_verifier(
+        self,
+        selection: VerificationSettings,
+        role: Literal["edit_verifier", "generation_verifier"],
+    ) -> None:
+        from .openai_vlm_settings import ROLE_CONTRACTS
+
+        if selection.protocol != "observation_first_v1":
+            raise ValueError(f"OpenAI {role} requires observation_first_v1")
+        require_listed_verifier(PROVIDER_OPENAI, selection.attesting_providers)
+        backend = bound_backend(self, role)
+        block = self.openai_vlm
+        vision = None if block is None else block.capability.vision
+        image_count = ROLE_CONTRACTS[role].minimum_images
+        if (
+            self.policy.allow_cloud is not True
+            or self.loopback_test_security is not None
+            or block is None
+            or vision is None
+            or backend is None
+            or backend.provider != PROVIDER_OPENAI
+            or backend.model_id != selection.model_id
+            or selection.model_id != block.model
+            or not backend.capabilities.image_input
+            or backend.capabilities.max_images < image_count
+            or vision.max_images < image_count
+            or selection.max_images < image_count
+        ):
+            raise ValueError(f"OpenAI {role} needs a matching vision backend and cloud policy")
+        pipeline = self.generation_pipeline
+        if role == "generation_verifier":
+            if pipeline is None or not pipeline.enabled:
+                raise ValueError("OpenAI generation_verifier needs enabled generation")
+            needed = pipeline.verification_candidates(pipeline.n.upper_bound())
+        else:
+            assert self.correction is not None
+            needed = self.execution.max_edit_rounds
+            if (
+                pipeline is not None
+                and pipeline.enabled
+                and pipeline.correction is not None
+                and pipeline.correction.mode != "off"
+            ):
+                needed = max(needed, pipeline.correction.max_edit_rounds)
+        if block.window.role_limits.get(role, 0) < needed or role not in block.window.role_limits:
+            raise ValueError(f"OpenAI {role} allowance cannot hold the configured candidates")
 
     @property
     def named_generation_verification(self) -> VerificationSettings | None:
@@ -16203,6 +16319,10 @@ class RuntimeSettings(FrozenConfigModel):
                     if backend is not None
                     else "vision",
                 )
+        elif self.generation_verification.provider_id == PROVIDER_OPENAI:
+            self._validate_openai_picture_verifier(
+                self.generation_verification, "generation_verifier"
+            )
         elif self.named_generation_verification is None:
             raise ValueError("generation_verifier provider has no generation verifier adapter")
         if self.service_profile not in (None, "correction"):
@@ -17904,6 +18024,11 @@ class RuntimeSettings(FrozenConfigModel):
         """Decision 1011 (T2): every used role names one backend that agrees with the profile."""
 
         bind_settings(self)
+        block = self.openai_vlm
+        if block is not None and block.require_metadata is not True:
+            role = min(OPENAI_ATTESTING_ROLES.intersection(block.window.role_limits), default=None)
+            if role is not None:
+                raise ValueError(f"OpenAI {role} requires openai_vlm.require_metadata=true")
         return self
 
     def vlm_backend_sharing(self) -> tuple[dict[str, Any], ...]:
@@ -18427,8 +18552,16 @@ def _verify_attestation_listings(settings: RuntimeSettings) -> None:
                         else PROVIDER_CLAUDE,
                         "a model_memory_pass confirmer",
                     )
-    if settings.verification.provider_id == PROVIDER_GEMINI:
-        require(PROVIDER_GEMINI, "verification.provider_id")
+    if settings.verification.provider_id in (PROVIDER_GEMINI, PROVIDER_OPENAI):
+        require(settings.verification.provider_id, "verification.provider_id")
+    if pipeline is not None and pipeline.enabled:
+        generation = settings.generation_verification
+        if generation.provider_id == PROVIDER_OPENAI and not verifier_may_attest(
+            PROVIDER_OPENAI, generation.attesting_providers
+        ):
+            raise ConfigurationError(
+                "generation_verifier needs openai listed in its effective attesting_providers"
+            )
     count = settings.count_verification
     if count is None:
         return

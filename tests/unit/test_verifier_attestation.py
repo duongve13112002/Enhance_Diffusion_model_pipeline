@@ -124,16 +124,17 @@ class _EqualStr(str):
 # --- the table ------------------------------------------------------------------------------
 
 
-def test_the_table_names_the_three_providers_with_a_verifier_and_cannot_be_edited() -> None:
-    assert set(VERIFIER_PROVIDER_RULES) == {"local", "claude", "gemini"}
+def test_the_table_names_the_four_providers_with_a_verifier_and_cannot_be_edited() -> None:
+    assert set(VERIFIER_PROVIDER_RULES) == {"local", "claude", "gemini", "openai"}
     assert CLAUDE_PROVIDER_ID == "claude"
     assert VERIFIER_PROVIDER_RULES["local"] == VerifierProviderRule(False, "local_live")
     assert VERIFIER_PROVIDER_RULES["claude"] == VerifierProviderRule(True, "claude_live")
     assert VERIFIER_PROVIDER_RULES["gemini"] == VerifierProviderRule(True, "gemini_live")
+    assert VERIFIER_PROVIDER_RULES["openai"] == VerifierProviderRule(True, "openai_live")
     assert isinstance(VERIFIER_PROVIDER_RULES, MappingProxyType)
     with pytest.raises(TypeError):
         rule = VerifierProviderRule(True, "claude_live")
-        VERIFIER_PROVIDER_RULES["openai"] = rule  # type: ignore[index]
+        VERIFIER_PROVIDER_RULES["other"] = rule  # type: ignore[index]
     with pytest.raises(dataclasses.FrozenInstanceError):
         VERIFIER_PROVIDER_RULES["claude"].cloud = False  # type: ignore[misc]
 

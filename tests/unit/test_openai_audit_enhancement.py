@@ -168,9 +168,16 @@ def response(payload: dict[str, Any], *, chat: bool) -> dict[str, Any]:
 
 
 def user_parts(body: dict[str, Any], *, chat: bool) -> str | list[dict[str, Any]]:
-    return cast(
-        "str | list[dict[str, Any]]", body["messages"][1]["content"] if chat else body["input"]
-    )
+    if chat:
+        return cast("str | list[dict[str, Any]]", body["messages"][1]["content"])
+    user_input = body["input"]
+    if isinstance(user_input, str):
+        return user_input
+    assert isinstance(user_input, list)
+    (message,) = user_input
+    assert set(message) == {"role", "content"} and message["role"] == "user"
+    assert isinstance(message["content"], list)
+    return message["content"]
 
 
 def candidate_payload(
@@ -221,10 +228,11 @@ def test_import_origin_and_example_pins() -> None:
     }
 
 
-def test_openai_lineage_has_no_attestation_authority() -> None:
+def test_openai_attests_only_when_listed_and_never_authors_a_reviewed_plan() -> None:
     assert verification_relation("openai", "gpt-6-luna", "local", "fixture") == "different_provider"
     assert verification_relation("local", "fixture", "openai", "gpt-6-luna") == "different_provider"
-    assert not verifier_may_attest("openai", ["local", "openai"])
+    assert verifier_may_attest("openai", ["local", "openai"])
+    assert not verifier_may_attest("openai", ["local", "claude", "gemini"])
     with pytest.raises(AuditReceiptError, match="no reviewed-plan authority"):
         planner_evidence_source("openai_live")
 
@@ -627,10 +635,24 @@ def test_vision_overrides_refuse_the_same_reviewed_roster(update: dict[str, Any]
         }
     )
     request = ProviderRequest("id", "rewrite", "System", ORIGINAL, {}, images)
-    baseline = wire_input(request, OpenAIVlmSettings.model_validate(settings), admission, grant)
+    baseline = user_parts(
+        {
+            "input": wire_input(
+                request, OpenAIVlmSettings.model_validate(settings), admission, grant
+            )
+        },
+        chat=False,
+    )
     assert isinstance(baseline, list) and baseline[2]["detail"] == "high"
     settings["capability"]["vision"].update(detail="low")
-    changed = wire_input(request, OpenAIVlmSettings.model_validate(settings), admission, grant)
+    changed = user_parts(
+        {
+            "input": wire_input(
+                request, OpenAIVlmSettings.model_validate(settings), admission, grant
+            )
+        },
+        chat=False,
+    )
     assert isinstance(changed, list) and changed[2]["detail"] == "low"
     settings["capability"]["vision"].update(update)
     with pytest.raises(ValueError):

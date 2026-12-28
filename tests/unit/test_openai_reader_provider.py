@@ -729,8 +729,11 @@ def test_reader_binding_can_change_independently() -> None:
     assert runtime.requirement_planner is not None
     assert runtime.requirement_planner.language_fields.reviewed_second_reader.provider_id == "local"
     assert runtime.requirement_planner.language_fields.model_text_reader.provider_id == "openai"
-    raw["verification"]["attesting_providers"] = ["openai"]
-    with pytest.raises(ValidationError):
+    # A reader never attests, so listing its provider adds no verifier role to the profile.
+    raw["verification"]["attesting_providers"] = ["local", "openai"]
+    RuntimeSettings.model_validate(raw)
+    raw["vlm_role_backends"]["edit_verifier"] = "luna"
+    with pytest.raises(ValidationError, match="edit_verifier"):
         RuntimeSettings.model_validate(raw)
 
 

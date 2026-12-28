@@ -41,6 +41,7 @@ from image_correction.openai_vlm_ledger import (
 )
 from image_correction.openai_vlm_provider import (
     OpenAIVlmProvider,
+    _encoded,
     _reply,
     _usage,
     retry_at,
@@ -49,6 +50,7 @@ from image_correction.openai_vlm_provider import (
 )
 from image_correction.openai_vlm_settings import (
     ACTIVE_ROLES,
+    ATTESTING_ROLES,
     ROLE_CONTRACTS,
     AttemptIdentity,
     CallAdmission,
@@ -262,6 +264,8 @@ def mock_sdk(
             assert body["text"]["format"]["strict"] is True
         assert body["store"] is False
         sample = replies.pop(0)
+        if callable(sample):
+            sample = sample(body)
         if isinstance(sample, int):
             return httpx2.Response(
                 sample, headers={} if advice is None else {"Retry-After": advice}, request=request
@@ -967,7 +971,31 @@ def blank(data: dict[str, Any], chat: bool, variants: dict[str, Any]) -> None:
 
 
 def parsed(data: dict[str, Any], settings: OpenAIVlmSettings) -> tuple[str, Usage]:
-    return _reply(data, settings, "offline-binding"), _usage(data, settings, 2048)
+    return _reply(data, settings, "offline-binding", role="concept_select"), _usage(
+        data, settings, 2048
+    )
+
+
+@pytest.mark.parametrize("chat", [False, True])
+@pytest.mark.parametrize("role", sorted(ATTESTING_ROLES))
+@given(extra_key=st.text(max_size=16).filter(lambda key: key != "binding"))
+def test_attestation_requires_a_matching_echo_even_with_metadata_optional(
+    chat: bool, role: str, extra_key: str
+) -> None:
+    settings = parser_settings(chat)
+    data = wire_reply(chat)
+    assert _reply(data, settings, "offline-binding", role=role)
+    for metadata in (
+        None,
+        {},
+        {"binding": "another-attempt"},
+        {"binding": "offline-binding", extra_key: "extra"},
+    ):
+        with pytest.raises(ValueError, match="unverified OpenAI echo"):
+            _reply(data | {"metadata": metadata}, settings, "offline-binding", role=role)
+    del data["metadata"]
+    with pytest.raises(ValueError, match="unverified OpenAI echo"):
+        _reply(data, settings, "offline-binding", role=role)
 
 
 def charged_classes(variants: dict[str, Any]) -> Usage:
@@ -1278,7 +1306,48 @@ def test_ordered_images(api: str) -> None:
         parent=None,
     )
     request = ProviderRequest("offline", "r1", "sys", "user", {}, images=images)
-    parts = wire_input(request, block, admission, scope)
+    content = wire_input(request, block, admission, scope)
+    assert isinstance(content, list)
+    parts = content
+    if api == "responses":
+        (message,) = content
+        assert message == {"role": "user", "content": message["content"]}
+        parts = message["content"]
+        vision = block.capability.vision
+        assert vision is not None
+        payload_bytes = sum(4 * ((len(image.data) + 2) // 3) for image in images)
+        text_bytes = len(_encoded([request.system_text, content, request.schema])) - payload_bytes
+
+        def with_text_budget(limit: int) -> OpenAIVlmSettings:
+            changed_vision = vision.model_copy(update={"max_text_bytes": limit})
+            return block.model_copy(
+                update={
+                    "capability": block.capability.model_copy(update={"vision": changed_vision})
+                }
+            )
+
+        size = len(_encoded(content))
+        at_limit = with_text_budget(text_bytes).model_copy(update={"max_request_bytes": size})
+        assert wire_input(request, at_limit, admission, scope) == content
+        with pytest.raises(ValueError, match="image wire size exceeded"):
+            wire_input(
+                request,
+                at_limit.model_copy(update={"max_request_bytes": size - 1}),
+                admission,
+                scope,
+            )
+        with pytest.raises(ValueError, match="image context exhausted"):
+            wire_input(request, with_text_budget(text_bytes - 1), admission, scope)
+        # Both fixture images fit one patch each.
+        input_tokens = len(images) * image_tokens(block.capability, 1) + text_bytes
+
+        def with_input_budget(limit: int) -> OpenAIVlmSettings:
+            capacity = block.capability.model_copy(update={"max_input_tokens": limit})
+            return block.model_copy(update={"capability": capacity})
+
+        assert wire_input(request, with_input_budget(input_tokens), admission, scope) == content
+        with pytest.raises(ValueError, match="image context exhausted"):
+            wire_input(request, with_input_budget(input_tokens - 1), admission, scope)
     assert isinstance(parts, list)
     assert [parts[i]["text"] for i in (1, 3)] == ["source", "candidate"]
     for part in (parts[2], parts[4]):
@@ -1458,6 +1527,9 @@ def test_role_scope_and_unknown_modes() -> None:
         "model_text_reader",
         "audit",
         "prompt_enhancement",
+        "reference_verifier",
+        "edit_verifier",
+        "generation_verifier",
     } == ACTIVE_ROLES
     for role, spec in ROLE_CONTRACTS.items():
         for mode in ("edit", "generate"):
@@ -2324,7 +2396,7 @@ def test_runtime_source_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, a
         },
         {
             "transfers": [
-                {"role": role, "receipts": [{"runtime": "source"}, {"runtime": "partner"}]}
+                {"role": role, "receipts": [{"runtime": "source"}, {"runtime": "reference"}]}
             ]
         },
     ):
@@ -2341,8 +2413,11 @@ def test_runtime_source_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, a
     block = OpenAIVlmSettings.model_validate(raw)
     paths = ProjectPaths(tmp_path)
     stage = StageIdentity.model_validate({"mode": "edit", "role": role})
-    with pytest.raises(ValueError):
-        OpenAILedger(paths, block, stage=stage)
+    without_role = {name: item for name, item in registry.REGISTRY.items() if name != role}
+    with monkeypatch.context() as unregistered:
+        unregistered.setattr(registry, "REGISTRY", without_role)
+        with pytest.raises(ValueError):
+            OpenAILedger(paths, block, stage=stage)
 
     schema = {
         "type": "object",

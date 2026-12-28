@@ -585,9 +585,10 @@ def _attest_ok(reading: RoleReading, backend: VlmBackendDefinition, facts: Famil
             if reading.attesting_providers is None
             else reading.attesting_providers
         )
-        return backend.provider != PROVIDER_OPENAI and verifier_may_attest(
-            backend.provider, listing
-        )
+        # A listed OpenAI backend still attests only for a role with a reviewed adapter.
+        return (
+            backend.provider != PROVIDER_OPENAI or registered_role(role) is not None
+        ) and verifier_may_attest(backend.provider, listing)
     return True
 
 

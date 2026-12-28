@@ -137,7 +137,7 @@ def attesting_provider_ids(value: object, *, field: str) -> tuple[str, ...]:
 
     if type(value) is not tuple and type(value) is not list:
         raise ProviderIdError(f"{UNKNOWN_ATTESTER_CODE}: {field} must be a list of provider ids")
-    names = tuple(role_provider_id(item, field=field) for item in value)
+    names = tuple(profile_provider_id(item, field=field) for item in value)
     if len(set(names)) != len(names):
         raise ProviderIdError(f"{UNKNOWN_ATTESTER_CODE}: {field} lists a provider twice")
     return names

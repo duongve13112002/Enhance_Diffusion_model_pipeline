@@ -74,6 +74,7 @@ from image_correction.user_supplied_references import is_user_supplied_binding
 from image_correction.verification_contracts import VerificationModel, VerificationReport
 from image_correction.verifier_attestation import (
     VERIFIER_NOT_LISTED_REASON,
+    require_listed_verifier,
     verifier_may_attest,
 )
 from image_correction.visual_verifier import (
@@ -89,7 +90,12 @@ from image_correction.visual_verifier import (
     VisualVerifierError,
     VisualVerifierSettings,
 )
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
+)
 from image_correction.window_refusal import is_window_refusal
 
 if TYPE_CHECKING:
@@ -546,6 +552,10 @@ class PipelineVisualVerifier:
         withheld_preservation_ids: tuple[str, ...] = (),
         placer_not_applicable_ids: frozenset[str] = frozenset(),
     ) -> VerificationReport:
+        if getattr(self._verifier, "provider_id", None) == PROVIDER_OPENAI and (
+            request.references or verification_reference_inputs
+        ):
+            raise VisualVerificationUnverifiedError("openai_verifier_references_unsupported")
         verification_request = build_visual_verification_request(
             self._context,
             request,
@@ -698,7 +708,10 @@ class PipelineVisualVerifier:
         try:
             return await self._verifier.verify_live(request, **deadline)
         except VisualVerifierError as refused:
-            if self._named_edit_runtime is not None:
+            if (
+                self._named_edit_runtime is not None
+                or getattr(self._verifier, "provider_id", None) == PROVIDER_OPENAI
+            ):
                 raise VisualVerificationUnverifiedError(refused.reason or refused.code) from None
             # A window that did not admit the call leaves the result unverified; the codes
             # are the closed ones only a window-bound transport raises (decisions 526, 527),
@@ -1023,6 +1036,23 @@ def visual_verifier_settings_from_runtime(
     selected_protocol = selection.protocol if protocol is None else protocol
     capture_directory, capture_max_bytes = _failure_capture_fields(selection)
     watermark_check = _watermark_check_from_settings(settings)
+    if selection.provider_id == PROVIDER_OPENAI:
+        require_listed_verifier(PROVIDER_OPENAI, selection.attesting_providers)
+        return VisualVerifierSettings(
+            independence_scope=selection.independence_scope,
+            verifier_provider_id=PROVIDER_OPENAI,
+            verifier_model_id=selection.model_id,
+            protocol=selected_protocol,
+            timeout_seconds=selection.timeout_seconds,
+            max_response_bytes=selection.max_response_bytes,
+            max_prompt_bytes=selection.max_prompt_bytes,
+            max_images=selection.max_images,
+            backend_max_images=backend_max_images,
+            transport_error_retries=selection.transport_error_retries,
+            failure_capture_directory=capture_directory,
+            failure_capture_max_bytes=capture_max_bytes,
+            watermark_check=watermark_check,
+        )
     if selection.provider_id == PROVIDER_CLAUDE:
         claude = settings.claude
         if (
@@ -1218,11 +1248,33 @@ def visual_pipeline_verifier_from_settings(
 
     provider_id = resolved.settings.verification.provider_id
     named_edit = resolved.settings.named_edit_verification
-    if provider_id in (PROVIDER_CLAUDE, PROVIDER_GEMINI):
+    if provider_id in (PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI):
         if allow_cloud is not True:
             raise ValueError("Request policy forbids cloud verification")
         cloud_transport: VisualProviderTransport
-        if named_edit is not None:
+        if provider_id == PROVIDER_OPENAI:
+            from image_correction.openai_visual_verifier import OpenAIVisualTransport
+
+            if (
+                named_edit is not None
+                or escalation_job_id is None
+                or authority.job_id != escalation_job_id
+            ):
+                raise ValueError("OpenAI edit verification requires its reviewed job owner")
+            cloud_settings = visual_verifier_settings_from_runtime(resolved.settings)
+            cloud_transport = OpenAIVisualTransport(
+                resolved,
+                role="edit_verifier",
+                job_id=escalation_job_id,
+                original_sha256=context.original_prompt_sha256,
+                allow_cloud=allow_cloud,
+                evidence_store=evidence_store
+                if evidence_store is not None
+                else VisualEvidenceStore(),
+                transfers=ImageTransferLog(),
+                source_sha256=context.source_sha256,
+            )
+        elif named_edit is not None:
             source = current_edit_source()
             if (
                 resolved.settings.policy.allow_cloud is not True

@@ -16,7 +16,7 @@ run's arm file.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +51,7 @@ from image_correction.visual_verifier import (
     VisualVerifierSettings,
     generation_prompt_sha256,
 )
+from image_correction.vlm_provider_ids import PROVIDER_OPENAI
 
 if TYPE_CHECKING:
     from image_correction.claude_call_ledger import ClaudeCallLedger
@@ -61,6 +62,7 @@ if TYPE_CHECKING:
 VERIFIER_ROUTE_LOCAL: Final = "local"
 VERIFIER_ROUTE_PRIMARY_CLOUD: Final = "primary_cloud"
 VERIFIER_ROUTE_NAMED_CLAUDE: Final = "named_claude"
+VERIFIER_ROUTE_OPENAI: Final = "openai"
 CLAUDE_GENERATION_ROUTES: Final = frozenset(
     {VERIFIER_ROUTE_PRIMARY_CLOUD, VERIFIER_ROUTE_NAMED_CLAUDE}
 )
@@ -150,7 +152,7 @@ class VerifierJobRecord:
             "arm_id": self.arm_id,
             "window_decision": self.window_decision,
         }
-        if self.route == VERIFIER_ROUTE_PRIMARY_CLOUD:
+        if self.route in (VERIFIER_ROUTE_PRIMARY_CLOUD, VERIFIER_ROUTE_OPENAI):
             record["ledger_calls"] = self.ledger_calls
         if self.route == VERIFIER_ROUTE_NAMED_CLAUDE:
             record["reader_window"] = self.reader_window
@@ -496,6 +498,80 @@ class LocalGenerationVerifierSource:
         yield _CountingVerifier(self._verifier, record)
 
 
+class OpenAIGenerationVerifierSource:
+    """Bind generation verification to the stage's owned candidates and one paid arm."""
+
+    def __init__(self, resolved: ResolvedRuntimeSettings, verifier: VisualVerifierSettings) -> None:
+        block = resolved.settings.openai_vlm
+        if block is None or verifier.verifier_provider_id != PROVIDER_OPENAI:
+            raise ValueError("OpenAI generation verification needs its configured window")
+        self._resolved = resolved
+        self._verifier = verifier
+        self._window = block.window
+
+    def new_record(self) -> VerifierJobRecord:
+        return VerifierJobRecord(
+            PROVIDER_OPENAI,
+            self._verifier.verifier_model_id,
+            VERIFIER_ROUTE_OPENAI,
+            arm_id=self._window.arm_id,
+            window_decision=self._window.authorizing_decision,
+            transfers=ImageTransferLog(),
+        )
+
+    def admits_candidates(self, candidates: int) -> bool:
+        return candidates <= self._window.role_limits.get("generation_verifier", 0)
+
+    @asynccontextmanager
+    async def session(
+        self,
+        *,
+        job_id: str,
+        allow_cloud: bool,
+        original_prompt_sha256: str,
+        record: VerifierJobRecord,
+        candidate_sha256s: Mapping[str, str] | None = None,
+        is_active: Callable[[], bool] | None = None,
+    ) -> AsyncIterator[GenerationVerifier]:
+        from image_correction.openai_visual_verifier import OpenAIVisualTransport
+        from image_correction.visual_composition import VisualEvidenceStore
+
+        if (
+            record.provider_id != PROVIDER_OPENAI
+            or record.model_id != self._verifier.verifier_model_id
+            or record.route != VERIFIER_ROUTE_OPENAI
+            or record.window_decision != self._window.authorizing_decision
+            or record.arm_id != self._window.arm_id
+            or record.transfers is None
+            or not candidate_sha256s
+        ):
+            record.refusal = REFUSAL_VERIFIER_BINDING
+            yield RefusedGenerationVerifier(record.refusal, "OpenAI verifier binding differs.")
+            return
+        transport = OpenAIVisualTransport(
+            self._resolved,
+            role="generation_verifier",
+            job_id=job_id,
+            original_sha256=original_prompt_sha256,
+            allow_cloud=allow_cloud,
+            evidence_store=VisualEvidenceStore(),
+            transfers=record.transfers,
+            candidate_sha256s=candidate_sha256s,
+            is_active=is_active,
+        )
+        refusal = await run_non_abandonable_thread(transport.verification_slot_refusal)
+        if refusal is not None:
+            record.refusal = refusal
+            yield RefusedGenerationVerifier(refusal, "OpenAI verifier did not admit the job.")
+            return
+        verifier = VisualVerifier(self._resolved.project_paths.root, self._verifier, transport)
+        try:
+            yield _CountingVerifier(verifier, record)
+        finally:
+            if transport.ledger_calls is not None:
+                record.ledger_calls = transport.ledger_calls
+
+
 @dataclass(frozen=True, slots=True)
 class ClaudeArmVerifierSettings:
     """The validated inputs of the arm verifier, resolved once at composition."""
@@ -668,6 +744,7 @@ __all__ = [
     "GenerationVerifier",
     "GenerationVerifierSource",
     "LocalGenerationVerifierSource",
+    "OpenAIGenerationVerifierSource",
     "RefusedGenerationVerifier",
     "VerifierJobRecord",
     "claude_arm_verifier_source_from_settings",

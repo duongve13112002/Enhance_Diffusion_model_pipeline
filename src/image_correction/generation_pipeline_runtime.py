@@ -90,6 +90,7 @@ from image_correction.generation_acceptance import (
     GenerationReferenceItem,
     accept_generation_candidates,
     build_generation_verification_request,
+    candidate_request_id,
     comparison_role,
     comparison_targets,
 )
@@ -219,6 +220,7 @@ from image_correction.generation_verifier_route import (
     GenerationVerifierSource,
     LocalGenerationVerifierSource,
     NamedClaudeGenerationVerifierSource,
+    OpenAIGenerationVerifierSource,
     RefusedGenerationVerifier,
     VerifierJobRecord,
     claude_arm_verifier_source_from_settings,
@@ -324,7 +326,12 @@ from image_correction.visual_verifier import (
     VisualVerifier,
 )
 from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal, bound_backend
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
+)
 from image_correction.wait_limits import bounded_offset, bounded_wait
 
 if TYPE_CHECKING:
@@ -993,6 +1000,14 @@ class ProductionGenerationStages:
         submission = context.submission
         if (submission.input_image is not None) != (context.planning_source is not None):
             raise StageFailureError("planner_source_binding_mismatch")
+        if (
+            isinstance(self._verifier_source, OpenAIGenerationVerifierSource)
+            and submission.input_image is None
+            and not self._verifier_source.admits_candidates(
+                self._settings.verification_candidates(submission.n_bound)
+            )
+        ):
+            raise StageReviewError("openai_verifier_candidate_allowance")
         merged: MergedGenerationPlan | None = None
         try:
             if self._merged is None:
@@ -1497,7 +1512,6 @@ class ProductionGenerationStages:
         if fields.mode != "required" or reader.mode != "judge":
             return JudgeOutcome(None, JUDGE_UNAVAILABLE)
         from .reader_judges import ReaderJob, bound_reader_job
-        from .vlm_provider_ids import PROVIDER_OPENAI
 
         scope = (
             bound_reader_job(
@@ -2590,7 +2604,18 @@ class ProductionGenerationStages:
         allow_cloud = context.submission.allow_cloud and self._cloud_authorized
         prompt_sha256 = plan.ledger.original_prompt_sha256
         refused: set[int] = set()
-        if provider_rule is None:
+        openai_refusal = None
+        if provider_id == PROVIDER_OPENAI:
+            if references or context.submission.user_references:
+                openai_refusal = "openai_verifier_references_unsupported"
+            elif context.submission.input_image is not None:
+                # An adopted edit source is not a candidate produced by a generation job.
+                openai_refusal = "openai_verifier_job_binding"
+            elif isinstance(
+                source, OpenAIGenerationVerifierSource
+            ) and not source.admits_candidates(len(candidates)):
+                openai_refusal = "openai_verifier_candidate_allowance"
+        if provider_rule is None or openai_refusal is not None:
             refused.update(candidate.index for candidate in candidates)
         elif provider_rule.cloud:
             references_bound = all(
@@ -2643,10 +2668,22 @@ class ProductionGenerationStages:
         requests: dict[str, GenerationVerificationRequest] | None = None
         session: AbstractAsyncContextManager[GenerationVerifier]
         if len(refused) == len(candidates):
+            reason = openai_refusal or CLOUD_MEDIA_NOT_AUTHORIZED
             if record is not None:
-                record.refusal = CLOUD_MEDIA_NOT_AUTHORIZED
-            session = nullcontext(
-                RefusedGenerationVerifier(CLOUD_MEDIA_NOT_AUTHORIZED, "Cloud media was refused.")
+                record.refusal = reason
+            session = nullcontext(RefusedGenerationVerifier(reason, "Cloud media was refused."))
+        elif isinstance(source, OpenAIGenerationVerifierSource) and record is not None:
+            session = source.session(
+                job_id=context.job_id,
+                allow_cloud=allow_cloud,
+                original_prompt_sha256=prompt_sha256,
+                record=record,
+                candidate_sha256s={
+                    candidate_request_id(context.job_id, candidate.index): candidate.expected_sha256
+                    for candidate in candidates
+                    if candidate.index not in refused
+                },
+                is_active=lambda: not context.cancelled(),
             )
         elif isinstance(source, NamedClaudeGenerationVerifierSource) and record is not None:
             requests = {}
@@ -2934,6 +2971,16 @@ def build_production_stages(
         )
         verifier_source = NamedClaudeGenerationVerifierSource(
             resolved, ledger=getattr(requirement_runtime, "claude_call_ledger", None)
+        )
+    elif selection.provider_id == PROVIDER_OPENAI:
+        verifier = RefusedGenerationVerifier(
+            "generation_verifier_not_local", "OpenAI verification needs its bound job."
+        )
+        verifier_source = OpenAIGenerationVerifierSource(
+            resolved,
+            visual_verifier_settings_from_runtime(
+                settings, selection=selection, verifier_role="generation_verifier"
+            ),
         )
     elif cloud_verifier:
         verifier = RefusedGenerationVerifier(
@@ -3225,9 +3272,9 @@ def reference_verifier_from_settings(
     An allowlist on the provider id: ``local`` leases the stage client (``local_context``) and
     has no admission rule; ``claude`` composes the metered arm verifier (the Claude profile, the
     shared ledger, the arm window and its manifest; it refuses a job that forbids cloud use or is
-    not registered). Any other id composes nothing and is refused by name, never served by the
-    other family. With the check ``off`` nothing cloud is composed. Inert: nothing is sent and no
-    credential is read here.
+    not registered); ``gemini`` and ``openai`` compose the verifier of their own window. Any other
+    id composes nothing and is refused by name, never served by the other family. With the check
+    ``off`` nothing cloud is composed. Inert: nothing is sent and no credential is read here.
     """
 
     from image_correction.claude_capabilities import ClaudeSetupError
@@ -3243,6 +3290,7 @@ def reference_verifier_from_settings(
         PROVIDER_LOCAL,
         PROVIDER_CLAUDE,
         PROVIDER_GEMINI,
+        PROVIDER_OPENAI,
     ) and not verifier_may_attest(
         check.provider_id, resolved.settings.verification.attesting_providers
     ):
@@ -3270,6 +3318,14 @@ def reference_verifier_from_settings(
             role_cap=pipeline.reference_role_calls(PROVIDER_GEMINI),
         )
         return gemini, gemini.admission_refusal
+    if check.provider_id == PROVIDER_OPENAI:
+        # Lazy: the OpenAI transport imports its SDK, so only an openai profile pays for it.
+        from image_correction.openai_reference_verifier import (
+            openai_reference_verifier_from_settings,
+        )
+
+        openai = openai_reference_verifier_from_settings(resolved)
+        return openai, openai.admission_refusal
     raise ClaudeSetupError(
         f"vlm_provider_unavailable: reference_verification.provider_id {check.provider_id!r} "
         "has no adapter in this build"
