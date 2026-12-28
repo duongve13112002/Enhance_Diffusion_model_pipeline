@@ -63,6 +63,7 @@ from tests.support.model_text import clear_reader
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit import audit_provider_rig
 from tests.unit.audit_provider_rig import cloud_invocation, prompt_digest
+from tests.unit.claude_fixtures import image
 from tests.unit.gemini_edit_rig import make_edit_rig
 from tests.unit.test_audit_receipt_binding import made
 from tests.unit.test_cloud_audit_service import EDIT_REPLY, ONE_WRONG
@@ -88,6 +89,15 @@ from tests.unit.test_user_reference_audit import _with_samples
 pytestmark = pytest.mark.usefixtures("no_network")
 ROOT = Path(__file__).resolve().parents[2]
 OFFLINE_CALL_TIMEOUT = 120.0
+# The source PNG behind tests/fixtures/audit-receipt-v2-claude.jsonl. Encoding it again binds
+# other bytes wherever Pillow runs on another zlib, so the recorded bytes are kept here.
+HISTORICAL_SOURCE_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d4948445200000040000000400802000000250be6890000007c49444154789cd5"
+    "ce4111003008c0b0aefe3d33113cb84641ded026711227711227711227711227711227711227711227711227"
+    "7112277112277112277112277112277112277112277112277112277112277112277112277112277112277112"
+    "277112277112277112277112277112277112277112277112e77560eb035285017f7d148b7e0000000049454e"
+    "44ae426082"
+)
 
 
 def profile() -> dict[str, Any]:
@@ -278,11 +288,19 @@ def test_historical_receipt_verifies(
     assert existing.verify().provider_id == provider
 
 
-def test_historical_receipt_stored_form_is_identical(tmp_path: Path) -> None:
+def test_historical_receipt_stored_form_is_identical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # The existing synthetic audit rig supplies the original reply artifacts for the stored record.
     fixture = ROOT / "tests/fixtures/audit-receipt-v2-claude.jsonl"
     (stored,) = fixture.read_bytes().splitlines()
     receipt = parse_audit_receipt(json.loads(stored))
+    source = replace(
+        image(size=(64, 64)),
+        sha256=hashlib.sha256(HISTORICAL_SOURCE_PNG).hexdigest(),
+        data=HISTORICAL_SOURCE_PNG,
+    )
+    monkeypatch.setattr(audit_provider_rig, "image", lambda **_: source)
     existing = made("claude", tmp_path)
     assert existing.verify(receipt) == existing.verify()
     assert receipt.model_dump_json().encode() == stored

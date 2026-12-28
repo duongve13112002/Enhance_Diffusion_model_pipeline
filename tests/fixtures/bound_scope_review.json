@@ -2188,6 +2188,12 @@
       "class": "protocol-bound",
       "reason": "A repeated --confirm-live flag is counted from zero; zero means the flag is absent and main refuses anything but exactly one, so the default selects no deployment value.",
       "call_sha256": "6d32a8fead603dd96842a6ec866f4d475bf69c7cc23ce027a29c650dee296aff"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_openai_reader_provider.py::test_standalone_enhancer_reader_requires_generate_grant.generate::-::max_bytes=config.max_candidate_bytes",
+      "class": "test-only",
+      "reason": "The in-process image transport double serializes a synthetic generation with the candidate byte limit of the client settings fixture; no runtime code reads this call.",
+      "call_sha256": "3f1beec241fdfbd48b6a2cb55053f35f672196f9e3e87e47429afc3df7cebd64"
     }
   ]
 }
