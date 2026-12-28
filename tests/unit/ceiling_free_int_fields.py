@@ -22,6 +22,7 @@ CEILING_FREE_INT_FIELDS: tuple[tuple[str, str, str, bool], ...] = (
     ("b3_cluster_smoke", "QualificationSettings", "poll_milliseconds", False),
     ("b3_cluster_smoke", "QualificationSettings", "rounds", False),
     ("claude_settings", "ClaudeLedgerSettings", "busy_timeout_ms", False),
+    ("claude_settings", "ClaudeSettings", "max_optional_parameters_per_object", False),
     ("claude_settings", "ClaudeSettings", "max_prompt_bytes", False),
     ("claude_settings", "ClaudeSettings", "max_response_bytes", False),
     ("cli", "EditorLiveSmokeResult", "case_count", False),

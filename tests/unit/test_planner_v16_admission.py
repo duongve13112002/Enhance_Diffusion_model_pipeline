@@ -78,15 +78,14 @@ async def _plan_with(provider: PlannerProvider, unsafe: bool) -> RequirementPlan
 
 def _assert_v16_schema(schema: dict[str, Any], *, compact: bool = False) -> None:
     contract = schema["properties"]["contract_version"]
-    row = schema["properties"]["requirements"]["items"]
+    branches = schema["properties"]["requirements"]["items"]["anyOf"]
     if compact:
-        # Decision 873: Claude's grammar keeps scalar types. The local decoder binds v6.
-        assert contract == {"type": "string"}
-        assert "anyOf" not in row
-        branches = [row]
+        assert contract == {"type": "string", "const": "6"}
+        independent, dependent = branches
+        assert "depends_on" not in independent["properties"]
+        assert "depends_on" in dependent["required"]
     else:
         assert contract.get("const") == "6" or contract.get("enum") == ["6"]
-        branches = row["anyOf"]
         # Wire v16.1: one branch per cell of the role rule (3 independent, 8 dependent). A
         # generation job (every call here) is offered no source-edit change kind (n7fix6), so a
         # cell that only an edit can fill (a counted removal, a swap) is not offered.
@@ -115,14 +114,7 @@ async def test_claude_adapter_sends_v16_and_refuses_downgraded_reply(
     prompt = json.loads(sent["messages"][0]["content"][-1]["text"])
     _assert_v16_schema(prompt["output_schema"])
     assert "Use contract_version 6." in sent["system"]
-    # Claude's compact grammar leaves literal domains and branch checks to local validation.
-    properties = sent["output_config"]["format"]["schema"]["properties"]
-    # Edf1008: the one root literal the wire keeps is the pipeline-owned contract version.
-    assert properties["contract_version"] == {"type": "string", "const": "6"}
-    items = properties["requirements"]["items"]
-    assert items["type"] == "object"
-    assert items["additionalProperties"] is False
-    assert {"role", "left_context", "right_context"} <= set(items["required"])
+    _assert_v16_schema(sent["output_config"]["format"]["schema"], compact=True)
     assert fake.closed
     if unsafe:
         assert "binding_version" in result.ledger.planner_attempts[0].schema_error_codes

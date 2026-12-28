@@ -77,9 +77,10 @@ def _assert_supported(schema: dict[str, Any]) -> None:
         "items",
         "anyOf",
         "minItems",
+        "description",
     }
     if "anyOf" in schema:
-        assert schema.keys() == {"anyOf"}
+        assert schema.keys() <= {"anyOf", "description"}
         assert schema["anyOf"]
         for child in schema["anyOf"]:
             _assert_supported(child)
@@ -113,7 +114,9 @@ def _assert_limits(schema: dict[str, Any]) -> None:
     counts = measure(schema)
     assert counts.optional_per_occurrence <= DOCUMENTED_OPTIONAL_LIMIT
     assert counts.union_valued_properties <= DOCUMENTED_UNION_LIMIT
-    validate_claude_schema_budget(schema)
+    validate_claude_schema_budget(
+        schema, max_optional_parameters_per_object=settings().max_optional_parameters_per_object
+    )
 
 
 def _planner_request(attempt: PlannerAttemptKind, *, language_fields: bool) -> ClaudeStageRequest:
@@ -150,19 +153,22 @@ def test_v16_planner_wire_budget_and_retained_fields(
     wire = kwargs["output_config"]["format"]["schema"]
     _assert_supported(wire)
     _assert_limits(wire)
-    items = wire["properties"]["requirements"]["items"]
-    assert {"segment", "excerpt", "left_context", "right_context", "role", "kind"} <= set(
-        items["required"]
+    independent, dependent = wire["properties"]["requirements"]["items"]["anyOf"]
+    for row in (independent, dependent):
+        assert {"segment", "excerpt", "left_context", "right_context", "role", "kind"} <= set(
+            row["required"]
+        )
+    assert set(independent["properties"]["kind"]["enum"]).isdisjoint(
+        dependent["properties"]["kind"]["enum"]
     )
-    assert items["properties"]["kind"] == {"type": "string"}
-    assert "negative_target" in items["properties"]
+    assert "negative_target" not in independent["properties"]
+    assert "negative_target" in dependent["required"]
     original = project_claude_response_schema(rendered.schema)
     counts = measure(wire)
-    assert counts.optional_per_occurrence < DOCUMENTED_OPTIONAL_LIMIT
+    assert counts.optional_per_occurrence <= DOCUMENTED_OPTIONAL_LIMIT
     assert counts.union_valued_properties < measure(original).union_valued_properties
     assert counts.canonical_bytes < measure(original).canonical_bytes
-    # Edf1008: no enum survives; the two single-valued pipeline-owned root fields keep their const.
-    assert counts.enum_values == 0
+    assert counts.enum_values == len(RequirementKind)
     assert counts.const_nodes == 2
     assert {"contract_version", "stage"} == {
         name for name, node in wire["properties"].items() if "const" in node
@@ -177,9 +183,9 @@ def test_v16_planner_wire_budget_and_retained_fields(
         # Reproduce the old compiler workload independently of the compacted result.
         image_ordinals = prompt_items["anyOf"][0]["properties"]["image_index"]["enum"]
         assert len(image_ordinals) == 64
-        assert items["properties"]["image_index"] == {"type": "integer"}
+        assert independent["properties"]["image_index"] == {"type": "integer"}
     else:
-        assert "image_index" not in items["properties"]
+        assert "image_index" not in independent["properties"]
     assert kwargs.keys() == {
         "model",
         "max_tokens",
@@ -208,7 +214,7 @@ def test_v16_primary_planner_attempts_use_the_same_small_grammar(
     wire = kwargs["output_config"]["format"]["schema"]
     _assert_supported(wire)
     _assert_limits(wire)
-    assert measure(wire).enum_values == 0
+    assert measure(wire).enum_values == len(RequirementKind)
 
 
 def _other_stage_schemas() -> dict[str, Any]:
@@ -408,7 +414,9 @@ async def test_an_over_limit_union_wire_is_refused_before_dispatch(tmp_path: Pat
 
 
 def test_final_wire_optional_parameter_limit(tmp_path: Path) -> None:
-    transport, _, _ = client(tmp_path)
+    transport, _, _ = client(
+        tmp_path, configured=settings(max_optional_parameters_per_object=DOCUMENTED_OPTIONAL_LIMIT)
+    )
     properties = {f"optional_{i}": {"type": "integer"} for i in range(DOCUMENTED_OPTIONAL_LIMIT)}
     schema = {"type": "object", "additionalProperties": False, "properties": properties}
     transport.prepare(replace(request(), schema=schema))

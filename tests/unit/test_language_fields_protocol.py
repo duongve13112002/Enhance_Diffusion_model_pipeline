@@ -77,6 +77,7 @@ from image_correction.requirement_planner import (
 from tests.config_factories import make_requirement_planner_service
 from tests.support.tracked_configs import tracked_configs
 from tests.support.vlm_backend_profiles import with_gemini_planner
+from tests.unit.claude_fixtures import settings as claude_settings
 from tests.unit.test_language_fields_runtime import reply as runtime_reply
 from tests.unit.test_merged_count_noun import LIMITS as COUNT_LIMITS
 from tests.unit.test_merged_count_noun import original, reply_payload
@@ -218,7 +219,10 @@ def test_predicate_generation_binds_the_complete_inventory_wire(wire: str, scope
     projected = project_claude_response_schema(current.response_schema)
     if wire == "v16":
         simplify_claude_v16_planner_schema(projected)
-    validate_claude_schema_budget(projected)
+    validate_claude_schema_budget(
+        projected,
+        max_optional_parameters_per_object=claude_settings().max_optional_parameters_per_object,
+    )
     assert "negation_complete" in json.dumps(projected)
     assert "negation_complete" in json.dumps(
         _project_provider_json_schema(current.response_schema, {})
@@ -319,7 +323,10 @@ def test_inventory_reply_shape_cannot_cross_revisions() -> None:
     )
     assert "generation-negations-3" in rendered.user_text
     assert "negation_complete" in rendered.system_text
-    validate_claude_schema_budget(project_claude_response_schema(rendered.response_schema))
+    validate_claude_schema_budget(
+        project_claude_response_schema(rendered.response_schema),
+        max_optional_parameters_per_object=claude_settings().max_optional_parameters_per_object,
+    )
     with pytest.raises(ValidationError):
         decode_planner_reply(full, "v15", inventories=True)
     with pytest.raises(MergedReplyError, match="plan_invalid"):

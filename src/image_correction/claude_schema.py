@@ -113,17 +113,22 @@ def _planner_branches(schema: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...
     return tuple(schema["properties"]["requirements"]["items"]["anyOf"])
 
 
-def validate_claude_schema_budget(schema: Mapping[str, Any]) -> None:
-    """Refuse a final wire schema that exceeds a published parameter limit."""
+def validate_claude_schema_budget(
+    schema: Mapping[str, Any], *, max_optional_parameters_per_object: int
+) -> None:
+    """Enforce Anthropic's request limits and the profile's per-object budget."""
     optional = 0
     unions = 0
+    largest_optional_group = 0
 
     def count(node: Mapping[str, Any], *, parameter: bool = False) -> None:
-        nonlocal optional, unions
+        nonlocal optional, unions, largest_optional_group
         if parameter and ("anyOf" in node or isinstance(node.get("type"), list)):
             unions += 1
         properties = node.get("properties", {})
-        optional += len(properties.keys() - set(node.get("required", ())))
+        object_optional = len(properties.keys() - set(node.get("required", ())))
+        optional += object_optional
+        largest_optional_group = max(largest_optional_group, object_optional)
         for child in properties.values():
             count(child, parameter=True)
         if "items" in node:
@@ -139,11 +144,14 @@ def validate_claude_schema_budget(schema: Mapping[str, Any]) -> None:
         raise ValueError("Claude structured output exceeds the optional parameter limit")
     if unions > CLAUDE_MAX_UNION_PARAMETERS:
         raise ValueError("Claude structured output exceeds the union parameter limit")
+    if largest_optional_group > max_optional_parameters_per_object:
+        raise ValueError(
+            "Claude structured output exceeds the per-object optional parameter budget"
+        )
 
 
-def compact_claude_planner_schema(projected: dict[str, Any]) -> None:
-    """Write a single closed requirement row in place for the Claude compiler."""
-    branches = _planner_branches(projected)
+def _compact_planner_kind_family(branches: list[Mapping[str, Any]]) -> dict[str, Any]:
+    """Combine role cells within a family without making its required fields optional."""
     properties: dict[str, Any] = {}
     # The closed enums a wire v16.1 role cell narrows; the compact row offers their union.
     unions: dict[str, list[str]] = {"kind": [], "change_kind": []}
@@ -180,20 +188,40 @@ def compact_claude_planner_schema(projected: dict[str, Any]) -> None:
         # The prompt and payload validator still constrain the image ordinal. Keep the
         # optional number in the wire grammar without enumerating every possible ordinal.
         properties["image_index"] = {"type": "integer"}
-    projected["properties"]["requirements"]["items"] = {
+    # Anchor roles add one optional to the dependent family. Null is already accepted
+    # by the local coverage validator and means no coverage declaration.
+    if "relation_anchor_role" in properties:
+        properties["covered_by"] = {
+            "anyOf": [properties["covered_by"], {"type": "null"}],
+            "description": "Use null unless this is a flagged command event.",
+        }
+        required.add("covered_by")
+    return {
         "type": "object",
         "additionalProperties": False,
         "properties": properties,
-        "required": [name for name in branches[0]["required"] if name in required],
+        "required": [name for name in properties if name in required],
     }
 
 
-def simplify_claude_v16_planner_schema(projected: dict[str, Any]) -> None:
-    """Keep the closed wire shape and scalar types, with literal domains checked locally.
+def compact_claude_planner_schema(projected: dict[str, Any]) -> None:
+    """Keep two closed planner row families and merge role alternatives within each."""
+    branches = _planner_branches(projected)
+    independent = [branch for branch in branches if "depends_on" not in branch["properties"]]
+    dependent = [branch for branch in branches if "depends_on" in branch["properties"]]
+    if not independent or not dependent:
+        raise ValueError("Claude planner needs both binding-kind families")
+    rows = [_compact_planner_kind_family(family) for family in (independent, dependent)]
+    if set(rows[0]["properties"]["kind"]["enum"]) & set(rows[1]["properties"]["kind"]["enum"]):
+        raise ValueError("Claude planner binding-kind families must be disjoint")
+    projected["properties"]["requirements"]["items"] = {"anyOf": rows}
 
-    The one exception is the root's single-valued pipeline-owned fields (``contract_version``,
-    ``stage``): a ``const`` costs the grammar no alternative, and the provider then cannot return
-    the wrong binding version (edf1008, rca1008e cause 1). Row enums stay local-only.
+
+def simplify_claude_v16_planner_schema(projected: dict[str, Any]) -> None:
+    """Keep literal constraints needed to identify the root contract and row family.
+
+    The root constants identify the binding version and stage. Disjoint kind
+    enums keep the two row families separate. Other literal domains stay local.
     """
     compact_claude_planner_schema(projected)
     pinned = {
@@ -201,6 +229,10 @@ def simplify_claude_v16_planner_schema(projected: dict[str, Any]) -> None:
         for name, child in projected.get("properties", {}).items()
         if "const" in child and isinstance(child.get("type"), str)
     }
+    row_kinds = [
+        (row["properties"]["kind"], row["properties"]["kind"]["enum"])
+        for row in projected["properties"]["requirements"]["items"]["anyOf"]
+    ]
 
     def drop_literals(node: dict[str, Any]) -> None:
         # Literal alternatives add compiler work even below the published parameter counts.
@@ -220,6 +252,8 @@ def simplify_claude_v16_planner_schema(projected: dict[str, Any]) -> None:
     drop_literals(projected)
     for name, value in pinned.items():
         projected["properties"][name]["const"] = value
+    for schema, kinds in row_kinds:
+        schema["enum"] = kinds
 
 
 def validate_claude_planner_branches(schema: Mapping[str, Any], payload: Mapping[str, Any]) -> None:

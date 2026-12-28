@@ -231,11 +231,16 @@ def test_the_wire_label_and_digest_tell_a_v16_1_report_from_an_older_one() -> No
 def test_the_claude_compaction_offers_the_union_of_the_cells() -> None:
     schema = project_claude_response_schema(wire_schema(language_fields=True))
     compact_claude_planner_schema(schema)
-    row = schema["properties"]["requirements"]["items"]["properties"]
-    assert set(row["role"]["enum"]) == set(ROLES)
-    assert set(row["kind"]["enum"]) == {kind.value for kind in RequirementKind}
-    assert set(row["change_kind"]["enum"]) == {kind.value for kind in ChangeKind}
-    assert len(row["role"]["enum"]) == len(set(row["role"]["enum"]))
+    rows = [row["properties"] for row in schema["properties"]["requirements"]["items"]["anyOf"]]
+    assert {role for row in rows for role in row["role"]["enum"]} == set(ROLES)
+    assert {kind for row in rows for kind in row["kind"]["enum"]} == {
+        kind.value for kind in RequirementKind
+    }
+    assert {kind for row in rows for kind in row["change_kind"]["enum"]} == {
+        kind.value for kind in ChangeKind
+    }
+    for row in rows:
+        assert len(row["role"]["enum"]) == len(set(row["role"]["enum"]))
 
 
 def test_the_claude_compaction_refuses_cells_that_overlap() -> None:
@@ -418,12 +423,16 @@ def test_prompt_only_sends_the_cells_as_the_reply_schema_text(tmp_path: Path) ->
 
 
 def test_json_schema_mode_still_compiles_within_the_provider_budget(tmp_path: Path) -> None:
-    """The compact row of the grammar mode takes the union of the cells and stays in budget."""
+    """The compact grammar keeps the two binding-kind families within the budget."""
     transport, _, _ = client(
         tmp_path, configured=claude_settings(response_format_mode="json_schema")
     )
     _, stage = planner_stage()
     sent, _ = transport.prepare(stage)
     assert sent["output_config"]["format"]["type"] == "json_schema"
-    row = sent["output_config"]["format"]["schema"]["properties"]["requirements"]["items"]
-    assert "anyOf" not in row and "role" in row["properties"]
+    items = sent["output_config"]["format"]["schema"]["properties"]["requirements"]["items"]
+    independent, dependent = items["anyOf"]
+    assert "role" in independent["required"]
+    assert "role" in dependent["required"]
+    assert "depends_on" not in independent["properties"]
+    assert "depends_on" in dependent["required"]

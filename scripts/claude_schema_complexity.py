@@ -28,6 +28,8 @@ class Complexity:
     optional_distinct_names: int
     # The same, counting only objects that are not inside an ``anyOf`` branch.
     optional_outside_unions: int
+    # Local width of the largest object or object branch, independent of the total.
+    max_optional_per_object: int
     # Properties (and array items) whose own schema is a union (``anyOf`` or a type list).
     union_valued_properties: int
     # Every ``anyOf`` node, wherever it sits, and the branches they hold together.
@@ -50,6 +52,7 @@ def _is_union(node: Mapping[str, Any]) -> bool:
 def measure(schema: Mapping[str, Any]) -> Complexity:
     per_occurrence = 0
     outside = 0
+    max_optional_per_object = 0
     distinct: set[str] = set()
     union_properties = 0
     any_of_nodes = 0
@@ -60,7 +63,8 @@ def measure(schema: Mapping[str, Any]) -> Complexity:
     max_container_depth = 0
 
     def walk(node: object, *, in_union: bool, depth: int) -> None:
-        nonlocal per_occurrence, outside, union_properties, any_of_nodes, any_of_branches
+        nonlocal per_occurrence, outside, max_optional_per_object
+        nonlocal union_properties, any_of_nodes, any_of_branches
         nonlocal enum_values, largest_enum, const_nodes, max_container_depth
         if not isinstance(node, Mapping):
             return
@@ -75,6 +79,9 @@ def measure(schema: Mapping[str, Any]) -> Complexity:
         properties = node.get("properties")
         if isinstance(properties, Mapping):
             required = set(node.get("required", ()))
+            max_optional_per_object = max(
+                max_optional_per_object, len(properties.keys() - required)
+            )
             for name, child in properties.items():
                 if name not in required:
                     per_occurrence += 1
@@ -110,6 +117,7 @@ def measure(schema: Mapping[str, Any]) -> Complexity:
         optional_per_occurrence=per_occurrence,
         optional_distinct_names=len(distinct),
         optional_outside_unions=outside,
+        max_optional_per_object=max_optional_per_object,
         union_valued_properties=union_properties,
         any_of_nodes=any_of_nodes,
         any_of_branches=any_of_branches,

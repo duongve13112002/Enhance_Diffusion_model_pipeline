@@ -77,6 +77,7 @@ from tests.support.free_region_fixtures import (
     placed_ledger,
     planner_payload,
 )
+from tests.unit.claude_fixtures import settings
 from tests.unit.reviewed_placement_fixtures import placement_fixture
 from tests.unit.test_missing_object_placement import LIMITS, _vacant_region_case
 
@@ -104,6 +105,17 @@ def test_typed_reading_is_conditional_on_the_planner_request(wire: PlannerWireRe
         decode_planner_reply(without_role, wire, anchor_roles=True)
     with pytest.raises(ValidationError, match="relation_anchor_role"):
         decode_planner_reply(with_role, wire)
+
+
+@pytest.mark.parametrize("wire", ["v15", "v16"])
+def test_null_coverage_preserves_local_anchor_role_validation(wire: PlannerWireRevision) -> None:
+    body = planner_payload(wire)
+    original = decode_planner_reply(body, wire, anchor_roles=True)
+    body["requirements"][1]["covered_by"] = None
+    assert decode_planner_reply(body, wire, anchor_roles=True).model_dump() == original.model_dump()
+    body["requirements"][1]["covered_by"] = []
+    with pytest.raises(ValidationError, match="only command events declare covered_by"):
+        decode_planner_reply(body, wire, anchor_roles=True)
 
 
 @given(
@@ -193,8 +205,12 @@ def test_revision_and_claude_projection_for_edit_anchor_roles(
         simplify_claude_v16_planner_schema(projected)
     else:
         compact_claude_planner_schema(projected)
-    validate_claude_schema_budget(projected)
-    fields = projected["properties"]["requirements"]["items"]["properties"]
+    validate_claude_schema_budget(
+        projected, max_optional_parameters_per_object=settings().max_optional_parameters_per_object
+    )
+    independent, dependent = projected["properties"]["requirements"]["items"]["anyOf"]
+    assert "relation_anchor_role" not in independent["properties"]
+    fields = dependent["properties"]
     assert fields["relation_anchor_role"]["type"] == "string"
     assert (
         old.sha256

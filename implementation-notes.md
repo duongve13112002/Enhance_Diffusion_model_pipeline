@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## EDITSCHEMA-1 (R-261)
+
+The Claude wire budget uses the largest optional-property group in the previously accepted edit shape. Splitting the requirements row restores the previous group size and keeps the anchor role available. The edit wire uses null for absent coverage in dependent rows, as accepted by the existing validator. [Provider research and offline evidence](docs/note/R3-planner-v16-binding.md#haiku-edit-compiler-refusal).
+
 ## Generation count instruction V05 and diagnostic records (1116, 1120; task accept1226, 2026-12-26; R-261, R-267)
 
 CPU tests only; live runs are `not_run`.

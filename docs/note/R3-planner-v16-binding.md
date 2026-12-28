@@ -92,6 +92,28 @@ and live compiler acceptance remain unverified.
 
 Live compiler acceptance after this change is unmeasured.
 
+### Haiku edit compiler refusal
+
+X01 reached the planner on Dec 27 and received HTTP 400 “Schema is too complex”
+on Dec 28. The generation-only inventories are gated out of edit rendering.
+The placement change `21ac7de9` added `relation_anchor_role` and switched
+Claude v15 edits to a single combined row. The pre-placement reconstruction
+had 10 and 12 optional properties per branch. The combined row had 17,
+although the total fell from 24 to 19 and canonical bytes from 4,220 to 2,854.
+[Anthropic's Haiku 5.5 limits](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/earlier-models#complexity-limits)
+give request-wide maxima of 24 optional and 16 union parameters. The internal
+compiled-size limit is unpublished. The optional width increase is the
+offline diagnosis.
+
+Claude structured planner requests now project independent and dependent
+rows separately where compaction is used. Anchor-role requests give the
+dependent row a required nullable `covered_by`. The strict local parser
+already treats null as absent and still checks real command coverage and
+anchor roles. Both projected rows fit the 12-optional profile budget.
+Use [the profile key](../../configs/README.md) for migration.
+[Offline wire checks](../../tests/unit/test_claude_schema_width.py).
+Paid compiler acceptance is `not_run`.
+
 ## r10 prompt-only reply refusal
 
 The r10 receipt records `succeeded`, `end_turn` and 4,113 output tokens. The

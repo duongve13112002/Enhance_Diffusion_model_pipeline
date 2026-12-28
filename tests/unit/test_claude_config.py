@@ -45,6 +45,7 @@ OVERRIDES: dict[str, tuple[Any, Any]] = {
     "max_output_tokens": (1234, 0),
     "sampling_temperature": (1.0, -1.0),
     "response_format_mode": ("prompt_only", "invented"),
+    "max_optional_parameters_per_object": (13, 0),
     "max_images": (5, 0),
     "max_total_image_bytes": (12345, 0),
     "image_transfer.max_transfer_bytes": (3_000_000, 0),

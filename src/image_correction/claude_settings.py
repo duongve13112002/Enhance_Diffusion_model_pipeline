@@ -1590,6 +1590,7 @@ class ClaudeSettings(ClaudeConfigModel):
     sampling_temperature: StrictFloat | None = Field(ge=0, le=1)
     response_format_mode: ClaudeResponseFormatMode
     role_response_format_modes: dict[ClaudeCallRole, ClaudeResponseFormatMode]
+    max_optional_parameters_per_object: StrictInt = Field(ge=1)
     max_images: StrictInt = Field(ge=1)
     max_total_image_bytes: StrictInt = Field(ge=1)
     # The bound every image is fitted to before it is sent (run 439); never above the snapshot.

@@ -69,8 +69,7 @@ def _wire(indices: list[int]) -> tuple[dict[str, Any], dict[str, Any]]:
 
 @given(st.lists(st.integers(min_value=0, max_value=40), min_size=1, max_size=6, unique=True))
 def test_the_simplified_planner_wire_schema_pins_every_root_const(indices: list[int]) -> None:
-    """Invariant: each single-valued root field of the full schema stays single-valued on the wire,
-    and no other literal survives the simplification (the grammar budget is unchanged)."""
+    """Only root constants and row discriminator enums survive the simplification."""
 
     full, kept = _wire(indices)
     consts = {
@@ -79,6 +78,9 @@ def test_the_simplified_planner_wire_schema_pins_every_root_const(indices: list[
     assert consts and {"contract_version", "stage"} <= consts.keys()
     for name, value in consts.items():
         assert kept["properties"][name]["const"] == value
+    branches = kept["properties"]["requirements"]["items"]["anyOf"]
+    for branch in branches:
+        assert branch["properties"]["kind"].pop("enum")
     stray = json.dumps(kept).count('"enum"') + json.dumps(kept).count('"const"')
     assert stray == len(consts)
 

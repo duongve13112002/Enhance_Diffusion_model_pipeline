@@ -30,7 +30,7 @@ from image_correction.requirement_planner import (
     RenderedPlannerPrompt,
     render_requirement_planner_prompt_for_envelopes,
 )
-from tests.unit.claude_fixtures import client
+from tests.unit.claude_fixtures import client, settings
 from tests.unit.test_gemini_flash_lite_planner import FakeModels, provider, response
 from tests.unit.test_requirement_planner import invocation
 
@@ -121,10 +121,10 @@ def _planner(wire: PlannerWireRevision, *, inventories: bool) -> RenderedPlanner
         ),
         (
             "v16",
-            2453,
-            (18, 1, 56),
-            "ca9488307c8469ea5b284c5fe6482e0a47bbd87282992cf1653cab295fbd75d0",
-            "0b96d04cdbe1f140524b7ff862e4d6d2ffdcca01636d5f2dde9dcb358b80e6a3",
+            3356,
+            (24, 2, 76),
+            "1f4d29d7399230ef7b349af86209c90a1e9027a7edcb6daebdddd36b91f51899",
+            "86821a48f9a0171baaf34520a237202aee5b35ab0eda7dceac62d464b3b7f149",
             "f96c7cb7f81d42bbdc75dc5c9f2b6c12c5a072165590c0a96f298add73217291",
         ),
     ],
@@ -160,7 +160,12 @@ def test_claude_size_and_legacy_bytes_at_request_preparation(
     active = kwargs_by_inventory[True]
     body = json.loads(active["messages"][0]["content"][0]["text"])
     assert body["output_schema_sha256"] == new_schema
-    _assert_budget(active["output_config"]["format"]["schema"], max_bytes, legacy_size)
+    active_wire = active["output_config"]["format"]["schema"]
+    _assert_budget(active_wire, max_bytes, legacy_size)
+    if wire == "v16":
+        assert _sha256(active_wire) == (
+            "fc9b509b36f00780a6a27b2d194e6379f0005623e29ddb95ac12d7290e1e9feb"
+        )
     assert not factory.calls
 
 
@@ -233,7 +238,9 @@ def test_merged_claude_and_its_repair_share_the_bounded_inventory_schema() -> No
         normal = project_claude_response_schema(merged.response_schema)
         repair = render_merged_repair(merged, previous_reply="{}", issue_codes=("plan_invalid",))
         repair_schema = project_claude_response_schema(repair.base.response_schema)
-        validate_claude_schema_budget(normal)
+        validate_claude_schema_budget(
+            normal, max_optional_parameters_per_object=settings().max_optional_parameters_per_object
+        )
         assert normal == repair_schema
         if inventories:
             _assert_budget(normal, 6045, (24, 3, 95))

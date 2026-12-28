@@ -451,6 +451,9 @@ def restore_pre_1011_planner_backend(payload: dict[str, Any]) -> dict[str, Any]:
     payload.pop("vlm_backends", None)
     payload.pop("vlm_role_backends", None)
     claude = payload.get("claude")
+    # EDITSCHEMA-1: historical profile digests predate the required Claude wire budget.
+    if isinstance(claude, dict) and "max_optional_parameters_per_object" in claude:
+        assert claude.pop("max_optional_parameters_per_object") == 12
     if isinstance(claude, dict) and "planner_fallback" not in claude.get(
         "roles", {"planner_fallback": 1}
     ):

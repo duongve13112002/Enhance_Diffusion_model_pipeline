@@ -1117,7 +1117,10 @@ class ClaudeStageClient:
                     simplify_claude_v16_planner_schema(projected)
                 elif request.planner_anchor_roles:
                     compact_claude_planner_schema(projected)
-                validate_claude_schema_budget(projected)
+                validate_claude_schema_budget(
+                    projected,
+                    max_optional_parameters_per_object=self.settings.max_optional_parameters_per_object,
+                )
             except ValueError as error:
                 raise ClaudeSetupError(str(error)) from None
             schema_bytes = _canonical(projected)
