@@ -7,6 +7,7 @@ nothing is live inference and no model, GPU or provider is called.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -80,7 +81,6 @@ def _call_kwargs() -> dict[str, Any]:
         "generator_limit": 512,
         "request_id": "job-755-rewrite",
         "original_format": None,
-        "work_deadline": 0.0,
         "system_text": "Rewrite the prompt.",
         "references": (),
         "reference_count": 0,
@@ -91,11 +91,22 @@ def _call_kwargs() -> dict[str, Any]:
 
 
 def _run_rewrite(client: Any, bound: int | None) -> tuple[tuple[str | None, str], dict[str, Any]]:
-    fake_enhancer = SimpleNamespace(_generation=None, _remaining=lambda _deadline: 5.0)
+    enhancer = pe.PromptEnhancer(
+        _settings(),
+        client_context=None,
+        call_identity={},
+        project_root=Path(__file__).resolve().parents[2],
+        limits=None,
+        cleanup_timeout_seconds=1.0,
+    )
     lineage: dict[str, Any] = {}
     kwargs = _call_kwargs() | {"lineage": lineage, "rewrite_max_output_tokens": bound}
-    outcome = asyncio.run(pe.PromptEnhancer._calls(fake_enhancer, client, **kwargs))
-    return outcome, lineage
+
+    async def call() -> tuple[str | None, str]:
+        deadline = asyncio.get_running_loop().time() + enhancer.settings.timeout_seconds
+        return await enhancer._calls(client, work_deadline=deadline, **kwargs)
+
+    return asyncio.run(call()), lineage
 
 
 @pytest.mark.parametrize("content", [LOOP_TEXT, VALID_PREFIX], ids=["loop", "parsable_prefix"])

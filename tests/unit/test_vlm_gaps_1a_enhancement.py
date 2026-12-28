@@ -45,11 +45,12 @@ from image_correction.prompts import PromptFormat
 from image_correction.requirement_ledger import ExtractionMethod
 from image_correction.secrets import SecretLoader
 from image_correction.vlm_prompts import VlmPromptRenderer
-from image_correction.vlm_selection import identity_digest
+from image_correction.vlm_selection import PromptEnhancementSettings, identity_digest
 from tests.support.generation_media import fixture_media_authority
 from tests.support.model_text import clear_reader, reading_job
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import is_partial_overlay
 from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit import gemini_vlm_fixtures as fx
 from tests.unit.test_gemini_edit_profiles import edit_raw, load, refused, with_path
@@ -289,15 +290,32 @@ def test_enhancement_confers_no_attestation() -> None:
         assert load(raw).vlm is not None
 
 
-def test_every_committed_enhancement_block_names_its_provider() -> None:
-    seen = 0
+@pytest.fixture(scope="module")
+def committed_enhancement_blocks() -> list[tuple[Path, dict[str, Any]]]:
+    blocks = []
     for path in tracked_configs(ROOT):
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
         block = ((document or {}).get("vlm") or {}).get("enhancement")
-        if block is None or "mode" not in block:
-            continue  # an overlay fragment (it only adjusts a timeout), not a whole block
+        if block is not None:
+            blocks.append((path, block))
+    return blocks
+
+
+def test_every_committed_enhancement_block_names_its_provider(
+    committed_enhancement_blocks: list[tuple[Path, dict[str, Any]]],
+) -> None:
+    seen = 0
+    for path, block in committed_enhancement_blocks:
+        if "provider_id" not in block and (
+            "mode" not in block or is_partial_overlay(path.as_posix())
+        ):
+            continue  # An overlay can inherit the base provider.
+        assert "provider_id" in block, path.name
+        PromptEnhancementSettings.require_a_current_primary_provider(block["provider_id"])
+        if not is_partial_overlay(path.as_posix()):
+            # Complete committed profiles enhance locally or through Gemini.
+            assert block["provider_id"] in {"local", "gemini"}, path.name
         seen += 1
-        assert block.get("provider_id") in {"local", "gemini"}, path.name
     assert seen >= 20
     dev = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     del dev["vlm"]["enhancement"]["provider_id"]
@@ -305,17 +323,19 @@ def test_every_committed_enhancement_block_names_its_provider() -> None:
         RuntimeSettings.model_validate(dev)
 
 
-def test_every_committed_enhancement_block_names_its_gemini_call_limit() -> None:
-    # A-F5 / decision 457: an explicit null (unlimited) or an integer in every committed block.
+def test_every_committed_enhancement_block_names_its_gemini_call_limit(
+    committed_enhancement_blocks: list[tuple[Path, dict[str, Any]]],
+) -> None:
+    # Decision 457 requires the field on complete profiles. The schema applies it to Gemini.
     seen = 0
-    for path in tracked_configs(ROOT):
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
-        block = ((document or {}).get("vlm") or {}).get("enhancement")
-        if block is None or "mode" not in block:
-            continue
+    for path, block in committed_enhancement_blocks:
+        if "mode" not in block or is_partial_overlay(path.as_posix()):
+            continue  # The composed profile validates inherited and overridden values.
         seen += 1
         assert "gemini_max_calls_per_job" in block, path.name
+        # No committed complete profile enhances through Gemini: the limit stays an explicit null.
         assert block["gemini_max_calls_per_job"] is None, path.name
+        PromptEnhancementSettings.model_validate(block)
     assert seen >= 20
     dev = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     del dev["vlm"]["enhancement"]["gemini_max_calls_per_job"]

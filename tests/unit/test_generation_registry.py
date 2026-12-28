@@ -67,6 +67,7 @@ from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import (
     C11_SECOND_WINDOW_OVERLAY,
     C11_THIRD_WINDOW_OVERLAY,
+    OPENAI_VISION_OVERLAY,
     is_partial_overlay,
 )
 from tests.support.vlm_backend_profiles import bind_used_roles
@@ -918,7 +919,7 @@ def test_no_committed_profile_or_example_still_declares_the_root_block() -> None
             }:
                 assert "enabled" not in loaded["generation_pipeline"], path
             if is_partial_overlay(path.relative_to(ROOT).as_posix()):
-                continue  # the Vast overlays: fragments merged over a full profile
+                continue  # The base profile supplies the pipeline flag.
             assert loaded["generation_pipeline"]["enabled"] is False, path
 
 
@@ -929,6 +930,10 @@ def test_partial_overlays_are_exempt_from_the_full_pipeline_flag_check() -> None
     assert is_partial_overlay("D:\\repo\\configs\\overlays\\vast-edit.yaml")
     assert is_partial_overlay(f"configs/overlays/{C11_SECOND_WINDOW_OVERLAY}")
     assert is_partial_overlay(f"configs/overlays/{C11_THIRD_WINDOW_OVERLAY}")
+    openai = f"configs/overlays/{OPENAI_VISION_OVERLAY}"
+    assert is_partial_overlay(openai)
+    fragment = yaml.safe_load((ROOT / openai).read_text(encoding="utf-8"))
+    assert "enabled" not in fragment["generation_pipeline"]
     laptop_3 = yaml.safe_load(
         (ROOT / f"configs/overlays/{C11_THIRD_WINDOW_OVERLAY}").read_text(encoding="utf-8")
     )

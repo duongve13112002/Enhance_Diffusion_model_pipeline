@@ -105,6 +105,7 @@ MODEL_CHECK_READERS = {
     "merged_vlm_edit.py": "the planner: admission and the bound record",
     "merged_vlm_equivalence.py": "the contract itself",
     "merged_vlm_generation.py": "passes the configured check to the planner",
+    "openai_audit_enhancement.py": "the enhancement adapter requests the bound candidate ledger",
     "prompt_enhancement.py": "extracts the candidate ledger and its lineage digest",
     "reply_failure_evidence.py": "names the equivalence reply codes it records",
     # Evidence-hash manifests list the module file name.

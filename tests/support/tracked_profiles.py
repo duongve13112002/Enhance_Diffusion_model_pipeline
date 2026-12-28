@@ -50,6 +50,8 @@ NON_RUNTIME_TOOL_PROFILES: dict[str, str] = {
 
 # Decision 1122: selector fragment, tested after the generation overlay in test_openai_vlm.
 OPENAI_SELECTOR_OVERLAY = "openai-vlm.example.yaml"
+# Vision audit and enhancement fragment layered over the base and OpenAI selector.
+OPENAI_VISION_OVERLAY = "openai-vlm-vision.example.yaml"
 IMAGE_CHANNEL_OVERLAY = "image-channel.example.yaml"
 # Decision 655: the laptop demo fragment (the 649 store transfer reader over an 8 GB profile).
 DEMO_STORE_READER_OVERLAY = "demo-8gb-store-reader.yaml"
@@ -87,8 +89,7 @@ def is_partial_overlay(path: str) -> bool:
     """Whether a project-relative or absolute path is a partial overlay below ``configs/``.
 
     The ``vast-*.yaml`` files in ``configs/overlays/`` (the arm and flow overlays) and the
-    ``image-channel.example.yaml`` fragment (decision 558: the VL binding and the image channel,
-    tested by ``test_image_channel_config.py``) hold key fragments merged over a full profile;
+    explicitly named overlays hold key fragments merged over a full profile;
     they are never loaded alone, so a sweep that expects every profile to declare a block skips
     them. The full profile they are merged over declares the block, and the dedicated tests check
     what each fragment may carry. The other files of that directory (route-A, Claude, concept,
@@ -106,6 +107,7 @@ def is_partial_overlay(path: str) -> bool:
             in {
                 IMAGE_CHANNEL_OVERLAY,
                 OPENAI_SELECTOR_OVERLAY,
+                OPENAI_VISION_OVERLAY,
                 DEMO_STORE_READER_OVERLAY,
                 C11_LAPTOP_OVERLAY,
                 C11_SECOND_WINDOW_OVERLAY,

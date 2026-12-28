@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 import yaml
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
@@ -24,6 +24,7 @@ from image_correction.config import (
     RuntimeSettings,
     load_runtime_settings,
 )
+from image_correction.vlm_provider_ids import PROVIDER_IDS, PROVIDER_LOCAL, PROVIDER_OPENAI
 from tests.support.tracked_configs import tracked_configs
 from tests.support.vlm_backend_profiles import bind_role_to_cloud
 from tests.unit.test_gemini_edit_profiles import composed, edit_raw
@@ -118,7 +119,9 @@ def test_a_non_default_value_of_each_key_reaches_the_settings() -> None:
     assert parsed.audit_failure_capture.enabled is True
     assert parsed.audit_failure_capture.directory == "runs/elsewhere/audit"
     assert parsed.audit_failure_capture.max_bytes == 5_000_000
-    for provider in ("claude", "gemini"):
+    for provider in PROVIDER_IDS:
+        if provider == PROVIDER_LOCAL:
+            continue
         raw = planner_raw()
         raw["audit_provider_id"] = provider
         assert RequirementPlannerSettings.model_validate(raw).audit_provider_id == provider
@@ -173,10 +176,11 @@ def test_the_audit_provider_spelling_is_exact(provider: Any) -> None:
 
 @settings(max_examples=150)
 @given(st.text(max_size=12))
-def test_property_only_the_three_ids_are_accepted_verbatim(text: str) -> None:
+@example(PROVIDER_OPENAI)
+def test_property_only_current_audit_provider_ids_are_accepted_verbatim(text: str) -> None:
     raw = planner_raw()
     raw["audit_provider_id"] = text
-    if text in {"local", "claude", "gemini"}:
+    if text in PROVIDER_IDS:
         assert RequirementPlannerSettings.model_validate(raw).audit_provider_id == text
     else:
         with pytest.raises(ValidationError):
