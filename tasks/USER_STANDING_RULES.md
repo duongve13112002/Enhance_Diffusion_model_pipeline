@@ -15,7 +15,7 @@ S10 | Laptop 10 gen + 10 ref edit + 10 gen→ref edit, multilingual list first. 
 S11 | L40S VLM Qwen3.8-27B GGUF UD-Q2_K_XL + mmproj-F16; laptop Haiku 5.5 for now, 2B aside (own arm) | dec. 218, 408, 222, 1045 | remembered only
 S12 | Merge into `r3-batch-20261011`. Fix and retry CI unasked. Public only during Actions. No push during a run. Main after green CI | 259, 260, 270, 277, 652, 1028 | `push_guard`, `ci_wait_private.ps1`
 S13 | Every user decision enters DECISIONS_INDEX the same session, `applied:` marker | mem. stay-on-flow | `decisions_applied.py check`
-S14 | Codex main dev; Claude reviews it, builds only if needed; these two only, interactive CLI, same rules; ≤4 busy, slots filled only when needed | 907, 1099-1110 | PM
+S14 | Dev tasks to Codex and Claude Code in turn, each reviewed by the other; these two only, interactive CLI, same rules; ≤4 busy, slots filled only when needed | 907, 1104-1110, 1153 | PM
 S15 | Reuse warm agents; LARGE build = fresh worker if warm > ~200K; retire > ~250K or area change | 10-28/29, 716 (archive) | remembered only
 S16 | Every brief: Step 0 STOP only if large (878), footer, `Kind:`, R-IDs (feature), class test sets (code), "`ANTHROPIC_BASE_URL` unset" | dec. 183, 336 | `brief_lint.py`
 S17 | Model and effort by task per `PM_POLICY.md`. High for builds, P2+ and high-risk review | 513, 1022 | PM
