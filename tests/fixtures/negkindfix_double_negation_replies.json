@@ -1,0 +1,18 @@
+{
+ "provenance": "Model output only, recorded on 2026-12-28 for the prompt below under REQUIREMENT_LEDGER_V54_GEN_NEGATIONS_V03 (GPT-6 Luna first reply; Claude Haiku 5.5 first reply and its one repair). Replayed offline, never as live evidence.",
+ "prompt": "A canvas. Avoid: the lid not closed",
+ "replies": {
+  "luna_first": {
+   "sha256": "11ca0be0efa53cb0f4c0b854bea20239d9d87b6830f1f945eae7980e61f317a3",
+   "text": "{\"coverage_complete\":true,\"contract_version\":\"5\",\"stage\":\"requirement_planning\",\"requirements\":[{\"segment\":0,\"atomic\":true,\"excerpt\":\"A canvas\",\"kind\":\"entity\",\"change_kind\":\"object_add\",\"polarity\":\"affirmative\",\"count_basis\":null,\"count_value\":null,\"count_value_high\":null,\"count_unit\":null,\"count_quote\":null,\"image_index\":null,\"image_index_quote\":null,\"count_noun_quote\":null,\"plain_noun_phrase\":true,\"negation_complete\":true,\"negation_count\":0,\"negation_quotes\":[]},{\"segment\":1,\"atomic\":true,\"excerpt\":\"the lid\",\"kind\":\"entity\",\"change_kind\":\"object_add\",\"polarity\":\"affirmative\",\"count_basis\":null,\"count_value\":null,\"count_value_high\":null,\"count_unit\":null,\"count_quote\":null,\"image_index\":null,\"image_index_quote\":null,\"count_noun_quote\":null,\"plain_noun_phrase\":true,\"negation_complete\":true,\"negation_count\":0,\"negation_quotes\":[]},{\"segment\":1,\"atomic\":true,\"excerpt\":\"not closed\",\"kind\":\"attribute\",\"change_kind\":\"attribute\",\"requested_edit\":false,\"depends_on\":[1],\"covered_by\":null,\"negative_target\":\"predicate\",\"polarity\":\"negative\",\"count_basis\":null,\"count_value\":null,\"count_value_high\":null,\"count_unit\":null,\"count_quote\":null,\"image_index\":null,\"image_index_quote\":null,\"count_noun_quote\":null,\"relation_type\":null,\"relation_anchor\":null,\"negation_complete\":true,\"negation_count\":2,\"negation_quotes\":[\"Avoid\",\"not\"]}],\"non_visual\":[],\"source_selectors\":[],\"clarification\":null,\"language\":[\"en\"]}"
+  },
+  "haiku_first": {
+   "sha256": "7f2c0953c9dd3cb4ebb0be1e5c8273617d9d37c7b68337fafb4a92a4876bf765",
+   "text": "{\"coverage_complete\":true,\"contract_version\":\"5\",\"stage\":\"requirement_planning\",\"requirements\":[{\"segment\":0,\"atomic\":true,\"excerpt\":\"A canvas\",\"kind\":\"entity\",\"change_kind\":\"object_add\",\"polarity\":\"affirmative\",\"plain_noun_phrase\":true,\"negation_complete\":true,\"negation_count\":0,\"negation_quotes\":[]},{\"segment\":1,\"atomic\":true,\"excerpt\":\"Avoid: the lid not closed\",\"kind\":\"negative\",\"change_kind\":\"attribute\",\"requested_edit\":false,\"depends_on\":[],\"negative_target\":\"predicate\",\"polarity\":\"negative\",\"negation_complete\":true,\"negation_count\":2,\"negation_quotes\":[\"Avoid\",\"not\"]}],\"non_visual\":[],\"source_selectors\":[],\"language\":[\"en\"]}"
+  },
+  "haiku_repair": {
+   "sha256": "eabf8a656c802b5525a94e6a02481b1038ee5c65a0688f6c428b26131e4d0687",
+   "text": "{\"coverage_complete\":true,\"contract_version\":\"5\",\"stage\":\"requirement_planning\",\"requirements\":[{\"segment\":0,\"atomic\":true,\"excerpt\":\"A canvas\",\"kind\":\"entity\",\"change_kind\":\"object_add\",\"polarity\":\"affirmative\",\"plain_noun_phrase\":true,\"negation_complete\":true,\"negation_count\":0,\"negation_quotes\":[]},{\"segment\":1,\"atomic\":true,\"excerpt\":\"Avoid: the lid not closed\",\"kind\":\"negative\",\"change_kind\":\"attribute\",\"requested_edit\":false,\"depends_on\":[0],\"negative_target\":\"predicate\",\"polarity\":\"negative\",\"negation_complete\":true,\"negation_count\":2,\"negation_quotes\":[\"Avoid\",\"not\"]}],\"non_visual\":[],\"source_selectors\":[],\"language\":[\"en\"]}"
+  }
+ }
+}

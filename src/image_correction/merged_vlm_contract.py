@@ -58,6 +58,7 @@ from image_correction.requirement_planner import (
     _GENERATION_FLAGS_TEXT,
     _GENERATION_SELECTORS_TEXT,
     _NEGATION_INVENTORY_TEXT,
+    _NEGATION_ROW_TEXT,
     _PLANNER_COUNT_NOUN_TEXT,
     _PLANNER_EDIT_OPERATION_TEXT,
     _PLANNER_EDIT_PRESERVATION_TEXT,
@@ -82,8 +83,11 @@ MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v5"
 # Artifact-bound: the template id and its digest are recorded in evidence.
 MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v26"
 MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v27"
-MERGED_VLM_TEMPLATE_ID_V3: Final = "merged_vlm_v30"
+MERGED_VLM_TEMPLATE_ID_V3: Final = "merged_vlm_v31"
 _SELECTOR_TEMPLATE_DIGESTS: Final = {
+    # Decision 1155 added the forbidden-row rule to the negation inventory text, so v30 keeps the
+    # digest its stored evidence was written under.
+    "merged_vlm_v30": "6a534d9fa78f1331414c8e201b779700af95f604c21a35825b37c4c63455bbb3",
     "merged_vlm_v29": "2b0a1d8370531414f913bf4749c1cefc5a6b714cd09d129232d1520b12d34a05",
     # Inventory schema before the hosted grammar reduction.
     "merged_vlm_v28": "6bcece8ac41a25844128b5db037b6de7e3103684c88b469407ac776a223ac3a6",
@@ -290,7 +294,7 @@ def _template_fingerprint(template_id: str, language_fields: bool) -> str:
     if language_fields:
         parts += (_PLANNER_FIELDS_TEXT, _PLANNER_COUNT_NOUN_TEXT, _PLANNER_RELATION_TEXT)
     if template_id == MERGED_VLM_TEMPLATE_ID_V3:
-        parts += (NEGATION_WIRE_SUFFIX, _NEGATION_INVENTORY_TEXT)
+        parts += (NEGATION_WIRE_SUFFIX, _NEGATION_ROW_TEXT + _NEGATION_INVENTORY_TEXT)
     parts += (
         _PLANNER_EDIT_OPERATION_TEXT,
         _PLANNER_EDIT_PRESERVATION_TEXT,

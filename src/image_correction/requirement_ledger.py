@@ -2822,15 +2822,57 @@ def planner_binding_error(code: str) -> tuple[str, str]:
     return code, _BINDING_MESSAGES[code]
 
 
+# The target of a negative without role preservation, by what its row forbids or removes.
+_NEGATIVE_TARGET_CHOICE: Final = (
+    "text for a quoted display string, the zero-based position of the entity row for an "
+    "excluded, removed or replaced entity, and predicate for anything else"
+)
+# Fixed repair wording, shared by generation and edit jobs. Each message names the correction of
+# every branch of ``_negative_target_error`` that returns its code, for every payload version still
+# read: versions 2 and 3 have no typed negative, so only an omitted field validates there.
 NEGATIVE_TARGET_ERRORS: Final = {
-    "planner_negative_target_missing": "dependent item requires negative_target",
-    "planner_negative_target_kind": "negative_target is incompatible with item kind",
-    "planner_negative_target_self": "negative_target cannot point to its own item",
-    "planner_negative_target_range": "negative_target is outside the requirements list",
-    "planner_negative_target_dependency": "negative_target must be listed in depends_on",
-    "planner_negative_target_entity": "negative_target must name an atomic entity",
-    "planner_negative_target_participants": "predicate requires affirmative entity participants",
-    "planner_negative_target_edit": "negative_target and the edit flag or change kind disagree",
+    "planner_negative_target_missing": (
+        "negative_target is absent or null; omit the field on entity and global rows, and on "
+        "every row when contract_version is 2 or 3; otherwise use none on every nonnegative "
+        "dependent row, predicate on a negative with role preservation, and on any other negative "
+        + _NEGATIVE_TARGET_CHOICE
+    ),
+    "planner_negative_target_kind": (
+        "negative_target does not fit the row; omit the field on entity and global rows, and on "
+        "every row when contract_version is 2 or 3; otherwise a row for what is forbidden has "
+        "kind negative; use only none on every nonnegative dependent row, only predicate on a "
+        "negative with role preservation, and on any other negative never none but "
+        + _NEGATIVE_TARGET_CHOICE
+    ),
+    "planner_negative_target_self": (
+        "negative_target cannot point to its own item; use " + _NEGATIVE_TARGET_CHOICE
+    ),
+    "planner_negative_target_range": (
+        "negative_target is outside the requirements list; use " + _NEGATIVE_TARGET_CHOICE
+    ),
+    "planner_negative_target_dependency": (
+        "negative_target must be listed in depends_on when it is a position; use "
+        + _NEGATIVE_TARGET_CHOICE
+    ),
+    "planner_negative_target_entity": (
+        "negative_target must name an atomic entity when it is a position; use "
+        + _NEGATIVE_TARGET_CHOICE
+    ),
+    "planner_negative_target_participants": (
+        "predicate needs depends_on to list the affirmative atomic entity row of every thing it "
+        "describes and of every other thing its excerpt names; an excluded entity takes its "
+        "position as negative_target instead, and a forbidden quoted display string takes text "
+        "with change_kind text; a clause that names neither a thing to depict nor such a string "
+        "is never a negative: a forbidden scene, style, view or layout is a global row, and a "
+        "clause that only keeps or forbids change is a non_visual row"
+    ),
+    "planner_negative_target_edit": (
+        "negative_target and the edit flag or change kind disagree; a forbidden, removed or "
+        "replaced quoted display string takes text with change_kind text, an ordered removal or "
+        "replacement of an object takes the position of its entity row with change_kind "
+        "object_remove or object_replace, and every other negative takes requested_edit false, a "
+        "change_kind other than text, and the position of an excluded entity row or else predicate"
+    ),
 }
 
 

@@ -196,7 +196,8 @@ def test_predicate_generation_binds_the_complete_inventory_wire(wire: str, scope
     }
     baseline = render(**options)
     current = render(predicate_generation=True, **options)
-    assert current.prompt_revision == baseline.prompt_revision + "_GEN_NEGATIONS_V03"
+    suffix = {"v15": "_GEN_NEGATIONS_V04", "v16": "_GEN_NEGATIONS_V03"}[wire]
+    assert current.prompt_revision == baseline.prompt_revision + suffix
     assert current.inventories and not baseline.inventories
     body = json.loads(current.user_text)
     assert body["output_schema_revision"] == (
@@ -204,8 +205,8 @@ def test_predicate_generation_binds_the_complete_inventory_wire(wire: str, scope
     )
     assert current.sha256 != baseline.sha256
     digests = {
-        ("v15", False): "ce2c43543d87c31736f5c9d47940b34b6f4df1f17e10722382890f02873f3384",
-        ("v15", True): "f5961b4e32e06b302ea51d5189e32826ec818285b70681fa9259d6f368523033",
+        ("v15", False): "ea0b5a134ca093dde9c6db802211c97145588a6ef3af79a0d0b87cdbba85e70f",
+        ("v15", True): "21baf6e1bdfb2da8454e8f50d6fcaade1d8659e00c2965e60ff7a992695a7f33",
         ("v16", False): "349869c3fb4adb5a49d06534ce5508646586ae51775109c4f87bc28915aefe2a",
         ("v16", True): "232e992e179099bbad358c84b486d8c22d8088cfefb8234c0fc796439240eabc",
     }
@@ -308,9 +309,13 @@ def test_inventory_reply_shape_cannot_cross_revisions() -> None:
         predicate_generation=True,
     )
     rendered = render_merged_request(request)
-    assert rendered.prompt_revision == "merged_vlm_v30"
+    assert rendered.prompt_revision == "merged_vlm_v31"
     assert template_identity(rendered.prompt_revision) == (
         rendered.prompt_revision,
+        "80a726e7c99a69d7a2580b7e8ced7ef3dcab1e42c990df525ab95f6b12e011f7",
+    )
+    assert template_identity("merged_vlm_v30") == (
+        "merged_vlm_v30",
         "6a534d9fa78f1331414c8e201b779700af95f604c21a35825b37c4c63455bbb3",
     )
     assert template_identity("merged_vlm_v29") == (

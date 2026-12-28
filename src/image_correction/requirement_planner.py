@@ -405,7 +405,12 @@ class RequirementPlanningInvocation(PlannerModel):
         return self
 
 
-_NEGATION_PROMPT_SUFFIX: Final = "_GEN_NEGATIONS_V03"
+# Artifact-bound identities of the negation-inventory prompt text, one per wire: decision 1155
+# changed the v15 generation text only, so v16 keeps the revision its unchanged bytes have.
+_NEGATION_PROMPT_SUFFIXES: Final[dict[PlannerWireRevision, str]] = {
+    "v15": "_GEN_NEGATIONS_V04",
+    "v16": "_GEN_NEGATIONS_V03",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -425,7 +430,7 @@ class RenderedPlannerPrompt:
 
     @property
     def inventories(self) -> bool:
-        return self.prompt_revision.endswith(_NEGATION_PROMPT_SUFFIX)
+        return self.prompt_revision.endswith(tuple(_NEGATION_PROMPT_SUFFIXES.values()))
 
 
 def supports_fresh_attempts(provider: object) -> bool:
@@ -3241,6 +3246,25 @@ OPERATION_RETAG_REPAIR_TEXT: Final = (
 # The model reads the prompt in whatever language it is written and reports structure; the
 # application validates exact NFC quotes and structured output, never prose numerals.
 _SINGLE_NEGATION_TEXT = "For negative and mixed copy the negating text exactly into negation_quote."
+# Decision 1155, wire v15 generation only: the whole row rule of ``_negative_target_error`` and
+# ``negative_scope_fold`` for a forbidden state, property, action or relation, stated once. The two
+# exclusions that keep another target carry the excerpt boundary the binder enforces. A clause that
+# names nothing has no participant to bind, so the opener sends it to the same rows as the
+# ``planner_negative_target_participants`` message. Wire v16 has its own role and ``non_visual``
+# rules (``_CONTEXTUAL_PLANNER_TEXT``) and never gets this text.
+_NEGATION_ROW_TEXT = (
+    "Kind negative is the row for a visual obligation that forbids or excludes something the "
+    "prompt names. A clause that names neither a thing to depict nor a quoted display string is "
+    "never a negative: a forbidden scene, style, view or layout is a global row, and a clause "
+    "that only keeps or forbids change is a non_visual row. A forbidden state, "
+    "property, action or relation of named things is a row of kind negative, never attribute, "
+    "relation or event, whatever its polarity. Its negative_target is predicate. Give each of "
+    "those things its own affirmative entity row, and list in depends_on every one of them and "
+    "every other affirmative entity the excerpt names; with predicate, depends_on is never empty. "
+    "Two exclusions keep another target. An excluded entity: its index, and every affirmative "
+    "entity stays outside the excerpt. A forbidden concrete quoted display string: text, with "
+    "change_kind text and no entity inside the excerpt. "
+)
 _NEGATION_INVENTORY_TEXT = (
     "For every requirement give negation_complete, negation_count and negation_quotes. "
     "Count every separate negation governing "
@@ -3310,6 +3334,16 @@ _PLANNER_FIELD_REPAIR_TEXT = (
     "across source segments (never the item itself, never a position past the end of the list); "
     "use "
     "[] on a dependent item with no participant, and omit it on entity/global items."
+)
+# Appended to the field repair of the v15 negation-inventory path only: the two general lines above
+# (keep every other item, [] without a participant) must not push a ban onto an unrelated entity.
+_NEGATION_FIELD_REPAIR_TEXT = (
+    " Exception for a negative whose negative_target is predicate: never use []. List the "
+    "affirmative entity row of every thing the negative describes and of every other thing its "
+    "excerpt names, not only one of them. If the reply lacks such a row, add it at the end of "
+    "requirements, quoted from the prompt. Never list an excluded or unrelated entity instead. "
+    "A clause that names neither a thing to depict nor a quoted display string leaves the "
+    "negatives for the global or non_visual row stated above."
 )
 # Wire v16 only: v15 has no role field, so its repair prompt bytes stay unchanged.
 _PLANNER_V16_FIELD_REPAIR_TEXT = (
@@ -3728,9 +3762,15 @@ def render_requirement_planner_prompt_for_envelopes(
         if edit_instruction or not language_fields:
             raise ValueError("negation inventories require checked generation fields")
         require_negation_inventories(schema)
-        system_text = system_text.replace(_SINGLE_NEGATION_TEXT, _NEGATION_INVENTORY_TEXT)
+        states_row_rule = wire_revision == "v15"
+        system_text = system_text.replace(
+            _SINGLE_NEGATION_TEXT,
+            (_NEGATION_ROW_TEXT if states_row_rule else "") + _NEGATION_INVENTORY_TEXT,
+        )
+        if states_row_rule and schema_field_problems:
+            system_text += _NEGATION_FIELD_REPAIR_TEXT
         schema_revision += NEGATION_WIRE_SUFFIX
-        prompt_revision += _NEGATION_PROMPT_SUFFIX
+        prompt_revision += _NEGATION_PROMPT_SUFFIXES[wire_revision]
     payload: dict[str, Any] = {
         "stage": "requirement_planning",
         "attempt": attempt.value,

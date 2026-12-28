@@ -22,6 +22,7 @@ from image_correction.generation_planning import is_trusted_generation_ledger
 from image_correction.merged_vlm_repair import repair_text_baseline
 from image_correction.planner_schema_diagnostics import planner_field_problems_of_text
 from image_correction.requirement_ledger import (
+    NEGATIVE_TARGET_ERRORS,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
     RequirementLedger,
@@ -192,7 +193,7 @@ async def _reask(
             step_for(original=natural(PROMPT), allow_cloud=True, escalation_job_id="job-1")
         )
         assert [(call.prompt_revision, call.repair) for call in hosted.calls] == [
-            ("merged_vlm_v30", False),
+            ("merged_vlm_v31", False),
             ("merged_vlm_repair_v04", True),
         ]
         assert hosted.calls[0].response_schema == hosted.calls[1].response_schema
@@ -494,7 +495,8 @@ async def test_claude_inventory_repair_request_names_the_real_binding_fault(tmp_
     assert first.schema_error_codes == ("negative_target_binding",)
     repair = json.loads(fake.calls[1]["messages"][0]["content"][0]["text"])
     assert repair["schema_validation_problems"] == [
-        "requirements[2].negative_target: dependent item requires negative_target"
+        "requirements[2].negative_target: "
+        + NEGATIVE_TARGET_ERRORS["planner_negative_target_missing"]
     ]
 
 

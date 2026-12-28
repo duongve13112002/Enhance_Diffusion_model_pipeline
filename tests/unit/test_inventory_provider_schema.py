@@ -248,7 +248,7 @@ def test_merged_claude_and_its_repair_share_the_bounded_inventory_schema() -> No
                 "61db743bf7e81f882175d40f1bce7be19e4c862b7a5b468a2b8cffbc9a3c8dd8"
             )
             assert (
-                repair.sha256 == "de6064c9dde2e6859b49fb951c99674ace890a50228d2b575af65fe21ea385d3"
+                repair.sha256 == "d3d0bfc9c416c052a4f4b05218c8eceb6d468291f7dced6beaa135cbc7c2aa0c"
             )
         else:
             assert _schema_size(normal) == (24, 3, 95)

@@ -2,7 +2,7 @@
 
 `GEN_OBSERVATION_VERIFY_V05` (1116/1120) counts named subjects by default. `GEN_OBSERVATION_VERIFY_V06` (1128) adds the planner's scope to the blind noun in opted-in generation. Both omit the user's original count prompt. Each reader revision needs its own evidence.
 
-Generation that requests the negation inventory (1132/1148) uses the standalone suffix `_GEN_NEGATIONS_V03` or the merged template `merged_vlm_v30`. Merged repair v04 carries the revised base request. [Planner wire and repair feedback](../contracts/REQUIREMENT_PLANNER.md)
+Generation that requests the negation inventory (1132/1148) uses the standalone suffix `_GEN_NEGATIONS_V04` (wire v15) or the merged template `merged_vlm_v31`. Both (1155) state the row of a forbidden state, property, action or relation once: kind, target and participants. Wire v16 keeps `_GEN_NEGATIONS_V03`. Merged repair v04 carries the revised base request. [Planner wire and repair feedback](../contracts/REQUIREMENT_PLANNER.md)
 
 For direct canvas edits (1040), standalone v15 and v16 use `REQUIREMENT_LEDGER_V58` and `REQUIREMENT_LEDGER_V59`, with matching `REQUIREMENT_LEDGER_RETAG_REPAIR_V58` and `REQUIREMENT_LEDGER_RETAG_REPAIR_V59`. The shared merged fragment also changes its fingerprint. Older qualification records retain their original identities.
 
