@@ -1,0 +1,39 @@
+{
+  "schema": "openai-vlm-jobs-v2",
+  "authorizing_decision": "1226",
+  "limits": {
+    "variants": ["ac74fa81bf0998722462f4d2d6a4b5a34fb2876f0723948aac3ae6c2c52106a3"],
+    "grants": [
+      {
+        "mode": "generate",
+        "original_sha256": "d8fc8dd00978c17eceebd78a05146815542d3e8d82756084e6cb146f448e608f",
+        "roles": ["concept_select", "edit_planner", "prompt_enhancement"],
+        "parent": null,
+        "transfers": [{
+          "role": "prompt_enhancement",
+          "receipts": [
+            "45851f2092f6dc1cb411eb1d1fd1c17989ec01809697f955076c045bd31e78b5",
+            "c0714b4a2104346b4dd1c07562dd5c5f93351ed9f31214dbbf95af06ce98ed3b"
+          ]
+        }]
+      },
+      {
+        "mode": "edit",
+        "original_sha256": "e08fba85198ce27870bbcc03c686fd31353b83f4ae388291af948fa4ade89837",
+        "roles": ["edit_planner", "audit", "prompt_enhancement"],
+        "parent": {
+          "mode": "generate",
+          "original_sha256": "d8fc8dd00978c17eceebd78a05146815542d3e8d82756084e6cb146f448e608f"
+        },
+        "transfers": [{
+          "role": "audit",
+          "receipts": ["ae7812562e1bccc79f1823020fc3f85ab7043e6e480abf1417b77cbb391ffa59"]
+        }]
+      }
+    ]
+  },
+  "jobs": [
+    {"mode": "generate", "original_sha256": "d8fc8dd00978c17eceebd78a05146815542d3e8d82756084e6cb146f448e608f"},
+    {"mode": "edit", "original_sha256": "e08fba85198ce27870bbcc03c686fd31353b83f4ae388291af948fa4ade89837"}
+  ]
+}

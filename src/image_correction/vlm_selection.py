@@ -33,6 +33,7 @@ from .vlm_provider_ids import (
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
     PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
     profile_provider_id,
 )
 from .vlm_served_identity import RUNTIME_SERVED_PROOFS, served_text_matches
@@ -372,11 +373,8 @@ class PromptEnhancementSettings(SelectionModel):
         provider = profile_provider_id(value, field="vlm.enhancement.provider_id")
         # Decision 755: ``claude`` is the named-window primary rewrite; RuntimeSettings admits it
         # only with ``claude.escalation.named_primary_roles`` granting the rewrite role.
-        if provider not in (PROVIDER_LOCAL, PROVIDER_GEMINI, PROVIDER_CLAUDE):
-            raise ValueError(
-                f"vlm.enhancement.provider_id must be {PROVIDER_LOCAL}, {PROVIDER_GEMINI} or "
-                f"{PROVIDER_CLAUDE}"
-            )
+        if provider not in (PROVIDER_LOCAL, PROVIDER_GEMINI, PROVIDER_CLAUDE, PROVIDER_OPENAI):
+            raise ValueError("vlm.enhancement.provider_id has no enhancement adapter")
         return provider
 
     @model_validator(mode="before")

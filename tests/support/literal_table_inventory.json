@@ -120,20 +120,12 @@
       "source_sha256": "43252ee9966fc3567d22e82b1efd7c9559e039575ee40b2f727d86950944f50e"
     },
     {
-      "key": "image_correction/audit_receipt.py::AuditExecutionReceiptV2::name-set::claude,gemini",
+      "key": "image_correction/audit_receipt.py::<module>::name-set::claude,gemini,openai",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "Field type of the stored audit-execution-v2 receipt: provider_id admits the two cloud providers whose live calls the receipt can attest; it records which one ran and grants no budget or route.",
-      "source_sha256": "49de0c1c7d7261e4ff261b4312519caa500cef41f646dfa84d91965c4491e490"
-    },
-    {
-      "key": "image_correction/audit_service.py::QwenAuditService._cloud_receipt::name-set::claude,gemini",
-      "class": "adapter-wiring",
-      "action": "keep",
-      "owner": "",
-      "reason": "A cast that narrows the audit service's configured provider id to the receipt's literal when it builds the v2 receipt; the provider comes from validated service settings and this annotation selects nothing.",
-      "source_sha256": "49fb1280ba76f58d2c2d2933279f836d9159f8f7c6422171bef4d3741c544909"
+      "reason": "Provider vocabulary for stored audit-execution-v2 receipts. The receipt records audit provenance, including OpenAI observations, independently of configuration, budgets, and attestation authority.",
+      "source_sha256": "64d3471d9b55875b6c7e560844e9f5990fe6e1dd3ce5f7ca8be6615eb6fdb843"
     },
     {
       "key": "image_correction/auto_reference_judge_receipt.py::JudgeExecutionReceipt::name-set::claude,gemini",

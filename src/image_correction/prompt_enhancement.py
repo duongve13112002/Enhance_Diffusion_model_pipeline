@@ -116,11 +116,15 @@ from .vlm_prompts import (
     PromptTemplateProvenance,
     VlmPromptRenderer,
 )
-from .vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, may_attest
+from .vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI, may_attest
 from .vlm_selection import PromptEnhancementSettings, identity_digest
 
 if TYPE_CHECKING:
-    from .config import GenerationEnhancementSettings, GenerationPromptTextRecordSettings
+    from .config import (
+        GenerationEnhancementSettings,
+        GenerationPromptTextRecordSettings,
+        ResolvedRuntimeSettings,
+    )
     from .csv_glossary import CompiledGlossary
     from .merged_vlm_service import MergedTextSession
     from .qwen_client import InlineImageAttachment
@@ -1046,6 +1050,7 @@ class PromptEnhancer:
         gemini: GeminiEnhancerRoute | None = None,
         model_text_reader: ModelTextReader | None = None,
         claude_primary: ClaudePrimaryRewriteRoute | None = None,
+        openai_route: ResolvedRuntimeSettings | None = None,
         reference_text_reader: ReferenceImageTextReader | None = None,
         attesting_providers: tuple[str, ...] = (),
         prompt_text_record: GenerationPromptTextRecordSettings | None = None,
@@ -1059,6 +1064,12 @@ class PromptEnhancer:
         self._glossary = glossary
         on_gemini = self.settings.provider_id == PROVIDER_GEMINI
         on_claude = self.settings.provider_id == PROVIDER_CLAUDE
+        on_openai = self.settings.provider_id == PROVIDER_OPENAI
+        if (openai_route is not None and not on_openai) or (
+            on_openai
+            and (client_context is not None or gemini is not None or claude_primary is not None)
+        ):
+            raise ValueError("the enhancer route must be the provider vlm.enhancement names")
         if (claude_primary is not None and not on_claude) or (
             on_claude and (client_context is not None or gemini is not None)
         ):
@@ -1071,6 +1082,7 @@ class PromptEnhancer:
             raise ValueError("the enhancer route must be the provider vlm.enhancement names")
         self._gemini = gemini
         self._claude_primary = claude_primary
+        self._openai_route = openai_route
         self._model_text_reader = model_text_reader
         self._reference_text_reader = reference_text_reader
         self._attesting_providers = attesting_providers
@@ -1288,6 +1300,34 @@ class PromptEnhancer:
                     resolved.settings.policy.allow_cloud is True,
                     resolved.settings.verification.max_prompt_bytes,
                 ),
+                model_text_reader=model_text_reader,
+                reference_text_reader=reference_text_reader,
+                attesting_providers=resolved.settings.verification.attesting_providers,
+                prompt_text_record=text_record,
+                glossary=glossary,
+                backend=backend,
+            )
+        if enhancement.provider_id == PROVIDER_OPENAI:
+            from .openai_vlm_settings import SDK_VERSION
+
+            block = resolved.settings.openai_vlm
+            if block is None or backend is None or backend.provider != PROVIDER_OPENAI:
+                return unavailable("enhancer_setup_unsupported", configured)
+            return cls(
+                enhancement,
+                client_context=None,
+                call_identity={
+                    "descriptor": {
+                        "provider_id": PROVIDER_OPENAI,
+                        "model_id": block.model,
+                        "runtime_revision": f"openai-{SDK_VERSION}",
+                    }
+                },
+                project_root=root,
+                limits=limits,
+                cleanup_timeout_seconds=cleanup,
+                generation=generation,
+                openai_route=resolved,
                 model_text_reader=model_text_reader,
                 reference_text_reader=reference_text_reader,
                 attesting_providers=resolved.settings.verification.attesting_providers,
@@ -1636,6 +1676,10 @@ class PromptEnhancer:
         merged = merged_candidate is not None
         if merged != (merged_image_references is not None):
             raise ValueError("merged_image_references go with a merged candidate and only with it")
+        if self.settings.provider_id == PROVIDER_OPENAI and (
+            merged or self.settings.same_intent.enabled
+        ):
+            return result("openai_enhancement_unsupported")
         if merged:
             if generation is None or supplied is not None:
                 raise ValueError(
@@ -1743,6 +1787,7 @@ class PromptEnhancer:
         if (
             self._context is None
             and self._gemini is None
+            and self._openai_route is None
             and (self._claude_primary is None or merged)
             and not has_merged_check
         ):
@@ -1760,6 +1805,22 @@ class PromptEnhancer:
                 and session.request_sha256 == lineage["original_prompt_sha256"]
                 and (not session.generation or session.request_id == job_id)
             )
+        if not merged and self._openai_route is not None:
+            if (
+                allow_cloud is not True
+                or self._openai_route.settings.policy.allow_cloud is not True
+            ):
+                return result("openai_cloud_not_allowed")
+            if supplied is not None or ledger_untrusted:
+                return result("openai_enhancement_unsupported")
+            disclosed = supplied_references if referenced_names else sent_references
+            if disclosed and not external_media_permitted(
+                media_authority,
+                job_id=job_id,
+                prompt_sha256=lineage["original_prompt_sha256"],
+                references=(item.sha256 for item in disclosed),
+            ):
+                return result(CLOUD_MEDIA_NOT_AUTHORIZED)
         if not merged and (self._gemini is not None or self._claude_primary is not None):
             provider = self.settings.provider_id
             route = self._gemini if self._gemini is not None else self._claude_primary
@@ -1849,9 +1910,70 @@ class PromptEnhancer:
             # no other provider after a failure: a failure is the recorded plain prompt (186).
             prompt, reason = await self._claude_primary_attempt(call_kwargs, lineage, job_id)
             return result(reason, prompt)
+        if self.settings.provider_id == PROVIDER_OPENAI:
+            prompt, reason = await self._openai_attempt(call_kwargs, lineage, job_id)
+            return result(reason, prompt)
         # Decision 1011: the one local backend; a failure is the recorded plain-prompt fallback.
         outcome = await self._local(call_kwargs, lineage)
         return result(outcome[1], outcome[0])
+
+    async def _openai_attempt(
+        self, call_kwargs: dict[str, Any], lineage: dict[str, Any], job_id: str
+    ) -> tuple[str | None, str]:
+        from .openai_audit_enhancement import ENHANCEMENT_STAGE, EnhancementClient, role_provider
+        from .openai_vlm_ledger import LedgerError
+        from .openai_vlm_settings import Mode
+        from .requirement_planner import PlannerProviderError
+        from .resources import run_non_abandonable_thread
+        from .vlm_providers import ProviderSetupError
+
+        resolved = self._openai_route
+        output_bound = self.settings.rewrite_max_output_tokens
+        if resolved is None or resolved.settings.openai_vlm is None or output_bound is None:
+            return None, "enhancer_setup_unsupported"
+        block = resolved.settings.openai_vlm
+        mode: Mode = "edit" if call_kwargs["ledger"].edit_job is not None else "generate"
+        lineage["enhancer_provider_id"] = PROVIDER_OPENAI
+        lineage["enhancer_model_id"] = block.model
+        deadline = asyncio.get_running_loop().time() + self.settings.timeout_seconds
+        client = None
+        try:
+            client = EnhancementClient(
+                await run_non_abandonable_thread(role_provider, resolved, ENHANCEMENT_STAGE, mode),
+                job_id=job_id,
+                original=call_kwargs["original"],
+                allow_cloud=call_kwargs["allow_cloud"],
+                timeout_seconds=self.settings.call_timeout_seconds,
+                deadline=deadline,
+                check_output_tokens=self.settings.max_output_tokens,
+            )
+            async with asyncio.timeout_at(deadline):
+                return await self._calls(
+                    client,
+                    **call_kwargs,
+                    work_deadline=deadline,
+                    lineage=lineage,
+                    rewrite_max_output_tokens=output_bound,
+                )
+        except (ProviderSetupError, LedgerError):
+            return None, "openai_enhancement_setup_refused"
+        except PlannerProviderError as error:
+            if error.escalation_failure_code is not None:
+                return None, "openai_enhancement_budget_exhausted"
+            if error.outcome == PlannerAttemptOutcome.DEADLINE_EXCEEDED:
+                return None, "refused_deadline_exceeded"
+            return None, "openai_enhancement_" + error.outcome.value
+        except TimeoutError:
+            return None, "timeout"
+        except Exception as error:
+            return None, self._failure_reason(error)
+        finally:
+            if client is not None:
+                lineage["calls"] = int(client.attempted_rewrite)
+                lineage["verification_calls"] = int(client.attempted_check)
+                lineage["reference_image_transfers"] = [
+                    dict(item) for item in client.image_transfers
+                ]
 
     async def _local(
         self, call_kwargs: dict[str, Any], lineage: dict[str, Any]
@@ -2212,14 +2334,23 @@ class PromptEnhancer:
         if candidate is None:
             # The job can expire while the selected cloud adapter is prepared. Recheck the
             # exact media before its first request, also after the earlier whole-attempt gate.
+            disclosed = (
+                reference_roster
+                if self._openai_route is not None and referenced_names
+                else tuple(item.sha256 for item in references)
+            )
             if (
-                references
-                and (self._gemini is not None or self._claude_primary is not None)
+                disclosed
+                and (
+                    self._gemini is not None
+                    or self._claude_primary is not None
+                    or self._openai_route is not None
+                )
                 and not external_media_permitted(
                     media_authority,
                     job_id=media_job_id,
                     prompt_sha256=lineage["original_prompt_sha256"],
-                    references=(item.sha256 for item in references),
+                    references=disclosed,
                 )
             ):
                 return None, CLOUD_MEDIA_NOT_AUTHORIZED
@@ -2762,10 +2893,15 @@ class PromptEnhancer:
                 language_fields_max_quote_characters=limits.language_fields_max_quote_characters,
             )
         lineage["verification_calls"] = ENHANCER_LEDGER_CALLS
-        raw = await _timed(
-            timing,
-            "ledger_call_seconds",
-            client.request_inline_completion(
+        if self._openai_route is not None:
+            completion = client.request_candidate_ledger(
+                envelope,
+                rendered,
+                owner_run_id=request_id,
+                timeout_seconds=self._remaining(work_deadline),
+            )
+        else:
+            completion = client.request_inline_completion(
                 system_text=rendered.system_text,
                 user_text=rendered.user_text,
                 images=(),
@@ -2773,8 +2909,8 @@ class PromptEnhancer:
                 stage=stage,
                 response_schema=rendered.response_schema,
                 timeout_seconds=self._remaining(work_deadline),
-            ),
-        )
+            )
+        raw = await _timed(timing, "ledger_call_seconds", completion)
         identity = loads_bounded(self._identity_json, max_depth=MAX_STORED_JSON_DEPTH)
         descriptor = identity.get("descriptor", identity.get("configured_descriptor", {}))
         # An escalation client names its own author; a local client is the Qwen role.

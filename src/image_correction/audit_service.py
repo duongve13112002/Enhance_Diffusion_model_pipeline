@@ -43,6 +43,7 @@ from image_correction.audit_plan import (
 )
 from image_correction.audit_receipt import (
     AUDIT_EVIDENCE_SOURCES,
+    AUDIT_UNSUPPORTED,
     STAGE_COUNT_SELECTION,
     STAGE_EDIT_PROPOSALS,
     STAGE_FULL_AUDIT,
@@ -55,6 +56,8 @@ from image_correction.audit_receipt import (
     AuditImageCall,
     AuditImageTransfer,
     AuditReceiptError,
+    CloudAuditEvidenceSource,
+    CloudAuditProvider,
     audit_artifact_name,
     audit_receipt_view,
     bind_image_transfers,
@@ -66,6 +69,7 @@ from image_correction.audit_reply_failure import (
     classify_audit_reply_error,
 )
 from image_correction.change_kinds import (
+    ChangeKind,
     ChangeKindGate,
     ChangeKindGrant,
     ChangeScope,
@@ -165,7 +169,7 @@ from image_correction.user_supplied_references import (
 )
 from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal, bound_backend
 from image_correction.vlm_prompts import RenderedVlmPrompt, VlmPromptRenderer
-from image_correction.vlm_provider_ids import PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import PROVIDER_LOCAL, PROVIDER_OPENAI
 
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
@@ -635,6 +639,10 @@ def audit_image_admission_refusal(
 ) -> str | None:
     """Pure admission for the actual audit image scope, before any provider call."""
 
+    if provider_id == PROVIDER_OPENAI and (
+        protocol != "observation_first_v1" or comparison_count or legacy_reference_count
+    ):
+        return AUDIT_UNSUPPORTED
     if comparison_count and legacy_reference_count and protocol == "observation_first_v1":
         return "audit-mixed-reference-protocol-unsupported"
     if provider_id != PROVIDER_LOCAL:
@@ -761,13 +769,39 @@ class QwenAuditService:
         """Safety-bound: a cloud audit sends the prompt and images to a third party, so the
         request's policy must allow the cloud before any client, credential or ledger is touched."""
 
+        if self._provider_id == PROVIDER_OPENAI:
+            ledger = invocation.trusted_requirement_ledger
+            source = invocation.source_image.manifest
+            if (
+                not comparison
+                or invocation.reference_images
+                or invocation.user_reference_images
+                or invocation.count_repair
+                or source.label != "SOURCE"
+                or source.sha256 != invocation.request.source_sha256
+                or (
+                    ledger is not None
+                    and (
+                        observation_anchor_ids(ledger)
+                        or ledger.bound_edit_counts
+                        or any(
+                            row.kind is RequirementKind.COUNT
+                            or row.change_kind is ChangeKind.OBJECT_ADD
+                            for row in ledger.requirements
+                        )
+                    )
+                )
+            ):
+                raise AuditExecutionError(AUDIT_UNSUPPORTED)
         if not comparison:
             # Source-only spatial calls always need exactly one image. A text-only
             # backend cannot read that source, regardless of the request.
             refusal = backend_image_refusal(self._backend, 1)
             if refusal is not None:
                 raise AuditExecutionError(refusal)
-        _IMAGE_CALL_TRANSFERS.set([] if invocation.comparison_references else None)
+        _IMAGE_CALL_TRANSFERS.set(
+            [] if invocation.comparison_references or self._provider_id == PROVIDER_OPENAI else None
+        )
         _USER_REFERENCE_CLOUD_ROSTER.set(())
         comparisons = invocation.comparison_images[1:] if comparison else ()
         policy = invocation.request.policy
@@ -987,8 +1021,15 @@ class QwenAuditService:
                             )
                         responses.extend(planned.raw_responses)
                         proposals = planned.value
-                        read_counts(proposals, violated, placement=False)
-                        if self._editor_placed or any(
+                        if self._provider_id != PROVIDER_OPENAI:
+                            read_counts(proposals, violated, placement=False)
+                        if self._provider_id == PROVIDER_OPENAI:
+                            if any(
+                                item.scope == "add_missing_object" for item in proposals.values()
+                            ):
+                                raise AuditExecutionError(AUDIT_UNSUPPORTED)
+                            placements, placement_proposal = None, None
+                        elif self._editor_placed or any(
                             item.remove_count is not None for item in proposals.values()
                         ):
                             # Decision 289a: no placement call; the editor places it. F2: a
@@ -1032,22 +1073,28 @@ class QwenAuditService:
                     with self._active_lock:
                         self._active_clients.pop(request.request_id, None)
             assembly_codes: list[str] = []
-            plan = AuditPlan.validate_payload(
-                assemble_audit_plan(
-                    ledger=ledger,
-                    verdicts=verdicts,
-                    proposals=proposals,
-                    placements=placements,
-                    editor_placed=self._editor_placed,
-                    original_prompt=request.original_prompt,
-                    count_verdicts=count_verdicts,
-                    attested_removals=removals,
-                    policy=None if context.change_kind_gate is None else request.policy,
-                    change_kind_ceiling=ceiling,
-                    review_codes=assembly_codes,
-                ),
-                context=context,
+            assembled = assemble_audit_plan(
+                ledger=ledger,
+                verdicts=verdicts,
+                proposals=proposals,
+                placements=placements,
+                editor_placed=self._editor_placed,
+                original_prompt=request.original_prompt,
+                count_verdicts=count_verdicts,
+                attested_removals=removals,
+                policy=None if context.change_kind_gate is None else request.policy,
+                change_kind_ceiling=ceiling,
+                review_codes=assembly_codes,
             )
+            if (
+                self._provider_id == PROVIDER_OPENAI
+                and assembled["recommendation"] == Recommendation.UNCHANGED.value
+            ):
+                # The audit can report an observation but cannot independently attest a no-op.
+                assembled["recommendation"] = Recommendation.REVIEW.value
+                assembled["open_questions"] = ["Confirm the source already meets the request."]
+                assembly_codes.append("openai-audit-observation-requires-review")
+            plan = AuditPlan.validate_payload(assembled, context=context)
             self._save_audit_diagnostics(request, ledger, plan)
             if (
                 count_review is not None
@@ -1119,6 +1166,8 @@ class QwenAuditService:
         their own ``replan-region-<attempt>`` namespace.
         """
 
+        if self._provider_id == PROVIDER_OPENAI:
+            raise AuditExecutionError(AUDIT_UNSUPPORTED)
         ledger = invocation.trusted_requirement_ledger
         if (
             self._protocol != "observation_first_v1"
@@ -1238,6 +1287,8 @@ class QwenAuditService:
         admitted call, or a reply that fails any check, leaves ``placement_proposal`` empty.
         """
 
+        if self._provider_id == PROVIDER_OPENAI:
+            raise AuditExecutionError(AUDIT_UNSUPPORTED)
         ledger = invocation.trusted_requirement_ledger
         if (
             self._protocol != "observation_first_v1"
@@ -1363,6 +1414,8 @@ class QwenAuditService:
         timeout and the job deadline. A resume holding every route grant skips it.
         """
 
+        if self._provider_id == PROVIDER_OPENAI:
+            raise AuditExecutionError(AUDIT_UNSUPPORTED)
         ledger = invocation.trusted_requirement_ledger
         limits = self._count_removal
         if (
@@ -1916,9 +1969,9 @@ class QwenAuditService:
         ):
             raise AuditExecutionError("audit-call-sequence-invalid")
         return AuditExecutionReceiptV2(
-            provider_id=cast(Literal["claude", "gemini"], self._provider_id),
+            provider_id=cast(CloudAuditProvider, self._provider_id),
             evidence_source=cast(
-                Literal["claude_live", "gemini_live"], AUDIT_EVIDENCE_SOURCES[self._provider_id]
+                CloudAuditEvidenceSource, AUDIT_EVIDENCE_SOURCES[self._provider_id]
             ),
             request_id=request.request_id,
             source_sha256=request.source_sha256,

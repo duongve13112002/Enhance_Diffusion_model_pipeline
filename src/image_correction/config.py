@@ -5654,7 +5654,7 @@ class RequirementPlannerSettings(SqliteSettings):
     @field_validator("audit_provider_id", mode="before")
     @classmethod
     def require_current_audit_provider_id(cls, value: object) -> str:
-        return role_provider_id(value, field="requirement_planner.audit_provider_id")
+        return profile_provider_id(value, field="requirement_planner.audit_provider_id")
 
     @field_validator("planner_provider_id", mode="before")
     @classmethod
@@ -13347,12 +13347,10 @@ class RuntimeSettings(FrozenConfigModel):
                 or selection.window_key != block.window.authorizing_decision
             ):
                 raise ValueError("OpenAI concept_select model or window mismatch")
-            if selection.max_calls_per_job is None or (
-                selection.max_calls_per_job * (1 + block.max_retries)
-                > block.window.max_calls_per_job
+            if (
+                selection.max_calls_per_job is None
+                or block.window.role_limits.get("concept_select") != selection.max_calls_per_job
             ):
-                raise ValueError("OpenAI job cap must cover every concept_select attempt")
-            if block.window.role_limits.get("concept_select") != selection.max_calls_per_job:
                 raise ValueError("OpenAI role limits must agree with the active selector")
             backend = self.vlm_backends.get(self.vlm_role_backends.concept_select or "")
             if backend is None or backend.capabilities.max_images != 0:
@@ -14534,6 +14532,25 @@ class RuntimeSettings(FrozenConfigModel):
         if self.policy.allow_cloud is not True:
             raise ValueError(f"a {provider} audit requires policy.allow_cloud")
         minimum = self._audit_call_minimum(planner)
+        if provider == PROVIDER_OPENAI:
+            openai = self.openai_vlm
+            backend = bound_backend(self, "audit")
+            if (
+                openai is None
+                or backend is None
+                or backend.provider != provider
+                or backend.model_id != openai.model
+                or not openai.credential_required
+                or not openai.base_url.startswith("https://")
+                or self.loopback_test_security is not None
+                or not planner.enabled
+                or planner.audit_protocol != "observation_first_v1"
+                or openai.capability.vision is None
+                or backend.capabilities.max_images < 1
+                or openai.window.role_limits.get("audit", 0) < minimum
+            ):
+                raise ValueError("OpenAI audit requires its named SOURCE-only observation window")
+            return self
         if provider == PROVIDER_CLAUDE:
             assert claude is not None
             if not claude.enabled or not planner.enabled:
@@ -14776,7 +14793,7 @@ class RuntimeSettings(FrozenConfigModel):
             )
         return self
 
-    def _validate_openai_readers(self, fields: LanguageFieldsSettings) -> None:
+    def _validate_openai_readers(self, fields: LanguageFieldsSettings) -> int:
         if fields.image_reader.provider_id == PROVIDER_OPENAI:
             raise ValueError("image_reader has no OpenAI adapter")
         reviewed = fields.reviewed_second_reader
@@ -14794,11 +14811,9 @@ class RuntimeSettings(FrozenConfigModel):
         }
         block = self.openai_vlm
         rereads = 0
-        used = False
         for role, (reader, primary, reread) in demands.items():
             if reader.provider_id != PROVIDER_OPENAI:
                 continue
-            used = True
             backend = bound_backend(self, role)
             if (
                 reader.mode != "judge"
@@ -14817,10 +14832,7 @@ class RuntimeSettings(FrozenConfigModel):
             if block.window.role_limits.get(role) != 2 * (primary + reread):
                 raise ValueError("OpenAI reader role cap must match the two linked legs")
             rereads += 2 * reread
-        if used and block is not None:
-            attempts = sum(block.window.role_limits.values()) * (1 + block.max_retries)
-            if attempts - rereads * block.max_retries > block.window.max_calls_per_job:
-                raise ValueError("OpenAI job cap must cover linked reader attempts")
+        return rereads
 
     @model_validator(mode="after")
     def validate_cloud_readers(self) -> RuntimeSettings:
@@ -14835,8 +14847,17 @@ class RuntimeSettings(FrozenConfigModel):
 
         planner = self.requirement_planner
         fields = None if planner is None else planner.language_fields
-        if fields is not None:
-            self._validate_openai_readers(fields)
+        single_shot_calls = 0 if fields is None else self._validate_openai_readers(fields)
+        if self.openai_vlm is not None:
+            block = self.openai_vlm
+            logical_calls = sum(block.window.role_limits.values())
+            # The linked legs share one parent cap. Unbound rereads send once.
+            attempts = logical_calls + (logical_calls - single_shot_calls) * block.max_retries
+            if attempts > block.window.max_calls_per_job:
+                raise ValueError(
+                    "OpenAI job cap must cover combined role allowances and retries "
+                    "(linked planning and selection, linked reader attempts, audit and enhancement)"
+                )
         if planner is not None and planner.count_verdict.route == "reader":
             count_reader = planner.language_fields.reviewed_second_reader
             if (
@@ -15014,6 +15035,45 @@ class RuntimeSettings(FrozenConfigModel):
             )
         if provider == PROVIDER_CLAUDE:
             self._validate_claude_primary_rewrite()
+            return self
+        if provider == PROVIDER_OPENAI:
+            openai = self.openai_vlm
+            role = selection.enhancement
+            backend = bound_backend(self, "prompt_enhancement")
+            generation = None if pipeline is None else pipeline.enhancement
+            references = (
+                generation.max_reference_images
+                if generation is not None and generation.mode in {"vlm", "caller_or_vlm"}
+                else 0
+            )
+            if (
+                openai is None
+                or backend is None
+                or backend.provider != provider
+                or backend.model_id != openai.model
+                or not openai.credential_required
+                or not openai.base_url.startswith("https://")
+                or self.loopback_test_security is not None
+                or self.policy.allow_cloud is not True
+                or not rewrites
+                or self.requirement_planner is None
+                or not self.requirement_planner.enabled
+                or check.enabled
+                or role.verify_caller_supplied
+                or (
+                    generation is not None
+                    and (generation.verify_caller_supplied or generation.untrusted_ledger != "skip")
+                )
+                or (self.merged_vlm is not None and self.merged_vlm.mode == "on")
+                or role.rewrite_max_output_tokens is None
+                or role.max_output_tokens > openai.max_output_tokens
+                or openai.window.role_limits.get("prompt_enhancement", 0) < needed
+                or backend.capabilities.max_images < references
+                or (references and openai.capability.vision is None)
+            ):
+                raise ValueError(
+                    "OpenAI enhancement requires its named direct trusted-ledger window"
+                )
             return self
         if provider != PROVIDER_GEMINI:
             return self
@@ -17101,6 +17161,7 @@ class RuntimeSettings(FrozenConfigModel):
         startup = 0.0
         if (
             vision is not None
+            and settings.provider_id != PROVIDER_OPENAI
             and vision.deployment_mode == "managed_local"
             and vision.startup_timeout_seconds is not None
         ):

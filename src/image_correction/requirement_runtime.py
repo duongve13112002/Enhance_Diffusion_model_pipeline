@@ -16,6 +16,7 @@ from contextlib import (
     contextmanager,
 )
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from threading import Lock
 from typing import Any, cast
@@ -24,6 +25,7 @@ from image_correction.audit_plan import AuditPlan
 from image_correction.audit_provider_clients import (
     gemini_audit_context_factory,
     gemini_reader_context_factory,
+    openai_audit_client_context,
 )
 from image_correction.audit_reply_failure import audit_reply_capture_from_settings
 from image_correction.audit_service import QwenAuditService
@@ -145,7 +147,12 @@ from image_correction.vlm_backends import (
     role_readings,
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
+)
 from image_correction.vlm_providers import provider_entry
 from image_correction.vlm_runtime import VlmStageRole
 from image_correction.vlm_selection import STAGE_TO_ROLE
@@ -692,6 +699,12 @@ def requirement_audit_runtime_from_settings(
             resolved, client_factory=gemini_vlm_client_factory, secret_loader=secret_loader
         )
         audit_model_id = gemini_block.model
+    elif audit_provider == PROVIDER_OPENAI:
+        openai_block = settings.openai_vlm
+        if openai_block is None:
+            raise ValueError("the OpenAI audit requires the configured OpenAI window")
+        audit_client_context = partial(openai_audit_client_context, resolved)
+        audit_model_id = openai_block.model
     elif audit_provider != PROVIDER_LOCAL:
         raise ValueError("the audit provider is unsupported")
     else:

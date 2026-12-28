@@ -1,0 +1,39 @@
+# Offline illustration layered over dev.yaml and openai-vlm.example.yaml.
+# Synthetic limits and grants are not a claim about the model's capabilities.
+# Paid activation requires a lead-reviewed combined manifest and dated official limits.
+requirement_planner:
+  audit_provider_id: openai
+vlm:
+  enhancement:
+    provider_id: openai
+    mode: vlm
+vlm_backends:
+  luna_vision:
+    provider: openai
+    model_id: gpt-6-luna
+    connection: null
+    capabilities: {image_input: true, max_images: 2, structured_output: json_schema}
+vlm_role_backends:
+  audit: luna_vision
+  prompt_enhancement: luna_vision
+generation_pipeline:
+  enhancement:
+    mode: vlm
+    max_reference_images: 2
+    untrusted_ledger: skip
+openai_vlm:
+  capability:
+    vision:
+      detail: high
+      mime_types: [image/png]
+      max_images: 2
+      max_image_bytes: 24000
+      max_total_bytes: 48000
+      patch_edge_pixels: 32
+      max_patches: 1024
+      max_text_bytes: 32000
+  window:
+    role_limits: {concept_select: 3, edit_planner: 6, audit: 2, prompt_enhancement: 4}
+    max_calls_per_job: 30
+    job_manifest_path: configs/overlays/openai-vlm-vision-jobs.example.json
+    job_manifest_sha256: 'fd00ec7073d7bab6fea670fb0b1fb512c7c21926b25472d9d187f3e68f9d2ea7'

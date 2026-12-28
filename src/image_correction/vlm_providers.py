@@ -187,6 +187,8 @@ class ProviderReply:
     content: str
     sha256: str
     identity_verified: bool
+    ledger_call_id: str | None = None
+    request_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

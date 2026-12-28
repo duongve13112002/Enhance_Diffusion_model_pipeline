@@ -1,0 +1,167 @@
+"""Offline profile boundaries for the OpenAI vision roles and combined window."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from image_correction.config import RuntimeSettings
+from image_correction.paths import ProjectPaths
+from tests.support.network_guard import no_network  # noqa: F401
+from tests.unit.test_openai_audit_enhancement import digest, profile
+from tests.unit.test_openai_reader_provider import MODEL_TEXT, REVIEWED, reader_profile
+
+pytestmark = pytest.mark.usefixtures("no_network")
+
+
+@pytest.mark.parametrize("disabled", ["audit", "prompt_enhancement"])
+def test_each_vision_role_can_be_selected_independently(disabled: str) -> None:
+    raw = profile()
+    bindings = raw["vlm_role_backends"]
+    if disabled == "audit":
+        raw["requirement_planner"]["audit_provider_id"] = "local"
+    else:
+        raw["vlm"]["enhancement"]["provider_id"] = "local"
+    bindings[disabled] = next(
+        name for name, backend in raw["vlm_backends"].items() if backend["provider"] == "local"
+    )
+
+    limits = raw["openai_vlm"]["window"]["role_limits"]
+    with pytest.raises(ValidationError, match="limits must match the bound roles"):
+        RuntimeSettings.model_validate(raw)
+
+    del limits[disabled]
+    configured = RuntimeSettings.model_validate(raw)
+    assert configured.openai_vlm is not None
+    assert configured.openai_vlm.window.role_limits == limits
+    del bindings[disabled]
+    with pytest.raises(ValidationError, match="vlm_role_backend_missing"):
+        RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    ("field", "reason"),
+    [
+        ("rewrite_max_output_tokens", "at most vlm.enhancement.max_output_tokens"),
+        ("max_output_tokens", "requires its named direct trusted-ledger window"),
+    ],
+)
+def test_enhancement_output_limits_fit_the_transport(field: str, reason: str) -> None:
+    raw = profile()
+    transport_limit = 2048
+    raw["openai_vlm"]["max_output_tokens"] = transport_limit
+    enhancer = raw["vlm"]["enhancement"]
+    enhancer.update(max_output_tokens=transport_limit, rewrite_max_output_tokens=transport_limit)
+    RuntimeSettings.model_validate(raw)
+    enhancer[field] = transport_limit + 1
+    with pytest.raises(ValidationError, match=reason):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_openai_audit_binding_must_match_provider() -> None:
+    raw = profile()
+    RuntimeSettings.model_validate(raw)
+    raw["requirement_planner"]["audit_provider_id"] = "local"
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_openai_attestation_is_refused_at_load() -> None:
+    raw = profile()
+    RuntimeSettings.model_validate(raw)
+    raw["verification"]["attesting_providers"] = ["local", "openai"]
+    with pytest.raises(ValidationError, match="attesting_providers"):
+        RuntimeSettings.model_validate(raw)
+
+
+def combined_profile(max_attempts: int, *, retries: int) -> dict[str, Any]:
+    raw = profile()
+    reader = reader_profile()
+    reader_fields = reader["requirement_planner"]["language_fields"]
+    fields = raw["requirement_planner"]["language_fields"]
+    window = raw["openai_vlm"]["window"]
+    for role in (REVIEWED, MODEL_TEXT):
+        fields[role] = reader_fields[role]
+        raw["vlm_role_backends"][role] = reader["vlm_role_backends"][role]
+        window["role_limits"][role] = reader["openai_vlm"]["window"]["role_limits"][role]
+    raw["openai_vlm"]["max_retries"] = retries
+    window["max_calls_per_job"] = max_attempts
+    return raw
+
+
+@pytest.mark.parametrize(("retries", "required_attempts"), [(1, 40), (2, 59)])
+def test_combined_job_cap_counts_single_shot_rereads_once(
+    retries: int, required_attempts: int
+) -> None:
+    raw = combined_profile(required_attempts, retries=retries)
+    window = raw["openai_vlm"]["window"]
+    assert set(window["role_limits"]) == {
+        "concept_select",
+        "edit_planner",
+        "reviewed_second_reader",
+        "model_text_reader",
+        "audit",
+        "prompt_enhancement",
+    }
+    configured = RuntimeSettings.model_validate(raw)
+    assert configured.openai_vlm is not None
+    assert configured.openai_vlm.window.max_calls_per_job == required_attempts
+
+    window["max_calls_per_job"] -= 1
+    with pytest.raises(ValidationError, match="combined role allowances"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_combined_window_requires_a_manifest_grant_for_every_role(tmp_path: Path) -> None:
+    settings = RuntimeSettings.model_validate(combined_profile(40, retries=1))
+    block = settings.openai_vlm
+    assert block is not None
+    paths = ProjectPaths(tmp_path)
+    target = tmp_path / block.window.job_manifest_path
+    target.parent.mkdir(parents=True)
+    parent = {"mode": "generate", "original_sha256": digest("Generate a canvas.")}
+    edit = {"mode": "edit", "original_sha256": digest("Paint the sky.")}
+    generate_roles = ["concept_select", "edit_planner", REVIEWED, MODEL_TEXT, "prompt_enhancement"]
+    edit_roles = ["edit_planner", "audit", "prompt_enhancement"]
+
+    def registered_roles(omitted: str | None) -> set[str]:
+        transfers = [] if omitted == "audit" else [{"role": "audit", "receipts": ["f" * 64]}]
+        grants = [
+            dict(
+                parent,
+                roles=[role for role in generate_roles if role != omitted],
+                parent=None,
+                transfers=[],
+            ),
+            dict(
+                edit,
+                roles=[role for role in edit_roles if role != omitted],
+                parent=parent,
+                transfers=transfers,
+            ),
+        ]
+        manifest = json.dumps(
+            {
+                "schema": "openai-vlm-jobs-v2",
+                "authorizing_decision": block.window.authorizing_decision,
+                "limits": {"variants": [block.grant_sha256], "grants": grants},
+                "jobs": [parent, edit],
+            }
+        )
+        target.write_bytes(manifest.encode())
+        pinned = block.model_copy(
+            update={
+                "window": block.window.model_copy(update={"job_manifest_sha256": digest(manifest)})
+            }
+        )
+        return {role for grant in pinned.registered(paths).values() for role in grant.roles}
+
+    roles = set(block.window.role_limits)
+    assert registered_roles(None) == roles
+    for role in roles:
+        with pytest.raises(ValueError, match=f"OpenAI {role} requires a registered job grant"):
+            registered_roles(role)

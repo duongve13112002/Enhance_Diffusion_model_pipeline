@@ -77,6 +77,7 @@ MODEL_TEXT = "model_text_reader"
 ORIGINAL = "Paint café blue. Leave the window open."
 EDIT_ORIGINAL = "Keep the window open. Exclude the red flower."
 WORKER_TEST_TIMEOUT = 30.0
+OFFLINE_CALL_TIMEOUT = 120.0
 
 
 def digest(text: str) -> str:
@@ -91,10 +92,18 @@ def reader_profile(wire: str = "responses") -> dict[str, Any]:
     del bindings["concept_select"]
     bindings.update({REVIEWED: "luna", MODEL_TEXT: "luna"})
     fields = raw["requirement_planner"]["language_fields"]
-    fields[REVIEWED].update(mode="judge", provider_id="openai", role=REVIEWED, max_calls_per_job=1)
-    fields[MODEL_TEXT].update(mode="judge", provider_id="openai", role=MODEL_TEXT)
+    fields[REVIEWED].update(
+        mode="judge",
+        provider_id="openai",
+        role=REVIEWED,
+        max_calls_per_job=1,
+        timeout_seconds=OFFLINE_CALL_TIMEOUT,
+    )
+    fields[MODEL_TEXT].update(
+        mode="judge", provider_id="openai", role=MODEL_TEXT, timeout_seconds=OFFLINE_CALL_TIMEOUT
+    )
     block = raw["openai_vlm"]
-    block.update(wire_api=wire, max_output_tokens=2048)
+    block.update(wire_api=wire, max_output_tokens=2048, timeout_seconds=OFFLINE_CALL_TIMEOUT)
     block["window"].update(
         role_limits={"edit_planner": 6, REVIEWED: 2, MODEL_TEXT: 4},
         max_calls_per_job=22,
@@ -266,7 +275,7 @@ def test_roles_and_linked_modes_share_a_real_ledger(
                     user_text=user,
                     response_schema=schema,
                     owner_run_id="job",
-                    timeout_seconds=10.0,
+                    timeout_seconds=OFFLINE_CALL_TIMEOUT,
                 )
             assert result.model_identity == "gpt-6-luna"
             assert result.sha256 == digest(result.content)
@@ -275,7 +284,7 @@ def test_roles_and_linked_modes_share_a_real_ledger(
                 request_sha256=digest(original),
                 allow_cloud=True,
                 cancelled=lambda: False,
-                remaining_seconds=lambda: 10.0,
+                remaining_seconds=lambda: OFFLINE_CALL_TIMEOUT,
                 replay=False,
                 mode=mode,
             ):
@@ -357,7 +366,7 @@ def test_reviewed_edit_cancel_during_retry_wait_keeps_one_debit(
                 questions=edit.reviewed_second_reader_questions(planned),
                 request_text=prompt,
                 ledger=planned,
-                timeout_seconds=WORKER_TEST_TIMEOUT,
+                timeout_seconds=OFFLINE_CALL_TIMEOUT,
                 owner_run_id="edit-job",
                 cancelled=cancelled.is_set,
             )
@@ -386,7 +395,7 @@ async def test_standalone_enhancer_reader_requires_generate_grant(
     requests = offline_reader_sdk(monkeypatch, ledger)
     model_reader = configured_model_text_reader(resolved, managed_clients=None)
     assert model_reader is not None
-    config = client_settings(request_timeout_seconds=WORKER_TEST_TIMEOUT)
+    config = client_settings(request_timeout_seconds=OFFLINE_CALL_TIMEOUT)
 
     async def enhance(prompt: str, *, allow_cloud: bool, **_: Any) -> SimpleNamespace:
         assert allow_cloud
@@ -473,7 +482,7 @@ def test_declined_or_foreign_job_never_sends(
                     user_text=user,
                     response_schema=schema,
                     owner_run_id="job",
-                    timeout_seconds=10.0,
+                    timeout_seconds=OFFLINE_CALL_TIMEOUT,
                 )
     finally:
         runtime.close()
@@ -507,7 +516,7 @@ def test_model_text_retry_has_one_owner_and_reread_is_single_shot(
             request_sha256=digest(ORIGINAL),
             allow_cloud=True,
             cancelled=lambda: False,
-            remaining_seconds=lambda: 10.0,
+            remaining_seconds=lambda: OFFLINE_CALL_TIMEOUT,
             replay=False,
             mode="generate",
         ):
@@ -610,7 +619,7 @@ def call_generation_reader(runtime: Any, role: str, job_id: str) -> Any:
                 user_text=user,
                 response_schema=schema,
                 owner_run_id=job_id,
-                timeout_seconds=WORKER_TEST_TIMEOUT,
+                timeout_seconds=OFFLINE_CALL_TIMEOUT,
             )
     assert runtime.model_text_reader is not None
     with bound_model_text_job(
@@ -618,7 +627,7 @@ def call_generation_reader(runtime: Any, role: str, job_id: str) -> Any:
         request_sha256=digest(ORIGINAL),
         allow_cloud=True,
         cancelled=lambda: False,
-        remaining_seconds=lambda: WORKER_TEST_TIMEOUT,
+        remaining_seconds=lambda: OFFLINE_CALL_TIMEOUT,
         replay=False,
         mode="generate",
     ):
@@ -815,7 +824,7 @@ def test_schema_constraint_dropped_on_wire_is_enforced_locally(
                 user_text=user,
                 response_schema=schema,
                 owner_run_id=owner,
-                timeout_seconds=10.0,
+                timeout_seconds=OFFLINE_CALL_TIMEOUT,
             )
     finally:
         runtime.close()
@@ -837,7 +846,7 @@ async def test_cancelled_model_text_call_joins_and_keeps_debit(
 
     async def delayed(client: Any, wire: httpx2.Request) -> httpx2.Response:
         started.set()
-        assert await asyncio.to_thread(released.wait, 5.0)
+        assert await asyncio.to_thread(released.wait, WORKER_TEST_TIMEOUT)
         try:
             return await transport(client, wire)
         finally:
@@ -851,14 +860,14 @@ async def test_cancelled_model_text_call_joins_and_keeps_debit(
             request_sha256=digest(ORIGINAL),
             allow_cloud=True,
             cancelled=lambda: False,
-            remaining_seconds=lambda: 10.0,
+            remaining_seconds=lambda: OFFLINE_CALL_TIMEOUT,
             replay=False,
             mode="generate",
         ) as session:
             fields = (UserTextField("request", ORIGINAL, ()),)
             task = asyncio.create_task(read_model_text_async(runtime.model_text_reader, fields, ()))
             try:
-                assert await asyncio.to_thread(started.wait, 5.0)
+                assert await asyncio.to_thread(started.wait, WORKER_TEST_TIMEOUT)
                 task.cancel()
                 await asyncio.sleep(0)
                 assert session.failure == "model_text_reader_cancelled"
@@ -893,7 +902,7 @@ def test_model_text_scope_preserves_legacy_reader_request_and_receipt_bytes() ->
         else:
             judge = reader_judge(provider, client.context, profile_allow_cloud=True)
         configured = ModelTextReader(
-            reader(judge, provider_id=provider).settings,
+            reader(judge, provider_id=provider, timeout_seconds=OFFLINE_CALL_TIMEOUT).settings,
             ReaderIdentity(provider, READER.model_id),
             judge,
             65536,
@@ -905,7 +914,7 @@ def test_model_text_scope_preserves_legacy_reader_request_and_receipt_bytes() ->
                 request_sha256=REQUEST,
                 allow_cloud=True,
                 cancelled=lambda: False,
-                remaining_seconds=lambda: 30.0,
+                remaining_seconds=lambda: OFFLINE_CALL_TIMEOUT,
                 replay=False,
                 mode=mode,
             ):

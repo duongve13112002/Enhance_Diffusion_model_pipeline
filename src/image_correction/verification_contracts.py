@@ -370,7 +370,9 @@ VerificationRelation = Literal["same_model", "same_provider_different_model", "d
 def verification_relation(
     planner_provider: str, planner_model: str, verifier_provider: str, verifier_model: str
 ) -> VerificationRelation:
-    if provider_lineage_identity(planner_provider) != provider_lineage_identity(verifier_provider):
+    # Lineage compares identities. Attestation authority is checked separately.
+    planner = provider_lineage_identity(planner_provider)
+    if planner != provider_lineage_identity(verifier_provider):
         return "different_provider"
     return "same_model" if planner_model == verifier_model else "same_provider_different_model"
 

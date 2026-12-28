@@ -147,6 +147,19 @@ def test_selector_window_worst_case_cost() -> None:
     assert maximum_cost(block, block.max_output_tokens) * 500 < block.window.max_window_usd
 
 
+def test_selector_only_job_cap_covers_its_attempts() -> None:
+    raw = profile()
+    window = raw["openai_vlm"]["window"]
+    assert window["role_limits"] == {"concept_select": 3}
+    configured = RuntimeSettings.model_validate(raw)
+    assert configured.openai_vlm is not None
+    assert configured.openai_vlm.window.max_calls_per_job == 6
+
+    window["max_calls_per_job"] = 5
+    with pytest.raises(ValidationError, match="combined role allowances"):
+        RuntimeSettings.model_validate(raw)
+
+
 @pytest.mark.parametrize("cloud", [False, True])
 def test_paid_surface_includes_openai(cloud: bool) -> None:
     settings = RuntimeSettings.model_validate(profile())
@@ -1443,6 +1456,8 @@ def test_role_scope_and_unknown_modes() -> None:
         "edit_planner",
         "reviewed_second_reader",
         "model_text_reader",
+        "audit",
+        "prompt_enhancement",
     } == ACTIVE_ROLES
     for role, spec in ROLE_CONTRACTS.items():
         for mode in ("edit", "generate"):
@@ -1995,7 +2010,7 @@ def test_closed_flow_matrix() -> None:
             modes = {"edit"}
         assert spec.modes == modes
         for mode in ("generate", "edit"):
-            if (role == "concept_select" and mode == "generate") or role == "edit_planner":
+            if role in ACTIVE_ROLES and mode in spec.modes:
                 stage = registered_stage(role, mode)
                 assert stage.role == role and stage.mode == mode
             else:

@@ -294,6 +294,7 @@ def wire_input(
     grant: JobGrant,
     *,
     ledger: OpenAILedger | None = None,
+    text_only_followup: bool = False,
 ) -> str | list[dict[str, Any]]:
     """Prepare user parts after the role adapter has validated its prompt and schema."""
     spec = ROLE_CONTRACTS[admission.role]
@@ -313,7 +314,11 @@ def wire_input(
         )
         or count < spec.minimum_images
         or (spec.maximum_images is not None and count > spec.maximum_images)
-        or count != len(receipts)
+        or (
+            (admission.role != "prompt_enhancement" or count != 0)
+            if text_only_followup
+            else count != len(receipts)
+        )
     ):
         raise ValueError("OpenAI job or transfer scope mismatch")
     if not images:
@@ -393,6 +398,9 @@ class OpenAIVlmProvider:
         self._original: ContextVar[CallAdmission | None] = ContextVar(
             "openai_original", default=None
         )
+        self._enhancement_candidate: ContextVar[tuple[str, CallAdmission, str] | None] = ContextVar(
+            "openai_enhancement_candidate", default=None
+        )
         self.model_id = self._settings.model
         window = self._settings.window
         self.arm = ArmIdentity(window.arm_id, window.authorizing_decision, self.stage.role)
@@ -400,6 +408,7 @@ class OpenAIVlmProvider:
     def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
         """Only trusted composition supplies the pre-rewrite digest and job consent."""
         self._original.set(None)
+        self._enhancement_candidate.set(None)
         if allow_cloud is not True:
             return CLOUD_NOT_ALLOWED
         stage = self._ledger.stage
@@ -525,6 +534,7 @@ class OpenAIVlmProvider:
             admission,
             grant,
             ledger=ledger,
+            text_only_followup=contract.followup_prompt_sha256 is not None,
         )
         body: dict[str, Any] = {"model": settings.capability.model_id, "store": False}
         if settings.require_service_tier:
@@ -581,17 +591,20 @@ class OpenAIVlmProvider:
         key: str,
         timeout: float,
         identity: AttemptIdentity,
+        *,
+        transferred: tuple[str, ...],
         is_active: Callable[[], bool] | None = None,
-    ) -> tuple[str, bytes]:
+    ) -> tuple[str, bytes, str]:
         settings = self._settings
         dispatched = False
         owner = ""
+        request_sha256 = ""
         chat = settings.wire_api == "chat_completions"
         endpoint = settings.base_url + ("/chat/completions" if chat else "/responses")
         authorization = ["Bearer " + key] if settings.credential_required else []
 
         async def authorize(request: httpx2.Request) -> None:
-            nonlocal dispatched, owner
+            nonlocal dispatched, owner, request_sha256
             if is_active is not None and not is_active():
                 raise TimeoutError()
             if (
@@ -604,13 +617,14 @@ class OpenAIVlmProvider:
             ):
                 raise ValueError("invalid SDK request")
             dispatched = True
+            request_sha256 = _digest(request.content)
             try:
                 owner = await run_non_abandonable_thread(
                     self._ledger.dispatch,
                     call_id,
                     job,
                     original,
-                    _digest(request.content),
+                    request_sha256,
                     role_cap,
                     output,
                     logical_id,
@@ -630,7 +644,7 @@ class OpenAIVlmProvider:
             seen.sent = True
             seen.image_transfers = tuple(
                 {"index": i, "receipt": receipt, "role": identity.admission.role}
-                for i, receipt in enumerate(identity.admission.source_receipts)
+                for i, receipt in enumerate(transferred)
             )
 
         async def check_status(response: httpx2.Response) -> None:
@@ -681,7 +695,7 @@ class OpenAIVlmProvider:
                         if len(data) + len(chunk) > settings.max_response_bytes:
                             raise ValueError("oversized OpenAI response")
                         data.extend(chunk)
-                    return owner, bytes(data)
+                    return owner, bytes(data), request_sha256
             except openai.APIConnectionError as exc:
                 if isinstance(exc.__cause__, _RateLimitedError):
                     raise _RateLimitedError(exc.__cause__.target) from None
@@ -743,6 +757,12 @@ class OpenAIVlmProvider:
             raise ProviderSetupError("OpenAI stage request refused") from None
         if is_active is not None and not is_active():
             raise ProviderSetupError("OpenAI stage inactive")
+        followup = contract.followup_prompt_sha256
+        if self.stage.role == "prompt_enhancement":
+            candidate = self._enhancement_candidate.get()
+            self._enhancement_candidate.set(None)
+            if followup is not None and candidate != (job_id, admitted, followup):
+                raise ProviderSetupError("OpenAI enhancement ledger requires its admitted rewrite")
         key = ""
         if settings.credential_required:
             if settings.api_key_file is None:
@@ -779,7 +799,7 @@ class OpenAIVlmProvider:
                 )
             try:
                 async with asyncio.timeout(remaining):
-                    owner, raw = await self._attempt(
+                    owner, raw, request_sha256 = await self._attempt(
                         wire,
                         job_id,
                         original,
@@ -796,7 +816,8 @@ class OpenAIVlmProvider:
                             ordinal=attempt,
                             deadline=deadline,
                         ),
-                        is_active,
+                        transferred=() if followup is not None else admitted.source_receipts,
+                        is_active=is_active,
                     )
             except (CallsExhaustedError, DollarsExhaustedError) as exc:
                 if isinstance(exc, JobLimitError):
@@ -875,7 +896,11 @@ class OpenAIVlmProvider:
                 PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=seen.sent
             )
         seen.text = content
-        return ProviderReply(content, digest, True)
+        if self.stage.role == "prompt_enhancement" and followup is None:
+            self._enhancement_candidate.set((job_id, admitted, _digest(payload["prompt"].encode())))
+        return ProviderReply(
+            content, digest, True, f"{self._ledger.variant}:{call_id}", request_sha256
+        )
 
 
 def openai_provider_from_settings(resolved: Any, build: ProviderBuild) -> OpenAIVlmProvider:

@@ -34,22 +34,31 @@ from image_correction.evaluation_replay import PlannerEvidenceSource
 from image_correction.paths import ProjectPaths
 from image_correction.safe_artifact_io import read_at_most
 from image_correction.user_supplied_references import user_reference_id
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
+)
 
 if TYPE_CHECKING:
     from image_correction.audit_service import QwenAuditExecutionReceipt
     from image_correction.vlm_prompts import ImageManifestEntry
 
 AUDIT_RECEIPT_V2: Final = "audit-execution-v2"
+# Protocol-bound refusal shared by audit admission and the OpenAI codec.
+AUDIT_UNSUPPORTED: Final = "openai-audit-operation-unsupported"
 AuditProtocolName = Literal["observation_first_v1", "full_audit_plan_v06"]
-AuditEvidenceSource = Literal["local_live", "claude_live", "gemini_live"]
-# Protocol-bound: the evidence source each provider's audit carries (the same vocabulary as
-# ``verifier_attestation.VerifierEvidenceSource``). Exact match; there is no other mapping.
+CloudAuditProvider = Literal["claude", "gemini", "openai"]
+CloudAuditEvidenceSource = Literal["claude_live", "gemini_live", "openai_live"]
+AuditEvidenceSource = Literal["local_live", "claude_live", "gemini_live", "openai_live"]
+# Protocol-bound audit evidence. The OpenAI label identifies observations only.
 AUDIT_EVIDENCE_SOURCES: Final[Mapping[str, AuditEvidenceSource]] = MappingProxyType(
     {
         PROVIDER_LOCAL: "local_live",
         PROVIDER_CLAUDE: "claude_live",
         PROVIDER_GEMINI: "gemini_live",
+        PROVIDER_OPENAI: "openai_live",
     }
 )
 _PLANNER_SOURCES: Final[Mapping[str, PlannerEvidenceSource]] = MappingProxyType(
@@ -277,13 +286,13 @@ class AuditAnchorObservationCall(BaseModel):
 
 
 class AuditExecutionReceiptV2(BaseModel):
-    """A Claude or Gemini audit: every call bound to one completed plan."""
+    """A cloud audit with every call bound to one completed plan."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     schema_version: Literal["audit-execution-v2"] = AUDIT_RECEIPT_V2
-    provider_id: Literal["claude", "gemini"]
-    evidence_source: Literal["claude_live", "gemini_live"]
+    provider_id: CloudAuditProvider
+    evidence_source: CloudAuditEvidenceSource
     request_id: RegistryId
     source_sha256: Sha256Digest
     original_prompt_sha256: Sha256Digest
@@ -317,6 +326,24 @@ class AuditExecutionReceiptV2(BaseModel):
         ):
             raise ValueError("audit transfer attribution is incomplete")
         anchor = self.anchor_observation
+        if self.provider_id == PROVIDER_OPENAI and (
+            self.protocol != "observation_first_v1"
+            or anchor is not None
+            or tuple(call.stage for call in self.calls)
+            not in ((STAGE_OBSERVATIONS,), (STAGE_OBSERVATIONS, STAGE_EDIT_PROPOSALS))
+            or any(
+                not call.identity_verified
+                or not call.prompt_revision.startswith(f"{call.stage}:")
+                or call.image_transfers is None
+                or len(call.image_transfers) != 1
+                or call.image_transfers[0].label != "SOURCE"
+                or call.image_transfers[0].original_sha256 != self.source_sha256
+                or call.image_transfers[0].transfer_sha256 != self.source_sha256
+                or call.image_transfers != self.calls[0].image_transfers
+                for call in self.calls
+            )
+        ):
+            raise ValueError("OpenAI audit must bind its source observation and proposal")
         if anchor is not None:
             first = self.calls[0]
             placement = tuple(
@@ -443,6 +470,8 @@ def _local_anchor_artifacts(
 def planner_evidence_source(audit_source: str) -> PlannerEvidenceSource:
     """The reviewed-plan provenance source a live audit of this evidence source gives (exact)."""
 
+    if audit_source == AUDIT_EVIDENCE_SOURCES[PROVIDER_OPENAI]:
+        raise AuditReceiptError("OpenAI observations have no reviewed-plan authority")
     try:
         return _PLANNER_SOURCES[audit_source]
     except KeyError:
@@ -503,6 +532,22 @@ def configured_audit_identity(resolved: Any) -> ConfiguredAuditIdentity:
             raise AuditReceiptError("the profile does not enable the Gemini audit stage")
         return ConfiguredAuditIdentity(
             provider, "gemini_live", block.model, block.max_response_bytes
+        )
+    if provider == PROVIDER_OPENAI:
+        from image_correction.vlm_backends import bound_backend
+
+        backend = bound_backend(settings, "audit")
+        block = settings.openai_vlm
+        if (
+            block is None
+            or backend is None
+            or backend.provider != provider
+            or backend.model_id != block.model
+            or "audit" not in block.window.role_limits
+        ):
+            raise AuditReceiptError("the profile does not enable the OpenAI audit role")
+        return ConfiguredAuditIdentity(
+            provider, "openai_live", block.model, block.max_response_bytes
         )
     raise AuditReceiptError("the profile names an unknown audit provider")
 
@@ -624,6 +669,11 @@ def verify_audit_receipt(
 
     if receipt is None:
         raise AuditReceiptError("a validated live audit receipt is unavailable")
+    if type(receipt) is AuditExecutionReceiptV2 and receipt.provider_id == PROVIDER_OPENAI:
+        try:
+            receipt = AuditExecutionReceiptV2.model_validate(receipt.model_dump(mode="python"))
+        except ValueError as error:
+            raise AuditReceiptError("OpenAI audit source binding is invalid") from error
     view = audit_receipt_view(receipt)
     if (
         view.provider_id != expected.provider_id
@@ -639,6 +689,8 @@ def verify_audit_receipt(
         or (region_attempt is not None and region_attempt < 1)
     ):
         raise AuditReceiptError("audit artifact is outside the reviewed run")
+    if view.provider_id == PROVIDER_OPENAI and (replan_route != 0 or region_attempt is not None):
+        raise AuditReceiptError("OpenAI audit cannot bind replan evidence")
     try:
         run_path = paths.resolve(output_dir, approved_directories={"runs"}, require_exists=True)
         directory = run_path / "vlm"

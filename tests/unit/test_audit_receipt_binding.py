@@ -535,11 +535,13 @@ def test_the_receipt_binds_request_source_prompt_and_plan(cloud: Made, field: st
 
 
 def test_the_provenance_source_follows_the_audit_source_exactly() -> None:
-    assert [planner_evidence_source(item).value for item in AUDIT_EVIDENCE_SOURCES.values()] == [
+    assert [planner_evidence_source(AUDIT_EVIDENCE_SOURCES[item]).value for item in PROVIDERS] == [
         "qwen_live",
         "claude_live",
         "gemini_live",
     ]
+    with pytest.raises(AuditReceiptError, match="no reviewed-plan authority"):
+        planner_evidence_source(AUDIT_EVIDENCE_SOURCES["openai"])
     for unknown in ("qwen_live", "Claude_live", "claude_live ", ""):
         with pytest.raises(AuditReceiptError):
             planner_evidence_source(unknown)

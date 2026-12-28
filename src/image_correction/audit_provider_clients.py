@@ -35,6 +35,7 @@ from uuid import uuid4
 from PIL import Image
 
 from image_correction.audit_receipt import (
+    AUDIT_UNSUPPORTED,
     STAGE_COUNT_SELECTION,
     STAGE_EDIT_PROPOSALS,
     STAGE_FULL_AUDIT,
@@ -65,12 +66,14 @@ from image_correction.user_supplied_references import (
     user_reference_id,
 )
 from image_correction.vlm_prompts import RenderedVlmPrompt
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI
 
 if TYPE_CHECKING:
     from image_correction.claude_capabilities import ClaudePreDispatchError
     from image_correction.claude_client import ClaudeStageClient
+    from image_correction.config import ResolvedRuntimeSettings
     from image_correction.gemini_vlm_provider import GeminiVlmProvider
+    from image_correction.openai_vlm_provider import OpenAIVlmProvider
 
 # Protocol-bound: the call kind of an independent reader's judge call (``reader_judges``); it is
 # a counted row of the provider's own ``reader`` role or stage (decision 589), never of the audit's.
@@ -140,6 +143,7 @@ class _Answer:
     # The id of the provider ledger's row (the receipt binds its digest, not the adapter's id).
     ledger_call_id: str
     image_transfers: tuple[Mapping[str, Any], ...] = ()
+    request_sha256: str | None = None
 
 
 class _RejectedError(Exception):
@@ -341,7 +345,7 @@ class _CloudAuditClient:
             kind=call_kind,
             owner=owner_run_id,
             call_id=answer.ledger_call_id,
-            request_sha256=request_sha256,
+            request_sha256=answer.request_sha256 or request_sha256,
             revision=revision,
             identity_verified=answer.identity_verified,
             image_transfers=answer.image_transfers,
@@ -388,11 +392,17 @@ class _CloudAuditClient:
                     raise ValueError("audit image exceeds its bound")
                 with Image.open(io.BytesIO(data)) as opened:
                     media_type = _MEDIA_TYPES.get(opened.format or "")
+                    size = opened.size
                 if media_type is None:
                     raise ValueError("audit image media type is unsupported")
                 manifest = attachment.manifest
                 if hashlib.sha256(data).hexdigest() != manifest.sha256:
                     raise ValueError("audit image does not match its manifest")
+                if self.provider_id == PROVIDER_OPENAI and size != (
+                    manifest.width,
+                    manifest.height,
+                ):
+                    raise ValueError("audit image dimensions do not match its manifest")
             except (OSError, ValueError):
                 raise _error("audit_image_unreadable") from None
             self._check_image(data)
@@ -737,6 +747,150 @@ class GeminiAuditClient(_CloudAuditClient):
                 for transfer, image in zip(seen.image_transfers, images, strict=True)
             )
         return _Answer(reply.content, reply.sha256, True, ledger_call_id, transfers)
+
+
+class OpenAIAuditClient(_CloudAuditClient):
+    provider_id = PROVIDER_OPENAI
+
+    def __init__(
+        self, paths: ProjectPaths, provider: OpenAIVlmProvider, timeout_seconds: float
+    ) -> None:
+        super().__init__(paths, provider.model_id, AUDIT_ROLE)
+        self._provider = provider
+        self._timeout_seconds = timeout_seconds
+        self._observation: tuple[str, str, str] | None = None
+
+    async def _call(
+        self,
+        *,
+        kind: str,
+        call_id: str,
+        prompt_revision: str,
+        prompt: RenderedVlmPrompt,
+        schema: Mapping[str, Any],
+        images: tuple[_AuditImage, ...],
+        checked: Callable[[Mapping[str, Any]], Any],
+        job_id: str,
+        original_prompt_sha256: str | None,
+        allow_cloud: bool,
+        timeout_seconds: float | None,
+    ) -> _Answer:
+        from image_correction.openai_audit_enhancement import (
+            AuditRequest,
+            audit_projection,
+        )
+        from image_correction.openai_vlm_provider import transfer_receipt
+        from image_correction.route_a_reply_capture import ReplyCapture
+        from image_correction.vlm_providers import ProviderImage, ProviderSetupError
+
+        if (
+            kind not in (STAGE_OBSERVATIONS, STAGE_EDIT_PROPOSALS)
+            or len(images) != 1
+            or images[0].label != "SOURCE"
+        ):
+            raise _error(AUDIT_UNSUPPORTED)
+        if original_prompt_sha256 is None:
+            raise _error("audit_job_not_admitted")
+        source = images[0]
+        observation = (job_id, original_prompt_sha256, source.sha256)
+        if kind == STAGE_EDIT_PROPOSALS:
+            if self._observation != observation:
+                raise _error(AUDIT_UNSUPPORTED)
+            self._observation = None
+        elif self._observation is not None:
+            raise _error(AUDIT_UNSUPPORTED)
+        provider = self._provider
+        if (
+            provider.admission_refusal(
+                allow_cloud=allow_cloud, original_prompt_sha256=original_prompt_sha256
+            )
+            is not None
+        ):
+            raise _error("audit_job_not_admitted")
+        timeout = self._timeout_seconds
+        if timeout_seconds is not None:
+            timeout = min(timeout, timeout_seconds)
+        deadline = asyncio.get_running_loop().time() + timeout
+        sent = ProviderImage(source.label, source.media_type, source.data)
+        seen = ReplyCapture()
+        try:
+            identity = provider.bind_transfers(job_id=job_id, produced={})
+            if identity.source_receipts != (transfer_receipt(0, sent),):
+                raise _error("audit_image_manifest_mismatch")
+            reply = await provider.complete(
+                AuditRequest(
+                    await provider.call_id(job_id, call_id),
+                    prompt_revision,
+                    prompt.system_text,
+                    prompt.user_text,
+                    audit_projection(_thaw(schema)),
+                    (sent,),
+                    identity=identity,
+                    kind=kind,
+                    render=prompt,
+                ),
+                checked,
+                job_id=job_id,
+                deadline=deadline,
+                role_cap=None,
+                seen=seen,
+            )
+        except ProviderSetupError:
+            raise _error("audit_setup_refused") from None
+        except PlannerProviderError as error:
+            if error.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE:
+                raise _error("response_validation_failed") from None
+            raise _error(_budget_or(error, "audit_provider_failure")) from None
+        if (
+            not reply.identity_verified
+            or reply.ledger_call_id is None
+            or reply.request_sha256 is None
+            or not seen.sent
+            or seen.image_transfers
+            != ({"index": 0, "receipt": identity.source_receipts[0], "role": AUDIT_ROLE},)
+        ):
+            raise _error("audit_image_manifest_mismatch")
+        if kind == STAGE_OBSERVATIONS:
+            self._observation = observation
+        transfer = {
+            "label": source.label,
+            "image_id": source.image_id,
+            "original_sha256": source.sha256,
+            "original_bytes": len(source.data),
+            "original_width": source.width,
+            "original_height": source.height,
+            "transfer_sha256": source.sha256,
+            "transfer_bytes": len(source.data),
+            "transfer_width": source.width,
+            "transfer_height": source.height,
+        }
+        return _Answer(
+            reply.content,
+            reply.sha256,
+            True,
+            reply.ledger_call_id,
+            (transfer,),
+            reply.request_sha256,
+        )
+
+
+@contextmanager
+def openai_audit_client_context(resolved: ResolvedRuntimeSettings) -> Iterator[OpenAIAuditClient]:
+    from image_correction.openai_audit_enhancement import role_provider
+    from image_correction.vlm_providers import ProviderSetupError
+
+    block = resolved.settings.openai_vlm
+    if block is None:
+        raise _error("audit_setup_refused")
+    try:
+        provider = role_provider(resolved, AUDIT_ROLE, "edit")
+    except ProviderSetupError:
+        raise _error("audit_setup_refused") from None
+    client = OpenAIAuditClient(resolved.project_paths, provider, block.timeout_seconds)
+    try:
+        yield client
+    finally:
+        client.close()
 
 
 @contextmanager

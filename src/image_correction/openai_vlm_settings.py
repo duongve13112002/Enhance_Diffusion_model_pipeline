@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import ssl
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -25,6 +26,7 @@ from pydantic import (
 )
 
 from .call_limits import CALL_LIMIT_STORAGE_BOUND
+from .contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS
 from .job_manifest import MAX_MANIFEST_BYTES, ManifestRules, parse_job_manifest
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
@@ -134,6 +136,7 @@ class StageContract:
     # Route A's dispatcher supplies its existing strict semantic validator. Every other
     # codec owns its stage-specific parser as well as the caller's evidence checks.
     validate: Callable[[Mapping[str, Any]], None] | None
+    followup_prompt_sha256: str | None = None
 
 
 class RoleCodec(Protocol):
@@ -149,11 +152,12 @@ class RoleCodec(Protocol):
 class Registration:
     role: Role
     load: Callable[[Any], RoleCodec]
+    dynamic_schema: bool = False
 
     def checked(self, settings: Any) -> RoleCodec:
         codec = self.load(settings)
         schemas = codec.schemas
-        if not schemas:
+        if not schemas and not self.dynamic_schema:
             raise ValueError("OpenAI codec requires a reviewed schema family")
         for schema in schemas:
             strict_format(schema, self.role)
@@ -212,12 +216,26 @@ def _model_text_reader_codec(settings: Any) -> RoleCodec:
     return ReaderCodec(settings, MODEL_TEXT_READER_STAGE)
 
 
+def _audit_codec(settings: Any) -> RoleCodec:
+    from .openai_audit_enhancement import AuditCodec
+
+    return AuditCodec(settings)
+
+
+def _enhancement_codec(settings: Any) -> RoleCodec:
+    from .openai_audit_enhancement import EnhancementCodec
+
+    return EnhancementCodec(settings)
+
+
 REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
     {
         STAGE: Registration(STAGE, SelectionCodec),
         PLANNER_STAGE: Registration(PLANNER_STAGE, _planner_codec),
         REVIEWED_READER_STAGE: Registration(REVIEWED_READER_STAGE, _reviewed_reader_codec),
         MODEL_TEXT_READER_STAGE: Registration(MODEL_TEXT_READER_STAGE, _model_text_reader_codec),
+        "audit": Registration("audit", _audit_codec, dynamic_schema=True),
+        "prompt_enhancement": Registration("prompt_enhancement", _enhancement_codec),
     }
 )
 ACTIVE_ROLES: Final = frozenset(REGISTRY)
@@ -511,9 +529,6 @@ class OpenAIVlmSettings(_Profile):
             planner_calls = 2 * self.planner.calls_per_leg
             if self.window.role_limits[PLANNER_STAGE] < planner_calls:
                 raise ValueError("OpenAI planner role cap must cover both linked legs")
-            shared_calls = planner_calls + self.window.role_limits.get(STAGE, 0)
-            if shared_calls * (1 + self.max_retries) > self.window.max_calls_per_job:
-                raise ValueError("OpenAI job cap must cover linked planning and selection attempts")
         _endpoint(self.base_url)
         # Null is checked too: loopback HTTPS has no public CA and needs an explicit bundle.
         validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label="OpenAI")
@@ -623,11 +638,25 @@ class OpenAIVlmSettings(_Profile):
         jobs = {(g.mode, g.original_sha256): g for g in limits.grants}
         if len(jobs) != len(limits.grants) or set(jobs) != set(parsed.jobs):
             raise ValueError("OpenAI job scopes disagree")
+        parent_demand: Counter[tuple[Mode, str, Role]] = Counter()
         for grant in jobs.values():
             if grant.parent and (grant.parent.mode, grant.parent.original_sha256) not in jobs:
                 raise ValueError("unregistered OpenAI parent")
             if not set(grant.roles) <= self.window.role_limits.keys():
                 raise ValueError("unbudgeted OpenAI role")
+            for role in grant.roles:
+                if role not in ("audit", "prompt_enhancement"):
+                    continue
+                parent = grant.parent or grant
+                # One observation and one proposal, or one rewrite and one ledger check.
+                calls = 2 if role == "audit" else ENHANCER_REWRITE_CALLS + ENHANCER_LEDGER_CALLS
+                parent_demand[parent.mode, parent.original_sha256, role] += calls
+                receipts = grant.receipts(role)
+                vision = self.capability.vision
+                if any(isinstance(receipt, RuntimeSlot) for receipt in receipts) or (
+                    receipts and (vision is None or len(receipts) > vision.max_images)
+                ):
+                    raise ValueError(f"OpenAI {role} requires exact reviewed image receipts")
             if self.planner is not None and PLANNER_STAGE in grant.roles:
                 receipts = grant.receipts(PLANNER_STAGE)
                 if receipts and (
@@ -635,15 +664,14 @@ class OpenAIVlmSettings(_Profile):
                     or any(isinstance(receipt, RuntimeSlot) for receipt in receipts)
                 ):
                     raise ValueError("OpenAI planner requires an exact reviewed SOURCE receipt")
-        if self.planner is not None and not any(
-            PLANNER_STAGE in job.roles for job in jobs.values()
+        if any(
+            demand > self.window.role_limits[role] for (_, _, role), demand in parent_demand.items()
         ):
-            raise ValueError("OpenAI planner requires a registered job grant")
-        for role in (REVIEWED_READER_STAGE, MODEL_TEXT_READER_STAGE):
-            if role in self.window.role_limits and not any(
-                role in job.roles for job in jobs.values()
-            ):
-                raise ValueError("OpenAI reader requires a registered job grant")
+            raise ValueError("OpenAI lane role allowance cannot cover its linked job grants")
+        granted_roles = {role for job in jobs.values() for role in job.roles}
+        for role in REGISTRY:
+            if role in self.window.role_limits and role not in granted_roles:
+                raise ValueError(f"OpenAI {role} requires a registered job grant")
         return jobs, verify, variant
 
 
