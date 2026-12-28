@@ -605,6 +605,7 @@ IMPLEMENTATION_FILES = (
     "generation_reference_second_look.py",
     "openai_requirement_provider.py",
     "openai_visual_verifier.py",
+    "openai_image_settings.py",
     "openai_vlm_ledger.py",
     "openai_vlm_provider.py",
     "openai_vlm_settings.py",
