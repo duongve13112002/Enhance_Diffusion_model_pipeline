@@ -220,6 +220,11 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "scanned under OpenAIVlmSettings. The grant table is admission evidence.",
     ),
     (
+        "openai_image_settings.ImageGrantTable",
+        "Pinned job manifest scope: destination, approved profile digests and per-job image "
+        "consent. Operational settings are scanned under OpenAIImageSettings.",
+    ),
+    (
         "curator_retrieval._Manifest",
         "Pinned operator-published authorization evidence. Its loading and receipt limits "
         "are scanned under config.KnowledgeCuratorContextSettings.",
@@ -579,6 +584,22 @@ class Derivation:
 
 
 DERIVATIONS: tuple[Derivation, ...] = (
+    Derivation(
+        "image_correction.openai_image_settings.OpenAIImageSettings.model",
+        "the admitted row whose operations and reply identities OpenAIImageBackend applies",
+    ),
+    Derivation(
+        "image_correction.openai_image_settings.OpenAIImageSettings.dimensions",
+        "the canvas OpenAIImageBackend asks for and checks the decoded candidate against",
+    ),
+    Derivation(
+        "image_correction.openai_image_settings.ModelLimits.check",
+        "refuses a source canvas before the debit, through OpenAIImageSettings.check_output",
+    ),
+    Derivation(
+        "image_correction.openai_image_settings.OpenAIImageSettings.resolve_grants",
+        "the jobs OpenAIImageLedger admits, within the profile's reference count",
+    ),
     Derivation(
         "image_correction.claude_settings.ClaudeNamedPrimaryRoles.admits_unregistered",
         "decision 1087: read through ClaudeSettings.unregistered_share_id by admit_primary_job "
@@ -1429,6 +1450,25 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "model_license_acknowledgement",
         "config.py|OpenAIImagesEditorSettings.validate_endpoint_and_bounds",
         _OWNER_GATES + "test_the_openai_images_binding_gates_the_model_license",
+    ),
+    # Decision 1158: provider limits and the memory budget bound the operator's own caps at load.
+    *_gates(
+        "openai_image_settings.AdmittedModel",
+        "complexity_levels",
+        "openai_image_settings.py|OpenAIImageSettings.coherent",
+        _TESTS + "test_openai_image_settings.py::test_provider_limits_gate_the_operator_caps",
+    ),
+    *_gates(
+        "openai_image_settings.ModelLimits",
+        "max_prompt_characters max_images max_data_url_characters",
+        "openai_image_settings.py|OpenAIImageSettings.coherent",
+        _TESTS + "test_openai_image_settings.py::test_provider_limits_gate_the_operator_caps",
+    ),
+    *_gates(
+        "openai_image_settings.OpenAIImageSettings",
+        "host_memory_budget_bytes",
+        "openai_image_settings.py|OpenAIImageSettings.coherent",
+        _TESTS + "test_openai_image_settings.py::test_provider_limits_gate_the_operator_caps",
     ),
     # Decision 316(3): only an approved, priced Claude model loads.
     *_gates(

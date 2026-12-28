@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1106** in 132 files. Classes: protocol-bound 819, artifact-bound 139, safety-bound 148.
+Total caps: **1107** in 133 files. Classes: protocol-bound 820, artifact-bound 139, safety-bound 148.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1125,6 +1125,7 @@ Total caps: **1106** in 132 files. Classes: protocol-bound 819, artifact-bound 1
 | 1104 | `audit_receipt.py` | `AuditAnchorObservationCall` | `response_artifact_relative_path` | `max_length=2048` | - | safety-bound | keep | R583 |
 | 1105 | `observation_audit.py` | `_AnchorObservationWire` | `box_xyxy_1000` | `max_length=4` | - | protocol-bound | keep | R593 |
 | 1106 | `observation_audit.py` | `StoredAnchorObservation` | `box_xyxy_1000` | `max_length=4` | - | protocol-bound | keep | R594 |
+| 1107 | `openai_image_settings.py` | `OpenAIImageSettings` | `output_compression` | `100` | `ge=0` | protocol-bound | keep | R595 |
 
 ## Reasons
 
@@ -1724,6 +1725,7 @@ Total caps: **1106** in 132 files. Classes: protocol-bound 819, artifact-bound 1
 | R592 | protocol-bound | 1 | Planner negation quote list uses the ledger text limit because each distinct, non-overlapping cue consumes at least one source character. |
 | R593 | protocol-bound | 1 | A box on the observation wire has exactly four coordinates (x0, y0, x1, y1) on the 1000 grid. |
 | R594 | protocol-bound | 1 | A stored anchor box has exactly four coordinates (x0, y0, x1, y1) on the 1000 grid. |
+| R595 | protocol-bound | 1 | output_compression is a percentage of the Images API request: 0 to 100 (documented parameter range) |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

@@ -384,6 +384,36 @@ def wire_input(
     return content
 
 
+@asynccontextmanager
+async def openai_client(
+    *,
+    key: str,
+    credential_required: bool,
+    base_url: str,
+    verify: ssl.SSLContext | bool,
+    timeout: float | httpx2.Timeout,
+    authorize: Callable[[httpx2.Request], Any],
+    check_response: Callable[[httpx2.Response], Any],
+) -> AsyncIterator[openai.AsyncOpenAI]:
+    """The one SDK client of this project: no redirects, proxies or SDK retries."""
+    async with httpx2.AsyncClient(
+        trust_env=False,
+        verify=verify,
+        follow_redirects=False,
+        timeout=timeout,
+        headers={"Accept-Encoding": "identity"},
+        event_hooks={"request": [authorize], "response": [check_response]},
+    ) as transport:
+        yield openai.AsyncOpenAI(
+            api_key=key,
+            _enforce_credentials=credential_required,
+            base_url=base_url,
+            max_retries=0,
+            timeout=timeout,
+            http_client=transport,
+        )
+
+
 class OpenAIVlmProvider:
     provider_id = PROVIDER_OPENAI
     metered = True
@@ -672,22 +702,15 @@ class OpenAIVlmProvider:
             self._ledger.verify, ssl.SSLContext
         ):
             raise ValueError("OpenAI private trust unavailable")
-        async with httpx2.AsyncClient(
-            trust_env=False,
+        async with openai_client(
+            key=key,
+            credential_required=settings.credential_required,
+            base_url=settings.base_url,
             verify=self._ledger.verify,
-            follow_redirects=False,
             timeout=bounded_wait(timeout),
-            headers={"Accept-Encoding": "identity"},
-            event_hooks={"request": [authorize], "response": [check_status]},
-        ) as transport:
-            client = openai.AsyncOpenAI(
-                api_key=key,
-                _enforce_credentials=settings.credential_required,
-                base_url=settings.base_url,
-                max_retries=0,
-                timeout=bounded_wait(timeout),
-                http_client=transport,
-            )
+            authorize=authorize,
+            check_response=check_status,
+        ) as client:
             try:
                 # SDK transport options never enter the signed JSON document.
                 options = body

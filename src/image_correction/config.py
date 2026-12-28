@@ -180,6 +180,7 @@ from .model_memory_pass import independence_refusal as model_memory_independence
 from .model_memory_pass import provider_refusal as model_memory_provider_refusal
 from .named_edit_manifest import NamedEditSettings
 from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
+from .openai_image_settings import OpenAIImageSettings
 from .openai_transport_safety import validate_openai_model_identifier
 from .openai_vlm_settings import (
     ATTESTING_ROLES as OPENAI_ATTESTING_ROLES,
@@ -12667,6 +12668,9 @@ class RuntimeSettings(FrozenConfigModel):
         default=None, exclude_if=lambda value: value is None
     )
     openai_vlm: OpenAIVlmSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    openai_image: OpenAIImageSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     # C2: absent means disabled, so an added object routes to review with
