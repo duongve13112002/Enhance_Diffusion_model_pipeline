@@ -2659,6 +2659,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "openai_image_settings.py",
+    "function": "read_qualification",
+    "parser": "json_depth.validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(LiveQualification, data, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": false,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
     "file": "openai_images_editor.py",
     "function": "edit_image",
     "parser": "self._client.images.edit",

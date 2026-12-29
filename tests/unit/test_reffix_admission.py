@@ -29,6 +29,7 @@ from image_correction.generation_keyword_evidence import (
 from image_correction.generation_pipeline import (
     CorrectionOutcome,
     GenerationPipelineService,
+    StageContext,
     StageFailureError,
     _generation_reference_payload,
 )
@@ -71,6 +72,16 @@ from tests.unit.test_route_a_provider import (
     owned,
 )
 from tests.unit.test_route_a_retrieval import V3Service
+
+
+def _stage_context() -> StageContext:
+    """A real context for ``_call_with_retry``; these generator doubles read none of it."""
+    return StageContext(
+        job_id="reffix-job",
+        submission=SimpleNamespace(),
+        deadline_monotonic=0.0,
+        cancelled=lambda: False,
+    )
 
 
 @given(st.sampled_from(["phở bò", "éclair", "蓝灯", "лампа"]), st.booleans())
@@ -526,13 +537,15 @@ async def test_cultural_replay_reaches_verified_dispatch(case_id: str, subject: 
     payload = _generation_reference_payload(verified.bundle, {})
     run = SimpleNamespace(
         record={"reference_payload": payload},
-        context=lambda: None,
+        context=_stage_context,
         reference_origins=("automatic",),
         original_prompt_transport_attempts=None,
     )
     admission_check = AsyncMock()
     stage = SimpleNamespace(
-        _stages=SimpleNamespace(generate_call=dispatch), _check_stage_admission=admission_check
+        _stages=SimpleNamespace(generate_call=dispatch),
+        _check_stage_admission=admission_check,
+        _durably_stopped=lambda _run: False,
     )
     assert (
         await GenerationPipelineService._call_with_retry(
@@ -624,7 +637,7 @@ async def test_user_only_send_does_not_count_as_automatic_reference(tmp_path: Pa
     record = {"reference_payload": payload, "reference_send": {"transmitted": False}}
     run = SimpleNamespace(
         record=record,
-        context=lambda: None,
+        context=_stage_context,
         reference_origins=("user",),
         original_prompt_transport_attempts=None,
     )
@@ -637,7 +650,9 @@ async def test_user_only_send_does_not_count_as_automatic_reference(tmp_path: Pa
 
         admission_check = AsyncMock()
         service = SimpleNamespace(
-            _stages=SimpleNamespace(generate_call=generate), _check_stage_admission=admission_check
+            _stages=SimpleNamespace(generate_call=generate),
+            _check_stage_admission=admission_check,
+            _durably_stopped=lambda _run: False,
         )
         await GenerationPipelineService._call_with_retry(
             service, run, None, "fixture", refs, SimpleNamespace(generator_busy_retries=0)
@@ -683,11 +698,13 @@ async def test_generation_payload_receipt_is_written_at_dispatch(refused: bool) 
         return "dispatched"
 
     service = SimpleNamespace(
-        _stages=SimpleNamespace(generate_call=generate), _check_stage_admission=admission_check
+        _stages=SimpleNamespace(generate_call=generate),
+        _check_stage_admission=admission_check,
+        _durably_stopped=lambda _run: False,
     )
     run = SimpleNamespace(
         record=record,
-        context=lambda: None,
+        context=_stage_context,
         reference_origins=("automatic", "reserve"),
         original_prompt_transport_attempts=None,
     )
@@ -719,7 +736,7 @@ async def test_busy_retry_checks_admission_again_before_dispatch(cancel_on_retry
     record = {"reference_payload": payload, "reference_send": {"transmitted": False}}
     run = SimpleNamespace(
         record=record,
-        context=lambda: None,
+        context=_stage_context,
         reference_origins=("automatic",),
         original_prompt_transport_attempts=None,
     )
@@ -744,6 +761,7 @@ async def test_busy_retry_checks_admission_again_before_dispatch(cancel_on_retry
     service = SimpleNamespace(
         _stages=SimpleNamespace(generate_call=generate),
         _check_stage_admission=check_admission,
+        _durably_stopped=lambda _run: False,
         _sleep=sleep,
     )
     admission = SimpleNamespace(generator_busy_retries=1, generator_busy_backoff_seconds=0.25)

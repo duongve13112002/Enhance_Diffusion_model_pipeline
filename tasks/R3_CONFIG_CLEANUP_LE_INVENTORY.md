@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1107** in 133 files. Classes: protocol-bound 820, artifact-bound 139, safety-bound 148.
+Total caps: **1109** in 133 files. Classes: protocol-bound 822, artifact-bound 139, safety-bound 148.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1126,6 +1126,8 @@ Total caps: **1107** in 133 files. Classes: protocol-bound 820, artifact-bound 1
 | 1105 | `observation_audit.py` | `_AnchorObservationWire` | `box_xyxy_1000` | `max_length=4` | - | protocol-bound | keep | R593 |
 | 1106 | `observation_audit.py` | `StoredAnchorObservation` | `box_xyxy_1000` | `max_length=4` | - | protocol-bound | keep | R594 |
 | 1107 | `openai_image_settings.py` | `OpenAIImageSettings` | `output_compression` | `100` | `ge=0` | protocol-bound | keep | R595 |
+| 1108 | `editor_contracts.py` | `SoftMaskBinding` | `region_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R596 |
+| 1109 | `editor_contracts.py` | `SoftMaskBinding` | `edit_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R596 |
 
 ## Reasons
 
@@ -1726,6 +1728,7 @@ Total caps: **1107** in 133 files. Classes: protocol-bound 820, artifact-bound 1
 | R593 | protocol-bound | 1 | A box on the observation wire has exactly four coordinates (x0, y0, x1, y1) on the 1000 grid. |
 | R594 | protocol-bound | 1 | A stored anchor box has exactly four coordinates (x0, y0, x1, y1) on the 1000 grid. |
 | R595 | protocol-bound | 1 | output_compression is a percentage of the Images API request: 0 to 100 (documented parameter range) |
+| R596 | protocol-bound | 2 | Count of the region or edit ids that one soft mask of an editor request names, MAX_BINDINGS (512): the same bound as the lists of that request which the ids come from. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

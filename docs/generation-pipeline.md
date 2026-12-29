@@ -124,6 +124,17 @@ Task: [GEN-GEMINI-WIRING](../tasks/R3_GEN_GEMINI_WIRING_TASK.md). Enabled by a `
 - A reference over the generator's pixel bound fails the stage `gemini_reference_pixels_exceeded` before any paid call.
 - Prompt gate is characters × `max_tokens_per_character` (an upper bound under an assumed tokenizer, not a count). Before any paid call, admission adds sent references × `max_tokens_per_reference_image` (an assumption, at least the documented 1120; committed profiles 2240, decision 369) and fails `gemini_input_tokens_exceeded` over `max_input_tokens`; references are never trimmed. Enhancement uses the dedicated Gemini template (`enhancement.prompt_ids.gemini`).
 
+## Hosted OpenAI generator
+
+A `kind: openai_image` entry selects the [OpenAI image service](editors.md#openai-image-service) ([keys](../configs/README.md#openai-image-service-keys)). It follows the hosted rules above: per-job cloud consent, no fallback, no local heavy slot, advisory budget read, partial results. Differences:
+
+- Each image is one counted call of a job registered in the manifest by its exact prompt. `n` is at most `window.max_calls_per_job`; a repeated job id is refused (`openai_image_already_attempted`).
+- The job store is read again before each image and before each debit, retries included. After a recorded cancellation only the call already in flight may finish.
+- The record keeps three counts: `requested_calls` (image slots), `ledger_debits` (paid rows) and `dispatched_calls` (requests handed to the transport, retries included).
+- A request names a ratio or size listed in `output_geometry`; both resolve to an exact pixel size.
+- Matched references are always withheld and cap the job `cloud_references_forbidden`.
+- The prompt gate counts characters against `max_prompt_chars`. There is no token count.
+
 ## Generation verifier selection (R-243, R-240, R-261, decision 1011)
 
 Every candidate uses the backend named by `vlm_role_backends.generation_verifier`. The edit verifier may bind another backend. Ordinary local generation uses the selected local connection and the common verification policy. Claude generation uses the configured primary arm's grant or the named Claude evaluation window, with its own complete `generation_pipeline.named_claude_verification` selection and attester list. Admission and the ledger enforce the window's job registration, call caps and cloud policy.

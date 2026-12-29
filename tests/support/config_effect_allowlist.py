@@ -597,10 +597,6 @@ DERIVATIONS: tuple[Derivation, ...] = (
         "refuses a source canvas before the debit, through OpenAIImageSettings.check_output",
     ),
     Derivation(
-        "image_correction.openai_image_settings.OpenAIImageSettings.resolve_grants",
-        "the jobs OpenAIImageLedger admits, within the profile's reference count",
-    ),
-    Derivation(
         "image_correction.claude_settings.ClaudeNamedPrimaryRoles.admits_unregistered",
         "decision 1087: read through ClaudeSettings.unregistered_share_id by admit_primary_job "
         "(the four admission sites) and by ClaudeStageClient.complete before a reservation",
@@ -2402,6 +2398,7 @@ PINS: tuple[Exemption, ...] = (
         (
             "generation_registry.GeminiGeneratorSettings.kind",
             "generation_registry.GeneratorSettings.kind",
+            "generation_registry.OpenAIImageGeneratorSettings.kind",
         ),
     ),
     *_exempt(

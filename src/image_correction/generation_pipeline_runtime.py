@@ -69,6 +69,7 @@ from image_correction.config import (
     ResolvedRuntimeSettings,
 )
 from image_correction.contracts import CorrectionPolicy
+from image_correction.correction_pipeline import SourceGeometryBounds
 from image_correction.count_reader import COUNT_READER_REVISION, CountReader, count_targets
 from image_correction.count_reader_failure_capture import (
     CountReaderFailureCapture,
@@ -156,6 +157,7 @@ from image_correction.generation_planning import (
 from image_correction.generation_prompt_budget import (
     GeminiCharacterBudget,
     GeneratorTokenizerBudget,
+    OpenAIImageCharacterBudget,
     PromptBudgetError,
     build_generator_budget,
     gemini_prompt_limit,
@@ -189,6 +191,7 @@ from image_correction.generation_registry import (
     GeminiGeneratorSettings,
     GenerationCall,
     GeneratorSettings,
+    OpenAIImageGeneratorSettings,
     plan_generation_calls,
 )
 from image_correction.generation_request_images import EditSourceEnvelope, user_reference_subject
@@ -286,6 +289,15 @@ from image_correction.model_memory_stage import (
     StageLimits,
 )
 from image_correction.ocr_client import text_readers_from_settings
+from image_correction.openai_image_backend import OpenAIImageBackend, OpenAIImageError
+from image_correction.openai_image_generator import (
+    OpenAIImageGenerator,
+    OpenAIImageProgress,
+    failure_code,
+    openai_image_identity,
+)
+from image_correction.openai_image_settings import OpenAIImageSettings
+from image_correction.openai_vlm_ledger import LedgerError
 from image_correction.planning_dispatch import PLANNER_STOP_UNUSABLE_REPLY
 from image_correction.prompt_enhancement import (
     ENHANCEMENT_OVERRUN_REASONS,
@@ -342,6 +354,7 @@ if TYPE_CHECKING:
 FAMILY_FLUX2 = "flux2"
 FAMILY_QWEN_IMAGE = "qwen_image"
 FAMILY_GEMINI = "gemini"
+FAMILY_OPENAI_IMAGE = "openai_image"
 # Protocol-bound: the cap reason of a job whose matched references were not sent to the cloud.
 CAP_CLOUD_REFERENCES_FORBIDDEN = "cloud_references_forbidden"
 # Protocol-bound: the enhancement modes in which the merged call's prompt replaces the enhancer's
@@ -396,6 +409,11 @@ class _Binding:
     reference_max_pixels: int
     roster_style: RosterStyle
     gemini: GeminiGeneratorSettings | None = None
+    openai: OpenAIImageSettings | None = None
+
+    @property
+    def hosted(self) -> bool:
+        return self.gemini is not None or self.openai is not None
 
 
 # The only attempt outcomes that return a ledger (``requirement_planner._attempt``).
@@ -643,6 +661,8 @@ class ProductionGenerationStages:
         dino_factory: Callable[[], DinoIdentityClient | None],
         prompt_budgets: Callable[[str], PromptBudget],
         gemini: Callable[[str], GeminiGenerator] | None = None,
+        openai_image: OpenAIImageSettings | None = None,
+        openai: Callable[[], OpenAIImageGenerator] | None = None,
         resume_job: Callable[[str], Awaitable[None]] | None = None,
         reference_verifier: ReferenceVerifyCallable | None = None,
         reference_backend: VlmBackendDefinition | None = None,
@@ -740,6 +760,10 @@ class ProductionGenerationStages:
         self._gemini_factory = gemini
         self._gemini_generators: dict[str, GeminiGenerator] = {}
         self._gemini_lock = asyncio.Lock()
+        self._openai_image = openai_image
+        self._openai_factory = openai
+        self._openai_generator: OpenAIImageGenerator | None = None
+        self._openai_lock = asyncio.Lock()
         # Per-job cloud material (memory only, dropped in ``release``): the frozen rights of the
         # retrieved records and the references staged for the one generator call.
         self._job_lock = threading.Lock()
@@ -790,6 +814,23 @@ class ProductionGenerationStages:
 
     def _binding(self, generator_id: str) -> _Binding:
         generator = self._settings.generators[generator_id]
+        if isinstance(generator, OpenAIImageGeneratorSettings):
+            service = self._openai_image
+            if service is None:
+                raise StageFailureError("generator_unavailable")
+            return _Binding(
+                generator_id=generator_id,
+                family=generator.enhancer_family,
+                identity=openai_image_identity(service),
+                request=None,
+                prompt_limit=service.max_prompt_chars,
+                candidate_max_pixels=service.max_output_pixels,
+                # Text-to-image takes no picture: a job with matched references is capped.
+                reference_limit=0,
+                reference_max_pixels=service.max_input_pixels,
+                roster_style=getattr(self._settings.roster_style, generator.enhancer_family),
+                openai=service,
+            )
         if isinstance(generator, GeminiGeneratorSettings):
             # References are offered only in the rights-checked mode; ``forbidden`` is a limit
             # of zero, so the orchestrator never stages one.
@@ -839,19 +880,19 @@ class ProductionGenerationStages:
             reference_limit=binding.reference_limit,
             candidate_max_pixels=binding.candidate_max_pixels,
             reference_max_pixels=binding.reference_max_pixels,
-            cloud=binding.gemini is not None,
-            reference_family=None if binding.gemini is not None else binding.family,
+            cloud=binding.hosted,
+            reference_family=None if binding.hosted else binding.family,
             seed_range=(
                 None
                 if binding.request is None
                 else (binding.request.seed_minimum(), binding.request.max_seed)
             ),
+            transport_attempts=1 if binding.openai is None else 1 + binding.openai.max_retries,
         )
 
     def plan_calls(self, generator_id: str, n: int, seed: int | None) -> tuple[GenerationCall, ...]:
         binding = self._binding(generator_id)
-        gemini = binding.gemini
-        if gemini is None:
+        if not binding.hosted:
             assert binding.request is not None
             return plan_generation_calls(binding.request, n, seed)
         # One request of n independent provider calls whose slots are reserved together, so a
@@ -860,7 +901,12 @@ class ProductionGenerationStages:
             raise GenerationError("seed_unsupported", 400)
         if type(n) is not int or n < 1:
             raise GenerationError("inference_setting_out_of_bounds", 400)
-        if not admits(n, gemini.max_calls_per_job):
+        if binding.openai is not None:
+            allowed = n <= binding.openai.window.max_calls_per_job
+        else:
+            assert binding.gemini is not None
+            allowed = admits(n, binding.gemini.max_calls_per_job)
+        if not allowed:
             raise GenerationError("cloud_budget_exhausted", 400)
         return (GenerationCall(0, n),)
 
@@ -1708,7 +1754,7 @@ class ProductionGenerationStages:
         elif keyword_set.judge_candidates:
             keyword_set, judge_record = self._judge_trusted(context, keyword_set)
         edit_destination = context.submission.input_image is not None
-        gemini = None if edit_destination else self._binding(context.submission.generator_id).gemini
+        target = None if edit_destination else self._binding(context.submission.generator_id)
         # A pick is a concept verdict only beside the merged call that the binding needs: without
         # it no pick travels (the keyword keeps the cosine path) and the record says so.
         picks: tuple[RouteAPick, ...] = ()
@@ -1722,7 +1768,10 @@ class ProductionGenerationStages:
         # Safety-bound: a hosted generator without the rights-checked mode never receives a
         # reference, so every matched one is dropped and the job is capped; a self-hosted
         # generator and the rights-checked mode keep the local route.
-        cloud_route = gemini is not None and gemini.cloud_references == "forbidden"
+        cloud_route = target is not None and (
+            target.openai is not None
+            or (target.gemini is not None and target.gemini.cloud_references == "forbidden")
+        )
         outcome = retrieve_generation_references(
             keyword_set,
             settings=self._settings.retrieval,
@@ -2430,6 +2479,8 @@ class ProductionGenerationStages:
         binding = self._binding(generator_id)
         # The orchestrator's enhancement-timeout fallback sends a prompt no stage measured.
         self._require_fit(await asyncio.to_thread(self._prompt_budget, binding), prompt)
+        if binding.openai is not None:
+            return await self._generate_openai(context, binding, call, prompt, references)
         if binding.gemini is not None:
             return await self._generate_hosted(context, binding, call, prompt, references)
         # Admission resolved a size for every local generator (``output_geometry``); a size
@@ -2540,6 +2591,107 @@ class ProductionGenerationStages:
             identity=dict(delivery["identity"]),
         )
 
+    async def _openai_image_generator(self) -> OpenAIImageGenerator:
+        """The one OpenAI generator of this composition, built on first use."""
+
+        async with self._openai_lock:
+            if self._openai_generator is None:
+                if self._openai_factory is None or self._openai_image is None:
+                    raise GeneratorCallError("generator_unavailable")
+                try:
+                    generator = await asyncio.to_thread(self._openai_factory)
+                except OpenAIImageError as error:
+                    raise GeneratorCallError(failure_code(error.code)) from None
+                if generator.identity != openai_image_identity(self._openai_image):
+                    raise GeneratorCallError("generator_identity_mismatch")
+                self._openai_generator = generator
+            return self._openai_generator
+
+    async def _generate_openai(
+        self,
+        context: StageContext,
+        binding: _Binding,
+        call: GenerationCall,
+        prompt: str,
+        references: Sequence[bytes],
+    ) -> GeneratedChunk:
+        """``call.n`` paid OpenAI images. No other generator is tried after a failure."""
+
+        if context.submission.allow_cloud is not True:
+            raise GeneratorCallError("cloud_not_allowed")
+        if references:
+            raise GeneratorCallError("openai_image_references_unsupported")
+        geometry = context.output_geometry
+        size = context.submission.size if geometry is None else geometry.size
+        if size is None:
+            # The reference-derived geometry of a hosted generator names a ratio only.
+            generator_settings = self._settings.generators[binding.generator_id]
+            assert isinstance(generator_settings, OpenAIImageGeneratorSettings)
+            assert geometry is not None and geometry.aspect_ratio is not None
+            size = generator_settings.output_geometry.aspect_sizes[geometry.aspect_ratio]
+        entry: dict[str, Any] = {
+            "generator_kind": "openai_image",
+            "provider_id": binding.identity["provider_id"],
+            "model": binding.identity["model"],
+            "outcome": "dispatching",
+            "failure": None,
+            "requested_calls": call.n,
+            "dispatched_calls": 0,
+            "ledger_debits": 0,
+            "images_completed": 0,
+            "size": size,
+            "candidates": [],
+            "cloud_references": None,
+            "seed_kind": "slot_index",
+        }
+        if context.cloud_record is not None:
+            context.cloud_record(entry)
+        progress = OpenAIImageProgress()
+        outcome = "interrupted"
+        failure: str | None = None
+
+        def chunk(reason: str | None) -> GeneratedChunk:
+            images = progress.images
+            return GeneratedChunk(
+                images=images,
+                seeds=tuple(call.seed + slot for slot in range(len(images))),
+                sha256s=tuple(item.evidence.candidate_sha256 for item in progress.completed),
+                identity=dict(binding.identity),
+                failure=reason,
+            )
+
+        try:
+            generator = await self._openai_image_generator()
+            await generator.generate(
+                prompt,
+                original_prompt=context.submission.prompt,
+                n=call.n,
+                size=size,
+                progress=progress,
+                deadline=context.deadline_monotonic,
+                cancelled=context.cancelled if context.stopped is None else context.stopped,
+            )
+            outcome = "completed"
+        except OpenAIImageError as error:
+            failure = failure_code(error.code)
+            outcome = "partial" if progress.completed else "failed"
+        except GeneratorCallError as error:
+            entry["failure"], outcome = error.code, "failed"
+            raise
+        finally:
+            entry["outcome"] = outcome
+            # What left for the provider, retries included. ``requested_calls`` counts the slots.
+            entry["dispatched_calls"] = progress.dispatches
+            entry["ledger_debits"] = progress.debits
+            entry["images_completed"] = len(progress.completed)
+            entry["candidates"] = progress.evidence()
+            if outcome == "interrupted" and progress.completed and context.salvage is not None:
+                context.salvage(chunk("generator_interrupted"))
+        entry["failure"] = failure
+        if failure is not None and not progress.completed:
+            raise GeneratorCallError(failure)
+        return chunk(failure)
+
     @staticmethod
     def _sync_cloud_entry(entry: dict[str, Any], progress: GeminiProgress, outcome: str) -> None:
         """Copy the payload-free facts of the request so far into its job record entry."""
@@ -2572,6 +2724,11 @@ class ProductionGenerationStages:
     async def remaining_cloud_calls(self, generator_id: str) -> int | None:
         """Advisory admission read of the durable generation call budget (see the pipeline)."""
 
+        if self._binding(generator_id).openai is not None:
+            try:
+                return await (await self._openai_image_generator()).remaining_calls()
+            except (GeneratorCallError, LedgerError):
+                return None
         try:
             generator = await self._gemini_generator(generator_id)
         except GeminiGeneratorError:
@@ -3076,6 +3233,11 @@ def build_production_stages(
         generator = pipeline.generators[generator_id]
         if isinstance(generator, GeminiGeneratorSettings):
             return GeminiCharacterBudget(generator, gemini_generator_identity(generator))
+        if isinstance(generator, OpenAIImageGeneratorSettings):
+            block = settings.openai_image
+            if block is None:
+                raise StageFailureError("generator_unavailable")
+            return OpenAIImageCharacterBudget(block.max_prompt_chars, openai_image_identity(block))
         if not isinstance(generator, GeneratorSettings):
             raise StageFailureError("generator_unavailable")
         return build_generator_budget(resolved.project_paths, generator)
@@ -3116,6 +3278,10 @@ def build_production_stages(
         prompt_budgets=prompt_budgets,
         gemini=lambda generator_id: GeminiGenerator.from_resolved(
             resolved, generator_id=generator_id
+        ),
+        openai_image=settings.openai_image,
+        openai=lambda: OpenAIImageGenerator(
+            OpenAIImageBackend.shared(settings, resolved.project_paths)
         ),
         verifier_source=verifier_source,
         resume_job=_claude_resume_hook(resolved),
@@ -3665,6 +3831,76 @@ def _required_edit_reference_refusal(
     return None
 
 
+def _hosted_edit_source_envelope(
+    resolved: ResolvedRuntimeSettings, route_id: str
+) -> EditSourceEnvelope | None:
+    """What the hosted OpenAI editor receives, from its own block, model row and capability.
+
+    ``None``, so an upload stays refused, when the service cannot run this route at all.
+    """
+    from image_correction.openai_image_editor import openai_image_capabilities
+
+    runtime = resolved.settings
+    service, correction, pipeline = (
+        runtime.openai_image,
+        runtime.correction,
+        runtime.generation_pipeline,
+    )
+    if service is None or correction is None or pipeline is None:
+        return None
+    try:
+        references = openai_image_capabilities(resolved, route_id).max_reference_images
+    except ValueError:
+        return None
+    limits = service.model.limits
+    sides = (
+        service.dimensions
+        if service.edit_canvas == "configured"
+        else (limits.edge_multiple, limits.max_edge)
+    )
+    max_aspect_error = pipeline.reference_send.max_aspect_error
+    reference_pixels = min(service.max_input_pixels, _REFERENCE_DECODE_PIXELS_LIMIT)
+    return EditSourceEnvelope(
+        route_id=route_id,
+        geometry=SourceGeometryBounds(
+            min_side=min(sides),
+            max_side=max(sides),
+            max_pixels=min(service.max_input_pixels, service.max_output_pixels),
+            size_multiple=limits.edge_multiple,
+        ),
+        max_aspect_error=max_aspect_error,
+        reference_family=FAMILY_OPENAI_IMAGE if references else None,
+        reference_settings=(
+            GenerationReferenceSendSettings(
+                max_pixels=reference_pixels,
+                size_multiple=1,
+                max_decode_pixels=reference_pixels,
+                max_aspect_error=max_aspect_error,
+                size_policy="per_reference",
+                reference_long_side=None,
+            )
+            if references
+            else None
+        ),
+        max_reference_images=references,
+        max_total_reference_pixels=references * reference_pixels,
+        host_max_image_pixels=correction.service.max_image_pixels,
+        host_max_image_bytes=correction.service.max_image_bytes,
+        host_max_request_bytes=correction.service.max_request_bytes,
+        editor_max_input_image_bytes=service.max_input_image_bytes,
+        # Protocol-bound: base64 sends 3 bytes as 4 characters. The service counts the exact
+        # request again before its debit.
+        editor_max_total_input_bytes=service.max_request_bytes // 4 * 3,
+        corrected_max_image_pixels=max(
+            correction.technical_verification[route].max_image_pixels
+            for route in correction.candidate_policy.route_chain
+        ),
+        admits_size=service.admits_source,
+        # No registered job can name a store reference in advance.
+        automatic_references=False,
+    )
+
+
 def _edit_source_envelope(resolved: ResolvedRuntimeSettings) -> EditSourceEnvelope | None:
     """Select the first correction route's proved source envelope before making a derivative."""
     from image_correction.openai_images_correction_route import listener_source_geometry
@@ -3686,6 +3922,8 @@ def _edit_source_envelope(resolved: ResolvedRuntimeSettings) -> EditSourceEnvelo
             return None
         max_pixels = listener.max_image_pixels
         max_raw_reference_pixels = None
+    elif editor.services[route_id].protocol == "openai_image_api":
+        return _hosted_edit_source_envelope(resolved, route_id)
     else:
         return None
     geometry = listener_source_geometry(

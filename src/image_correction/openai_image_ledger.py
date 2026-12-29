@@ -225,6 +225,16 @@ class OpenAIImageLedger:
         with self._transaction() as db:
             return self._count(db, "job", job_id)
 
+    def made(self, job_id: str, candidate_sha256: str) -> bool:
+        """Whether this window holds a completed call of the job that returned this picture."""
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT 1 FROM openai_image_attempts WHERE job=? AND candidate_sha256=? "
+                "AND state='closed' AND outcome='completed'",
+                (job_id, candidate_sha256),
+            ).fetchone()
+            return row is not None
+
     @staticmethod
     def _count(db: SqliteConnection, column: str, value: str) -> int:
         # ``column`` is one of two code constants.

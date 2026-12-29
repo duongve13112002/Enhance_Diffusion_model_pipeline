@@ -71,6 +71,7 @@ from .editor_contracts import (
     RegionGuideBinding,
     RegionSupportKind,
     RewrittenIntent,
+    SoftMaskBinding,
 )
 from .editor_projection import (
     SENTENCE_TOO_LONG,
@@ -1098,6 +1099,7 @@ def _preflight(
         MaskTransport.NONE,
         MaskTransport.NATIVE_MASK,
         MaskTransport.VISUAL_HINT,
+        MaskTransport.SOFT_ALPHA_MASK,
     }:
         return _SupportFailure(SupportStatus.UNSUPPORTED, "mask_transport_unavailable")
     if any(item.source_selector_box_xyxy_norm is not None for item in plan.regions) and (
@@ -2432,6 +2434,7 @@ def _edit_request(
     )
     native_mask = None
     region_guide = None
+    soft_mask = None
     if request.capabilities.mask_transport is not MaskTransport.NONE:
         effective_region_ids = _effective_region_ids(plan)
         # An approved relation envelope adds support for its own edit's regions; the
@@ -2445,11 +2448,11 @@ def _edit_request(
             height=source.descriptor.size.height,
         )
         union = _clip_to_user_mask(request, union)
-        image_role = (
-            ImageRole.NATIVE_MASK
-            if request.capabilities.mask_transport is MaskTransport.NATIVE_MASK
-            else ImageRole.REGION_GUIDE
-        )
+        image_role = {
+            MaskTransport.NATIVE_MASK: ImageRole.NATIVE_MASK,
+            MaskTransport.VISUAL_HINT: ImageRole.REGION_GUIDE,
+            MaskTransport.SOFT_ALPHA_MASK: ImageRole.SOFT_MASK,
+        }[request.capabilities.mask_transport]
         support_payload = _image_payload(
             f"support-{union.sha256[:24]}",
             image_role,
@@ -2468,6 +2471,11 @@ def _edit_request(
             if image_role is ImageRole.REGION_GUIDE
             else None
         )
+        soft_mask = (
+            SoftMaskBinding(image=support_payload, region_ids=region_ids, edit_ids=edit_ids)
+            if image_role is ImageRole.SOFT_MASK
+            else None
+        )
     return EditRequest(
         schema_version="0.2" if references else "0.1",
         request_id=f"edit-{request.reviewed_plan.provenance.plan_sha256[:24]}",
@@ -2482,6 +2490,7 @@ def _edit_request(
         selected_mask_transport=request.capabilities.mask_transport,
         region_guide=region_guide,
         native_mask=native_mask,
+        soft_mask=soft_mask,
         # A composite route never asks the editor to certify outside preservation.
         preservation_mode=(
             PreservationMode.SEMANTIC

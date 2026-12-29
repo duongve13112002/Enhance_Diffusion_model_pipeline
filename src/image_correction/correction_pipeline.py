@@ -81,6 +81,7 @@ from image_correction.editor_contracts import (
     RegionBinding,
     RegionGuideBinding,
     RegionSupportKind,
+    SoftMaskBinding,
     editor_support_issues,
     reference_input_manifest,
 )
@@ -2654,10 +2655,9 @@ class CorrectionPipeline:
         ):
             return PipelineStatus.UNSUPPORTED, CompositeCode.CANVAS_UNSUPPORTED.value
         mask = work.diagnostic_support_mask_png
-        # A native-mask route must composite through exactly the mask the editor received.
-        if request.native_mask is not None and (
-            mask is None or request.native_mask.image.data != mask
-        ):
+        # A route that sends a mask must composite through exactly the mask the editor received.
+        sent_mask = request.native_mask or request.soft_mask
+        if sent_mask is not None and (mask is None or sent_mask.image.data != mask):
             return PipelineStatus.FAILED, CompositeCode.SUPPORT_MASK_MISMATCH.value
         try:
             source, support = composite_source_facts(
@@ -3363,7 +3363,7 @@ def _support_identity_sha256(work: CorrectionPipelineInput) -> str:
     def digest(data: bytes | None) -> str | None:
         return None if data is None else hashlib.sha256(data).hexdigest()
 
-    def binding(value: NativeMaskBinding | RegionGuideBinding | None) -> object:
+    def binding(value: NativeMaskBinding | RegionGuideBinding | SoftMaskBinding | None) -> object:
         if value is None:
             return None
         return {
@@ -3390,6 +3390,9 @@ def _support_identity_sha256(work: CorrectionPipelineInput) -> str:
         "canvas": None if request is None else request.canvas.model_dump(mode="json"),
         "preservation_mode": None if request is None else request.preservation_mode.value,
     }
+    if request is not None and request.soft_mask is not None:
+        # Only a soft-mask route carries the key, so every other identity stays unchanged.
+        document["soft_mask"] = binding(request.soft_mask)
     if work.object_fit:
         # Only a fitted job carries the key, so every off identity stays unchanged.
         document["object_fit"] = [item.model_dump(mode="json") for item in work.object_fit]

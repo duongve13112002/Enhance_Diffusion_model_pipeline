@@ -77,6 +77,8 @@ SDXL_CLIP_PROMPT_ID: Final = "SDXL_CLIP_V1"
 FLUX_DIRECT_PROMPT_ID: Final = "FLUX_REFERENCE_DIRECT_V1"
 QWEN_DIRECT_PROMPT_ID: Final = "QWEN_IMAGE_DIRECT_V1"
 GEMINI_DIRECT_PROMPT_ID: Final = "GEMINI_DIRECT_V1"
+OPENAI_IMAGE_PROMPT_ID: Final = "OPENAI_IMAGE_INDEXED_V1"
+OPENAI_IMAGE_DIRECT_PROMPT_ID: Final = "OPENAI_IMAGE_DIRECT_V1"
 # Every prompt a correction route may compile. The first two predate R3-A1.
 ROUTE_PROMPT_IDS: Final = frozenset(
     {
@@ -89,6 +91,8 @@ ROUTE_PROMPT_IDS: Final = frozenset(
         FLUX_DIRECT_PROMPT_ID,
         QWEN_DIRECT_PROMPT_ID,
         GEMINI_DIRECT_PROMPT_ID,
+        OPENAI_IMAGE_PROMPT_ID,
+        OPENAI_IMAGE_DIRECT_PROMPT_ID,
     }
 )
 # Prompts whose exact sent text is recorded in the correction evidence summary. The two
@@ -239,6 +243,11 @@ _DIRECT_TEMPLATE: Final = (
 )
 # Hashed only for a request that sends a mask picture, so every other direct text keeps its hash.
 _DIRECT_MASK_PICTURE_TEMPLATE: Final = (*_DIRECT_TEMPLATE, _DIRECT_MASK_PICTURE)
+# The hosted OpenAI edit reads its mask as part of the prompt, so the line asks and does not
+# promise. Only the OpenAI forms hash it.
+_SOFT_MASK_LINE: Final = (
+    "The supplied mask marks the area to change. Keep everything outside it unchanged."
+)
 
 
 class ReferencePromptError(ValueError):
@@ -575,6 +584,42 @@ def compile_gemini_instruction(
     )
 
 
+def compile_openai_image_instruction(
+    request: EditRequest, *, glossary: CompiledGlossary | None = None
+) -> CompiledEditorInstruction:
+    """Compile the hosted OpenAI edit prompt: "image N" names the ordered input images.
+
+    The mask is a separate request field, never a numbered image.
+    """
+
+    if request.selected_mask_transport not in {MaskTransport.NONE, MaskTransport.SOFT_ALPHA_MASK}:
+        raise ReferencePromptError(
+            "prompt_mask_transport_unsupported", "the OpenAI edit has only a soft-mask form"
+        )
+    if request_user_sentence(request) is not None:
+        prompt_id = OPENAI_IMAGE_DIRECT_PROMPT_ID
+        text = _render_direct(request, style="image_n", glossary=glossary)
+        template = _template_source(prompt_id, "image_n", (*_DIRECT_TEMPLATE, _SOFT_MASK_LINE))
+    else:
+        prompt_id = OPENAI_IMAGE_PROMPT_ID
+        text = _render_indexed(
+            request, style="image_n", plain_without_references=True, glossary=glossary
+        )
+        template = _template_source(
+            prompt_id, "image_n", (*_INDEXED_TEMPLATE, _SOFT_MASK_LINE), request
+        )
+    return compiled_instruction_for_text(
+        request, prompt_id=prompt_id, text=text, template_source=template
+    )
+
+
+def _mask_lines(request: EditRequest) -> list[str]:
+    transport = request.selected_mask_transport
+    if transport is MaskTransport.NATIVE_MASK:
+        return [_MASK_LINE]
+    return [_SOFT_MASK_LINE] if transport is MaskTransport.SOFT_ALPHA_MASK else []
+
+
 def compiled_instruction_for_text(
     request: EditRequest,
     *,
@@ -626,7 +671,7 @@ def editor_prompt_record(compiled: CompiledEditorInstruction) -> dict[str, Any] 
                 "caption": entry.caption,
             }
             for entry in compiled.images
-            if entry.label != "NATIVE_MASK"
+            if entry.label not in {"NATIVE_MASK", "SOFT_MASK"}
         ],
     }
 
@@ -663,8 +708,7 @@ def _render_indexed(
     plain = plain_without_references and not named
     canvas = _tag(style, 1)
     lines = [_PLAIN_OPEN if plain else _INDEXED_OPEN.format(CANVAS=canvas)]
-    if request.selected_mask_transport is MaskTransport.NATIVE_MASK:
-        lines.append(_MASK_LINE)
+    lines.extend(_mask_lines(request))
     lines.extend(_roster_lines(named, style))
     if named:
         lines.append(_RENDER_LINE.format(CANVAS=canvas))
@@ -736,8 +780,7 @@ def _render_direct(
                 GUIDE=guide_index, TAG=_tag(style, guide_index, start=True), CANVAS=canvas
             )
         )
-    if request.selected_mask_transport is MaskTransport.NATIVE_MASK:
-        lines.append(_MASK_LINE)
+    lines.extend(_mask_lines(request))
     lines.extend(_constraint_lines(request, glossary=glossary))
     lines.append(_DIRECT_KEEP.format(CANVAS=canvas) if total > 1 else _DIRECT_PLAIN_KEEP)
     lines.append(_INDEXED_RETURN.format(CANVAS=canvas) if total > 1 else _PLAIN_RETURN)
@@ -997,6 +1040,8 @@ def _manifest(
         )
     if request.native_mask is not None:
         entries.append(("NATIVE_MASK", request.native_mask.image.descriptor))
+    if request.soft_mask is not None:
+        entries.append(("SOFT_MASK", request.soft_mask.image.descriptor))
     return tuple(
         CompiledImageManifestEntry(
             order=order,
@@ -1064,6 +1109,8 @@ __all__ = [
     "FLUX_REFERENCE_PROMPT_ID",
     "GEMINI_DIRECT_PROMPT_ID",
     "GEMINI_INDEXED_PROMPT_ID",
+    "OPENAI_IMAGE_DIRECT_PROMPT_ID",
+    "OPENAI_IMAGE_PROMPT_ID",
     "QWEN_DIRECT_PROMPT_ID",
     "QWEN_IMAGE_INDEXED_V1",
     "QWEN_INDEXED_PROMPT_ID",
@@ -1077,6 +1124,7 @@ __all__ = [
     "compile_flux_reference_edit_instruction",
     "compile_flux_reference_text",
     "compile_gemini_instruction",
+    "compile_openai_image_instruction",
     "compile_qwen_indexed_instruction",
     "compiled_image_indexes",
     "compiled_instruction_for_text",

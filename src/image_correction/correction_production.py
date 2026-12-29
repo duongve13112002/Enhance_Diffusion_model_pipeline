@@ -66,6 +66,7 @@ from image_correction.correction_runtime import (
 )
 from image_correction.csv_glossary import CompiledGlossary, require_optional_compiled_glossary
 from image_correction.editor_contracts import (
+    SOFT_MASK_TRANSPORTS,
     CanvasMode,
     EditorCapabilities,
     MaskTransport,
@@ -166,7 +167,9 @@ if TYPE_CHECKING:
 # Protocol-bound: the correction API's liveness route stays reachable without the key.
 CORRECTION_PUBLIC_PATHS = frozenset({"/health/live"})
 # Protocol-bound: the editor route protocols durable correction can execute.
-_CORRECTION_ROUTE_PROTOCOLS = frozenset({"openai_images_edit", "gemini_interactions"})
+_CORRECTION_ROUTE_PROTOCOLS = frozenset(
+    {"openai_images_edit", "gemini_interactions", "openai_image_api"}
+)
 
 
 class CorrectionProductionError(RuntimeError):
@@ -358,8 +361,15 @@ def correction_production_from_settings(
             unplanned_prompt_fits = executor.unplanned_prompt_fits
             unplanned_references_fit = executor.unplanned_references_fit
         else:
-            # The refusal above admits only the two protocols this loop builds.
-            executor = GeminiCorrectionRouteExecutor(
+            # The refusal above admits only the three protocols this loop builds.
+            hosted: type[GeminiCorrectionRouteExecutor] = GeminiCorrectionRouteExecutor
+            if selected.protocol == "openai_image_api":
+                from image_correction.openai_image_correction_route import (
+                    OpenAIImageCorrectionRouteExecutor,
+                )
+
+                hosted = OpenAIImageCorrectionRouteExecutor
+            executor = hosted(
                 resolved=resolved,
                 service_id=service_id,
                 capabilities=capabilities,
@@ -376,7 +386,7 @@ def correction_production_from_settings(
             supports_pixel_exact=capabilities.supports_pixel_exact,
             # The same qualified capability the operator reads (``_load_route_capabilities``).
             mask_free=capabilities.mask_transport is MaskTransport.NONE,
-            soft_mask=capabilities.mask_transport is MaskTransport.VISUAL_HINT,
+            soft_mask=capabilities.mask_transport in SOFT_MASK_TRANSPORTS,
             # Decision 1048: only the Images Edit executor caps an attempt at one editor call
             # (``CandidateExecutionContext.single_editor_dispatch``); the Gemini route does not.
             single_dispatch=selected.protocol == "openai_images_edit",
@@ -1723,7 +1733,7 @@ def job_route_chain(
     return order_routes_for_user_mask(
         chain,
         mask_free=lambda item: transport(item) is MaskTransport.NONE,
-        soft_mask=lambda item: transport(item) is MaskTransport.VISUAL_HINT,
+        soft_mask=lambda item: transport(item) in SOFT_MASK_TRANSPORTS,
     )
 
 
@@ -1764,6 +1774,13 @@ def _load_route_capabilities(
         if capabilities.model_id != selected.model_id:
             raise CorrectionProductionError("OpenAI Images route capability identity changed")
         return capabilities
+    if protocol == "openai_image_api":
+        from image_correction.openai_image_editor import openai_image_capabilities
+
+        try:
+            return openai_image_capabilities(resolved, service_id)
+        except ValueError as error:
+            raise CorrectionProductionError("OpenAI image route is not runnable") from error
     if protocol == "gemini_interactions":
         mask_profile = getattr(selected, "gemini_mask_transport", None)
         if mask_profile is None:

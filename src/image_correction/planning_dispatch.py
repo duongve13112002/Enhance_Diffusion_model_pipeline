@@ -204,6 +204,10 @@ EDIT_SCOPE_WHOLE_IMAGE: Final = "whole_image"
 # unusable, so its ledger is empty and names no edit job.
 GENERATION_PLANNER_STOP_KEY: Final = "generation_planner_stop"
 PLANNER_STOP_UNUSABLE_REPLY: Final = "planner_reply_unusable"
+# Protocol-bound: digest-bound metadata of a generation leg whose source a generator made. Absent
+# for an upload, for a reference used as the canvas and for an unknown origin.
+GENERATION_SOURCE_ORIGIN_KEY: Final = "generation_source_origin"
+SOURCE_ORIGIN_GENERATED: Final = "generator_output"
 # Protocol-bound names of the request inputs a plan-less edit may carry but never sends. An
 # enhanced prompt is never authoritative beside the user's own text, and ``user_selections`` is
 # free JSON whose only reader is the audit prompt, so neither has a safe meaning without a plan.
@@ -562,6 +566,18 @@ def is_generation_leg(job_id: str, metadata: Mapping[str, object]) -> bool:
         type(generation_job) is str
         and IN_PROCESS_JOB_ID.fullmatch(job_id) is not None
         and job_id == generation_job + IN_PROCESS_JOB_SUFFIX
+    )
+
+
+def is_generated_candidate(job_id: str, metadata: Mapping[str, object]) -> bool:
+    """Whether the source of a generation leg is a picture that a generator of that job made.
+
+    An adopted upload or reference, and a request that states no origin, are not.
+    """
+
+    return (
+        is_generation_leg(job_id, metadata)
+        and metadata.get(GENERATION_SOURCE_ORIGIN_KEY) == SOURCE_ORIGIN_GENERATED
     )
 
 

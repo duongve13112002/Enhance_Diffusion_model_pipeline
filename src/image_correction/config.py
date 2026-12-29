@@ -151,6 +151,7 @@ from .generation_registry import (
     DeadlineInfeasibleError,
     GeminiGeneratorSettings,
     GeneratorSettings,
+    OpenAIImageGeneratorSettings,
     check_deadline_feasible,
 )
 from .generation_registry import GenerationPipelineSettings as GeneratorRegistrySettings
@@ -181,6 +182,7 @@ from .model_memory_pass import provider_refusal as model_memory_provider_refusal
 from .named_edit_manifest import NamedEditSettings
 from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
 from .openai_image_settings import OpenAIImageSettings
+from .openai_image_settings import parse_size as parse_openai_image_size
 from .openai_transport_safety import validate_openai_model_identifier
 from .openai_vlm_settings import (
     ATTESTING_ROLES as OPENAI_ATTESTING_ROLES,
@@ -4581,9 +4583,18 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     """One named editor route selected by the correction coordinator."""
 
     verify_with_diagnostic_support: StrictBool
-    protocol: Literal["project_editor_v1", "gemini_interactions", "openai_images_edit"]
+    # ``openai_images_edit`` is a served Images Edit endpoint of a self-hosted model.
+    # ``openai_image_api`` is OpenAI's own service, configured by ``openai_image``.
+    protocol: Literal[
+        "project_editor_v1", "gemini_interactions", "openai_images_edit", "openai_image_api"
+    ]
     backend: Literal[
-        "sdxl_inpainting", "flux2_klein_native_mask", "qwen_image_2_1", "gemini", "external"
+        "sdxl_inpainting",
+        "flux2_klein_native_mask",
+        "qwen_image_2_1",
+        "gemini",
+        "openai_image",
+        "external",
     ]
     model_id: str = Field(min_length=1, max_length=128)
     base_url: str | None
@@ -4613,6 +4624,11 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     gemini_concurrency_evidence_sha256: str | None = None
     gemini_reference_evidence_path: str | None = None
     gemini_reference_evidence_sha256: str | None = None
+    # Required on an ``openai_image_api`` route. ``none`` edits the whole image. ``soft_alpha_mask``
+    # sends the support as a hint: the provider may still change pixels outside it.
+    openai_image_mask_transport: Literal["none", "soft_alpha_mask"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -4753,6 +4769,18 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
                 or self.production_eligible
             ):
                 raise ValueError("Gemini editor route must use its configured hosted boundary")
+        elif self.protocol == "openai_image_api":
+            if (
+                self.backend != "openai_image"
+                or self.base_url is not None
+                or self.allow_remote_endpoint
+                or self.service_api_key_file is not None
+                or self.openai_image_mask_transport is None
+            ):
+                raise ValueError(
+                    "OpenAI image route takes its endpoint and key from openai_image and must "
+                    "declare openai_image_mask_transport"
+                )
         else:
             if (
                 self.backend != "external"
@@ -4770,6 +4798,10 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
             or self.expected_runtime_revision is not None
         ):
             raise ValueError("project editor evidence cannot bind a cloud route")
+        if (
+            self.protocol != "openai_image_api" and self.openai_image_mask_transport is not None
+        ) or (self.protocol != "openai_image_api" and self.backend == "openai_image"):
+            raise ValueError("OpenAI image route controls cannot bind another editor route")
         if self.protocol != "gemini_interactions" and (
             self.gemini_mask_transport is not None
             or self.gemini_concurrency_evidence_path is not None
@@ -4874,15 +4906,16 @@ class EditorSettings(FrozenConfigModel):
     def route_data_boundary(self, service_id: str) -> EditorRouteDataBoundary:
         """Classify who operates one route's endpoint for reference and cloud policy.
 
-        Gemini is a third-party hosted service by invariant. A ``project_editor_v1`` route
-        is project-operated. An ``openai_images_edit`` route reports the operator's explicit
-        ``data_boundary``; there is no protocol- or address-based inference.
+        Gemini and the OpenAI image service are third-party hosted by invariant. A
+        ``project_editor_v1`` route is project-operated. An ``openai_images_edit`` route
+        reports the operator's explicit ``data_boundary``; there is no protocol- or
+        address-based inference.
         """
 
         route = self.services.get(service_id)
         if route is None:
             raise ConfigurationError("editor route is not configured")
-        if route.protocol == "gemini_interactions":
+        if route.protocol in {"gemini_interactions", "openai_image_api"}:
             return "third_party"
         if route.protocol == "project_editor_v1":
             return "project_operated"
@@ -12083,7 +12116,7 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             n += reseed.max_rounds * reseed.candidates_per_round
         return min(n, MAX_CANDIDATES_PER_JOB)
 
-    def max_verification_candidates(self) -> int:
+    def max_verification_candidates(self, openai_image_calls: int | None = None) -> int:
         largest = 0
         for generator in self.generators.values():
             if not generator.enabled:
@@ -12092,6 +12125,9 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
                 # The hosted generator produces one candidate per call.
                 limit = generator.max_calls_per_job
                 n = MAX_CANDIDATES_PER_JOB if limit is None else limit
+            elif isinstance(generator, OpenAIImageGeneratorSettings):
+                # One candidate per call. Its call limit belongs to ``openai_image``.
+                n = openai_image_calls or MAX_CANDIDATES_PER_JOB
             else:
                 client, batch = generator.client, generator.batch
                 assert client is not None and batch is not None
@@ -12225,7 +12261,11 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
                         f"generation output_size pixel_budget is below generator {generator_id!r} "
                         "request.min_side squared"
                     )
-            elif not generator.allowed_aspect_ratios:
+            elif (
+                isinstance(generator, GeminiGeneratorSettings)
+                and not generator.allowed_aspect_ratios
+            ):
+                # An OpenAI entry always lists its ratios in ``output_geometry``.
                 raise ValueError(
                     f"generation output_size needs generator {generator_id!r} allowed_aspect_ratios"
                 )
@@ -16407,7 +16447,11 @@ class RuntimeSettings(FrozenConfigModel):
             )
         if self.named_generation_verification is not None:
             demand["evaluation", "verification"] = (
-                pipeline.max_verification_candidates()
+                pipeline.max_verification_candidates(
+                    None
+                    if self.openai_image is None
+                    else self.openai_image.window.max_calls_per_job
+                )
                 if max_candidates
                 # Decision 929: an unset n is priced at its count-conditional bound.
                 else pipeline.verification_candidates(pipeline.resolve_count_bound(candidates))
@@ -16690,7 +16734,7 @@ class RuntimeSettings(FrozenConfigModel):
         route = self.editor.services.get(route_id)
         if route is None:
             return False
-        if route.protocol == "gemini_interactions":
+        if route.protocol in {"gemini_interactions", "openai_image_api"}:
             return True
         images = self.editor.openai_images_for_route(route_id)
         return images is not None and images.prompt_projection in DIRECT_EDITOR_TEXT_PROJECTIONS
@@ -16752,9 +16796,13 @@ class RuntimeSettings(FrozenConfigModel):
 
         An Images Edit binding that sends no mask (``mask_encoding none``); a capacity-one one
         (the managed FLUX global projection) only once its listener declares the projection
-        ``qualified``, the same evidence rule the editor-placed ordering uses.
+        ``qualified``, the same evidence rule the editor-placed ordering uses. An OpenAI image
+        route serves it when its profile sends no mask.
         """
 
+        route = self.editor.services.get(route_id)
+        if route is not None and route.protocol == "openai_image_api":
+            return route.openai_image_mask_transport == "none"
         images = self.editor.openai_images_for_route(route_id)
         if images is None or images.mask_encoding != "none":
             return False
@@ -16786,6 +16834,73 @@ class RuntimeSettings(FrozenConfigModel):
                 "mask-free Images Edit route (a qualified global edit projection when "
                 "capacity one) in correction.candidate_policy"
             )
+        return self
+
+    @model_validator(mode="after")
+    def validate_openai_image_selection(self) -> RuntimeSettings:
+        """A profile that selects the OpenAI image service must be able to run it as selected."""
+
+        block = self.openai_image
+        pipeline = self.generation_pipeline
+        generators = [
+            generator
+            for generator in (() if pipeline is None else pipeline.generators.values())
+            if isinstance(generator, OpenAIImageGeneratorSettings) and generator.enabled
+        ]
+        routes = {
+            route_id: route
+            for route_id, route in self.editor.services.items()
+            if route.protocol == "openai_image_api" and route.enabled
+        }
+        if not generators and not routes:
+            return self
+        if block is None or block.mode == "disabled":
+            raise ValueError("an enabled OpenAI image selection requires an enabled openai_image")
+        if not self.policy.allow_cloud:
+            raise ValueError("an enabled OpenAI image selection requires policy.allow_cloud")
+        for generator in generators:
+            if "generation" not in block.model.operations:
+                raise ValueError("openai_image.model_id does not admit generation")
+            geometry = generator.output_geometry
+            for size in geometry.aspect_sizes.values():
+                block.check_output(*parse_openai_image_size(size))
+            if geometry.default_size() != block.size:
+                raise ValueError(
+                    "the default size of an OpenAI generator must be openai_image.size"
+                )
+            assert pipeline is not None
+            if (
+                pipeline.generators.get(pipeline.default_generator) is generator
+                and pipeline.n.upper_bound() > block.window.max_calls_per_job
+            ):
+                raise ValueError(
+                    "generation_pipeline.n exceeds openai_image.window.max_calls_per_job"
+                )
+        for route_id, route in routes.items():
+            needed = {
+                "none": {"global_edit"},
+                "soft_alpha_mask": {"mask_edit"},
+            }[route.openai_image_mask_transport or "none"]
+            if block.max_reference_images > 0 and route.openai_image_mask_transport == "none":
+                needed.add("reference_edit")
+            if route.model_id != block.model_id:
+                raise ValueError("OpenAI image route model identity changed")
+            if not needed <= set(block.model.operations):
+                raise ValueError("openai_image.model_id does not admit the edits of its route")
+            if block.image_transfer_policy != "per_job_opt_in":
+                raise ValueError(
+                    "an OpenAI image route requires image_transfer_policy per_job_opt_in"
+                )
+            if route.production_eligible and block.mode != "qualified":
+                raise ValueError(
+                    "a production OpenAI image route requires openai_image.mode qualified"
+                )
+            if (
+                self.correction is not None
+                and route_id in self.correction.candidate_policy.route_chain
+                and len(self.correction.candidate_policy.route_chain) != 1
+            ):
+                raise ValueError("an OpenAI image route cannot fall back to or from another editor")
         return self
 
     @model_validator(mode="after")
@@ -16947,6 +17062,12 @@ class RuntimeSettings(FrozenConfigModel):
             images.request_timeout_seconds
             for service_id in ordered
             if (images := self.editor.openai_images_for_route(service_id)) is not None
+        )
+        editor_budgets.extend(
+            self.openai_image.deadline_seconds
+            for service_id in ordered
+            if self.editor.services[service_id].protocol == "openai_image_api"
+            and self.openai_image is not None
         )
         # Decision 282c: one candidate stage runs up to max_edit_rounds same-editor rounds.
         if editor_budgets and service.candidate_timeout_seconds < (
@@ -17539,6 +17660,9 @@ class RuntimeSettings(FrozenConfigModel):
             files.append(("gemini_vlm.ledger.path", self.gemini_vlm.ledger.path))
         if self.openai_vlm is not None:
             files.append(("openai_vlm.ledger.path", self.openai_vlm.ledger.path))
+        if self.openai_image is not None:
+            directories.append(("openai_image.artifact_dir", self.openai_image.artifact_dir))
+            files.append(("openai_image.ledger.path", self.openai_image.ledger.path))
         if self.vlm_diagnostic is not None:
             diagnostic = self.vlm_diagnostic
             directories.append(("vlm_diagnostic.evidence_directory", diagnostic.evidence_directory))
@@ -18930,6 +19054,18 @@ def resolve_runtime_settings(
                 raise ConfigurationError(
                     "OpenAI planner SOURCE grants must match the planner profile"
                 )
+    if settings.openai_image is not None:
+        image_block = settings.openai_image
+        components["openai_image_ledger"] = project_paths.resolve(
+            image_block.ledger.path, approved_directories={".tmp", "runs"}
+        )
+        components["openai_image_artifacts"] = project_paths.resolve(
+            image_block.artifact_dir, approved_directories={"runs"}
+        )
+        if image_block.mode != "disabled":
+            # The pinned manifest and the live record are read before any job can be accepted.
+            image_block.resolve_grants(project_paths)
+            image_block.read_qualification(project_paths)
     if settings.requirement_planner is not None:
         components["gemini_call_ledger"] = project_paths.resolve(
             settings.requirement_planner.gemini_call_ledger_path,
@@ -18945,7 +19081,7 @@ def resolve_runtime_settings(
                 components[f"generation_gemini_{name}_call_ledger"] = project_paths.resolve(
                     generator.call_ledger_path, approved_directories={".tmp", "runs"}
                 )
-            elif generator.prompt_budget is not None:
+            elif isinstance(generator, GeneratorSettings) and generator.prompt_budget is not None:
                 # Containment is checked at load even while the directory is absent; the
                 # counter verifies its files when it is built (R-245).
                 components[f"generation_prompt_tokenizer_{name}"] = project_paths.resolve(

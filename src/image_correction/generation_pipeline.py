@@ -232,6 +232,8 @@ from image_correction.generation_registry import (
     GeminiGeneratorSettings,
     GenerationCall,
     GeneratorSettings,
+    HostedGeneratorSettings,
+    OpenAIImageGeneratorSettings,
     check_deadline_feasible,
     size_exceeds_measured_capacity,
 )
@@ -1014,7 +1016,7 @@ def _request_images(
 
 
 def _resolve_geometry(
-    generator: GeneratorSettings | GeminiGeneratorSettings, submission: GenerationSubmission
+    generator: GeneratorSettings | HostedGeneratorSettings, submission: GenerationSubmission
 ) -> tuple[str | None, str | None]:
     """``(aspect_ratio, size)`` resolved for the generator; at most one may be requested.
 
@@ -1022,7 +1024,8 @@ def _resolve_geometry(
     a ``WxH`` size inside its own request bounds (the image service's validator decides) and
     not above the measured capacity, and neither as its ``default_aspect_ratio`` entry; it is
     always sent a size. A hosted Gemini generator takes only an aspect wire value of its
-    ``allowed_aspect_ratios``; without one it uses its profile ``aspect_ratio``.
+    ``allowed_aspect_ratios``; without one it uses its profile ``aspect_ratio``. The hosted
+    OpenAI generator serves exactly the sizes of its ``output_geometry``.
     """
 
     aspect_ratio, size = submission.aspect_ratio, submission.size
@@ -1042,6 +1045,16 @@ def _resolve_geometry(
         if aspect_ratio not in generator.allowed_aspect_ratios:
             raise GenerationPipelineError("aspect_ratio_unsupported_by_generator")
         return aspect_ratio, None
+    if isinstance(generator, OpenAIImageGeneratorSettings):
+        sizes = generator.output_geometry.aspect_sizes
+        if size is not None:
+            if size not in sizes.values():
+                raise GenerationPipelineError("size_unsupported_by_generator")
+            return None, size
+        named = aspect_ratio or generator.output_geometry.default_aspect_ratio
+        if named not in sizes:
+            raise GenerationPipelineError("aspect_ratio_unsupported_by_generator")
+        return named, sizes[named]
     client, geometry = generator.client, generator.output_geometry
     # An enabled local generator has a client, and with it an output geometry.
     assert client is not None and geometry is not None
@@ -1096,6 +1109,10 @@ class StageContext:
     # Decision 1066: an edit whose planner reply is unusable may go on without a plan
     # (``_unusable_reply_dispatch``). Safety-bound: absent, today's stop stands.
     unusable_reply_dispatch: bool = False
+    # Whether the job must not pay for anything more. It reads the job store, so it also sees a
+    # cancellation that is committed but not yet signalled, and it must not run on the event
+    # loop. ``None`` outside a job run.
+    stopped: Callable[[], bool] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1116,6 +1133,8 @@ class GeneratorLimits:
     # ``qwen_image``): the orchestrator brings a reference to that family's bound before it is
     # sent (R3-GEN-REF-DOWNSCALE). None: references travel as they are (hosted generator).
     reference_family: str | None = None
+    # Provider requests one generator call may make, retries included.
+    transport_attempts: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -1300,8 +1319,13 @@ class CorrectionHandoff:
     edit_scope: str | None = None
     # Decision 1066: ``PlanOutcome.planner_stop``; the ledger then holds no plan and no edit job.
     planner_stop: str | None = None
+    # True only for a candidate that a generator of this job made. Safety-bound: absent, the
+    # source is an upload, a reference or unknown, and no generated-source consent covers it.
+    source_generated: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.source_generated) is not bool:
+            raise TypeError("handoff source origin is invalid")
         facts = self.attested_violations
         if type(facts) is not tuple or not all(
             isinstance(item, AttestedViolation) for item in facts
@@ -3062,12 +3086,12 @@ class GenerationPipelineService:
                     generator, n_bound, len(calls), pipeline.deadlines.generation_seconds
                 )
                 # Only explicit per-job consent buys a hosted generation call.
-                if generator.kind == "gemini" and submission.allow_cloud is not True:
+                if generator.kind != "openai_images" and submission.allow_cloud is not True:
                     raise GenerationPipelineError("cloud_not_allowed", 403)
             elif submission.seed is not None:
                 # An explicitly supplied seed still has to be compatible with the selected
                 # registry entry. It is request metadata, never an editor instruction.
-                if isinstance(generator, GeminiGeneratorSettings):
+                if isinstance(generator, HostedGeneratorSettings):
                     raise GenerationError("seed_unsupported", 400)
                 assert generator.client is not None
                 request = generator.client.request
@@ -3197,7 +3221,7 @@ class GenerationPipelineService:
         if resolved.input_image is not None:
             return
         generator = self._settings.select_generator(resolved.generator_id)[1]
-        if generator.kind != "gemini":
+        if generator.kind == "openai_images":
             return
         try:
             remaining = await self._stages.remaining_cloud_calls(resolved.generator_id)
@@ -4376,6 +4400,26 @@ class GenerationPipelineService:
                 run.shutdown = True
                 raise asyncio.CancelledError
 
+    def _durably_stopped(self, run: _Run) -> bool:
+        """The store's answer inside a paid stage, for ``StageContext.stopped``. It blocks.
+
+        A job that is cancelled, over, owned by a later run or unreadable pays nothing more.
+        """
+
+        if run.cancel.is_set():
+            return True
+        try:
+            current = self._store.get_job(run.job_id)
+        except Exception as error:
+            logger.error("generation job %s state unread: %s", run.job_id, type(error).__name__)
+            return True
+        return (
+            current is None
+            or current.terminal
+            or current.cancel_requested
+            or _resumes_of(current.record) != run.resumes
+        )
+
     async def _stage(
         self,
         run: _Run,
@@ -5522,6 +5566,11 @@ class GenerationPipelineService:
             if user_records:
                 raise StageFailureError("edit_reference_envelope_exceeded")
             retrieved = ()
+        if retrieved and not envelope.automatic_references:
+            # The route refuses store references, so the correction must not get their bundle back.
+            run.edit_bundle_withheld = CAP_REFERENCE_SEND_DROPPED
+            run.caps.add(CAP_REFERENCE_SEND_DROPPED)
+            retrieved = ()
         active = {item.id for item in ledger.requirements} - ledger.negative_carrier_ids()
         # Correction cannot reuse even the kept members of a partially verified reply.
         if (
@@ -5698,6 +5747,18 @@ class GenerationPipelineService:
             "seed_kind": "none",
             "source": flow.kind,
         }
+
+    @staticmethod
+    def _is_generated(run: _Run, stored: _Stored) -> bool:
+        """Whether a generator call of this job made the candidate (never an adopted source)."""
+
+        generation = run.record.get("generation")
+        return (
+            run.submission.input_image is None
+            and stored.seed is not None
+            and isinstance(generation, Mapping)
+            and "source" not in generation
+        )
 
     @staticmethod
     def _source_text_scope(
@@ -5917,8 +5978,15 @@ class GenerationPipelineService:
             len(calls) != 1
             or calls[0].n != run.n
             or (
-                isinstance(generator, GeminiGeneratorSettings)
-                and (calls[0].n != 1 or generator.max_transport_attempts != 1)
+                isinstance(generator, HostedGeneratorSettings)
+                and (
+                    calls[0].n != 1
+                    or limits.transport_attempts != 1
+                    or (
+                        isinstance(generator, GeminiGeneratorSettings)
+                        and generator.max_transport_attempts != 1
+                    )
+                )
             )
         ):
             raise StageFailureError("original_prompt_requires_single_dispatch")
@@ -7155,7 +7223,7 @@ class GenerationPipelineService:
         the stage deadline. Returns the failure code on a chunk failure (other chunks still
         run); a different generator is never tried."""
 
-        context = run.context()
+        context = replace(run.context(), stopped=partial(self._durably_stopped, run))
         if cloud_deadline is not None:
             context = replace(context, deadline_monotonic=cloud_deadline)
         payload = run.record.get("reference_payload")
@@ -8000,6 +8068,7 @@ class GenerationPipelineService:
             count_repair=repair_facts,
             edit_scope=run.submission.requested.edit_scope,
             planner_stop=run.record.get(_PLANNER_STOP),
+            source_generated=self._is_generated(run, stored),
         )
         pending.frozen_service_ids = handoff.frozen_service_ids
         bundle_id, bundle_sha256 = handoff.frozen_service_ids

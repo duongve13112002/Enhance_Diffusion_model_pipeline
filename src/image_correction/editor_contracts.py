@@ -53,7 +53,13 @@ MAX_TRANSPORT_PROMPT = 65_536
 # Optional request fields set only by a served transport (R2 WP12-A2) or by a bound edit rewrite
 # (R3-MERGED-VLM M3b). They are omitted from serialization while unset, so every existing
 # request dump and hash is unchanged.
-_TRANSPORT_FIELDS = ("strength", "transport_prompt", "rewritten_intent", "user_sentence")
+_TRANSPORT_FIELDS = (
+    "strength",
+    "transport_prompt",
+    "rewritten_intent",
+    "user_sentence",
+    "soft_mask",
+)
 
 # Artifact-bound template text of the additive rewrite section (hashed into the compiled prompt's
 # template digest). The keep lines are decision 409: a pose or layout permission that is false
@@ -153,6 +159,7 @@ class ImageRole(StrEnum):
     REFERENCE = "reference"
     REGION_GUIDE = "region_guide"
     NATIVE_MASK = "native_mask"
+    SOFT_MASK = "soft_mask"
     CANDIDATE = "candidate"
 
 
@@ -165,6 +172,7 @@ class ImageMediaType(StrEnum):
 _ROLE_BYTE_LIMITS: dict[ImageRole, int] = {
     ImageRole.REGION_GUIDE: MAX_GUIDE_IMAGE_BYTES,
     ImageRole.NATIVE_MASK: MAX_MASK_IMAGE_BYTES,
+    ImageRole.SOFT_MASK: MAX_MASK_IMAGE_BYTES,
 }
 
 
@@ -454,10 +462,40 @@ class NativeMaskBinding(EditorContractModel):
         return self
 
 
+class SoftMaskBinding(EditorContractModel):
+    """A mask the provider only reads as guidance. White is editable, as in a native mask.
+
+    It never proves that pixels outside it stay: the provider may change any of them.
+    """
+
+    image: ImagePayload
+    region_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
+    edit_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
+
+    @field_validator("region_ids", "edit_ids")
+    @classmethod
+    def identifiers_are_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("mask assignments must be unique")
+        return value
+
+    @model_validator(mode="after")
+    def require_soft_mask_role(self) -> Self:
+        if self.image.descriptor.role is not ImageRole.SOFT_MASK:
+            raise ValueError("soft mask binding requires soft-mask image bytes")
+        return self
+
+
 class MaskTransport(StrEnum):
     NONE = "none"
     VISUAL_HINT = "visual_hint"
     NATIVE_MASK = "native_mask"
+    # The hosted OpenAI edit endpoint takes a mask field but treats it as a prompt.
+    SOFT_ALPHA_MASK = "soft_alpha_mask"
+
+
+# Transports that show the editor where to work without binding it to stay there.
+SOFT_MASK_TRANSPORTS: Final = frozenset({MaskTransport.VISUAL_HINT, MaskTransport.SOFT_ALPHA_MASK})
 
 
 class ReferenceSupport(StrEnum):
@@ -594,6 +632,11 @@ class EditorCapabilities(EditorContractModel):
                 raise ValueError("native-mask capability requires execution evidence")
         elif self.mask_execution_evidence is not None:
             raise ValueError("mask execution evidence is valid only for native-mask capability")
+        if (
+            self.mask_transport is MaskTransport.SOFT_ALPHA_MASK
+            and self.pixel_exact_evidence is not None
+        ):
+            raise ValueError("a soft mask cannot prove pixel-exact preservation")
 
         evidence_items = (
             self.mask_execution_evidence.binding if self.mask_execution_evidence else None,
@@ -752,6 +795,8 @@ class EditRequest(EditorContractModel):
     # prompt form sends it first instead of the checklist; the pipeline refuses one whose hash
     # differs from the reviewed plan's ``prompt_sha256``. ``None`` leaves every digest as before.
     user_sentence: str | None = Field(default=None, min_length=1, max_length=MAX_TRANSPORT_PROMPT)
+    # Set only with ``SOFT_ALPHA_MASK``; ``None`` leaves every digest as before.
+    soft_mask: SoftMaskBinding | None = None
 
     @field_validator("transport_prompt", "user_sentence")
     @classmethod
@@ -806,6 +851,8 @@ class EditRequest(EditorContractModel):
             image_ids.append(self.region_guide.image.descriptor.image_id)
         if self.native_mask is not None:
             image_ids.append(self.native_mask.image.descriptor.image_id)
+        if self.soft_mask is not None:
+            image_ids.append(self.soft_mask.image.descriptor.image_id)
         if len(image_ids) != len(set(image_ids)):
             raise ValueError("editor image identifiers must be unique")
 
@@ -869,7 +916,7 @@ class EditRequest(EditorContractModel):
                 if reference.reference_id not in edit.reference_ids:
                     raise ValueError("reference and edit bindings must be reciprocal")
 
-        for support in (self.region_guide, self.native_mask):
+        for support in (self.region_guide, self.native_mask, self.soft_mask):
             if support is None:
                 continue
             if not set(support.region_ids).issubset(region_ids):
@@ -884,6 +931,8 @@ class EditorSupportCode(StrEnum):
     GUIDE_FORBIDDEN = "guide_forbidden"
     NATIVE_MASK_REQUIRED = "native_mask_required"
     NATIVE_MASK_FORBIDDEN = "native_mask_forbidden"
+    SOFT_MASK_REQUIRED = "soft_mask_required"
+    SOFT_MASK_FORBIDDEN = "soft_mask_forbidden"
     REFERENCES_UNSUPPORTED = "references_unsupported"
     REFERENCE_LIMIT_EXCEEDED = "reference_limit_exceeded"
     CANVAS_MODE_UNSUPPORTED = "canvas_mode_unsupported"
@@ -913,6 +962,15 @@ def editor_support_issues(request: EditRequest) -> tuple[EditorSupportCode, ...]
             issues.append(EditorSupportCode.NATIVE_MASK_REQUIRED)
         if request.region_guide is not None:
             issues.append(EditorSupportCode.GUIDE_FORBIDDEN)
+    elif request.selected_mask_transport is MaskTransport.SOFT_ALPHA_MASK:
+        if capabilities.mask_transport is not MaskTransport.SOFT_ALPHA_MASK:
+            issues.append(EditorSupportCode.MASK_TRANSPORT_UNAVAILABLE)
+        if request.soft_mask is None:
+            issues.append(EditorSupportCode.SOFT_MASK_REQUIRED)
+        if request.region_guide is not None:
+            issues.append(EditorSupportCode.GUIDE_FORBIDDEN)
+        if request.native_mask is not None:
+            issues.append(EditorSupportCode.NATIVE_MASK_FORBIDDEN)
     else:
         # A mask-bound capability never runs mask-free: dropping its mask would widen the
         # edit permission to the whole canvas (pre-mortem 3.1/3.2, decision 289a).
@@ -922,6 +980,11 @@ def editor_support_issues(request: EditRequest) -> tuple[EditorSupportCode, ...]
             issues.append(EditorSupportCode.GUIDE_FORBIDDEN)
         if request.native_mask is not None:
             issues.append(EditorSupportCode.NATIVE_MASK_FORBIDDEN)
+    if (
+        request.soft_mask is not None
+        and request.selected_mask_transport is not MaskTransport.SOFT_ALPHA_MASK
+    ):
+        issues.append(EditorSupportCode.SOFT_MASK_FORBIDDEN)
 
     if capabilities.reference_support is ReferenceSupport.NONE and request.references:
         issues.append(EditorSupportCode.REFERENCES_UNSUPPORTED)

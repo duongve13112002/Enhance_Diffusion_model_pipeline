@@ -104,6 +104,8 @@ The three code-owned revisions above are short grammar-bound protocols for the l
 
 `BEST_EFFORT_EDIT_VALUES_V01` remains historical provenance. The source-only fallback compiles no editor prompt.
 
+`OPENAI_IMAGE_INDEXED_V1` (reviewed plan) and `OPENAI_IMAGE_DIRECT_V1` (the user's sentence) are the editor instructions of the [OpenAI image service](../docs/editors.md#openai-image-service), compiled in `reference_prompt_compiler.py`. They number the input images in the order they are sent.
+
 ## Rendering and inputs
 
 Each call receives only its base/stage template, the necessary schema and relevant data/images. Do not send this entire repository or every example to Qwen 2B. Start with a compact zero-shot contract; add a relevant example only if measured benefit justifies context cost.

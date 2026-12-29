@@ -1,4 +1,4 @@
-"""Text-to-image and mask-free edits through the hosted OpenAI Images API.
+"""Text-to-image and edits, with a soft mask or none, through the hosted OpenAI Images API.
 
 One call sends one registered job to one destination with one model. Every refusal that can be
 decided locally happens before the ledger debit, the debit is committed before the send, and a
@@ -20,9 +20,11 @@ import logging
 import os
 import re
 import ssl
+import threading
 import time
 import warnings
 import zlib
+from collections import deque
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -31,6 +33,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, get_args
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 import httpx2
 import openai
@@ -55,11 +58,13 @@ from .openai_image_ledger import (
 from .openai_image_settings import (
     MANIFEST_SCHEMA,
     MEDIA_TYPES,
+    AssetGrant,
     ImageGrant,
     OpenAIImageSettings,
     Operation,
     data_url_characters,
 )
+from .openai_images_editor import encode_route_mask
 from .openai_transport_safety import reject_ambient_openai_configuration
 from .openai_vlm_provider import _document, openai_client, retry_at
 from .openai_vlm_settings import SDK_VERSION
@@ -99,6 +104,8 @@ _SCAN_STEP: Final = 1_048_576
 # one band in 4 bytes. A WebP exists as two canvases, a frame and an image of that size.
 _BANDS_PIXEL_BYTES: Final = 4
 _WEBP_PIXEL_BYTES: Final = 16
+# Artifact-bound: a one-byte mask also exists as a grey copy, an alpha band and an RGBA picture.
+_MASK_COPIES: Final = 7
 
 
 class ImageCode(StrEnum):
@@ -188,11 +195,28 @@ class ImageRequest:
 
     job_id: str
     operation: Operation
+    # The exact wire text.
     prompt: str = field(repr=False)
     source: bytes | None = field(default=None, repr=False)
     references: tuple[bytes, ...] = field(default=(), repr=False)
+    # The project's support mask, white where the edit may happen. The wire form is its inverse.
     mask: bytes | None = field(default=None, repr=False)
     transfer_opt_in: Callable[[], bool] | None = None
+    # The user's own prompt, which the grant names. ``None`` when it is sent unchanged.
+    original_prompt: str | None = field(default=None, repr=False)
+    # A requested generation size. ``None`` takes the profile's.
+    size: tuple[int, int] | None = None
+    # The caller has proven that the source is a candidate of the project's own generation leg.
+    generated_source: bool = False
+    # Calls this live job has already made. A restarted job starts at zero and is refused.
+    prior_debits: int = 0
+    # The job's durable cancellation. It may block, so it is asked in the debit thread, before every
+    # debit including each retry.
+    cancelled: Callable[[], bool] | None = None
+    # Told the job's debits after each commit, and of each request handed to the transport. A
+    # caller that is cancelled later still knows both.
+    on_debit: Callable[[int], None] | None = None
+    on_dispatch: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,6 +258,10 @@ class ImageEvidence:
     usage: Mapping[str, int]
     elapsed_seconds: float
     seeded: bool = False
+    # ``prompt_sha256`` is the user's prompt and this is the text that was sent.
+    wire_prompt_sha256: str | None = None
+    # The project mask behind the sent soft mask. The provider may still change pixels outside it.
+    support_mask_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -433,6 +461,27 @@ def _storable_reply(raw: bytes, screen: _Screen) -> bytes | None:
         return None
 
 
+def _may_have_more_scans(data: bytes, bands: int) -> bool:
+    """Whether a JPEG decoder may keep the coefficients of the whole picture.
+
+    It does when the first scan leaves out a component. A file that is not read cleanly up to its
+    first scan, or that holds the bytes of a further one, counts as such a picture.
+    """
+    offset = 2
+    while data[offset : offset + 1] == b"\xff":
+        marker = data[offset + 1 : offset + 2]
+        if marker == b"\xff":
+            offset += 1
+            continue
+        if marker == b"\xda":
+            return (
+                data[offset + 4 : offset + 5] != bytes([bands])
+                or data.find(b"\xff\xda", offset + 2) != -1
+            )
+        offset += 2 + int.from_bytes(data[offset + 2 : offset + 4], "big")
+    return True
+
+
 def _decoded_bytes(data: bytes) -> int:
     """Host memory that decoding ``data`` takes, read from its header without decoding it."""
     if _is_webp(data):
@@ -455,7 +504,9 @@ def _decoded_bytes(data: bytes) -> int:
         # A type string such as ``<u2`` ends with the bytes of one sample.
         sample = int(ImageMode.getmode(opened.mode).typestr[2:])
         pixel = sample if bands == 1 else _BANDS_PIXEL_BYTES
-        if opened.info.get("progressive"):
+        if opened.info.get("progressive") or (
+            opened.format == "JPEG" and _may_have_more_scans(data, bands)
+        ):
             # The decoder keeps a 16-bit coefficient per band until the last scan.
             pixel += 2 * bands
         return opened.width * opened.height * pixel
@@ -568,6 +619,57 @@ class CheckedImageLedger(OpenAIImageLedger):
             yield db
 
 
+class _Slots:
+    """The request and queue limits of one backend, shared by every event loop that uses it."""
+
+    def __init__(self, capacity: int, queue: int) -> None:
+        self._lock = threading.Lock()
+        self._capacity = self._free = capacity
+        self._queue = queue
+        self._waiting: deque[tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = deque()
+
+    @property
+    def idle(self) -> bool:
+        with self._lock:
+            return self._free == self._capacity and not self._waiting
+
+    async def acquire(self) -> None:
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            if self._free > 0:
+                self._free -= 1
+                return
+            if len(self._waiting) >= self._queue:
+                raise OpenAIImageError(ImageCode.BUSY)
+            waiter = (loop, loop.create_future())
+            self._waiting.append(waiter)
+        try:
+            await waiter[1]
+        except asyncio.CancelledError:
+            with self._lock:
+                handed_over = waiter not in self._waiting
+                if not handed_over:
+                    self._waiting.remove(waiter)
+            if handed_over:
+                self.release()
+            raise
+
+    def release(self) -> None:
+        """Hand the slot to the first waiter whose loop still runs, or free it."""
+
+        def grant(future: asyncio.Future[None]) -> None:
+            if not future.done():
+                future.set_result(None)
+
+        with self._lock:
+            while self._waiting:
+                loop, future = self._waiting.popleft()
+                with suppress(RuntimeError):
+                    loop.call_soon_threadsafe(grant, future)
+                    return
+            self._free += 1
+
+
 class OpenAIImageBackend:
     """The adapter of one enabled ``openai_image`` profile block."""
 
@@ -585,8 +687,7 @@ class OpenAIImageBackend:
         self._loader = loader
         self._key_file = key_file
         self._verify = verify
-        self._slots = asyncio.Semaphore(settings.max_in_flight)
-        self._admitted = 0
+        self._slots = _Slots(settings.max_in_flight, settings.max_queue)
 
     @classmethod
     def from_settings(cls, settings: RuntimeSettings, paths: ProjectPaths) -> OpenAIImageBackend:
@@ -616,6 +717,21 @@ class OpenAIImageBackend:
             raise OpenAIImageError(ImageCode.SETUP_REFUSED) from None
         return cls(block, ledger, SecretLoader(paths), key_file=owner.api_key_file, verify=verify)
 
+    @classmethod
+    def shared(cls, settings: RuntimeSettings, paths: ProjectPaths) -> OpenAIImageBackend:
+        """The one live backend of this profile, so the generator and the editor of a process
+        share its request, queue and memory limits."""
+        key = (str(paths.root), _digest(settings.model_dump_json().encode("utf-8")))
+        with _SHARED_LOCK:
+            backend = _SHARED.get(key)
+            if backend is None:
+                backend = _SHARED[key] = cls.from_settings(settings, paths)
+            return backend
+
+    async def remaining(self) -> int:
+        """How many calls the window still allows. Advisory: the debit is the authority."""
+        return await asyncio.to_thread(self.ledger.remaining)
+
     def _opted_in(self, request: ImageRequest) -> bool:
         return (
             self.settings.image_transfer_policy == "per_job_opt_in"
@@ -623,16 +739,25 @@ class OpenAIImageBackend:
             and request.transfer_opt_in() is True
         )
 
-    def _grant(self, request: ImageRequest) -> ImageGrant:
-        """The registered job with this exact prompt, operation and ordered images."""
+    def registered(self, operation: str, original_prompt: str) -> ImageGrant | None:
+        """The job registered for a user prompt, or ``None``. It proves nothing about images."""
+        mode = "generate" if operation == "generation" else "edit"
         try:
-            prompt = request.prompt.encode("utf-8")
+            return self.ledger.jobs.get((mode, _digest(original_prompt.encode("utf-8"))))
+        except UnicodeEncodeError:
+            return None
+
+    def _grant(self, request: ImageRequest) -> ImageGrant:
+        """The registered job with this exact user prompt and operation."""
+        original = request.prompt if request.original_prompt is None else request.original_prompt
+        try:
+            request.prompt.encode("utf-8")
+            original.encode("utf-8")
         except (UnicodeEncodeError, AttributeError):
             raise _StopError(ImageCode.INPUT_INVALID) from None
         if not request.prompt.strip() or len(request.prompt) > self.settings.max_prompt_chars:
             raise _StopError(ImageCode.INPUT_INVALID)
-        mode = "generate" if request.operation == "generation" else "edit"
-        grant = self.ledger.jobs.get((mode, _digest(prompt)))
+        grant = self.registered(request.operation, original)
         if (
             grant is None
             or grant.job_id != request.job_id
@@ -641,6 +766,38 @@ class OpenAIImageBackend:
         ):
             raise _StopError(ImageCode.FORBIDDEN)
         return grant
+
+    def _covers(
+        self, request: ImageRequest, grant: ImageGrant, asset: AssetGrant, digest: str
+    ) -> bool:
+        """Whether the consent of ``asset`` is for the picture with this digest."""
+        if asset.sha256 == digest:
+            return True
+        if asset.role != "source":
+            return False
+        if request.prior_debits > 0 and self.ledger.made(grant.job_id, digest):
+            # A later step of the same job edits what the provider itself returned for it.
+            return True
+        if asset.rights != "generated" or request.generated_source is not True:
+            return False
+        # Another generator's candidate has no row here, so the caller's proof stands alone. A
+        # registered parent has one, and only its picture is linked.
+        return grant.parent_id == grant.job_id or self.ledger.made(grant.parent_id, digest)
+
+    def _wire_mask(self, mask: bytes, source: SentImage) -> tuple[str, SentImage]:
+        """The soft mask as the endpoint reads it: transparent where the edit may happen."""
+        try:
+            if source.media_type != "image/png":
+                raise ValueError("the source and its mask must have one format")
+            wire = encode_route_mask(
+                mask, encoding="openai_alpha", width=source.width, height=source.height
+            )
+            if len(wire) > self.settings.max_mask_bytes:
+                raise ValueError("oversized mask")
+        except Exception:
+            raise _StopError(ImageCode.INPUT_INVALID) from None
+        url = f"data:image/png;base64,{base64.b64encode(wire).decode('ascii')}"
+        return url, SentImage("mask", _digest(wire), "image/png", source.width, source.height)
 
     def _data_urls(
         self, request: ImageRequest, grant: ImageGrant
@@ -655,16 +812,27 @@ class OpenAIImageBackend:
             for data in supplied
         ):
             raise _StopError(ImageCode.INPUT_INVALID)
-        if [asset.sha256 for asset in grant.assets] != [_digest(data) for data in supplied]:
+        mask = request.mask
+        if mask is not None and (
+            type(mask) is not bytes or not 0 < len(mask) <= settings.max_mask_bytes
+        ):
+            raise _StopError(ImageCode.INPUT_INVALID)
+        digests = [_digest(data) for data in supplied]
+        if len(digests) != len(grant.assets) or not all(
+            self._covers(request, grant, asset, digest)
+            for asset, digest in zip(grant.assets, digests, strict=True)
+        ):
             raise _StopError(ImageCode.FORBIDDEN)
         try:
             decoded = sum(_decoded_bytes(data) for data in supplied)
+            if mask is not None:
+                decoded += _MASK_COPIES * _decoded_bytes(mask)
         except Exception:  # Pillow reports damaged files with unrelated exception types.
             raise _StopError(ImageCode.INPUT_INVALID) from None
         if not settings.admits_inputs(decoded):
             raise _StopError(ImageCode.MEMORY_BUDGET_EXCEEDED)
         sent: list[SentImage] = []
-        for asset, data in zip(grant.assets, supplied, strict=True):
+        for asset, digest, data in zip(grant.assets, digests, supplied, strict=True):
             try:
                 header = read_encoded_image_header(data, max_image_pixels=settings.max_input_pixels)
                 # The provider's handling of a rotation tag is undocumented, so none is sent.
@@ -673,7 +841,7 @@ class OpenAIImageBackend:
             except Exception:
                 raise _StopError(ImageCode.INPUT_INVALID) from None
             sent.append(
-                SentImage(asset.role, asset.sha256, header.media_type, header.width, header.height)
+                SentImage(asset.role, digest, header.media_type, header.width, header.height)
             )
         lengths = [
             data_url_characters(image.media_type, len(data))
@@ -690,20 +858,24 @@ class OpenAIImageBackend:
     def _prepare(self, request: ImageRequest) -> _Prepared:
         """Build the exact wire body. Nothing here is rounded, resized or dropped."""
         settings = self.settings
-        if request.operation not in get_args(Operation) or request.mask is not None:
+        if (
+            request.operation not in get_args(Operation)
+            or (request.mask is not None) != (request.operation == "mask_edit")
+            or (request.size is not None and request.operation != "generation")
+        ):
             raise _StopError(ImageCode.UNSUPPORTED)
         grant = self._grant(request)
         urls, images = self._data_urls(request, grant)
-        width, height = settings.dimensions
+        width, height = settings.dimensions if request.size is None else request.size
+        if request.size is not None:
+            try:
+                settings.check_output(width, height)
+            except ValueError:
+                raise _StopError(ImageCode.SIZE_UNSUPPORTED) from None
         if images:
-            source = images[0]
-            if settings.edit_canvas == "source":
-                width, height = source.width, source.height
-                try:
-                    settings.check_output(width, height)
-                except ValueError:
-                    raise _StopError(ImageCode.SIZE_UNSUPPORTED) from None
-            elif (source.width, source.height) != (width, height):
+            # Under either canvas rule an admitted source is edited at its own size.
+            width, height = images[0].width, images[0].height
+            if not settings.admits_source(width, height):
                 raise _StopError(ImageCode.SIZE_UNSUPPORTED)
         body: dict[str, Any] = {
             "model": settings.model_id,
@@ -724,6 +896,12 @@ class OpenAIImageBackend:
             body["images"] = [{"image_url": url} for url in urls]
             # Safety-bound: the provider must not keep the edit for a later continuation.
             body["store"] = False
+        if request.mask is not None:
+            url, sent_mask = self._wire_mask(request.mask, images[0])
+            if sum(map(len, (*urls, url))) > settings.max_request_bytes:
+                raise _StopError(ImageCode.INPUT_INVALID)
+            body["mask"] = {"image_url": url}
+            images = (*images, sent_mask)
         return _Prepared(grant, body, images, width, height)
 
     async def _key(self, prompt: str) -> str:
@@ -770,6 +948,8 @@ class OpenAIImageBackend:
             # The event loop waits for the debit thread, so a cancellation shows only here.
             if owner is not None and owner.cancelling():
                 raise _StopError(ImageCode.CANCELLED)
+            if request.cancelled is not None and request.cancelled():
+                raise _StopError(ImageCode.CANCELLED)
             _require_time(deadline)
             require_consent()
 
@@ -783,6 +963,8 @@ class OpenAIImageBackend:
                     deadline=deadline,
                 )
             wire.debited = True
+            if request.on_debit is not None:
+                request.on_debit(ordinal + 1)
 
         async def authorize(sending: httpx2.Request) -> None:
             if (
@@ -800,6 +982,8 @@ class OpenAIImageBackend:
             # left, during the commit itself still keeps the bytes here.
             _require_time(deadline)
             wire.sent = True
+            if request.on_dispatch is not None:
+                request.on_dispatch()
 
         async def check_response(response: httpx2.Response) -> None:
             wire.request_id_sha256 = _request_id(response)
@@ -1009,6 +1193,8 @@ class OpenAIImageBackend:
                 revised_prompt_sha256=revised,
                 usage=usage,
                 elapsed_seconds=time.monotonic() - started,
+                wire_prompt_sha256=_digest(request.prompt.encode("utf-8")),
+                support_mask_sha256=None if request.mask is None else _digest(request.mask),
             ),
         )
 
@@ -1019,7 +1205,7 @@ class OpenAIImageBackend:
             key = await self._key(request.prompt)
         except _StopError as stop:
             raise OpenAIImageError(stop.code, diagnostic=stop.diagnostic) from None
-        ordinal = 0
+        ordinal = request.prior_debits
         while True:
             wire = _Wire(uuid4().hex)
             try:
@@ -1029,7 +1215,8 @@ class OpenAIImageBackend:
             except _StopError as limited:
                 target = limited.retry_target
                 assert target is not None
-                if ordinal >= self.settings.max_retries or target >= deadline:
+                retries = ordinal - request.prior_debits
+                if retries >= self.settings.max_retries or target >= deadline:
                     raise OpenAIImageError(
                         limited.code,
                         debits=ordinal + 1,
@@ -1044,26 +1231,24 @@ class OpenAIImageBackend:
 
         ``timeout`` is the caller's remaining time. It can shorten the configured deadline only.
         """
-        settings = self.settings
-        if self._admitted >= settings.max_in_flight + settings.max_queue:
-            raise OpenAIImageError(ImageCode.BUSY)
-        seconds = settings.deadline_seconds
+        seconds = self.settings.deadline_seconds
         if timeout is not None:
             seconds = min(seconds, timeout)
         deadline = time.monotonic() + seconds
-        self._admitted += 1
         try:
-            try:
-                async with asyncio.timeout(seconds):
-                    await self._slots.acquire()
-            except TimeoutError:
-                raise OpenAIImageError(ImageCode.TIMED_OUT) from None
-            try:
-                return await self._run(request, deadline)
-            finally:
-                self._slots.release()
+            async with asyncio.timeout(seconds):
+                await self._slots.acquire()
+        except TimeoutError:
+            raise OpenAIImageError(ImageCode.TIMED_OUT) from None
+        try:
+            return await self._run(request, deadline)
         finally:
-            self._admitted -= 1
+            self._slots.release()
+
+
+# Held weakly: a backend lives as long as the composition that uses it.
+_SHARED: Final[WeakValueDictionary[tuple[str, str], OpenAIImageBackend]] = WeakValueDictionary()
+_SHARED_LOCK: Final = threading.Lock()
 
 
 def _require_safe_sdk() -> None:
@@ -1145,7 +1330,7 @@ def _synthetic_image(width: int, height: int, *, reference: bool) -> bytes:
 
 def _load_settings(paths: ProjectPaths, names: Sequence[str]) -> RuntimeSettings:
     from .config import MAX_CONFIG_BYTES, RuntimeSettings, load_profile_yaml
-    from .vast_flow_profile import merge_overlay
+    from .profile_overlay import merge_overlay
 
     merged: dict[str, Any] = {}
     for name in names:

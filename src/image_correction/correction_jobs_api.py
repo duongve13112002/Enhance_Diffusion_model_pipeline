@@ -85,8 +85,10 @@ from image_correction.planner_attribution import (
 )
 from image_correction.planning_dispatch import (
     GENERATION_EDIT_SCOPE_KEY,
+    GENERATION_SOURCE_ORIGIN_KEY,
     IN_PROCESS_JOB_ID,
     generation_scope,
+    is_generated_candidate,
 )
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN_SHA256
@@ -470,6 +472,8 @@ class DurableCorrectionDispatcher:
             raise ValueError("edit reference plans are supplied by in-process submissions")
         if GENERATION_EDIT_SCOPE_KEY in (envelope.request.upstream_metadata or {}):
             raise ValueError("a generation edit scope is supplied by in-process submissions")
+        if GENERATION_SOURCE_ORIGIN_KEY in (envelope.request.upstream_metadata or {}):
+            raise ValueError("a generated source is declared by in-process submissions")
         return await self._submit(envelope, source, actor_id, None, user_mask)
 
     async def submit_in_process(
@@ -515,6 +519,12 @@ class DurableCorrectionDispatcher:
         ):
             # The user's scope belongs to a typed edit of the generation job this request names.
             raise ValueError("in-process edit scope is not admissible")
+        if GENERATION_SOURCE_ORIGIN_KEY in metadata and (
+            request.edit_job is not None
+            or not is_generated_candidate(request.request_id, metadata)
+            or metadata.get("candidate_sha256") != request.source_sha256
+        ):
+            raise ValueError("in-process source origin is not admissible")
         try:
             declared = declared_user_references(request.upstream_metadata)
         except UserReferenceError:

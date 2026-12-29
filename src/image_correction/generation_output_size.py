@@ -32,7 +32,11 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from image_correction.config import GenerationOutputSizeSettings
-from image_correction.generation_registry import GeminiGeneratorSettings, GeneratorSettings
+from image_correction.generation_registry import (
+    GeminiGeneratorSettings,
+    GeneratorSettings,
+    HostedGeneratorSettings,
+)
 
 # Protocol-bound wire tokens of the job record and its closed refusal and reason vocabulary.
 OUTPUT_SIZE_SCHEMA: Final = "generation-output-size-v1"
@@ -277,7 +281,7 @@ def _pair(value: tuple[int, int]) -> str:
 def plan_output_size(
     *,
     settings: GenerationOutputSizeSettings,
-    generator: GeneratorSettings | GeminiGeneratorSettings,
+    generator: GeneratorSettings | HostedGeneratorSettings,
     explicit: bool,
     first: ReferenceDims | None,
 ) -> OutputSizePlan:
@@ -331,8 +335,13 @@ def plan_output_size(
         }
         aspect = clamped
     body["applied"] = True
-    if isinstance(generator, GeminiGeneratorSettings):
-        chosen = nearest_aspect_ratio(aspect, generator.allowed_aspect_ratios)
+    if isinstance(generator, HostedGeneratorSettings):
+        chosen = nearest_aspect_ratio(
+            aspect,
+            generator.allowed_aspect_ratios
+            if isinstance(generator, GeminiGeneratorSettings)
+            else tuple(generator.output_geometry.aspect_sizes),
+        )
         if chosen != _pair(aspect):
             body["approximated"] = {"requested": _pair(aspect), "chosen": chosen}
         body["aspect_ratio"] = chosen

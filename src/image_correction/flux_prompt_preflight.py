@@ -208,6 +208,8 @@ def compile_flux_plan_prompt(
                 if mask_transport is MaskTransport.NATIVE_MASK
                 else None
             ),
+            # Only a hosted route takes a soft mask, and it does not use this preflight.
+            soft_mask=None,
             prompt_revision="V06",
             rewritten_intent=rewritten_intent if sentence is None else None,
             user_sentence=sentence,

@@ -252,8 +252,8 @@
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "The Literal of editor service backend kinds on EditorServiceSelectionSettings (sdxl_inpainting, flux2_klein_native_mask, qwen_image_2_1, gemini, external); the profile names the kind and the Literal only bounds which adapters exist, so an unknown backend is refused.",
-      "source_sha256": "fe97458ed25f8b363916f66ce973fa176eaeea9675255cdf35ae1eb23f721a3a"
+      "reason": "The Literal of editor service backend kinds on EditorServiceSelectionSettings (sdxl_inpainting, flux2_klein_native_mask, qwen_image_2_1, gemini, openai_image, external); the profile names the kind and the Literal only bounds which adapters exist, so an unknown backend is refused.",
+      "source_sha256": "5219ebabb9e4afd4e54b29fec0f4bf92a29314976bcce024a0b5945088ef72a9"
     },
     {
       "key": "image_correction/config.py::LocalEditorSettings.validate_deployment_and_limits::name-set::flux2-klein-4b-distilled-native-mask-gguf-v1,flux2",
@@ -454,6 +454,14 @@
       "owner": "",
       "reason": "False positive of the decision-id pattern: 512 here is the Gemini response_format image_size wire value in google-genai 2.23.0, one of Literal[512, 1K, 2K, 4K]; it is no decision id.",
       "source_sha256": "338afb000345da0aaf56e1eecd36a36427cd19bea063a3402ccc3777b8d7280e"
+    },
+    {
+      "key": "image_correction/generation_registry.py::OpenAIImageGeneratorSettings::name-set::flux2,gemini",
+      "class": "protocol-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "The Literal of reviewed prompt-writing template families (flux2, qwen_image, gemini) on the hosted OpenAI generator entry; the profile names the family and the Literal only bounds which templates exist, so an unknown family is refused.",
+      "source_sha256": "e137ea41ba34d6b5aceb14b1c7acea16757f090b5ac21edd2a380d11e0b73790"
     },
     {
       "key": "image_correction/images_edit_served_evidence.py::<module>::name-set::openai",

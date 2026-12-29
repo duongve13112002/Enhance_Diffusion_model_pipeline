@@ -82,8 +82,10 @@ from image_correction.planning_dispatch import (
     GENERATION_EDIT_SCOPE_KEY,
     GENERATION_JOB_METADATA_KEY,
     GENERATION_PLANNER_STOP_KEY,
+    GENERATION_SOURCE_ORIGIN_KEY,
     IN_PROCESS_JOB_SUFFIX,
     PLANNER_STOP_UNUSABLE_REPLY,
+    SOURCE_ORIGIN_GENERATED,
     STAGE_PLANNER,
     TRIGGER_PLACEMENT_REFUSED,
     TRIGGER_TARGET_UNOBSERVED,
@@ -337,6 +339,11 @@ class InProcessGenerationCorrector:
             "bundle_id": bundle_id,
             "bundle_sha256": bundle_sha256,
         }
+        if handoff.source_generated:
+            # The request digest binds it. An edit instruction always edits a supplied picture.
+            if handoff.edit_instruction:
+                raise GenerationCorrectionError("source_origin_binding_mismatch")
+            metadata[GENERATION_SOURCE_ORIGIN_KEY] = SOURCE_ORIGIN_GENERATED
         if handoff.text_plan_sha256 is not None:
             metadata[TEXT_SCOPE_PLAN_SHA256] = handoff.text_plan_sha256
         if handoff.edit_scope is not None:

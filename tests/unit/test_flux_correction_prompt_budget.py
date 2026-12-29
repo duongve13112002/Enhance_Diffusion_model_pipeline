@@ -1425,9 +1425,11 @@ def _compile_all_routes(request: Any) -> dict[str, str]:
     from image_correction.reference_prompt_compiler import (
         FLUX_DIRECT_PROMPT_ID,
         GEMINI_DIRECT_PROMPT_ID,
+        OPENAI_IMAGE_DIRECT_PROMPT_ID,
         QWEN_DIRECT_PROMPT_ID,
         ROUTE_PROMPT_IDS,
         compile_gemini_instruction,
+        compile_openai_image_instruction,
     )
 
     masked = request.model_copy(
@@ -1454,11 +1456,17 @@ def _compile_all_routes(request: Any) -> dict[str, str]:
             unmasked, projection="qwen_image_indexed_v1", reference_tag_style="qwen_angle"
         ).text,
         "GEMINI_INDEXED_V1": compile_gemini_instruction(unmasked).text,
+        "OPENAI_IMAGE_INDEXED_V1": compile_openai_image_instruction(unmasked).text,
         "EDIT_INSTRUCTION_V06": compile_edit_instruction(masked).text,
         "SDXL_CLIP_V1": compile_sdxl_clip_instruction(masked).text,
     }
     # The direct forms need a user sentence and print no plan row (test_editor_text_direct.py).
-    direct = {FLUX_DIRECT_PROMPT_ID, QWEN_DIRECT_PROMPT_ID, GEMINI_DIRECT_PROMPT_ID}
+    direct = {
+        FLUX_DIRECT_PROMPT_ID,
+        QWEN_DIRECT_PROMPT_ID,
+        GEMINI_DIRECT_PROMPT_ID,
+        OPENAI_IMAGE_DIRECT_PROMPT_ID,
+    }
     assert direct < ROUTE_PROMPT_IDS
     assert frozenset(compiled) == ROUTE_PROMPT_IDS - direct
     return compiled

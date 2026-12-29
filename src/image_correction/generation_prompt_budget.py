@@ -223,6 +223,7 @@ class GeneratorTokenizerBudget:
 
 # Protocol-bound rule id recorded in the evidence of a Gemini character gate.
 PROMPT_BUDGET_RULE_GEMINI_CHARACTERS: Final = "gemini_character_gate"
+PROMPT_BUDGET_RULE_OPENAI_IMAGE_CHARACTERS: Final = "openai_image_character_gate"
 
 
 def gemini_prompt_limit(settings: GeminiGeneratorSettings) -> int:
@@ -298,6 +299,24 @@ class GeminiCharacterBudget:
         return len(prompt)
 
 
+class OpenAIImageCharacterBudget(GeminiCharacterBudget):
+    """The same character gate for the OpenAI Images service, whose documented limit already
+    counts characters (``openai_image.max_prompt_chars``)."""
+
+    def __init__(self, max_prompt_characters: int, identity: Mapping[str, str]) -> None:
+        self._identity = dict(identity)
+        self._limit = max_prompt_characters
+        # Protocol-bound: the provider's limit is stated in characters, so one counts as one.
+        self._factor = 1
+
+    def evidence(self) -> dict[str, str | int]:
+        return {
+            "rule": PROMPT_BUDGET_RULE_OPENAI_IMAGE_CHARACTERS,
+            "unit": "code_points",
+            "limit": self.limit,
+        }
+
+
 def build_generator_budget(
     paths: ProjectPaths, generator: GeneratorSettings
 ) -> GeneratorTokenizerBudget:
@@ -363,6 +382,7 @@ __all__ = [
     "PROMPT_RESERVED_TOKEN_CODE",
     "GeminiCharacterBudget",
     "GeneratorTokenizerBudget",
+    "OpenAIImageCharacterBudget",
     "PromptBudgetError",
     "build_generator_budget",
     "gemini_prompt_limit",

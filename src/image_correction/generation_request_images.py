@@ -19,7 +19,7 @@ import io
 import math
 import unicodedata
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
@@ -101,6 +101,16 @@ class EditSourceEnvelope:
     editor_max_input_image_bytes: int | None = None
     editor_max_total_input_bytes: int | None = None
     corrected_max_image_pixels: int | None = None
+    # The route's own size rule, where a range and a grid cannot say it (one exact canvas, a
+    # least area or a ratio bound). ``None`` leaves the geometry alone to decide.
+    admits_size: Callable[[int, int], bool] | None = None
+    # Whether the route may send retrieved store references beside the user's own.
+    automatic_references: bool = True
+
+    def admits(self, width: int, height: int) -> bool:
+        return self.geometry.admits(width, height) and (
+            self.admits_size is None or self.admits_size(width, height)
+        )
 
     def __post_init__(self) -> None:
         bounds = (
@@ -132,6 +142,8 @@ class EditSourceEnvelope:
                 for short in edges
                 if short * grid >= bounds.min_side
             ]
+            if self.admits_size is not None:
+                targets = [size for size in targets if self.admits_size(*size)]
             if not targets:
                 continue
             target = min(
@@ -303,7 +315,7 @@ def prepare_edit_source(
     if long_side is None or max(width, height) == long_side:
         if width * height > max_pixels:
             raise RequestImageError(EDIT_SOURCE_TOO_LARGE)
-        if envelope is not None and not envelope.geometry.admits(width, height):
+        if envelope is not None and not envelope.admits(width, height):
             raise RequestImageError(EDIT_SOURCE_NOT_FITTABLE)
         document = {
             **base,

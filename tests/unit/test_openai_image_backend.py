@@ -13,6 +13,7 @@ import io
 import json
 import logging
 import os
+import threading
 import time
 import zlib
 from collections.abc import AsyncIterator
@@ -455,6 +456,183 @@ def test_mask_and_unknown_operation_are_unsupported(
     assert (provider.requests, spent(backend)) == ([], 0)
 
 
+# Soft masks, linked sources and counted steps
+
+
+def support(width: int = 1024, height: int = 1024, box: Any = (0, 0, 512, 1024)) -> bytes:
+    """A project mask: white where the edit may happen."""
+    image = Image.new("L", (width, height), 0)
+    image.paste(255, box)
+    encoded = io.BytesIO()
+    image.save(encoded, format="PNG")
+    return encoded.getvalue()
+
+
+MASKED = grant(PROMPT, operation="mask_edit", images=EDIT_IMAGES)
+ASK_MASK = replace(ASK_EDIT, operation="mask_edit", mask=support())
+
+
+def test_soft_mask_is_sent_transparent_where_editable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = Provider(monkeypatch, reply())
+    evidence = run(make(tmp_path, [MASKED]), ASK_MASK).evidence
+    (body,) = provider.bodies
+    assert len(body["images"]) == 2 and set(body["mask"]) == {"image_url"}
+    wire = base64.b64decode(body["mask"]["image_url"].removeprefix("data:image/png;base64,"))
+    with Image.open(io.BytesIO(wire)) as mask:
+        assert (mask.mode, mask.size) == ("RGBA", (1024, 1024))
+        alpha = mask.getchannel("A")
+        assert (alpha.getpixel((0, 0)), alpha.getpixel((1023, 0))) == (0, 255)
+    assert [image.role for image in evidence.sent_images] == ["source", "reference", "mask"]
+    assert evidence.sent_images[2].sha256 == sha(wire)
+    assert evidence.support_mask_sha256 == sha(ASK_MASK.mask or b"")
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ({"mask": None}, ImageCode.UNSUPPORTED),
+        ({"mask": support(512, 512)}, ImageCode.INPUT_INVALID),
+        ({"mask": support(box=(0, 0, 0, 0))}, ImageCode.INPUT_INVALID),
+        ({"mask": b"not a picture"}, ImageCode.INPUT_INVALID),
+        ({"mask": picture()}, ImageCode.INPUT_INVALID),
+        ({"mask": support() + b"0" * 4_194_304}, ImageCode.INPUT_INVALID),
+        ({"references": ()}, ImageCode.FORBIDDEN),
+        ({"size": (1024, 1024)}, ImageCode.UNSUPPORTED),
+    ],
+)
+def test_an_invalid_masked_edit_is_refused_before_the_debit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any], code: ImageCode
+) -> None:
+    provider = Provider(monkeypatch)
+    backend = make(tmp_path, [MASKED])
+    assert refused(backend, replace(ASK_MASK, **change)).code is code
+    assert (provider.requests, spent(backend)) == ([], 0)
+
+
+def test_mask_byte_limit_comes_from_the_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = Provider(monkeypatch)
+    backend = make(tmp_path, [MASKED], max_mask_bytes=len(ASK_MASK.mask or b"") - 1)
+    assert refused(backend, ASK_MASK).code is ImageCode.INPUT_INVALID and not provider.requests
+
+
+def linked(parent_id: str = "job-b") -> dict[str, Any]:
+    source = {"role": "source", "sha256": None, "rights": "generated"}
+    job = grant("edit it", "job-b", operation="global_edit", images=(SOURCE,))
+    return job | {"assets": [source], "parent_id": parent_id}
+
+
+ASK_LINKED = replace(ASK_GLOBAL, job_id="job-b", prompt="edit it", generated_source=True)
+
+
+def test_generated_source_must_be_the_candidate_of_its_registered_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = Provider(monkeypatch, reply(SOURCE), reply(OUTPUT))
+    backend = make(tmp_path, [GENERATE, linked("job-a")])
+    assert refused(backend, ASK_LINKED).code is ImageCode.FORBIDDEN
+    assert run(backend).data == SOURCE
+    assert refused(backend, replace(ASK_LINKED, source=REFERENCE)).code is ImageCode.FORBIDDEN
+    unproven = replace(ASK_LINKED, generated_source=False)
+    assert refused(backend, unproven).code is ImageCode.FORBIDDEN
+    assert run(backend, ASK_LINKED).evidence.parent_id == "job-a"
+    assert (len(provider.requests), spent(backend)) == (2, 2)
+
+
+def test_a_source_of_another_generator_needs_the_callers_proof(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = Provider(monkeypatch, reply())
+    backend = make(tmp_path, [linked()])
+    unproven = replace(ASK_LINKED, generated_source=False)
+    assert refused(backend, unproven).code is ImageCode.FORBIDDEN
+    assert run(backend, ASK_LINKED).evidence.sent_images[0].sha256 == sha(SOURCE)
+    assert len(provider.requests) == 1
+
+
+def test_a_later_step_edits_only_what_its_job_received(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = Provider(monkeypatch, reply(OUTPUT), reply(OUTPUT))
+    backend = make(tmp_path, [GLOBAL])
+    run(backend, ASK_GLOBAL)
+    again = replace(ASK_GLOBAL, source=OUTPUT)
+    assert refused(backend, again).code is ImageCode.FORBIDDEN
+    foreign = replace(again, source=REFERENCE, prior_debits=1)
+    assert refused(backend, foreign).code is ImageCode.FORBIDDEN
+    assert run(backend, replace(again, prior_debits=1)).evidence.debits == 2
+    assert (len(provider.requests), spent(backend)) == (2, 2)
+
+
+def test_the_sent_text_can_differ_from_the_registered_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = Provider(monkeypatch, reply())
+    backend = make(tmp_path, [GENERATE])
+    assert refused(backend, replace(ASK, prompt="longer text")).code is ImageCode.FORBIDDEN
+    result = run(backend, replace(ASK, prompt="longer text", original_prompt=PROMPT))
+    assert provider.bodies[0]["prompt"] == "longer text"
+    assert result.evidence.prompt_sha256 == sha(PROMPT)
+    assert result.evidence.wire_prompt_sha256 == sha("longer text")
+
+
+def test_a_requested_size_obeys_the_model_and_the_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wide = picture(1536, 1024)
+    provider = Provider(monkeypatch, reply(wide))
+    backend = make(tmp_path, [GENERATE], max_output_pixels=1536 * 1024)
+    for size in ((1000, 1000), (2048, 1024), (16, 16)):
+        assert refused(backend, replace(ASK, size=size)).code is ImageCode.SIZE_UNSUPPORTED
+    assert run(backend, replace(ASK, size=(1536, 1024))).evidence.width == 1536
+    assert provider.bodies[0]["size"] == "1536x1024" and spent(backend) == 1
+
+
+def test_limits_hold_across_event_loops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The generator and the editor of a process run in different loops and share one backend."""
+    backend = make(tmp_path, [GENERATE], max_in_flight=1, max_queue=1)
+    entered, leave = threading.Event(), threading.Event()
+    order: list[str] = []
+
+    async def hold(name: str) -> None:
+        await backend._slots.acquire()
+        order.append(name)
+        entered.set()
+        await asyncio.to_thread(leave.wait, 30)
+        backend._slots.release()
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(asyncio.run, hold("first"))
+        assert entered.wait(30)
+        second = pool.submit(asyncio.run, hold("second"))
+        limit = time.monotonic() + 30
+        while not backend._slots._waiting and time.monotonic() < limit:
+            time.sleep(0.01)
+        assert refused(backend).code is ImageCode.BUSY
+        assert order == ["first"]
+        leave.set()
+        first.result(30)
+        second.result(30)
+    assert order == ["first", "second"] and backend._slots.idle
+
+
+def test_one_profile_shares_one_backend(tmp_path: Path) -> None:
+    raw = vlm_profile()
+    raw["policy"]["allow_cloud"] = True
+    approved = approve(tmp_path, block(), [GENERATE])
+    raw["openai_image"] = approved.model_dump(mode="json")
+    settings, paths = RuntimeSettings.model_validate(raw), ProjectPaths(tmp_path)
+    first = OpenAIImageBackend.shared(settings, paths)
+    assert OpenAIImageBackend.shared(RuntimeSettings.model_validate(raw), paths) is first
+    raw["openai_image"]["mode"] = "disabled"
+    with pytest.raises(OpenAIImageError) as caught:
+        OpenAIImageBackend.shared(RuntimeSettings.model_validate(raw), paths)
+    assert caught.value.code is ImageCode.DISABLED
+
+
 # Profile values and their effects
 
 
@@ -723,6 +901,23 @@ def test_decoded_size_comes_from_the_header(
         monkeypatch.setattr(Image, "open", decoded)
     extra = len(data) if kind == "WEBP" else 0
     assert module._decoded_bytes(data) == 301 * 173 * pixel + extra
+
+
+def test_every_multi_scan_jpeg_counts_its_coefficients() -> None:
+    """A sequential file can have one scan per component. Pillow writes none, so one is made."""
+    plain = picture(301, 173, "JPEG")
+    start = plain.index(b"\xff\xda")
+    length = int.from_bytes(plain[start + 2 : start + 4], "big")
+    scan = b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00"
+    separate = plain[:start] + scan + plain[start + 2 + length :]
+    with Image.open(io.BytesIO(separate)) as opened:
+        assert not opened.info.get("progressive")
+    pixels = 301 * 173
+    assert module._decoded_bytes(plain) == pixels * 4
+    assert module._decoded_bytes(separate) == pixels * 10
+    # A later scan or an unreadable start counts the same way.
+    assert module._decoded_bytes(plain[:-2] + scan + plain[-2:]) == pixels * 10
+    assert module._may_have_more_scans(b"\xff\xd8junk", 3)
 
 
 def test_rotated_source_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1352,7 +1547,7 @@ def test_openai_image_closes_owned_transport(
             await task
         if stage == "queued":
             backend._slots.release()
-        assert backend._admitted == 0 and not backend._slots.locked()
+        assert backend._slots.idle
         return provider
 
     provider = asyncio.run(drive())

@@ -625,6 +625,28 @@ The client of every Gemini call (planner, editor, generator, smokes, probes, the
 
 Details and sources: [note](../docs/note/R3-gemini-vlm-provider.md).
 
+## OpenAI image service keys
+
+Paid, third-party cloud work (decisions 1158-1160, 1164), off wherever the block is absent; no committed profile enables it. [`overlays/openai-image.example.yaml`](overlays/openai-image.example.yaml) is disabled, forbids image transfer and holds an all-zero manifest pin. Behaviour, truthful limits and codes: [editors](../docs/editors.md#openai-image-service).
+
+**To select it as the generator:** `openai_image.mode` other than `disabled`, `policy.allow_cloud: true`, an entry `generation_pipeline.generators.<id>` with exactly `kind: openai_image`, `enabled: true`, `enhancer_family` (`flux2`, `qwen_image` or `gemini`) and `output_geometry` (`default_aspect_ratio`, `aspect_sizes`), and `generation_pipeline.default_generator: <id>` (or the request's `generator_id`). Every `aspect_sizes` value must fit the model limits and `max_output_pixels`; the default one equals `openai_image.size`. A request may name only a listed ratio or size.
+
+**To select it as the editor:** the same first two values, `image_transfer_policy: per_job_opt_in`, a route `editor.services.<id>` with `protocol: openai_image_api`, `backend: openai_image`, `model_id` equal to `openai_image.model_id`, `openai_image_mask_transport` (`none` or `soft_alpha_mask`), null endpoint and key fields and its own `resource_domain`, the route's `technical_verification`, `preservation` and `edit_batching` entries, and `correction.candidate_policy.ordered_service_ids: [<id>]`. The route stands alone in its chain: nothing falls back to it or from it. `production_eligible: true` needs `mode: qualified`. A linked job (generate then edit) uses both selections and one shared window.
+
+| Key | Effect |
+|---|---|
+| `mode`, `qualification_evidence` | `disabled`, `qualification` (attended, evaluation-only) or `qualified`, which needs the pinned (`path`, `sha256`) live record of the same endpoint, model and SDK. The route then offers only the operations and overlap in that record. |
+| `model_id`, `admitted_models` | The one model used, and per model its reported ids, operations, complexity levels and documented limits. |
+| `endpoint`, `credential_ref` | The API origin and the block that holds the one OpenAI key. |
+| `image_transfer_policy` | `forbidden` (every committed file) or `per_job_opt_in`. |
+| `size`, `edit_canvas`, `max_output_pixels`, `quality`, `complexity`, `output_format`, `background`, `output_compression`, `moderation` | The wire request. |
+| `max_reference_images`, `input_formats`, `max_prompt_chars`, `max_input_image_bytes`, `max_input_pixels`, `max_mask_bytes`, `max_request_bytes`, `max_candidate_bytes`, `max_response_bytes` | Operator limits, checked before the debit or while the reply is read. |
+| `host_memory_budget_bytes` | Host memory for decoded input pictures. A request that does not fit is refused before the debit. |
+| `credential_fragment_min_chars` | A reply holding this many consecutive characters of the key is never kept. A smaller number also refuses more clean replies, which stay paid. |
+| `deadline_seconds`, `connect_timeout_seconds`, `request_timeout_seconds`, `max_retries`, `retry_delay_seconds`, `max_retry_after_seconds` | Time and retries. Each retry is a debit. The smoke refuses anything but `max_retries: 0`. |
+| `max_in_flight`, `max_queue` | Shared by the generator and the editor of a process. |
+| `window.*`, `ledger.*`, `artifact_dir` | The authorizing decision, call caps, pinned job manifest and durable ledger. An opened window refuses another manifest. |
+
 ## Text verification keys (R3-FEATURES-E2, decisions 346-348)
 
 The optional `text_verification` block enables generation text checks when the configured quorum can supply OCR receipts. Base runtime profiles omit the block and retain their existing serialized profile and digest. Apply [the OCR overlay](overlays/text-verification.example.yaml) to an untracked copy of a profile. Declare every field in the block and in each reader (decision 315). [R3 text check](../docs/note/R3-text-check.md)

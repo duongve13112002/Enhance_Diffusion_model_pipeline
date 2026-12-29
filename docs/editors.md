@@ -124,6 +124,34 @@ Managed editor construction now performs fail-closed resource admission before a
 
 **Warm SDXL editor (R3 POLICY, decision 320).** `editor.local[*].warm_pool` (required key; committed `null`) with `resources.lifecycle.unload: warm` (B3) lets the SDXL inpainting child stay loaded for `resources.lifecycle.idle_timeout_seconds` after a fully validated batch when the measured residency report fits the RAM, VRAM and CPU budgets. FLUX.2, Qwen-Image and in-process backends refuse a pool. On a shared GPU the pool needs `shared_gpu_residency: allow` under `host_lease`; the editor then releases to a waiting peer. A failure, a missing report or any error kills the child at once. See [warm pool](gpu-execution.md#warm-pool-r3-policy-decision-320-r-257).
 
+## OpenAI image service
+
+The hosted OpenAI Images API (`gpt-image-2.6-flare` or `gpt-image-2.6-sunburst`) is a generator and an editor of the normal job entry points, selected by profile values only. Keys, selection recipe and refusals: [configs/README.md](../configs/README.md#openai-image-service-keys). It is not the `openai_images_edit` protocol below, which addresses a server that an operator runs. Everything here is tested offline with doubles; a live result is `not_run` until the lead's smoke record exists.
+
+| Property | What the capability reports |
+|---|---|
+| Mask | `openai_image_mask_transport: soft_alpha_mask` sends the support mask as an RGBA PNG (transparent = editable). The provider treats it as part of the prompt and may change any pixel. It is never a native or hard mask, and pixel-exact preservation is refused. `none` is an explicit whole-image edit (`reference_edit` or `global_edit`). |
+| Seed, strength | None is sent. A generation request with a seed is refused (`seed_unsupported`); candidates are recorded as `seeded: false` with `seed_kind: slot_index`. An edit request with a seed, a strength or a ready-made transport prompt is `unsupported` before any debit, so this route needs `placement_editor_seed: null`. |
+| References | At most `max_reference_images`, each named in the job manifest and sent as uploaded: one above the pixel limits is refused, never resized. Automatically retrieved stored references are left out of a direct edit (cap `reference_send_dropped`) and refused by the adapter (`openai_image_automatic_reference_unsupported`). Text-to-image sends none. |
+| Canvas | Source size only. With `edit_canvas: configured` a source of another size than `size` is refused, never resized. An uploaded source is checked against these limits before planning, and only `request_images.edit_source_long_side` may resize it. A masked edit needs a PNG source. |
+| Concurrency | One request at a time until a pinned live record shows overlap; then at most `max_in_flight`. Generator and editor of one process share these limits. |
+| Cancellation, idempotency | None. A send whose outcome is unknown is never repeated. |
+| Production use | Only with `mode: qualified` and the pinned `qualification_evidence`; otherwise the route is evaluation-only. |
+
+**What must agree before an image leaves the host:** `policy.allow_cloud`, `image_transfer_policy: per_job_opt_in`, the job's own cloud consent and reviewed destination grant (asked again immediately before the debit and the send), and a manifest entry that names the operation, the exact user prompt and every image digest. A `rights: generated` source has no digest in advance: it must be the candidate that the in-process generation leg handed over as made by its own generator (`generation_source_origin: generator_output`, bound by the request digest), or the recorded candidate of the registered parent job. An uploaded picture or a reference used as the canvas always needs a grant that names its exact digest. The manifest binds the user's prompt; the compiled instruction that is sent is recorded by digest in the ledger.
+
+**Spend.** One debit per send, written before it, in the one window of `openai_image.window`. An image that is refused after the reply is still paid. No failure selects another model or route.
+
+**Codes.** A failure is `openai_image_<code>`. Three need an operator action:
+
+| Code | Meaning |
+|---|---|
+| `credential_in_image` | The returned picture holds at least `credential_fragment_min_chars` consecutive characters of the key. It is never kept; the call stays paid. Rotate the key unless the match was chance. |
+| `memory_budget_exceeded` | The decoded input pictures would not fit in `host_memory_budget_bytes`. Refused before the debit. A JPEG with several scans, progressive or not, also counts its 16-bit coefficients. |
+| `quota_exhausted` | The account has no credit or reached its spend limit. Never retried, unlike `rate_limited`. |
+
+The two-step smoke requires `max_retries: 0`, so that one approved step is one paid call.
+
 ## External OpenAI Images Edit
 
 The external Images Edit adapter is a separate protocol option for compatible vLLM-Omni, SGLang Diffusion or another explicitly qualified service. It uses the pinned OpenAI Python SDK request shape, in-memory multipart source/reference/mask fields and exactly one base64 candidate. It sends a backend extension field only when the route's `extension_fields` allowlist names it and the capability evidence lists it in `extension_fields_tested` (currently only `seed`, sent as a form field); every other extension is rejected before transport. It does not follow output URLs, use environment proxies, retry ambiguous edits or assume that a remote service shares local model paths.

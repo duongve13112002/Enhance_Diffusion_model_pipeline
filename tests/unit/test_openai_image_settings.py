@@ -49,6 +49,10 @@ def block(**changes: Any) -> dict[str, Any]:
     """The example in qualification mode. ``a__b`` names the nested key ``a.b``."""
     raw = copy.deepcopy(EXAMPLE)
     raw.update(mode="qualification", image_transfer_policy="per_job_opt_in")
+    if "max_input_image_bytes" in changes:
+        # A mask is an input picture too, so its limit follows a smaller one.
+        limit = min(raw["max_mask_bytes"], changes["max_input_image_bytes"])
+        changes.setdefault("max_mask_bytes", limit)
     for name, value in changes.items():
         change(raw, name.replace("__", "."), value)
     return raw
@@ -194,6 +198,12 @@ def test_openai_image_setting_missing_is_refused(key: str) -> None:
 
 INVALID: dict[str, list[Any]] = {
     "mode": ["qualified", True],
+    "qualification_evidence": [
+        {"path": "runs/record.json", "sha256": "a" * 64},
+        {"path": "../record.json", "sha256": "a" * 64},
+        {"path": "runs/record.json", "sha256": "A"},
+        "runs/record.json",
+    ],
     "model_id": ["gpt-image-2.6", "gpt-image-2.5-flare", ""],
     "admitted_models": [[], [*EXAMPLE["admitted_models"], EXAMPLE["admitted_models"][0]]],
     "admitted_models.0.model_id": ["two words", ""],
@@ -226,6 +236,7 @@ INVALID: dict[str, list[Any]] = {
     "max_prompt_chars": [0, 32001],
     "max_input_image_bytes": [0, 15728640],
     "max_input_pixels": [0, "1"],
+    "max_mask_bytes": [0, 4194305, "1"],
     "max_request_bytes": [0, 4194304],
     "max_candidate_bytes": [0, 12582912],
     "max_response_bytes": [0, 8388608],
@@ -370,6 +381,22 @@ def test_grants_are_bound_to_destination_profile_and_pin(tmp_path: Path) -> None
     settings = approve(paths.root, block(), jobs, profiles=["1" * 64])
     with pytest.raises(ValueError, match="does not cover this profile"):
         settings.resolve_grants(paths)
+
+
+def generated(**asset: Any) -> dict[str, Any]:
+    item = {"role": "source", "sha256": None, "rights": "generated"} | asset
+    return grant("two", "job-b", operation="global_edit", images=IMAGES[:1]) | {"assets": [item]}
+
+
+def test_a_generated_source_is_named_by_right_and_never_by_digest(tmp_path: Path) -> None:
+    paths = ProjectPaths(tmp_path)
+    settings = approve(paths.root, block(), [grant("one"), generated() | {"parent_id": "job-a"}])
+    (asset,) = settings.resolve_grants(paths)["edit", sha("two")].assets
+    assert (asset.sha256, asset.rights) == (None, "generated")
+    for wrong in ({"sha256": sha("x")}, {"rights": "synthetic"}, {"role": "reference"}):
+        settings = approve(paths.root, block(), [generated(**wrong)])
+        with pytest.raises(ValueError):
+            settings.resolve_grants(paths)
 
 
 def test_one_window_can_approve_both_models(tmp_path: Path) -> None:

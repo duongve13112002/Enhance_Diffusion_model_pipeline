@@ -588,8 +588,26 @@ class GeminiGeneratorSettings(GenerationModel):
         return self
 
 
+class OpenAIImageGeneratorSettings(GenerationModel):
+    """The optional hosted OpenAI generator. Its service is the profile's ``openai_image`` block.
+
+    The block owns the model, the paid window, the limits and the credential, and an editor route
+    of the same profile shares them. No reference is sent, because the endpoint documents none for
+    text-to-image, and a request seed is refused, because the endpoint takes none.
+    """
+
+    kind: Literal["openai_image"]
+    enabled: StrictBool
+    # Which reviewed prompt-writing template serves this generator.
+    enhancer_family: Literal["flux2", "qwen_image", "gemini"]
+    # The sizes a request may ask for. The default one is ``openai_image.size``.
+    output_geometry: GeneratorOutputGeometrySettings
+
+
+# The generators that run at a provider: no local GPU slot, no request seed, cloud consent.
+HostedGeneratorSettings = GeminiGeneratorSettings | OpenAIImageGeneratorSettings
 AnyGeneratorSettings = Annotated[
-    GeneratorSettings | GeminiGeneratorSettings, Field(discriminator="kind")
+    GeneratorSettings | HostedGeneratorSettings, Field(discriminator="kind")
 ]
 
 
@@ -613,8 +631,8 @@ class GenerationPipelineSettings(GenerationModel):
     @field_validator("generators")
     @classmethod
     def generator_ids(
-        cls, value: dict[str, GeneratorSettings | GeminiGeneratorSettings]
-    ) -> dict[str, GeneratorSettings | GeminiGeneratorSettings]:
+        cls, value: dict[str, GeneratorSettings | HostedGeneratorSettings]
+    ) -> dict[str, GeneratorSettings | HostedGeneratorSettings]:
         if not all(_valid_generator_id(key) for key in value):
             raise ValueError("generation_pipeline.generators holds an invalid generator id")
         return value
@@ -640,7 +658,7 @@ class GenerationPipelineSettings(GenerationModel):
 
     def select_generator(
         self, generator_id: object = None
-    ) -> tuple[str, GeneratorSettings | GeminiGeneratorSettings]:
+    ) -> tuple[str, GeneratorSettings | HostedGeneratorSettings]:
         """Return the requested (or default) generator; unknown or disabled is refused.
 
         There is no fallback chain: a refusal is final and never picks another generator.
@@ -693,7 +711,7 @@ class GenerationPipelineSettings(GenerationModel):
 
 
 def check_deadline_feasible(
-    generator: GeneratorSettings | GeminiGeneratorSettings,
+    generator: GeneratorSettings | HostedGeneratorSettings,
     n: int,
     calls: int,
     generation_seconds: int,

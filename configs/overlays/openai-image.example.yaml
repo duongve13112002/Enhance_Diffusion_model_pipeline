@@ -1,14 +1,17 @@
 # Hosted OpenAI Images fragment. Layer it over configs/dev.yaml and openai-vlm.example.yaml, whose
 # openai_vlm block holds the one OpenAI key. It is disabled and authorizes no paid image.
 openai_image:
+  # qualification: attended, evaluation-only use. qualified: needs the pinned live record below.
   mode: disabled
+  qualification_evidence: null
   # Both reviewed models tie on published output prices. Alternative: gpt-image-2.6-sunburst
   model_id: gpt-image-2.6-flare
   # Limits documented for the Images endpoints on 2026-12-28.
   admitted_models:
     - model_id: gpt-image-2.6-flare
       reported_model_ids: [gpt-image-2.6-flare]
-      operations: [generation, reference_edit, global_edit]
+      # A mask_edit sends a soft mask: the model treats it as part of the prompt.
+      operations: [generation, reference_edit, global_edit, mask_edit]
       complexity_levels: [low, medium, high]
       limits: &image_2_6_limits
         edge_multiple: 16
@@ -21,7 +24,7 @@ openai_image:
         max_data_url_characters: 20971520
     - model_id: gpt-image-2.6-sunburst
       reported_model_ids: [gpt-image-2.6-sunburst]
-      operations: [generation, reference_edit, global_edit]
+      operations: [generation, reference_edit, global_edit, mask_edit]
       complexity_levels: [low, medium, high]
       limits: *image_2_6_limits
   endpoint: https://api.openai.com/v1
@@ -42,6 +45,8 @@ openai_image:
   max_prompt_chars: 32000
   max_input_image_bytes: 4194304
   max_input_pixels: 1048576
+  # The guide asks for a mask below 4 MB.
+  max_mask_bytes: 3145728
   max_request_bytes: 12582912
   max_candidate_bytes: 8388608
   max_response_bytes: 12582912

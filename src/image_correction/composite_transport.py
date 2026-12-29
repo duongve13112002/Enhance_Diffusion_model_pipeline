@@ -360,6 +360,7 @@ def plan_sent_edit(
     for field, role in (
         ("native_mask", ImageRole.NATIVE_MASK),
         ("region_guide", ImageRole.REGION_GUIDE),
+        ("soft_mask", ImageRole.SOFT_MASK),
     ):
         binding = getattr(request, field)
         if binding is None or sent_mask_png == reviewed_mask_png:

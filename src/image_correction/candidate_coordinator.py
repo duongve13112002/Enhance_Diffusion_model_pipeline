@@ -371,8 +371,8 @@ class CandidateRoute:
     # Decision 300: a capacity-one Images Edit binding serves only editor-placed ADD jobs.
     # ``candidate_routes_from_runtime`` always sets it from the configuration.
     editor_placed_only: bool = False
-    # Decision 384: the qualified capability sends the mask only as a soft visual hint
-    # (``MaskTransport.VISUAL_HINT``). Neither ``mask_free`` nor ``soft_mask`` means a hard
+    # Decision 384: the qualified capability sends the mask only as guidance
+    # (``SOFT_MASK_TRANSPORTS``). Neither ``mask_free`` nor ``soft_mask`` means a hard
     # mask route (``NATIVE_MASK``), the fail-closed default.
     soft_mask: bool = False
     # Whether the endpoint is operated by a third party.
@@ -4386,6 +4386,14 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
     service = correction.service
     cloud = correction.cloud_budget
     gemini_editor = resolved.settings.editor.gemini
+    openai_image = (
+        resolved.settings.openai_image
+        if any(
+            resolved.settings.editor.services[service_id].protocol == "openai_image_api"
+            for service_id in correction.candidate_policy.route_chain
+        )
+        else None
+    )
     from image_correction.count_source import relative_count_method
     from image_correction.count_source_counter import source_concept_basis
 
@@ -4417,8 +4425,13 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         max_editor_logical_calls=cloud.max_editor_logical_calls,
         # Counted attempts of the paid editor transport: 1 + the Gemini editor's
         # ``transport_retries``; routes without a counted retry mechanism only require >= 1.
+        # An OpenAI image route is alone in its chain and counts its own retries.
         max_safe_transport_attempts=(
-            1 + gemini_editor.transport_retries if gemini_editor is not None else 1
+            1 + openai_image.max_retries
+            if openai_image is not None
+            else 1 + gemini_editor.transport_retries
+            if gemini_editor is not None
+            else 1
         ),
         # Safety-bound: an ambiguous paid call is never re-sent (it could pay twice).
         retry_ambiguous_outcomes=False,
@@ -4502,12 +4515,17 @@ def candidate_routes_from_runtime(
             "project_editor_v1",
             "gemini_interactions",
             "openai_images_edit",
+            "openai_image_api",
         }:
             raise ValueError("editor route lacks a destination-specific reviewed adapter")
         if selected.protocol == "gemini_interactions" and (
             selected.production_eligible or not selected.evaluation_only
         ):
             raise ValueError("Gemini candidate route is evaluation-only")
+        if selected.protocol == "openai_image_api":
+            block = resolved.settings.openai_image
+            if block is None or not (block.mode == "qualified" or selected.evaluation_only):
+                raise ValueError("an unqualified OpenAI image route is evaluation-only")
         if selected.protocol == "openai_images_edit":
             images = resolved.settings.editor.openai_images_for_route(service_id)
             if images is None:

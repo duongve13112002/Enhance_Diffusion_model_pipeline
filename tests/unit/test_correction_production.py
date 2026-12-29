@@ -303,8 +303,8 @@ def test_backend_registry_covers_exactly_the_configurable_local_backends() -> No
     from image_correction.config import EditorServiceSelectionSettings
 
     configurable = set(get_args(EditorServiceSelectionSettings.model_fields["backend"].annotation))
-    # "gemini" is served by its own protocol and never reaches the local registry.
-    assert set(EDITOR_BACKEND_ADAPTERS) == configurable - {"gemini"}
+    # The two hosted backends have their own protocols and never reach the local registry.
+    assert set(EDITOR_BACKEND_ADAPTERS) == configurable - {"gemini", "openai_image"}
     assert EDITOR_BACKEND_ADAPTERS["sdxl_inpainting"].expected_backend_id == "sdxl_inpaint"
     assert EDITOR_BACKEND_ADAPTERS["external"].external is True
     with pytest.raises(TypeError):

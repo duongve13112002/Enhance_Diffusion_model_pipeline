@@ -49,6 +49,7 @@ from urllib.parse import urlsplit
 
 # Python 3.10-safe and stdlib-only, so the host's python3 can import it before the venv exists;
 # ``image_correction.json_depth`` uses 3.12 syntax and must not be imported here.
+from .profile_overlay import merge_overlay as merge_overlay  # re-exported to its callers
 from .vast_host import (
     MAX_JSON_DEPTH,
     VastHostError,
@@ -1112,16 +1113,6 @@ def _loads(text: str) -> dict[str, Any]:
     if not isinstance(loaded, dict):
         raise FlowProfileError("a profile must be a mapping")
     return loaded
-
-
-def merge_overlay(base: dict[str, Any], overlay: Mapping[str, Any]) -> None:
-    """Deep-merge ``overlay`` into ``base``; mappings merge, every other value is replaced."""
-
-    for key, value in overlay.items():
-        if isinstance(value, dict) and isinstance(base.get(key), dict):
-            merge_overlay(base[key], value)
-        else:
-            base[key] = copy.deepcopy(value)
 
 
 def lookup(document: Mapping[str, Any], dotted: str) -> Any:

@@ -17,9 +17,11 @@ from typing import Annotated, Final, Literal, Self
 from pydantic import Field, StrictFloat, StrictInt, StrictStr, model_validator
 
 from .job_manifest import MAX_MANIFEST_BYTES, ManifestRules, parse_job_manifest
+from .json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 from .openai_transport_safety import validate_openai_model_identifier
-from .openai_vlm_settings import Digest, Ledger, Positive, _path, _Profile
+from .openai_vlm_settings import SDK_VERSION, Digest, Ledger, Positive, _path, _Profile
 from .paths import ProjectPaths
+from .safe_artifact_io import ProjectArtifactSizeError, read_bounded_project_file
 
 # Safety-bound: the only origin that may receive a prompt, an image or the OpenAI key.
 OFFICIAL_API_BASE: Final = "https://api.openai.com/v1"
@@ -33,7 +35,7 @@ Seconds = Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)]
 Count = Annotated[StrictInt, Field(ge=0)]
 Identifier = Annotated[StrictStr, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
 # Protocol-bound wire vocabulary of the two Images endpoints.
-Operation = Literal["generation", "reference_edit", "global_edit"]
+Operation = Literal["generation", "reference_edit", "global_edit", "mask_edit"]
 Complexity = Literal["low", "medium", "high"]
 MediaType = Literal["image/png", "image/jpeg", "image/webp"]
 OutputFormat = Literal["png", "jpeg", "webp"]
@@ -121,11 +123,22 @@ class ImageWindow(_Profile):
 
 
 class AssetGrant(_Profile):
-    """Consent for one exact image at one position of one job."""
+    """Consent for one exact image at one position of one job.
+
+    A linked edit has no digest to name yet: its source is the picture that this project's own
+    generation leg makes for the same prompt. ``rights: generated`` consents to exactly that.
+    """
 
     role: Literal["source", "reference"]
-    sha256: Digest
-    rights: Literal["synthetic", "user_approved"]
+    sha256: Digest | None
+    rights: Literal["synthetic", "user_approved", "generated"]
+
+    @model_validator(mode="after")
+    def bound(self) -> Self:
+        generated = self.rights == "generated"
+        if generated != (self.sha256 is None) or (generated and self.role != "source"):
+            raise ValueError("an OpenAI image needs its digest, unless it is a generated source")
+        return self
 
 
 class ImageGrant(_Profile):
@@ -146,8 +159,10 @@ class ImageGrant(_Profile):
             expected = not roles
         else:
             references = len(roles) - 1
+            # A mask edit may carry references. Its mask is derived later and has no asset row.
             expected = roles == ["source"] + ["reference"] * references and (
-                references > 0 if self.operation == "reference_edit" else references == 0
+                self.operation == "mask_edit"
+                or (references > 0) == (self.operation == "reference_edit")
             )
         if not expected:
             raise ValueError("the OpenAI image job names the wrong images for its operation")
@@ -163,8 +178,36 @@ class ImageGrantTable(_Profile):
     grants: tuple[ImageGrant, ...] = Field(min_length=1)
 
 
+class QualificationEvidence(_Profile):
+    """Pin of the reviewed live record. Without one no route may serve automatic review."""
+
+    path: StrictStr
+    sha256: Digest
+
+    @model_validator(mode="after")
+    def check(self) -> Self:
+        _contained(self.path, {"configs", "runs"})
+        return self
+
+
+class LiveQualification(_Profile):
+    """What a reviewer saw work against the real endpoint, and with which identity."""
+
+    kind: Literal["openai-image-live-qualification-v1"]
+    endpoint: StrictStr
+    model_id: StrictStr
+    sdk_version: StrictStr
+    operations: tuple[Operation, ...] = Field(min_length=1)
+    observed_concurrent_requests: Positive
+    # The live reports this record summarizes.
+    report_sha256s: tuple[Digest, ...] = Field(min_length=1)
+
+
 class OpenAIImageSettings(_Profile):
-    mode: Literal["disabled", "qualification"]
+    # ``qualification``: attended, evaluation-only use. ``qualified``: the pinned live record
+    # covers this model, so a route may also serve automatic review.
+    mode: Literal["disabled", "qualification", "qualified"]
+    qualification_evidence: QualificationEvidence | None
     model_id: StrictStr
     admitted_models: tuple[AdmittedModel, ...] = Field(min_length=1)
     endpoint: StrictStr
@@ -185,6 +228,8 @@ class OpenAIImageSettings(_Profile):
     max_prompt_chars: Positive
     max_input_image_bytes: Positive
     max_input_pixels: Positive
+    # The encoded PNG mask of a ``mask_edit``.
+    max_mask_bytes: Positive
     max_request_bytes: Positive
     max_candidate_bytes: Positive
     max_response_bytes: Positive
@@ -240,6 +285,8 @@ class OpenAIImageSettings(_Profile):
         if self.credential_ref not in CREDENTIAL_ROLES:
             raise ValueError("credential_ref must name a profile block that holds an OpenAI key")
         _contained(self.artifact_dir, {"runs", ".tmp"})
+        if (self.mode == "qualified") != (self.qualification_evidence is not None):
+            raise ValueError("mode qualified and qualification_evidence need each other")
         names = [row.model_id for row in self.admitted_models]
         if len(set(names)) != len(names) or self.model_id not in names:
             raise ValueError("model_id must name exactly one admitted OpenAI image model")
@@ -265,6 +312,8 @@ class OpenAIImageSettings(_Profile):
         largest = max(data_url_characters(m, self.max_input_image_bytes) for m in MEDIA_TYPES)
         if largest > min(limits.max_data_url_characters, self.max_request_bytes):
             raise ValueError("max_input_image_bytes does not fit the encoded request limits")
+        if self.max_mask_bytes > self.max_input_image_bytes:
+            raise ValueError("max_mask_bytes exceeds max_input_image_bytes")
         if 4 * ((self.max_candidate_bytes + 2) // 3) > self.max_response_bytes:
             raise ValueError("max_response_bytes cannot hold an encoded candidate")
         if not (
@@ -288,6 +337,16 @@ class OpenAIImageSettings(_Profile):
         if width * height > self.max_output_pixels:
             raise ValueError("the output size exceeds max_output_pixels")
 
+    def admits_source(self, width: int, height: int) -> bool:
+        """Whether an edit source of this size can be sent. It is never resized to fit."""
+        if self.edit_canvas == "configured" and (width, height) != self.dimensions:
+            return False
+        try:
+            self.check_output(width, height)
+        except ValueError:
+            return False
+        return width * height <= self.max_input_pixels
+
     @property
     def profile_sha256(self) -> str:
         """What a reviewer approves: every value except the pin of the approval itself."""
@@ -296,6 +355,39 @@ class OpenAIImageSettings(_Profile):
         )
         encoded = json.dumps(reviewed, sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(encoded).hexdigest()
+
+    def read_qualification(self, paths: ProjectPaths) -> LiveQualification | None:
+        """The pinned live record, or ``None`` when the profile names none.
+
+        A record of another endpoint, model or SDK, or of an operation the model row does not
+        admit, is a ``ValueError``.
+        """
+        pin = self.qualification_evidence
+        if pin is None:
+            return None
+        path = paths.resolve(
+            pin.path, approved_directories={"configs", "runs"}, require_exists=True
+        )
+        try:
+            # A longer file is refused, never cut: a pinned prefix must not vouch for the rest.
+            data = read_bounded_project_file(
+                path, max_bytes=MAX_MANIFEST_BYTES, project_root=paths.root
+            )
+        except ProjectArtifactSizeError:
+            raise ValueError("OpenAI image qualification record is too large") from None
+        except (OSError, ValueError):
+            raise ValueError("OpenAI image qualification record unavailable") from None
+        if hashlib.sha256(data).hexdigest() != pin.sha256:
+            raise ValueError("OpenAI image qualification record differs from its pin")
+        record = validate_json_bounded(LiveQualification, data, max_depth=MAX_STORED_JSON_DEPTH)
+        if (
+            record.endpoint != self.endpoint
+            or record.model_id != self.model_id
+            or record.sdk_version != SDK_VERSION
+            or not set(record.operations) <= set(self.model.operations)
+        ):
+            raise ValueError("OpenAI image qualification record is for another setup")
+        return record
 
     def resolve_grants(self, paths: ProjectPaths) -> Mapping[tuple[str, str], ImageGrant]:
         """Read the pinned manifest and return its jobs by mode and original prompt digest."""
@@ -383,9 +475,11 @@ __all__ = [
     "ImageGrant",
     "ImageGrantTable",
     "ImageWindow",
+    "LiveQualification",
     "ModelLimits",
     "OpenAIImageSettings",
     "Operation",
+    "QualificationEvidence",
     "data_url_characters",
     "parse_size",
 ]

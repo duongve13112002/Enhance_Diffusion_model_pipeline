@@ -52,6 +52,7 @@ from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.edit_rewrite_execution import prepare_edit_rewrite_support
 from image_correction.edit_rounds import run_edit_rounds
 from image_correction.editor_contracts import (
+    SOFT_MASK_TRANSPORTS,
     EditorCapabilities,
     EditorResult,
     EditorResultStatus,
@@ -219,6 +220,27 @@ class GeminiCorrectionRouteExecutor:
         technical_profile: TechnicalVerificationProfile,
         sam_client_factory: Callable[[], Sam3ExternalClient],
     ) -> None:
+        self._require_route(resolved, service_id, capabilities)
+        self._resolved = resolved
+        self._service_id = service_id
+        self._capabilities = capabilities
+        self._registry = registry
+        self._runtime_loader = runtime_loader
+        self._technical_profile = technical_profile
+        # The Gemini route has no configured source envelope; its route and its
+        # sent-source check share this one geometry (WP12-A2 hardening P3-e).
+        self._source_geometry: SourceGeometryBounds | None = None
+        self._sam_client_factory = sam_client_factory
+        self._transport_slots = _TransportGate(self._bind_service())
+        self._lock = threading.Lock()
+        self._calls: dict[str, _OwnedGeminiCall] = {}
+
+    # The methods down to ``_edit_once`` are what a hosted service differs in. The OpenAI image
+    # route overrides them and shares every authorization, deadline and lifecycle check below.
+
+    def _require_route(
+        self, resolved: ResolvedRuntimeSettings, service_id: str, capabilities: EditorCapabilities
+    ) -> None:
         selected = resolved.settings.editor.services[service_id]
         if (
             selected.protocol != "gemini_interactions"
@@ -232,26 +254,74 @@ class GeminiCorrectionRouteExecutor:
             or capabilities.mask_transport not in {MaskTransport.NONE, MaskTransport.VISUAL_HINT}
         ):
             raise GeminiCorrectionRouteError("Gemini route identity or cloud policy differs")
-        self._resolved = resolved
-        self._service_id = service_id
-        self._capabilities = capabilities
-        self._registry = registry
-        self._runtime_loader = runtime_loader
-        self._technical_profile = technical_profile
-        # The Gemini route has no configured source envelope; its route and its
-        # sent-source check share this one geometry (WP12-A2 hardening P3-e).
-        self._source_geometry: SourceGeometryBounds | None = None
-        self._sam_client_factory = sam_client_factory
-        self._ledger = gemini_call_ledger_from_runtime(resolved)
-        gemini_settings = resolved.settings.editor.gemini
+
+    def _bind_service(self) -> int:
+        """Take the service's settings and return how many calls may be in flight."""
+
+        self._ledger = gemini_call_ledger_from_runtime(self._resolved)
+        gemini_settings = self._resolved.settings.editor.gemini
         if gemini_settings is None:
             raise GeminiCorrectionRouteError("Gemini editor settings are missing")
         self._gemini_settings = gemini_settings
-        self._transport_slots = _TransportGate(
-            min(gemini_settings.max_concurrent_requests, capabilities.max_concurrent_requests)
+        return min(
+            gemini_settings.max_concurrent_requests, self._capabilities.max_concurrent_requests
         )
-        self._lock = threading.Lock()
-        self._calls: dict[str, _OwnedGeminiCall] = {}
+
+    def _attempts_agree(self, context: CandidateExecutionContext) -> bool:
+        return context.max_safe_transport_attempts == 1 + self._gemini_settings.transport_retries
+
+    def _request_timeout_seconds(self) -> float:
+        return self._gemini_settings.request_timeout_seconds
+
+    def _check_sent_mask(self, request: EditRequest) -> None:
+        if request.selected_mask_transport is MaskTransport.VISUAL_HINT:
+            if request.region_guide is None:
+                raise GeminiCorrectionRouteError("Gemini reviewed guide is missing")
+        elif request.region_guide is not None or request.native_mask is not None:
+            raise GeminiCorrectionRouteError("Gemini instruction-only route gained a mask")
+
+    def _soft_support(self, request: EditRequest) -> bytes | None:
+        """The support picture this route's transport sends, or ``None`` when it lacks one."""
+
+        return None if request.region_guide is None else request.region_guide.image.data
+
+    def _compiler(self) -> Callable[..., CompiledEditorInstruction]:
+        # R3-A1: Gemini's interleaved captions and final text.
+        return compile_gemini_instruction
+
+    def _logical_edit_id(self, context: CandidateExecutionContext) -> str:
+        return gemini_logical_edit_id(context.job_id, context.service_id, context.ordinal)
+
+    def _cancelled_result(self, request: EditRequest) -> EditorResult:
+        return _cancelled_result(request)
+
+    async def _edit_once(
+        self,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+        *,
+        job_id: str,
+        timeout_seconds: float,
+        deadline: float,
+        prepare: Callable[[], None],
+        validate: Callable[[], None],
+    ) -> EditorResult:
+        """One logical edit. ``validate`` runs last before the bytes leave."""
+
+        adapter = GeminiEditorAdapter(
+            gemini_adapter_settings_from_runtime(self._resolved).model_copy(
+                update={"timeout_seconds": timeout_seconds}
+            ),
+            SecretLoader(self._resolved.project_paths),
+            self._ledger,
+        )
+        return await adapter.edit(
+            request,
+            instruction,
+            pre_dispatch_validate=validate,
+            pre_dispatch_prepare=prepare,
+            deadline=deadline,
+        )
 
     def supports(self, job_id: str) -> bool:
         authorization = self._registry.for_job_route(job_id, self._service_id)
@@ -330,7 +400,7 @@ class GeminiCorrectionRouteExecutor:
             or authorization.authorization_id != context.authorization_id
             or authorization.capability_id != context.capability_id
             or context.capability_id != self._capabilities.capability_id
-            or context.max_safe_transport_attempts != 1 + self._gemini_settings.transport_retries
+            or not self._attempts_agree(context)
             or context.retry_ambiguous_outcomes
             or context.gpu_ids != execution.gpu_ids
             or context.max_gpu_workers != execution.max_gpu_workers
@@ -392,7 +462,7 @@ class GeminiCorrectionRouteExecutor:
 
             def edit(request: EditRequest, instruction: CompiledEditorInstruction) -> EditorResult:
                 if owned.cancelled.is_set() or context.cancel_requested():
-                    return _cancelled_result(request)
+                    return self._cancelled_result(request)
                 if time.monotonic() >= context.deadline_monotonic:
                     raise TimeoutError("Gemini candidate deadline expired before transport")
                 # Decision 35: a downscaling route sends a derived source; the durable
@@ -410,20 +480,13 @@ class GeminiCorrectionRouteExecutor:
                     raise GeminiCorrectionRouteError("Gemini source changed")
                 if request.capabilities != self._capabilities:
                     raise GeminiCorrectionRouteError("Gemini assembled capability changed")
-                if request.selected_mask_transport is MaskTransport.VISUAL_HINT:
-                    if request.region_guide is None:
-                        raise GeminiCorrectionRouteError("Gemini reviewed guide is missing")
-                elif request.region_guide is not None or request.native_mask is not None:
-                    raise GeminiCorrectionRouteError("Gemini instruction-only route gained a mask")
+                self._check_sent_mask(request)
                 bounded = min(
-                    self._gemini_settings.request_timeout_seconds,
+                    self._request_timeout_seconds(),
                     context.deadline_monotonic - time.monotonic(),
                 )
                 if bounded <= 0:
                     raise TimeoutError("Gemini candidate deadline expired before transport")
-                settings = gemini_adapter_settings_from_runtime(self._resolved).model_copy(
-                    update={"timeout_seconds": float(bounded)}
-                )
 
                 admission: DestinationDispatchAdmission | None = None
 
@@ -479,28 +542,25 @@ class GeminiCorrectionRouteExecutor:
                         raise GeminiCorrectionRouteError("Gemini candidate deadline expired")
 
                 async def run_call() -> EditorResult:
-                    adapter = GeminiEditorAdapter(
-                        settings,
-                        SecretLoader(self._resolved.project_paths),
-                        self._ledger,
-                    )
                     loop = asyncio.get_running_loop()
                     task = asyncio.create_task(
-                        adapter.edit(
+                        self._edit_once(
                             request,
                             instruction,
-                            pre_dispatch_validate=validate_dispatch,
-                            pre_dispatch_prepare=prepare_dispatch,
+                            job_id=context.job_id,
+                            timeout_seconds=float(bounded),
                             deadline=min(
                                 context.deadline_monotonic, context.support_deadline_monotonic
                             ),
+                            prepare=prepare_dispatch,
+                            validate=validate_dispatch,
                         )
                     )
                     owned.register(loop, task)
                     try:
                         return await task
                     except asyncio.CancelledError:
-                        return _cancelled_result(request)
+                        return self._cancelled_result(request)
                     finally:
                         owned.clear()
 
@@ -509,11 +569,11 @@ class GeminiCorrectionRouteExecutor:
                     cancelled=lambda: owned.cancelled.is_set() or context.cancel_requested(),
                 ):
                     if owned.cancelled.is_set() or context.cancel_requested():
-                        return _cancelled_result(request)
+                        return self._cancelled_result(request)
                     raise TimeoutError("Gemini transport capacity deadline expired")
                 try:
                     if owned.cancelled.is_set() or context.cancel_requested():
-                        return _cancelled_result(request)
+                        return self._cancelled_result(request)
                     self._revalidate(authorization, source_sha256=source_sha256)
                     return asyncio.run(run_call())
                 finally:
@@ -532,9 +592,8 @@ class GeminiCorrectionRouteExecutor:
                             self._service_id
                         ].verify_with_diagnostic_support,
                         source_geometry=self._source_geometry,
-                        # R3-A1: Gemini's interleaved captions and final text.
                         compiler=functools.partial(
-                            compile_gemini_instruction,
+                            self._compiler(),
                             glossary=require_optional_compiled_glossary(
                                 getattr(self._resolved, "glossary", None)
                             ),
@@ -639,17 +698,13 @@ class GeminiCorrectionRouteExecutor:
             if work.edit_request is not None:
                 if work.diagnostic_support_mask_png is None:
                     raise GeminiCorrectionRouteError("Gemini support diagnostics are missing")
-                if self._capabilities.mask_transport is MaskTransport.VISUAL_HINT and (
-                    work.edit_request.region_guide is None
-                    or work.edit_request.region_guide.image.data != work.diagnostic_support_mask_png
+                if (
+                    self._capabilities.mask_transport in SOFT_MASK_TRANSPORTS
+                    and self._soft_support(work.edit_request) != work.diagnostic_support_mask_png
                 ):
                     raise GeminiCorrectionRouteError("Gemini soft guide differs from support")
                 request = work.edit_request.model_copy(
-                    update={
-                        "request_id": gemini_logical_edit_id(
-                            context.job_id, context.service_id, context.ordinal
-                        )
-                    }
+                    update={"request_id": self._logical_edit_id(context)}
                 )
                 work = work.model_copy(update={"edit_request": request})
             first = finalize_auto_reference_result(
