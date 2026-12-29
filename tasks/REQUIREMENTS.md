@@ -134,12 +134,12 @@ Built 2026-10-09 by an independent requirements audit; header refreshed 2026-12-
 | ID | Requirement | Source | Status | Owner |
 |---|---|---|---|---|
 | R-150 | `tasks/IMPLEMENTATION_PLAN.md` holds the detailed current plan. | s3 | met 2026-10-09: R3 table rebuilt from this register ([IMPLEMENTATION_PLAN](IMPLEMENTATION_PLAN.md)); update it with every decision | PM |
-| R-151 | The Codex lead PM keeps decisions, proposals and agent findings distinct and maintains the current task, deadlines and handoff. Only the user approves a proposal as a requirement. | s13, 1024 | [Status](STATUS.md), S36 | PM |
+| R-151 | The Codex lead PM keeps decisions, proposals and agent findings distinct and maintains the current task, deadlines and handoff. Only the user approves a proposal as a requirement. | s13, 1024, 1182 | [Status](STATUS.md), S36 | PM |
 | R-152 | R3 code is pushed once at the R3 batch merge, then CI once. | 166, 175b | superseded (277) | PM |
 | R-153 | Every brief ends with the agent brief footer. | 183 | met | - |
 | R-154 | Lean live files and size budgets. | 165 | met | - |
 | R-155 | At most four busy workers per project. At most four test commands (two during GPU jobs), subject to stricter local limits. Notify both external Codex PMs of shared GPU use when reachable (S07). | 197, 818, 1021 | [Orchestration](../.agents/ORCHESTRATION.md), [standing rules](USER_STANDING_RULES.md) and [footer](AGENT_BRIEF_FOOTER.md) | PM |
-| R-156 | Support CLI and cross-agent work. Currently use native Codex for all roles, model and effort by task, Astra 6.3 for escalation and a fresh independent Codex reviewer. | 1022, 1026 supersede earlier routing | [PM policy](PM_POLICY.md), assignment evidence in task reports | PM |
+| R-156 | Support CLI and cross-agent work. Currently use native Codex for all roles, model and effort by task, Astra 6.3 for escalation and a fresh independent Codex reviewer. | 1022, 1026, 1177, 1181–1182 | [PM policy](PM_POLICY.md), assignment evidence in task reports | PM |
 
 ## Decision 202 (2026-10-09, user answers to the gap audit)
 

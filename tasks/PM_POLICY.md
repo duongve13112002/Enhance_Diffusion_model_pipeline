@@ -1,10 +1,10 @@
 # PM dispatch policy
 
-Updated 2026-12-25. [Decisions 1043 and 1051](DECISIONS_INDEX.md) govern worker selection until the user changes it. [Previous policy](archive/PM_POLICY-before-1022.md) is historical.
+Updated 2026-12-29. Decisions 1177, 1180–1182 govern this Codex PM. [Previous policy](archive/PM_POLICY-before-1022.md) is historical.
 
-## Current selection (decision 1043)
+## Current selection
 
-Since 2026-12-21 the PM is Claude and workers are Claude Code interactive CLI consoles ([launcher](../docs/note/R3-interactive-cli-workers.md)). Codex is secondary. Map the table below by capability: Luna rows to Haiku 5.5, Terra to Sonnet 5.6 medium, Sol to Sonnet 5.6 high, high-risk Sol work and review to Opus 5.6 high (decision 1051: launch with `--model claude-sonnet-5-6` or `claude-opus-5-6`), Astra escalation to Fable 5.2 with the same approval. Tiers, attempt limits, review and evidence rules are unchanged. The Codex text below applies when the user selects Codex again.
+Use only in-app Codex agents. Select model and effort for each task by scope, cost and risk. No single model is mandatory. Use an independent reviewer. The previous CLI and alternating assignments are inactive.
 
 The project supports [CLI workers](../tools/agent-workflow/README.md#codex-workers) and [coordination across agent families](archive/ORCHESTRATION-before-1022.md).
 

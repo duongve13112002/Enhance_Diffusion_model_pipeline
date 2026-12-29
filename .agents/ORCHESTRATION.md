@@ -1,10 +1,10 @@
 # Agent orchestration and reuse
 
-Updated 2026-12-19 (decisions 1021–1022, 1026). [CLI and cross-agent procedures](../tasks/archive/ORCHESTRATION-before-1022.md) remain available. [PM_POLICY](../tasks/PM_POLICY.md) governs current routing and review.
+Updated 2026-12-29 (decisions 1177, 1181–1182). [CLI and cross-agent procedures](../tasks/archive/ORCHESTRATION-before-1022.md) remain available. [PM_POLICY](../tasks/PM_POLICY.md) governs current routing and review.
 
 ## 0. Scope
 
-Since decision 1153 (2026-12-28, replaces the order of 1099) the PM hands development tasks to Codex and Claude Code in turn, and each one's work is reviewed by the other (Opus for high-risk work; decisions 1104, 1107, 1109 and 1110 stay); only Codex and Claude Code run (no Antigravity), always as interactive CLI consoles, and every backend follows the same rules. Fill free slots only with work that is really needed. At most four busy workers per project (818), subject to available host slots and resources. Idle agents do not count. Prefer warm agents for related work within S15. Each task has a fresh independent reviewer. Only the same task's delta review returns to that reviewer.
+Use native Codex agents only. Pick model and effort for each assignment per PM_POLICY. Fill free slots only with work that is really needed. At most four busy workers per project (818), subject to available host slots and resources. Idle agents do not count. Prefer warm agents for related work within S15. Each task has a fresh independent reviewer. Only the same task's delta review returns to that reviewer.
 
 ## 1. Working mode
 
@@ -195,4 +195,4 @@ Report changed rules, model availability, mode and any unresolved issue. The mod
 - Follow [PM_POLICY](../tasks/PM_POLICY.md) and [PM_WORKFLOW_RULES](../tasks/PM_WORKFLOW_RULES.md). Workers use the approved brief, skills, footer, scope and test limiter. Include an approach note or a reason for its absence. Treat advice as input for verification.
 - Workers never commit or push. The PM owns Git, the clean prepush marker (503), CI and repository visibility. After a restart check visibility, supervisor and process ownership. Verify PID and creation time before cleanup.
 - **Files outside `.tmp` (501):** delete only after asking the user, or after a written analysis that the file is garbage (owner, purpose, no reference, not evidence); never `models/`, `.venv*/`, `.secrets/`, `runs/` evidence, ledgers or app data.
-- Shared GPU notices follow S07. Verify the two Claude PM sessions by title and project using the local handoff. Notify reachable peers before use and on release. Never stop another project's job.
+- Verify the active Codex PMs by project (Prompt Enhancer and Image Curation). Notify both before and after GPU use or heavy checks. Do not contact the caption session (1166). Never stop another project’s job.
