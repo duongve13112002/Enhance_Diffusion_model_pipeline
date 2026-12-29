@@ -170,7 +170,7 @@ from image_correction.user_supplied_references import (
 )
 from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal, bound_backend
 from image_correction.vlm_prompts import RenderedVlmPrompt, VlmPromptRenderer
-from image_correction.vlm_provider_ids import PROVIDER_LOCAL, PROVIDER_OPENAI
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_LOCAL, PROVIDER_OPENAI
 
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
@@ -1640,10 +1640,11 @@ class QwenAuditService:
                 if error.code not in _PLACEMENT_REPLY_FAILURES:
                     raise
                 if (
-                    not error.raw_responses and self._provider_id == PROVIDER_OPENAI
+                    not error.raw_responses
+                    and self._provider_id in (PROVIDER_CLAUDE, PROVIDER_OPENAI)
                 ) or not self._attribute_calls(STAGE_PLACEMENT, prompt, error.raw_responses):
                     # A refused reply whose pictures are not proven cannot complete a receipt
-                    # that records them, and a paid OpenAI call without a stored reply would go
+                    # that records them, and a paid Claude or OpenAI call without a reply would go
                     # unrecorded. Preserve the actual reply refusal code.
                     raise
                 responses.extend(error.raw_responses)

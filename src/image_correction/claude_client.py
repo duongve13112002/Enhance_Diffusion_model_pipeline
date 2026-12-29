@@ -724,6 +724,29 @@ class ClaudeStageCompletion[T]:
     receipt: Mapping[str, object]
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class ClaudePlacementRequest(ClaudeStageRequest):
+    # The named stage may replace the request's call ID before it reserves the slot.
+    proof_owner: object = field(default_factory=object, repr=False, compare=False)
+
+
+class ClaudeRejectedPlacementError(PlannerProviderError):
+    """A rejected placement whose native attempt supplies transport proof."""
+
+    def __init__(
+        self,
+        request: ClaudePlacementRequest,
+        reservation: ClaudeReservation,
+        response_sha256: str,
+        image_manifests: object,
+    ) -> None:
+        super().__init__(PlannerAttemptOutcome.RESPONSE_FAILURE, response_sha256=response_sha256)
+        self.proof_owner = request.proof_owner
+        self.call_id = reservation.call_id
+        self.request_sha256 = reservation.request_sha256
+        self.image_manifests: object = deep_freeze(image_manifests)
+
+
 def transfer_entries(manifests: Sequence[Mapping[str, object]]) -> list[dict[str, Any]]:
     """The receipt image manifests as job-record entries (the fields of the local route)."""
 
@@ -1593,9 +1616,11 @@ class ClaudeStageClient:
                     message, credential, self.settings.thinking_evidence.max_bytes_per_call
                 )
             classified: PlannerSchemaClassification | None
+            credential_in_payload = False
             try:
                 payload = parse_single_json_object(content, self.settings.max_response_bytes)
-                if credential in _canonical(payload).decode("utf-8"):
+                credential_in_payload = credential in _canonical(payload).decode("utf-8")
+                if credential_in_payload:
                     raise ValueError("Claude response contains credential material")
                 value = validator(payload)
                 if request.contextual_planner or request.planner_anchor_roles:
@@ -1612,9 +1637,11 @@ class ClaudeStageClient:
                     else None
                 )
             except (TypeError, ValueError, QwenClientError):
-                raise PlannerProviderError(
-                    PlannerAttemptOutcome.RESPONSE_FAILURE, response_sha256=digest
-                ) from None
+                if not isinstance(request, ClaudePlacementRequest):
+                    raise PlannerProviderError(
+                        PlannerAttemptOutcome.RESPONSE_FAILURE, response_sha256=digest
+                    ) from None
+                classified = None
             else:
                 return ClaudeStageCompletion(value, content, digest, receipt)
             safe_content = not _contains_escaped_credential(content, credential)
@@ -1642,6 +1669,20 @@ class ClaudeStageClient:
                 reply_diagnostic["schema_failure_category"] = classified.category
             if saved is not None:
                 reply_diagnostic["schema_failure_capture"] = saved
+            if (
+                isinstance(request, ClaudePlacementRequest)
+                and request.role == "audit"
+                and escalation is None
+                and reservation is not None
+                and receipt["response_identity_verified"] is True
+                and not credential_in_payload
+                and safe_content
+            ):
+                # This failure can reach the caller only after the finally block settles
+                # and writes evidence for this reservation, and closes the client.
+                raise ClaudeRejectedPlacementError(
+                    request, reservation, digest, receipt["images"]
+                ) from None
             response_identity = None
             if (
                 request.role == "planner"
