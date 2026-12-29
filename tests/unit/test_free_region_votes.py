@@ -78,7 +78,12 @@ pytestmark = [
     pytest.mark.usefixtures("explicit_count_models"),
 ]
 
-PROVIDERS = (*SHARED_RIG_PROVIDERS, "openai")
+
+def _providers() -> tuple[str, ...]:
+    """The shared cloud rigs plus the OpenAI rig."""
+    return (*SHARED_RIG_PROVIDERS, "openai")
+
+
 OCCLUSION_CAP = 0.2
 X01_BOX = (600, 520, 900, 700)
 # Stored geometry of the live job X01: the two readings of the empty area overlap only 0.36.
@@ -329,7 +334,7 @@ def _audited(
     )
 
 
-@pytest.fixture(params=PROVIDERS)
+@pytest.fixture(params=_providers())
 def cloud_replay(
     request: pytest.FixtureRequest, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> CloudReplay:
@@ -339,7 +344,7 @@ def cloud_replay(
 
 # ``None``: the job has no user reference. ``False``: optional samples, which are never compared.
 @pytest.mark.parametrize("required", [None, True, False])
-@pytest.mark.parametrize("provider", ["local", *PROVIDERS])
+@pytest.mark.parametrize("provider", ["local", *_providers()])
 def test_live_x01_shapes_pass_audit_and_replay_with_and_without_a_user_reference(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch, provider: str, required: bool | None
 ) -> None:
@@ -374,7 +379,7 @@ def test_live_x01_shapes_pass_audit_and_replay_with_and_without_a_user_reference
         ("placement_physical", PlacementCode.KEEP_EVIDENCE_MISSING),
     ],
 )
-@pytest.mark.parametrize("provider", ["local", *PROVIDERS])
+@pytest.mark.parametrize("provider", ["local", *_providers()])
 def test_a_compared_user_reference_does_not_replace_a_vote_or_the_containment(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -387,7 +392,7 @@ def test_a_compared_user_reference_does_not_replace_a_vote_or_the_containment(
     assert code.value in case.execution.review_reason_codes
 
 
-@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize("provider", _providers())
 @pytest.mark.parametrize("undeclared", [False, True])
 def test_replay_without_a_user_reference_refuses_a_receipt_that_shows_one(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch, provider: str, undeclared: bool
@@ -425,7 +430,7 @@ def test_replay_without_a_user_reference_refuses_a_receipt_that_shows_one(
     assert refused.value.reason_code == ap.REASON_PROPOSAL_INVALID
 
 
-@pytest.mark.parametrize("provider", ["local", *PROVIDERS])
+@pytest.mark.parametrize("provider", ["local", *_providers()])
 @pytest.mark.parametrize("change", ["dropped", "foreign"])
 def test_replay_refuses_a_receipt_that_does_not_show_the_declared_user_reference(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch, provider: str, change: str
@@ -488,7 +493,7 @@ def _cat_audited(
 
 
 @pytest.mark.parametrize("samples", [0, 1])
-@pytest.mark.parametrize("provider", ["local", *PROVIDERS])
+@pytest.mark.parametrize("provider", ["local", *_providers()])
 def test_a_placement_without_a_named_anchor_replays_with_its_own_pictures(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch, provider: str, samples: int
 ) -> None:
@@ -501,7 +506,7 @@ def test_a_placement_without_a_named_anchor_replays_with_its_own_pictures(
     ("provider", "change"),
     [
         (provider, change)
-        for provider in ("local", *PROVIDERS)
+        for provider in ("local", *_providers())
         for change in (
             "request_forgets",
             "dropped",

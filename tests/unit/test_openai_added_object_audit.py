@@ -251,17 +251,19 @@ def _without_anchor(text: str) -> str:
     return json.dumps(reply)
 
 
-REFUSED_REPLIES: dict[str, Callable[[str], str]] = {
-    "no_anchor": _without_anchor,
-    "extra_key": lambda text: json.dumps(json.loads(text) | {"note": "x"}),
-    "not_json": lambda text: text[:-1],
-    "not_an_object": lambda text: f"[{text}]",
-}
+def _refused_replies() -> dict[str, Callable[[str], str]]:
+    """Ways a placement reply can be malformed, by case name."""
+    return {
+        "no_anchor": _without_anchor,
+        "extra_key": lambda text: json.dumps(json.loads(text) | {"note": "x"}),
+        "not_json": lambda text: text[:-1],
+        "not_an_object": lambda text: f"[{text}]",
+    }
 
 
 @pytest.mark.parametrize(
     ("samples", "defect"),
-    [*((0, name) for name in REFUSED_REPLIES), (1, "no_anchor"), (1, "not_json")],
+    [*((0, name) for name in _refused_replies()), (1, "no_anchor"), (1, "not_json")],
 )
 @pytest.mark.parametrize("provider", ["local", "claude", "gemini", "openai"])
 def test_a_refused_placement_reply_leaves_the_object_in_review_on_every_provider(
@@ -269,7 +271,7 @@ def test_a_refused_placement_reply_leaves_the_object_in_review_on_every_provider
 ) -> None:
     invoked, replies, limits = added_object_case(project_tmp, samples=samples, x01="none")
     limits = replace(limits, max_schema_repairs=0)
-    replies = [*replies[:2], REFUSED_REPLIES[defect](replies[2])]
+    replies = [*replies[:2], _refused_replies()[defect](replies[2])]
     calls: Callable[[], int]
     if provider == "local":
         transport = ScriptedTransport(replies)
