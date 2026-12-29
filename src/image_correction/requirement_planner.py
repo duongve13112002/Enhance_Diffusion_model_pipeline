@@ -175,15 +175,17 @@ PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
 PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V54"
 PLANNER_REQUIRED_PROMPT_REVISION = PLANNER_PROMPT_REVISION
 # The standalone v15 edit prompt includes per-segment coverage and bound preservation.
-PLANNER_V15_EDIT_PROMPT_REVISION: Final = "REQUIREMENT_LEDGER_V58"
-PLANNER_V16_EDIT_PROMPT_REVISION: Final = "REQUIREMENT_LEDGER_V59"
-PLANNER_V15_ANCHOR_ROLE_REVISION: Final = "REQUIREMENT_LEDGER_V60"
-PLANNER_V16_ANCHOR_ROLE_REVISION: Final = "REQUIREMENT_LEDGER_V61"
-PLANNER_V15_ANCHOR_ROLE_RETAG_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V60"
-PLANNER_V16_ANCHOR_ROLE_RETAG_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V61"
+# V62 to V65 (keepfix) replace V58 to V61, retag repairs included: the edit planner is told that a
+# keep clause is one predicate row naming every entity inside it (``negative_scope_fold``).
+PLANNER_V15_EDIT_PROMPT_REVISION: Final = "REQUIREMENT_LEDGER_V62"
+PLANNER_V16_EDIT_PROMPT_REVISION: Final = "REQUIREMENT_LEDGER_V63"
+PLANNER_V15_ANCHOR_ROLE_REVISION: Final = "REQUIREMENT_LEDGER_V64"
+PLANNER_V16_ANCHOR_ROLE_REVISION: Final = "REQUIREMENT_LEDGER_V65"
+PLANNER_V15_ANCHOR_ROLE_RETAG_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V64"
+PLANNER_V16_ANCHOR_ROLE_RETAG_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V65"
 # Wire v16 generation (V47 before n7fix6) and the wire v16 retag repair (V48 before n7fix6).
 PLANNER_V16_GENERATION_REVISION: Final = "REQUIREMENT_LEDGER_V51"
-PLANNER_V16_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V59"
+PLANNER_V16_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V63"
 # V23 = V22 plus the language-fields paragraph and wire-v10; only a profile with
 # ``requirement_planner.language_fields.mode: required`` renders it. V24 (part 6) adds the
 # language-neutral rule that a reference image named by number or position is not a count, and
@@ -3203,7 +3205,8 @@ _PLANNER_V15_EDIT_COVERAGE_TEXT = (
 )
 _PLANNER_EDIT_PRESERVATION_TEXT = (
     " Preserve a named subject or its property with an unflagged negative row whose"
-    " negative_target is predicate and whose depends_on identifies the visible participant."
+    " negative_target is predicate. One clause is one such row, however many things it names:"
+    " its depends_on lists the entity row of every one of them, never one row per thing."
     " The requirement is to retain the bound subject or property from SOURCE. Its presence"
     " is required, so never use that participant's index as its negative_target. An entity"
     " exclusion uses the excluded entity's index. A predicate exclusion binds its visible"
@@ -3231,7 +3234,7 @@ _PLANNER_OPERATION_REPAIR_TEXT = (
     " Preserve all declared operation roles and their bindings, including the edit kind."
 )
 # Artifact-bound instructions for the first repair of an eligible operation.
-PLANNER_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V58"
+PLANNER_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V62"
 # The common envelope renderer retains its original bytes and evidence identity.
 _SHARED_V15_RETAG_REPAIR_REVISION: Final = "REQUIREMENT_LEDGER_RETAG_REPAIR_V56"
 OPERATION_RETAG_REPAIR_TEXT: Final = (

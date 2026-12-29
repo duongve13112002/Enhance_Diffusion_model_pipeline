@@ -260,7 +260,7 @@ def test_a_v16_inventory_prompt_keeps_its_text_and_revision(scoped: bool) -> Non
             "v15",
             "edit",
             False,
-            "0dae9cf03d4d11bdb8d83336d35a7eab39529417818be3866cdcd86f627420ac",
+            "97bbbaad272b6c05a70920bdaf60976f77780dc8371afb798ff5a8aa05a31028",
         ),
         (
             "v15",
@@ -278,7 +278,7 @@ def test_a_v16_inventory_prompt_keeps_its_text_and_revision(scoped: bool) -> Non
             "v16",
             "edit",
             False,
-            "a7b93a5f4045577f326a716b220837f71ce1ca355e0afad9040be9912280ad9e",
+            "c708589b7f499638bf584bf53111943d428c09e2527aa941d31286c6db060421",
         ),
         (
             "v16",

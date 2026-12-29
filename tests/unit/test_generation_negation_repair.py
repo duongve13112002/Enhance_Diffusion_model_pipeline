@@ -354,8 +354,8 @@ class _RecordingProvider(ScriptedProvider):
     [
         ("fields-off", "f83a8f6997479f84"),
         ("legacy", "78b094c7e42b6488"),
-        ("edit", "c5b5c427ebc9d204"),
-        ("edit-fields", "e1220c28c8f3b49a"),
+        ("edit", "ba83ee3a2328c656"),
+        ("edit-fields", "21c388939863f372"),
         ("extra-inventory", None),
     ],
 )

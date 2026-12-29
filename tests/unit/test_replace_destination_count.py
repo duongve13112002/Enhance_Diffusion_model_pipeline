@@ -366,8 +366,8 @@ def test_edit_planner_prompt_states_how_a_destination_quantity_is_declared() -> 
 
     sentence = "A quantity on an object_add replacement destination is a count row"
     assert sentence in render(True).system_text
-    assert render(True).prompt_revision == "REQUIREMENT_LEDGER_V59"
-    assert render(True, retag=True).prompt_revision == "REQUIREMENT_LEDGER_RETAG_REPAIR_V59"
+    assert render(True).prompt_revision == "REQUIREMENT_LEDGER_V63"
+    assert render(True, retag=True).prompt_revision == "REQUIREMENT_LEDGER_RETAG_REPAIR_V63"
     assert sentence not in render(False).system_text
     assert render(False).prompt_revision == "REQUIREMENT_LEDGER_V51"
 

@@ -1129,7 +1129,20 @@ def has_count_requirement(ledger: RequirementLedger) -> bool:
 
 
 def _predicate_ids(ledger: RequirementLedger, enabled: bool) -> tuple[str, ...]:
-    """Use the exact clause only if it carries its own checked negation evidence."""
+    """The rows asked with the constraint answers instead of forbidden item absent or present.
+
+    Edit ledger: every ``predicate`` negative, by type alone. It keeps or forbids something about
+    participants that must stay visible, and an edit ledger can carry no negation inventory.
+    Generation ledger: ``enabled`` is the profile's ``predicate_negatives``, and a row counts only
+    if it carries its own checked negation evidence.
+    """
+    if ledger.edit_job is not None:
+        # A NEGATIVE row is never folded into another one, so each of these is a judged row.
+        return tuple(
+            item.id
+            for item in ledger.requirements
+            if item.kind is RequirementKind.NEGATIVE and item.negative_target == "predicate"
+        )
     record = ledger.language_fields
     if not enabled or record is None:
         return ()
@@ -1170,6 +1183,11 @@ def _ledger_rows(
 
     def label(item: LedgerRequirement) -> str:
         if item.id in predicate_ids:
+            if ledger.edit_job is not None:
+                # The wording of the edit verifier, so both judge the same question.
+                return negative_requirement_label(
+                    item.text, item.negative_target, item.depends_on, texts, compare_source=True
+                )
             return _requirement_label(item.text, item.depends_on, texts)
         if item.kind is RequirementKind.NEGATIVE and (
             item.negative_target is not None
@@ -2656,6 +2674,10 @@ def attested_violation_rows(
     counts = {item.id for item in ledger.requirements if item.kind is RequirementKind.COUNT}
     skipped = counts | set(verdict.count_linked_ids)
     provenance = report.provenance
+    if ledger.edit_job is not None and provenance.prompt_revision not in GEN_PREDICATE_REVISIONS:
+        # A stored report that asked a bound constraint as a forbidden item has the opposite
+        # polarity: it attests nothing about that row, and the audit's own reading stands.
+        skipped |= set(_predicate_ids(ledger, False))
     route: Literal["direct", "primary_arm", "escalated"] = (
         "escalated"
         if provenance.escalation is not None

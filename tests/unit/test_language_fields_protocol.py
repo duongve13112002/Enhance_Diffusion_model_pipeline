@@ -312,7 +312,7 @@ def test_inventory_reply_shape_cannot_cross_revisions() -> None:
     assert rendered.prompt_revision == "merged_vlm_v31"
     assert template_identity(rendered.prompt_revision) == (
         rendered.prompt_revision,
-        "80a726e7c99a69d7a2580b7e8ced7ef3dcab1e42c990df525ab95f6b12e011f7",
+        "50bef41f10ce39d0249c303cd367672ba162b7dcbd7d45f2485d4540918f2179",
     )
     assert template_identity("merged_vlm_v30") == (
         "merged_vlm_v30",

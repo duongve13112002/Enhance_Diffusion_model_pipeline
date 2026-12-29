@@ -144,9 +144,9 @@ def test_the_structure_text_is_the_v15_wire_only(edit: bool) -> None:
 
 
 def test_the_v16_edit_prompt_keeps_its_revision_and_the_retag_repair_has_its_own() -> None:
-    assert _render("v16", edit=True).prompt_revision == "REQUIREMENT_LEDGER_V59"
+    assert _render("v16", edit=True).prompt_revision == "REQUIREMENT_LEDGER_V63"
     assert _render("v16", edit=False).prompt_revision == "REQUIREMENT_LEDGER_V51"
-    assert PLANNER_V16_RETAG_REPAIR_REVISION == "REQUIREMENT_LEDGER_RETAG_REPAIR_V59"
+    assert PLANNER_V16_RETAG_REPAIR_REVISION == "REQUIREMENT_LEDGER_RETAG_REPAIR_V63"
     assert "disagree on whether the edit is a removal or a swap" in OPERATION_RETAG_REPAIR_TEXT
 
 

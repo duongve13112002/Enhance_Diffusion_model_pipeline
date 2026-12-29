@@ -143,7 +143,8 @@ def test_unknown_reason_code_is_unclassified_never_model() -> None:
     assert classify_ledger_failure_cause("a_code_nobody_planned_for") == "unclassified"
     assert classify_ledger_failure_cause("") == "unclassified"
     # Every non-Claude family has two unclassified catch-all rows, even if its only
-    # currently admitted stage is concept selection.
+    # currently admitted stage is concept selection. The two planner rows name a scope refusal
+    # and the repair it skipped: neither shows that the reply broke a rule it was told.
     assert sorted(k for k, v in LEDGER_CAUSE_TABLE.items() if v == "unclassified") == [
         "gemini_other_qwen_failure",
         "gemini_response_failure",
@@ -151,6 +152,8 @@ def test_unknown_reason_code_is_unclassified_never_model() -> None:
         "local_response_failure",
         "openai_other_qwen_failure",
         "openai_response_failure",
+        "planner_binding_negative_scope",
+        "planner_repair_skipped_undeclared_negative",
     ]
 
 

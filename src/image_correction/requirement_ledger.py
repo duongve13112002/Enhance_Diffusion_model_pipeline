@@ -8,7 +8,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from enum import StrEnum
 from typing import Annotated, Any, Final, Literal, NamedTuple, Self, get_args
 
@@ -3395,6 +3395,26 @@ class NegativeScopeBaseline:
         return NEGATIVE_REPAIR_SKIPPED
 
 
+@dataclass(frozen=True, slots=True)
+class CompletedDeclarations:
+    """Every declaration of a reply, with the keep clauses at ``clauses`` in completed form."""
+
+    clauses: frozenset[Span]
+    sha256: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CompletedScopeBaseline(NegativeScopeBaseline):
+    """The scope of a first reply that one correction completes.
+
+    The correction is a split or incomplete keep clause made whole, or (edits) the refused counts
+    of a negative cleared. The repair is asked for that alone, so its whole declaration set must
+    equal ``completed`` (``repair_changes_selectors``).
+    """
+
+    completed: CompletedDeclarations
+
+
 ABSENT_NEGATIVE_SCOPE = NegativeScopeBaseline(frozenset(), state="absent")
 UNSAFE_NEGATIVE_SCOPE = NegativeScopeBaseline(frozenset(), state="unsafe")
 UNSAFE_SELECTOR_SCOPE = replace(UNSAFE_NEGATIVE_SCOPE, selectors=UNREADABLE_SELECTORS)
@@ -4185,6 +4205,19 @@ def repair_changes_selectors(
         # Decision 988: no selector was read from the refused reply, so there is nothing to
         # change; the repaired selectors were validated as a fresh reply's when its ledger formed.
         return False
+    if (
+        isinstance(baseline, CompletedScopeBaseline)
+        and _completed_declarations(
+            original,
+            repaired,
+            baseline.completed.clauses,
+            edit_instruction=(
+                bool(repaired.source_selectors) if edit_instruction is None else edit_instruction
+            ),
+        )
+        != baseline.completed
+    ):
+        return True
     first = ABSENT_SELECTORS if baseline is None else baseline.selectors
     missing = (
         frozenset((scope[0], scope[1]) for _, scope in baseline.missing)
@@ -4371,6 +4404,25 @@ def negative_scope_baseline(
         bound, issues, _, trace = _resolve_planner_reply(
             original, payload, edit_instruction=effective_edit
         )
+    completed = _with_completed_predicate_scopes(payload, issues, trace)
+    if completed is not None:
+        # The first reply names the clause but not every participant, or splits it into one row per
+        # participant. The scope to reproduce is the one row the binding rule admits.
+        payload, kept, clauses = completed
+        baseline = negative_scope_baseline(
+            original,
+            payload,
+            reply_indices=tuple(
+                index if reply_indices is None else reply_indices[index] for index in kept
+            ),
+            edit_instruction=edit_instruction,
+        )
+        frozen = _completed_declarations(
+            original, payload, clauses, edit_instruction=effective_edit
+        )
+        # A reply that stays refused once its clauses are complete has more to fix than a repair
+        # held to that completion may change: no targeted repair, as for any unreadable scope.
+        return None if baseline is None or frozen is None else _held_to(baseline, frozen)
     contextual_edit = (
         payload.contract_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION and effective_edit
     )
@@ -4473,7 +4525,7 @@ def negative_scope_baseline(
     )
     if selectors.state == "unreadable":
         return None
-    return NegativeScopeBaseline(
+    held = NegativeScopeBaseline(
         frozenset(declared),
         tuple(missing),
         selectors=selectors,
@@ -4483,6 +4535,24 @@ def negative_scope_baseline(
         nonvisual_selector_spans=nonvisual_selector_spans,
         before_non_visual_spans=effective_trace.non_visual_spans,
     )
+    if counted and effective_edit and reply_indices is None:
+        # An edit refused for these counts alone: clearing them is all its repair may do. A reply
+        # with more to fix, or one read only in part (``reply_indices``), keeps the general hold.
+        frozen = _completed_declarations(
+            original, payload, frozenset(), edit_instruction=effective_edit
+        )
+        if frozen is not None:
+            return _held_to(held, frozen)
+    return held
+
+
+def _held_to(
+    scope: NegativeScopeBaseline, completed: CompletedDeclarations
+) -> CompletedScopeBaseline:
+    values: dict[str, Any] = {
+        field.name: getattr(scope, field.name) for field in fields(NegativeScopeBaseline)
+    }
+    return CompletedScopeBaseline(**values, completed=completed)
 
 
 def raw_negative_scope_baseline(
@@ -5067,6 +5137,145 @@ def _without_negative_counts(
     return payload.model_copy(update={"requirements": rows})
 
 
+# Protocol-bound: the two refusals of a predicate row that does not hold its whole clause.
+_PREDICATE_SCOPE_ISSUES: Final = frozenset({"binding_negative_scope", "binding_duplicate_conflict"})
+
+
+def _with_completed_predicate_scopes(
+    payload: RequirementPlannerPayload, issues: Iterable[PlannerIssue], trace: PlannerReplyTrace
+) -> tuple[RequirementPlannerPayload, tuple[int, ...], frozenset[Span]] | None:
+    """The reply with one complete row per refused predicate clause, the kept row positions and
+    the completed clauses.
+
+    The binding rule admits one unflagged predicate row per clause, naming every entity inside its
+    span. A refused clause keeps its first row and gains the participants the rule demands; its
+    other rows fold into that one. Structure only (kind, target, flag, spans). ``None`` when no
+    row changes or when a clause mixes in a row this rule does not cover (flagged, text or without
+    declared participants), so nothing but a participant list is ever completed.
+    """
+
+    rows = payload.requirements
+    spans = trace.item_spans
+    refused = {
+        spans[issue.item]
+        for issue in issues
+        if issue.item is not None and issue.code in _PREDICATE_SCOPE_ISSUES
+    }
+    clauses: dict[Span, list[int]] = {}
+    for index, row in enumerate(rows):
+        span = spans[index]
+        if span is not None and span in refused and row.kind is RequirementKind.NEGATIVE:
+            clauses.setdefault(span, []).append(index)
+    folded: dict[int, int] = {}
+    participants: dict[int, tuple[int, ...]] = {}
+    for (start, end), indices in clauses.items():
+        if any(
+            rows[index].negative_target != "predicate"
+            or rows[index].requested_edit
+            or rows[index].change_kind is ChangeKind.TEXT
+            or rows[index].depends_on is None
+            for index in indices
+        ):
+            return None
+        named = {pointer for index in indices for pointer in rows[index].depends_on or ()}
+        named |= {
+            index
+            for index, row in enumerate(rows)
+            if row.kind is RequirementKind.ENTITY
+            and (span := spans[index]) is not None
+            and start <= span[0]
+            and span[1] <= end
+        }
+        if any(not 0 <= pointer < len(rows) for pointer in named):
+            return None
+        # Two entity rows on one span are one participant.
+        unique = {spans[pointer] or pointer: pointer for pointer in sorted(named, reverse=True)}
+        complete = tuple(sorted(unique.values()))
+        if len(indices) > 1 or set(rows[indices[0]].depends_on or ()) != set(complete):
+            participants[indices[0]] = complete
+            folded.update(dict.fromkeys(indices[1:], indices[0]))
+    if not participants:
+        return None
+    kept = tuple(index for index in range(len(rows)) if index not in folded)
+    position = {index: place for place, index in enumerate(kept)}
+    position.update({index: position[first] for index, first in folded.items()})
+
+    def moved(pointers: tuple[int, ...]) -> tuple[int, ...]:
+        # A pointer the reply declared out of range stays out of range and is refused as before.
+        return tuple(dict.fromkeys(position.get(pointer, len(rows)) for pointer in pointers))
+
+    requirements = []
+    for index in kept:
+        row = rows[index]
+        updates: dict[str, object] = {}
+        depends_on = participants.get(index, row.depends_on)
+        for field, pointers in (("depends_on", depends_on), ("covered_by", row.covered_by)):
+            if pointers is not None:
+                updates[field] = moved(pointers)
+        for field, target in (
+            ("negative_target", row.negative_target),
+            ("relation_anchor", row.relation_anchor),
+        ):
+            if isinstance(target, int):
+                updates[field] = position.get(target, len(rows))
+        requirements.append(row.model_copy(update=updates))
+    update: dict[str, object] = {"requirements": tuple(requirements)}
+    if payload.source_selectors:
+        update["source_selectors"] = tuple(
+            selector.model_copy(
+                update={
+                    "edit_carrier": position.get(selector.edit_carrier, len(rows)),
+                    "source_target": position.get(selector.source_target, len(rows)),
+                    "retained_anchors": moved(selector.retained_anchors),
+                }
+            )
+            for selector in payload.source_selectors
+        )
+    clause_spans = frozenset(span for index in participants if (span := spans[index]) is not None)
+    return payload.model_copy(update=update), kept, clause_spans
+
+
+def _completed_declarations(
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload,
+    clauses: frozenset[Span],
+    *,
+    edit_instruction: bool,
+) -> CompletedDeclarations | None:
+    """Every declaration of ``payload``, or ``None`` when the binder still refuses the reply.
+
+    Rows (kind, source text, change kind, flags, counts, roles and every binding), non-visual
+    spans and the coverage statement; ``repair_changes_selectors`` compares the selectors. Only
+    the negation reading of a completed clause is left out: the first reply stated it for a part
+    of the clause.
+    """
+
+    _, issues, _, trace = _resolve_planner_reply(
+        original, payload, edit_instruction=edit_instruction
+    )
+    places = [span for span in trace.item_spans if span is not None]
+    if any(issue.blocking for issue in issues) or len(places) != len(trace.item_spans):
+        return None
+    reading = dict.fromkeys(("polarity", "negation_quote", "negation_evidence"))
+    rows = tuple(
+        row.model_copy(update=reading)
+        if row.negative_target == "predicate" and span in clauses
+        else row
+        for row, span in zip(payload.requirements, trace.item_spans, strict=True)
+    )
+    digest = _planner_declarations_sha256(
+        payload.model_copy(update={"requirements": rows}),
+        trace.item_spans,
+        non_visual_spans=trace.non_visual_spans,
+    )
+    if digest is None:
+        return None
+    graph = [digest, sorted(places), sorted(trace.non_visual_spans), payload.coverage_complete]
+    return CompletedDeclarations(
+        clauses, hashlib.sha256(json.dumps(graph).encode("ascii")).hexdigest()
+    )
+
+
 def _splits_combining_sequence(raw: str, start: int, end: int) -> bool:
     return any(
         0 < offset < len(raw) and unicodedata.category(raw[offset]).startswith("M")
@@ -5533,7 +5742,14 @@ def _scope_issues(
     )
     return unbound + tuple(
         PlannerIssue(
-            "binding_negative_scope", item.segment.index, "Negative scope is ambiguous.", first[key]
+            "binding_negative_scope",
+            item.segment.index,
+            # Rendered into the one repair prompt: name the rule the row broke.
+            "One clause is one predicate row, and its depends_on lists every entity row whose "
+            "excerpt lies inside the clause."
+            if item.negative_target == "predicate"
+            else "Negative scope is ambiguous.",
+            first[key],
         )
         for key, item in bound.items()
         if ids[key] in conflicts

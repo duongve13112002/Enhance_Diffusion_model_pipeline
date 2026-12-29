@@ -156,31 +156,35 @@ def test_a_primary_arm_attempt_is_the_first_one_and_has_no_standing_ledger() -> 
 
 
 @pytest.mark.parametrize("code", sorted(BLOCKING_PLANNER_ISSUES))
-def test_every_blocking_issue_code_has_a_model_cause_in_the_table(code: str) -> None:
-    assert LEDGER_CAUSE_TABLE[f"planner_{code}"] == "model"
+def test_every_blocking_issue_code_has_a_cause_in_the_table(code: str) -> None:
+    # Not every planner prompt states each scope form's rule, so that code blames nobody.
+    expected = "unclassified" if code == "binding_negative_scope" else "model"
+    assert LEDGER_CAUSE_TABLE[f"planner_{code}"] == expected
 
 
 @pytest.mark.parametrize(
-    ("prompt", "rows", "code"),
+    ("prompt", "rows", "code", "cause"),
     [
         (
             "no cats or dogs",
             [entity("cats"), entity("dogs"), dependent("no cats or dogs", "negative", 0, 0)],
             "planner_binding_negative_scope",
+            "unclassified",
         ),
         (
             "cat no hat",
             [entity("cat"), dependent("no hat", "negative", 0, 0)],
             "planner_binding_negative_target_span",
+            "model",
         ),
     ],
 )
-def test_a_typed_negative_binding_failure_is_attributed_to_the_model(prompt, rows, code):
+def test_a_typed_negative_binding_failure_is_attributed(prompt, rows, code, cause):
     ledger = bind(prompt, reply(*rows))
     assert code in {item.code for item in ledger.diagnostics}
     attribution = attribute_ledger(ledger, trusted=False)
     assert attribution.reason_code == code
-    assert attribution.cause == "model"
+    assert attribution.cause == cause
 
 
 def test_the_new_keys_do_not_disturb_the_summary() -> None:

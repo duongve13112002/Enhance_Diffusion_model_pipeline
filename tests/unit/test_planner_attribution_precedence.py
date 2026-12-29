@@ -443,11 +443,13 @@ def test_every_diagnostic_the_source_can_emit_has_a_role_or_a_table_entry() -> N
     assert sorted(emitted - known) == []
 
 
-def test_every_blocking_planner_issue_is_tabled_as_a_model_diagnostic() -> None:
+def test_every_blocking_planner_issue_is_tabled() -> None:
     """The formatted ``planner_<issue>`` codes the planner reply can produce."""
 
-    for issue in BLOCKING_PLANNER_ISSUES:
-        assert LEDGER_CAUSE_TABLE[f"planner_{issue}"] == "model", issue
+    causes = {issue: LEDGER_CAUSE_TABLE[f"planner_{issue}"] for issue in BLOCKING_PLANNER_ISSUES}
+    # One scope code covers forms whose rule not every planner prompt states.
+    assert causes.pop("binding_negative_scope") == "unclassified"
+    assert set(causes.values()) == {"model"}
 
 
 # Property over attempt sequences.

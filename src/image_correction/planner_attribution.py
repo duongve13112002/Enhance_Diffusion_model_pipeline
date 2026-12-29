@@ -300,7 +300,9 @@ LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
     "planner_binding_inference_conflict": _MODEL,
     "planner_binding_fan_out": _MODEL,
     "planner_binding_entity_in_identity": _MODEL,
-    "planner_binding_negative_scope": _MODEL,
+    # One code for several scope forms, and not every planner prompt states each form's rule: the
+    # code alone does not show that the reply broke something it was told.
+    "planner_binding_negative_scope": _UNCLASSIFIED,
     "planner_binding_selector_target_missing": _MODEL,
     "planner_binding_selector_target_conflict": _MODEL,
     "planner_binding_selector_scope": _MODEL,
@@ -314,7 +316,9 @@ LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
     "planner_binding_negative_target_count": _MODEL,
     "planner_repair_dropped_requirement": _MODEL,
     "planner_repair_changed_negative_scope": _MODEL,
-    "planner_repair_skipped_undeclared_negative": _MODEL,
+    # The application declined the repair because it could not read a scope to hold; the refusal it
+    # skipped has its own code.
+    "planner_repair_skipped_undeclared_negative": _UNCLASSIFIED,
     "planner_repair_skipped_source_selector": _MODEL,
     "planner_repair_skipped_unreadable_scope": _MODEL,
     # T-E2d: a repair added, moved or dropped a text carrier of the first reply (model).

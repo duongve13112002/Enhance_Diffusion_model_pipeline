@@ -3493,10 +3493,14 @@ def _assemble_editor_placed(
             "Some requirements could not be verified from the image."
         ]
         return base
+    readings = _relation_readings(ledger)
+    negated = _negated_requirement_ids(ledger)
     by_target: dict[tuple[str, ...], list[int]] = {}
     for index in violated:
         requirement = ledger.requirements[index]
-        identity = tuple(sorted(requirement.depends_on)) or (requirement.id,)
+        # A relation also depends on its anchor; the bound subject alone names the added object.
+        subject = _group_subject_ids(ledger, (index,), readings, negated=negated)
+        identity = tuple(sorted(subject or requirement.depends_on)) or (requirement.id,)
         by_target.setdefault(identity, []).append(index)
     if len(by_target) > MAX_PLAN_KINDS:
         base["recommendation"] = Recommendation.REVIEW.value
@@ -3508,7 +3512,7 @@ def _assemble_editor_placed(
     regions: list[dict[str, Any]] = []
     edits: list[dict[str, Any]] = []
     for slot, indices in enumerate(by_target.values()):
-        target = proposals[indices[0]].target
+        target = proposals[_naming_index(ledger, indices)].target
         entity_id = f"entity_added_{slot}"
         region_id = f"region_editor_placed_{slot}"
         entities.append(
@@ -4416,6 +4420,49 @@ def _subject_label(ledger: RequirementLedger, index: int, host_ids: frozenset[st
     return label if _placement_label_valid(label) else None
 
 
+def _add_groups(
+    eligible: Sequence[int],
+    subjects: Mapping[int, frozenset[str]],
+    labels: Mapping[int, str],
+) -> list[tuple[int, ...]]:
+    """The add rows of each object, in ledger order.
+
+    Rows about one bound subject are one object whatever the model called it on each row; a row
+    without a bound subject joins by its target label (exact NFC equality, never prompt prose).
+    Rows only ever join: two subjects under one label stay one group, which ``_bind_group``
+    refuses as ambiguous.
+    """
+
+    groups: list[tuple[set[tuple[str, str]], list[int]]] = []
+    for index in eligible:
+        keys = {("label", _target_key(labels[index]))}
+        keys.update(("subject", subject) for subject in subjects[index])
+        members = [index]
+        apart = []
+        for group in groups:
+            if group[0] & keys:
+                keys |= group[0]
+                members += group[1]
+            else:
+                apart.append(group)
+        groups = [*apart, (keys, members)]
+    return sorted(tuple(sorted(members)) for _, members in groups)
+
+
+def _naming_index(ledger: RequirementLedger, indices: Sequence[int]) -> int:
+    """The row whose label names the group: its object's own row, else one that is no relation
+    (a relation row may be named after the place), else the first."""
+
+    for kinds in (
+        {RequirementKind.ENTITY},
+        frozenset(RequirementKind) - {RequirementKind.RELATION},
+    ):
+        for index in indices:
+            if ledger.requirements[index].kind in kinds:
+                return index
+    return indices[0]
+
+
 @dataclass(frozen=True, slots=True)
 class _ReplacementPlacementAdmission:
     bindings: ReplacementBindings
@@ -4538,10 +4585,71 @@ def placement_proposal_groups(
 
 
 def _placement_negative_indices(ledger: RequirementLedger) -> tuple[int, ...]:
+    """The rows a new object could break: every negative except a proven keep clause.
+
+    A keep clause's participants are keep items of their own, and the audit and the final
+    verification judge the clause itself.
+    """
+
     return tuple(
         index
         for index, requirement in enumerate(ledger.requirements)
         if requirement.kind is RequirementKind.NEGATIVE
+        and not _keeps_participants_only(ledger, requirement)
+    )
+
+
+def _keeps_participants_only(ledger: RequirementLedger, requirement: LedgerRequirement) -> bool:
+    """Whether stored evidence shows that a bound constraint speaks about its participants alone.
+
+    "Keep the glass" and "do not put anything on the table" are the same row type, so each part
+    is required and anything missing leaves the row a ban: every participant is an entity whose
+    identity is at stake and that no relation or added object uses; and the planner's checked
+    negating quote plus the participants are the whole clause, so no other words could restrict
+    where a new object goes. Offsets and types only, never the words.
+    """
+
+    if not _bound_source_constraint(ledger, requirement) or not requirement.depends_on:
+        return False
+    by_id = {item.id: item for item in ledger.requirements}
+    participants = [by_id[name] for name in requirement.depends_on if name in by_id]
+    used = {
+        name
+        for item in ledger.requirements
+        if item.kind is RequirementKind.RELATION or item.change_kind is ChangeKind.OBJECT_ADD
+        for name in item.depends_on
+    }
+    if len(participants) != len(requirement.depends_on) or any(
+        item.kind is not RequirementKind.ENTITY
+        or item.change_kind is not ChangeKind.IDENTITY
+        or item.id in used
+        for item in participants
+    ):
+        return False
+    records = overlapping_items(ledger, requirement)
+    source = requirement.source
+    if len(records) != 1 or source.start is None or source.end is None:
+        return False
+    (record,) = records
+    if (
+        record.status != "ok"
+        or record.reasons
+        or record.polarity != "negative"
+        or record.negation_span is None
+        or len(source.excerpt) != source.end - source.start
+    ):
+        return False
+    rest = set(range(source.start, source.end))
+    for start, end in (
+        record.negation_span,
+        *((item.source.start, item.source.end) for item in participants),
+    ):
+        # Disjoint parts inside the clause: a quote that swallows a participant proves nothing.
+        if start is None or end is None or not rest.issuperset(range(start, end)):
+            return False
+        rest.difference_update(range(start, end))
+    return all(
+        unicodedata.category(source.excerpt[offset - source.start])[0] in "ZP" for offset in rest
     )
 
 
@@ -4686,11 +4794,14 @@ def _placement_groups(
         blocked = PlacementCode.NOT_PERMITTED
     elif failures or _routes_to_review(ledger, verdicts, proposals):
         blocked = PlacementCode.NOT_ATTEMPTED
-    # Execute the model's target labels by exact NFC equality; never match prompt prose.
-    by_target: dict[str, list[int]] = {}
-    for index in eligible:
-        identity = _target_key(labels[index])
-        by_target.setdefault(identity, []).append(index)
+    by_target = _add_groups(
+        eligible,
+        {
+            index: _group_subject_ids(ledger, (index,), readings, negated=negated)
+            for index in eligible
+        },
+        labels,
+    )
     if blocked is None and limits is not None:
         # Protocol-bound, not a product cap: stored evidence holds MAX_PLAN_KINDS edits. The
         # human F4 limit is the validated profile value.
@@ -4699,7 +4810,7 @@ def _placement_groups(
             blocked = PlacementCode.LIMIT_EXCEEDED
             blocked_detail = f"{len(by_target)} object kinds requested; at most {allowed} per audit"
     forbidden = _placement_negative_indices(ledger)
-    keeps = [_placement_keep_indices(ledger, indices) for indices in by_target.values()]
+    keeps = [_placement_keep_indices(ledger, indices) for indices in by_target]
     if blocked is None and limits is not None:
         # D6: the serialized context the call carries, not an item count, is bounded.
         largest = max(_context_size(ledger, keep, forbidden) for keep in keeps)
@@ -4714,8 +4825,8 @@ def _placement_groups(
         return PlacementPlan((), failures, dict.fromkeys(eligible, blocked_detail))
     assert limits is not None  # ``blocked`` is set whenever placement is unconfigured.
     groups: list[PlacementGroup] = []
-    for slot, (indices, keep) in enumerate(zip(by_target.values(), keeps, strict=True)):
-        target = labels[indices[0]]
+    for slot, (indices, keep) in enumerate(zip(by_target, keeps, strict=True)):
+        target = labels[_naming_index(ledger, indices)]
         bound = _bind_group(ledger, tuple(indices), target)
         if isinstance(bound, PlacementCode):
             code = (

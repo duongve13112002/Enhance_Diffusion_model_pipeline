@@ -79,20 +79,21 @@ SOURCE_KEY = "source_image_shown"
 
 # (include_source_image, has an image, edit) -> digest of every rendered prompt, on 81e4df0b.
 # The two edit-with-image rows are from 21ac7de9 (decision 1137): such an edit asks for anchor
-# roles when the language fields are required, whether or not the image is shown.
+# roles when the language fields are required, whether or not the image is shown. Every edit row
+# here and below moved with the keep-clause rule (revisions V62 to V65); no other row did.
 FROZEN_PROMPTS: dict[tuple[bool, bool, bool], str] = {
     (False, False, False): "fa4b129ac3be37a1be515d1e5215b4443b74138882855ba71a628886b11b43f0",
-    (False, False, True): "92082d46cf3900bb4995baf6d5a3afefe9bd89119de2d80aac39be90fde7be22",
+    (False, False, True): "db9d7d2fce3f9d07060df645b0a85b6e2137e00a408b388712a2c926aa99ebea",
     (False, True, False): "fa4b129ac3be37a1be515d1e5215b4443b74138882855ba71a628886b11b43f0",
-    (False, True, True): "21c393d279b1541cc9ff17342c22f3c231edd1cdfced9b3191c3dabcc0502e84",
+    (False, True, True): "aada152a01d196b6856fb15a6d3569e5c73cef0d1079369d4c23cc8c81c1ec29",
     (True, True, False): "ec4ba18808254409eb47409c62a4ac5c76d2f42949f9ddf2612a8eb465104d6a",
-    (True, True, True): "fbbdec73143ac98bf66e69ab183ddc8e933aafb0bd417b0c80830bdc526b0887",
+    (True, True, True): "4e7722913c908f7271e39958a59ef4037f9351ba269f23df13dcc36b348a6cf6",
 }
 # (include_source_image, edit with its image) -> digest of the provider request and job record.
 FROZEN_JOBS: dict[tuple[bool, bool], str] = {
     (False, False): "db491c43b83f5fb5a089d4759e3348bc5579bbd1f33429ac4d1adbd7a0c3508f",
-    (False, True): "1c7beb20ce46011a2b22461ada81772df49b3623c2a879340965a3a234f28eb3",
-    (True, True): "fe4ebcca49385bc090cb84255276328eeb4a6d7bd47b5c6d1a110858ad806803",
+    (False, True): "d1f53bf72d52510f618a4504d641282b4a3f1e4ae2ee3e233206c888e1e0138b",
+    (True, True): "635e3abfa42c1d7825b6d3bfe2848fefcc56c45350deaeaead0351690b259c0c",
 }
 
 
@@ -477,7 +478,7 @@ FROZEN_TWO_CALLS: dict[bool, tuple[str, ...]] = {
         "6a9c249cb0a53181398d99c0f3514fe5c9c021c8c38799ba250d75e142aa0966",
     ),
     True: (
-        "ca02348029d28fbe59b7273a4f47ebaf9378f9f560ca0bb01b12a57a316b9363",
+        "ae2f863ed50b931627b79f4f4978486c76c7707a550b1b7fe0e2a12950d3eb84",
         "6a9c249cb0a53181398d99c0f3514fe5c9c021c8c38799ba250d75e142aa0966",
     ),
 }

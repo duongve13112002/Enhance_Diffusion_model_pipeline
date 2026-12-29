@@ -200,11 +200,11 @@ def test_merged_projection_carries_full_source_and_model_declarations(monkeypatc
     expected_id, expected_digest = {
         "off": (
             "merged_vlm_v26",
-            "a0e72c1c150dba58b1410c93f7ff6ae966c596b7c2fe451fe72ece49a61e87ad",
+            "d4141539731e48b3b00455bd62535f7ad20a1daf16a01bfb006baeaf18890b28",
         ),
         "required": (
             "merged_vlm_v27",
-            "f4f0a0bbdd314b5610f0effa4350a7a4ea4b61e9815eddaa690a932a312776b7",
+            "6091f410a139378b591dcb7f472132e8d069137b05d692d6a4df9c9761999384",
         ),
     }[mode]
     assert merged.merged_template_id(language_fields) == expected_id

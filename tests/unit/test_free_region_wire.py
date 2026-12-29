@@ -193,7 +193,7 @@ def test_revision_and_claude_projection_for_edit_anchor_roles(
     }
     new = render_requirement_planner_prompt(invocation, **kwargs)
     old = render_requirement_planner_prompt(invocation, anchor_roles=False, **kwargs)
-    expected = "V61" if wire == "v16" else "V60"
+    expected = "V65" if wire == "v16" else "V64"
     assert new.prompt_revision == f"REQUIREMENT_LEDGER_{'RETAG_REPAIR_' if retag else ''}{expected}"
     assert new.anchor_roles and not old.anchor_roles
     assert json.loads(new.user_text)["output_schema_revision"] == (
@@ -215,10 +215,10 @@ def test_revision_and_claude_projection_for_edit_anchor_roles(
     assert (
         old.sha256
         == {
-            ("v15", False): "bab458eb1a8a755424db0ff28076937ba59073cf9839723ab9f0c82221a0fe10",
-            ("v16", False): "4607b39ff4039b598096a58c3c9616d671cd8e2b3b1bcd3bd68996a62c0c78e8",
-            ("v15", True): "9df03252e2a36d3e4e5e8b5646629f82d19271f41a518323d43cf66f5f375b3b",
-            ("v16", True): "d4b0a6b5c09449649d8f96642ddb7319a222701b149b6c8aad71d1475dace083",
+            ("v15", False): "79e6f3edf2ab0e068d959bc218032de4f0ed3614af4ba81817e214ae186f0c26",
+            ("v16", False): "48036195d2ef034cbf722c5954a1e2343b7ac5ed0ed1b2a32d9b5b9371ea743b",
+            ("v15", True): "a731f15f1a5e57c7b65399a4eed915ed772a54e7355e83349bf2250c01f5f5f5",
+            ("v16", True): "724e6eccb9c752187431400a0890a39f68781a5413f0c42416157ce4d24eeecc",
         }[(wire, retag)]
     )
 
