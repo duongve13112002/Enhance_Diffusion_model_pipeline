@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Laptop r18 observations (1162, 1183–1184, R-242, R-261, R-267)
+
+The [r18 comparison](docs/note/R3-r18-observations.md) reuses the original ledger and media to avoid confounding a new generation with a new observer. A fresh generation is still a separate test for the [mixed X01 arm](tasks/T55F_LUNA_PREFLIGHT.md). The Luna result on X03 supports a provider-dependent decision. It does not justify bypassing ambiguity checks. No default route change.
+
 ## EDITSCHEMA-1 (R-261)
 
 The Claude wire budget uses the largest optional-property group in the previously accepted edit shape. Splitting the requirements row restores the previous group size and keeps the anchor role available. The edit wire uses null for absent coverage in dependent rows, as accepted by the existing validator. [Provider research and offline evidence](docs/note/R3-planner-v16-binding.md#haiku-edit-compiler-refusal).

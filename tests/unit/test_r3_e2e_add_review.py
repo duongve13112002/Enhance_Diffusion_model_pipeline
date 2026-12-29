@@ -270,7 +270,8 @@ process.stdout.write(saved);
         [str(Path(node).resolve()), str(path)],
         capture_output=True,
         text=True,
-        timeout=15,
+        # Bound a hung Node process without timing cold startup on shared CI runners.
+        timeout=120,
         check=True,
     )
     rows = json.loads(result.stdout)

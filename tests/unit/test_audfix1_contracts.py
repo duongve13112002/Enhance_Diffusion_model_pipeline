@@ -179,7 +179,8 @@ def test_test_ui_restores_saved_label_on_reopened_stage() -> None:
         ],
         capture_output=True,
         text=True,
-        timeout=10,
+        # Bound a hung Node process without timing cold startup on shared CI runners.
+        timeout=120,
         check=False,
     )
     assert result.returncode == 0, result.stderr
