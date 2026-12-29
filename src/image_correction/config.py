@@ -13240,6 +13240,28 @@ class RuntimeSettings(FrozenConfigModel):
         # Protocol-bound: observation-first reads then proposes edits. Full-plan takes one call.
         return 2 if planner.audit_protocol == "observation_first_v1" else 1
 
+    @property
+    def audit_places_boxes(self) -> bool:
+        """Whether the audit asks where an added object goes, which is a call of its own.
+
+        The rule by which ``requirement_runtime`` gives the audit its placement limits: planning
+        is on, a semantic guard can attest a proposal, and the editor does not place the object.
+        """
+
+        placement = self.placement_planning
+        editor_placed = self.correction is not None and self.correction.editor_placed_mode
+        return (
+            placement is not None
+            and placement.enabled
+            and self.placement_semantic_guard is not None
+            and not editor_placed
+        )
+
+    def _openai_audit_calls(self, planner: RequirementPlannerSettings) -> int:
+        """The calls one OpenAI audit needs. A larger plan can ask for more placements."""
+
+        return self._audit_call_minimum(planner) + int(self.audit_places_boxes)
+
     def _gemini_edit_rewrite_demand(self, block: GeminiVlmSettings) -> tuple[int, int]:
         """Planner-stage and shared-window demand for one audited rewrite."""
         assert block.edit_planner is not None
@@ -14667,9 +14689,16 @@ class RuntimeSettings(FrozenConfigModel):
                 or planner.audit_protocol != "observation_first_v1"
                 or openai.capability.vision is None
                 or backend.capabilities.max_images < 1
-                or openai.window.role_limits.get("audit", 0) < minimum
             ):
-                raise ValueError("OpenAI audit requires its named SOURCE-only observation window")
+                raise ValueError(
+                    "OpenAI audit requires its cloud window, role binding and image capability"
+                )
+            needed = self._openai_audit_calls(planner)
+            if openai.window.role_limits.get("audit", 0) < needed:
+                raise ValueError(
+                    "openai_vlm.window.role_limits.audit cannot hold one audit of the configured "
+                    f"protocol and placement mode ({needed} calls)"
+                )
             return self
         if provider == PROVIDER_CLAUDE:
             assert claude is not None
@@ -18882,7 +18911,13 @@ def resolve_runtime_settings(
         components["openai_vlm_job_manifest"] = project_paths.resolve(
             block.window.job_manifest_path, approved_directories={"configs"}, require_exists=True
         )
-        grants = block.registered(project_paths)
+        audit_planner = settings.requirement_planner
+        if audit_planner is not None and audit_planner.audit_provider_id == PROVIDER_OPENAI:
+            grants = block.registered(
+                project_paths, audit_calls=settings._openai_audit_calls(audit_planner)
+            )
+        else:
+            grants = block.registered(project_paths)
         if block.planner is not None:
             planner = settings.requirement_planner
             assert planner is not None

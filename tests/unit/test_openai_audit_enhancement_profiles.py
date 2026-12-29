@@ -9,11 +9,17 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from image_correction.config import RuntimeSettings
+from image_correction import config
+from image_correction.config import (
+    ResolvedRuntimeSettings,
+    RuntimeSettings,
+    resolve_runtime_settings,
+)
 from image_correction.paths import ProjectPaths
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.test_openai_audit_enhancement import digest, profile
 from tests.unit.test_openai_reader_provider import MODEL_TEXT, REVIEWED, reader_profile
+from tests.unit.test_openai_requirement_provider import _runtime
 
 pytestmark = pytest.mark.usefixtures("no_network")
 
@@ -82,6 +88,90 @@ def test_listing_openai_never_binds_an_unselected_or_unregistered_role(role: str
         RuntimeSettings.model_validate(raw)
 
 
+def _place(raw: dict[str, Any], mode: str) -> None:
+    """Set how the profile places an added object. The example asks the audit for boxes."""
+    automatic = raw["correction"]["review"]["automatic_add"]
+    if mode == "editor_placed":
+        primary = raw["correction"]["candidate_policy"]["ordered_service_ids"][0]
+        automatic["placement_mode_by_route"][primary] = mode
+    elif mode != "boxes":
+        automatic["enabled"] = False
+        if mode == "off":
+            raw["placement_planning"]["enabled"] = False
+        else:
+            raw["placement_semantic_guard"] = None
+
+
+@pytest.mark.parametrize(
+    ("mode", "calls"), [("boxes", 3), ("off", 2), ("no_guard", 2), ("editor_placed", 2)]
+)
+def test_the_audit_allowance_must_fund_the_placement_the_profile_enables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, calls: int
+) -> None:
+    raw = profile()
+    _place(raw, mode)
+    limits = raw["openai_vlm"]["window"]["role_limits"]
+    limits["audit"] = calls
+    configured = RuntimeSettings.model_validate(raw)
+    # The service gets placement limits exactly when the load asked for the third call.
+    resolved = ResolvedRuntimeSettings(configured, ProjectPaths(tmp_path), {}, {}, {})
+    with _runtime(resolved, monkeypatch) as runtime:
+        assert (runtime.auditor._placement is not None) == configured.audit_places_boxes
+    assert configured.audit_places_boxes == (calls == 3)
+
+    limits["audit"] = calls - 1
+    with pytest.raises(ValidationError, match=rf"role_limits.audit cannot hold .*\({calls} calls"):
+        RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize(("mode", "calls"), [("boxes", 3), ("off", 2)])
+@pytest.mark.parametrize("edits", [1, 2])
+def test_the_load_funds_every_linked_audit_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, calls: int, edits: int
+) -> None:
+    """Linked edits share the role allowance of their parent, so each needs a whole audit."""
+
+    # The enhanced prompt of a generator needs its own live evidence, which is not tested here.
+    monkeypatch.setattr(config, "_require_enhancement_generation_support", lambda *_: None)
+
+    def load(allowance: int) -> None:
+        raw = profile()
+        _place(raw, mode)
+        window = raw["openai_vlm"]["window"]
+        window["role_limits"]["audit"] = allowance
+        window["max_calls_per_job"] = 60
+        block = RuntimeSettings.model_validate(raw).openai_vlm
+        assert block is not None
+        parent = {"mode": "generate", "original_sha256": digest("Generate a canvas.")}
+        linked = [
+            {"mode": "edit", "original_sha256": digest(f"Add bowl {index}.")}
+            for index in range(edits)
+        ]
+        audit = {"role": "audit", "receipts": ["f" * 64]}
+        roles = ["concept_select", "edit_planner", "prompt_enhancement"]
+        grants = [
+            dict[str, Any](parent, roles=roles, parent=None, transfers=[]),
+            *(dict[str, Any](e, roles=["audit"], parent=parent, transfers=[audit]) for e in linked),
+        ]
+        manifest = json.dumps(
+            {
+                "schema": "openai-vlm-jobs-v2",
+                "authorizing_decision": block.window.authorizing_decision,
+                "limits": {"variants": [block.grant_sha256], "grants": grants},
+                "jobs": [parent, *linked],
+            }
+        )
+        target = tmp_path / block.window.job_manifest_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(manifest.encode())
+        window["job_manifest_sha256"] = digest(manifest)
+        resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
+
+    load(edits * calls)
+    with pytest.raises(ValueError, match=r"role allowance cannot|role_limits\.audit cannot"):
+        load(edits * calls - 1)
+
+
 def combined_profile(max_attempts: int, *, retries: int) -> dict[str, Any]:
     raw = profile()
     reader = reader_profile()
@@ -97,7 +187,7 @@ def combined_profile(max_attempts: int, *, retries: int) -> dict[str, Any]:
     return raw
 
 
-@pytest.mark.parametrize(("retries", "required_attempts"), [(1, 40), (2, 59)])
+@pytest.mark.parametrize(("retries", "required_attempts"), [(1, 42), (2, 62)])
 def test_combined_job_cap_counts_single_shot_rereads_once(
     retries: int, required_attempts: int
 ) -> None:
@@ -121,7 +211,7 @@ def test_combined_job_cap_counts_single_shot_rereads_once(
 
 
 def test_combined_window_requires_a_manifest_grant_for_every_role(tmp_path: Path) -> None:
-    settings = RuntimeSettings.model_validate(combined_profile(40, retries=1))
+    settings = RuntimeSettings.model_validate(combined_profile(42, retries=1))
     block = settings.openai_vlm
     assert block is not None
     paths = ProjectPaths(tmp_path)

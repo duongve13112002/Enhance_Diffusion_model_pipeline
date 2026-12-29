@@ -40,6 +40,7 @@ from image_correction.audit_receipt import (
     bind_user_reference_audit,
     configured_audit_identity,
     parse_audit_receipt,
+    refuse_undeclared_audit_pictures,
     verify_audit_receipt,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
@@ -854,11 +855,10 @@ def verify_placement_anchor_source(
 
     An audit that compared required user references read its SOURCE under the comparison
     contract, so the replay parses the reply the same way (decision 1170). The request declares
-    the references, and the receipt must show that the audit saw exactly those images.
+    the references, and the receipt must show that the audit saw exactly those images, also when
+    the placement names no anchor and there is nothing more to replay (``None``).
     """
     stored = evidence.anchor_observation_evidence
-    if stored is None:
-        return None
     raw = _decode_planning_dict(planning_bytes)
     if (
         PLACEMENT_ROUTE_KEY in raw
@@ -867,18 +867,10 @@ def verify_placement_anchor_source(
         or (isinstance(request, CorrectionRequestV06) and request.reference_bundle is not None)
     ):
         return None
-    from image_correction.qwen_client import QwenClientError, parse_single_json_object
-
-    planner = resolved.settings.requirement_planner
-    if planner is None:
-        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
     try:
         receipt = parse_audit_receipt(raw.get("placement_receipt"))
-        identity = configured_audit_identity(resolved)
-        paths = resolved.project_paths
-        view = verify_audit_receipt(paths, receipt, request.output_dir, expected=identity)
         bind_audit_receipt(
-            view,
+            audit_receipt_view(receipt),
             request_id=request.request_id,
             source_sha256=request.source_sha256,
             original_prompt_sha256=ledger.original_prompt_sha256,
@@ -894,6 +886,21 @@ def verify_placement_anchor_source(
         bind_user_reference_audit(
             receipt, source_sha256=request.source_sha256, user_reference_sha256s=compared
         )
+        if not compared:
+            refuse_undeclared_audit_pictures(receipt)
+    except (TypeError, ValueError) as error:
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
+    if stored is None:
+        return None
+    from image_correction.qwen_client import QwenClientError, parse_single_json_object
+
+    planner = resolved.settings.requirement_planner
+    if planner is None:
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+    try:
+        identity = configured_audit_identity(resolved)
+        paths = resolved.project_paths
+        view = verify_audit_receipt(paths, receipt, request.output_dir, expected=identity)
         binding = view.anchor_observation
         if binding is None or len(binding.placement_calls) != len(evidence.reply_payloads):
             raise ValueError("anchor replay lacks the original calls")

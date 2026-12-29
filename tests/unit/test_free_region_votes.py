@@ -36,6 +36,7 @@ from image_correction.observation_audit import (
     PlacementCode,
     PlacementDecision,
     PlacementGroup,
+    PlacementLimits,
     _placement_keep_indices,
     _placement_negative_indices,
     capture_anchor_observation_evidence,
@@ -63,7 +64,9 @@ from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.planner_payload import prompt_envelope
 from tests.unit import test_cloud_audit_features as cloud
 from tests.unit import test_missing_object_placement as placement
-from tests.unit.audit_provider_rig import PROVIDERS, cloud_invocation
+from tests.unit.audit_provider_rig import PROVIDERS as SHARED_RIG_PROVIDERS
+from tests.unit.audit_provider_rig import cloud_invocation
+from tests.unit.openai_audit_rig import openai_audit
 from tests.unit.reviewed_placement_fixtures import placement_fixture
 from tests.unit.test_automatic_add_selection import LIMITS as AUTO_LIMITS
 from tests.unit.test_free_region_wire import observation_reply
@@ -75,6 +78,7 @@ pytestmark = [
     pytest.mark.usefixtures("explicit_count_models"),
 ]
 
+PROVIDERS = (*SHARED_RIG_PROVIDERS, "openai")
 OCCLUSION_CAP = 0.2
 X01_BOX = (600, 520, 900, 700)
 # Stored geometry of the live job X01: the two readings of the empty area overlap only 0.36.
@@ -204,16 +208,10 @@ def _x01_wire(wire: dict[str, Any], change: str = "none") -> None:
         wire["anchor"]["role"] = "physical"
 
 
-def _audited(
-    provider: str,
-    project_tmp: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    samples: int = 0,
-    required: bool = True,
-    x01: str | None = None,
-) -> SimpleNamespace:
-    """One audit over scripted replies, and the replay of what it stored."""
+def added_object_case(
+    project_tmp: Path, *, samples: int = 0, required: bool = True, x01: str | None = None
+) -> tuple[AuditInvocation, list[str], PlacementLimits]:
+    """One added-object job, its three scripted replies and its placement limits."""
     ledger, group, wire, _ = placement._vacant_region_case(relation_change_kind="object_add")
     _, observed = observation_reply(ledger)
     if x01 is not None:
@@ -249,11 +247,32 @@ def _audited(
     if samples:
         invoked = _with_samples(project_tmp, invoked, samples, required=required)
     replies = [json.dumps(observed), json.dumps(draft), json.dumps(wire)]
-    limits = replace(VOTE_LIMITS, automatic=True, planning_budget_seconds=120.0)
+    return invoked, replies, replace(VOTE_LIMITS, automatic=True, planning_budget_seconds=120.0)
+
+
+def _audited(
+    provider: str,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    samples: int = 0,
+    required: bool = True,
+    x01: str | None = None,
+) -> SimpleNamespace:
+    """One audit over scripted replies, and the replay of what it stored."""
+    invoked, replies, limits = added_object_case(
+        project_tmp, samples=samples, required=required, x01=x01
+    )
+    ledger = invoked.trusted_requirement_ledger
+    assert ledger is not None
     if provider == "local":
         transport = ScriptedTransport(replies)
         execution = placement._service(project_tmp, transport, limits).audit(invoked)
         assert len(transport.calls) == 3
+    elif provider == "openai":
+        audit = openai_audit(project_tmp, replies, invoked, monkeypatch, placement=limits)
+        execution = audit.service.audit(invoked)
+        assert len(audit.sdk_calls()) == 3
     else:
         audit = cloud.build(provider, project_tmp, invoked, replies, placement=limits)
         execution = audit.service.audit(invoked)
@@ -355,12 +374,55 @@ def test_live_x01_shapes_pass_audit_and_replay_with_and_without_a_user_reference
         ("placement_physical", PlacementCode.KEEP_EVIDENCE_MISSING),
     ],
 )
+@pytest.mark.parametrize("provider", ["local", *PROVIDERS])
 def test_a_compared_user_reference_does_not_replace_a_vote_or_the_containment(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, change: str, code: PlacementCode
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    change: str,
+    code: PlacementCode,
 ) -> None:
-    case = _audited("claude", project_tmp, monkeypatch, samples=1, x01=change)
+    case = _audited(provider, project_tmp, monkeypatch, samples=1, x01=change)
     assert case.execution.placement_proposal is None
     assert code.value in case.execution.review_reason_codes
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize("undeclared", [False, True])
+def test_replay_without_a_user_reference_refuses_a_receipt_that_shows_one(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, provider: str, undeclared: bool
+) -> None:
+    case = _audited(provider, project_tmp, monkeypatch, x01="none")
+    source = {
+        "label": "SOURCE",
+        "image_id": "source",
+        **{f"{side}_sha256": case.request.source_sha256 for side in ("original", "transfer")},
+        **{
+            f"{side}_{size}": 64
+            for side in ("original", "transfer")
+            for size in ("bytes", "width", "height")
+        },
+    }
+    digest = "a" * 64
+    sample = source | {
+        "label": f"REFERENCE:user-reference-{digest[:16]}",
+        "image_id": f"user-reference-{digest[:16]}-image",
+        "original_sha256": digest,
+        "transfer_sha256": digest,
+    }
+    for call in case.raw["placement_receipt"]["calls"]:
+        shown = [source]
+        if undeclared and call["stage"] != "placement":
+            shown.append(sample)
+        call["image_transfers"] = shown
+    if not undeclared:
+        # The same record with SOURCE alone is accepted, so only the extra picture refuses.
+        assert case.replay(case.raw).boxes == (X01_NEW_BOX,)
+        return
+    AuditExecutionReceiptV2.model_validate(case.raw["placement_receipt"])
+    with pytest.raises(ap.AutomaticPlacementError) as refused:
+        case.replay(case.raw)
+    assert refused.value.reason_code == ap.REASON_PROPOSAL_INVALID
 
 
 @pytest.mark.parametrize("provider", ["local", *PROVIDERS])
@@ -378,6 +440,105 @@ def test_replay_refuses_a_receipt_that_does_not_show_the_declared_user_reference
         transfers[1]["original_sha256"] = "0" * 64
     with pytest.raises(ap.AutomaticPlacementError) as refused:
         case.replay(case.raw)
+    assert refused.value.reason_code == ap.REASON_PROPOSAL_INVALID
+
+
+def _cat_audited(
+    provider: str, project_tmp: Path, monkeypatch: pytest.MonkeyPatch, *, samples: int
+) -> SimpleNamespace:
+    """An added cat whose placement names no anchor, so nothing is replayed but the pictures."""
+    invoked = cloud.cat_invocation(project_tmp, placement.reviewed(max_extra_vlm_calls=1))
+    if samples:
+        invoked = _with_samples(project_tmp, invoked, samples)
+    replies = [*cloud._scripted_cat_calls(), json.dumps(placement.cat_reply())]
+    limits = replace(placement.LIMITS, automatic=True, planning_budget_seconds=120.0)
+    if provider == "local":
+        service = placement._service(project_tmp, ScriptedTransport(replies), limits)
+    elif provider == "openai":
+        service = openai_audit(
+            project_tmp, replies, invoked, monkeypatch, max_images=3, placement=limits
+        ).service
+    else:
+        service = cloud.build(provider, project_tmp, invoked, replies, placement=limits).service
+    execution = service.audit(invoked)
+    assert execution.placement_proposal is not None
+    receipt = execution_audit_receipt(execution)
+    assert receipt is not None and receipt.anchor_observation is None
+    evidence = PendingPlacementEvidence.from_execution(execution.placement_proposal)
+    assert evidence.anchor_observation_evidence is None
+    ledger = invoked.trusted_requirement_ledger
+    assert ledger is not None
+
+    def replay(raw: dict[str, Any], request: Any) -> ap.VerifiedAnchorReplay | None:
+        return ap.verify_placement_anchor_source(
+            SimpleNamespace(),
+            request,
+            ledger,
+            evidence,
+            receipt.plan_sha256,
+            json.dumps(raw).encode(),
+        )
+
+    return SimpleNamespace(
+        raw={"status": "needs_review", "placement_receipt": receipt.model_dump(mode="json")},
+        replay=replay,
+        request=invoked.request,
+        calls="image_calls" if provider == "local" else "calls",
+    )
+
+
+@pytest.mark.parametrize("samples", [0, 1])
+@pytest.mark.parametrize("provider", ["local", *PROVIDERS])
+def test_a_placement_without_a_named_anchor_replays_with_its_own_pictures(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, provider: str, samples: int
+) -> None:
+    case = _cat_audited(provider, project_tmp, monkeypatch, samples=samples)
+    # No refusal, and no anchor reading to hand on.
+    assert case.replay(case.raw, case.request) is None
+
+
+@pytest.mark.parametrize(
+    ("provider", "change"),
+    [
+        (provider, change)
+        for provider in ("local", *PROVIDERS)
+        for change in (
+            "request_forgets",
+            "dropped",
+            "foreign",
+            "reversed",
+            "extra",
+            "no_receipt",
+            "other_plan",
+        )
+        # The test profile of Gemini sends two pictures at most, so one sample has no order.
+        if (provider, change) != ("gemini", "reversed")
+    ],
+)
+def test_a_placement_without_a_named_anchor_still_binds_its_reference_pictures(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, provider: str, change: str
+) -> None:
+    samples = 1 if provider == "gemini" else 2
+    case = _cat_audited(provider, project_tmp, monkeypatch, samples=samples)
+    request = case.request
+    transfers = case.raw["placement_receipt"][case.calls][0]["image_transfers"]
+    assert len(transfers) == 1 + samples
+    if change == "request_forgets":
+        request = request.model_copy(update={"upstream_metadata": {}})
+    elif change == "dropped":
+        transfers.pop()
+    elif change == "foreign":
+        transfers[1]["original_sha256"] = "0" * 64
+    elif change == "reversed":
+        transfers[1:] = reversed(transfers[1:])
+    elif change == "extra":
+        transfers.append(transfers[1])
+    elif change == "no_receipt":
+        del case.raw["placement_receipt"]
+    else:
+        case.raw["placement_receipt"]["plan_sha256"] = "0" * 64
+    with pytest.raises(ap.AutomaticPlacementError) as refused:
+        case.replay(case.raw, request)
     assert refused.value.reason_code == ap.REASON_PROPOSAL_INVALID
 
 

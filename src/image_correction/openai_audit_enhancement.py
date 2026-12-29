@@ -9,9 +9,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
-from .audit_receipt import AUDIT_UNSUPPORTED, STAGE_EDIT_PROPOSALS, STAGE_OBSERVATIONS
+from .audit_receipt import (
+    AUDIT_UNSUPPORTED,
+    STAGE_EDIT_PROPOSALS,
+    STAGE_OBSERVATIONS,
+    STAGE_PLACEMENT,
+)
 from .claude_escalation import EscalatedRawResponse
 from .observation_audit import (
+    ANCHOR_OBSERVE_REVISION,
+    ANCHOR_PATTERN,
+    ANCHOR_ROLE_PLACEMENT_REVISION,
     ATTRIBUTE_EDIT_REVISION,
     ATTRIBUTE_OBSERVE_REVISION,
     BOUND_CONSTRAINT_EDIT_REVISION,
@@ -19,6 +27,11 @@ from .observation_audit import (
     EVIDENCE_PATTERN,
     OBSERVATION_AUDIT_OBSERVE_REVISION,
     OBSERVATION_AUDIT_REVISION,
+    PLACEMENT_REVISION,
+    REFERENCE_EDIT_REVISION,
+    REFERENCE_OBSERVE_REVISION,
+    REFERENCE_REGION_EDIT_REVISION,
+    REFERENCE_REGION_OBSERVE_REVISION,
 )
 from .openai_planner_schema import planner_payload_from_wire, project_openai_planner_schema
 from .openai_vlm_provider import OpenAIVlmProvider, _document
@@ -45,19 +58,30 @@ if TYPE_CHECKING:
 
 ENHANCEMENT_STAGE: Final = "prompt_enhancement"
 
-# The supported renderer revisions produce a single SOURCE and no spatial follow-up.
+# Renderer revisions this lane supports. Counted removal, count repair and attested removal have
+# their own revisions and stay refused.
 _AUDIT_REVISIONS: Final = {
     STAGE_OBSERVATIONS: (
         OBSERVATION_AUDIT_OBSERVE_REVISION,
         ATTRIBUTE_OBSERVE_REVISION,
         BOUND_CONSTRAINT_OBSERVE_REVISION,
+        REFERENCE_OBSERVE_REVISION,
+        REFERENCE_REGION_OBSERVE_REVISION,
+        ANCHOR_OBSERVE_REVISION,
     ),
     STAGE_EDIT_PROPOSALS: (
         OBSERVATION_AUDIT_REVISION,
         ATTRIBUTE_EDIT_REVISION,
         BOUND_CONSTRAINT_EDIT_REVISION,
+        REFERENCE_EDIT_REVISION,
+        REFERENCE_REGION_EDIT_REVISION,
     ),
+    STAGE_PLACEMENT: (PLACEMENT_REVISION, ANCHOR_ROLE_PLACEMENT_REVISION),
 }
+# A wrapping revision names what it wraps. The wrapped contract must be a supported one too.
+_WRAPPED_REVISION_KEYS: Final = ("base_protocol_revision", "wrapped_protocol_revision")
+# The strict wire has no such patterns. The reply is still checked against the full schema here.
+_LOCAL_PATTERNS: Final = frozenset({EVIDENCE_PATTERN, ANCHOR_PATTERN})
 
 
 def role_provider(resolved: ResolvedRuntimeSettings, role: str, mode: Mode) -> OpenAIVlmProvider:
@@ -83,9 +107,9 @@ def role_provider(resolved: ResolvedRuntimeSettings, role: str, mode: Mode) -> O
 
 
 def audit_projection(schema: dict[str, Any]) -> dict[str, Any]:
-    """Leave the renderer's project-specific evidence pattern to its local validator."""
+    """Leave the renderer's project-specific text patterns to their local validator."""
     projected = schema.copy()
-    if projected.get("pattern") == EVIDENCE_PATTERN:
+    if projected.get("pattern") in _LOCAL_PATTERNS:
         del projected["pattern"]
     if projected.get("type") == "object":
         projected["properties"] = {
@@ -120,16 +144,29 @@ class AuditCodec:
         payload = _document(render.user_text.encode())
         original = payload.get("original_prompt")
         revision = payload.get("protocol_revision")
+        supported = _AUDIT_REVISIONS.get(request.kind, ())
+        references = render.images[1:]
+        compared = payload.get("user_reference_comparisons", [])
         if (
             type(original) is not str
             or hashlib.sha256(original.encode()).hexdigest() != admission.original_sha256
-            or revision not in _AUDIT_REVISIONS.get(request.kind, ())
+            or revision not in supported
+            or any(payload.get(key, revision) not in supported for key in _WRAPPED_REVISION_KEYS)
             or request.user_text != render.user_text
-            or len(render.images) != 1
+            or not render.images
             or render.images[0].label != "SOURCE"
-            or len(request.images) != 1
-            or hashlib.sha256(request.images[0].data).hexdigest() != render.images[0].sha256
+            or (request.kind == STAGE_PLACEMENT and references)
+            or [(item.label, hashlib.sha256(item.data).hexdigest()) for item in request.images]
+            != [(item.label, item.sha256) for item in render.images]
             or payload.get("image") != render.images[0].as_json_value(1)
+            or type(compared) is not list
+            or len(compared) != len(references)
+            or any(
+                type(stated) is not dict or not shown.as_json_value(order).items() <= stated.items()
+                for order, (stated, shown) in enumerate(
+                    zip(compared, references, strict=True), start=2
+                )
+            )
         ):
             raise ValueError(AUDIT_UNSUPPORTED)
         original_schema = payload["output_schema"]
@@ -142,7 +179,7 @@ class AuditCodec:
             f"{request.kind}:{revision}:{system_digest}",
             render.system_text,
             audit_projection(original_schema),
-            (render.images[0].label,),
+            tuple(item.label for item in render.images),
             validate,
         )
 

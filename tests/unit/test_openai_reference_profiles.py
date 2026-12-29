@@ -366,5 +366,33 @@ def test_property_every_other_role_keeps_its_exact_slots(
     assert grant.call_slots(role, count, candidate=candidate) == tuple(slots)
     receipts = ("c" * 64,) * count
     admission = CallAdmission(role=role, mode=mode, original_sha256=SHA, source_receipts=receipts)
-    expected = count == len(slots) and all(isinstance(slot, RuntimeSlot) for slot in slots)
+    # One exception: an audit placement may show the first granted picture, SOURCE, alone.
+    permitted = slots[:1] if role == "audit" and count == 1 else slots
+    expected = count == len(permitted) and all(isinstance(slot, RuntimeSlot) for slot in permitted)
     assert grant.permits(admission) is expected
+
+
+@pytest.mark.parametrize("role", ["audit", "prompt_enhancement"])
+def test_only_an_audit_may_show_its_granted_source_alone(role: Any) -> None:
+    from image_correction.openai_vlm_settings import CallAdmission, RoleTransfer
+
+    source, reference = SHA, "b" * 64
+    grant = JobGrant.model_construct(
+        mode="edit",
+        original_sha256=SHA,
+        roles=(role,),
+        parent=None,
+        transfers=(RoleTransfer.model_construct(role=role, receipts=(source, reference)),),
+    )
+
+    def permits(*receipts: str) -> bool:
+        return grant.permits(
+            CallAdmission(role=role, mode="edit", original_sha256=SHA, source_receipts=receipts)
+        )
+
+    assert permits(source, reference)
+    assert permits(source) is (role == "audit")
+    assert not any(
+        permits(*shown)
+        for shown in ((), (reference,), (reference, source), (source, source), (source,) * 3)
+    )

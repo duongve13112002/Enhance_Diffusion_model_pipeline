@@ -68,7 +68,8 @@ openai_vlm:
       max_patches: 1024
       max_text_bytes: 32000
   window:
-    role_limits: {concept_select: 3, edit_planner: 6, audit: 2, prompt_enhancement: 4}
-    max_calls_per_job: 30
+    # audit: one reading, one proposal and one placement of an added object (placement_planning).
+    role_limits: {concept_select: 3, edit_planner: 6, audit: 3, prompt_enhancement: 4}
+    max_calls_per_job: 32
     job_manifest_path: configs/overlays/openai-vlm-vision-jobs.example.json
-    job_manifest_sha256: 'fd00ec7073d7bab6fea670fb0b1fb512c7c21926b25472d9d187f3e68f9d2ea7'
+    job_manifest_sha256: '4c13dd3fad424214dbb6758092aabca02de1d3557b71453ca40478086cb5eb50'

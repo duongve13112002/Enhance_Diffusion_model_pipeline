@@ -52,6 +52,8 @@ ATTESTING_ROLES: Final = frozenset({REFERENCE_STAGE, "edit_verifier", "generatio
 SDK_VERSION: Final = "3.13.0"  # Artifact-bound to requirements.txt.
 MAX_STRICT_ENUM_CHOICES: Final = 1000  # Protocol-bound Structured Outputs enum budget.
 MANIFEST_SCHEMA: Final = "openai-vlm-jobs-v2"
+# Protocol-bound: an audit reads the picture, then proposes edits. A placement comes on top.
+AUDIT_READING_CALLS: Final = 2
 Positive = Annotated[StrictInt, Field(gt=0)]
 Money = Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)]
 RetryWait = Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)]
@@ -111,7 +113,8 @@ ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
     "edit_planner": RoleContract(
         modes=frozenset({"generate", "edit"}), minimum_images=0, maximum_images=1
     ),
-    "audit": RoleContract(modes=frozenset({"edit"}), minimum_images=1, maximum_images=1),
+    # SOURCE, then the user references it is compared with. ``vision.max_images`` bounds them.
+    "audit": RoleContract(modes=frozenset({"edit"}), minimum_images=1, maximum_images=None),
     "prompt_enhancement": RoleContract(
         modes=frozenset({"generate", "edit"}), minimum_images=0, maximum_images=None
     ),
@@ -407,6 +410,9 @@ class JobGrant(JobKey):
             slots = self.call_slots(
                 REFERENCE_STAGE, len(admission.source_receipts), candidate=False
             )
+        elif admission.role == "audit" and len(admission.source_receipts) == 1:
+            # A placement call shows SOURCE alone. The role adapter binds which stage may do so.
+            slots = slots[:1]
         return (
             (self.mode, self.original_sha256) == (admission.mode, admission.original_sha256)
             and admission.role in self.roles
@@ -629,8 +635,10 @@ class OpenAIVlmSettings(_Profile):
         data = json.dumps(self.grant(), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(data.encode()).hexdigest()
 
-    def registered(self, paths: ProjectPaths) -> dict[tuple[Mode, str], JobGrant]:
-        return self.resolve_grant(paths)[0]
+    def registered(
+        self, paths: ProjectPaths, *, audit_calls: int = AUDIT_READING_CALLS
+    ) -> dict[tuple[Mode, str], JobGrant]:
+        return self.resolve_grant(paths, audit_calls=audit_calls)[0]
 
     def reviewed_transport(self, paths: ProjectPaths) -> tuple[ssl.SSLContext | bool, str]:
         """Produce the grant row for review, including the loaded private trust set."""
@@ -648,8 +656,13 @@ class OpenAIVlmSettings(_Profile):
         return verify, variant
 
     def resolve_grant(
-        self, paths: ProjectPaths
+        self, paths: ProjectPaths, *, audit_calls: int = AUDIT_READING_CALLS
     ) -> tuple[dict[tuple[Mode, str], JobGrant], ssl.SSLContext | bool, str]:
+        """``audit_calls`` is what one audit of the loaded profile needs.
+
+        Only the profile knows its placement mode, so the load passes it and refuses a role
+        allowance its linked grants cannot live on. The ledger opens an already loaded profile.
+        """
         verify, variant = self.reviewed_transport(paths)
         window = self.window
         path = paths.resolve(
@@ -698,8 +711,12 @@ class OpenAIVlmSettings(_Profile):
                 if role not in ("audit", "prompt_enhancement"):
                     continue
                 parent = grant.parent or grant
-                # One observation and one proposal, or one rewrite and one ledger check.
-                calls = 2 if role == "audit" else ENHANCER_REWRITE_CALLS + ENHANCER_LEDGER_CALLS
+                # One audit, or one rewrite and one ledger check.
+                calls = (
+                    audit_calls
+                    if role == "audit"
+                    else ENHANCER_REWRITE_CALLS + ENHANCER_LEDGER_CALLS
+                )
                 parent_demand[parent.mode, parent.original_sha256, role] += calls
                 receipts = grant.receipts(role)
                 vision = self.capability.vision

@@ -472,8 +472,15 @@ class OpenAIVlmProvider:
         )
         return None
 
-    def bind_transfers(self, *, job_id: str, produced: Mapping[int, StageImage]) -> JobIdentity:
-        """Trusted producer seam. Never take ownership metadata from a model or request."""
+    def bind_transfers(
+        self, *, job_id: str, produced: Mapping[int, StageImage], source_only: bool = False
+    ) -> JobIdentity:
+        """Trusted producer seam. Never take ownership metadata from a model or request.
+
+        ``source_only`` narrows an audit call to the first granted picture, its SOURCE.
+        """
+        if source_only and self.stage.role != "audit":
+            raise ProviderSetupError("only an OpenAI audit can narrow its transfers")
         admission = self._original.get()
         self._original.set(None)
         if admission is None or type(job_id) is not str or not job_id.strip():
@@ -523,6 +530,8 @@ class OpenAIVlmProvider:
                 }
             )
             admission = self._ledger.seal(admission)
+        elif source_only:
+            admission = admission.model_copy(update={"source_receipts": tuple(receipts[:1])})
         if not self._ledger.authorize(admission, job_id):
             raise ProviderSetupError("OpenAI transfer scope refused")
         self._original.set(admission)
@@ -758,8 +767,15 @@ class OpenAIVlmProvider:
         seen: ReplyCapture,
         send_once: bool = False,
         capture_text: Callable[[str], None] | None = None,
+        capture_call: Callable[[str, str], None] | None = None,
         is_active: Callable[[], bool] | None = None,
     ) -> ProviderReply:
+        """One admitted call with its retries.
+
+        ``capture_text`` gets the reply before it is validated and ``capture_call`` the ledger
+        call id and the request digest of the attempt that answered, so a caller can keep a
+        refused reply as evidence of its own attempt.
+        """
         seen.text = seen.code = None
         seen.sent = False
         seen.image_transfers = ()
@@ -900,11 +916,14 @@ class OpenAIVlmProvider:
                 raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
             break
 
+        ledger_call_id = f"{self._ledger.variant}:{call_id}"
         try:
             data = _document(raw)
             content = _reply(data, settings, binding, role=admitted.role)
             if (key and contains_key(content, key)) or secret_value_shaped(content):
                 raise ValueError("unsafe structured output")
+            if capture_call is not None:
+                capture_call(ledger_call_id, request_sha256)
             if capture_text is not None:
                 capture_text(content)
             # A nested JSON document already fits the bounded outer wire envelope.
@@ -940,9 +959,7 @@ class OpenAIVlmProvider:
         seen.text = content
         if self.stage.role == "prompt_enhancement" and followup is None:
             self._enhancement_candidate.set((job_id, admitted, _digest(payload["prompt"].encode())))
-        return ProviderReply(
-            content, digest, True, f"{self._ledger.variant}:{call_id}", request_sha256
-        )
+        return ProviderReply(content, digest, True, ledger_call_id, request_sha256)
 
 
 def openai_provider_from_settings(resolved: Any, build: ProviderBuild) -> OpenAIVlmProvider:

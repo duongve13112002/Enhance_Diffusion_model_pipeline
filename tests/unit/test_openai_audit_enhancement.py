@@ -27,7 +27,6 @@ from image_correction.audit_receipt import (
     verify_audit_receipt,
 )
 from image_correction.audit_service import AuditExecutionError
-from image_correction.change_kinds import ChangeKind
 from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings, load_profile_yaml
 from image_correction.model_text_reader import bound_model_text_job
 from image_correction.openai_audit_enhancement import (
@@ -112,9 +111,20 @@ def digest(text: str) -> str:
 
 
 def resolved(
-    tmp_path: Path, *, audit: Any, chat: bool, references: tuple[Any, ...] = ()
+    tmp_path: Path,
+    *,
+    audit: Any,
+    chat: bool,
+    references: tuple[Any, ...] = (),
+    window: dict[str, Any] | None = None,
+    max_images: int | None = None,
 ) -> ResolvedRuntimeSettings:
     raw = profile()
+    merge_overlay(raw["openai_vlm"]["window"], window or {})
+    if max_images is not None:
+        raw["openai_vlm"]["capability"]["vision"]["max_images"] = max_images
+        backend = raw["vlm_backends"][raw["vlm_role_backends"]["audit"]]
+        backend["capabilities"]["max_images"] = max_images
     raw["openai_vlm"].update(
         max_output_tokens=2048,
         wire_api="chat_completions" if chat else "responses",
@@ -128,7 +138,12 @@ def resolved(
     block = OpenAIVlmSettings.model_validate(raw["openai_vlm"])
     original = {"mode": "generate", "original_sha256": digest(ORIGINAL)}
     edit = {"mode": "edit", "original_sha256": prompt_digest(audit)}
-    source = ProviderImage("SOURCE", "image/png", Path(audit.source_image.path).read_bytes())
+    audited = [
+        transfer_receipt(
+            i, ProviderImage(item.manifest.label, "image/png", Path(item.path).read_bytes())
+        )
+        for i, item in enumerate(audit.comparison_images)
+    ]
     refs = [transfer_receipt(i, image) for i, image in enumerate(reference_images(references))]
     grant = {
         "schema": "openai-vlm-jobs-v2",
@@ -146,7 +161,7 @@ def resolved(
                 | {
                     "parent": original,
                     "roles": ["audit"],
-                    "transfers": [{"role": "audit", "receipts": [transfer_receipt(0, source)]}],
+                    "transfers": [{"role": "audit", "receipts": audited}],
                 },
             ],
         },
@@ -345,27 +360,24 @@ def test_openai_audit_refuses_image_scope_and_consent_before_transport(
         base = invocation.trusted_requirement_ledger
         assert base is not None
         count = base.requirements[0].model_copy(update={"kind": RequirementKind.COUNT})
-        placement = base.requirements[0].model_copy(update={"change_kind": ChangeKind.OBJECT_ADD})
         unsupported_invocations = (
-            with_reference,
-            _with_samples(tmp_path, invocation, count=1),
-            replace(
-                invocation,
-                trusted_requirement_ledger=base.model_copy(
-                    update={"requirements": (count, *base.requirements[1:])}
+            (with_reference, AUDIT_UNSUPPORTED),
+            # The job grant lists SOURCE alone, so a compared picture has no permission to travel.
+            (_with_samples(tmp_path, invocation, count=1), "audit_image_manifest_mismatch"),
+            (
+                replace(
+                    invocation,
+                    trusted_requirement_ledger=base.model_copy(
+                        update={"requirements": (count, *base.requirements[1:])}
+                    ),
                 ),
-            ),
-            replace(
-                invocation,
-                trusted_requirement_ledger=base.model_copy(
-                    update={"requirements": (placement, *base.requirements[1:])}
-                ),
+                AUDIT_UNSUPPORTED,
             ),
         )
-        for unsupported_invocation in unsupported_invocations:
+        for unsupported_invocation, code in unsupported_invocations:
             with pytest.raises(AuditExecutionError) as unsupported:
                 runtime.auditor.audit(unsupported_invocation)
-            assert unsupported.value.code == AUDIT_UNSUPPORTED
+            assert unsupported.value.code == code
         with pytest.raises(AuditExecutionError) as refused:
             runtime.auditor.audit(replace(invocation, request=no_consent))
         assert refused.value.code == "audit-cloud-not-allowed"
@@ -659,13 +671,15 @@ def test_vision_overrides_refuse_the_same_reviewed_roster(update: dict[str, Any]
         wire_input(request, OpenAIVlmSettings.model_validate(settings), admission, grant)
 
 
-@given(st.text(max_size=20))
-def test_audit_projection_preserves_local_string_acceptance(value: str) -> None:
-    from image_correction.observation_audit import EVIDENCE_PATTERN
+@pytest.mark.parametrize("anchor", [False, True])
+@given(value=st.text(max_size=20))
+def test_audit_projection_preserves_local_string_acceptance(anchor: bool, value: str) -> None:
+    from image_correction.observation_audit import ANCHOR_PATTERN, EVIDENCE_PATTERN
 
+    pattern = ANCHOR_PATTERN if anchor else EVIDENCE_PATTERN
     original = {
         "type": "object",
-        "properties": {"evidence": {"type": "string", "pattern": EVIDENCE_PATTERN}},
+        "properties": {"evidence": {"type": "string", "pattern": pattern}},
         "required": ["evidence"],
         "additionalProperties": False,
     }
@@ -674,7 +688,7 @@ def test_audit_projection_preserves_local_string_acceptance(value: str) -> None:
     # The wire may accept more than the application grammar. Every wire answer still
     # runs the original-local validator, including Unicode, control and empty strings.
     _validate_reader_payload(payload, wire)
-    if value and not re.search(r'["\\\x00-\x1f]', value):
+    if value and not re.search(r"[\x00-\x1f]" if anchor else r'["\\\x00-\x1f]', value):
         _validate_reader_payload(payload, original)
     else:
         with pytest.raises(ValueError):

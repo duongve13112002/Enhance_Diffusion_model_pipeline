@@ -18,6 +18,7 @@ import pytest
 from fastapi import FastAPI
 
 import image_correction.correction_review_operator as operator
+from image_correction import automatic_placement
 from image_correction.audit_plan import AuditPlanValidationContext, PlacementPlanData
 from image_correction.audit_receipt import (
     STAGE_PLACEMENT,
@@ -379,12 +380,30 @@ async def test_a_receipt_for_another_stopped_plan_refuses_the_mint(
     minted = Minted(tmp_path, project_tmp, project_root, monkeypatch, stopped_plan_sha256="0" * 64)
     try:
         minted.stub_receipt_reread()
+        # Test-only: the settlement refuses this receipt first (next test). Skip that check, so
+        # that the mint has to refuse on its own.
+        monkeypatch.setattr(automatic_placement, "verify_placement_anchor_source", lambda *_: None)
         minted.settle()
         with pytest.raises(AutomaticRefusal) as raised:
             minted.mint(SamDouble(count=1))
         assert raised.value.reason_code == "automatic_authorization_refused"
         assert minted.verified == []
         assert CorrectionArtifactKind.REVIEWED_AUTHORIZATION not in minted.kinds()
+    finally:
+        await minted.runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_for_another_stopped_plan_never_waits_for_authorization(
+    tmp_path: Path, project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    minted = Minted(tmp_path, project_tmp, project_root, monkeypatch, stopped_plan_sha256="0" * 64)
+    try:
+        settled = minted.settle()
+        # An automatic placement that is refused has no human exit (decision 148).
+        assert settled.state is CorrectionJobState.FAILED
+        assert settled.reason_code == automatic_placement.REASON_PROPOSAL_INVALID
+        assert CorrectionArtifactKind.PLAN_REVIEW_BUNDLE not in minted.kinds()
     finally:
         await minted.runtime.close()
 

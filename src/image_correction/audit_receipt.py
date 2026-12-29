@@ -326,24 +326,28 @@ class AuditExecutionReceiptV2(BaseModel):
         ):
             raise ValueError("audit transfer attribution is incomplete")
         anchor = self.anchor_observation
-        if self.provider_id == PROVIDER_OPENAI and (
-            self.protocol != "observation_first_v1"
-            or anchor is not None
-            or tuple(call.stage for call in self.calls)
-            not in ((STAGE_OBSERVATIONS,), (STAGE_OBSERVATIONS, STAGE_EDIT_PROPOSALS))
-            or any(
-                not call.identity_verified
-                or not call.prompt_revision.startswith(f"{call.stage}:")
-                or call.image_transfers is None
-                or len(call.image_transfers) != 1
-                or call.image_transfers[0].label != "SOURCE"
-                or call.image_transfers[0].original_sha256 != self.source_sha256
-                or call.image_transfers[0].transfer_sha256 != self.source_sha256
-                or call.image_transfers != self.calls[0].image_transfers
-                for call in self.calls
+        shown = self.calls[0].image_transfers or ()
+        if (
+            self.provider_id == PROVIDER_OPENAI
+            and (
+                self.protocol != "observation_first_v1"
+                or not stage_sequence_valid(self.protocol, tuple(call.stage for call in self.calls))
+                or not shown
+                or shown[0].label != "SOURCE"
+                or shown[0].original_sha256 != self.source_sha256
+                # OpenAI receives the exact file bytes of every picture.
+                or any(item.transfer_sha256 != item.original_sha256 for item in shown)
+                or any(
+                    not call.identity_verified
+                    or not call.prompt_revision.startswith(f"{call.stage}:")
+                    # The proposal sees what the observation saw. A placement sees SOURCE alone.
+                    or call.image_transfers
+                    != (shown[:1] if call.stage == STAGE_PLACEMENT else shown)
+                    for call in self.calls
+                )
             )
         ):
-            raise ValueError("OpenAI audit must bind its source observation and proposal")
+            raise ValueError("OpenAI audit must bind the pictures of every call")
         if anchor is not None:
             first = self.calls[0]
             placement = tuple(
@@ -650,6 +654,28 @@ def bind_user_reference_audit(
         else:
             raise AuditReceiptError("audit image attribution stage is invalid")
         previous_stage = stage
+
+
+def refuse_undeclared_audit_pictures(receipt: object) -> None:
+    """Refuse a receipt that shows any picture besides SOURCE when the job declares no reference.
+
+    A receipt without image records proves no picture either way and keeps its other checks.
+    """
+    from image_correction.audit_service import QwenAuditExecutionReceipt
+
+    calls: Sequence[AuditImageCall | AuditCallRecord]
+    if type(receipt) is QwenAuditExecutionReceipt:
+        calls = receipt.image_calls or ()
+    elif type(receipt) is AuditExecutionReceiptV2:
+        calls = receipt.calls
+    else:
+        raise AuditReceiptError("audit receipt has an unknown type")
+    if any(
+        [item.label for item in call.image_transfers] not in ([], ["SOURCE"])
+        for call in calls
+        if call.image_transfers is not None
+    ):
+        raise AuditReceiptError("audit receipt shows a picture the job never declared")
 
 
 def verify_audit_receipt(

@@ -147,13 +147,26 @@ class _Answer:
 
 
 class _RejectedError(Exception):
-    """A call that ended without a validated reply (``text`` is the reply when one was read)."""
+    """A call that ended without a validated reply (``text`` is the reply when one was read).
 
-    def __init__(self, code: str, text: str, ledger_call_id: str) -> None:
+    ``image_transfers`` holds the pictures the refused call sent, or nothing when the provider
+    does not report them. ``request_sha256`` is the digest of the request it sent, if known.
+    """
+
+    def __init__(
+        self,
+        code: str,
+        text: str,
+        ledger_call_id: str,
+        image_transfers: tuple[Mapping[str, Any], ...] = (),
+        request_sha256: str | None = None,
+    ) -> None:
         super().__init__(code)
         self.code = code
         self.text = text
         self.ledger_call_id = ledger_call_id
+        self.image_transfers = image_transfers
+        self.request_sha256 = request_sha256
 
 
 def _thaw(node: object) -> Any:
@@ -322,9 +335,12 @@ class _CloudAuditClient:
                 kind=call_kind,
                 owner=owner_run_id,
                 call_id=rejected.ledger_call_id,
-                request_sha256=request_sha256,
+                request_sha256=rejected.request_sha256 or request_sha256,
                 revision=revision,
                 identity_verified=True,
+                # An accepted reply that still failed (its ledger row did not settle) is no
+                # refused reply, so nothing may complete a receipt with it.
+                image_transfers=() if holder.accepted else rejected.image_transfers,
             )
             classification = (
                 classify_audit_reply_error(holder.error) if holder.error is not None else None
@@ -706,6 +722,15 @@ class GeminiAuditClient(_CloudAuditClient):
         if timeout_seconds is not None:
             remaining = min(remaining, timeout_seconds)
         seen = ReplyCapture()
+
+        def transferred() -> tuple[Mapping[str, Any], ...]:
+            if not seen.sent or len(seen.image_transfers) != len(images):
+                return ()
+            return tuple(
+                dict(transfer) | {"image_id": image.image_id, "label": image.label}
+                for transfer, image in zip(seen.image_transfers, images, strict=True)
+            )
+
         ledger_call_id = await self._provider.call_id(job_id, call_id)
         try:
             request = ProviderRequest(
@@ -729,7 +754,7 @@ class GeminiAuditClient(_CloudAuditClient):
         except PlannerProviderError as error:
             if error.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE and seen.text is not None:
                 raise _RejectedError(
-                    "response_validation_failed", seen.text, ledger_call_id
+                    "response_validation_failed", seen.text, ledger_call_id, transferred()
                 ) from None
             reply_failure = _reply_failure_code(seen.code)
             if reply_failure is not None:
@@ -740,13 +765,7 @@ class GeminiAuditClient(_CloudAuditClient):
         if not reply.identity_verified:
             # Billed, but a reply that does not prove the profile's model is no evidence.
             raise _error("model_mismatch")
-        transfers: tuple[Mapping[str, Any], ...] = ()
-        if seen.sent and len(seen.image_transfers) == len(images):
-            transfers = tuple(
-                dict(transfer) | {"image_id": image.image_id, "label": image.label}
-                for transfer, image in zip(seen.image_transfers, images, strict=True)
-            )
-        return _Answer(reply.content, reply.sha256, True, ledger_call_id, transfers)
+        return _Answer(reply.content, reply.sha256, True, ledger_call_id, transferred())
 
 
 class OpenAIAuditClient(_CloudAuditClient):
@@ -758,7 +777,19 @@ class OpenAIAuditClient(_CloudAuditClient):
         super().__init__(paths, provider.model_id, AUDIT_ROLE)
         self._provider = provider
         self._timeout_seconds = timeout_seconds
-        self._observation: tuple[str, str, str] | None = None
+        # The last accepted call: its stage, its (job, prompt, SOURCE) and its reference roster.
+        self._accepted: tuple[str, tuple[str, str, str], tuple[str, ...]] | None = None
+
+    def _follows(self, kind: str, audit: tuple[str, str, str], roster: tuple[str, ...]) -> bool:
+        """One observation, one proposal over the same pictures, then placements on SOURCE."""
+        if self._accepted is None:
+            return kind == STAGE_OBSERVATIONS
+        stage, accepted_audit, accepted_roster = self._accepted
+        if kind == STAGE_OBSERVATIONS:
+            return stage != STAGE_OBSERVATIONS
+        if kind == STAGE_EDIT_PROPOSALS:
+            return (stage, accepted_audit, accepted_roster) == (STAGE_OBSERVATIONS, audit, roster)
+        return stage != STAGE_OBSERVATIONS and accepted_audit == audit and not roster
 
     async def _call(
         self,
@@ -784,21 +815,20 @@ class OpenAIAuditClient(_CloudAuditClient):
         from image_correction.vlm_providers import ProviderImage, ProviderSetupError
 
         if (
-            kind not in (STAGE_OBSERVATIONS, STAGE_EDIT_PROPOSALS)
-            or len(images) != 1
+            kind not in (STAGE_OBSERVATIONS, STAGE_EDIT_PROPOSALS, STAGE_PLACEMENT)
+            or not images
             or images[0].label != "SOURCE"
+            or any(not item.label.startswith("REFERENCE:") for item in images[1:])
         ):
             raise _error(AUDIT_UNSUPPORTED)
         if original_prompt_sha256 is None:
             raise _error("audit_job_not_admitted")
-        source = images[0]
-        observation = (job_id, original_prompt_sha256, source.sha256)
-        if kind == STAGE_EDIT_PROPOSALS:
-            if self._observation != observation:
-                raise _error(AUDIT_UNSUPPORTED)
-            self._observation = None
-        elif self._observation is not None:
+        audit = (job_id, original_prompt_sha256, images[0].sha256)
+        roster = tuple(item.sha256 for item in images[1:])
+        if not self._follows(kind, audit, roster):
             raise _error(AUDIT_UNSUPPORTED)
+        # Any refusal from here ends the audit: only an accepted reply opens the next stage.
+        self._accepted = None
         provider = self._provider
         if (
             provider.admission_refusal(
@@ -811,20 +841,52 @@ class OpenAIAuditClient(_CloudAuditClient):
         if timeout_seconds is not None:
             timeout = min(timeout, timeout_seconds)
         deadline = asyncio.get_running_loop().time() + timeout
-        sent = ProviderImage(source.label, source.media_type, source.data)
+        sent = tuple(ProviderImage(item.label, item.media_type, item.data) for item in images)
         seen = ReplyCapture()
+        refused: list[str] = []
+        answered: list[tuple[str, str]] = []
+
+        def transferred(receipts: tuple[str, ...]) -> tuple[Mapping[str, Any], ...]:
+            """The pictures of the sent request, or nothing unless its record names them all."""
+            if not seen.sent or seen.image_transfers != tuple(
+                {"index": index, "receipt": receipt, "role": AUDIT_ROLE}
+                for index, receipt in enumerate(receipts)
+            ):
+                return ()
+            # The exact file bytes travel, so the transferred picture is the original one.
+            return tuple(
+                {
+                    "label": item.label,
+                    "image_id": item.image_id,
+                    "original_sha256": item.sha256,
+                    "original_bytes": len(item.data),
+                    "original_width": item.width,
+                    "original_height": item.height,
+                    "transfer_sha256": item.sha256,
+                    "transfer_bytes": len(item.data),
+                    "transfer_width": item.width,
+                    "transfer_height": item.height,
+                }
+                for item in images
+            )
+
+        request_id = await provider.call_id(job_id, call_id)
         try:
-            identity = provider.bind_transfers(job_id=job_id, produced={})
-            if identity.source_receipts != (transfer_receipt(0, sent),):
+            identity = provider.bind_transfers(
+                job_id=job_id, produced={}, source_only=kind == STAGE_PLACEMENT
+            )
+            if identity.source_receipts != tuple(
+                transfer_receipt(index, item) for index, item in enumerate(sent)
+            ):
                 raise _error("audit_image_manifest_mismatch")
             reply = await provider.complete(
                 AuditRequest(
-                    await provider.call_id(job_id, call_id),
+                    request_id,
                     prompt_revision,
                     prompt.system_text,
                     prompt.user_text,
                     audit_projection(_thaw(schema)),
-                    (sent,),
+                    sent,
                     identity=identity,
                     kind=kind,
                     render=prompt,
@@ -834,42 +896,43 @@ class OpenAIAuditClient(_CloudAuditClient):
                 deadline=deadline,
                 role_cap=None,
                 seen=seen,
+                capture_text=refused.append,
+                capture_call=lambda call, sent_sha256: answered.append((call, sent_sha256)),
+                # A cancelled audit sends no retry and accepts no late reply.
+                is_active=lambda: not self._closed,
             )
         except ProviderSetupError:
-            raise _error("audit_setup_refused") from None
+            raise _error(_CANCELLED if self._closed else "audit_setup_refused") from None
         except PlannerProviderError as error:
+            if self._closed:
+                raise _error(_CANCELLED) from None
             if error.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE:
+                if refused:
+                    answered_id, sent_sha256 = answered[-1]
+                    raise _RejectedError(
+                        "response_validation_failed",
+                        refused[-1],
+                        answered_id,
+                        transferred(identity.source_receipts),
+                        sent_sha256,
+                    ) from None
                 raise _error("response_validation_failed") from None
             raise _error(_budget_or(error, "audit_provider_failure")) from None
+        transfers = transferred(identity.source_receipts)
         if (
             not reply.identity_verified
             or reply.ledger_call_id is None
             or reply.request_sha256 is None
-            or not seen.sent
-            or seen.image_transfers
-            != ({"index": 0, "receipt": identity.source_receipts[0], "role": AUDIT_ROLE},)
+            or not transfers
         ):
             raise _error("audit_image_manifest_mismatch")
-        if kind == STAGE_OBSERVATIONS:
-            self._observation = observation
-        transfer = {
-            "label": source.label,
-            "image_id": source.image_id,
-            "original_sha256": source.sha256,
-            "original_bytes": len(source.data),
-            "original_width": source.width,
-            "original_height": source.height,
-            "transfer_sha256": source.sha256,
-            "transfer_bytes": len(source.data),
-            "transfer_width": source.width,
-            "transfer_height": source.height,
-        }
+        self._accepted = (kind, audit, roster)
         return _Answer(
             reply.content,
             reply.sha256,
             True,
             reply.ledger_call_id,
-            (transfer,),
+            transfers,
             reply.request_sha256,
         )
 

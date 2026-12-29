@@ -640,7 +640,7 @@ def audit_image_admission_refusal(
     """Pure admission for the actual audit image scope, before any provider call."""
 
     if provider_id == PROVIDER_OPENAI and (
-        protocol != "observation_first_v1" or comparison_count or legacy_reference_count
+        protocol != "observation_first_v1" or legacy_reference_count
     ):
         return AUDIT_UNSUPPORTED
     if comparison_count and legacy_reference_count and protocol == "observation_first_v1":
@@ -775,20 +775,22 @@ class QwenAuditService:
             if (
                 not comparison
                 or invocation.reference_images
-                or invocation.user_reference_images
                 or invocation.count_repair
                 or source.label != "SOURCE"
                 or source.sha256 != invocation.request.source_sha256
                 or (
                     ledger is not None
-                    and (
-                        observation_anchor_ids(ledger)
-                        or ledger.bound_edit_counts
-                        or any(
+                    # A number is supported only for the objects an edit adds. Counted removal
+                    # needs the instance selection call, which this lane does not have.
+                    and any(
+                        row.change_kind is not ChangeKind.OBJECT_ADD
+                        and (
                             row.kind is RequirementKind.COUNT
-                            or row.change_kind is ChangeKind.OBJECT_ADD
-                            for row in ledger.requirements
+                            or any(
+                                claim.requirement_id == row.id for claim in ledger.bound_edit_counts
+                            )
                         )
+                        for row in ledger.requirements
                     )
                 )
             ):
@@ -1021,15 +1023,8 @@ class QwenAuditService:
                             )
                         responses.extend(planned.raw_responses)
                         proposals = planned.value
-                        if self._provider_id != PROVIDER_OPENAI:
-                            read_counts(proposals, violated, placement=False)
-                        if self._provider_id == PROVIDER_OPENAI:
-                            if any(
-                                item.scope == "add_missing_object" for item in proposals.values()
-                            ):
-                                raise AuditExecutionError(AUDIT_UNSUPPORTED)
-                            placements, placement_proposal = None, None
-                        elif self._editor_placed or any(
+                        read_counts(proposals, violated, placement=False)
+                        if self._editor_placed or any(
                             item.remove_count is not None for item in proposals.values()
                         ):
                             # Decision 289a: no placement call; the editor places it. F2: a
@@ -1629,9 +1624,12 @@ class QwenAuditService:
             except QwenClientError as error:
                 if error.code not in _PLACEMENT_REPLY_FAILURES:
                     raise
-                if _IMAGE_CALL_TRANSFERS.get() is not None and error.raw_responses:
-                    # A refused spatial reply without verified per-call attribution cannot
-                    # complete a comparison receipt. Preserve the actual reply refusal code.
+                if (
+                    not error.raw_responses and self._provider_id == PROVIDER_OPENAI
+                ) or not self._attribute_calls(STAGE_PLACEMENT, prompt, error.raw_responses):
+                    # A refused reply whose pictures are not proven cannot complete a receipt
+                    # that records them, and a paid OpenAI call without a stored reply would go
+                    # unrecorded. Preserve the actual reply refusal code.
                     raise
                 responses.extend(error.raw_responses)
                 self._capture_failure(request, error)
@@ -1998,32 +1996,12 @@ class QwenAuditService:
                     allow_cloud=_ALLOW_CLOUD.get(),
                     **arguments,
                 )
-            transfer_calls = _IMAGE_CALL_TRANSFERS.get()
-            if transfer_calls is not None:
-                for index, response in enumerate(result.raw_responses):
-                    stage = kind if index == 0 else response.stage
-                    native_stage = (
-                        arguments["prompt"].stage if self._provider_id == PROVIDER_LOCAL else kind
-                    )
-                    expected_stage = native_stage if index == 0 else "schema_repair"
-                    if response.stage != expected_stage:
-                        raise QwenClientError(
-                            "audit-image-attribution-mismatch",
-                            "Unexpected audit call stage.",
-                            raw_responses=result.raw_responses,
-                        )
-                    try:
-                        transfers = bind_image_transfers(
-                            arguments["prompt"].images if index == 0 else (),
-                            response.image_transfers,
-                        )
-                    except AuditReceiptError as error:
-                        raise QwenClientError(
-                            "audit-image-attribution-mismatch",
-                            "Audit image evidence is invalid.",
-                            raw_responses=result.raw_responses,
-                        ) from error
-                    transfer_calls.append((stage, response.sha256, transfers))
+            if not self._attribute_calls(kind, arguments["prompt"], result.raw_responses):
+                raise QwenClientError(
+                    "audit-image-attribution-mismatch",
+                    "Audit image evidence is invalid.",
+                    raw_responses=result.raw_responses,
+                )
             return result
         except QwenClientError as error:
             if kind == STAGE_PLACEMENT and error.code not in _PLACEMENT_REPLY_FAILURES:
@@ -2035,6 +2013,33 @@ class QwenAuditService:
                     error=error,
                 )
             raise
+
+    def _attribute_calls(
+        self, kind: str, prompt: RenderedVlmPrompt, responses: Sequence[OwnedRawResponse]
+    ) -> bool:
+        """Record which pictures each reply of one step saw, all of them or none.
+
+        ``False`` when a reply does not prove its stage or its pictures. An audit that keeps no
+        picture records has nothing to prove.
+        """
+
+        transfer_calls = _IMAGE_CALL_TRANSFERS.get()
+        if transfer_calls is None:
+            return True
+        native_stage = prompt.stage if self._provider_id == PROVIDER_LOCAL else kind
+        found: list[tuple[str, str, tuple[AuditImageTransfer, ...]]] = []
+        for index, response in enumerate(responses):
+            if response.stage != (native_stage if index == 0 else "schema_repair"):
+                return False
+            try:
+                transfers = bind_image_transfers(
+                    prompt.images if index == 0 else (), response.image_transfers
+                )
+            except AuditReceiptError:
+                return False
+            found.append((kind if index == 0 else response.stage, response.sha256, transfers))
+        transfer_calls.extend(found)
+        return True
 
     def _client_failure(
         self,
