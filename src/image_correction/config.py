@@ -13273,12 +13273,18 @@ class RuntimeSettings(FrozenConfigModel):
         planner = self.requirement_planner
         if planner is None or GEMINI_AUDIT_STAGE not in block.stages:
             return 0
-        return self._audit_call_minimum(planner)
+        return self._audit_scheduled_calls(planner)
 
     @staticmethod
     def _audit_call_minimum(planner: RequirementPlannerSettings) -> int:
         # Protocol-bound: observation-first reads then proposes edits. Full-plan takes one call.
         return 2 if planner.audit_protocol == "observation_first_v1" else 1
+
+    def _audit_scheduled_calls(self, planner: RequirementPlannerSettings) -> int:
+        """Budget one audit, including one eligible placement batch."""
+        base = self._audit_call_minimum(planner)
+        places_boxes = planner.audit_protocol == "observation_first_v1" and self.audit_places_boxes
+        return base + int(places_boxes)
 
     @property
     def audit_places_boxes(self) -> bool:
@@ -13298,9 +13304,8 @@ class RuntimeSettings(FrozenConfigModel):
         )
 
     def _openai_audit_calls(self, planner: RequirementPlannerSettings) -> int:
-        """The calls one OpenAI audit needs. A larger plan can ask for more placements."""
-
-        return self._audit_call_minimum(planner) + int(self.audit_places_boxes)
+        """The calls one admitted OpenAI audit needs."""
+        return self._audit_scheduled_calls(planner)
 
     def _gemini_edit_rewrite_demand(self, block: GeminiVlmSettings) -> tuple[int, int]:
         """Planner-stage and shared-window demand for one audited rewrite."""
@@ -14686,7 +14691,7 @@ class RuntimeSettings(FrozenConfigModel):
         ``requirement_planner.audit_provider_id`` is the one key; the Claude ``audit`` role and the
         Gemini ``audit`` stage must be on exactly when it names that provider (a granted role must
         be used, a used role must be granted). A cloud audit needs its block enabled, the cloud
-        policy, and a finite call limit that holds at least one audit of the configured protocol.
+        policy, and room for at least one audit of the configured protocol.
         """
 
         planner = self.requirement_planner
@@ -14713,7 +14718,6 @@ class RuntimeSettings(FrozenConfigModel):
             return self
         if self.policy.allow_cloud is not True:
             raise ValueError(f"a {provider} audit requires policy.allow_cloud")
-        minimum = self._audit_call_minimum(planner)
         if provider == PROVIDER_OPENAI:
             openai = self.openai_vlm
             backend = bound_backend(self, "audit")
@@ -14740,14 +14744,22 @@ class RuntimeSettings(FrozenConfigModel):
                     f"protocol and placement mode ({needed} calls)"
                 )
             return self
+        minimum = self._audit_scheduled_calls(planner)
         if provider == PROVIDER_CLAUDE:
             assert claude is not None
             if not claude.enabled or not planner.enabled:
                 raise ValueError("a claude audit requires claude.enabled and the planner")
-            if not fits_within(minimum, claude.ledger.role_limits.audit):
+            # Named edits admit only registered slots. Their exact weighted capacity is
+            # checked when the pinned manifest is resolved.
+            needed_attempts = (
+                minimum * claude.attempts_per_call
+                if self.named_edit_verification is None
+                else self._audit_call_minimum(planner)
+            )
+            if not fits_within(needed_attempts, claude.ledger.role_limits.audit):
                 raise ValueError(
                     "claude.ledger.role_limits.audit cannot hold one audit of the configured "
-                    f"protocol ({minimum} calls)"
+                    f"protocol ({needed_attempts} attempts required)"
                 )
             return self
         assert block is not None

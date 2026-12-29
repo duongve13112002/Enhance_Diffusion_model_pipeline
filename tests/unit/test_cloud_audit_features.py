@@ -127,9 +127,21 @@ def verify(
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize("allowance", [2, 3])
 def test_placement_planning_spends_one_counted_call_and_binds_it(
-    provider: str, tmp_path: Path
+    provider: str, tmp_path: Path, allowance: int
 ) -> None:
+    from image_correction.claude_settings import ClaudeSettings
+    from tests.unit.claude_fixtures import profile
+
+    # Exercise the ledger even when given the allowance an older full profile could admit.
+    limits: dict[str, Any]
+    if provider == "claude":
+        raw = profile()
+        raw["ledger"]["role_limits"]["audit"] = allowance
+        limits = {"configured": ClaudeSettings.model_validate(raw)}
+    else:
+        limits = {"stage_limit": allowance}
     invoked = cat_invocation(tmp_path, reviewed(max_extra_vlm_calls=1))
     audit = build(
         provider,
@@ -137,7 +149,15 @@ def test_placement_planning_spends_one_counted_call_and_binds_it(
         invoked,
         [*_scripted_cat_calls(), json.dumps(cat_reply())],
         placement=PLACEMENT_LIMITS,
+        **limits,
     )
+
+    if allowance == 2:
+        with pytest.raises(AuditExecutionError) as refused:
+            audit.service.audit(invoked)
+        assert refused.value.code == "audit_budget_exhausted"
+        assert audit_ledger_row_count(audit) == len(audit.sdk_calls()) == 2
+        return
 
     execution = audit.service.audit(invoked)
 

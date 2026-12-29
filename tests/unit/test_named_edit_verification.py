@@ -1625,9 +1625,11 @@ def test_named_edit_profile_audit_validation_and_refusals(
         audit_slots=2,
         audit_provider_id="claude",
         audit_role_enabled=True,
-        audit_limit=6,
+        audit_limit=2,
         manifest_path="configs/edit-audit-claude.json",
     )
+    # This profile uses only the named slots, even though it can plan placement boxes.
+    assert claude_settings.audit_places_boxes
     validate_named_edit_profile(claude_settings)
     validate_edit_capacity(resolved.project_paths, claude_settings)
     audit_backend = bound_backend(claude_settings, "audit")

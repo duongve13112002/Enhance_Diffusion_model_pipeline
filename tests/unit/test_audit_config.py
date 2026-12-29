@@ -317,7 +317,7 @@ def test_a_cloud_audit_needs_its_block_enabled() -> None:
 # --- the finite call limit must hold one audit -----------------------------------------------
 
 
-def observation_first_only(payload: dict[str, Any]) -> dict[str, Any]:
+def use_full_plan(payload: dict[str, Any]) -> dict[str, Any]:
     payload["requirement_planner"]["audit_protocol"] = "full_audit_plan_v06"
     payload["placement_planning"]["enabled"] = False
     payload["correction"]["review"]["automatic_count_removal"]["enabled"] = False
@@ -325,47 +325,73 @@ def observation_first_only(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-@pytest.mark.parametrize(("limit", "fits"), [(1, False), (2, True), (7, True)])
-def test_the_claude_audit_limit_must_hold_an_observation_first_audit(
-    limit: int | None, fits: bool
+def set_placement_mode(raw: dict[str, Any], mode: str) -> None:
+    automatic = raw["correction"]["review"]["automatic_add"]
+    if mode == "editor_placed":
+        primary = raw["correction"]["candidate_policy"]["ordered_service_ids"][0]
+        automatic["placement_mode_by_route"][primary] = mode
+    else:
+        automatic["enabled"] = False
+        if mode == "off":
+            raw["placement_planning"]["enabled"] = False
+        elif mode == "no_guard":
+            raw["placement_semantic_guard"] = None
+
+
+@pytest.mark.parametrize("provider", ["claude", "gemini"])
+@pytest.mark.parametrize(
+    ("mode", "calls"),
+    [("boxes", 3), ("off", 2), ("no_guard", 2), ("editor_placed", 2), ("full", 1)],
+)
+def test_cloud_audit_role_capacity_tracks_the_configured_schedule(
+    provider: str, mode: str, calls: int
 ) -> None:
-    payload = claude_audit(dev(), limit=limit)
-    if fits:
-        RuntimeSettings.model_validate(payload)
+    if provider == "claude":
+        raw = claude_audit(dev())
+        limits = raw["claude"]["ledger"]["role_limits"]
     else:
-        refused(payload, "cannot hold one audit")
+        raw = gemini_audit_only()
+        limits = raw["gemini_vlm"]["stage_limits"]
+    if mode == "full":
+        use_full_plan(raw)
+    elif mode != "boxes":
+        set_placement_mode(raw, mode)
+    limits["audit"] = calls
+    RuntimeSettings.model_validate(raw)
 
-
-@pytest.mark.parametrize(("limit", "fits"), [(1, True), (2, True)])
-def test_the_claude_full_plan_audit_needs_one_call(limit: int | None, fits: bool) -> None:
-    payload = observation_first_only(claude_audit(dev(), limit=limit))
-    if fits:
-        RuntimeSettings.model_validate(payload)
-    else:
-        refused(payload, "cannot hold one audit")
-
-
-@pytest.mark.parametrize(("limit", "fits"), [(1, False), (2, True)])
-def test_the_gemini_stage_limit_must_hold_an_observation_first_audit(
-    limit: int | None, fits: bool
-) -> None:
-    raw = gemini_audit(limit=limit)
-    if fits:
-        RuntimeSettings.model_validate(raw)
-    else:
+    if mode != "full":
+        limits["audit"] = calls - 1
         refused(raw, "cannot hold one audit")
 
 
+@given(
+    retries=st.integers(min_value=0, max_value=3), headroom=st.integers(min_value=0, max_value=4)
+)
+@example(retries=1, headroom=0)
+@settings(max_examples=8)
+def test_claude_audit_role_reserves_attempts_for_each_audit_call(
+    retries: int, headroom: int
+) -> None:
+    raw = claude_audit(dev())
+    raw["claude"]["sdk_max_retries"] = retries
+    limits = raw["claude"]["ledger"]["role_limits"]
+    needed = 3 * (1 + retries)
+    limits["audit"] = needed + headroom
+    RuntimeSettings.model_validate(raw)
+    limits["audit"] = needed - 1
+    refused(raw, rf"cannot hold one audit.*\({needed} attempts required\)")
+
+
 def test_the_gemini_job_cap_must_hold_the_audit_beside_the_other_edit_stages() -> None:
-    # Two audit calls, one planning call without repair, one verification call.
-    raw = gemini_audit(max_calls_per_job=3)
+    # Three audit calls, one planning call without repair, one verification call.
+    raw = gemini_audit(max_calls_per_job=4)
     raw["merged_vlm"]["candidate_check"] = "structured_only"
     refused(raw, "cannot hold one audit")
-    raw["gemini_vlm"]["max_calls_per_job"] = 4
+    raw["gemini_vlm"]["max_calls_per_job"] = 5
     RuntimeSettings.model_validate(raw)
 
 
-@pytest.mark.parametrize(("calls", "fits"), [(1, False), (2, True), (None, True)])
+@pytest.mark.parametrize(("calls", "fits"), [(2, False), (3, True), (None, True)])
 def test_the_gemini_window_limit_must_hold_an_observation_first_audit(
     calls: int | None, fits: bool
 ) -> None:
@@ -378,7 +404,7 @@ def test_the_gemini_window_limit_must_hold_an_observation_first_audit(
 
 
 def test_the_gemini_window_limit_holds_one_full_plan_call() -> None:
-    raw = observation_first_only(gemini_audit_only())
+    raw = use_full_plan(gemini_audit_only())
     raw["gemini_vlm"]["window"]["max_window_calls"] = 1
     RuntimeSettings.model_validate(raw)
 
@@ -386,14 +412,14 @@ def test_the_gemini_window_limit_holds_one_full_plan_call() -> None:
 @pytest.mark.parametrize("limit", ["job", "window"])
 @pytest.mark.parametrize(
     ("full_plan", "repair", "required"),
-    [(False, 0, 6), (False, 1, 7), (True, 0, 5), (True, 1, 6)],
+    [(False, 0, 7), (False, 1, 8), (True, 0, 5), (True, 1, 6)],
 )
 def test_gemini_audit_and_rewrite_share_load_capacity(
     limit: str, full_plan: bool, repair: int, required: int
 ) -> None:
-    raw = gemini_audit(limit=1 if full_plan else 2, max_calls_per_job=required)
+    raw = gemini_audit(limit=1 if full_plan else 3, max_calls_per_job=required)
     if full_plan:
-        observation_first_only(raw)
+        use_full_plan(raw)
     block = raw["gemini_vlm"]
     block["window"]["max_window_calls"] = required
     block["edit_planner"]["repair_attempts"] = repair
@@ -410,8 +436,28 @@ def test_gemini_audit_and_rewrite_share_load_capacity(
     refused(raw, rf"gemini_vlm\.{field} .*needs {required}, allows {required - 1}")
 
 
-def test_the_gemini_audit_and_rewrite_manifest_uses_combined_demand(project_tmp: Path) -> None:
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ("max_calls_per_day", "per-job cap cannot exceed the per-day cap"),
+        ("max_calls_per_key_per_day", "per-day share cannot exceed the per-key day ceiling"),
+    ],
+)
+def test_gemini_audit_rewrite_daily_caps_cover_the_job(field: str, message: str) -> None:
+    raw = gemini_audit(max_calls_per_job=7, max_calls_per_day=7, max_calls_per_key_per_day=7)
+    raw["gemini_vlm"]["stage_limits"].update(edit_planner=3, edit_verifier=1)
+    RuntimeSettings.model_validate(raw)
+    raw["gemini_vlm"][field] = 6
+    refused(raw, message)
+
+
+@pytest.mark.parametrize(("placement", "calls"), [("boxes", 14), ("off", 12)])
+def test_the_gemini_audit_and_rewrite_manifest_uses_combined_demand(
+    project_tmp: Path, placement: str, calls: int
+) -> None:
     raw = gemini_audit(max_calls_per_job=8)
+    if placement == "off":
+        set_placement_mode(raw, placement)
     window = raw["gemini_vlm"]["window"]
     jobs = ("edit", "edit")
     exact = composed(
@@ -419,16 +465,18 @@ def test_the_gemini_audit_and_rewrite_manifest_uses_combined_demand(project_tmp:
         0,
         raw=raw,
         job_modes=jobs,
-        window={**window, "max_window_calls": 12},
+        window={**window, "max_window_calls": calls},
     )
-    assert exact.settings.gemini_vlm.window.max_window_calls == 12
-    with pytest.raises(ConfigurationError, match="manifest needs 12 calls, window allows 11"):
+    assert exact.settings.gemini_vlm.window.max_window_calls == calls
+    with pytest.raises(
+        ConfigurationError, match=f"manifest needs {calls} calls, window allows {calls - 1}"
+    ):
         composed(
             project_tmp / "short",
             0,
             raw=raw,
             job_modes=jobs,
-            window={**window, "max_window_calls": 11},
+            window={**window, "max_window_calls": calls - 1},
         )
 
 

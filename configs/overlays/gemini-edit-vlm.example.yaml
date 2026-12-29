@@ -107,10 +107,10 @@ gemini_vlm:
   model: gemini-3.1-flash-lite  # approved + reviewed as a text model + priced (checked at load)
   api_key_file: ./.secrets/gemini-vlm.api-key  # a direct child of .secrets, used by this block only
   data_boundary: third_party
-  # Edit stages carry images and register edit jobs. Decision 555: add `audit` here (plus
-  # `stage_limits.audit`, at least 2 calls for observation_first_v1 and room in max_calls_per_job
-  # for the audit beside the other stages) and set requirement_planner.audit_provider_id: gemini
-  # to run the audit stage on Gemini; the stage is listed exactly when that key says gemini.
+  # To select Gemini for audit, set requirement_planner.audit_provider_id to gemini
+  # and add audit to stages and stage_limits. Allow one call for a full plan or two
+  # for observation_first_v1, plus one for guarded box placement in the latter mode.
+  # The job cap must also cover the other edit stages. Omit audit unless selected.
   # G2k: `sam_concept` is the English-concept call of method B's SAM source counter (see
   # `count_verification.sam` below); text only, booked inside this window, no new budget.
   stages: [edit_planner, edit_verifier, sam_concept]
