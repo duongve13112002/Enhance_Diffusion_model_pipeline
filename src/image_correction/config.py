@@ -8330,8 +8330,10 @@ class CountVerifierQualificationSettings(FrozenConfigModel):
 
 
 # R3-COUNT-ROUTES (decisions 313, 316, 317, R-256): the count verifier is a configured route.
-CountRouteKind = Literal["vlm", "claude", "sam", "gemini", "agreement", "none"]
+GenerationCountRouteKind = Literal["vlm", "claude", "sam", "gemini", "agreement", "none"]
+CountRouteKind = Literal[GenerationCountRouteKind, "openai"]
 CountCounterKind = Literal["vlm", "claude", "sam", "gemini"]
+CandidateCountKind = Literal[CountCounterKind, "openai"]
 COUNT_COUNTER_KINDS: Final[tuple[CountCounterKind, ...]] = ("vlm", "claude", "sam", "gemini")
 # Protocol-bound: the counters an agreement route pairs (decision 555, part 1A leaves ``gemini``
 # out: an agreement of a metered cloud counter is a separate qualification, not built here).
@@ -8343,7 +8345,7 @@ SAM_COUNT_MAX: Final = SAM_QUERY_MAX_CANDIDATES - 1
 # Protocol-bound: the routes whose candidate reading production jobs can make (every route
 # but ``none``, which never attests).
 COUNT_ATTEST_READER_ROUTES: Final[frozenset[str]] = frozenset(
-    {"vlm", "claude", "sam", "gemini", "agreement"}
+    {"vlm", "claude", "sam", "gemini", "openai", "agreement"}
 )
 # Protocol-bound: a count call compares the SOURCE and the CANDIDATE image.
 COUNT_CALL_MIN_IMAGES: Final = 2
@@ -8547,7 +8549,7 @@ class GenerationQualificationSettings(CountVerifierQualificationSettings):
 
 
 class GenerationCountSettings(FrozenConfigModel):
-    route: CountRouteKind
+    route: GenerationCountRouteKind
     use: Literal["attest", "qualify_only"]
     qualification: GenerationQualificationSettings
 
@@ -8610,7 +8612,7 @@ class CountVerificationSettings(FrozenConfigModel):
         )
         return translates or self.source_counter() == "vlm"
 
-    def counters(self) -> tuple[CountCounterKind, ...]:
+    def counters(self) -> tuple[CandidateCountKind, ...]:
         """The counters that read the candidate count (empty for ``none``)."""
 
         if self.route == "none":
@@ -15801,6 +15803,37 @@ class RuntimeSettings(FrozenConfigModel):
     # Defined after require_configured_qwen_profile so a missing vision profile is
     # reported by its general check first; this one names only count-route gaps.
     @model_validator(mode="after")
+    def validate_openai_count_route(self) -> RuntimeSettings:
+        """The OpenAI count allowance belongs only to the independent edit counter."""
+        block = self.count_verification
+        selected = block is not None and block.route == "openai"
+        window = self.openai_vlm
+        granted = window is not None and "count" in window.window.role_limits
+        if selected != granted:
+            raise ValueError(
+                "OpenAI count grant belongs exactly to count_verification.route openai"
+            )
+        if not selected:
+            return self
+        backend = bound_backend(self, "count")
+        if (
+            self.correction is None
+            or window is None
+            or window.capability.vision is None
+            or window.capability.vision.max_images < COUNT_CALL_MIN_IMAGES
+            or backend is None
+            or backend.provider != PROVIDER_OPENAI
+            or backend.model_id != window.model
+            or self.policy.allow_cloud is not True
+            or not window.credential_required
+            or not window.base_url.startswith("https://")
+            or self.loopback_test_security is not None
+            or not verifier_may_attest(PROVIDER_OPENAI, self.verification.attesting_providers)
+        ):
+            raise ValueError("OpenAI count needs its listed edit vision backend and HTTPS grant")
+        return self
+
+    @model_validator(mode="after")
     def validate_count_verification(self) -> RuntimeSettings:
         """R-256: the count route block is explicit and its counters are configured.
 
@@ -15829,7 +15862,7 @@ class RuntimeSettings(FrozenConfigModel):
             if self.generation_pipeline is not None or self.correction is not None:
                 raise ValueError(
                     "count_verification is required with generation_pipeline or correction "
-                    "(route vlm | claude | sam | gemini | agreement | none)"
+                    "(route vlm | claude | sam | gemini | openai | agreement | none)"
                 )
             if self.gemini_vlm is not None and GEMINI_COUNT_STAGE in self.gemini_vlm.stages:
                 raise ValueError("gemini_vlm.stages lists count but there is no count_verification")
@@ -15842,7 +15875,7 @@ class RuntimeSettings(FrozenConfigModel):
 
             validate_selection(self)
         candidate_counters = block.counters()
-        counters = {*candidate_counters}
+        counters: set[CandidateCountKind] = set(candidate_counters)
         source = block.source_counter()
         if source is not None:
             counters.add(source)

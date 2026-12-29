@@ -103,6 +103,7 @@ from image_correction.immutables import deep_thaw
 from image_correction.paths import ProjectPaths
 from image_correction.preservation_calibration import clopper_pearson_upper
 from image_correction.verification_contracts import (
+    OpenAIEditCountEvidence,
     VerificationEvidenceSource,
     VerificationProvenance,
 )
@@ -1470,6 +1471,21 @@ def _longest_row(answered: bool) -> dict[str, Any]:
     # Decision 325: the accepted counts a claim of an ambiguous case held at.
     row["accepted"] = {"source": 999, "candidate": 999}
     assert set(row["accepted"]) == set(AcceptedMatch.model_fields)
+    openai_count = {
+        "request_id": f"{'x' * 64}.15",
+        "claim_sha256": "1" * 64,
+        "original_sha256": None,
+        "trial_registration_sha256": "2" * 64,
+        "request_sha256": "3" * 64,
+        "response_sha256": "4" * 64,
+        "reservation_sha256": "5" * 64,
+        "variant_sha256": "6" * 64,
+        "source_receipt": "7" * 64,
+        "candidate_receipt": "8" * 64,
+    }
+    assert set(openai_count) == set(OpenAIEditCountEvidence.model_fields)
+    proof = OpenAIEditCountEvidence.model_validate(openai_count)
+    row["openai_count"] = proof.model_dump(mode="json")
     assert set(row) == set(TrialRow.model_fields)
     return row
 
@@ -1478,9 +1494,12 @@ def _longest_row(answered: bool) -> dict[str, Any]:
 def test_the_row_byte_bound_covers_the_longest_row(answered: bool) -> None:
     text = qualification_module._report_text
     row = _longest_row(answered)
+    with_proof = len(text({"rows": [row]}).encode("utf-8"))
+    row.pop("openai_count")
     one = len(text({"rows": [row]}).encode("utf-8"))
     two = len(text({"rows": [row, row]}).encode("utf-8"))
     assert two - one <= qualification_module.ROW_FIXED_BYTES
+    assert with_proof - one <= qualification_module.OPENAI_PROOF_ROW_BYTES
 
 
 def test_a_real_report_fits_its_set_bound(project_tmp: Path) -> None:

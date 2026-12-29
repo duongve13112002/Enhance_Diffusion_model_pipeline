@@ -68,7 +68,7 @@ import asyncio
 import json
 import secrets
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -85,7 +85,7 @@ def _route_groups(resolved: ResolvedRuntimeSettings, route: str) -> tuple[str, .
     from image_correction.count_qualification import CountQualificationError
     from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 
-    if route in {"claude", "gemini"}:
+    if route in {"claude", "gemini", "openai"}:
         return ()
     if route not in {"vlm", "sam"}:
         raise CountQualificationError("the run command does not implement this count route")
@@ -150,7 +150,7 @@ def command_digest(args: argparse.Namespace) -> int:
 
 def _claude_reader(
     resolved: ResolvedRuntimeSettings, set_sha256: str
-) -> tuple[CountVerifier, Callable[[tuple[VisualVerificationRequest, ...]], None]]:
+) -> tuple[CountVerifier, Callable[[Iterable[VisualVerificationRequest]], None]]:
     """The claude counter and its whole-batch budget preflight (pre-mortem Flaw 4)."""
 
     from image_correction.claude_count_route import claude_count_reader_from_settings
@@ -164,8 +164,8 @@ def _claude_reader(
         job_id_of=lambda request: f"count-qual.{set_sha256[:12]}.{run_id}.{request.request_id}",
     )
 
-    def preflight(requests: tuple[VisualVerificationRequest, ...]) -> None:
-        capacity = reader.batch_capacity(requests)
+    def preflight(requests: Iterable[VisualVerificationRequest]) -> None:
+        capacity = reader.batch_capacity(tuple(requests))
         if capacity.refusal is not None:
             raise CountQualificationError(
                 "the Claude budget cannot run the whole batch before its first call: "
@@ -179,7 +179,7 @@ def _claude_reader(
 
 def _gemini_reader(
     resolved: ResolvedRuntimeSettings, set_sha256: str
-) -> tuple[CountVerifier, Callable[[tuple[VisualVerificationRequest, ...]], None]]:
+) -> tuple[CountVerifier, Callable[[Iterable[VisualVerificationRequest]], None]]:
     """The gemini counter and its whole-batch preflight (decision 555 part 1A).
 
     Read-only and advisory: every claim must be on the pinned job manifest (else its call is
@@ -196,14 +196,15 @@ def _gemini_reader(
         job_id_of=lambda request: f"count-qual.{set_sha256[:12]}.{run_id}.{request.request_id}",
     )
 
-    def preflight(requests: tuple[VisualVerificationRequest, ...]) -> None:
-        missing = reader.unregistered(requests)
+    def preflight(requests: Iterable[VisualVerificationRequest]) -> None:
+        batch = tuple(requests)
+        missing = reader.unregistered(batch)
         if missing:
             raise CountQualificationError(
                 f"{len(missing)} claim(s) are not on the pinned gemini job manifest, "
                 f"first: {missing[0]}"
             )
-        capacity = reader.batch_capacity(requests)
+        capacity = reader.batch_capacity(batch)
         if capacity.refusal is not None:
             raise CountQualificationError(
                 "the Gemini window cannot run the whole batch before its first call: "
@@ -565,6 +566,13 @@ def command_run(args: argparse.Namespace) -> int:
                 if args.route == "claude"
                 else _gemini_reader(resolved, qualification.set_sha256)
             )
+        elif args.route == "openai":
+            from image_correction.openai_count_route import OpenAICountVerifier
+
+            if block is None or block.use != "qualify_only":
+                raise CountQualificationError("OpenAI count qualification needs use qualify_only")
+            openai = OpenAICountVerifier(resolved)
+            verifier, preflight = openai, openai.preflight_qualification
         elif args.route == "vlm":
             role = count_candidate_verifier_role(resolved.settings)
             if role == "generation_verifier":
@@ -761,7 +769,7 @@ def _parser() -> argparse.ArgumentParser:
         "--route",
         required=True,
         choices=REPORT_ROUTE_KINDS,
-        help="the profile's count_verification.route (run qualifies vlm, claude, gemini, sam)",
+        help="the count_verification.route (run qualifies vlm, claude, gemini, openai, sam)",
     )
     run.add_argument("--set", required=True, help="project-relative registered set file")
     run.add_argument(

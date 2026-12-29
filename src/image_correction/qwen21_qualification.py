@@ -722,6 +722,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "generation_reference_second_look.py",
     "openai_requirement_provider.py",
     "openai_visual_verifier.py",
+    "openai_count_route.py",
     "openai_image_settings.py",
     "openai_image_ledger.py",
     "openai_image_backend.py",

@@ -593,11 +593,39 @@ class VerificationProvenance(VerificationModel):
 VerificationEscalation.model_rebuild()
 
 
+class OpenAIEditCountEvidence(VerificationModel):
+    """Metered reply and exact ordered transfers for the dedicated edit COUNT role."""
+
+    request_id: RegistryId
+    claim_sha256: Sha256Digest
+    original_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    trial_registration_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    request_sha256: Sha256Digest
+    response_sha256: Sha256Digest
+    reservation_sha256: Sha256Digest
+    variant_sha256: Sha256Digest
+    source_receipt: Sha256Digest
+    candidate_receipt: Sha256Digest
+
+    @model_validator(mode="after")
+    def require_one_grant_purpose(self) -> Self:
+        if (self.original_sha256 is None) == (self.trial_registration_sha256 is None):
+            raise ValueError("OpenAI COUNT evidence requires one production job or trial")
+        return self
+
+
 class VerificationReport(VerificationModel):
     """Validated model evidence paired with separately trusted provenance."""
 
     payload: SkipValidation[VerificationPayload]
     provenance: VerificationProvenance
+    openai_count: OpenAIEditCountEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def require_candidate_binding(self) -> Self:

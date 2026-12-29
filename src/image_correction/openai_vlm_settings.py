@@ -47,8 +47,11 @@ PLANNER_STAGE: Final[Role] = "edit_planner"
 REVIEWED_READER_STAGE: Final = "reviewed_second_reader"
 MODEL_TEXT_READER_STAGE: Final = "model_text_reader"
 REFERENCE_STAGE: Final = "reference_verifier"
+COUNT_STAGE: Final = "count"
 # Safety-bound: these OpenAI verdicts require proof of which request produced them.
-ATTESTING_ROLES: Final = frozenset({REFERENCE_STAGE, "edit_verifier", "generation_verifier"})
+ATTESTING_ROLES: Final = frozenset(
+    {REFERENCE_STAGE, "edit_verifier", "generation_verifier", COUNT_STAGE}
+)
 SDK_VERSION: Final = "3.13.0"  # Artifact-bound to requirements.txt.
 MAX_STRICT_ENUM_CHOICES: Final = 1000  # Protocol-bound Structured Outputs enum budget.
 MANIFEST_SCHEMA: Final = "openai-vlm-jobs-v2"
@@ -125,9 +128,7 @@ ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
     "reference_verifier": RoleContract(
         modes=frozenset({"generate"}), minimum_images=1, maximum_images=None
     ),
-    "count": RoleContract(
-        modes=frozenset({"generate", "edit"}), minimum_images=1, maximum_images=2
-    ),
+    COUNT_STAGE: RoleContract(modes=frozenset({"edit"}), minimum_images=2, maximum_images=2),
 }
 
 
@@ -252,6 +253,12 @@ def _reference_codec(settings: Any) -> RoleCodec:
     return ReferenceCodec(settings)
 
 
+def _count_codec(settings: Any) -> RoleCodec:
+    from .openai_visual_verifier import VisualVerifierCodec
+
+    return VisualVerifierCodec(settings, COUNT_STAGE)
+
+
 REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
     {
         STAGE: Registration(STAGE, SelectionCodec),
@@ -265,6 +272,7 @@ REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
             "generation_verifier", _generation_verifier_codec, dynamic_schema=True
         ),
         REFERENCE_STAGE: Registration(REFERENCE_STAGE, _reference_codec),
+        COUNT_STAGE: Registration(COUNT_STAGE, _count_codec, dynamic_schema=True),
     }
 )
 ACTIVE_ROLES: Final = frozenset(REGISTRY)
@@ -320,11 +328,28 @@ class RuntimeSlot(_Profile):
     runtime: Literal["source", "candidate", "reference"]
 
 
+class CountTrialGrant(_Profile):
+    """Qualification purpose sealed to a registered set, exact trial and claim text."""
+
+    set_sha256: Digest
+    request_id: StrictStr = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}\.[0-9]{1,2}$")
+    claim_sha256: Digest
+
+    @property
+    def registration_sha256(self) -> str:
+        record = {"schema": "openai-edit-count-trial-v1", **self.model_dump(mode="json")}
+        payload = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+        return hashlib.sha256(payload).hexdigest()
+
+
 class CallAdmission(StageIdentity):
     original_sha256: Digest
     source_receipts: tuple[Digest, ...] = ()
     runtime_job: StrictStr | None = None
     runtime_proof: Digest | None = Field(default=None, repr=False)
+    count_trial: CountTrialGrant | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class AttemptIdentity(_Profile):
@@ -344,6 +369,17 @@ class RoleTransfer(_Profile):
 
     role: Role
     receipts: tuple[Digest | RuntimeSlot, ...] = Field(min_length=1)
+    count_trial: CountTrialGrant | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def require_exact_count_trial_media(self) -> Self:
+        if self.count_trial is not None and (
+            self.role != COUNT_STAGE or any(isinstance(item, RuntimeSlot) for item in self.receipts)
+        ):
+            raise ValueError("an OpenAI COUNT trial needs exact qualification media")
+        return self
 
 
 class JobGrant(JobKey):
@@ -364,6 +400,13 @@ class JobGrant(JobKey):
         bound = [item.role for item in self.transfers]
         if len(set(bound)) != len(bound) or not set(bound) <= set(self.roles):
             raise ValueError("OpenAI transfers need one entry per granted role")
+        trial = self.count_trial
+        if trial is not None and (
+            self.parent is not None
+            or self.roles != (COUNT_STAGE,)
+            or self.original_sha256 != trial.registration_sha256
+        ):
+            raise ValueError("OpenAI COUNT trial grant must bind only its standalone registration")
         for role in self.roles:
             if role == REFERENCE_STAGE:
                 # A candidate is what the second look adds. Without it the grant permits the first
@@ -377,14 +420,14 @@ class JobGrant(JobKey):
                 if isinstance(slot, RuntimeSlot):
                     if slot.runtime == "source" and (self.parent is None or index != 0):
                         raise ValueError("invalid runtime source position or parent")
-                    if slot.runtime == "source" and role == "count":
+                    if slot.runtime == "source" and role == COUNT_STAGE:
                         raise ValueError("the count role takes no runtime source")
                     if slot.runtime == "reference":
                         raise ValueError("runtime references belong to the reference verifier")
                     if slot.runtime == "candidate" and not (
                         (role == "generation_verifier" and index == 0)
                         or (role == "edit_verifier" and index == 1)
-                        or (role == "count" and index == count - 1)
+                        or (role == COUNT_STAGE and index == 1)
                     ):
                         raise ValueError("invalid runtime candidate role or position")
             if count < spec.minimum_images:
@@ -396,6 +439,10 @@ class JobGrant(JobKey):
     def receipts(self, role: Role) -> tuple[str | RuntimeSlot, ...]:
         """What ``role`` may send, empty for a role without an entry."""
         return next((item.receipts for item in self.transfers if item.role == role), ())
+
+    @property
+    def count_trial(self) -> CountTrialGrant | None:
+        return next((item.count_trial for item in self.transfers if item.role == COUNT_STAGE), None)
 
     def call_slots(self, role: Role, count: int, *, candidate: bool) -> tuple[Any, ...]:
         """The slots of one call. Only the reference verifier's last slot repeats."""
@@ -418,6 +465,7 @@ class JobGrant(JobKey):
         return (
             (self.mode, self.original_sha256) == (admission.mode, admission.original_sha256)
             and admission.role in self.roles
+            and admission.count_trial == self.count_trial
             and len(slots) == len(admission.source_receipts)
             and all(
                 isinstance(slot, RuntimeSlot) or slot == actual
@@ -710,6 +758,10 @@ class OpenAIVlmSettings(_Profile):
             if not set(grant.roles) <= self.window.role_limits.keys():
                 raise ValueError("unbudgeted OpenAI role")
             for role in grant.roles:
+                if role == COUNT_STAGE:
+                    parent = grant.parent or grant
+                    parent_demand[parent.mode, parent.original_sha256, role] += 1
+                    continue
                 if role not in ("audit", "prompt_enhancement"):
                     continue
                 parent = grant.parent or grant

@@ -3677,9 +3677,10 @@ def generation_count_gate(
             raise StageFailureError("count_qualification_refused") from error
     settings = resolved.settings
     verification = settings.generation_verification
+    route = block.route if generation is None else generation.route
     return GenerationCountGate(
         enforcement=block.enforcement.generation,
-        route=block.route if generation is None else generation.route,
+        route="none" if route == "openai" else route,
         qualification=qualification,
         # Decision 309: the committed primary Claude arm's verification never attests a count on
         # its own. Allowlist, not deny-list: a provider the table does not know, or the profile's

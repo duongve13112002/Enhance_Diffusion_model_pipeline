@@ -42,11 +42,13 @@ from .openai_vlm_ledger import (
 )
 from .openai_vlm_settings import (
     ATTESTING_ROLES,
+    COUNT_STAGE,
     ROLE_CONTRACTS,
     SDK_VERSION,
     STAGE,
     AttemptIdentity,
     CallAdmission,
+    CountTrialGrant,
     JobGrant,
     JobKey,
     OpenAIVlmSettings,
@@ -500,7 +502,18 @@ class OpenAIVlmProvider:
         window = self._settings.window
         self.arm = ArmIdentity(window.arm_id, window.authorizing_decision, self.stage.role)
 
-    def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
+    @property
+    def reviewed_variant_sha256(self) -> str:
+        """The variant and trust anchors proved by this provider's grant."""
+        return self._ledger.variant
+
+    def admission_refusal(
+        self,
+        *,
+        allow_cloud: bool,
+        original_prompt_sha256: str,
+        count_trial: CountTrialGrant | None = None,
+    ) -> str | None:
         """Only trusted composition supplies the pre-rewrite digest and job consent."""
         self._original.set(None)
         self._generated_source.set(None)
@@ -511,7 +524,7 @@ class OpenAIVlmProvider:
         if type(original_prompt_sha256) is not str:
             return JOB_NOT_REGISTERED
         grant = self._ledger.jobs.get((stage.mode, original_prompt_sha256))
-        if grant is None or stage.role not in grant.roles:
+        if grant is None or stage.role not in grant.roles or grant.count_trial != count_trial:
             return JOB_NOT_REGISTERED
         slots = grant.receipts(stage.role)
         self._original.set(
@@ -520,6 +533,7 @@ class OpenAIVlmProvider:
                 mode=stage.mode,
                 original_sha256=original_prompt_sha256,
                 source_receipts=tuple(item for item in slots if isinstance(item, str)),
+                count_trial=count_trial,
             )
         )
         return None
@@ -734,6 +748,7 @@ class OpenAIVlmProvider:
         transferred: tuple[str, ...],
         source: _BoundSource | None,
         is_active: Callable[[], bool] | None = None,
+        dispatch_is_active: Callable[[], bool] | None = None,
     ) -> tuple[str, bytes, str]:
         settings = self._settings
         dispatched = False
@@ -785,7 +800,18 @@ class OpenAIVlmProvider:
                 identity,
             )
             try:
-                if source is None:
+                if source is None and identity.admission.role == COUNT_STAGE:
+                    cancelled = Event()
+
+                    def dispatch_current() -> bool:
+                        return not cancelled.is_set() and (
+                            dispatch_is_active is None or dispatch_is_active()
+                        )
+
+                    owner = await _run_source_worker(
+                        partial(reserve, count_dispatch_current=dispatch_current), cancelled
+                    )
+                elif source is None:
                     owner = await run_non_abandonable_thread(reserve)
                 else:
                     cancelled = Event()
@@ -896,12 +922,15 @@ class OpenAIVlmProvider:
         capture_text: Callable[[str], None] | None = None,
         capture_call: Callable[[str, str], None] | None = None,
         is_active: Callable[[], bool] | None = None,
+        dispatch_is_active: Callable[[], bool] | None = None,
     ) -> ProviderReply:
         """One admitted call with its retries.
 
         ``capture_text`` gets the reply before it is validated and ``capture_call`` the ledger
         call id and the request digest of the attempt that answered, so a caller can keep a
         refused reply as evidence of its own attempt.
+        COUNT's ``dispatch_is_active`` reads only thread-safe local ownership state under the
+        ledger lock. ``is_active`` remains the full pre-HTTP and retry guard.
         """
         seen.text = seen.code = None
         seen.sent = False
@@ -1006,6 +1035,7 @@ class OpenAIVlmProvider:
                         transferred=() if followup is not None else admitted.source_receipts,
                         source=source,
                         is_active=is_active,
+                        dispatch_is_active=dispatch_is_active,
                     )
             except TransferNotCurrentError:
                 raise

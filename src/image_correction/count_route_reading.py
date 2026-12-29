@@ -44,6 +44,7 @@ if TYPE_CHECKING:
 # Protocol-bound closed reasons a route reading adds to an unverified exit (R-256, CR5).
 COUNT_ROUTE_CLAUDE_BUDGET_REFUSED: Final = "count_route_claude_budget_refused"
 COUNT_ROUTE_GEMINI_BUDGET_REFUSED: Final = "count_route_gemini_budget_refused"
+COUNT_ROUTE_OPENAI_BUDGET_REFUSED: Final = "count_route_openai_budget_refused"
 COUNT_ROUTE_CLOUD_FORBIDDEN: Final = "count_route_cloud_forbidden"
 COUNT_ROUTE_CALL_FAILED: Final = "count_route_call_failed"
 COUNT_ROUTE_ROW_UNMEASURED: Final = "count_route_row_unmeasured"
@@ -51,6 +52,7 @@ COUNT_ROUTE_REASONS: Final = frozenset(
     {
         COUNT_ROUTE_CLAUDE_BUDGET_REFUSED,
         COUNT_ROUTE_GEMINI_BUDGET_REFUSED,
+        COUNT_ROUTE_OPENAI_BUDGET_REFUSED,
         COUNT_ROUTE_CLOUD_FORBIDDEN,
         COUNT_ROUTE_CALL_FAILED,
         COUNT_ROUTE_ROW_UNMEASURED,
@@ -149,6 +151,7 @@ class CountRouteReader(Protocol):
         allow_cloud: bool,
         deadline_monotonic: float | None = None,
         original_prompt_sha256: str | None = None,
+        is_active: Callable[[], bool] | None = None,
     ) -> CountRouteReadings: ...
 
 
@@ -300,6 +303,7 @@ class ClaudeCountRouteReader:
         allow_cloud: bool,
         deadline_monotonic: float | None = None,
         original_prompt_sha256: str | None = None,
+        is_active: Callable[[], bool] | None = None,
     ) -> CountRouteReadings:
         del original_prompt_sha256  # The Claude window is not keyed on the job's prompt.
         from image_correction.claude_call_ledger import ClaudeLedgerError
@@ -400,6 +404,7 @@ class GeminiCountRouteReader:
         allow_cloud: bool,
         deadline_monotonic: float | None = None,
         original_prompt_sha256: str | None = None,
+        is_active: Callable[[], bool] | None = None,
     ) -> CountRouteReadings:
         from image_correction.gemini_count_route import (
             GeminiCountBudgetRefusedError,
@@ -496,6 +501,7 @@ class SamCountRouteReader:
         allow_cloud: bool,
         deadline_monotonic: float | None = None,
         original_prompt_sha256: str | None = None,
+        is_active: Callable[[], bool] | None = None,
     ) -> CountRouteReadings:
         del planner_provider_id, planner_model_id  # No planner: SAM counts, a VLM translates.
         items = tuple(rows)
@@ -623,6 +629,7 @@ class AgreementCountRouteReader:
         allow_cloud: bool,
         deadline_monotonic: float | None = None,
         original_prompt_sha256: str | None = None,
+        is_active: Callable[[], bool] | None = None,
     ) -> CountRouteReadings:
         readings: list[CountRouteReading | SamRouteReading] = []
         for member in self._members:

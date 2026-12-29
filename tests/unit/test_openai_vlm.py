@@ -1532,6 +1532,7 @@ def test_role_scope_and_unknown_modes() -> None:
         "reference_verifier",
         "edit_verifier",
         "generation_verifier",
+        "count",
     } == ACTIVE_ROLES
     for role, spec in ROLE_CONTRACTS.items():
         for mode in ("edit", "generate"):
@@ -2091,7 +2092,7 @@ def test_closed_flow_matrix() -> None:
         modes = {"generate", "edit"}
         if role in ("concept_select", "generation_verifier", "reference_verifier"):
             modes = {"generate"}
-        if role in ("audit", "edit_verifier"):
+        if role in ("audit", "edit_verifier", "count"):
             modes = {"edit"}
         assert spec.modes == modes
         for mode in ("generate", "edit"):

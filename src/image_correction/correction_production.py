@@ -725,6 +725,10 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
     """One counter's production reader (``claude``, ``gemini`` or ``sam``); ``ValueError``
     otherwise."""
 
+    if kind == "openai":
+        from image_correction.openai_count_route import OpenAICountRouteReader
+
+        return OpenAICountRouteReader(resolved)
     if kind == "claude":
         from image_correction.claude_count_route import claude_count_reader_from_settings
         from image_correction.count_route_reading import ClaudeCountRouteReader

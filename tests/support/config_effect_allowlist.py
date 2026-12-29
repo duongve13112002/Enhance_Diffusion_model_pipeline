@@ -1883,12 +1883,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         _COUNT_GATE_TESTS.format("drifted_confidence"),
     ),
     *_gates(
-        "config.CountVerificationSettings",
-        "qualification",
-        "config.py|_verify_count_qualification",
-        _COUNT_GATE_TESTS.format("missing_qualification_block"),
-    ),
-    *_gates(
         "config.RuntimeSettings",
         "service_profile",
         "config.py|load_service_settings",

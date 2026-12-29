@@ -55,6 +55,37 @@
 # verification:
 #   attesting_providers: [local, openai]
 # linked-block-end
+#
+# Independent visual COUNT on edited images. To prepare a qualification overlay, use
+# the selection below and pin a reviewed manifest with role count on edit trials.
+# Each trial grant must name exact SOURCE and CANDIDATE receipts, in that order,
+# and carry count_trial: {set_sha256, request_id, claim_sha256}. Use
+# count_qualification.openai_edit_count_trial to construct the scope and use its
+# registration_sha256 as the grant's original_sha256. Production grants instead
+# bind the actual edit prompt's SHA-256 and omit count_trial.
+# Production also accepts an owned runtime CANDIDATE. A runtime SOURCE is refused.
+# Use the registered count set's digest and a reviewed allowance. The sample's
+# inactive, all-zero set pin cannot qualify. A passing edit report is required
+# before selecting use: attest. Keep generation and independent SOURCE routes separate.
+# The synthetic combined job cap covers all five roles with one retry each.
+# Update the reviewed manifest, including the variant and profile manifest SHA-256.
+# count_verification:
+#   route: openai
+#   use: qualify_only
+#   local_vlm: null
+#   sam: null
+#   relative_count: {method: unverified, source_counter: null}
+#   qualification:
+#     set_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+#     report_path: null
+# verification:
+#   attesting_providers: [local, openai]
+# vlm_role_backends:
+#   count: luna_vision
+# openai_vlm:
+#   window:
+#     role_limits: {count: 4}
+#     max_calls_per_job: 40
 requirement_planner:
   audit_provider_id: openai
 vlm:
