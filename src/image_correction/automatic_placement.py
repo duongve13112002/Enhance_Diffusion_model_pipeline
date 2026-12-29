@@ -37,6 +37,7 @@ from image_correction.audit_receipt import (
     AuditReceiptError,
     audit_receipt_view,
     bind_audit_receipt,
+    bind_user_reference_audit,
     configured_audit_identity,
     parse_audit_receipt,
     verify_audit_receipt,
@@ -90,6 +91,11 @@ from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.reviewed_placement import PendingPlacementEvidence, canonical_data
 from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam3_contracts import NormalizedBox
+from image_correction.user_supplied_references import (
+    USER_REFERENCE_MODE_KEY,
+    USER_REFERENCE_MODE_OPTIONAL,
+    declared_user_references,
+)
 
 if TYPE_CHECKING:
     from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
@@ -844,7 +850,12 @@ def verify_placement_anchor_source(
     stopped_plan_sha256: str,
     planning_bytes: bytes,
 ) -> VerifiedAnchorReplay | None:
-    """Re-establish the SOURCE and placement replies for an original source-only audit."""
+    """Re-establish the SOURCE and placement replies of the original audit.
+
+    An audit that compared required user references read its SOURCE under the comparison
+    contract, so the replay parses the reply the same way (decision 1170). The request declares
+    the references, and the receipt must show that the audit saw exactly those images.
+    """
     stored = evidence.anchor_observation_evidence
     if stored is None:
         return None
@@ -873,6 +884,16 @@ def verify_placement_anchor_source(
             original_prompt_sha256=ledger.original_prompt_sha256,
             plan_sha256=stopped_plan_sha256,
         )
+        # Optional samples (generation flow) are never compared, as in ``AuditInvocation``.
+        compared = (
+            ()
+            if request.upstream_metadata.get(USER_REFERENCE_MODE_KEY)
+            == USER_REFERENCE_MODE_OPTIONAL
+            else tuple(digest for digest, _ in declared_user_references(request.upstream_metadata))
+        )
+        bind_user_reference_audit(
+            receipt, source_sha256=request.source_sha256, user_reference_sha256s=compared
+        )
         binding = view.anchor_observation
         if binding is None or len(binding.placement_calls) != len(evidence.reply_payloads):
             raise ValueError("anchor replay lacks the original calls")
@@ -900,7 +921,7 @@ def verify_placement_anchor_source(
             view,
             read_reply(binding.response_artifact_relative_path, binding.response_sha256),
             not_applicable_kinds=planner.audit_not_applicable_kinds,
-            reference_comparison=False,
+            reference_comparison=bool(compared),
             max_response_bytes=identity.max_response_bytes,
         )
         if len(evidence.observations) != len(ledger.requirements):

@@ -5611,17 +5611,73 @@ def _verified_host_boxes(
     )
 
 
+def _with_region_keep_boxes(
+    ledger: RequirementLedger,
+    group: PlacementGroup,
+    bound: _Binding,
+    reply: PlacementReply,
+    anchor_observations: tuple[AnchorObservation, ...],
+    source_sha256: str | None,
+) -> PlacementReply:
+    """Box the kept vacant regions that the reply lists without a box.
+
+    The placement prompt asks for an empty list when a keep item is not a visible object, and a
+    vacant region is none, although the verdict call reads its row as visible. Only a row the
+    planner marked ``free_region`` qualifies, and its box must come from existing evidence: the
+    reply's own ``free_region`` anchor bound to that keep item, or for another region its one
+    SOURCE witness. The box then counts exactly as if the reply had listed it, so every later
+    check still applies. Anything else keeps the empty list and is refused as missing evidence.
+    """
+
+    anchor = reply.anchor
+    regions = {
+        reading.anchor_id
+        for reading in _relation_readings(ledger).values()
+        if reading.anchor_role == "free_region"
+    }
+    boxes: dict[int, tuple[Box, ...]] = {}
+    for index in group.visible_keep_indices:
+        row_id = ledger.requirements[index].id
+        if reply.keep_boxes.get(index) or row_id not in regions:
+            continue
+        if row_id == bound.anchor_id:
+            if (
+                anchor is not None
+                and anchor.role == "free_region"
+                and reply.anchor_keep_index == index
+            ):
+                boxes[index] = (anchor.box,)
+            continue
+        witnesses = [item for item in anchor_observations if item.requirement_id == row_id]
+        if (
+            len(witnesses) == 1
+            and witnesses[0].role == "vacant_region"
+            and witnesses[0].box is not None
+            and source_sha256 is not None
+            and witnesses[0].source_sha256 == source_sha256
+            and witnesses[0].ledger_sha256 == ledger.sha256
+        ):
+            boxes[index] = (_normalized(witnesses[0].box),)
+    if not boxes:
+        return reply
+    return replace(reply, keep_boxes=MappingProxyType({**reply.keep_boxes, **boxes}))
+
+
 def _corroborated_vacancy(
     ledger: RequirementLedger,
     group: PlacementGroup,
     bound: _Binding,
     reply: PlacementReply,
     host_boxes: tuple[Box, ...],
-    limits: PlacementLimits,
     anchor_observations: tuple[AnchorObservation, ...],
     source_sha256: str | None,
 ) -> AnchorObservation | None:
-    """Admit the one named ADD destination only if all three votes bind to the same region."""
+    """Admit the one named ADD destination only if all three votes bind to the same region.
+
+    An empty area has no sharp outline, so the two readings of it need not overlap by a set
+    fraction (decision 1170). They agree when every new box lies inside both, which the caller
+    enforces on the returned witness.
+    """
     anchor = reply.anchor
     keep = reply.anchor_keep_index
     anchor_id = bound.anchor_id
@@ -5672,7 +5728,6 @@ def _corroborated_vacancy(
         or witness.box is None
         or witness.source_sha256 != source_sha256
         or witness.ledger_sha256 != ledger.sha256
-        or _iou(_normalized(witness.box), anchor.box) < limits.host_match_min_iou
     ):
         return None
     return witness
@@ -6049,6 +6104,7 @@ def _validate_placement(
     ]
     if any(box[0] >= box[2] or box[1] >= box[3] for box in every_box):
         return reject(PlacementCode.BOX_INVALID)
+    reply = _with_region_keep_boxes(ledger, group, bound, reply, anchor_observations, source_sha256)
     # No box for an object the verdict call saw is missing evidence, not proof of absence.
     if any(not reply.keep_boxes.get(index) for index in group.visible_keep_indices):
         return reject(PlacementCode.KEEP_EVIDENCE_MISSING)
@@ -6145,10 +6201,11 @@ def _validate_placement(
     ):
         return reject(PlacementCode.RELATION_UNSATISFIED)
     vacant_region = _corroborated_vacancy(
-        ledger, group, bound, reply, host_boxes, limits, anchor_observations, source_sha256
+        ledger, group, bound, reply, host_boxes, anchor_observations, source_sha256
     )
     if vacant_region is not None:
         assert anchor is not None and anchor.grid_box is not None and vacant_region.box is not None
+        # Decision 1170: the readings agree only on a new box that lies inside both of them.
         if any(
             not (_grid_contains(anchor.grid_box, box) and _grid_contains(vacant_region.box, box))
             for box in reply.new_grid_boxes

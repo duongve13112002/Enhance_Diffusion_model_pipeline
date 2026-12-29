@@ -1060,7 +1060,6 @@ class QwenAuditService:
                                         and item.source_target is None
                                     )
                                     if len(observed.raw_responses) == 1
-                                    and not invocation.comparison_references
                                     and self._placement is not None
                                     and self._placement.automatic
                                     else ()

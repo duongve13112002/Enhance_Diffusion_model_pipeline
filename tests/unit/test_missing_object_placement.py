@@ -9737,10 +9737,16 @@ def test_free_region_refuses_a_one_grid_unit_spill(edge: int) -> None:
         assert result.code is (PlacementCode.RELATION_UNSATISFIED if spill else None)
 
 
-def test_free_region_witness_iou_follows_the_existing_profile_gate() -> None:
+@pytest.mark.parametrize(
+    ("region", "expected"),
+    [((580, 450, 940, 880), None), ((610, 450, 940, 880), PlacementCode.RELATION_UNSATISFIED)],
+)
+def test_free_region_agreement_is_containment_and_not_the_host_match_gate(
+    region: tuple[int, int, int, int], expected: PlacementCode | None
+) -> None:
     ledger, group, wire, witness = _vacant_region_case()
-    witness = replace(witness, box=(580, 450, 940, 880))
-    for gate, expected in ((0.8, None), (0.9, PlacementCode.OCCLUSION_EXCEEDED)):
+    witness = replace(witness, box=region)
+    for gate in (0.8, 0.9, 1.0):
         limits = replace(LIMITS, max_occlusion_fraction=0.2, host_match_min_iou=gate)
         result = validate_placement(
             ledger,

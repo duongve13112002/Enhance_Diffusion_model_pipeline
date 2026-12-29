@@ -11,6 +11,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 import image_correction
 from image_correction import automatic_placement as ap
@@ -32,12 +34,16 @@ from image_correction.language_fields import attach_language_record
 from image_correction.observation_audit import (
     AnchorObservation,
     PlacementCode,
+    PlacementDecision,
     PlacementGroup,
     _placement_keep_indices,
     _placement_negative_indices,
+    capture_anchor_observation_evidence,
     observation_anchor_ids,
+    parse_observations,
     parse_placement_reply,
     validate_placement,
+    verify_anchor_observation_evidence,
 )
 from image_correction.paths import ProjectPaths
 from image_correction.requirement_ledger import (
@@ -62,6 +68,7 @@ from tests.unit.reviewed_placement_fixtures import placement_fixture
 from tests.unit.test_automatic_add_selection import LIMITS as AUTO_LIMITS
 from tests.unit.test_free_region_wire import observation_reply
 from tests.unit.test_observation_audit import ScriptedTransport
+from tests.unit.test_user_reference_audit import _with_samples
 
 pytestmark = [
     pytest.mark.usefixtures("no_network"),
@@ -70,6 +77,10 @@ pytestmark = [
 
 OCCLUSION_CAP = 0.2
 X01_BOX = (600, 520, 900, 700)
+# Stored geometry of the live job X01: the two readings of the empty area overlap only 0.36.
+X01_SOURCE_REGION = (440, 220, 960, 780)
+X01_ANCHOR_REGION = (580, 450, 940, 880)
+X01_NEW_BOX = (640, 560, 880, 780)
 VOTE_LIMITS = replace(placement.LIMITS, max_occlusion_fraction=OCCLUSION_CAP)
 type CloudReplay = tuple[
     dict[str, Any], Callable[[dict[str, Any]], ap.DerivedSelection], ConfiguredAuditIdentity, str
@@ -84,11 +95,15 @@ def test_worktree_import() -> None:
     )
 
 
+@pytest.mark.parametrize("region_listed", [True, False])
 def test_source_only_audit_and_automatic_replay_agree_on_x01_geometry(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
+    region_listed: bool,
 ) -> None:
     ledger, group, wire, _ = placement._vacant_region_case(relation_change_kind="object_add")
+    if not region_listed:
+        wire["keep"]["k0"]["boxes"] = []
     _, observed = observation_reply(ledger)
     subject = ledger.requirements[group.indices[0]]
     draft = {}
@@ -176,13 +191,42 @@ def test_source_only_audit_and_automatic_replay_agree_on_x01_geometry(
     assert derived.boxes == ((600, 520, 900, 700),)
 
 
-@pytest.fixture(params=PROVIDERS)
-def cloud_replay(
-    request: pytest.FixtureRequest, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
-) -> CloudReplay:
-    provider = request.param
+def _x01_wire(wire: dict[str, Any], change: str = "none") -> None:
+    """Give a placement reply the stored geometry of the live job, with one named change."""
+    region = list(X01_ANCHOR_REGION)
+    if change == "leaves_anchor_region":
+        region[0] = X01_NEW_BOX[0] + 1
+    wire["anchor"]["box"] = region
+    wire["keep"]["k0"]["boxes"] = []
+    wire["scene_objects"] = [{"name": "glass", "box": [114, 282, 402, 650]}]
+    wire["new_boxes"] = [list(X01_NEW_BOX)]
+    if change == "placement_physical":
+        wire["anchor"]["role"] = "physical"
+
+
+def _audited(
+    provider: str,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    samples: int = 0,
+    required: bool = True,
+    x01: str | None = None,
+) -> SimpleNamespace:
+    """One audit over scripted replies, and the replay of what it stored."""
     ledger, group, wire, _ = placement._vacant_region_case(relation_change_kind="object_add")
     _, observed = observation_reply(ledger)
+    if x01 is not None:
+        _x01_wire(wire, x01)
+        row = next(item for item in observed.values() if "anchor_observation" in item)
+        source_region = list(X01_SOURCE_REGION)
+        if x01 == "leaves_source_region":
+            source_region[3] = X01_NEW_BOX[3] - 1
+        row["anchor_observation"] = (
+            {"role": "occupied", "box_xyxy_1000": []}
+            if x01 == "source_occupied"
+            else {"role": "vacant_region", "box_xyxy_1000": source_region}
+        )
     subject = ledger.requirements[group.indices[0]]
     draft: dict[str, Any] = {}
     for index, row in enumerate(ledger.requirements):
@@ -202,24 +246,33 @@ def cloud_replay(
         policy=placement.reviewed(max_extra_vlm_calls=1),
     )
     invoked = replace(invoked, request=invoked.request.model_copy(update={"enhanced_prompt": None}))
-    audit = cloud.build(
-        provider,
-        project_tmp,
-        invoked,
-        [json.dumps(observed), json.dumps(draft), json.dumps(wire)],
-        placement=replace(VOTE_LIMITS, automatic=True, planning_budget_seconds=120.0),
-    )
-    execution = audit.service.audit(invoked)
-    assert len(audit.sdk_calls()) == 3
-    assert execution.placement_proposal is not None
+    if samples:
+        invoked = _with_samples(project_tmp, invoked, samples, required=required)
+    replies = [json.dumps(observed), json.dumps(draft), json.dumps(wire)]
+    limits = replace(VOTE_LIMITS, automatic=True, planning_budget_seconds=120.0)
+    if provider == "local":
+        transport = ScriptedTransport(replies)
+        execution = placement._service(project_tmp, transport, limits).audit(invoked)
+        assert len(transport.calls) == 3
+    else:
+        audit = cloud.build(provider, project_tmp, invoked, replies, placement=limits)
+        execution = audit.service.audit(invoked)
+        assert len(audit.sdk_calls()) == 3
+    if execution.placement_proposal is None:
+        return SimpleNamespace(execution=execution)
     receipt = execution_audit_receipt(execution)
-    assert isinstance(receipt, AuditExecutionReceiptV2)
-    assert receipt.provider_id == provider
-    assert receipt.anchor_observation is not None
+    assert receipt is not None and receipt.anchor_observation is not None
+    if provider != "local":
+        assert isinstance(receipt, AuditExecutionReceiptV2)
+        assert receipt.provider_id == provider
     evidence = PendingPlacementEvidence.from_execution(execution.placement_proposal)
     assert evidence.anchor_observation_evidence is not None
 
-    identity = cloud.identity(audit)
+    identity = (
+        ConfiguredAuditIdentity("local", "local_live", receipt.model_id, 65_536)
+        if provider == "local"
+        else cloud.identity(audit)
+    )
     monkeypatch.setattr(ap, "configured_audit_identity", lambda _: identity)
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
@@ -252,7 +305,80 @@ def cloud_replay(
         )
 
     raw = {"status": "needs_review", "placement_receipt": receipt.model_dump(mode="json")}
-    return raw, replay, identity, invoked.request.output_dir
+    return SimpleNamespace(
+        execution=execution, raw=raw, replay=replay, identity=identity, request=invoked.request
+    )
+
+
+@pytest.fixture(params=PROVIDERS)
+def cloud_replay(
+    request: pytest.FixtureRequest, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> CloudReplay:
+    case = _audited(request.param, project_tmp, monkeypatch)
+    return case.raw, case.replay, case.identity, case.request.output_dir
+
+
+# ``None``: the job has no user reference. ``False``: optional samples, which are never compared.
+@pytest.mark.parametrize("required", [None, True, False])
+@pytest.mark.parametrize("provider", ["local", *PROVIDERS])
+def test_live_x01_shapes_pass_audit_and_replay_with_and_without_a_user_reference(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, provider: str, required: bool | None
+) -> None:
+    case = _audited(
+        provider,
+        project_tmp,
+        monkeypatch,
+        samples=0 if required is None else 1,
+        required=required is not False,
+        x01="none",
+    )
+    contracts: list[bool] = []
+    verify = ap.verify_anchor_observation_evidence
+
+    def recorded(*args: Any, **kwargs: Any) -> Any:
+        contracts.append(kwargs["reference_comparison"])
+        return verify(*args, **kwargs)
+
+    monkeypatch.setattr(ap, "verify_anchor_observation_evidence", recorded)
+    derived = case.replay(case.raw)
+    # Area 0.0528 and aspect 1.09 are also inside the automatic selection limits.
+    assert derived.boxes == (X01_NEW_BOX,)
+    assert contracts == [required is True]
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ("leaves_source_region", PlacementCode.RELATION_UNSATISFIED),
+        ("leaves_anchor_region", PlacementCode.RELATION_UNSATISFIED),
+        ("source_occupied", PlacementCode.OCCLUSION_EXCEEDED),
+        ("placement_physical", PlacementCode.KEEP_EVIDENCE_MISSING),
+    ],
+)
+def test_a_compared_user_reference_does_not_replace_a_vote_or_the_containment(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, change: str, code: PlacementCode
+) -> None:
+    case = _audited("claude", project_tmp, monkeypatch, samples=1, x01=change)
+    assert case.execution.placement_proposal is None
+    assert code.value in case.execution.review_reason_codes
+
+
+@pytest.mark.parametrize("provider", ["local", *PROVIDERS])
+@pytest.mark.parametrize("change", ["dropped", "foreign"])
+def test_replay_refuses_a_receipt_that_does_not_show_the_declared_user_reference(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, provider: str, change: str
+) -> None:
+    case = _audited(provider, project_tmp, monkeypatch, samples=1, x01="none")
+    calls = case.raw["placement_receipt"]["image_calls" if provider == "local" else "calls"]
+    transfers = calls[0]["image_transfers"]
+    assert len(transfers) == 2
+    if change == "dropped":
+        transfers.pop()
+    else:
+        transfers[1]["original_sha256"] = "0" * 64
+    with pytest.raises(ap.AutomaticPlacementError) as refused:
+        case.replay(case.raw)
+    assert refused.value.reason_code == ap.REASON_PROPOSAL_INVALID
 
 
 def test_cloud_v2_receipt_replays_anchor_observation(cloud_replay: CloudReplay) -> None:
@@ -404,10 +530,10 @@ def _two_add_ledger(left_role: str) -> RequirementLedger:
     ("case", "expected"),
     [
         ("bound", (None, None)),
-        ("swapped", (PlacementCode.OCCLUSION_EXCEEDED, PlacementCode.OCCLUSION_EXCEEDED)),
+        ("swapped", (PlacementCode.RELATION_UNSATISFIED, PlacementCode.RELATION_UNSATISFIED)),
         ("left_occupied", (None, PlacementCode.OCCLUSION_EXCEEDED)),
         ("left_physical", (None, PlacementCode.OCCLUSION_EXCEEDED)),
-        ("borrowed_anchor", (PlacementCode.OCCLUSION_EXCEEDED, None)),
+        ("borrowed_anchor", (PlacementCode.RELATION_UNSATISFIED, None)),
     ],
 )
 def test_two_added_objects_cannot_exchange_anchor_votes(
@@ -483,3 +609,247 @@ def test_two_added_objects_cannot_exchange_anchor_votes(
             source_sha256=SOURCE.sha256,
         )
         assert result.code is code
+
+
+def _decide(
+    ledger: RequirementLedger,
+    group: PlacementGroup,
+    wire: dict[str, Any],
+    witnesses: tuple[AnchorObservation, ...],
+    prompt: str = ORIGINAL.raw_content,
+) -> PlacementDecision:
+    return validate_placement(
+        ledger,
+        group,
+        parse_placement_reply(ledger, group, VOTE_LIMITS, wire),
+        VOTE_LIMITS,
+        original_prompt=prompt,
+        anchor_observations=witnesses,
+        source_sha256=SOURCE.sha256,
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ("none", None),
+        ("no_witness", PlacementCode.OCCLUSION_EXCEEDED),
+        ("no_witness_small", None),
+        ("planner_physical", PlacementCode.KEEP_EVIDENCE_MISSING),
+        ("reply_physical", PlacementCode.KEEP_EVIDENCE_MISSING),
+        ("reply_uncertain", PlacementCode.KEEP_EVIDENCE_MISSING),
+        ("keep_item_none", PlacementCode.KEEP_EVIDENCE_MISSING),
+    ],
+)
+def test_an_unlisted_vacant_anchor_takes_its_box_from_the_anchor(
+    change: str, expected: PlacementCode | None
+) -> None:
+    """The prompt asks for an empty list when a keep item is no visible object."""
+    ledger, group, wire, witness = placement._vacant_region_case(
+        "physical" if change == "planner_physical" else "free_region"
+    )
+    wire["keep"]["k0"]["boxes"] = []
+    if change.startswith("reply_"):
+        wire["anchor"]["role"] = change.removeprefix("reply_")
+    if change == "keep_item_none":
+        wire["anchor"]["keep_item"] = "none"
+    if change == "no_witness_small":
+        wire["new_boxes"] = [[650, 550, 800, 700]]
+    witnesses = () if change.startswith("no_witness") else (witness,)
+    assert _decide(ledger, group, wire, witnesses).code is expected
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ("none", None),
+        ("leaves_source_region", PlacementCode.RELATION_UNSATISFIED),
+        ("leaves_anchor_region", PlacementCode.RELATION_UNSATISFIED),
+        ("small_but_outside_source_region", PlacementCode.RELATION_UNSATISFIED),
+        ("witness_missing", PlacementCode.OCCLUSION_EXCEEDED),
+        ("witness_duplicate", PlacementCode.OCCLUSION_EXCEEDED),
+        ("witness_physical", PlacementCode.OCCLUSION_EXCEEDED),
+        ("placement_physical", PlacementCode.OCCLUSION_EXCEEDED),
+        ("planner_physical", PlacementCode.OCCLUSION_EXCEEDED),
+    ],
+)
+def test_live_x01_boxes_need_three_votes_and_a_box_inside_both_readings(
+    change: str, expected: PlacementCode | None
+) -> None:
+    """Decision 1170: containment is the agreement, and it replaces no vote."""
+    ledger, group, wire, witness = placement._vacant_region_case(
+        "physical" if change == "planner_physical" else "free_region"
+    )
+    _x01_wire(wire, change)
+    wire["keep"]["k0"]["boxes"] = [wire["anchor"]["box"]]
+    witness = replace(witness, box=X01_SOURCE_REGION)
+    if change == "leaves_source_region":
+        witness = replace(witness, box=(*X01_SOURCE_REGION[:3], X01_NEW_BOX[3] - 1))
+    elif change == "small_but_outside_source_region":
+        wire["new_boxes"] = [[640, 790, 740, 860]]
+    elif change == "witness_physical":
+        witness = replace(witness, role="physical", box=None)
+    witnesses = (witness,) * {"witness_missing": 0, "witness_duplicate": 2}.get(change, 1)
+    assert _decide(ledger, group, wire, witnesses).code is expected
+
+
+# A start and a length whose sum stays on the 0-1000 grid.
+_EDGES = st.tuples(st.integers(0, 600), st.integers(1, 400))
+
+
+@given(x=_EDGES, y=_EDGES, seen=st.booleans())
+def test_property_an_unlisted_vacant_anchor_decides_like_a_listed_one(
+    x: tuple[int, int], y: tuple[int, int], seen: bool
+) -> None:
+    ledger, group, wire, witness = placement._vacant_region_case()
+    wire["new_boxes"] = [[x[0], y[0], x[0] + x[1], y[0] + y[1]]]
+    witnesses = (witness,) if seen else ()
+    listed = _decide(ledger, group, wire, witnesses)
+    wire["keep"]["k0"]["boxes"] = []
+    assert _decide(ledger, group, wire, witnesses) == listed
+
+
+def _replayed_witnesses(
+    ledger: RequirementLedger, payload: dict[str, Any], *, compared: bool
+) -> tuple[tuple[AnchorObservation, ...], tuple[AnchorObservation, ...]]:
+    """The witnesses the audit reads from one reply, and those its replay rebuilds from bytes."""
+    data = json.dumps(payload).encode()
+    digest = hashlib.sha256(data).hexdigest()
+    verdicts = parse_observations(
+        ledger,
+        payload,
+        not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
+        reference_comparison=compared,
+        anchor_source_sha256=SOURCE.sha256,
+    )
+    evidence = capture_anchor_observation_evidence(
+        verdicts,
+        source_sha256=SOURCE.sha256,
+        ledger_sha256=ledger.sha256,
+        observation_reply_sha256=digest,
+    )
+    assert evidence is not None
+    path = "runs/anchor/vlm/reply.txt"
+    receipt: Any = SimpleNamespace(
+        source_sha256=SOURCE.sha256,
+        original_prompt_sha256=ledger.original_prompt_sha256,
+        artifacts=((path, digest),),
+        anchor_observation=SimpleNamespace(
+            prompt_revision=evidence.observation_prompt_revision,
+            ledger_sha256=ledger.sha256,
+            response_sha256=digest,
+            response_artifact_relative_path=path,
+        ),
+    )
+    rebuilt = verify_anchor_observation_evidence(
+        evidence,
+        ledger,
+        receipt,
+        data,
+        not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS,
+        reference_comparison=compared,
+        max_response_bytes=len(data),
+    )
+    seen = tuple(row.anchor_observation for row in verdicts if row.anchor_observation is not None)
+    return seen, rebuilt
+
+
+# How far each edge of a region lies outside the new box; a negative margin cuts into the box.
+_MARGINS = st.tuples(*(st.integers(-4, 150),) * 4)
+
+
+def _around(box: tuple[int, int, int, int], margins: tuple[int, ...]) -> tuple[int, int, int, int]:
+    left, top, right, bottom = margins
+    return (box[0] - left, box[1] - top, box[2] + right, box[3] + bottom)
+
+
+# Corner, size and margin ranges keep every region on the 0..1000 grid without clamping.
+@given(
+    corner=st.tuples(st.integers(150, 450), st.integers(150, 450)),
+    size=st.tuples(st.integers(50, 400), st.integers(50, 400)),
+    source_margins=_MARGINS,
+    anchor_margins=_MARGINS,
+    compared=st.booleans(),
+)
+def test_property_audit_and_replay_admit_exactly_a_box_inside_both_readings(
+    corner: tuple[int, int],
+    size: tuple[int, int],
+    source_margins: tuple[int, ...],
+    anchor_margins: tuple[int, ...],
+    compared: bool,
+) -> None:
+    ledger, group, wire, _ = placement._vacant_region_case()
+    new = (corner[0], corner[1], corner[0] + size[0], corner[1] + size[1])
+    source_region, anchor_region = _around(new, source_margins), _around(new, anchor_margins)
+    wire["scene_objects"] = []
+    wire["anchor"]["box"] = list(anchor_region)
+    wire["keep"]["k0"]["boxes"] = []
+    wire["new_boxes"] = [list(new)]
+    _, payload = observation_reply(ledger)
+    row = next(item for item in payload.values() if "anchor_observation" in item)
+    row["anchor_observation"]["box_xyxy_1000"] = list(source_region)
+    seen, rebuilt = _replayed_witnesses(ledger, payload, compared=compared)
+    audited = _decide(ledger, group, wire, seen)
+    assert _decide(ledger, group, wire, rebuilt) == audited
+    inside = all(
+        region[0] <= new[0] and region[1] <= new[1] and new[2] <= region[2] and new[3] <= region[3]
+        for region in (source_region, anchor_region)
+    )
+    assert audited.code is (None if inside else PlacementCode.RELATION_UNSATISFIED)
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("vacant", None),
+        ("reaches_the_new_box", PlacementCode.TOUCHES_PROTECTED),
+        ("occupied", PlacementCode.KEEP_EVIDENCE_MISSING),
+        ("missing", PlacementCode.KEEP_EVIDENCE_MISSING),
+        ("duplicate", PlacementCode.KEEP_EVIDENCE_MISSING),
+        ("foreign_source", PlacementCode.KEEP_EVIDENCE_MISSING),
+        ("foreign_ledger", PlacementCode.KEEP_EVIDENCE_MISSING),
+        ("planner_physical", PlacementCode.KEEP_EVIDENCE_MISSING),
+    ],
+)
+def test_another_unlisted_vacant_region_stays_protected_by_its_source_witness(
+    case: str, expected: PlacementCode | None
+) -> None:
+    ledger = _two_add_ledger("physical" if case == "planner_physical" else "free_region")
+    rows = ledger.requirements
+    indices = {item.text: index for index, item in enumerate(rows)}
+    added, right, left = (indices[k] for k in ("bowl", "empty right area", "empty left area"))
+    left_box = (40, 450, 700, 900) if case == "reaches_the_new_box" else LEFT_BOX
+    left_witness = AnchorObservation(
+        rows[left].id, "vacant_region", left_box, SOURCE.sha256, ledger.sha256
+    )
+    if case == "occupied":
+        left_witness = replace(left_witness, role="occupied", box=None)
+    elif case == "foreign_source":
+        left_witness = replace(left_witness, source_sha256="a" * 64)
+    elif case == "foreign_ledger":
+        left_witness = replace(left_witness, ledger_sha256="a" * 64)
+    right_box = (ANCHOR_BOX[0], ANCHOR_BOX[1], ANCHOR_BOX[2], ANCHOR_BOX[3])
+    witnesses = (
+        AnchorObservation(rows[right].id, "vacant_region", right_box, SOURCE.sha256, ledger.sha256),
+        *(left_witness,) * {"missing": 0, "duplicate": 2}.get(case, 1),
+    )
+    keeps = _placement_keep_indices(ledger, (added,))
+    group = PlacementGroup(
+        0,
+        "bowl",
+        (added,),
+        keeps,
+        _placement_negative_indices(ledger),
+        "on",
+        rows[right].text,
+        tuple(index for index in keeps if index in (right, left)),
+        rows[right].id,
+    )
+    _, _, wire, _ = placement._vacant_region_case()
+    wire["keep"] = {
+        f"k{position}": {"item": rows[keep].text, "boxes": []}
+        for position, keep in enumerate(keeps)
+    }
+    wire["anchor"].update(name=rows[right].text, keep_item=f"k{keeps.index(right)}")
+    decision = _decide(ledger, group, wire, witnesses, TWO_ADD_PROMPT.raw_content)
+    assert decision.code is expected
