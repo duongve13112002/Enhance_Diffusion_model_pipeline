@@ -134,7 +134,7 @@ Built 2026-10-09 by an independent requirements audit; header refreshed 2026-12-
 | ID | Requirement | Source | Status | Owner |
 |---|---|---|---|---|
 | R-150 | `tasks/IMPLEMENTATION_PLAN.md` holds the detailed current plan. | s3 | met 2026-10-09: R3 table rebuilt from this register ([IMPLEMENTATION_PLAN](IMPLEMENTATION_PLAN.md)); update it with every decision | PM |
-| R-151 | The Codex lead PM keeps decisions, proposals and agent findings distinct and maintains the current task, deadlines and handoff. Only the user approves a proposal as a requirement. | s13, 1024, 1182 | [Status](STATUS.md), S36 | PM |
+| R-151 | The Codex lead PM keeps decisions, proposals and agent findings distinct and maintains the current task, deadlines and handoff. Only the user approves a proposal as a requirement. | s13, 1024, 1182, 1184 | [Status](STATUS.md), S36 | PM |
 | R-152 | R3 code is pushed once at the R3 batch merge, then CI once. | 166, 175b | superseded (277) | PM |
 | R-153 | Every brief ends with the agent brief footer. | 183 | met | - |
 | R-154 | Lean live files and size budgets. | 165 | met | - |

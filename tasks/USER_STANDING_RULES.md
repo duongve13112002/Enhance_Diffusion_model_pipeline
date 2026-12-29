@@ -30,7 +30,7 @@ S25 | Facts from the store or run record, never memory; references 0 = pipeline 
 S26 | Supervisor every 45 min while work is active, never 120 | mem. supervisor-cadence-45 | `pm_invariants.py`
 S27 | No hardcode to pass, nor as checker: anything that may vary = config or model; no per-language rules | dec. 589, 11-07 | language table ratchet
 S28 | A status request also refreshes `tasks/STATUS.md` | mem. stay-on-flow | remembered only
-S29 | Wait for the user only on a key decision, else keep working | 10-28 (archive) | remembered only
+S29 | Finish the queue. Choose safe options, verify by experiment when needed, pause only affected pipeline decisions. Respect explicit holds and budgets | 1184, 1041 | PM
 S30 | Prefer the ambitious, experiment-proven option over the safest; budgets, gates, S01 stay | dec. 567 | remembered only
 S31 | No fix loops: root cause + full audit of the bug class BEFORE any fix; one complete fix; goal = both flows end to end | dec. 568 | `brief_lint.py` RCA
 S32 | MANDATORY disk economy: data, models, worktrees in place; scratch = changed files; > ~1 GB: size first; no repeated large rewrites/re-reads; delete `.tmp` after use; few workers; report GB written | 11-16 (archive) | footer item 17

@@ -119,8 +119,8 @@ def test_the_repair_and_base_templates_have_distinct_current_fingerprints() -> N
     def digest(items: list[str]) -> str:
         return hashlib.sha256("\0".join(items).encode()).hexdigest()
 
-    # The shared edit fragment teaches source-bound preservation.
-    current = "a0e72c1c150dba58b1410c93f7ff6ae966c596b7c2fe451fe72ece49a61e87ad"
+    # The shared edit fragment binds all participants of a keep clause in one row.
+    current = "d4141539731e48b3b00455bd62535f7ad20a1daf16a01bfb006baeaf18890b28"
     assert contract.MERGED_VLM_TEMPLATE_SHA256 == digest(parts) == current
     assert contract.MERGED_VLM_TEMPLATE_SHA256 != BASE_TEMPLATE_SHA256
     assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v26"

@@ -1,5 +1,7 @@
 # Implementation Status
 
+- Dec 30 00:50 ICT. CI 52570684503 on ed7091c9 failed shards 5 and 7 on both OSes. Reviewed conversion metadata and v26 test pin fixes passed 10 + 44 tests. Q255 r18 (1183) local qualification 04 and 05 passed. No cloud or rental.
+
 Current state only. Keep one short row per active, blocked or pending item ([character budgets](../tools/agent-workflow/doc_budgets.json), decision 263). Archives: [2026-12-26](archive/STATUS-condensed-20261226.md), [2026-12-15](archive/STATUS-condensed-20261215.md), [2026-12-13](archive/STATUS-condensed-20261213.md), [2026-12-08](archive/STATUS-condensed-20261208.md), [2026-12-07](archive/STATUS-condensed-20261207.md), [2026-11-29](archive/STATUS-condensed-20261129.md), [2026-11-06](archive/STATUS-condensed-20261106.md). [Decisions](DECISIONS_INDEX.md), [snapshot](PROJECT_CONTEXT.md), [plan](IMPLEMENTATION_PLAN.md), PM state `.tmp/pm-state/next-tasks.md`.
 
 ## Current state
