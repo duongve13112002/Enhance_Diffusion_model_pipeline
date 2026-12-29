@@ -57,6 +57,7 @@ from tests.support.profile_identity_history import (
     pre_harness1_base_profile_bytes,
     pre_n5_source_selector_scope_profile_bytes,
     pre_n7gen1_base_profile_bytes,
+    pre_optional_budget_base_profile_bytes,
     pre_plretry_fresh_profile_bytes,
     pre_poolfix_selection_bytes,
     pre_reffix_base_profile_bytes,
@@ -145,7 +146,8 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
     # line, the newest change of all: removed first, exactly once, under its own block header.
     count_header = b"\ncount_verification:\n"
     declared_generation = count_header + b"  generation: null\n"
-    current = path.read_bytes()
+    # 5933b0f2 added the required Claude wire budget line, newer still and independent.
+    current = pre_optional_budget_base_profile_bytes(path.read_bytes())
     assert current.count(declared_generation) == 1
     current = current.replace(declared_generation, count_header)
     committed = pre_1071_base_profile_bytes(

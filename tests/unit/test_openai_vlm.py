@@ -44,6 +44,7 @@ from image_correction.openai_vlm_provider import (
     _encoded,
     _reply,
     _usage,
+    openai_client,
     retry_at,
     transfer_receipt,
     wire_input,
@@ -72,6 +73,7 @@ from image_correction.vlm_providers import (
     ProviderSetupError,
     StageBinding,
 )
+from image_correction.wait_limits import WAIT_PLATFORM_MAX_SECONDS
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_claude_escalation import merged
@@ -2554,6 +2556,33 @@ def test_grant_gate_before_hold(
     with pytest.raises(ValueError):
         reserve(queue, "revoked")
     assert queue.capacity() == initial
+
+
+@pytest.mark.parametrize(
+    ("timeout", "connect"),
+    [
+        (10.0**12, WAIT_PLATFORM_MAX_SECONDS),
+        (httpx2.Timeout(10.0**12, connect=2.0), 2.0),
+        (httpx2.Timeout(10.0**12), WAIT_PLATFORM_MAX_SECONDS),
+    ],
+)
+def test_the_client_caps_every_phase_it_hands_to_the_platform(
+    timeout: float | httpx2.Timeout, connect: float
+) -> None:
+    async def built() -> tuple[object, object]:
+        async with openai_client(
+            key=DUMMY,
+            credential_required=True,
+            base_url="https://openai.invalid/v1",
+            verify=True,
+            timeout=timeout,
+            authorize=lambda _request: None,
+            check_response=lambda _response: None,
+        ) as client:
+            return client.timeout, client._client.timeout
+
+    expected = httpx2.Timeout(WAIT_PLATFORM_MAX_SECONDS, connect=connect)
+    assert asyncio.run(built()) == (expected, expected)
 
 
 def test_task_local_consent_isolation(provider: OpenAIVlmProvider) -> None:

@@ -67,7 +67,7 @@ from .outbound_tls import client_verify, resolve_ca_bundle
 from .paths import ProjectPaths, resolved_path_key
 from .resources import run_non_abandonable_thread
 from .route_a_credential_shape import contains_key, fold, secret_value_shaped
-from .safe_artifact_io import require_safe_project_artifact_path
+from .safe_artifact_io import read_at_most, require_safe_project_artifact_path
 from .secrets import SecretLoader
 from .sqlite_driver import SqliteConnection
 from .wait_limits import bounded_wait
@@ -1247,7 +1247,7 @@ async def send_smoke(
     if operation != "generation":
         for name in _SMOKE_IMAGES:
             with (directory / name).open("rb") as stream:
-                images.append(stream.read(backend.settings.max_input_image_bytes + 1))
+                images.append(read_at_most(stream, backend.settings.max_input_image_bytes + 1))
     grant = next(
         (g for g in backend.ledger.jobs.values() if g.job_id == _SMOKE_JOBS[operation]), None
     )

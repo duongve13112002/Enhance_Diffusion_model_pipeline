@@ -19,6 +19,7 @@ from image_correction.openai_vlm_settings import ROLE_CONTRACTS, JobGrant, Role,
 from image_correction.vast_flow_profile import merge_overlay
 from image_correction.vlm_providers import ProviderSetupError
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_openai_audit_enhancement import profile
 from tests.unit.test_openai_reference_verifier import reference_profile, refuse_local, resolve
 
@@ -251,10 +252,7 @@ def test_an_off_check_composes_no_openai_verifier(tmp_path: Path) -> None:
 
 def test_no_committed_profile_lists_openai_or_binds_a_verifier_role_to_it() -> None:
     seen = set()
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
-        # A local overlay is private to its machine and is not a committed profile.
-        if path.name.endswith(".local.yaml"):
-            continue
+    for path in tracked_configs(ROOT):
         raw = load_profile_yaml(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             continue

@@ -1519,6 +1519,14 @@ def pre_b1reader_base_profile_bytes(data: bytes) -> bytes:
     return _replace_overlay_bytes(data, ROLE_RESPONSE_FORMAT_MODES_LINE, b"")
 
 
+def pre_optional_budget_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse 5933b0f2's one added line: ``claude.max_optional_parameters_per_object`` (12).
+
+    The line must occur exactly once, so any other byte change still moves the pin.
+    """
+    return _replace_overlay_bytes(data, b"  max_optional_parameters_per_object: 12\n", b"")
+
+
 def restore_pre_b1reader_role_formats(payload: dict[str, Any]) -> dict[str, Any]:
     """Remove ``claude.role_response_format_modes`` (0a713f2d) from a historical payload."""
     claude = payload.get("claude")

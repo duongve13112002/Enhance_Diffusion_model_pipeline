@@ -25,6 +25,7 @@ from image_correction.openai_image_settings import (
     parse_size,
 )
 from image_correction.paths import ProjectPaths
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_openai_vlm import profile as vlm_profile
 
 ROOT = Path(__file__).parents[2]
@@ -126,9 +127,7 @@ def test_example_is_disabled_and_transfers_nothing() -> None:
 
 def test_no_committed_profile_enables_the_image_api() -> None:
     declared = 0
-    for path in (ROOT / "configs").rglob("*.yaml"):
-        if ".local." in path.name:
-            continue
+    for path in tracked_configs(ROOT):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         found = raw.get("openai_image") if isinstance(raw, dict) else None
         if found is not None:

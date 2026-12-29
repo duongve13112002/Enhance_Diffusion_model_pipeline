@@ -287,7 +287,7 @@ def _verifier(transport: _Flaky, retries: int) -> VisualVerifier:
     verifier = object.__new__(VisualVerifier)
     verifier._transport = transport
     verifier._settings = SimpleNamespace(  # type: ignore[assignment]
-        transport_error_retries=retries, timeout_seconds=5.0
+        verifier_provider_id="local", transport_error_retries=retries, timeout_seconds=5.0
     )
     return verifier
 

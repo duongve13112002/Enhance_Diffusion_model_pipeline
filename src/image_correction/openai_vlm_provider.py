@@ -396,11 +396,21 @@ async def openai_client(
     check_response: Callable[[httpx2.Response], Any],
 ) -> AsyncIterator[openai.AsyncOpenAI]:
     """The one SDK client of this project: no redirects, proxies or SDK retries."""
+    # This is the last hop before the platform, so every phase is capped here for every caller.
+    phases = (
+        timeout if isinstance(timeout, httpx2.Timeout) else httpx2.Timeout(bounded_wait(timeout))
+    )
+    limits = httpx2.Timeout(
+        connect=bounded_wait(phases.connect),
+        read=bounded_wait(phases.read),
+        write=bounded_wait(phases.write),
+        pool=bounded_wait(phases.pool),
+    )
     async with httpx2.AsyncClient(
         trust_env=False,
         verify=verify,
         follow_redirects=False,
-        timeout=timeout,
+        timeout=limits,
         headers={"Accept-Encoding": "identity"},
         event_hooks={"request": [authorize], "response": [check_response]},
     ) as transport:
@@ -409,7 +419,7 @@ async def openai_client(
             _enforce_credentials=credential_required,
             base_url=base_url,
             max_retries=0,
-            timeout=timeout,
+            timeout=limits,
             http_client=transport,
         )
 
