@@ -1026,6 +1026,16 @@ async def run_job(coordinator: CandidateCoordinator, job: Any) -> Any:
     )
 
 
+async def run_large_canvas_job(
+    store: Any, executor: OpenAIImagesCorrectionRouteExecutor, capabilities: Any, job: Any
+) -> Any:
+    # Under CPU coverage these full-size pixel checks can exceed the usual 18 s work budget.
+    coordinator = coordinator_for(store, executor, capabilities, candidate_timeout_seconds=40.0)
+    return await asyncio.wait_for(
+        coordinator.run_until_pause(job.job_id, expected_etag=job.etag), timeout=50.0
+    )
+
+
 @pytest.mark.asyncio
 async def test_verified_candidate_awaits_review_and_seed_reaches_the_server(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
@@ -1747,7 +1757,7 @@ async def test_non_multiple_over_pixel_source_sends_snapped_canvas_and_restores_
         authorization.support_request = replace(
             authorization.support_request, max_image_pixels=width * height
         )
-        outcome = await run_job(coordinator_for(store, executor, capabilities), job)
+        outcome = await run_large_canvas_job(store, executor, capabilities, job)
 
     assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW, outcome.reason_code
     (received,) = mock.requests
@@ -1918,7 +1928,7 @@ async def test_executor_check_sent_source_admits_bounds_resized_and_max_pixels_s
         authorization.support_request = replace(
             authorization.support_request, max_image_pixels=width * height
         )
-        outcome = await run_job(coordinator_for(store, executor, capabilities), job)
+        outcome = await run_large_canvas_job(store, executor, capabilities, job)
 
     assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW, outcome.reason_code
     (received,) = mock.requests
