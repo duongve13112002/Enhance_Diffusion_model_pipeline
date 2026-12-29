@@ -23,7 +23,7 @@ from image_correction.audit_plan import AuditPlan
 from image_correction.audit_receipt import (
     AuditExecutionReceiptV2,
     audit_receipt_view,
-    planner_evidence_source,
+    receipt_planner_source,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.contracts import RegistryId, Sha256Digest
@@ -232,7 +232,8 @@ class ReviewedPlanLineage(_LineageModel):
         """The provenance source of the plan; a placement proposal follows its audit receipt.
 
         Decision 555: an accepted placement proposal was planned by the configured audit model,
-        so its source is the one its parent's receipt proves (Qwen, Claude or Gemini).
+        so its source is the one its parent's receipt proves (Qwen, Claude, Gemini or OpenAI).
+        This is a label only: the registry checks the profile's authority for it on every use.
         """
 
         receipt = self.parent.qwen_receipt
@@ -240,7 +241,7 @@ class ReviewedPlanLineage(_LineageModel):
             self.plan_source is ReviewedPlanSource.ACCEPTED_PLACEMENT_PROPOSAL
             and receipt is not None
         ):
-            return planner_evidence_source(audit_receipt_view(receipt).evidence_source)
+            return receipt_planner_source(audit_receipt_view(receipt).evidence_source)
         return self.plan_source.evidence_source
 
     @property

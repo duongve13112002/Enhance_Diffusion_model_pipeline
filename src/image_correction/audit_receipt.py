@@ -21,8 +21,11 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -34,6 +37,7 @@ from image_correction.evaluation_replay import PlannerEvidenceSource
 from image_correction.paths import ProjectPaths
 from image_correction.safe_artifact_io import read_at_most
 from image_correction.user_supplied_references import user_reference_id
+from image_correction.verifier_attestation import verifier_may_attest
 from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
@@ -52,7 +56,7 @@ AuditProtocolName = Literal["observation_first_v1", "full_audit_plan_v06"]
 CloudAuditProvider = Literal["claude", "gemini", "openai"]
 CloudAuditEvidenceSource = Literal["claude_live", "gemini_live", "openai_live"]
 AuditEvidenceSource = Literal["local_live", "claude_live", "gemini_live", "openai_live"]
-# Protocol-bound audit evidence. The OpenAI label identifies observations only.
+# Protocol-bound audit evidence labels.
 AUDIT_EVIDENCE_SOURCES: Final[Mapping[str, AuditEvidenceSource]] = MappingProxyType(
     {
         PROVIDER_LOCAL: "local_live",
@@ -66,6 +70,7 @@ _PLANNER_SOURCES: Final[Mapping[str, PlannerEvidenceSource]] = MappingProxyType(
         "local_live": PlannerEvidenceSource.QWEN_LIVE,
         "claude_live": PlannerEvidenceSource.CLAUDE_LIVE,
         "gemini_live": PlannerEvidenceSource.GEMINI_LIVE,
+        "openai_live": PlannerEvidenceSource.OPENAI_LIVE,
     }
 )
 # Protocol-bound: the call kinds of a cloud audit, and the order each protocol may spend them in.
@@ -80,6 +85,91 @@ _CONTROL_CHARACTERS = "\r\n\x00"
 
 class AuditReceiptError(ValueError):
     """The receipt does not bind this run, request, plan or configured audit identity."""
+
+
+# Protocol-bound: a lowercase SHA-256 digest.
+_DIGEST: Final = re.compile(r"[0-9a-f]{64}")
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedSourceProof:
+    """The generation service's word, from its own store, that it generated this SOURCE.
+
+    Handed over in memory with a correction job of its own and kept in that job's planning
+    evidence. No request field carries it, so a caller cannot declare a picture generated.
+    """
+
+    correction_job_id: str
+    source_sha256: str
+    # The job that generated the picture, and the digest of its original prompt.
+    generation_job_id: str
+    generation_prompt_sha256: str
+
+    def __post_init__(self) -> None:
+        if any(type(item) is not str or not item for item in self._ids()) or any(
+            type(item) is not str or _DIGEST.fullmatch(item) is None
+            for item in (self.source_sha256, self.generation_prompt_sha256)
+        ):
+            raise ValueError("generated source proof is invalid")
+
+    def _ids(self) -> tuple[str, str]:
+        return self.correction_job_id, self.generation_job_id
+
+    def binds(self, *, job_id: str, source_sha256: str) -> bool:
+        """Whether this is the proof of exactly this correction job and picture."""
+
+        return (self.correction_job_id, self.source_sha256) == (job_id, source_sha256)
+
+
+# The generation service's answer whether its store still proves the picture. It may block.
+GeneratedSourceCheck = Callable[[GeneratedSourceProof], bool]
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedSourceDispatch:
+    """The local limits for one already bound SOURCE transfer attempt."""
+
+    ledger_path: Path
+    deadline: float
+    byte_size: int
+    cancelled: Callable[[], bool]
+
+    def inactive(self) -> bool:
+        return self.cancelled() or time.monotonic() >= self.deadline
+
+    def require_active(self) -> None:
+        if self.inactive():
+            raise TimeoutError()
+
+
+GeneratedSourceGuard = Callable[
+    [GeneratedSourceProof, GeneratedSourceDispatch], AbstractContextManager[bool]
+]
+
+
+@dataclass(frozen=True, slots=True)
+class LiveGeneratedSource:
+    """A proof a sender may act on, with the way to ask the generation service again.
+
+    Memory only. The proof was true when it was made; the picture can be purged or altered since.
+    """
+
+    proof: GeneratedSourceProof
+    # None where no generation service is wired: such a proof is never current.
+    check: GeneratedSourceCheck | None
+    guard: GeneratedSourceGuard | None = None
+
+    def __post_init__(self) -> None:
+        if type(self.proof) is not GeneratedSourceProof:
+            raise ValueError("generated source proof is invalid")
+
+    def current(self) -> bool:
+        """The answer now. A store that cannot be read proves nothing."""
+
+        try:
+            return self.check is not None and self.check(self.proof) is True
+        except Exception:
+            return False
 
 
 class AuditImageTransfer(BaseModel):
@@ -471,15 +561,40 @@ def _local_anchor_artifacts(
     )
 
 
-def planner_evidence_source(audit_source: str) -> PlannerEvidenceSource:
-    """The reviewed-plan provenance source a live audit of this evidence source gives (exact)."""
+def receipt_planner_source(audit_source: str) -> PlannerEvidenceSource:
+    """The provenance label of a live audit of this evidence source (exact). It grants nothing."""
 
-    if audit_source == AUDIT_EVIDENCE_SOURCES[PROVIDER_OPENAI]:
-        raise AuditReceiptError("OpenAI observations have no reviewed-plan authority")
     try:
         return _PLANNER_SOURCES[audit_source]
     except KeyError:
         raise AuditReceiptError("audit evidence source is unknown") from None
+
+
+def require_reviewed_plan_authority(
+    source: PlannerEvidenceSource, attesting_providers: object
+) -> None:
+    """Refuse an OpenAI plan unless ``verification.attesting_providers`` lists ``openai``.
+
+    Decisions 537, 1151. The other sources keep their own profile switches.
+    """
+
+    if source is PlannerEvidenceSource.OPENAI_LIVE and not verifier_may_attest(
+        PROVIDER_OPENAI, attesting_providers
+    ):
+        raise AuditReceiptError("OpenAI observations have no reviewed-plan authority")
+
+
+def planner_evidence_source(
+    audit_source: str, *, attesting_providers: object = ()
+) -> PlannerEvidenceSource:
+    """The reviewed-plan provenance source a live audit of this evidence source gives (exact).
+
+    ``attesting_providers`` is the profile's list. Without it an OpenAI audit is refused.
+    """
+
+    source = receipt_planner_source(audit_source)
+    require_reviewed_plan_authority(source, attesting_providers)
+    return source
 
 
 def parse_audit_receipt(raw: object) -> QwenAuditExecutionReceipt | AuditExecutionReceiptV2:

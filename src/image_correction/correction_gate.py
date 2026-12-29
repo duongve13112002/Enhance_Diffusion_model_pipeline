@@ -47,6 +47,7 @@ from image_correction.audit_receipt import (
     AuditExecutionReceiptV2,
     AuditReceiptError,
     AuditReceiptView,
+    GeneratedSourceProof,
     audit_receipt_view,
     bind_audit_receipt,
     bind_user_reference_audit,
@@ -496,6 +497,11 @@ class PreEditorOutcome(GateModel):
     image_reading: ImageReadingEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Set by the runtime from the prior generation material, for the verifier of the edited
+    # picture; omitted while absent, so older bytes stay.
+    generated_source: GeneratedSourceProof | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # n7fx3: the measurement behind a pre-review FLUX prompt refusal; omitted while absent.
     prompt_preflight: PromptPreflightEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -642,8 +648,14 @@ class PriorGenerationMaterial:
     # Corfix (decision 943): the profile's removal route of an attested negative (None plans no
     # removal, and the gate then refuses the attested row as unplanned).
     attested_removal: AttestedRemovalRoute | None = None
+    # Set only when the generation job's store proves that it generated SOURCE itself.
+    generated_source: GeneratedSourceProof | None = None
 
     def __post_init__(self) -> None:
+        if self.generated_source is not None and (
+            type(self.generated_source) is not GeneratedSourceProof
+        ):
+            raise TypeError("prior generated source proof is invalid")
         if not isinstance(self.ledger, RequirementLedger):
             raise TypeError("prior generation ledger is invalid")
         if self.ledger.sha256 != self.ledger_sha256:

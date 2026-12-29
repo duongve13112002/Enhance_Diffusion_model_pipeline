@@ -118,7 +118,9 @@ def resolved(
     references: tuple[Any, ...] = (),
     window: dict[str, Any] | None = None,
     max_images: int | None = None,
+    runtime_source: bool = False,
 ) -> ResolvedRuntimeSettings:
+    """``runtime_source``: the edit grant waits for its linked generation's picture as SOURCE."""
     raw = profile()
     merge_overlay(raw["openai_vlm"]["window"], window or {})
     if max_images is not None:
@@ -144,6 +146,7 @@ def resolved(
         )
         for i, item in enumerate(audit.comparison_images)
     ]
+    shown = [{"runtime": "source"}, *audited[1:]] if runtime_source else audited
     refs = [transfer_receipt(i, image) for i, image in enumerate(reference_images(references))]
     grant = {
         "schema": "openai-vlm-jobs-v2",
@@ -161,7 +164,7 @@ def resolved(
                 | {
                     "parent": original,
                     "roles": ["audit"],
-                    "transfers": [{"role": "audit", "receipts": audited}],
+                    "transfers": [{"role": "audit", "receipts": shown}],
                 },
             ],
         },

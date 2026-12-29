@@ -1277,6 +1277,7 @@ def visual_pipeline_verifier_from_settings(
                 transfers=ImageTransferLog(),
                 source_sha256=context.source_sha256,
                 is_active=None if cancel_requested is None else lambda: not cancel_requested(),
+                generated_source=authority.generated_source,
             )
         elif named_edit is not None:
             source = current_edit_source()

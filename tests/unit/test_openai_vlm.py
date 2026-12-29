@@ -2367,11 +2367,17 @@ def test_offline_reader_codec(
 @pytest.mark.parametrize("api", ["responses", "chat_completions"])
 def test_runtime_source_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: str) -> None:
     """The stage and composition are doubles. The manifest, grant, transport and ledger are real."""
+    from contextlib import nullcontext
     from io import BytesIO
 
     from PIL import Image
 
     from image_correction import openai_vlm_settings as registry
+    from image_correction.audit_receipt import (
+        GeneratedSourceDispatch,
+        GeneratedSourceProof,
+        LiveGeneratedSource,
+    )
     from image_correction.openai_vlm_provider import StageImage
     from image_correction.openai_vlm_settings import JobKey, Registration, StageContract
 
@@ -2458,7 +2464,11 @@ def test_runtime_source_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, a
     from image_correction.secrets import SecretLoader
 
     adapter = OpenAIVlmProvider(ledger, SecretLoader(paths), VerifierDouble(), "offline")
-    record = StageImage("job", parent, "source", 0, source)
+    proof = GeneratedSourceProof(
+        "job", hashlib.sha256(source.data).hexdigest(), "producer", parent.original_sha256
+    )
+    owner = LiveGeneratedSource(proof, lambda _: True, lambda *_: nullcontext(True))
+    record = StageImage("job", parent, "source", 0, source, generated_source=owner)
     second = StageImage("job", child, "candidate", 1, candidate)
 
     def consent() -> None:
@@ -2478,6 +2488,17 @@ def test_runtime_source_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, a
         {0: second, 1: record},
         {0: record, 1: replace(second, index=0)},
         {0: record, 1: replace(second, kind="source")},
+        # A parent's picture without a way to ask its producer again never binds.
+        {0: replace(record, generated_source=None), 1: second},
+        {0: replace(record, generated_source=replace(owner, guard=None)), 1: second},
+        {
+            0: replace(
+                record,
+                generated_source=replace(owner, proof=replace(proof, correction_job_id="alien")),
+            ),
+            1: second,
+        },
+        {0: record, 1: replace(second, generated_source=owner)},
     ):
         consent()
         with pytest.raises(ProviderSetupError):
@@ -2490,6 +2511,13 @@ def test_runtime_source_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, a
     assert identity.source_receipts == (transfer_receipt(0, source), transfer_receipt(1, candidate))
     assert ledger.authorize(admitted, "job")
     assert not ledger.authorize(admitted, "alien")
+    with pytest.raises(LedgerError):
+        attempt = AttemptIdentity(
+            admission=admitted, logical_id="audit", ordinal=0, deadline=time.monotonic() + 100
+        )
+        ledger.dispatch(
+            "unfenced", "job", child.original_sha256, "1" * 64, None, 10, "audit", attempt
+        )
     for changes in (
         {"runtime_proof": None},
         {"runtime_job": "alien"},
@@ -2528,7 +2556,37 @@ def test_runtime_source_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, a
     attempt = AttemptIdentity(
         admission=admitted, logical_id="valid", ordinal=0, deadline=time.monotonic() + 100
     )
-    ledger.dispatch("valid", "job", child.original_sha256, "1" * 64, None, 10, "valid", attempt)
+    dispatch = GeneratedSourceDispatch(
+        ledger.path, attempt.deadline, len(source.data), lambda: False
+    )
+    for wrong in (
+        None,
+        replace(dispatch, ledger_path=tmp_path / "other"),
+        replace(dispatch, deadline=0),
+    ):
+        with pytest.raises(LedgerError):
+            ledger.dispatch(
+                "valid",
+                "job",
+                child.original_sha256,
+                "1" * 64,
+                None,
+                10,
+                "valid",
+                attempt,
+                source_guard=nullcontext(wrong),
+            )
+    ledger.dispatch(
+        "valid",
+        "job",
+        child.original_sha256,
+        "1" * 64,
+        None,
+        10,
+        "valid",
+        attempt,
+        source_guard=nullcontext(dispatch),
+    )
     assert ledger.capacity().remaining_calls == 499
 
 

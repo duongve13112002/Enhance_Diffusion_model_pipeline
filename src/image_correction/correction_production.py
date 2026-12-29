@@ -17,6 +17,7 @@ from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict
 
 from image_correction.audit_plan import AuditPlan
+from image_correction.audit_receipt import LiveGeneratedSource
 from image_correction.audit_service import AuditInvocation
 from image_correction.automatic_add_review_page import observe_terminal_job
 from image_correction.automatic_review import AutomaticAuthorizationResult
@@ -310,7 +311,13 @@ def correction_production_from_settings(
     store = correction_store_from_runtime(resolved)
     runtime_settings = correction_settings_from_runtime(resolved)
     registry = ReviewedExecutionRegistry(
-        store, config_sha256=runtime_settings.config_sha256, resolved=resolved
+        store,
+        config_sha256=runtime_settings.config_sha256,
+        resolved=resolved,
+        generated_source_check=lambda proof: runtime.generated_source_current(proof),
+        generated_source_guard=lambda proof, dispatch: runtime.guard_generated_source(
+            proof, dispatch
+        ),
     )
     technical = technical_profiles_from_runtime(resolved)
     callbacks: dict[str, CandidateRouteCallbacks] = {}
@@ -1649,6 +1656,15 @@ def _planning_invocation(
             change_kind_ceiling=runtime.change_kind_ceiling,
             user_reference_images=user_images,
             user_reference_subjects=user_subjects,
+            generated_source=(
+                None
+                if prior is None or prior.generated_source is None
+                else LiveGeneratedSource(
+                    prior.generated_source,
+                    runtime.generated_source_current,
+                    runtime.guard_generated_source,
+                )
+            ),
         ),
         curator_reference_bundle=curator_bundle,
         prior=prior,

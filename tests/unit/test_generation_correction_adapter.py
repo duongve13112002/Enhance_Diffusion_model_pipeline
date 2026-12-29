@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from image_correction.audit_receipt import GeneratedSourceProof
 from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation
 from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.automatic_review import AUTOMATIC_DISPOSITION_SCHEMA
@@ -49,6 +50,7 @@ from image_correction.generation_correction import (
     InProcessGenerationCorrector,
     correction_job_id,
 )
+from image_correction.generation_jobs import GeneratedPicture
 from image_correction.generation_pipeline import CorrectionHandoff, StageFailureError
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
@@ -321,9 +323,15 @@ async def test_edit_reference_plan_reaches_production_gate_at_construction(
         pytest.fail("the generation ledger must reach the gate without a second planner")
 
     monkeypatch.setattr(runtime._requirements.planner, "plan", forbid_planner)
+    built: list[Any] = []
+
+    def planning(*args: Any, **kwargs: Any) -> Any:
+        built.append(_planning_invocation(runtime, *args, **kwargs))
+        return built[-1]
+
     dispatcher = DurableCorrectionDispatcher(
         runtime=runtime,
-        planning_factory=partial(_planning_invocation, runtime),
+        planning_factory=planning,
         max_concurrent_jobs=2,
         max_queue_jobs=2,
         shutdown_timeout_seconds=5.0,
@@ -344,6 +352,7 @@ async def test_edit_reference_plan_reaches_production_gate_at_construction(
                     user_references=references,
                     edit_reference_plan=plan,
                     edit_instruction=True,
+                    generated_source=GeneratedPicture(GEN_JOB, "c" * 64, SOURCE_SHA),
                 )
             ),
             timeout=30,
@@ -367,6 +376,17 @@ async def test_edit_reference_plan_reaches_production_gate_at_construction(
         assert evidence.status is PreEditorStatus.NEEDS_REVIEW
         assert evidence.reason_codes == ("audit_comparison_binding_mismatch",)
         assert evidence.ledger_sha256 == ledger.sha256
+        # Decision 1175: the proof of the generated SOURCE outlives planning in this evidence.
+        assert evidence.generated_source == GeneratedSourceProof(
+            job_id, SOURCE_SHA, GEN_JOB, "c" * 64
+        )
+        # The audit got the same proof and asks the runtime's generation service about it.
+        (invocation,) = built
+        asked = invocation.audit.generated_source
+        assert asked.proof == evidence.generated_source
+        assert asked.current() is False
+        runtime.generated_source_check = lambda found: found == asked.proof
+        assert asked.current() is True
         assert stored_ledger == ledger and stored_ledger.edit_job == "edit-v1"
         assets = runtime.load_request_assets(job_id, cloud_editor=False, evaluated_at=NOW)
         assert assets.user_references == references
@@ -422,6 +442,16 @@ def frozen_service(ledger: Any, **overrides: Any) -> tuple[Any, Any]:
 
 
 @pytest.mark.asyncio
+async def test_a_proof_of_other_bytes_is_refused_and_never_restamped() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    foreign = GeneratedPicture(GEN_JOB, "c" * 64, "d" * 64)
+    with pytest.raises(GenerationCorrectionError, match="generated_source_binding_mismatch"):
+        await adapter(dispatcher, store).correct(handoff(generated_source=foreign))
+    assert dispatcher.submitted == []
+
+
+@pytest.mark.asyncio
 async def test_the_request_binds_the_candidate_the_policy_and_the_reserved_job_id() -> None:
     store = FakeStore()
     dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
@@ -451,6 +481,7 @@ async def test_the_request_binds_the_candidate_the_policy_and_the_reserved_job_i
     assert request.upstream_metadata["generator_model_id"] == "m"
     assert request.generated_image.source_sha256 == SOURCE_SHA
     assert prior.ledger is handoff().ledger or prior.ledger.sha256 == handoff().ledger.sha256
+    assert prior.generated_source is None
     assert outcome.source_sha256 == SOURCE_SHA and outcome.passed is True
     assert outcome.result_sha256 == hashlib.sha256(b"corrected").hexdigest()
 

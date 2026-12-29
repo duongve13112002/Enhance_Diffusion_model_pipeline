@@ -9,10 +9,11 @@ import math
 import secrets
 import time
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import AbstractContextManager, ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from .arm_window_store import ArmWindowStore, WindowTables
@@ -31,6 +32,9 @@ from .openai_vlm_settings import (
 from .paths import ProjectPaths, _without_extended_drive_prefix
 from .sqlite_driver import SqliteConnection, SqliteDriver, SqlitePolicy, sqlite_ledger_file_identity
 from .wait_limits import bounded_wait, milliseconds_to_seconds
+
+if TYPE_CHECKING:
+    from .audit_receipt import GeneratedSourceDispatch
 
 # Artifact-bound layout of the ledger file (``PRAGMA user_version``). Files written before
 # attempts were counted per reviewed variant carry 0 and are refused, never recounted.
@@ -252,7 +256,7 @@ class OpenAILedger:
         return item.st_dev, item.st_ino
 
     @contextmanager
-    def _transaction(self) -> Iterator[SqliteConnection]:
+    def _transaction(self, *, busy_deadline: float | None = None) -> Iterator[SqliteConnection]:
         try:
             resolved = self._exact(self.settings.ledger.path, self._roots)
             if resolved != self.path or self._identity(resolved.parent) != self._parent:
@@ -263,13 +267,14 @@ class OpenAILedger:
                 identity = None
             if self._file is not None and self._file != identity:
                 raise LedgerError()
+            wait = milliseconds_to_seconds(self.settings.ledger.busy_timeout_ms)
+            if busy_deadline is not None:
+                wait = min(wait, max(0.0, busy_deadline - time.monotonic()))
             with closing(
                 self.driver.connect(
                     resolved if identity is None else f"{resolved.as_uri()}?mode=rw",
                     uri=identity is not None,
-                    timeout=bounded_wait(
-                        milliseconds_to_seconds(self.settings.ledger.busy_timeout_ms)
-                    ),
+                    timeout=bounded_wait(wait),
                     isolation_level=None,
                 )
             ) as db:
@@ -381,6 +386,8 @@ class OpenAILedger:
         output: int,
         logical_id: str | None = None,
         attempt: AttemptIdentity | None = None,
+        *,
+        source_guard: AbstractContextManager[GeneratedSourceDispatch] | None = None,
     ) -> str:
         """Inclusive ceilings. A crash after this commit never frees a possibly billed slot."""
         admission = (
@@ -403,6 +410,10 @@ class OpenAILedger:
             raise LedgerError()
         if not 0 < output <= self.settings.max_output_tokens:
             raise LedgerError()
+        first = next(iter(grant.receipts(role)), None)
+        needs_source = isinstance(first, RuntimeSlot) and first.runtime == "source"
+        if needs_source != (source_guard is not None) or (needs_source and attempt is None):
+            raise LedgerError()
         quote = maximum_cost(self.settings, output)
         key = grant.parent or grant
         parent = hashlib.sha256(f"{key.mode}:{key.original_sha256}".encode()).hexdigest()
@@ -413,7 +424,10 @@ class OpenAILedger:
         owner = uuid4().hex
         # Two variants of one job build the same wire id. Each still owns its own paid row.
         row = f"{self.variant}:{call_id}"
-        with self._transaction() as db:
+        # The outer stack releases generation's writer only after the ledger commits or rolls
+        # back. Generation never waits for the ledger while it owns its writer.
+        busy_deadline = attempt.deadline if needs_source and attempt is not None else None
+        with ExitStack() as source, self._transaction(busy_deadline=busy_deadline) as db:
             # A job id names one original prompt, whichever variant runs it.
             if db.execute(
                 "SELECT 1 FROM openai_attempts WHERE job=? AND parent_sha256<>?",
@@ -445,6 +459,13 @@ class OpenAILedger:
                 raise JobLimitError()
             if self._capacity(db).remaining_usd < quote:
                 raise DollarsExhaustedError()
+            dispatch = None if source_guard is None else source.enter_context(source_guard)
+            if source_guard is not None and (
+                dispatch is None
+                or dispatch.ledger_path != self.path
+                or dispatch.deadline != busy_deadline
+            ):
+                raise LedgerError()
             self._store.admit(db, arm, time.time(), self._instance)
             db.execute(
                 "INSERT INTO openai_attempts (call_id,job,original_sha256,request_sha256,"
@@ -467,6 +488,8 @@ class OpenAILedger:
                 ),
             )
             db.execute("INSERT INTO openai_calls VALUES (?,?)", (row, arm.authorizing_decision))
+            if dispatch is not None:
+                dispatch.require_active()
             self._store.write_witness(
                 arm, self._store.admitted(db, arm.authorizing_decision), self._instance
             )

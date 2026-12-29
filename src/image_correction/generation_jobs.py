@@ -34,13 +34,14 @@ import logging
 import os
 import re
 import stat
+import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 from uuid import uuid4
 
 from image_correction.deliverable_label import SHA256_HEX, failed_generation_record
@@ -65,6 +66,7 @@ from image_correction.wait_limits import (
 )
 
 if TYPE_CHECKING:
+    from image_correction.audit_receipt import GeneratedSourceDispatch
     from image_correction.generation_references import GenerationReferenceBundle
 
 # Protocol-bound: schema version of the store file; a different version is refused.
@@ -83,6 +85,8 @@ _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _JOB_ID = re.compile(r"^gen-[0-9a-f]{24}$")
 _REASON = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+# SQLite VM polling interval for deadline and cancellation checks during a SOURCE lookup.
+_SQLITE_PROGRESS_OPCODES: Final = 1_000
 logger = logging.getLogger(__name__)
 
 
@@ -330,6 +334,32 @@ def _candidate_entries(section: object) -> tuple[tuple[int, str], ...]:
         if type(index) is int and index >= 0 and isinstance(digest, str):
             found.setdefault(index, digest)
     return tuple(sorted(found.items()))
+
+
+class GeneratedPicture(NamedTuple):
+    """The job that generated a stored picture, its original prompt's digest and the digest of
+    the bytes the store verified. Derived bytes have another digest, so they are another picture.
+    """
+
+    job_id: str
+    prompt_sha256: str
+    sha256: str
+
+
+def generated_candidate_index(record: Mapping[str, Any], sha256: str) -> int | None:
+    """The index of the candidate with this digest that the job's generator made, or None."""
+
+    section = record.get("generation")
+    if not isinstance(section, Mapping) or "source" in section:
+        return None
+    match section.get("seed_kind"):
+        # Protocol-bound: the kinds a generator's pictures have. An adopted edit source or canvas
+        # has the kind ``none`` and names its origin under ``source``.
+        case "seed" | "slot_index":
+            entries = _candidate_entries(section)
+            return next((index for index, item in entries if item == sha256), None)
+        case _:
+            return None
 
 
 def new_job_id() -> str:
@@ -597,7 +627,7 @@ class GenerationJobStore:
     # --- connections -----------------------------------------------------------------
 
     @contextmanager
-    def _connection(self) -> Iterator[SqliteConnection]:
+    def _connection(self, *, busy_timeout_ms: int | None = None) -> Iterator[SqliteConnection]:
         try:
             path = resolve_project_path(
                 self._project_root, self._database_path, approved_directories=None
@@ -606,15 +636,14 @@ class GenerationJobStore:
             raise GenerationJobStoreError("store_path_outside_project") from error
         if path != self._database_path:
             raise GenerationJobStoreError("store_path_changed")
+        wait = self._limits.busy_timeout_ms if busy_timeout_ms is None else busy_timeout_ms
         connection = self._sqlite.connect(
             path,
-            timeout=bounded_wait(milliseconds_to_seconds(self._limits.busy_timeout_ms)),
+            timeout=bounded_wait(milliseconds_to_seconds(wait)),
             isolation_level=None,
         )
         try:
-            connection.execute(
-                f"PRAGMA busy_timeout = {bounded_int32(self._limits.busy_timeout_ms)}"
-            )
+            connection.execute(f"PRAGMA busy_timeout = {bounded_int32(wait)}")
             connection.execute("PRAGMA foreign_keys = ON")
             yield connection
         finally:
@@ -1459,6 +1488,115 @@ class GenerationJobStore:
         with self._connection() as connection:
             return self._candidate_intact(connection, job_id, index, sha256)
 
+    def generated_picture(
+        self, sha256: str, actor_id: str, *, job_id: str | None = None
+    ) -> GeneratedPicture | None:
+        """The job of this actor that generated the picture with these bytes, or None.
+
+        Its record must name the candidate as generated and the stored bytes must still re-hash.
+        Jobs with different original prompts that made the same bytes prove none of them, also
+        after one of them was purged: the records outlive the bytes. ``job_id`` pins the answer to
+        that job; the ambiguity rule still covers all of them.
+        """
+
+        with self._connection() as connection:
+            return self._generated_picture(connection, sha256, actor_id, job_id=job_id)
+
+    def _generated_picture(
+        self,
+        connection: SqliteConnection,
+        sha256: str,
+        actor_id: str,
+        *,
+        job_id: str | None,
+        dispatch: GeneratedSourceDispatch | None = None,
+    ) -> GeneratedPicture | None:
+        rows = connection.execute(
+            "SELECT DISTINCT a.job_id FROM generation_artifacts a "
+            "JOIN generation_jobs j ON j.job_id = a.job_id "
+            "WHERE a.kind = 'candidate' AND a.sha256 = ? "
+            "AND j.actor_id = ? ORDER BY a.job_id",
+            (sha256, actor_id),
+        )
+        prompts: set[str | None] = set()
+        found: GeneratedPicture | None = None
+        for (producer,) in rows:
+            if dispatch is not None:
+                dispatch.require_active()
+            record = self._load(connection, producer).record
+            index = generated_candidate_index(record, sha256)
+            if index is None:
+                continue
+            request = record.get("request")
+            prompt = request.get("prompt_sha256") if isinstance(request, Mapping) else None
+            # A producer without a readable prompt counts as one more prompt.
+            prompts.add(prompt if isinstance(prompt, str) else None)
+            if len(prompts) > 1:
+                return None
+            if (
+                found is None
+                and job_id in (None, producer)
+                and isinstance(prompt, str)
+                and self._candidate_intact(
+                    connection,
+                    producer,
+                    index,
+                    sha256,
+                    expected_size=None if dispatch is None else dispatch.byte_size,
+                )
+            ):
+                found = GeneratedPicture(producer, prompt, sha256)
+        return found
+
+    def still_generated(self, picture: GeneratedPicture, *, for_job: str) -> bool:
+        """Whether the store would prove exactly this picture to the actor of ``for_job`` now."""
+
+        job = self.get_job(for_job)
+        return job is not None and picture == self.generated_picture(
+            picture.sha256, job.actor_id, job_id=picture.job_id
+        )
+
+    @contextmanager
+    def guard_generated(
+        self, picture: GeneratedPicture, *, for_job: str, dispatch: GeneratedSourceDispatch
+    ) -> Iterator[bool]:
+        """Protect a current exact proof against cooperating writers for one local decision."""
+
+        dispatch.require_active()
+        # The paid debit already owns the ledger writer when it enters here. Never wait on it.
+        if self._database_path.samefile(dispatch.ledger_path):
+            yield False
+            return
+        wait = int(
+            min(
+                milliseconds_to_seconds(self._limits.busy_timeout_ms),
+                max(0.0, dispatch.deadline - time.monotonic()),
+            )
+            * 1_000
+        )
+        with self._connection(busy_timeout_ms=wait) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                connection.set_progress_handler(dispatch.inactive, _SQLITE_PROGRESS_OPCODES)
+                dispatch.require_active()
+                try:
+                    job = self._load(connection, for_job)
+                except KeyError:
+                    current = False
+                else:
+                    current = not job.cancel_requested and picture == self._generated_picture(
+                        connection,
+                        picture.sha256,
+                        job.actor_id,
+                        job_id=picture.job_id,
+                        dispatch=dispatch,
+                    )
+                dispatch.require_active()
+                yield current
+            finally:
+                connection.set_progress_handler(None, 0)
+                connection.execute("ROLLBACK")
+
     def failed_deliverable_update(self, job: GenerationJob, reason: str) -> dict[str, Any]:
         """The record keys that let a job ending ``failed`` with ``reason`` deliver its candidate
         (Q2), or ``{}`` when it has no intact one. Never raises: a store that cannot be read
@@ -1522,7 +1660,13 @@ class GenerationJobStore:
         return {}
 
     def _candidate_intact(
-        self, connection: SqliteConnection, job_id: str, index: int, sha256: str
+        self,
+        connection: SqliteConnection,
+        job_id: str,
+        index: int,
+        sha256: str,
+        *,
+        expected_size: int | None = None,
     ) -> bool:
         if type(index) is not int or index < 0 or SHA256_HEX.fullmatch(sha256) is None:
             return False
@@ -1530,7 +1674,11 @@ class GenerationJobStore:
             artifact = self._artifact(connection, job_id, "candidate", index)
         except KeyError:
             return False
-        if artifact.purged_at is not None or artifact.sha256 != sha256:
+        if (
+            artifact.purged_at is not None
+            or artifact.sha256 != sha256
+            or (expected_size is not None and artifact.byte_size != expected_size)
+        ):
             return False
         try:
             data = self._read_file(self._artifact_path(artifact), artifact.byte_size)

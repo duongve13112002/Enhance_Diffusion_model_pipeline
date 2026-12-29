@@ -485,8 +485,17 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
 
     class FakeRegistry:
         def __init__(  # type: ignore[no-untyped-def]
-            self, actual_store, *, config_sha256, resolved
+            self,
+            actual_store,
+            *,
+            config_sha256,
+            resolved,
+            generated_source_check,
+            generated_source_guard,
         ):
+            # Decision 1175: a stored generated-SOURCE proof is asked again through the runtime.
+            assert callable(generated_source_check)
+            assert callable(generated_source_guard)
             assert actual_store is store
             assert config_sha256 == "c" * 64
             # F4: the registry receives the loaded settings to resolve placement authority.

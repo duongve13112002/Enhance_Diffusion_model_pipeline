@@ -47,10 +47,11 @@ TEST_OPERATOR_OUTPUT_BYTES = 65_536
 class SamDouble:
     """Real wire response, synthetic masks, no model or provider."""
 
-    def __init__(self, *, count=2, fail=False):
+    def __init__(self, *, count=2, fail=False, area=None):
         self.calls = 0
         self.count = count
         self.fail = fail
+        self.area = area  # Pixel box every mask covers; None keeps one pixel per mask.
 
     def segment(self, work_item, *, timeout_seconds):
         self.calls += 1
@@ -64,6 +65,8 @@ class SamDouble:
             for index in range(self.count):
                 image = Image.new("L", (width, height), 0)
                 image.putpixel((index % width, index // width), 255)
+                if self.area is not None:
+                    image.paste(255, self.area)
                 mask = validate_mask_png(encode_binary_mask(image), width=width, height=height)
                 candidates.append(
                     SamCandidate(

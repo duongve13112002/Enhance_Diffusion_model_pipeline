@@ -41,6 +41,7 @@ from image_correction.audit_receipt import (
     STAGE_FULL_AUDIT,
     STAGE_OBSERVATIONS,
     STAGE_PLACEMENT,
+    LiveGeneratedSource,
 )
 from image_correction.audit_reply_failure import (
     AuditReplyClassification,
@@ -73,7 +74,8 @@ if TYPE_CHECKING:
     from image_correction.claude_client import ClaudeStageClient
     from image_correction.config import ResolvedRuntimeSettings
     from image_correction.gemini_vlm_provider import GeminiVlmProvider
-    from image_correction.openai_vlm_provider import OpenAIVlmProvider
+    from image_correction.openai_vlm_provider import OpenAIVlmProvider, StageImage
+    from image_correction.vlm_providers import ProviderImage
 
 # Protocol-bound: the call kind of an independent reader's judge call (``reader_judges``); it is
 # a counted row of the provider's own ``reader`` role or stage (decision 589), never of the audit's.
@@ -113,6 +115,8 @@ _BUDGET_REFUSALS: Final = frozenset(
 _REPLY_FAILURE_CAUSES: Final = frozenset(REPLY_PROVIDER_CODES) - {"model_mismatch"}
 _MEDIA_TYPES: Final = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
 _CANCELLED = "audit_cancelled"
+# Protocol-bound: the refusal of a generated SOURCE without a proof that is true now.
+SOURCE_PROVENANCE_REQUIRED: Final = "audit_source_provenance_required"
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -779,6 +783,46 @@ class OpenAIAuditClient(_CloudAuditClient):
         self._timeout_seconds = timeout_seconds
         # The last accepted call: its stage, its (job, prompt, SOURCE) and its reference roster.
         self._accepted: tuple[str, tuple[str, str, str], tuple[str, ...]] | None = None
+        self._generated_source: LiveGeneratedSource | None = None
+
+    def request_validated(
+        self, *, generated_source: LiveGeneratedSource | None = None, **arguments: Any
+    ) -> QwenValidatedResult[Any]:
+        """The shared call, told what the generation service proved about SOURCE (or nothing)."""
+
+        self._generated_source = generated_source
+        return super().request_validated(**arguments)
+
+    def _produced(
+        self, job_id: str, original_prompt_sha256: str, source: ProviderImage
+    ) -> Mapping[int, StageImage]:
+        """The runtime SOURCE of a linked edit, or nothing when the grant lists its digest.
+
+        Safety-bound: the proof must name this job and these bytes. ``bind_transfers`` then
+        compares its generation prompt with the linked parent. The generation service guards both
+        the debit and the handoff.
+        """
+        from image_correction.openai_vlm_provider import StageImage
+        from image_correction.openai_vlm_settings import JobKey
+
+        if not self._provider.awaits_source(original_prompt_sha256):
+            return {}
+        generated = self._generated_source
+        if (
+            type(generated) is not LiveGeneratedSource
+            or generated.guard is None
+            or not generated.proof.binds(
+                job_id=job_id, source_sha256=hashlib.sha256(source.data).hexdigest()
+            )
+        ):
+            raise _error(SOURCE_PROVENANCE_REQUIRED)
+        proof = generated.proof
+        origin = JobKey(mode="generate", original_sha256=proof.generation_prompt_sha256)
+        return {
+            0: StageImage(
+                proof.correction_job_id, origin, "source", 0, source, generated_source=generated
+            )
+        }
 
     def _follows(self, kind: str, audit: tuple[str, str, str], roster: tuple[str, ...]) -> bool:
         """One observation, one proposal over the same pictures, then placements on SOURCE."""
@@ -810,7 +854,7 @@ class OpenAIAuditClient(_CloudAuditClient):
             AuditRequest,
             audit_projection,
         )
-        from image_correction.openai_vlm_provider import transfer_receipt
+        from image_correction.openai_vlm_provider import TransferNotCurrentError, transfer_receipt
         from image_correction.route_a_reply_capture import ReplyCapture
         from image_correction.vlm_providers import ProviderImage, ProviderSetupError
 
@@ -873,7 +917,9 @@ class OpenAIAuditClient(_CloudAuditClient):
         request_id = await provider.call_id(job_id, call_id)
         try:
             identity = provider.bind_transfers(
-                job_id=job_id, produced={}, source_only=kind == STAGE_PLACEMENT
+                job_id=job_id,
+                produced=self._produced(job_id, original_prompt_sha256, sent[0]),
+                source_only=kind == STAGE_PLACEMENT,
             )
             if identity.source_receipts != tuple(
                 transfer_receipt(index, item) for index, item in enumerate(sent)
@@ -901,6 +947,8 @@ class OpenAIAuditClient(_CloudAuditClient):
                 # A cancelled audit sends no retry and accepts no late reply.
                 is_active=lambda: not self._closed,
             )
+        except TransferNotCurrentError:
+            raise _error(_CANCELLED if self._closed else SOURCE_PROVENANCE_REQUIRED) from None
         except ProviderSetupError:
             raise _error(_CANCELLED if self._closed else "audit_setup_refused") from None
         except PlannerProviderError as error:

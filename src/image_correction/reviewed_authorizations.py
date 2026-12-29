@@ -47,7 +47,16 @@ from image_correction.audit_plan import (
     RegionKind,
     RegionSelection,
 )
-from image_correction.audit_receipt import parse_audit_receipt, planner_evidence_source
+from image_correction.audit_receipt import (
+    AuditReceiptError,
+    GeneratedSourceCheck,
+    GeneratedSourceGuard,
+    GeneratedSourceProof,
+    LiveGeneratedSource,
+    parse_audit_receipt,
+    receipt_planner_source,
+    require_reviewed_plan_authority,
+)
 from image_correction.auto_reference_access import (
     AutomaticReferenceImage,
     AutoReferenceBlob,
@@ -97,6 +106,7 @@ from image_correction.count_reading_carrier import CountReadingApproval
 from image_correction.count_source import CountSourceRecord
 from image_correction.editor_projection import editor_text_plan
 from image_correction.evaluation_replay import (
+    CLOUD_LIVE_SOURCES,
     PlannerEvidenceSource,
     ReviewedPlanProvenance,
     ReviewedPlanReplay,
@@ -118,6 +128,7 @@ from image_correction.placement_authority import (
     plan_edit_facts,
     plan_sha256_of,
 )
+from image_correction.planning_dispatch import IN_PROCESS_JOB_ID
 from image_correction.prompt_contract import upgrade_legacy_prompt_contract_keys
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
@@ -361,13 +372,23 @@ _READING_FIELDS = ("count_readings", "count_languages", "count_readings_sha256")
 class RegistryResolvedReview:
     """In-process proof of a checked durable binding; never a wire/validation model."""
 
-    __slots__ = ("actor_id", "audit_plan_sha256", "config_sha256", "job_id", "review_bundle_sha256")
+    __slots__ = (
+        "actor_id",
+        "audit_plan_sha256",
+        "config_sha256",
+        "generated_source",
+        "job_id",
+        "review_bundle_sha256",
+    )
 
     job_id: str
     actor_id: str
     config_sha256: str
     review_bundle_sha256: str
     audit_plan_sha256: str
+    # The stored proof that a generation made SOURCE, to be asked again before each send; None for
+    # every other job.
+    generated_source: LiveGeneratedSource | None
 
     def __init__(
         self,
@@ -377,6 +398,7 @@ class RegistryResolvedReview:
         config_sha256: str,
         review_bundle_sha256: str,
         audit_plan_sha256: str,
+        generated_source: LiveGeneratedSource | None = None,
         _key: object = None,
     ) -> None:
         if _key is not _REGISTRY_RESOLUTION_KEY:
@@ -386,6 +408,7 @@ class RegistryResolvedReview:
         object.__setattr__(self, "config_sha256", config_sha256)
         object.__setattr__(self, "review_bundle_sha256", review_bundle_sha256)
         object.__setattr__(self, "audit_plan_sha256", audit_plan_sha256)
+        object.__setattr__(self, "generated_source", generated_source)
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError("registry-resolved review is immutable")
@@ -457,9 +480,13 @@ class ReviewedExecutionRegistry:
         now: Callable[[], datetime] | None = None,
         resolved: object | None = None,
         reference_settings: CorrectionReferenceSettings | None = None,
+        generated_source_check: GeneratedSourceCheck | None = None,
+        generated_source_guard: GeneratedSourceGuard | None = None,
     ) -> None:
         if not isinstance(store, CorrectionJobStore):
             raise TypeError("authorization registry store is invalid")
+        self._generated_source_check = generated_source_check
+        self._generated_source_guard = generated_source_guard
         _validate_sha256(config_sha256, "registry config_sha256")
         self._store = store
         self._config_sha256 = config_sha256
@@ -616,7 +643,34 @@ class ReviewedExecutionRegistry:
             config_sha256=self._config_sha256,
             review_bundle_sha256=binding["sha256"],
             audit_plan_sha256=binding["audit_plan_sha256"],
+            generated_source=self._generated_source(job_id, binding["source_sha256"]),
             _key=_REGISTRY_RESOLUTION_KEY,
+        )
+
+    def _generated_source(self, job_id: str, source_sha256: str) -> LiveGeneratedSource | None:
+        """The proof this service stored with the job's planning evidence, or None.
+
+        Only the generation service submits a job with an in-process id (the HTTP entry refuses
+        one), so no other job is read. The stored proof alone sends nothing: the sender asks the
+        generation service again.
+        """
+
+        if IN_PROCESS_JOB_ID.fullmatch(job_id) is None:
+            return None
+        payload, _ = self._artifact_bytes(
+            job_id, CorrectionArtifactKind.PLANNING_EVIDENCE, required=False
+        )
+        raw = _strict_json(payload).get("generated_source") if payload else None
+        if raw is None:
+            return None
+        try:
+            proof = GeneratedSourceProof(**raw)
+        except (TypeError, ValueError):
+            raise ReviewedAuthorizationError("generated source proof is invalid") from None
+        if not proof.binds(job_id=job_id, source_sha256=source_sha256):
+            raise ReviewedAuthorizationError("generated source proof belongs to another job")
+        return LiveGeneratedSource(
+            proof, self._generated_source_check, self._generated_source_guard
         )
 
     def automatic_global_region_approval(
@@ -1046,13 +1100,23 @@ class ReviewedExecutionRegistry:
             _key=_PLACEMENT_RESOLUTION_KEY,
         )
 
+    def _require_plan_authority(self, source: PlannerEvidenceSource) -> None:
+        """Refuse a source the profile gives no plan authority; no readable profile gives none."""
+
+        require_reviewed_plan_authority(
+            source,
+            self._resolved.settings.verification.attesting_providers
+            if isinstance(self._resolved, ResolvedRuntimeSettings)
+            else (),
+        )
+
     def _bind_cloud_provenance(
         self,
         authorization: ReviewedExecutionAuthorization,
         provenance: ReviewedPlanProvenance,
         authority: RegistryResolvedPlacement,
     ) -> None:
-        """Decision 555: Claude/Gemini provenance names the audit receipt of this authority.
+        """Decision 555: cloud provenance names the audit receipt of this authority.
 
         The bundle of a placement child holds no receipt, so the provider, model and evidence
         source the provenance claims are compared with the stored planning evidence of the
@@ -1062,7 +1126,6 @@ class ReviewedExecutionRegistry:
 
         from image_correction.audit_receipt import (
             AUDIT_EVIDENCE_SOURCES,
-            AuditReceiptError,
             audit_receipt_view,
             parse_audit_receipt,
         )
@@ -1104,7 +1167,8 @@ class ReviewedExecutionRegistry:
                 )
                 provider, model = proposal.planner_provider_id, proposal.planner_model_id
                 source = AUDIT_EVIDENCE_SOURCES.get(provider)
-            expected_source = planner_evidence_source(source or "")
+            expected_source = receipt_planner_source(source or "")
+            self._require_plan_authority(expected_source)
         except (
             AuditReceiptError,
             ValueError,
@@ -1966,6 +2030,10 @@ class ReviewedExecutionRegistry:
         capabilities = support.capabilities
         if capabilities is None:
             raise ReviewedAuthorizationError("authorization requires an editor capability")
+        try:
+            self._require_plan_authority(provenance.evidence_source)
+        except AuditReceiptError as error:
+            raise ReviewedAuthorizationError(str(error)) from error
         receipt = review_binding["qwen_live_receipt"]
         cloud_receipt = review_binding.get("cloud_audit_receipt")
         if receipt is not None and cloud_receipt is not None:
@@ -1979,14 +2047,13 @@ class ReviewedExecutionRegistry:
             provenance.planner_model_id != cloud_receipt.model_id
             or provenance.planner_provider_id != cloud_receipt.provider_id
             or provenance.evidence_source
-            is not planner_evidence_source(cloud_receipt.evidence_source)
+            is not receipt_planner_source(cloud_receipt.evidence_source)
         ):
             raise ReviewedAuthorizationError("authorization audit receipt binding changed")
         if (
             receipt is None
             and cloud_receipt is None
-            and provenance.evidence_source
-            in {PlannerEvidenceSource.CLAUDE_LIVE, PlannerEvidenceSource.GEMINI_LIVE}
+            and provenance.evidence_source in CLOUD_LIVE_SOURCES
             and ledger_lineage is None
             and type(self.resolve_placement(authorization.job_id, actor_id=authorization.actor_id))
             is not RegistryResolvedPlacement
@@ -2170,10 +2237,7 @@ class ReviewedExecutionRegistry:
             raise ReviewedAuthorizationError("authorization placement scope changed")
         from image_correction.automatic_placement import AUTOMATIC_PROPOSAL_PREFIX
 
-        if placement_authority is not None and provenance.evidence_source in {
-            PlannerEvidenceSource.CLAUDE_LIVE,
-            PlannerEvidenceSource.GEMINI_LIVE,
-        }:
+        if placement_authority is not None and provenance.evidence_source in CLOUD_LIVE_SOURCES:
             # The QWEN_LIVE tolerance is unchanged (no receipt tie for a local audit here).
             self._bind_cloud_provenance(authorization, provenance, placement_authority)
         if placement_authority is not None and placement_authority.proposal_id.startswith(

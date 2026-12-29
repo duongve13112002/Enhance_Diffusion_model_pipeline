@@ -163,6 +163,7 @@ from image_correction.deterministic_composite import (
 from image_correction.editor_contracts import EditorCapabilities, MaskTransport
 from image_correction.editor_projection import editor_text_plan
 from image_correction.evaluation_replay import (
+    PlannerEvidenceSource,
     ReviewedPlanProvenance,
     ReviewedPlanReplay,
     canonical_plan_sha256,
@@ -523,7 +524,7 @@ def preview_reviewed_support(
         raise OperatorReviewError("support preview plan differs from durable request")
     lineage_record = _lineage_record(composition, packet.job_id)
     audit_identity = _configured_audit(resolved)
-    source = planner_evidence_source(audit_identity.evidence_source)
+    source = _plan_source(resolved, audit_identity.evidence_source)
     provider: str = audit_identity.provider_id
     model = audit_identity.model_id
     if lineage_record is not None:
@@ -667,7 +668,7 @@ def check_plan_region(
             provenance=ReviewedPlanProvenance(
                 replay_id="region-" + plan_sha256[:24],
                 plan_id="plan-" + plan_sha256[:24],
-                evidence_source=planner_evidence_source(audit_identity.evidence_source),
+                evidence_source=_plan_source(resolved, audit_identity.evidence_source),
                 planner_provider_id=audit_identity.provider_id,
                 planner_model_id=audit_identity.model_id,
                 prompt_revision="V06",
@@ -1185,7 +1186,7 @@ def propose_relation_envelope(
     # Same planner identity derivation as the support preview; the replay is local
     # review data and is never stored or registered.
     audit_identity = _configured_audit(resolved)
-    evidence_source = planner_evidence_source(audit_identity.evidence_source)
+    evidence_source = _plan_source(resolved, audit_identity.evidence_source)
     provider: str = audit_identity.provider_id
     model = audit_identity.model_id
     lineage_record = _lineage_record(composition, packet.job_id)
@@ -1613,7 +1614,7 @@ def register_human_reviewed_plan(
         else:
             verified_audit = _verify_qwen_live_receipt(resolved, bundle, request.output_dir)
         # Decision 555: the provenance names what the verified receipt proved, never a default.
-        evidence_source = planner_evidence_source(verified_audit.evidence_source)
+        evidence_source = _plan_source(resolved, verified_audit.evidence_source)
         planner_provider_id: str = verified_audit.provider_id
         planner_model_id = verified_audit.model_id
         reference_images: dict[str, ReferenceImageEvidence] = {}
@@ -3579,6 +3580,14 @@ def _configured_audit(resolved: ResolvedRuntimeSettings) -> ConfiguredAuditIdent
         return configured_audit_identity(resolved)
     except AuditReceiptError as error:
         raise OperatorReviewError(str(error)) from error
+
+
+def _plan_source(resolved: ResolvedRuntimeSettings, audit_source: str) -> PlannerEvidenceSource:
+    """The provenance source of a plan of this audit, if the profile gives it plan authority."""
+
+    return planner_evidence_source(
+        audit_source, attesting_providers=resolved.settings.verification.attesting_providers
+    )
 
 
 def _verify_qwen_live_receipt(

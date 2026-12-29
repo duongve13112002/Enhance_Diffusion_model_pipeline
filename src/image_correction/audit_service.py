@@ -58,6 +58,7 @@ from image_correction.audit_receipt import (
     AuditReceiptError,
     CloudAuditEvidenceSource,
     CloudAuditProvider,
+    LiveGeneratedSource,
     audit_artifact_name,
     audit_receipt_view,
     bind_image_transfers,
@@ -317,8 +318,18 @@ class AuditInvocation:
     # removal edit. None (no route) plans none and the gate then refuses the attested row as
     # unplanned.
     attested_removal: AttestedRemovalRoute | None = None
+    # The generation service's proof that it generated SOURCE (None for every other source).
+    generated_source: LiveGeneratedSource | None = None
 
     def __post_init__(self) -> None:
+        origin = self.generated_source
+        if origin is not None and (
+            type(origin) is not LiveGeneratedSource
+            or not origin.proof.binds(
+                job_id=self.request.request_id, source_sha256=self.request.source_sha256
+            )
+        ):
+            raise ValueError("generated source proof belongs to another job or picture")
         ceiling = self.change_kind_ceiling
         if not isinstance(ceiling, UngatedChangeKinds) and (
             not isinstance(ceiling, tuple)
@@ -616,6 +627,9 @@ _ALLOW_CLOUD: ContextVar[bool] = ContextVar("audit_allow_cloud", default=False)
 _USER_REFERENCE_CLOUD_ROSTER: ContextVar[tuple[str, ...]] = ContextVar(
     "audit_user_reference_cloud_roster", default=()
 )
+_GENERATED_SOURCE: ContextVar[LiveGeneratedSource | None] = ContextVar(
+    "audit_generated_source", default=None
+)
 # Per admitted audit on its own worker thread. Only hashes, dimensions and call kinds are kept.
 _IMAGE_CALL_TRANSFERS: ContextVar[list[tuple[str, str, tuple[AuditImageTransfer, ...]]] | None] = (
     ContextVar("audit_image_call_transfers", default=None)
@@ -805,6 +819,7 @@ class QwenAuditService:
             [] if invocation.comparison_references or self._provider_id == PROVIDER_OPENAI else None
         )
         _USER_REFERENCE_CLOUD_ROSTER.set(())
+        _GENERATED_SOURCE.set(invocation.generated_source)
         comparisons = invocation.comparison_images[1:] if comparison else ()
         policy = invocation.request.policy
         user_roster = tuple(item.manifest.sha256 for item in comparisons)
@@ -1990,6 +2005,8 @@ class QwenAuditService:
                 roster = _USER_REFERENCE_CLOUD_ROSTER.get()
                 if roster and kind in {STAGE_OBSERVATIONS, STAGE_EDIT_PROPOSALS, STAGE_FULL_AUDIT}:
                     arguments["user_reference_cloud_sha256s"] = roster
+                if self._provider_id == PROVIDER_OPENAI:
+                    arguments["generated_source"] = _GENERATED_SOURCE.get()
                 result = cast(Any, client).request_validated(
                     call_kind=kind,
                     original_prompt_sha256=_ORIGINAL_PROMPT_SHA256.get(),

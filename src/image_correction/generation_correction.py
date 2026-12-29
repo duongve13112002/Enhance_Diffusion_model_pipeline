@@ -27,6 +27,7 @@ from contextlib import suppress
 from typing import Any, Final, Literal, cast
 
 from image_correction.add_counts import EDIT_COUNT_VERDICT_REQUIRED
+from image_correction.audit_receipt import GeneratedSourceProof
 from image_correction.auto_reference_client import (
     AutoReferenceClientError,
     RetrievedBundle,
@@ -309,6 +310,10 @@ class InProcessGenerationCorrector:
     ) -> tuple[CorrectionJobSubmissionEnvelope, PriorGenerationMaterial]:
         if hashlib.sha256(handoff.candidate_bytes).hexdigest() != handoff.candidate_sha256:
             raise GenerationCorrectionError("source_byte_hash_mismatch")
+        generated = handoff.generated_source
+        if generated is not None and generated.sha256 != handoff.candidate_sha256:
+            # Only the generation store states which bytes it proved; nothing here restates it.
+            raise GenerationCorrectionError("generated_source_binding_mismatch")
         # Decision 1066: a planner that gave no usable plan leaves an empty ledger that names no
         # edit job. Only the handoff's own label admits one, and never one that holds a plan.
         planner_stop = handoff.planner_stop
@@ -453,6 +458,16 @@ class InProcessGenerationCorrector:
             count_repair=repair,
             attested_violations=attested,
             attested_removal=settings.attested_removal.route,
+            generated_source=(
+                None
+                if generated is None
+                else GeneratedSourceProof(
+                    correction_job_id=job_id,
+                    source_sha256=generated.sha256,
+                    generation_job_id=generated.job_id,
+                    generation_prompt_sha256=generated.prompt_sha256,
+                )
+            ),
         )
         return envelope, prior
 

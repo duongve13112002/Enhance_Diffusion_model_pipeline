@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Any, Literal, Self
+from typing import Any, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, SkipValidation, StrictBool, model_validator
 
@@ -26,6 +26,8 @@ class PlannerEvidenceSource(StrEnum):
     # ``QWEN_LIVE`` it is registered only with a verified live audit receipt of that provider.
     CLAUDE_LIVE = "claude_live"
     GEMINI_LIVE = "gemini_live"
+    # The same for OpenAI, and only while ``verification.attesting_providers`` lists ``openai``.
+    OPENAI_LIVE = "openai_live"
     # Historical v1 simulation label; it stays bound to the exact GPT-5.6 Luna identity.
     LUNA_AGENT_SIMULATION = "luna_agent_simulation"
     # Reviewed-fork plans (WP8 W2). Each names the actual author of the plan content and is
@@ -33,6 +35,15 @@ class PlannerEvidenceSource(StrEnum):
     REVIEWER_CORRECTED = "reviewer_corrected"
     AGENT_SIMULATION = "agent_simulation"
 
+
+# Protocol-bound: the sources whose provenance must name a verified cloud audit receipt.
+CLOUD_LIVE_SOURCES: Final = frozenset(
+    {
+        PlannerEvidenceSource.CLAUDE_LIVE,
+        PlannerEvidenceSource.GEMINI_LIVE,
+        PlannerEvidenceSource.OPENAI_LIVE,
+    }
+)
 
 # The model identity recorded by historical v1 Luna simulation artifacts. A new simulation
 # must name its own model and may never reuse this identity under another label.

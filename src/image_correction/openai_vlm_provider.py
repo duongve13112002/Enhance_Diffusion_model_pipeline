@@ -10,18 +10,21 @@ import logging
 import re
 import ssl
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from email.utils import format_datetime, parsedate_to_datetime
-from typing import Any, TypeVar
+from functools import partial
+from threading import Event
+from typing import Any, TypeVar, cast
 
 import httpx2
 import openai
 
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 
+from .audit_receipt import GeneratedSourceDispatch, LiveGeneratedSource
 from .claude_escalation import escalation_call_id
 from .concept_selection_prompts import read_strict_reply
 from .concept_selection_schema import CLOUD_NOT_ALLOWED, JOB_NOT_REGISTERED
@@ -47,6 +50,7 @@ from .openai_vlm_settings import (
     JobGrant,
     JobKey,
     OpenAIVlmSettings,
+    Role,
     RoleCodec,
     RuntimeSlot,
     StageContract,
@@ -56,7 +60,7 @@ from .openai_vlm_settings import (
 )
 from .requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from .requirement_planner import PlannerProviderError
-from .resources import run_non_abandonable_thread
+from .resources import run_non_abandonable_thread, wait_non_abandonable_task
 from .route_a_credential_shape import contains_key, secret_value_shaped
 from .route_a_reply_capture import ReplyCapture
 from .secrets import SecretLoader
@@ -273,15 +277,59 @@ class _RateLimitedError(Exception):
         self.target = target
 
 
+class TransferNotCurrentError(ProviderSetupError):
+    """The producer no longer proves SOURCE. A committed debit remains charged."""
+
+
+@contextmanager
+def _guard_source(
+    source: LiveGeneratedSource, dispatch: GeneratedSourceDispatch
+) -> Iterator[GeneratedSourceDispatch]:
+    guard = source.guard
+    dispatch.require_active()
+    with ExitStack() as stack:
+        try:
+            current = guard is not None and stack.enter_context(guard(source.proof, dispatch))
+        except Exception:
+            dispatch.require_active()
+            raise TransferNotCurrentError("OpenAI transfer lost its producer's proof") from None
+        dispatch.require_active()
+        if current is not True:
+            raise TransferNotCurrentError("OpenAI transfer lost its producer's proof")
+        yield dispatch
+
+
+async def _run_source_worker[R](work: Callable[[], R], cancelled: Event) -> R:
+    task = asyncio.create_task(asyncio.to_thread(work))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        cancelled.set()
+        with suppress(Exception, asyncio.CancelledError):
+            await wait_non_abandonable_task(task)
+        raise
+
+
+@dataclass(frozen=True, slots=True)
+class _BoundSource:
+    owner: LiveGeneratedSource
+    receipt: str
+    byte_size: int
+
+
 @dataclass(frozen=True, slots=True)
 class StageImage:
-    """Trusted producer evidence. The index belongs to the destination stage."""
+    """Trusted producer evidence. The index belongs to the destination stage.
+
+    A runtime SOURCE carries the authority of the generation service that produced its bytes.
+    """
 
     job_id: str
     origin: JobKey
     kind: str
     index: int
     image: ProviderImage
+    generated_source: LiveGeneratedSource | None = None
 
 
 def transfer_receipt(index: int, image: ProviderImage) -> str:
@@ -445,6 +493,9 @@ class OpenAIVlmProvider:
         self._enhancement_candidate: ContextVar[tuple[str, CallAdmission, str] | None] = ContextVar(
             "openai_enhancement_candidate", default=None
         )
+        self._generated_source: ContextVar[_BoundSource | None] = ContextVar(
+            "openai_generated_source", default=None
+        )
         self.model_id = self._settings.model
         window = self._settings.window
         self.arm = ArmIdentity(window.arm_id, window.authorizing_decision, self.stage.role)
@@ -452,6 +503,7 @@ class OpenAIVlmProvider:
     def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
         """Only trusted composition supplies the pre-rewrite digest and job consent."""
         self._original.set(None)
+        self._generated_source.set(None)
         self._enhancement_candidate.set(None)
         if allow_cloud is not True:
             return CLOUD_NOT_ALLOWED
@@ -472,6 +524,14 @@ class OpenAIVlmProvider:
         )
         return None
 
+    def awaits_source(self, original_prompt_sha256: str) -> bool:
+        """Whether the job's grant leaves SOURCE to its linked generation (a runtime slot)."""
+
+        grant = self._ledger.jobs.get((self.stage.mode, original_prompt_sha256))
+        role = cast(Role, self.stage.role)
+        first = None if grant is None else next(iter(grant.receipts(role)), None)
+        return isinstance(first, RuntimeSlot) and first.runtime == "source"
+
     def bind_transfers(
         self, *, job_id: str, produced: Mapping[int, StageImage], source_only: bool = False
     ) -> JobIdentity:
@@ -483,6 +543,7 @@ class OpenAIVlmProvider:
             raise ProviderSetupError("only an OpenAI audit can narrow its transfers")
         admission = self._original.get()
         self._original.set(None)
+        self._generated_source.set(None)
         if admission is None or type(job_id) is not str or not job_id.strip():
             raise ProviderSetupError("OpenAI requires a trusted job for transfers")
         grant = self._ledger.jobs[(admission.mode, admission.original_sha256)]
@@ -492,10 +553,14 @@ class OpenAIVlmProvider:
             len(produced),
             candidate=type(first) is StageImage and first.kind == "candidate",
         )
+        if source_only:
+            # Before the seal, which binds exactly the pictures of this call.
+            slots = slots[:1]
         pending = {i for i, item in enumerate(slots) if isinstance(item, RuntimeSlot)}
         if set(produced) != pending or any(type(i) is not int for i in produced):
             raise ProviderSetupError("OpenAI transfer slots differ from grant")
         receipts: list[str] = []
+        generated_source: _BoundSource | None = None
         for index, slot in enumerate(slots):
             if isinstance(slot, str):
                 receipts.append(slot)
@@ -518,7 +583,22 @@ class OpenAIVlmProvider:
                 or type(record.image.mime_type) is not str
             ):
                 raise ProviderSetupError("foreign OpenAI transfer")
-            receipts.append(transfer_receipt(index, record.image))
+            receipt = transfer_receipt(index, record.image)
+            owner = record.generated_source
+            if slot.runtime == "source":
+                if (
+                    type(owner) is not LiveGeneratedSource
+                    or owner.guard is None
+                    or not owner.proof.binds(
+                        job_id=job_id, source_sha256=_digest(record.image.data)
+                    )
+                    or owner.proof.generation_prompt_sha256 != source.original_sha256
+                ):
+                    raise TransferNotCurrentError("OpenAI transfer lost its producer's proof")
+                generated_source = _BoundSource(owner, receipt, len(record.image.data))
+            elif owner is not None:
+                raise ProviderSetupError("foreign OpenAI transfer")
+            receipts.append(receipt)
         if pending and admission.runtime_proof is not None:
             raise ProviderSetupError("OpenAI runtime transfers require fresh admission")
         if pending:
@@ -531,10 +611,11 @@ class OpenAIVlmProvider:
             )
             admission = self._ledger.seal(admission)
         elif source_only:
-            admission = admission.model_copy(update={"source_receipts": tuple(receipts[:1])})
+            admission = admission.model_copy(update={"source_receipts": tuple(receipts)})
         if not self._ledger.authorize(admission, job_id):
             raise ProviderSetupError("OpenAI transfer scope refused")
         self._original.set(admission)
+        self._generated_source.set(generated_source)
         return JobIdentity(self.stage, admission.original_sha256, admission.source_receipts)
 
     async def call_id(self, job_id: str, keyword_id: str) -> str:
@@ -651,6 +732,7 @@ class OpenAIVlmProvider:
         identity: AttemptIdentity,
         *,
         transferred: tuple[str, ...],
+        source: _BoundSource | None,
         is_active: Callable[[], bool] | None = None,
     ) -> tuple[str, bytes, str]:
         settings = self._settings
@@ -658,36 +740,71 @@ class OpenAIVlmProvider:
         owner = ""
         request_sha256 = ""
         chat = settings.wire_api == "chat_completions"
-        endpoint = settings.base_url + ("/chat/completions" if chat else "/responses")
+        endpoint = httpx2.URL(settings.base_url + ("/chat/completions" if chat else "/responses"))
         authorization = ["Bearer " + key] if settings.credential_required else []
+
+        def matches_request(request: httpx2.Request, content: bytes) -> bool:
+            headers = request.headers
+            return (
+                request.method == "POST"
+                and request.url == endpoint
+                and headers.get_list("authorization") == authorization
+                and headers.get_list("content-type") == ["application/json"]
+                and headers.get_list("content-length") == [str(len(content))]
+                and "transfer-encoding" not in headers
+                and "content-encoding" not in headers
+                and type(request.stream) is httpx2.ByteStream
+            )
 
         async def authorize(request: httpx2.Request) -> None:
             nonlocal dispatched, owner, request_sha256
             if is_active is not None and not is_active():
                 raise TimeoutError()
+            checked_body = request.content
             if (
                 dispatched
-                or request.method != "POST"
-                or request.url != httpx2.URL(endpoint)
-                or request.headers.get_list("authorization") != authorization
-                or len(request.content) > settings.max_request_bytes
-                or _document(request.content) != body
+                or type(checked_body) is not bytes
+                or not matches_request(request, checked_body)
+                or len(checked_body) > settings.max_request_bytes
+                or _document(checked_body) != body
             ):
                 raise ValueError("invalid SDK request")
+            if source is not None and (not transferred or source.receipt != transferred[0]):
+                raise TransferNotCurrentError("OpenAI transfer lost its producer's proof")
             dispatched = True
-            request_sha256 = _digest(request.content)
+            request_sha256 = _digest(checked_body)
+            reserve = partial(
+                self._ledger.dispatch,
+                call_id,
+                job,
+                original,
+                request_sha256,
+                role_cap,
+                output,
+                logical_id,
+                identity,
+            )
             try:
-                owner = await run_non_abandonable_thread(
-                    self._ledger.dispatch,
-                    call_id,
-                    job,
-                    original,
-                    request_sha256,
-                    role_cap,
-                    output,
-                    logical_id,
-                    identity,
-                )
+                if source is None:
+                    owner = await run_non_abandonable_thread(reserve)
+                else:
+                    cancelled = Event()
+                    dispatch = GeneratedSourceDispatch(
+                        self._ledger.path, identity.deadline, source.byte_size, cancelled.is_set
+                    )
+                    owner = await _run_source_worker(
+                        partial(reserve, source_guard=_guard_source(source.owner, dispatch)),
+                        cancelled,
+                    )
+                    if is_active is not None and not is_active():
+                        raise TimeoutError()
+
+                    def check_handoff() -> None:
+                        # The store decides again after the paid work and closes before HTTP.
+                        with _guard_source(source.owner, dispatch):
+                            pass
+
+                    await _run_source_worker(check_handoff, cancelled)
             except (CallsExhaustedError, DollarsExhaustedError):
                 raise
             except LedgerError:
@@ -695,10 +812,14 @@ class OpenAIVlmProvider:
                 if asyncio.get_running_loop().time() >= identity.deadline:
                     raise TimeoutError() from None
                 raise
+            if not matches_request(request, checked_body) or request.content != checked_body:
+                raise ValueError("invalid SDK request at handoff")
             if asyncio.get_running_loop().time() >= identity.deadline or (
                 is_active is not None and not is_active()
             ):
                 raise TimeoutError()
+            # HTTPX2 transport reads the stream. Use the same bytes that the ledger bound.
+            request.stream = httpx2.ByteStream(checked_body)
             seen.sent = True
             seen.image_transfers = tuple(
                 {"index": i, "receipt": receipt, "role": identity.admission.role}
@@ -751,7 +872,13 @@ class OpenAIVlmProvider:
                 if isinstance(exc.__cause__, _RateLimitedError):
                     raise _RateLimitedError(exc.__cause__.target) from None
                 if isinstance(
-                    exc.__cause__, (CallsExhaustedError, DollarsExhaustedError, TimeoutError)
+                    exc.__cause__,
+                    (
+                        CallsExhaustedError,
+                        DollarsExhaustedError,
+                        TimeoutError,
+                        TransferNotCurrentError,
+                    ),
                 ):
                     raise exc.__cause__ from None
                 raise
@@ -850,12 +977,14 @@ class OpenAIVlmProvider:
                 call_id=call_id,
                 revision=request.prompt_revision,
             )
-            remaining = min(settings.timeout_seconds, deadline - asyncio.get_running_loop().time())
+            now = asyncio.get_running_loop().time()
+            remaining = min(settings.timeout_seconds, deadline - now)
             if remaining <= 0 or (is_active is not None and not is_active()):
                 raise PlannerProviderError(
                     PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=seen.sent
                 )
             try:
+                source = self._generated_source.get()
                 async with asyncio.timeout(remaining):
                     owner, raw, request_sha256 = await self._attempt(
                         wire,
@@ -872,11 +1001,14 @@ class OpenAIVlmProvider:
                             admission=admitted,
                             logical_id=request.call_id,
                             ordinal=attempt,
-                            deadline=deadline,
+                            deadline=deadline if source is None else min(deadline, now + remaining),
                         ),
                         transferred=() if followup is not None else admitted.source_receipts,
+                        source=source,
                         is_active=is_active,
                     )
+            except TransferNotCurrentError:
+                raise
             except (CallsExhaustedError, DollarsExhaustedError) as exc:
                 if isinstance(exc, JobLimitError):
                     code = PlannerEscalationFailureCode.BUDGET_EXHAUSTED

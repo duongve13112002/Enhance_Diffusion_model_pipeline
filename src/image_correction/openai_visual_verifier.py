@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from .audit_receipt import LiveGeneratedSource
 from .claude_capabilities import ClaudeSetupError, refuse_noncanonical_spatial_exif
 from .image_transfer import ImageTransferLog, ImageTransferRecord
 from .immutables import deep_thaw
@@ -46,6 +47,8 @@ if TYPE_CHECKING:
 
 VerifierRole = Literal["edit_verifier", "generation_verifier"]
 ObservationRequest = VisualVerificationRequest | GenerationVerificationRequest
+# Protocol-bound: the refusal of a generated SOURCE without a proof that is true now.
+SOURCE_PROVENANCE_REQUIRED = "openai_verifier_source_provenance_required"
 
 
 def _selection(settings: RuntimeSettings, role: VerifierRole) -> VerificationSettings:
@@ -213,6 +216,7 @@ class OpenAIVisualTransport:
         source_sha256: str | None = None,
         candidate_sha256s: Mapping[str, str] | None = None,
         is_active: Callable[[], bool] | None = None,
+        generated_source: LiveGeneratedSource | None = None,
     ) -> None:
         self._resolved = resolved
         self._role = role
@@ -225,6 +229,7 @@ class OpenAIVisualTransport:
         self._source_sha256 = source_sha256
         self._candidate_sha256s = None if candidate_sha256s is None else dict(candidate_sha256s)
         self._is_active = is_active
+        self._generated_source = generated_source
         self.ledger_calls: int | None = None
 
     @property
@@ -254,20 +259,48 @@ class OpenAIVisualTransport:
             return None, "openai_verifier_job_not_registered"
         if self._role == "edit_verifier" and self._source_sha256 is None:
             return None, "openai_verifier_image_binding"
-        if any(
-            isinstance(slot, RuntimeSlot) and slot.runtime != "candidate"
-            for slot in grant.receipts(self._role)
+        runtime = {
+            slot.runtime for slot in grant.receipts(self._role) if isinstance(slot, RuntimeSlot)
+        }
+        if runtime - {"candidate", "source"} or (
+            "source" in runtime
+            and (
+                self._generated_origin(grant) is None
+                or self._generated_source is None
+                or self._generated_source.guard is None
+                or not self._generated_source.current()
+            )
         ):
-            # The correction request carries no verified owner for a runtime parent source.
-            return None, "openai_verifier_source_provenance_required"
+            # Only the generation service's own proof, still true now, owns a runtime parent
+            # source. The provider independently guards the debit and handoff.
+            return None, SOURCE_PROVENANCE_REQUIRED
         return grant, None
+
+    def _generated_origin(self, grant: JobGrant) -> JobKey | None:
+        """The linked generation, if the proof names this job, this SOURCE and that parent."""
+
+        generated = self._generated_source
+        if (
+            self._role != "edit_verifier"
+            or type(generated) is not LiveGeneratedSource
+            or self._source_sha256 is None
+            or not generated.proof.binds(job_id=self._job_id, source_sha256=self._source_sha256)
+        ):
+            return None
+        origin = JobKey(mode="generate", original_sha256=generated.proof.generation_prompt_sha256)
+        parent = grant.parent
+        same = parent is not None and (parent.mode, parent.original_sha256) == (
+            origin.mode,
+            origin.original_sha256,
+        )
+        return origin if same else None
 
     def verification_slot_refusal(self) -> str | None:
         return self._grant()[1]
 
     async def __call__(self, call: VisualVerifierCall) -> str:
         from .openai_audit_enhancement import role_provider
-        from .openai_vlm_provider import StageImage, transfer_receipt
+        from .openai_vlm_provider import StageImage, TransferNotCurrentError, transfer_receipt
         from .visual_composition import VisualRawEvidence
 
         visual = call.observation_request
@@ -326,13 +359,30 @@ class OpenAIVisualTransport:
 
         pending: dict[int, StageImage] = {}
         origin = JobKey(mode=self._mode, original_sha256=self._original)
+        generated = self._generated_origin(grant)
         for index, (slot, image) in enumerate(zip(grant.receipts(self._role), wire, strict=True)):
             if isinstance(slot, RuntimeSlot):
-                if slot.runtime != "candidate" or image.label != "CANDIDATE":
+                if slot.runtime == "source":
+                    owner = generated
+                    exact = image.label == "SOURCE" and (
+                        hashlib.sha256(image.data).hexdigest() == self._source_sha256
+                    )
+                else:
+                    owner = origin
+                    exact = slot.runtime == "candidate" and image.label == "CANDIDATE"
+                if owner is None or not exact:
                     raise VisualVerifierError(
                         "openai_verifier_image_binding", "The verifier image differs."
                     )
-                pending[index] = StageImage(self._job_id, origin, slot.runtime, index, image)
+                live = self._generated_source if slot.runtime == "source" else None
+                pending[index] = StageImage(
+                    self._job_id,
+                    owner,
+                    slot.runtime,
+                    index,
+                    image,
+                    generated_source=live,
+                )
             elif transfer_receipt(index, image) != slot:
                 raise VisualVerifierError(
                     "openai_verifier_image_binding", "The verifier image differs."
@@ -383,6 +433,12 @@ class OpenAIVisualTransport:
                 capture_text=check_raw,
                 is_active=self._is_active,
             )
+        except TransferNotCurrentError:
+            raise VisualVerifierError(
+                "openai_verifier_request_refused",
+                "OpenAI verification was refused.",
+                reason=SOURCE_PROVENANCE_REQUIRED,
+            ) from None
         except ProviderSetupError:
             raise VisualVerifierError(
                 "openai_verifier_request_refused", "OpenAI verification was refused."

@@ -46,11 +46,13 @@ def openai_audit(
     chat: bool = False,
     max_images: int | None = None,
     granted: Sequence[LocalImageAttachment] | None = None,
+    runtime_source: bool = False,
     **service_kwargs: Any,
 ) -> CloudAudit:
     """``replies`` holds JSON texts, or an HTTP status or callable of the transport double.
 
     ``granted`` are the pictures the job manifest lists (default: those of ``invoked``).
+    ``runtime_source`` leaves SOURCE to the generation the edit grant links.
     """
     configured = resolved(
         root,
@@ -61,6 +63,7 @@ def openai_audit(
         chat=chat,
         window={"role_limits": {"audit": audit_calls}, "max_calls_per_job": 60},
         max_images=max_images,
+        runtime_source=runtime_source,
     )
     block = configured.settings.openai_vlm
     assert block is not None

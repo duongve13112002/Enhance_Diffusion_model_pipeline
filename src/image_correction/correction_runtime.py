@@ -10,10 +10,17 @@ import math
 import threading
 import time
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 
+from image_correction.audit_receipt import (
+    GeneratedSourceCheck,
+    GeneratedSourceDispatch,
+    GeneratedSourceGuard,
+    GeneratedSourceProof,
+)
 from image_correction.auto_reference_artifacts import store_replies
 from image_correction.automatic_placement import (
     PLACEMENT_REPLAN_UNAVAILABLE,
@@ -354,6 +361,10 @@ class DurableCorrectionRuntime:
         self._named_edit_runtime = named_edit_runtime
         # R-259: the audit invocations the production builders create carry this ceiling.
         self.change_kind_ceiling: tuple[ChangeKindGrant, ...] = settings.change_kind_ceiling
+        # Set by ``generation_entry``: the generation service's answer from its own store. Without
+        # that service no picture counts as generated.
+        self.generated_source_check: GeneratedSourceCheck | None = None
+        self.generated_source_guard: GeneratedSourceGuard | None = None
         self._placement_publisher = placement_publisher
         self._automatic_authorizer = automatic_authorizer
         self._automatic_placement_acceptor = automatic_placement_acceptor
@@ -379,6 +390,18 @@ class DurableCorrectionRuntime:
         """Expose the durable read/write boundary to the service adapter."""
 
         return self._store
+
+    def generated_source_current(self, proof: GeneratedSourceProof) -> bool:
+        """Whether the generation service still proves this SOURCE (blocking read)."""
+
+        check = self.generated_source_check
+        return check is not None and check(proof)
+
+    def guard_generated_source(
+        self, proof: GeneratedSourceProof, dispatch: GeneratedSourceDispatch
+    ) -> AbstractContextManager[bool]:
+        guard = self.generated_source_guard
+        return nullcontext(False) if guard is None else guard(proof, dispatch)
 
     @property
     def max_source_image_pixels(self) -> int:
@@ -1396,13 +1419,17 @@ class DurableCorrectionRuntime:
                 None,
             )
         self._release_planning_cancellation(job.job_id, planning_task)
+        prior = invocation.prior
+        if prior is not None and prior.generated_source is not None:
+            # The prior material ends with planning; the edited picture is verified later.
+            outcome = outcome.model_copy(update={"generated_source": prior.generated_source})
         return (
             await run_non_abandonable_thread(
                 self._persist_planning_outcome,
                 job.job_id,
                 outcome,
                 # Decision 1050: generation material means the global grant came from the profile.
-                generation_leg=invocation.prior is not None,
+                generation_leg=prior is not None,
             ),
             outcome,
         )

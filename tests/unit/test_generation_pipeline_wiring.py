@@ -8,6 +8,7 @@ project root.
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -15,7 +16,9 @@ import pytest
 from fastapi import FastAPI
 
 import image_correction.correction_production as production_module
+import image_correction.generation_entry as generation_entry
 import image_correction.generation_pipeline_runtime as runtime_module
+from image_correction.audit_receipt import GeneratedSourceProof
 from image_correction.config import (
     ResolvedRuntimeSettings,
     RuntimeSettings,
@@ -29,10 +32,11 @@ from image_correction.correction_production import (
 )
 from image_correction.generation_entry import install
 from image_correction.generation_jobs_api import ROUTE_PREFIX
-from image_correction.generation_pipeline import StageFailureError
+from image_correction.generation_pipeline import GenerationPipelineService, StageFailureError
 from image_correction.generation_pipeline_runtime import generation_service_from_runtime
 from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.generation_pipeline_doubles import ScriptedStages
+from tests.unit.test_generation_correction_stage import StubCorrector
 
 ROOT = Path(__file__).resolve().parents[2]
 SHA = "c" * 64
@@ -188,6 +192,34 @@ async def test_an_enabled_pipeline_adds_the_routes_behind_the_listener_authorize
     else:
         assert response.status_code == 404  # authenticated as the development actor
     assert len(scripted) == 1
+
+
+@pytest.mark.parametrize("corrects", [True, False])
+def test_the_mount_gives_the_correction_runtime_the_store_check_of_a_generated_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scripted: list[ScriptedStages],
+    corrects: bool,
+) -> None:
+    runtime = SimpleNamespace(generated_source_check=None, generated_source_guard=None)
+
+    def corrector(context: ProductionAppContext) -> Any:
+        context.app.state.correction_runtime = runtime
+        return StubCorrector() if corrects else None
+
+    monkeypatch.setattr(generation_entry, "_corrector", corrector)
+    mounted(tmp_path, monkeypatch, resolved=enabled_resolved(tmp_path))
+    assert len(scripted) == 1
+    if not corrects:
+        assert runtime.generated_source_check is None
+        assert runtime.generated_source_guard is None
+        return
+    service = runtime.generated_source_check.__self__
+    assert isinstance(service, GenerationPipelineService)
+    assert runtime.generated_source_guard.__self__ is service
+    proof = GeneratedSourceProof(f"gen-{'0' * 24}-correction", SHA, f"gen-{'1' * 24}", SHA)
+    # The mounted service's own empty store knows no such picture.
+    assert runtime.generated_source_check(proof) is False
 
 
 def test_a_stage_composition_failure_is_a_production_setup_error(

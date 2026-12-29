@@ -113,16 +113,24 @@ def mount_generation_pipeline(context: ProductionAppContext) -> None:
             # GenerationError and UnicodeDecodeError are ValueErrors.
             raise CorrectionProductionError("generation_scope_unreadable") from error
     try:
+        corrector = _corrector(context)
         service = generation_service_from_runtime(
             context.resolved,
             requirement_runtime=context.requirement_runtime,
             config_sha256=context.config_sha256,
-            corrector=_corrector(context),
+            corrector=corrector,
         )
     except StageFailureError as error:
         raise CorrectionProductionError(error.code) from None
     if service is None:
         return
+    if corrector is not None:
+        # Decision 1175: only this service can say that a SOURCE is its own generated picture.
+        # The correction side guards each paid debit and transport admission with this owner.
+        context.app.state.correction_runtime.generated_source_check = (
+            service.generated_source_current
+        )
+        context.app.state.correction_runtime.generated_source_guard = service.guard_generated_source
     limits = correction_api_limits_from_runtime(context.resolved)
     mount_generation_routes(
         context.app,

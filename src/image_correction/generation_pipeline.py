@@ -76,7 +76,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import asynccontextmanager, suppress
+from contextlib import AbstractContextManager, asynccontextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -84,6 +84,7 @@ from typing import Any, Final, Literal, NoReturn, Protocol, TypeVar, cast
 
 from image_correction import generation_reference_send
 from image_correction.audit_plan import RequirementStatus
+from image_correction.audit_receipt import GeneratedSourceDispatch, GeneratedSourceProof
 from image_correction.auto_reference_access import is_release_refusal
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.auto_reference_evidence import CAP_REASON_NEGATION_SCOPE
@@ -161,6 +162,7 @@ from image_correction.generation_jobs import (
     NO_VERDICT_STATES,
     RESUMABLE_STATES,
     TERMINAL_STATES,
+    GeneratedPicture,
     GenerationArtifact,
     GenerationArtifactError,
     GenerationJob,
@@ -353,6 +355,7 @@ from image_correction.model_memory_stage import CandidateImage as ModelMemoryCan
 from image_correction.observation_audit import AttestedViolation, CountRepairFact
 from image_correction.planning_dispatch import (
     EDIT_SCOPE_WHOLE_IMAGE,
+    IN_PROCESS_JOB_SUFFIX,
     INPUT_ENHANCED_PROMPT,
     PLANNER_STOP_UNUSABLE_REPLY,
 )
@@ -1322,6 +1325,9 @@ class CorrectionHandoff:
     # True only for a candidate that a generator of this job made. Safety-bound: absent, the
     # source is an upload, a reference or unknown, and no generated-source consent covers it.
     source_generated: bool = False
+    # The stored generation job that made exactly these bytes; None for an uploaded, retrieved or
+    # resized picture.
+    generated_source: GeneratedPicture | None = None
 
     def __post_init__(self) -> None:
         if type(self.source_generated) is not bool:
@@ -5760,6 +5766,50 @@ class GenerationPipelineService:
             and "source" not in generation
         )
 
+    async def _generated_source(
+        self, run: _Run, candidate_sha256: str, actor_id: str
+    ) -> GeneratedPicture | None:
+        """The job that generated exactly these candidate bytes, proved from the store, or None.
+
+        A generation's own candidate is pinned to its job. An edit of an input image has one
+        candidate, that input, and counts as generated only when a job of the same actor generated
+        it. An input this service fitted (``edit_source_long_side``) is a derived picture, which
+        inherits no proof. An upload from elsewhere and a retrieved canvas have no such job.
+        """
+
+        declared = run.submission.input_image
+        if declared is not None and declared.sha256 != candidate_sha256:
+            return None
+        return await self._db(
+            self._store.generated_picture,
+            candidate_sha256,
+            actor_id,
+            job_id=run.job_id if declared is None else None,
+        )
+
+    def generated_source_current(self, proof: GeneratedSourceProof) -> bool:
+        """Check SOURCE during preflight. Paid calls require the guarded store decision."""
+
+        return self._store.still_generated(
+            GeneratedPicture(
+                proof.generation_job_id, proof.generation_prompt_sha256, proof.source_sha256
+            ),
+            for_job=proof.correction_job_id.removesuffix(IN_PROCESS_JOB_SUFFIX),
+        )
+
+    def guard_generated_source(
+        self, proof: GeneratedSourceProof, dispatch: GeneratedSourceDispatch
+    ) -> AbstractContextManager[bool]:
+        """Let the owning store protect this exact SOURCE decision from concurrent mutations."""
+
+        return self._store.guard_generated(
+            GeneratedPicture(
+                proof.generation_job_id, proof.generation_prompt_sha256, proof.source_sha256
+            ),
+            for_job=proof.correction_job_id.removesuffix(IN_PROCESS_JOB_SUFFIX),
+            dispatch=dispatch,
+        )
+
     @staticmethod
     def _source_text_scope(
         run: _Run,
@@ -8011,6 +8061,7 @@ class GenerationPipelineService:
             if job is None:
                 raise StageFailureError("job_missing")
             user_references = self._correction_user_references(run)
+            generated_source = await self._generated_source(run, stored.sha256, job.actor_id)
             header = read_encoded_image_header(
                 stored.data,
                 max_image_pixels=(
@@ -8069,6 +8120,7 @@ class GenerationPipelineService:
             edit_scope=run.submission.requested.edit_scope,
             planner_stop=run.record.get(_PLANNER_STOP),
             source_generated=self._is_generated(run, stored),
+            generated_source=generated_source,
         )
         pending.frozen_service_ids = handoff.frozen_service_ids
         bundle_id, bundle_sha256 = handoff.frozen_service_ids

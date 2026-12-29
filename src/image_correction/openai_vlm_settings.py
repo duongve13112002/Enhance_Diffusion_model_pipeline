@@ -377,6 +377,8 @@ class JobGrant(JobKey):
                 if isinstance(slot, RuntimeSlot):
                     if slot.runtime == "source" and (self.parent is None or index != 0):
                         raise ValueError("invalid runtime source position or parent")
+                    if slot.runtime == "source" and role == "count":
+                        raise ValueError("the count role takes no runtime source")
                     if slot.runtime == "reference":
                         raise ValueError("runtime references belong to the reference verifier")
                     if slot.runtime == "candidate" and not (
@@ -720,9 +722,12 @@ class OpenAIVlmSettings(_Profile):
                 parent_demand[parent.mode, parent.original_sha256, role] += calls
                 receipts = grant.receipts(role)
                 vision = self.capability.vision
-                if any(isinstance(receipt, RuntimeSlot) for receipt in receipts) or (
-                    receipts and (vision is None or len(receipts) > vision.max_images)
-                ):
+                # An audit may wait for its linked generation's picture (``validate_scope`` allows
+                # only slot 0, SOURCE). Every other picture is an exact reviewed receipt.
+                if (
+                    role != "audit"
+                    and any(isinstance(receipt, RuntimeSlot) for receipt in receipts)
+                ) or (receipts and (vision is None or len(receipts) > vision.max_images)):
                     raise ValueError(f"OpenAI {role} requires exact reviewed image receipts")
             if self.planner is not None and PLANNER_STAGE in grant.roles:
                 receipts = grant.receipts(PLANNER_STAGE)
