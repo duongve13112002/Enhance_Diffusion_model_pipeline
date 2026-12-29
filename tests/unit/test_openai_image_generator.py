@@ -42,6 +42,7 @@ from tests.unit.test_generation_pipeline_gemini import (
     State,
     cloud_context,
 )
+from tests.unit.test_generation_retrieval import _refs
 from tests.unit.test_openai_image_backend import (  # noqa: F401
     Provider,
     key_double,
@@ -152,8 +153,6 @@ async def test_matched_references_stay_local_and_cap_the_job(
 
 
 def _some_refs(keywords: Any) -> Any:
-    from tests.unit.test_generation_retrieval import _refs
-
     return _refs(keywords)
 
 
