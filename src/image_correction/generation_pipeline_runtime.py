@@ -289,13 +289,6 @@ from image_correction.model_memory_stage import (
     StageLimits,
 )
 from image_correction.ocr_client import text_readers_from_settings
-from image_correction.openai_image_backend import OpenAIImageBackend, OpenAIImageError
-from image_correction.openai_image_generator import (
-    OpenAIImageGenerator,
-    OpenAIImageProgress,
-    failure_code,
-    openai_image_identity,
-)
 from image_correction.openai_image_settings import OpenAIImageSettings
 from image_correction.openai_vlm_ledger import LedgerError
 from image_correction.planning_dispatch import PLANNER_STOP_UNUSABLE_REPLY
@@ -348,7 +341,11 @@ from image_correction.wait_limits import bounded_offset, bounded_wait
 
 if TYPE_CHECKING:
     from image_correction.csv_glossary import CompiledGlossary
+    from image_correction.openai_image_generator import OpenAIImageGenerator
     from image_correction.route_a_provider import SelectionProvider
+
+# The OpenAI image modules need the OpenAI transport packages, which a local, Gemini or Claude
+# composition may lack: every use below imports them inside its OpenAI-only branch.
 
 # Protocol-bound: the generator families of the enhancer templates and roster styles.
 FAMILY_FLUX2 = "flux2"
@@ -818,6 +815,8 @@ class ProductionGenerationStages:
             service = self._openai_image
             if service is None:
                 raise StageFailureError("generator_unavailable")
+            from image_correction.openai_image_generator import openai_image_identity
+
             return _Binding(
                 generator_id=generator_id,
                 family=generator.enhancer_family,
@@ -2594,6 +2593,9 @@ class ProductionGenerationStages:
     async def _openai_image_generator(self) -> OpenAIImageGenerator:
         """The one OpenAI generator of this composition, built on first use."""
 
+        from image_correction.openai_image_backend import OpenAIImageError
+        from image_correction.openai_image_generator import failure_code, openai_image_identity
+
         async with self._openai_lock:
             if self._openai_generator is None:
                 if self._openai_factory is None or self._openai_image is None:
@@ -2616,6 +2618,9 @@ class ProductionGenerationStages:
         references: Sequence[bytes],
     ) -> GeneratedChunk:
         """``call.n`` paid OpenAI images. No other generator is tried after a failure."""
+
+        from image_correction.openai_image_backend import OpenAIImageError
+        from image_correction.openai_image_generator import OpenAIImageProgress, failure_code
 
         if context.submission.allow_cloud is not True:
             raise GeneratorCallError("cloud_not_allowed")
@@ -3237,6 +3242,8 @@ def build_production_stages(
             block = settings.openai_image
             if block is None:
                 raise StageFailureError("generator_unavailable")
+            from image_correction.openai_image_generator import openai_image_identity
+
             return OpenAIImageCharacterBudget(block.max_prompt_chars, openai_image_identity(block))
         if not isinstance(generator, GeneratorSettings):
             raise StageFailureError("generator_unavailable")
@@ -3259,6 +3266,13 @@ def build_production_stages(
         },
         ledger=getattr(requirement_runtime, "claude_call_ledger", None),
     )
+
+    def openai_generator() -> OpenAIImageGenerator:
+        from image_correction.openai_image_backend import OpenAIImageBackend
+        from image_correction.openai_image_generator import OpenAIImageGenerator
+
+        return OpenAIImageGenerator(OpenAIImageBackend.shared(settings, resolved.project_paths))
+
     return ProductionGenerationStages(
         settings=pipeline,
         transfer_reader_policy=configured_store_transfer_policy(resolved, index=False),
@@ -3280,9 +3294,7 @@ def build_production_stages(
             resolved, generator_id=generator_id
         ),
         openai_image=settings.openai_image,
-        openai=lambda: OpenAIImageGenerator(
-            OpenAIImageBackend.shared(settings, resolved.project_paths)
-        ),
+        openai=openai_generator,
         verifier_source=verifier_source,
         resume_job=_claude_resume_hook(resolved),
         reference_verifier=reference_verifier,

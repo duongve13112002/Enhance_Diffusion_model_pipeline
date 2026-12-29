@@ -2880,7 +2880,8 @@ def mini(tmp_path: Path) -> Path:
     copy_tracked_tree(ROOT, root, "configs/vast")
     package = root / "src/image_correction"
     package.mkdir(parents=True)
-    for name in ("__init__.py", "vast_host.py", "vast_flow_profile.py"):
+    # ``profile_overlay`` is the standard-library leaf that ``vast_flow_profile`` imports at load.
+    for name in ("__init__.py", "vast_host.py", "vast_flow_profile.py", "profile_overlay.py"):
         shutil.copy2(ROOT / "src/image_correction" / name, package / name)
     shim = root / "shim"
     shim.mkdir()

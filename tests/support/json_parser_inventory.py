@@ -134,8 +134,47 @@ SDK_METHODS = (
 )
 
 
+def spelled(node: ast.AST) -> str:
+    """``ast.unparse(node)``, kept on the node: the sweep asks for one spelling many times.
+
+    The trees are never edited after parsing, so the stored text stays true. It is kept on the
+    node itself (not in a table keyed by ``id``) because short-lived nodes can reuse an id.
+    """
+    cached = getattr(node, "_spelling", None)
+    if cached is None:
+        cached = ast.unparse(node)
+        setattr(node, "_spelling", cached)  # noqa: B010 (not a declared field of the node)
+    return str(cached)
+
+
+def all_nodes(tree: ast.AST) -> list[ast.AST]:
+    """``ast.walk(tree)`` in its own order, listed once per tree and kept on the tree.
+
+    The sweep passes over each whole module many times; walking it again each time made the
+    closed inventory outgrow the CI stall limit as the package grew.
+    """
+    cached: list[ast.AST] | None = getattr(tree, "_nodes", None)
+    if cached is None:
+        cached = list(ast.walk(tree))
+        setattr(tree, "_nodes", cached)  # noqa: B010
+    return cached
+
+
+def binding_nodes(tree: ast.AST) -> list[ast.AST]:
+    """The nodes ``close_body_names`` reads (classes, from-imports, assignments), in walk order."""
+    cached: list[ast.AST] | None = getattr(tree, "_binding_nodes", None)
+    if cached is None:
+        cached = [
+            node
+            for node in all_nodes(tree)
+            if isinstance(node, (ast.ClassDef, ast.ImportFrom, ast.Assign))
+        ]
+        setattr(tree, "_binding_nodes", cached)  # noqa: B010
+    return cached
+
+
 def last_segment(expression: ast.expr) -> str:
-    return ast.unparse(expression).split("[")[0].rsplit(".", 1)[-1]
+    return spelled(expression).split("[")[0].rsplit(".", 1)[-1]
 
 
 def model_expression(
@@ -183,7 +222,7 @@ def close_body_names(trees: list[ast.AST], names: set[str]) -> set[str]:
     while True:
         additions: set[str] = set()
         for tree in trees:
-            for node in ast.walk(tree):
+            for node in binding_nodes(tree):
                 if isinstance(node, ast.ClassDef) and (
                     any(last_segment(base) in names for base in node.bases)
                     or any(
@@ -240,7 +279,7 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
     # a parser capability. Unsupported flows stay visible as UNKNOWN inventory rows.
     aliases: dict[str, set[str]] = {}
     package_modules: set[str] = set()  # Relative imports of sibling modules.
-    for node in ast.walk(tree):
+    for node in all_nodes(tree):
         if isinstance(node, ast.Import):
             for item in node.names:
                 aliases.setdefault(item.asname or item.name.split(".")[0], set()).add(
@@ -301,7 +340,7 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
         )
 
     def resolve(expression: ast.expr) -> set[str]:
-        spelling = ast.unparse(expression)
+        spelling = spelled(expression)
         if spelling in aliases:
             return {UNKNOWN} if UNKNOWN in aliases[spelling] else aliases[spelling]
         if isinstance(expression, ast.Attribute):
@@ -376,11 +415,11 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
     # constructor annotations, decoder subclasses and callable factories until closure.
     assignment_count = sum(
         isinstance(node, (ast.Assign, ast.AnnAssign, ast.arg, ast.ClassDef))
-        for node in ast.walk(tree)
+        for node in all_nodes(tree)
     )
     for _iteration in range(assignment_count + 1):
         changed = False
-        for node in ast.walk(tree):
+        for node in all_nodes(tree):
             targets: list[ast.expr] = []
             origins: set[str] = set()
             if isinstance(node, (ast.Assign, ast.AnnAssign)):
@@ -413,9 +452,7 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
                     isinstance(node, (ast.Assign, ast.AnnAssign))
                     and node.value is not None
                     and not tracked
-                    and any(
-                        capability(origin) for origin in aliases.get(ast.unparse(target), set())
-                    )
+                    and any(capability(origin) for origin in aliases.get(spelled(target), set()))
                 ):
                     tracked = {UNKNOWN}
                 if (
@@ -423,13 +460,13 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
                     and isinstance(node, (ast.Assign, ast.AnnAssign))
                     and node.value is not None
                     and any(
-                        ast.unparse(child) == ast.unparse(target)
+                        spelled(child) == spelled(target)
                         for child in ast.walk(node.value)
                         if isinstance(child, (ast.Name, ast.Attribute))
                     )
                 ):
                     tracked = {UNKNOWN}
-                prior = aliases.setdefault(ast.unparse(target), set()) if tracked else set()
+                prior = aliases.setdefault(spelled(target), set()) if tracked else set()
                 if not tracked <= prior:
                     prior |= tracked
                     changed = True
@@ -439,7 +476,9 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
         # An alias cycle or unsupported expanding flow is a rejected capability,
         # not a reason to hang or omit the module from the closed gate.
         raise ValueError(f"unresolved parser capability cycle in {filename}")
-    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    parents = {
+        child: parent for parent in all_nodes(tree) for child in ast.iter_child_nodes(parent)
+    }
     counts: Counter[tuple[str, str]] = Counter()
     rows: list[dict[str, Any]] = []
 
@@ -467,7 +506,7 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
 
     functions = {
         node.name: node
-        for node in ast.walk(tree)
+        for node in all_nodes(tree)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
 
@@ -490,7 +529,7 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
             )
             if endpoint is None or is_model(endpoint):
                 return True
-            name = ast.unparse(endpoint)
+            name = spelled(endpoint)
             function = functions.get(name)
             if function is None or name in seen:
                 return True  # Unresolved dependency is never silently excluded.
@@ -503,8 +542,8 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
         return False
 
     registrations = {
-        ast.unparse(argument.value)
-        for call in ast.walk(tree)
+        spelled(argument.value)
+        for call in all_nodes(tree)
         if isinstance(call, ast.Call)
         and isinstance(call.func, ast.Attribute)
         and call.func.attr in {"add_api_route", "add_api_websocket_route"}
@@ -512,8 +551,8 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
         if argument.arg == "endpoint"
     }
     registrations |= {
-        ast.unparse(call.args[1])
-        for call in ast.walk(tree)
+        spelled(call.args[1])
+        for call in all_nodes(tree)
         if isinstance(call, ast.Call)
         and isinstance(call.func, ast.Attribute)
         and call.func.attr in {"add_api_route", "add_api_websocket_route"}
@@ -660,7 +699,7 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
         origin.split(".")[0] in PARSER_ROOTS for origins in aliases.values() for origin in origins
     )
     annotated: set[int] = set()
-    for node in ast.walk(tree):
+    for node in all_nodes(tree):
         annotation = (
             node.returns
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -710,12 +749,12 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
 
     def note_uses(expression: ast.AST) -> None:
         used.update(
-            ast.unparse(child)
+            spelled(child)
             for child in ast.walk(expression)
             if isinstance(child, (ast.Name, ast.Attribute))
         )
 
-    for node in ast.walk(tree):
+    for node in all_nodes(tree):
         if statement_unknown(node):
             all_consumed |= ids(node)
         elif isinstance(node, ast.Call):
@@ -755,7 +794,7 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
             flows.append(
                 (
                     {
-                        ast.unparse(target)
+                        spelled(target)
                         for target in (
                             node.targets if isinstance(node, ast.Assign) else [node.target]
                         )
@@ -789,20 +828,20 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
         )
 
     for node in sorted(
-        ast.walk(tree),
+        all_nodes(tree),
         key=lambda value: (getattr(value, "lineno", 0), getattr(value, "col_offset", 0)),
     ):
         if statement_unknown(node):
-            record(node, UNKNOWN, {"call": ast.unparse(node), "bounded": False})
+            record(node, UNKNOWN, {"call": spelled(node), "bounded": False})
         elif isinstance(node, ast.Call):
             origins = resolve(node.func)
             parsers = call_parsers(node)
             for origin in parsers:
                 bounded = origins <= BOUNDED_ORIGINS
                 parser = origin.rsplit(".", 1)[-1] if bounded else origin
-                record(node, parser, {"call": ast.unparse(node), "bounded": bounded})
+                record(node, parser, {"call": spelled(node), "bounded": bounded})
             if not parsers and (dynamic_escape(node) or call_escape(node)):
-                record(node, UNKNOWN, {"call": ast.unparse(node), "bounded": False})
+                record(node, UNKNOWN, {"call": spelled(node), "bounded": False})
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if (filename, node.name) in {
                 ("prompt_segments.py", "_json_pieces"),
@@ -811,14 +850,13 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
                 guards = [
                     child
                     for child in ast.walk(node)
-                    if isinstance(child, ast.Call)
-                    and ast.unparse(child.func) == "require_json_depth"
+                    if isinstance(child, ast.Call) and spelled(child.func) == "require_json_depth"
                 ]
                 record(
                     node,
                     "CUSTOM-JSON",
                     {
-                        "call": ast.unparse(guards[0]) if guards else node.name + "(raw)",
+                        "call": spelled(guards[0]) if guards else node.name + "(raw)",
                         "bounded": bool(guards),
                     },
                 )
@@ -880,9 +918,7 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
                         and not non_body_default
                         and is_model(argument.annotation)
                     ) or dependency:
-                        record(
-                            node, "FASTAPI-BODY", {"call": ast.unparse(argument), "bounded": False}
-                        )
+                        record(node, "FASTAPI-BODY", {"call": spelled(argument), "bounded": False})
         elif isinstance(node, ast.ClassDef):
             for base in node.bases:
                 for origin in sorted(resolve(base)):
@@ -891,18 +927,18 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
                         record(
                             node,
                             f"class-base:{origin}",
-                            {"call": f"class {node.name}({ast.unparse(base)})", "bounded": False},
+                            {"call": f"class {node.name}({spelled(base)})", "bounded": False},
                         )
         elif isinstance(node, ast.Import):
             if any(item.name.split(".")[0] in REFUSED_ROOTS for item in node.names):
-                record(node, UNKNOWN, {"call": ast.unparse(node), "bounded": False})
+                record(node, UNKNOWN, {"call": spelled(node), "bounded": False})
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
             if module.split(".")[0] in REFUSED_ROOTS or (
                 any(item.name == "*" for item in node.names)
                 and (module.split(".")[0] in PARSER_ROOTS or module.endswith("json_depth"))
             ):
-                record(node, UNKNOWN, {"call": ast.unparse(node), "bounded": False})
+                record(node, UNKNOWN, {"call": spelled(node), "bounded": False})
         elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
             parent = parents.get(node)
             if (isinstance(parent, ast.Attribute) and parent.value is node) or id(
@@ -921,5 +957,5 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
                     )
                 )
             ) and not accounted(node, origins):
-                record(node, UNKNOWN, {"call": ast.unparse(node), "bounded": False})
+                record(node, UNKNOWN, {"call": spelled(node), "bounded": False})
     return rows
