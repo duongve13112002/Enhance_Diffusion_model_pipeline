@@ -67,6 +67,7 @@ Read the Rules digest before every task (section 9). Each line is a prevention r
 
 ## Recent entries
 
-- **Dec 27–28** Stale integration evidence hid regressions. After merging, refresh manifests, ratchets, pins and importer tests. State which bytes must match. Check a provider schema with one approved live call. Read ledger identity before cap edits. Start launcher timers at launch, use the host clock and check for hung xdist slot owners. [Details](archive/LESSONS_LEARNED-20261230.md).
+- **Dec 27–28** Stale integration evidence hid regressions. After merging, refresh manifests, ratchets, pins and importer tests. State which bytes must match. Check a provider schema with one approved live call. Read ledger identity before cap edits. Start launcher timers at launch, use the host clock and check for hung xdist slot owners.
 
+- **Dec 31** Pre-push: run repo-wide files (ratchet, inventory, identity, `test_no_*`, `test_src_*`). Never test a tree in edit. CI waiter owns visibility.
 - **Dec 30** CI timed out on large canvas and Node probes. Keep bounded fixture waits separate from product latency. Verify the latest provider decision and displayed image digest before comparing results. [Evidence and earlier entries](archive/LESSONS_LEARNED-20261230.md).

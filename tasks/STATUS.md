@@ -1,9 +1,8 @@
 # Implementation Status
 
 - 1189, 1193, 1194. Claude is PM, hold 1188 lifted Dec 30 12:15 ICT. RAM start guard for laptop FLUX jobs 8,192 MB.
-- Dec 30 06:58 ICT. [Prior CI](archive/STATUS_R3_2026-12-30.md). 52624902029 and 52632345572 green, db5148b5 PRIVATE.
 
-Current state only. Keep one short row per active, blocked or pending item ([character budgets](../tools/agent-workflow/doc_budgets.json), decision 263). Archives: [2026-12-26](archive/STATUS-condensed-20261226.md), [2026-12-15](archive/STATUS-condensed-20261215.md), [2026-12-13](archive/STATUS-condensed-20261213.md), [2026-12-08](archive/STATUS-condensed-20261208.md), [2026-12-07](archive/STATUS-condensed-20261207.md), [2026-11-29](archive/STATUS-condensed-20261129.md), [2026-11-06](archive/STATUS-condensed-20261106.md). [Decisions](DECISIONS_INDEX.md), [snapshot](PROJECT_CONTEXT.md), [plan](IMPLEMENTATION_PLAN.md), PM state `.tmp/pm-state/next-tasks.md`.
+Current state only. Keep one short row per active, blocked or pending item ([character budgets](../tools/agent-workflow/doc_budgets.json), decision 263). Archives: [by date](archive/) (`STATUS-condensed-*`, `STATUS_R3_*`; latest [2026-12-31](archive/STATUS_R3_2026-12-31.md)). [Decisions](DECISIONS_INDEX.md), [snapshot](PROJECT_CONTEXT.md), [plan](IMPLEMENTATION_PLAN.md), PM state `.tmp/pm-state/next-tasks.md`.
 
 ## Current state
 
@@ -13,8 +12,7 @@ Current state only. Keep one short row per active, blocked or pending item ([cha
 - Q257 approved (T55g, R-242, R-267). Opt-in OpenAI edit checks for exact consented user references and review on proven malformed Claude placement replies. No new spend. Allowance accounting proceeds separately.
 - PM decision pending user review (1145, 1061). T56 starts with trusted requirements. Implied scope remains unverified. No extra grant.
 - Questions 261 to 264 answered (1198 to 1201): T6 and T17 may be built. PM decision pending user review: T6 keeps refusing to resume supplied-image edits after a restart.
-- Dec 31 00:12. Batch 1 pushed 22:34 as f3a1f15f; CI 52781848443 FAILED on 4 repository-wide tests (35,408 passed): identity pin of the restorer priming, cloud route set without `openai`, a function-level import of a `given` module, a direct SQLite driver import in `_unplanned_verification.py`. Repair written, first check 219 tests pass, second check queued; then lint, push, second CI. Repository PRIVATE (checked by hand), main not promoted. Batch 2 repair: both test lists green (5,553 passed), importer runs still going. Open findings: OpenAI VLM lane and the direct Gemini planner do not downscale pictures (task T61).
-- Dec 30 22:30. Batch 1 merged into the branch, every part reviewed (pool scoring and script admission PASS; added-object count and unplanned verification PASS; `pc_r4` PASS, `pc_r5` PASS after one fix round): 10,315 affected tests pass, 0 images run. Batch 2 (not pushed, target Dec 31 22:00): T22b S0-S6, T17 step 1, T47b, T6, T58 joined, 17 red tests and store finding F1 in repair; T22b S9 and T59 slice A built or running, unreviewed. Decisions 1206-1209: store import prepared by Dec 31 12:00, real import that evening; oversize pictures downscaled, the damaged one left out. PM decision pending user review: none.
+- Dec 31 02:41. Batch 1 DONE: CI 52807919316 green on c5c7e9fa, main promoted, PRIVATE. Batch 2, local: batch 1 plus S0-S6, S9 part 1, T17-1, T47b, T6, T58; T58 review failed (4 P2), repair, S9 wiring and provider parity (1210) running. Store import (1206-1209) tonight. [Earlier](archive/STATUS_R3_2026-12-31.md).
 - Q258 approved (R-256). Trial one blind count call per eligible laptop job after qualification (1187).
 - [1175](T55F_LUNA_PREFLIGHT.md) X01 generated, edit refused before audit. COUNT linked to ADD. T55h diagnosis.
 - Dec 24 17:19 to Dec 25 19:07 entries: [archived verbatim](archive/STATUS-condensed-20261226.md).
