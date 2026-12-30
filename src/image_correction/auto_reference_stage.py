@@ -39,7 +39,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Final, Literal, cast
+from typing import Any, Final, Literal, cast, get_args
 
 from image_correction.audit_plan import (
     AuditPlan,
@@ -91,6 +91,7 @@ from image_correction.auto_reference_evidence import (
     AutoRetrievalFailureDetail,
     AutoUnsupportedSubSpan,
     DecisionReason,
+    EvidencePartDelivery,
     ReferenceConsistency,
     cap_reasons_for,
     evidence_version,
@@ -127,8 +128,10 @@ from image_correction.auto_reference_synthesis import (
     plan_reference_edits,
 )
 from image_correction.auto_references import (
+    ReceivingEditor,
     aggregate_reference_audit,
     audit_items,
+    automatic_reference_slots,
     catalogue_editor_entries,
     editor_entries,
     inline_reference,
@@ -230,6 +233,9 @@ READER_MODEL_MISMATCH: Final = "reader_model_mismatch"
 EXTRA_VLM_CALLS_UNRESOLVED_FAILURE = EXTRA_VLM_CALLS_UNRESOLVED
 _CLIENT_SETUP_FAILED = "client_setup_failed"
 _RETRIEVAL_FAILED = "retrieval_failed"
+# T22b S9: the configured editor takes no automatic picture, or did not report what it takes.
+EDITOR_REFERENCE_LIMIT: Final = "editor_reference_limit"
+EDITOR_CAPABILITY_UNAVAILABLE: Final = "editor_capability_unavailable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,6 +311,11 @@ class FrozenBundleInput:
     job_id: str
     request_sha256: str
     catalogue_bound: bool = False
+    # T22b S9: the (requirement, record, asset, blob) bindings the generation job kept, in the
+    # identity of ``frozen_member_bindings`` (which leaves unused reserves out). An item with a
+    # binding outside it keeps only its named bindings; the rest is recorded as refused and never
+    # audited or sent. None means the caller admits every member (the whole-bundle rule).
+    kept_bindings: frozenset[tuple[str, str, str, str]] | None = None
 
 
 class AutoReferenceStage:
@@ -330,7 +341,19 @@ class AutoReferenceStage:
         span_splitter: SyncSpanSplitter | None = None,
         reader_identity: Mapping[str, Any] | None = None,
         concept_selector_factory: Callable[[], ConceptSelectionStage] | None = None,
+        part_delivery: EvidencePartDelivery | None = None,
+        receiving_editor: Callable[[CorrectionRequest], ReceivingEditor] | None = None,
     ) -> None:
+        # T22b S9: ``generation_pipeline.part_instruction.delivery`` and the editor the pictures
+        # are chosen for. Both or neither, so a shared-picture freeze is always bounded.
+        if (part_delivery is None) != (receiving_editor is None):
+            raise ValueError("a part delivery and its receiving editor are supplied together")
+        if part_delivery is not None and (
+            part_delivery not in get_args(EvidencePartDelivery) or settings.catalogue is None
+        ):
+            raise ValueError("a part delivery needs a known mode and the correction catalogue")
+        self._part_delivery = part_delivery
+        self._receiving_editor = receiving_editor
         # C11 e3 (sweep row 13): the planner-stage split route of a disputed keyword; ``None``
         # where the composition has no local planner client (``split_route_unsupported``).
         self._span_splitter = span_splitter
@@ -1165,6 +1188,7 @@ class AutoReferenceStage:
                         verdicts=verdicts,
                         consistency=consistency,
                         replies=replies,
+                        admitted=None if frozen is None else frozen.kept_bindings,
                     )
                 )
             elif to_audit:
@@ -1306,6 +1330,9 @@ class AutoReferenceStage:
                 else tuple(
                     row.requirement_id for row in bundle.keywords if row.above_threshold_count == 0
                 )
+            ),
+            part_delivery=(
+                None if bundle is None or bundle.picture_selection is None else self._part_delivery
             ),
         )
 
@@ -1663,6 +1690,7 @@ class AutoReferenceStage:
         verdicts: dict[str, AuditVerdict],
         consistency: dict[str, ReferenceConsistency],
         replies: list[StoredReply],
+        admitted: frozenset[tuple[str, str, str, str]] | None = None,
     ) -> tuple[tuple[AutoCatalogueReference, ...], dict[str, bytes], str | None, int]:
         catalogue = self._settings.catalogue
         assert catalogue is not None
@@ -1692,6 +1720,21 @@ class AutoReferenceStage:
             entries = catalogue_editor_entries(retrieved.bundle, item.requirement_id)
             for entry, compatible in entries:
                 mark(item, entry, "not_audited" if compatible else "identity_conflict")
+            if admitted is not None:
+                refused = {
+                    entry.record_id
+                    for entry, _ in entries
+                    if _binding_identity(item.requirement_id, entry) not in admitted
+                }
+                if not any(
+                    entry.record_id in refused and not entry.reserve for entry, _ in entries
+                ):
+                    # Only unused reserves are missing: the generation never judged them.
+                    refused = set()
+                for entry, _ in entries:
+                    if entry.record_id in refused:
+                        mark(item, entry, "generation_refused")
+                entries = tuple(row for row in entries if row[0].record_id not in refused)
             if item.requirement_id not in eligible:
                 continue
             verdicts[item.keyword_id] = "unsupported"
@@ -1868,6 +1911,22 @@ class AutoReferenceStage:
         catalogue = self._settings.catalogue
         selector_factory = self._concept_selector_factory
         outcomes, calls, picks = None, 0, {}
+        picture_limit: int | None = None
+        if self._receiving_editor is not None:
+            try:
+                editor = self._receiving_editor(request)
+                picture_limit = automatic_reference_slots(
+                    editor.capabilities,
+                    request.policy,
+                    total_reference_limit=self._settings.total_reference_limit,
+                    reserved_slots=editor.reserved_slots,
+                )
+            except Exception as error:
+                _log_stage_failure("receiving_editor", error)
+                return None, EDITOR_CAPABILITY_UNAVAILABLE, None, None, 0
+            if picture_limit == 0:
+                # Nothing could be sent, so no concept call and no knowledge request is made.
+                return None, EDITOR_REFERENCE_LIMIT, None, None, 0
         if catalogue is not None and selector_factory is None:
             return (
                 None,
@@ -1991,6 +2050,8 @@ class AutoReferenceStage:
             picks=picks,
             catalogue_only=catalogue is not None,
             reserve_per_keyword=0 if catalogue is None else catalogue.reserve_per_keyword,
+            total_reference_limit=picture_limit,
+            prefer_item_alone=self._part_delivery == "prefer_item_alone",
         )
         try:
             client = self._client_factory()
@@ -2035,6 +2096,23 @@ class AutoReferenceStage:
             or bundle.request_sha256 != frozen.request_sha256
         ):
             return None, FROZEN_BUNDLE_BINDING_MISMATCH
+        if frozen.kept_bindings is not None:
+            members = {
+                _binding_identity(keyword.requirement_id, entry): bool(entry.reserve)
+                for keyword in bundle.keywords
+                for entry in keyword.entries
+            }
+            refused = [
+                key
+                for key, reserve in members.items()
+                if not reserve and key not in frozen.kept_bindings
+            ]
+            # A per-item refusal is recorded by the catalogue audit and needs the delivery of the
+            # kept items: without either, a partly refused bundle stays withheld whole.
+            if not frozen.kept_bindings <= members.keys() or (
+                refused and (self._settings.catalogue is None or self._part_delivery is None)
+            ):
+                return None, FROZEN_BUNDLE_BINDING_MISMATCH
         try:
             asked = {
                 item.requirement_id: (
@@ -2089,6 +2167,17 @@ class AutoReferenceStage:
             )
         except (OSError, ValueError, ProjectPathError, QwenClientError):
             return None
+
+
+def _binding_identity(requirement_id: str, entry: AutoBundleEntry) -> tuple[str, str, str, str]:
+    """The identity ``frozen_member_bindings`` gives one item's binding to its picture."""
+
+    return (
+        requirement_id,
+        entry.record_id,
+        entry.binding.reference_asset_id,
+        entry.blob.blob_id,
+    )
 
 
 def _cloud_placement_receipt(
