@@ -29,6 +29,7 @@ from .call_limits import CALL_LIMIT_STORAGE_BOUND
 from .contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS
 from .job_manifest import MAX_MANIFEST_BYTES, ManifestRules, parse_job_manifest
 from .openai_transport_safety import validate_openai_model_identifier
+from .openai_vlm_media import EDIT_LEAD_LABELS, EXACT_USER_ROSTER, EditReferenceMode
 from .outbound_tls import (
     client_verify,
     is_loopback_ip_literal,
@@ -121,7 +122,9 @@ ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
     "prompt_enhancement": RoleContract(
         modes=frozenset({"generate", "edit"}), minimum_images=0, maximum_images=None
     ),
-    "edit_verifier": RoleContract(modes=frozenset({"edit"}), minimum_images=2, maximum_images=2),
+    "edit_verifier": RoleContract(
+        modes=frozenset({"edit"}), minimum_images=len(EDIT_LEAD_LABELS), maximum_images=None
+    ),
     "generation_verifier": RoleContract(
         modes=frozenset({"generate"}), minimum_images=1, maximum_images=1
     ),
@@ -600,6 +603,10 @@ class PlannerAttempts(_Profile):
         return 1 + self.repair_attempts + self.fresh_attempts
 
 
+class EditVerifierMediaSettings(_Profile):
+    reference_media: EditReferenceMode
+
+
 class OpenAIVlmSettings(_Profile):
     model: StrictStr
     capability: Capability
@@ -622,11 +629,16 @@ class OpenAIVlmSettings(_Profile):
     window: Window
     ledger: Ledger
     planner: PlannerAttempts | None = Field(default=None, exclude_if=lambda value: value is None)
+    edit_verifier: EditVerifierMediaSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def coherent(self) -> Self:
         if (PLANNER_STAGE in self.window.role_limits) != (self.planner is not None):
             raise ValueError("OpenAI edit_planner requires its explicit planner attempt settings")
+        if ("edit_verifier" in self.window.role_limits) != (self.edit_verifier is not None):
+            raise ValueError("OpenAI edit_verifier requires its explicit reference media settings")
         if self.planner is not None:
             # The standalone service implements one lineage-preserving repair. Generation
             # and its linked edit reserve separate sequences on the same parent.
@@ -672,6 +684,19 @@ class OpenAIVlmSettings(_Profile):
         if vision is None and self.max_request_bytes > self.capability.max_input_tokens:
             raise ValueError("OpenAI text byte budget exceeds reviewed input capacity")
         return self
+
+    def accepts_edit_verifier_images(self, count: int) -> bool:
+        """Apply the configured media mode and reviewed wire capacity to an exact slot count."""
+
+        lead = len(EDIT_LEAD_LABELS)
+        vision = self.capability.vision
+        verifier = self.edit_verifier
+        return (
+            verifier is not None
+            and vision is not None
+            and lead <= count <= vision.max_images
+            and (count == lead or verifier.reference_media == EXACT_USER_ROSTER)
+        )
 
     def grant(self) -> dict[str, Any]:
         """A manifest pins the spend rules and destination, including the ledger path."""
@@ -758,6 +783,10 @@ class OpenAIVlmSettings(_Profile):
             if not set(grant.roles) <= self.window.role_limits.keys():
                 raise ValueError("unbudgeted OpenAI role")
             for role in grant.roles:
+                if role == "edit_verifier" and not self.accepts_edit_verifier_images(
+                    len(grant.receipts(role))
+                ):
+                    raise ValueError("OpenAI edit verifier grant exceeds its enabled media scope")
                 if role == COUNT_STAGE:
                     parent = grant.parent or grant
                     parent_demand[parent.mode, parent.original_sha256, role] += 1

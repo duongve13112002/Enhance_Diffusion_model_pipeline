@@ -16,6 +16,7 @@ import re
 import sqlite3
 import stat
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
@@ -71,6 +72,7 @@ from image_correction.wait_limits import (
 )
 
 if TYPE_CHECKING:
+    from image_correction.audit_receipt import GeneratedSourceDispatch
     from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
 
 # Construction is necessary but insufficient: the live issuer must also register identity.
@@ -105,6 +107,10 @@ _LOGGER = logging.getLogger(__name__)
 
 class CorrectionJobStoreError(RuntimeError):
     """Base failure for durable correction state."""
+
+
+class EditReferenceStoreBusyError(CorrectionJobStoreError):
+    """The correction writer could not be reserved within its dispatch wait."""
 
 
 # The database driver's own error class, exported so that callers of the store can
@@ -4240,8 +4246,12 @@ class CorrectionJobStore:
         return tuple(str(row[0]) for row in rows)
 
     @contextmanager
-    def _connection(self, *, nonblocking: bool = False) -> Iterator[sqlite3.Connection]:
+    def _connection(
+        self, *, nonblocking: bool = False, busy_timeout_ms: int | None = None
+    ) -> Iterator[sqlite3.Connection]:
         timeout_ms = 0 if nonblocking else self._limits.busy_timeout_ms
+        if busy_timeout_ms is not None:
+            timeout_ms = busy_timeout_ms
         database_path = self._validated_database_path()
         try:
             pre_connect = database_path.lstat()
@@ -4271,6 +4281,52 @@ class CorrectionJobStore:
             self._validate_open_database(connection, pre_connect=None)
         finally:
             connection.close()
+
+    @contextmanager
+    def guard_edit_reference_dispatch(
+        self,
+        job_id: str,
+        request_sha256: str,
+        dispatch: GeneratedSourceDispatch,
+        check_media: Callable[[], bool],
+    ) -> Iterator[bool]:
+        """Hold the correction writer through one exact verifier admission decision."""
+
+        dispatch.require_active()
+        # The paid writer may already be held. Only wait for a separate correction database.
+        if self._origin_pid != os.getpid() or self.database_path.samefile(dispatch.ledger_path):
+            yield False
+            return
+        self._validate_handoff_files()
+        wait = min(
+            self._limits.busy_timeout_ms,
+            int(max(0.0, dispatch.deadline - time.monotonic()) * 1_000),
+        )
+        with self._connection(busy_timeout_ms=wait) as connection:
+            try:
+                mode = connection.execute("PRAGMA journal_mode").fetchone()
+                if mode == ("wal",):
+                    connection.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as error:
+                if getattr(error, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY:
+                    raise EditReferenceStoreBusyError("correction store is busy") from error
+                raise
+            if mode != ("wal",):
+                yield False
+                return
+            try:
+                job = self._load_job(connection, job_id)
+                current = (
+                    job.state is CorrectionJobState.CANDIDATE_RUNNING
+                    and not job.cancel_requested
+                    and not job.deadline_expired
+                    and job.request_sha256 == request_sha256
+                    and check_media() is True
+                )
+                dispatch.require_active()
+                yield current
+            finally:
+                connection.execute("ROLLBACK")
 
     @contextmanager
     def _handoff_reservation(self) -> Iterator[None]:

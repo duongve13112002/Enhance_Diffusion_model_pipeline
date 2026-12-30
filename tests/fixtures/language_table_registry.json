@@ -1,6 +1,8 @@
 {
  "description": "Application and operator-script AST tables, including single characters, small collections, nested scopes and inline maketrans. Every row is classified; no linguistic residual is admitted.",
  "tables": [
+  {"file": "src/image_correction/openai_vlm_media.py", "name": "EDIT_LEAD_LABELS", "class": "protocol-bound", "entries": 2, "reason": "Fixed SOURCE and CANDIDATE wire labels ahead of the ordered reference roster."},
+  {"file": "tests/unit/test_openai_edit_reference_media.py", "name": "VISION", "class": "test-only", "entries": 1, "reason": "Synthetic vision fixture detail and MIME settings used to exercise exact reference preflight."},
   {"file": "src/image_correction/requirement_ledger.py", "name": "CountScope", "class": "protocol-bound", "entries": 3, "reason": "Closed planner contract count-scope tokens; not natural-language matching."},
   {"file": "tests/unit/test_generation_count_qualification.py", "name": "_MISSING", "class": "test-only", "entries": 1, "reason": "Test-only sentinel for omitted count scope fields."},
   {"file": "src/image_correction/config.py", "name": "CorrectionReferenceKnowledgeSettings._label", "class": "protocol-bound", "entries": 1, "reason": "exports"},

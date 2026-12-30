@@ -3195,7 +3195,9 @@
     ["test-only","Verbatim prompt of the recorded lr779 edit-vn-04-r12 run, kept as the regression input; test fixture data, never read by runtime code."],
     ["test-only","Wire field names of a concept-pool-v1 answer before catalogue_state, for the old-peer tests."],
     ["test-only","Workflow test fixture or generated test data used exclusively by the test module."],
-    ["test-only","Worktree source origin used by the optional SDK import test."]
+    ["test-only","Worktree source origin used by the optional SDK import test."],
+    ["protocol-bound","Fixed SOURCE and CANDIDATE wire labels ahead of the ordered reference roster."],
+    ["test-only","Synthetic vision fixture detail and MIME settings used to exercise exact reference preflight."]
   ],
   "slices": [
     {"id": "4B-existing-01", "cluster": "C13", "rows": [
@@ -9068,6 +9070,7 @@
       ["src/image_correction/images_edit_qualification.py::_SERVICE_BATCH_OUTCOMES",1,275,2,"92a837ba9ab3d2738595717cae7c8cbbeef72f18c511db773f83cd331a378196","changed",1219],
       ["src/image_correction/language_fields.py::_REFUSED_CATEGORIES",1,50,3,"0c93dcc6a8af52c69e2fe47d4fbda80ce86c6a3fe870edec73cd75313e673a2c","changed",1425],
       ["src/image_correction/observation_audit.py::AnchorObservationRole",1,388,3,"cf2483fa08048e6d1888db4d355691ce33c785088ac2a5997798adb9a50dd86d","changed",274],
+      ["src/image_correction/openai_vlm_media.py::EDIT_LEAD_LABELS",1,20,2,"0bb5583d2a707219157e7c8625fb6ae1997d015daa6348752faa9b992779dbf4","changed",3195],
       ["src/image_correction/prompt_budget.py::__all__",1,193,7,"d07d07d63bc620d636bf2c455ee5c7929d61d6163436516d750ec632b1f37cf5","changed",1010],
       ["src/image_correction/requirement_ledger.py::CountScope",1,1116,1,"1a3a157ce076045c4ada879514ca7ebfcd45b4b5de884cd669a779114c26b60f","changed",133],
       ["src/image_correction/requirement_ledger.py::RelationAnchorRole",1,1129,2,"5e462872cded579983c64446d0d544f14c8d659693d71cd237bb5af6459311f7","changed",273]
@@ -9082,6 +9085,7 @@
       ["tests/unit/test_claude_escalation.py::ROLES",1,81,1,"cadb040f2af6fb6d957f0a26fce2cc7b854b13d6312c860ec70be87d0b740f2c","changed",1692],
       ["tests/unit/test_cloud_audit_service.py::EDIT_REPLY",1,58,6,"d89ba954c05e00afc34d1ef489aa2c21fc8333d7404746e0fbe92120616a882d","changed",3175],
       ["tests/unit/test_generation_negation_repair.py::BOUND_FIRST_ROUTES",1,69,2,"b0ad3be4216e9fbb942965d7c3122ce85176c829844607627fac0cfab7a37096","changed",1456],
+      ["tests/unit/test_openai_edit_reference_media.py::VISION",1,58,1,"bff19dc5d2d0cacc7fb16bce5ec1fc12a8e8007154266ed3a8432338b44b75fe","changed",3196],
       ["tests/unit/test_planner_v16_role_conflict_repair.py::ROLES",1,41,6,"ac97e1887ca14e715542060fb1d03f7519d0fe95494eaf91a5fdae0ad3377385","changed",3175],
       ["tests/unit/test_r3_e2e_edit_driver.py::BREAKS",1,1345,34,"218152bbd561c5262c13e60e8ae2b74a52b83a6a7b6cd242bb5677fcba6e8b66","changed",2587],
       ["tests/unit/test_verifier_select.py::ATTACKS",1,181,81,"cab1135aeb427648a9f64313ca485268474fbc998dcaa7a47bd5b46d4e66d26e","changed",2911]

@@ -64,6 +64,12 @@ from image_correction.gemini_editor import (
     GeminiEditorAdapter,
     gemini_adapter_settings_from_runtime,
 )
+from image_correction.openai_edit_reference_media import (
+    OPENAI_EDIT_REFERENCES_UNSUPPORTED,
+    EditReferenceMediaError,
+    LiveEditReferenceMedia,
+    bind_route_edit_reference_media,
+)
 from image_correction.reference_pass_execution import run_reference_passes
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.requirement_runtime import gemini_call_ledger_from_runtime
@@ -83,6 +89,7 @@ from image_correction.user_supplied_references import (
 )
 from image_correction.verifier_attestation import configured_verifier_rule
 from image_correction.visual_composition import visual_pipeline_verifier_from_settings
+from image_correction.vlm_provider_ids import PROVIDER_OPENAI
 from image_correction.wait_limits import bounded_wait
 
 
@@ -337,6 +344,7 @@ class GeminiCorrectionRouteExecutor:
         user_mask_sink: list[bytes] | None = None,
         user_reference_sink: list[UserSuppliedReference] | None = None,
         text_plan_sink: list[str] | None = None,
+        verifier_reference_sink: list[LiveEditReferenceMedia] | None = None,
     ) -> bytes:
         """Re-verify the stored request; a verified user mask and the verified user-supplied
         references are appended to their sinks."""
@@ -348,7 +356,8 @@ class GeminiCorrectionRouteExecutor:
             and correction.references.mode == "auto"
         ):
             self._registry.require_auto_reference_current(authorization.job_id)
-        assets = self._runtime_loader().load_request_assets(
+        runtime = self._runtime_loader()
+        assets = runtime.load_request_assets(
             authorization.job_id,
             cloud_editor=True,
             evaluated_at=datetime.now(UTC),
@@ -374,6 +383,25 @@ class GeminiCorrectionRouteExecutor:
             authorization,
             destination_references=assets.references,
         )
+        if (
+            verifier_reference_sink is not None
+            and self._resolved.settings.verification.provider_id == PROVIDER_OPENAI
+        ):
+            try:
+                media = bind_route_edit_reference_media(
+                    self._resolved,
+                    runtime,
+                    assets,
+                    job_id=authorization.job_id,
+                    request_sha256=authorization.request_sha256,
+                    cloud_editor=True,
+                )
+            except EditReferenceMediaError as refused:
+                raise VerifierSlotRefusalError(
+                    f"{VERIFIER_SLOT_UNAVAILABLE}:{refused.code}"
+                ) from None
+            if media is not None:
+                verifier_reference_sink.append(media)
         if user_mask_sink is not None and assets.user_mask is not None:
             user_mask_sink.append(assets.user_mask)
         if user_reference_sink is not None:
@@ -416,13 +444,16 @@ class GeminiCorrectionRouteExecutor:
         verified_mask: list[bytes] = []
         verified_references: list[UserSuppliedReference] = []
         verified_text_plan: list[str] = []
+        verifier_references: list[LiveEditReferenceMedia] = []
         self._revalidate(
             authorization,
             source_sha256=source_sha256,
             user_mask_sink=verified_mask,
             user_reference_sink=verified_references,
             text_plan_sink=verified_text_plan,
+            verifier_reference_sink=verifier_references,
         )
+        edit_references = verifier_references[0] if verifier_references else None
         owned = _OwnedGeminiCall(wake_waiters=self._transport_slots.wake)
         with self._lock:
             if context.job_id in self._calls:
@@ -445,6 +476,10 @@ class GeminiCorrectionRouteExecutor:
                     runtime_settings, authorization.support_request
                 ),
                 cancel_requested=lambda: owned.cancelled.is_set() or context.cancel_requested(),
+                dispatch_cancel_requested=lambda: (
+                    owned.cancelled.is_set() or dispatch_cancel_requested()
+                ),
+                openai_edit_references=edit_references,
             )
             owned.own_cleanup(visual.close)
             # Edf1008: no editor work without a verifier slot (fail before the GPU, not after).
@@ -655,6 +690,9 @@ class GeminiCorrectionRouteExecutor:
                 deadline_monotonic=context.deadline_monotonic,
                 cancelled=lambda: owned.cancelled.is_set() or context.cancel_requested(),
                 select_transport_source=select_pass_source,
+                single_pass_refusal=None
+                if edit_references is None
+                else OPENAI_EDIT_REFERENCES_UNSUPPORTED,
             )
             if multipass is not None:
                 return multipass
@@ -669,6 +707,10 @@ class GeminiCorrectionRouteExecutor:
                 capabilities=self._capabilities,
                 deadline_monotonic=context.deadline_monotonic,
             )
+            if edit_references is not None and auto_references is not None:
+                raise VerifierSlotRefusalError(
+                    f"{VERIFIER_SLOT_UNAVAILABLE}:{OPENAI_EDIT_REFERENCES_UNSUPPORTED}"
+                )
             # R3-MERGED-VLM M3b: the first full-plan pass alone carries the bound edit rewrite
             # (the identity when the merged step is off); rounds below get ``support`` without it.
             first_support, _ = prepare_edit_rewrite_support(
@@ -696,6 +738,15 @@ class GeminiCorrectionRouteExecutor:
                 update={"deadline_monotonic": context.deadline_monotonic}
             )
             if work.edit_request is not None:
+                if edit_references is not None:
+                    try:
+                        edit_references.media.require_editor_references(
+                            work.edit_request.references
+                        )
+                    except EditReferenceMediaError as refused:
+                        raise VerifierSlotRefusalError(
+                            f"{VERIFIER_SLOT_UNAVAILABLE}:{refused.code}"
+                        ) from None
                 if work.diagnostic_support_mask_png is None:
                     raise GeminiCorrectionRouteError("Gemini support diagnostics are missing")
                 if (
@@ -731,6 +782,7 @@ class GeminiCorrectionRouteExecutor:
                 deadline_monotonic=context.deadline_monotonic,
                 cancelled=lambda: owned.cancelled.is_set() or context.cancel_requested(),
                 select_transport_source=select_pass_source,
+                single_pass_user_references=edit_references is not None,
             )
         finally:
             try:

@@ -276,6 +276,7 @@ def test_edit_count_refuses_foreign_grants_or_inactive_owner_before_send(
     if kind == "ordinary-grant":
         raw["verification"].update(provider_id="openai", model_id="gpt-6-luna")
         raw["vlm_role_backends"]["edit_verifier"] = "picture"
+        raw["openai_vlm"]["edit_verifier"] = {"reference_media": "source_candidate_only"}
         raw["openai_vlm"]["window"]["role_limits"]["edit_verifier"] = raw["execution"][
             "max_edit_rounds"
         ]

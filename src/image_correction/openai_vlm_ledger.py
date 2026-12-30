@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from .arm_window_store import ArmWindowStore, WindowTables
 from .call_limits import CALL_LIMIT_STORAGE_BOUND
+from .openai_vlm_media import EDIT_LEAD_LABELS
 from .openai_vlm_settings import (
     COUNT_STAGE,
     STAGE,
@@ -441,6 +442,7 @@ class OpenAILedger:
         *,
         source_guard: AbstractContextManager[GeneratedSourceDispatch] | None = None,
         count_dispatch_current: Callable[[], bool] | None = None,
+        edit_reference_guard: AbstractContextManager[GeneratedSourceDispatch] | None = None,
     ) -> str:
         """Inclusive ceilings. A crash after this commit never frees a possibly billed slot."""
         admission = (
@@ -464,9 +466,16 @@ class OpenAILedger:
             raise LedgerError()
         if not 0 < output <= self.settings.max_output_tokens:
             raise LedgerError()
-        first = next(iter(grant.receipts(role)), None)
+        slots = grant.receipts(role)
+        first = next(iter(slots), None)
         needs_source = isinstance(first, RuntimeSlot) and first.runtime == "source"
-        if needs_source != (source_guard is not None) or (needs_source and attempt is None):
+        needs_references = role == "edit_verifier" and len(slots) > len(EDIT_LEAD_LABELS)
+        needs_guard = needs_source or needs_references
+        if (
+            needs_source != (source_guard is not None)
+            or needs_references != (edit_reference_guard is not None)
+            or (needs_guard and attempt is None)
+        ):
             raise LedgerError()
         quote = maximum_cost(self.settings, output)
         key = grant.parent or grant
@@ -478,9 +487,9 @@ class OpenAILedger:
         owner = uuid4().hex
         # Two variants of one job build the same wire id. Each still owns its own paid row.
         row = f"{self.variant}:{call_id}"
-        # The outer stack releases generation's writer only after the ledger commits or rolls
-        # back. Generation never waits for the ledger while it owns its writer.
-        busy_deadline = attempt.deadline if needs_source and attempt is not None else None
+        # Lock order is ledger, generation, correction. The outer stack keeps the producer
+        # writers until the debit commits or rolls back. Neither store calls the ledger.
+        busy_deadline = attempt.deadline if needs_guard and attempt is not None else None
         with ExitStack() as source, self._transaction(busy_deadline=busy_deadline) as db:
             # A job id names one original prompt, whichever variant runs it.
             if db.execute(
@@ -520,6 +529,16 @@ class OpenAILedger:
                 or dispatch.deadline != busy_deadline
             ):
                 raise LedgerError()
+            if edit_reference_guard is not None:
+                edit_dispatch = source.enter_context(edit_reference_guard)
+                if (
+                    edit_dispatch is None
+                    or edit_dispatch.ledger_path != self.path
+                    or edit_dispatch.deadline != busy_deadline
+                    or (dispatch is not None and dispatch is not edit_dispatch)
+                ):
+                    raise LedgerError()
+                dispatch = edit_dispatch
             # The COUNT signal checks local ownership only. No job store access under this lock.
             if count_dispatch_current is not None and not count_dispatch_current():
                 raise TimeoutError

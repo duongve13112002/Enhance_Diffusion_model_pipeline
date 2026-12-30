@@ -19087,6 +19087,16 @@ def resolve_runtime_settings(
             )
         else:
             grants = block.registered(project_paths)
+        if block.edit_verifier is not None:
+            backend = bound_backend(settings, "edit_verifier")
+            if backend is None or any(
+                len(grant.receipts("edit_verifier"))
+                > min(settings.verification.max_images, backend.capabilities.max_images)
+                for grant in grants.values()
+            ):
+                raise ConfigurationError(
+                    "OpenAI edit verifier grant exceeds the selected verifier or backend capacity"
+                )
         if block.planner is not None:
             planner = settings.requirement_planner
             assert planner is not None

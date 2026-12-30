@@ -1463,6 +1463,7 @@ def test_linked_edit_scope_is_checked_without_enabling_dispatch(tmp_path: Path) 
     raw = copy.deepcopy(EXAMPLE["openai_vlm"])
     raw["capability"]["vision"] = OTHER["capability.vision"]
     raw["window"]["role_limits"]["edit_verifier"] = 1
+    raw["edit_verifier"] = {"reference_media": "source_candidate_only"}
     block = OpenAIVlmSettings.model_validate(raw)
     paths = ProjectPaths(tmp_path)
     target = paths.root / block.window.job_manifest_path

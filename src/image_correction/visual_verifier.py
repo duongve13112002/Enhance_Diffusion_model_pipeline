@@ -1196,15 +1196,21 @@ class VisualVerifier:
     def _evidence_source(self) -> VerifierEvidenceSource:
         return self._provider_rule().evidence_source
 
-    @staticmethod
     def _openai_preflight(
-        request: VisualVerificationRequest | GenerationVerificationRequest,
+        self, request: VisualVerificationRequest | GenerationVerificationRequest
     ) -> None:
         if request.allow_cloud is not True:
             raise VisualVerifierError(
                 "openai_cloud_not_allowed", "Request policy forbids cloud verification."
             )
         if request.references:
+            from image_correction.openai_visual_verifier import OpenAIVisualTransport
+
+            if type(request) is VisualVerificationRequest and isinstance(
+                self._transport, OpenAIVisualTransport
+            ):
+                self._transport.require_reference_media(request)
+                return
             raise VisualVerifierError(
                 "openai_verifier_references_unsupported",
                 "OpenAI picture verification does not support comparison references.",
@@ -1290,7 +1296,15 @@ class VisualVerifier:
 
         if self.provider_id == PROVIDER_OPENAI:
             # The metered transport owns every retry and its reservation.
-            return await asyncio.wait_for(self._transport(call), timeout=timeout)
+            try:
+                return await asyncio.wait_for(self._transport(call), timeout=timeout)
+            except TimeoutError as error:
+                from .openai_visual_verifier import edit_reference_store_busy_refusal
+                from .openai_vlm_provider import edit_reference_busy_after_timeout
+
+                if edit_reference_busy_after_timeout(error) is not None:
+                    raise edit_reference_store_busy_refusal() from None
+                raise
         retries_left = self._settings.transport_error_retries
         while True:
             try:

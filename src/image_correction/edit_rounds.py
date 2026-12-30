@@ -149,6 +149,7 @@ def run_edit_rounds(
     deadline_monotonic: float,
     cancelled: Callable[[], bool],
     select_transport_source: Callable[[bytes, float], None],
+    single_pass_user_references: bool = False,
 ) -> CorrectionPipelineResult:
     """Re-edit the failed edits with the same route until they pass or rounds run out.
 
@@ -169,9 +170,13 @@ def run_edit_rounds(
     skipped = round_skip_reason(first, first_binding, support)
     if skipped is not None:
         return _with_reason(first, skipped)
-    if auto_references is not None or first.auto_references is not None:
-        # Automatic reference identity is bound to one candidate; a re-edit would need
-        # a new identity judgement the rounds loop does not own (open question).
+    if (
+        single_pass_user_references
+        or auto_references is not None
+        or first.auto_references is not None
+    ):
+        # A new pass needs its own approved user roster and source, or a new automatic
+        # reference identity judgement. This loop carries neither authority.
         return _with_reason(first, ROUND_SCOPE_UNSUPPORTED)
     placement_authority = registry.resolve_placement(
         authorization.job_id, actor_id=authorization.actor_id

@@ -121,6 +121,14 @@ A mandatory violation, a mandatory UNVERIFIABLE check, any verifier disagreement
 
 `policy.allow_partial_result` is a required deployment key (no source default; committed `true` in `dev`, `linux-h200`, `services/correction.example`, `r1-gemini-planner-e2e` and `r1-white-mug-e2e` (decision 499), `false` elsewhere; `true` needs `correction.review.mode: automatic`). `generation_pipeline.correction.permissions.partial_result` and the request's own flag may only narrow it. When the stored request asked and the deployment allows it, the automatic disposition record carries `partial_result`: `label` `partial` (trusted verifier and at least one verified requirement) or `nothing_verified`, the verified requirement ids and every unmet requirement and preservation id. `passed` is constant false and the job ends `completed_unverified`; the label never turns a result into a pass. The status API returns `partial_result` (absent otherwise).
 
+## OpenAI edit verification with user references
+
+The exact-reference verifier checks the durable roster at debit and again before HTTP.
+Each check can wait for the correction writer up to `correction.store.busy_timeout_ms`
+or the time left in the dispatch deadline, whichever is shorter. Exhausting the wait
+refuses the send with `openai_verifier_reference_store_busy`. A reservation already
+committed at debit remains in the ledger under the existing settlement policy.
+
 ## OpenAI edit count
 
 R-256, R-261, R-267. The [vision example](../configs/overlays/openai-vlm-vision.example.yaml) shows the inactive edit-only configuration. Select `count_verification.route: openai`, bind `count` to the approved OpenAI vision backend and list that provider in the local profile's attesters. Use the same HTTPS, grant, model and budget checks as the other visual roles. This selection grants neither a relative SOURCE counter nor an identity judge.

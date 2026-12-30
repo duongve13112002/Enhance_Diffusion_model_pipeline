@@ -12,9 +12,21 @@ from typing import TYPE_CHECKING, Any, Literal
 from .audit_plan import RequirementKind
 from .audit_receipt import LiveGeneratedSource
 from .claude_capabilities import ClaudeSetupError, refuse_noncanonical_spatial_exif
+from .correction_jobs import EditReferenceStoreBusyError
+from .editor_contracts import ImagePayload
 from .image_transfer import ImageTransferLog, ImageTransferRecord
 from .immutables import deep_thaw
 from .observation_audit import EVIDENCE_PATTERN
+from .openai_edit_reference_media import (
+    OPENAI_EDIT_REFERENCE_BINDING,
+    OPENAI_EDIT_REFERENCE_STORE_BUSY,
+    OPENAI_EDIT_REFERENCES_UNSUPPORTED,
+    EditReferenceMedia,
+    EditReferenceMediaError,
+    LiveEditReferenceMedia,
+    require_edit_reference_slots,
+)
+from .openai_vlm_media import EXACT_USER_ROSTER
 from .openai_vlm_settings import (
     COUNT_STAGE,
     CallAdmission,
@@ -41,6 +53,7 @@ from .visual_verifier import (
     VisualVerifierError,
     VisualVerifierSettings,
     _attachment,
+    _attachments,
     _canonical_json,
     _manifest_value,
     _validate_generation_output,
@@ -131,12 +144,28 @@ def _require_count_request(request: ObservationRequest) -> None:
         raise ValueError("OpenAI count requires one bound, blind COUNT row")
 
 
-def _images(request: ObservationRequest) -> tuple[VisualImageAttachment, ...]:
-    if request.references:
+def _require_reference_media(
+    request: ObservationRequest,
+    role: VerifierRole,
+    media: EditReferenceMedia | None,
+    job_id: str | None,
+) -> None:
+    if media is None and not request.references:
+        return
+    if media is None or type(request) is not VisualVerificationRequest or role != "edit_verifier":
         raise VisualVerifierError(
-            "openai_verifier_references_unsupported",
-            "The OpenAI picture verifier cannot transfer comparison references.",
+            OPENAI_EDIT_REFERENCES_UNSUPPORTED,
+            "The OpenAI picture verifier cannot transfer these comparison references.",
         )
+    try:
+        media.require_observation(media.job_id if job_id is None else job_id, request)
+    except EditReferenceMediaError as refused:
+        raise VisualVerifierError(
+            refused.code, "OpenAI edit reference binding was refused."
+        ) from None
+
+
+def _images(request: ObservationRequest) -> tuple[VisualImageAttachment, ...]:
     candidate = request.candidate
     inputs = (
         (candidate,)
@@ -144,9 +173,15 @@ def _images(request: ObservationRequest) -> tuple[VisualImageAttachment, ...]:
         else (
             request.source,
             candidate,
+            *(reference.image for reference in request.references),
         )
     )
     for image in inputs:
+        if type(image) is not ImagePayload:
+            raise VisualVerifierError(
+                OPENAI_EDIT_REFERENCES_UNSUPPORTED,
+                "The OpenAI picture verifier requires original user reference bytes.",
+            )
         try:
             refuse_noncanonical_spatial_exif(image.data)
         except ClaudeSetupError:
@@ -155,7 +190,7 @@ def _images(request: ObservationRequest) -> tuple[VisualImageAttachment, ...]:
             ) from None
     if isinstance(request, GenerationVerificationRequest):
         return (_attachment(0, "CANDIDATE", candidate),)
-    return (_attachment(0, "SOURCE", request.source), _attachment(1, "CANDIDATE", candidate))
+    return _attachments(request)
 
 
 def _wire_schema(node: dict[str, Any]) -> dict[str, Any]:
@@ -200,6 +235,7 @@ def _wire_images(images: tuple[VisualImageAttachment, ...]) -> tuple[ProviderIma
 class VisualStageRequest(ProviderRequest):
     observation: ObservationRequest = field(repr=False)
     count_original_sha256: str | None = field(default=None, repr=False)
+    edit_reference_media: EditReferenceMedia | None = field(default=None, repr=False)
 
 
 class VisualVerifierCodec:
@@ -213,6 +249,12 @@ class VisualVerifierCodec:
         self.selection = _selection(settings, role)
         if settings.openai_vlm is None:
             raise ValueError("OpenAI picture verification needs its configured window")
+        edit_verifier = settings.openai_vlm.edit_verifier
+        self._reference_mode_enabled = (
+            role == "edit_verifier"
+            and edit_verifier is not None
+            and edit_verifier.reference_media == EXACT_USER_ROSTER
+        )
         if (
             self.selection.provider_id != PROVIDER_OPENAI
             or self.selection.protocol != "observation_first_v1"
@@ -244,6 +286,11 @@ class VisualVerifierCodec:
             original_sha256 = generation_prompt_sha256(visual.original_prompt)
         if visual.allow_cloud is not True or original_sha256 != admission.original_sha256:
             raise ValueError("OpenAI verifier prompt or consent refused")
+        _require_reference_media(
+            visual, self.role, request.edit_reference_media, admission.runtime_job
+        )
+        if request.edit_reference_media is not None and not self._reference_mode_enabled:
+            raise ValueError("OpenAI edit verifier reference media mode refused")
         images = _images(visual)
         expected: ObservationPrompt | VisualVerifierCall
         if (
@@ -288,6 +335,14 @@ class VisualVerifierCodec:
         )
 
 
+def edit_reference_store_busy_refusal() -> VisualVerifierError:
+    return VisualVerifierError(
+        "openai_verifier_request_refused",
+        "The correction store is busy.",
+        reason=OPENAI_EDIT_REFERENCE_STORE_BUSY,
+    )
+
+
 class OpenAIVisualTransport:
     """One job's immutable authorization and observed transfers."""
 
@@ -307,6 +362,7 @@ class OpenAIVisualTransport:
         dispatch_is_active: Callable[[], bool] | None = None,
         generated_source: LiveGeneratedSource | None = None,
         count_trial: CountTrialGrant | None = None,
+        edit_references: LiveEditReferenceMedia | None = None,
     ) -> None:
         self._resolved = resolved
         self._role = role
@@ -324,6 +380,7 @@ class OpenAIVisualTransport:
         self._dispatch_is_active = dispatch_is_active
         self._generated_source = generated_source
         self._count_trial = count_trial
+        self._edit_references = edit_references
         self.ledger_calls: int | None = None
         self.count_variant_sha256: str | None = None
 
@@ -359,6 +416,30 @@ class OpenAIVisualTransport:
             return None, "openai_verifier_job_not_registered"
         if self._mode == "edit" and self._source_sha256 is None:
             return None, "openai_verifier_image_binding"
+        if self._role == "edit_verifier":
+            media = None if self._edit_references is None else self._edit_references.media
+            slots = grant.receipts(self._role)
+            backend = bound_backend(settings, self._role)
+            if (
+                backend is None
+                or len(slots) > min(selection.max_images, backend.capabilities.max_images)
+                or (
+                    media is not None
+                    and (
+                        media.job_id != self._job_id
+                        or media.source_sha256 != self._source_sha256
+                        or media.original_sha256 != self._original
+                        or self._dispatch_is_active is None
+                    )
+                )
+            ):
+                return None, OPENAI_EDIT_REFERENCE_BINDING
+            try:
+                require_edit_reference_slots(slots, media)
+            except EditReferenceMediaError as refused:
+                return None, refused.code
+        elif self._edit_references is not None:
+            return None, OPENAI_EDIT_REFERENCE_BINDING
         runtime = {
             slot.runtime for slot in grant.receipts(self._role) if isinstance(slot, RuntimeSlot)
         }
@@ -398,9 +479,18 @@ class OpenAIVisualTransport:
     def verification_slot_refusal(self) -> str | None:
         return self._grant()[1]
 
+    def require_reference_media(self, request: ObservationRequest) -> None:
+        media = None if self._edit_references is None else self._edit_references.media
+        _require_reference_media(request, self._role, media, self._job_id)
+
     async def __call__(self, call: VisualVerifierCall) -> str:
         from .openai_audit_enhancement import role_provider
-        from .openai_vlm_provider import StageImage, TransferNotCurrentError, transfer_receipt
+        from .openai_vlm_provider import (
+            EditReferencesNotCurrentError,
+            StageImage,
+            TransferNotCurrentError,
+            transfer_receipt,
+        )
         from .visual_composition import VisualRawEvidence
 
         visual = call.observation_request
@@ -441,6 +531,7 @@ class OpenAIVisualTransport:
             raise VisualVerifierError(
                 "openai_verifier_image_binding", "The verifier image differs."
             )
+        self.require_reference_media(visual)
         images = _images(visual)
         manifest = _canonical_json([_manifest_value(image) for image in images])
         prompt_bytes = call.system_text.encode() + b"\x00" + call.user_text.encode()
@@ -533,6 +624,9 @@ class OpenAIVisualTransport:
                 identity=identity,
                 observation=visual,
                 count_original_sha256=self._original if self._role == COUNT_STAGE else None,
+                edit_reference_media=None
+                if self._edit_references is None
+                else self._edit_references.media,
             )
             block = settings.openai_vlm
             assert block is not None  # _grant checked the immutable settings.
@@ -545,12 +639,17 @@ class OpenAIVisualTransport:
                 seen=seen,
                 capture_text=check_raw,
                 is_active=self._is_active,
-                **(
-                    {"dispatch_is_active": self._dispatch_is_active}
-                    if self._role == COUNT_STAGE
-                    else {}
-                ),
+                dispatch_is_active=self._dispatch_is_active,
+                edit_references=self._edit_references,
             )
+        except EditReferenceStoreBusyError:
+            raise edit_reference_store_busy_refusal() from None
+        except EditReferencesNotCurrentError:
+            raise VisualVerifierError(
+                "openai_verifier_request_refused",
+                "OpenAI verification was refused.",
+                reason=OPENAI_EDIT_REFERENCE_BINDING,
+            ) from None
         except TransferNotCurrentError:
             raise VisualVerifierError(
                 "openai_verifier_request_refused",

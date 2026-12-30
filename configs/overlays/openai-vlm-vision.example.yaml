@@ -48,9 +48,11 @@
 #      {role: audit, receipts: [{runtime: source}]},
 #      {role: edit_verifier, receipts: [{runtime: source}, {runtime: candidate}]}]}
 # The edit_verifier line is for an OpenAI edit verifier. That one also needs verification
-# provider_id and model_id, its vlm_role_backends and window.role_limits entries and a
-# count_verification that does not read the verifier's local backend. It refuses an edit with
-# reference pictures: keep another verifier and leave its grant out for such a job.
+# provider_id and model_id, its vlm_role_backends and window.role_limits entries, and an explicit
+# `openai_vlm.edit_verifier: {reference_media: source_candidate_only}` block. Set the mode to
+# `exact_user_roster` only for ordinary single-pass edits with individually consented original
+# user samples. Append their exact labelled image receipts after SOURCE and CANDIDATE in each
+# enrolled job's edit-verifier grant. The verifier, backend and vision limits must fit the roster.
 # linked-block-begin
 # verification:
 #   attesting_providers: [local, openai]

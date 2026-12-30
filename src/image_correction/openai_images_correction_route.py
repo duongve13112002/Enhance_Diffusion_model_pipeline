@@ -87,6 +87,12 @@ from image_correction.editor_placed_exterior import editor_placed_verification
 from image_correction.editor_projection import EditorTextPlan, unplanned_editor_text
 from image_correction.global_edits import attested_global_removal_edit
 from image_correction.masking import CandidateMaskSelection, build_edit_support
+from image_correction.openai_edit_reference_media import (
+    OPENAI_EDIT_REFERENCES_UNSUPPORTED,
+    EditReferenceMediaError,
+    LiveEditReferenceMedia,
+    bind_route_edit_reference_media,
+)
 from image_correction.openai_images_editor import (
     AsyncOpenAIImagesEditorAdapter,
     OpenAIImagesEditConfig,
@@ -138,6 +144,7 @@ from image_correction.verification_contracts import (
 )
 from image_correction.verifier_attestation import configured_verifier_rule
 from image_correction.visual_composition import visual_pipeline_verifier_from_settings
+from image_correction.vlm_provider_ids import PROVIDER_OPENAI
 from image_correction.wait_limits import bounded_wait
 
 # Called with the route's prompt token counter as a keyword only on a guarded FLUX route.
@@ -553,6 +560,7 @@ class OpenAIImagesCorrectionRouteExecutor:
         user_mask_sink: list[bytes] | None = None,
         user_reference_sink: list[UserSuppliedReference] | None = None,
         text_plan_sink: list[str] | None = None,
+        verifier_reference_sink: list[LiveEditReferenceMedia] | None = None,
     ) -> bytes:
         """Re-verify the stored request; a verified user mask and the verified user-supplied
         references are appended to their sinks."""
@@ -564,7 +572,8 @@ class OpenAIImagesCorrectionRouteExecutor:
             and correction.references.mode == "auto"
         ):
             self._registry.require_auto_reference_current(authorization.job_id)
-        assets = self._runtime_loader().load_request_assets(
+        runtime = self._runtime_loader()
+        assets = runtime.load_request_assets(
             authorization.job_id,
             cloud_editor=self._cloud_editor,
             evaluated_at=datetime.now(UTC),
@@ -596,6 +605,25 @@ class OpenAIImagesCorrectionRouteExecutor:
             authorization,
             destination_references=assets.references,
         )
+        if (
+            verifier_reference_sink is not None
+            and self._resolved.settings.verification.provider_id == PROVIDER_OPENAI
+        ):
+            try:
+                media = bind_route_edit_reference_media(
+                    self._resolved,
+                    runtime,
+                    assets,
+                    job_id=authorization.job_id,
+                    request_sha256=authorization.request_sha256,
+                    cloud_editor=self._cloud_editor,
+                )
+            except EditReferenceMediaError as refused:
+                raise VerifierSlotRefusalError(
+                    f"{VERIFIER_SLOT_UNAVAILABLE}:{refused.code}"
+                ) from None
+            if media is not None:
+                verifier_reference_sink.append(media)
         if user_mask_sink is not None and assets.user_mask is not None:
             user_mask_sink.append(assets.user_mask)
         if user_reference_sink is not None:
@@ -1155,13 +1183,17 @@ class OpenAIImagesCorrectionRouteExecutor:
         verified_mask: list[bytes] = []
         verified_references: list[UserSuppliedReference] = []
         verified_text_plan: list[str] = []
+        verifier_references: list[LiveEditReferenceMedia] = []
         self._revalidate(
             authorization,
             source_sha256=source_sha256,
             user_mask_sink=verified_mask,
             user_reference_sink=verified_references,
             text_plan_sink=verified_text_plan,
+            verifier_reference_sink=verifier_references,
         )
+        edit_references = verifier_references[0] if verifier_references else None
+        dispatch_cancel = context.dispatch_cancel_requested
         owned = _OwnedImagesCall(wake_waiters=self._transport_slots.wake)
         with self._lock:
             if context.job_id in self._calls:
@@ -1183,6 +1215,10 @@ class OpenAIImagesCorrectionRouteExecutor:
                     runtime_settings, authorization.support_request
                 ),
                 cancel_requested=lambda: owned.cancelled.is_set() or context.cancel_requested(),
+                dispatch_cancel_requested=None
+                if dispatch_cancel is None
+                else lambda: owned.cancelled.is_set() or dispatch_cancel(),
+                openai_edit_references=edit_references,
             )
             owned.own_cleanup(visual.close)
             # Edf1008: no editor work without a verifier slot (fail before the GPU, not after).
@@ -1275,6 +1311,11 @@ class OpenAIImagesCorrectionRouteExecutor:
             # refusal it owns (the per-request edit bound of decision 301d, the user-reference
             # budget of decision 506) applies unchanged; a plan that would need more than one
             # pass is refused before any editor call instead of being split or trimmed.
+            single_pass_refusal = None
+            if single_dispatch:
+                single_pass_refusal = REFUSED_SINGLE_DISPATCH_UNSUPPORTED
+            elif edit_references is not None:
+                single_pass_refusal = OPENAI_EDIT_REFERENCES_UNSUPPORTED
             multipass = run_reference_passes(
                 composer=composer,
                 registry=self._registry,
@@ -1286,9 +1327,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                 deadline_monotonic=context.deadline_monotonic,
                 cancelled=cancelled,
                 select_transport_source=select_pass_source,
-                single_pass_refusal=REFUSED_SINGLE_DISPATCH_UNSUPPORTED
-                if single_dispatch
-                else None,
+                single_pass_refusal=single_pass_refusal,
             )
             if multipass is not None:
                 return multipass
@@ -1303,6 +1342,10 @@ class OpenAIImagesCorrectionRouteExecutor:
                 capabilities=self._capabilities,
                 deadline_monotonic=context.deadline_monotonic,
             )
+            if edit_references is not None and auto_references is not None:
+                raise VerifierSlotRefusalError(
+                    f"{VERIFIER_SLOT_UNAVAILABLE}:{OPENAI_EDIT_REFERENCES_UNSUPPORTED}"
+                )
             # R3-MERGED-VLM M3b: the first full-plan pass alone carries the bound edit rewrite
             # (the identity when the merged step is off); rounds below get ``support`` without it.
             first_support, _ = prepare_edit_rewrite_support(
@@ -1328,6 +1371,13 @@ class OpenAIImagesCorrectionRouteExecutor:
             work = binding.work.model_copy(
                 update={"deadline_monotonic": context.deadline_monotonic}
             )
+            if edit_references is not None and work.edit_request is not None:
+                try:
+                    edit_references.media.require_editor_references(work.edit_request.references)
+                except EditReferenceMediaError as refused:
+                    raise VerifierSlotRefusalError(
+                        f"{VERIFIER_SLOT_UNAVAILABLE}:{refused.code}"
+                    ) from None
             first = finalize_auto_reference_result(
                 binding.runner(work),
                 auto_references,
@@ -1355,6 +1405,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                 deadline_monotonic=context.deadline_monotonic,
                 cancelled=cancelled,
                 select_transport_source=select_pass_source,
+                single_pass_user_references=edit_references is not None,
             )
         finally:
             try:

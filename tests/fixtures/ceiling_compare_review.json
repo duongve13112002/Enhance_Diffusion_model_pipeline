@@ -1,6 +1,7 @@
 {
   "schema": "ceiling-compare-review-v1",
   "rows": [
+    {"file": "image_correction/correction_jobs.py", "site": "max(0.0, dispatch.deadline - time.monotonic())", "class": "protocol-bound", "reason": "The correction store converts an expired dispatch deadline to zero remaining SQLite wait time.", "count": 1, "anchors": [["CorrectionJobStore.guard_edit_reference_dispatch", "max(0.0, dispatch.deadline - time.monotonic())"]]},
     {"file": "image_correction/generation_jobs.py", "site": "max(0.0, dispatch.deadline - time.monotonic())", "class": "protocol-bound", "reason": "The generation store converts an expired dispatch deadline to zero remaining SQLite wait time.", "count": 1, "anchors": [["GenerationJobStore.guard_generated", "max(0.0, dispatch.deadline - time.monotonic())"]]},
     {"file": "image_correction/openai_vlm_ledger.py", "site": "max(0.0, busy_deadline - time.monotonic())", "class": "protocol-bound", "reason": "The ledger converts an absolute deadline to a nonnegative SQLite wait within the configured busy timeout.", "count": 1, "anchors": [["OpenAILedger._transaction", "max(0.0, busy_deadline - time.monotonic())"]]},
     {"file": "image_correction/openai_image_backend.py", "site": "400 <= status < 500", "class": "protocol-bound", "reason": "HTTP client-error status class of a provider refusal; it selects a result code, not a limit.", "count": 2, "anchors": [["classify_rejection", "400 <= status < 500"], ["classify_rejection", "400 <= status < 500"]]},

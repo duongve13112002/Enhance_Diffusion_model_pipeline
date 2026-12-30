@@ -630,6 +630,8 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "openai_image_correction_route.py",
     "profile_overlay.py",
     "openai_vlm_ledger.py",
+    "openai_vlm_media.py",
+    "openai_edit_reference_media.py",
     "openai_vlm_provider.py",
     "openai_vlm_settings.py",
     "gemini_vlm_usd.py",
