@@ -1,6 +1,7 @@
 # Research Note Index and Manager
 
 - [T17 complete store reads](T17-store-pages.md) covers paging, digest compatibility, and the Windows picture cache's first-write race. Use it to qualify larger stores and migrate local profiles. Verification uses synthetic Windows CPU fixtures.
+- [Generation mask uploads](T6-generation-mask.md) describes source orientation, mask polarity and outside-pixel evidence for R-200, R-242 and R-261. CPU contract scope. Hosted masks remain unverified.
 
 - [Knowledge text script admission](../knowledge-platform.md#script-admission-for-knowledge-text) records the Unicode rule and property provenance. Use it to trace script refusals in retrieval or curator inputs. Verification covers CPU admission and the frozen query replay.
 - [Route A for single-name catalogues](R3-route-a.md#single-name-catalogues) covers the messy-query pool, the [chooser for one use of a repeated word](R3-route-a.md#judging-one-use-of-a-repeated-word) and [selection batches](R3-route-a.md#batching-route-a-selection). Use it for prompt, profile and receipt checks. CPU fixtures and labelled doubles have evidence. Live measurement is pending.

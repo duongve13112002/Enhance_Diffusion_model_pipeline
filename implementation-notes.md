@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Generation mask delivery (T6, decision 1200)
+
+The generation gate checks exterior pixels independently of correction's verdict. Supplied-image resume stays refused. [Mask research and threshold selection](docs/note/T6-generation-mask.md)
+
 ## T17 knowledge head scans (decision 1201, R-206 and R-258)
 
 Complete readers page one WAL snapshot with independent row, byte and time budgets. Authorization keeps its existing digest encoding, and index artifact reads use a separate file budget. [Research and Windows cache repair](docs/note/T17-store-pages.md)

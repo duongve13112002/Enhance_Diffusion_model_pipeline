@@ -2092,7 +2092,11 @@ generation_pipeline:
   # R3 batch E1 (decisions 346, 351, 352, 357), declared explicitly, all off: no edit-source
   # resize, no reference used as the canvas, no place label, no variant choice. reference_as_canvas
   # on needs canvas_roles and correction.mode after_generation; tie_rule is inert while mode is off.
-  request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
+  request_images:
+    edit_source_long_side: null
+    reference_as_canvas: "off"
+    canvas_roles: []
+    outside_user_mask_change: deliver_unverified
   place_identity: {mode: "off", reference_roles: []}
   variant_selection: {mode: "off", tie_rule: highest_ranked}
   # T-E2f (decisions 347, 352, 514), declared explicitly, off: no model-memory confirmation of a

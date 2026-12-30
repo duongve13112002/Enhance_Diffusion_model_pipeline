@@ -749,6 +749,7 @@ async def test_linked_edit_uses_the_exact_fitted_source_and_bounds_reference_con
             edit_source_long_side=128,
             reference_as_canvas="off",
             canvas_roles=(),
+            outside_user_mask_change="deliver_unverified",
         ),
         max_decode_pixels=128 * 128,
         max_pixels=128 * 128,

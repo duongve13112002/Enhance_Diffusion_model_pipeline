@@ -221,7 +221,7 @@ def test_a_dependent_key_needs_the_generation_key(key: str) -> None:
 
 
 def test_the_generation_key_needs_a_whole_image_permission() -> None:
-    """The generation API carries no mask, so a deployment that forbids it can never dispatch."""
+    """A mask can scope the edit even when the deployment forbids whole-image dispatch."""
 
     payload = leg_payload()
     policy = payload["policy"]
@@ -234,6 +234,8 @@ def test_the_generation_key_needs_a_whole_image_permission() -> None:
     permissions["change_kind_ceiling"] = [
         item for item in permissions["change_kind_ceiling"] if item["scope"] != "whole_image"
     ]
+    assert RuntimeSettings.model_validate(payload).policy.allow_global_edit is False
+    payload["correction"]["planning_dispatch"]["implied_whole_image_scope"] = True
     with pytest.raises(ValueError, match=r"requires policy\.allow_global_edit"):
         RuntimeSettings.model_validate(payload)
 

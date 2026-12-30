@@ -743,8 +743,7 @@ class HttpGenerationService:
         submission: GenerationSubmission,
         images: Sequence[bytes] = (),
     ) -> tuple[RemoteGenerationJob, bool]:
-        """Submit a request; ``images`` are the declared images' bytes (input image first,
-        then the user references in order), sent unchanged as multipart parts."""
+        """Submit source, ordered references and optional mask unchanged as multipart parts."""
 
         del actor_id
         body = _encode_submission(submission)
@@ -1103,6 +1102,11 @@ def _encode_submission(submission: GenerationSubmission) -> bytes:
             "user_references": (
                 None if references is None else [item.document() for item in references]
             ),
+            **(
+                {}
+                if submission.user_mask is None
+                else {"user_mask": submission.user_mask.document()}
+            ),
         },
         ensure_ascii=False,
         allow_nan=False,
@@ -1123,6 +1127,10 @@ def _encode_multipart(
         declared.append(("input_image", submission.input_image.media_type))
     for index, item in enumerate(submission.user_references or ()):
         declared.append((f"user_reference-{index}", item.media_type))
+    if submission.user_mask is not None:
+        if submission.user_mask.media_type != "image/png":
+            raise GenerationPipelineError("user_mask_invalid", 400)
+        declared.append(("mask", submission.user_mask.media_type))
     for name, media_type in declared:
         if type(media_type) is not str or media_type not in REQUEST_IMAGE_MEDIA_TYPES:
             code = "input_image_invalid" if name == "input_image" else "user_references_invalid"

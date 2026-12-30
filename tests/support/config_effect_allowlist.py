@@ -935,7 +935,6 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
             "config.CorrectionTechnicalVerificationSettings.max_outside_support_change_ratio",
             "config.CorrectionTechnicalVerificationSettings.max_protected_change_ratio",
             "config.CorrectionTechnicalVerificationSettings.outside_support_mode",
-            "config.CorrectionTechnicalVerificationSettings.pixel_change_threshold",
         ),
     ),
     *_mapping(

@@ -11855,12 +11855,14 @@ class GenerationRequestImagesSettings(FrozenConfigModel):
     when the request names no image (labelled ``reference_used_as_canvas``); ``off`` never
     does. The block is optional; absent it reads ``edit_source_long_side: None``,
     ``reference_as_canvas: off``, and it is omitted from dumps so the settings hash of a
-    profile that does not declare it stays put.
+    profile that does not declare it stays put. A supplied mask needs the block's explicit
+    outside-change policy, which determines whether the edited image may be delivered.
     """
 
     edit_source_long_side: StrictInt | None = Field(ge=1)
     reference_as_canvas: Literal["off", "on"]
     canvas_roles: tuple[ReferenceRole, ...]
+    outside_user_mask_change: Literal["deliver_unverified", "refuse"]
 
     @model_validator(mode="before")
     @classmethod
@@ -13157,17 +13159,17 @@ class RuntimeSettings(FrozenConfigModel):
                 "correction.planning_dispatch.unplanned_from_generation requires "
                 "generation_pipeline.correction.mode after_generation"
             )
-        # The generation API carries no mask, so its only scope is the whole image.
-        if not self.policy.allow_global_edit:
+        dispatch = self.correction.planning_dispatch
+        whole_image_only = pipeline.request_images is None
+        if (
+            whole_image_only or dispatch.implied_whole_image_scope
+        ) and not self.policy.allow_global_edit:
             raise ValueError(
                 "correction.planning_dispatch.unplanned_from_generation requires "
                 "policy.allow_global_edit"
             )
         # Without a usable planner reply nothing reads the likeness intent, so such a job stops.
-        if (
-            self.correction.planning_dispatch.after_unusable_planner_reply
-            and pipeline.likeness.block_named_persons
-        ):
+        if dispatch.after_unusable_planner_reply and pipeline.likeness.block_named_persons:
             raise ValueError(
                 "correction.planning_dispatch.after_unusable_planner_reply requires "
                 "generation_pipeline.likeness.block_named_persons false"

@@ -100,6 +100,7 @@ from image_correction.planning_dispatch import (
     GENERATION_DISPATCH_KEYS,
     GENERATION_JOB_METADATA_KEY,
     GENERATION_PLANNER_STOP_KEY,
+    IN_PROCESS_JOB_ID,
     KEY_AFTER_UNOBSERVED_TARGET,
     KEY_AFTER_UNPLANNED_VIOLATION,
     KEY_AFTER_UNUSABLE_PLANNER_REPLY,
@@ -124,7 +125,6 @@ from image_correction.planning_dispatch import (
     generation_planner_stop,
     generation_references,
     generation_scope,
-    is_generation_leg,
     record_keys_enabled,
     unplanned_descriptor,
     unplanned_record,
@@ -151,6 +151,7 @@ from image_correction.technical_verifier import (
 from image_correction.user_mask import (
     OUT_OF_REGION_DROPPED,
     SOURCE_DELIVERY_REASONS,
+    USER_MASK_EDITOR_UNSUPPORTED,
     USER_MASK_SOFT_GUIDE,
     order_routes_for_user_mask,
 )
@@ -839,15 +840,20 @@ class CandidateCoordinator:
         if any(item.ordinal >= job.candidate_index for item in prior):
             raise CandidateCoordinatorError("candidate cursor would repeat stored evidence")
         if job.candidate_index >= len(routes):
+            reason = (
+                USER_MASK_EDITOR_UNSUPPORTED
+                if not routes
+                and self._has_user_mask(job_id)
+                and IN_PROCESS_JOB_ID.fullmatch(job_id)
+                else "candidate_routes_exhausted"
+            )
             if automatic_exits:
-                return self._automatic_exit(
-                    job_id, "G10", "candidate_routes_exhausted", expected_etag=job.etag
-                )
+                return self._automatic_exit(job_id, "G10", reason, expected_etag=job.etag)
             return self._store.transition(
                 job_id,
                 CorrectionJobState.NEEDS_REVIEW,
                 expected_etag=job.etag,
-                reason_code="candidate_routes_exhausted",
+                reason_code=reason,
             )
 
         cancel_event = self._cancel_events.setdefault(job_id, threading.Event())
@@ -3475,7 +3481,9 @@ class CandidateCoordinator:
         """
 
         routes = self._eligible_routes(job_id)
-        for route in routes or (self._routes if user_mask else ()):
+        for route in routes or (
+            tuple(item for item in self._routes if item.mask_free) if user_mask else ()
+        ):
             if (
                 route_ineligibility(
                     strategy=route.preservation_strategy,
@@ -3537,9 +3545,14 @@ class CandidateCoordinator:
         # The leg is proven by the gate's generation material and the stored request together;
         # its scope then replaces the policy grant, which was copied from the profile.
         metadata = {} if request is None else request.upstream_metadata
-        proven = generation_leg and is_generation_leg(job_id, metadata)
+        scope = generation_scope(job_id, metadata)
+        proven = (
+            generation_leg
+            and scope is not None
+            and (scope == SCOPE_USER_MASK) == (mask is not None)
+        )
         leg = leg_enabled and proven
-        leg_scope = generation_scope(job_id, metadata) if leg else None
+        leg_scope = scope if leg else None
         implied = leg_scope == SCOPE_IMPLIED and KEY_IMPLIED_WHOLE_IMAGE_SCOPE in keys
         requested = leg_scope == SCOPE_GLOBAL_EDIT
         user_references = inputs.user_references if inputs is not None and leg else ()
@@ -3696,6 +3709,14 @@ class CandidateCoordinator:
             routes = order_routes_for_user_mask(
                 routes, mask_free=lambda item: item.mask_free, soft_mask=lambda item: item.soft_mask
             )
+            if IN_PROCESS_JOB_ID.fullmatch(job_id):
+                routes = tuple(
+                    route
+                    for route in routes
+                    if not route.soft_mask
+                    or route.preservation_strategy
+                    is PreservationStrategyName.DETERMINISTIC_COMPOSITE
+                )
         if self._replans_placement(job_id):
             # Each route past the first runs only after its own re-plan has been minted.
             return routes
@@ -4746,7 +4767,9 @@ def read_unplanned_record(
     # and its stored reference images must be exactly the declared ones.
     metadata = request.upstream_metadata
     leg_scope = generation_scope(job.job_id, metadata)
-    if leg_scope is None and GENERATION_JOB_METADATA_KEY in metadata:
+    if GENERATION_JOB_METADATA_KEY in metadata and (
+        leg_scope is None or (leg_scope == SCOPE_USER_MASK) != (mask is not None)
+    ):
         return None
     try:
         references = generation_references(job.job_id, metadata)

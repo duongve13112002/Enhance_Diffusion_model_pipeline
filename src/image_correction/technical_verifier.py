@@ -788,6 +788,35 @@ def _mask_flags(png: bytes) -> bytes:
         return bytes(value == 255 for value in image.convert("L").tobytes())
 
 
+def outside_user_mask_changes(
+    source: bytes,
+    candidate: bytes,
+    mask: bytes,
+    *,
+    max_image_pixels: int,
+    threshold: int,
+) -> tuple[int, int]:
+    """Return changed and total preserved pixels in the oriented RGBA grid."""
+
+    with (
+        _decode_full_image(source, max_image_pixels=max_image_pixels) as original,
+        _decode_full_image(candidate, max_image_pixels=max_image_pixels) as edited,
+        _decode_full_image(mask, max_image_pixels=max_image_pixels) as support,
+    ):
+        if original.size != edited.size or original.size != support.size or support.mode != "L":
+            raise ValueError("outside-mask comparison geometry is incompatible")
+        with original.convert("RGBA") as left, edited.convert("RGBA") as right:
+            changed = _changed_pixel_flags(left, right, threshold=threshold)
+        outside = count = 0
+        for delta, editable in zip(changed, support.tobytes(), strict=True):
+            if not editable:
+                outside += 1
+                count += delta
+        if not outside:
+            raise ValueError("outside-mask comparison has no preserved pixels")
+        return count, outside
+
+
 def _worse_outcome(left: TechnicalOutcome, right: TechnicalOutcome) -> TechnicalOutcome:
     priority = {
         TechnicalOutcome.PASSED: 0,

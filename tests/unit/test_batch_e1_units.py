@@ -246,6 +246,7 @@ def images_block(**updates: Any) -> GenerationRequestImagesSettings:
         "edit_source_long_side": None,
         "reference_as_canvas": "off",
         "canvas_roles": [],
+        "outside_user_mask_change": "deliver_unverified",
     }
     values.update(updates)
     return GenerationRequestImagesSettings.model_validate(values)
@@ -412,6 +413,7 @@ def test_a_non_default_request_images_block_is_accepted() -> None:
         {"canvas_roles": ["not_a_role"]},
         {"canvas_roles": ["illustration", "illustration"]},
         {"reference_as_canvas": "on", "canvas_roles": []},
+        {"outside_user_mask_change": "pass"},
     ],
 )
 def test_a_bad_request_images_value_is_refused(updates: dict[str, Any]) -> None:
@@ -419,12 +421,16 @@ def test_a_bad_request_images_value_is_refused(updates: dict[str, Any]) -> None:
         images_block(**updates)
 
 
-@pytest.mark.parametrize("name", ["edit_source_long_side", "reference_as_canvas", "canvas_roles"])
+@pytest.mark.parametrize(
+    "name",
+    ["edit_source_long_side", "reference_as_canvas", "canvas_roles", "outside_user_mask_change"],
+)
 def test_request_images_must_declare_every_setting(name: str) -> None:
     values: dict[str, Any] = {
         "edit_source_long_side": None,
         "reference_as_canvas": "off",
         "canvas_roles": [],
+        "outside_user_mask_change": "deliver_unverified",
     }
     del values[name]
     with pytest.raises(ValidationError, match="declare every setting"):
@@ -499,6 +505,7 @@ def test_the_canvas_needs_a_correction_stage() -> None:
         "edit_source_long_side": None,
         "reference_as_canvas": "on",
         "canvas_roles": ["placement_guide"],
+        "outside_user_mask_change": "deliver_unverified",
     }
     assert values["correction"]["mode"] != "after_generation"
     with pytest.raises(ValidationError, match="correction"):
