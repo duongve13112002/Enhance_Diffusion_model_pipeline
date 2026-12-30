@@ -17,6 +17,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.knowledge_contracts import (
+    AssertionPayload,
     AssetPayload,
     ConceptPayload,
     KnowledgeLifecycleState,
@@ -32,6 +33,7 @@ from image_correction.knowledge_curator_import import (
     concept_id_for,
     execute_import,
 )
+from image_correction.knowledge_declared_names_settings import DeclaredNamesSettings
 from image_correction.knowledge_import import KnowledgeImportLimits
 from image_correction.knowledge_index import (
     ActivatedKnowledgeIndex,
@@ -39,7 +41,10 @@ from image_correction.knowledge_index import (
     build_and_activate_knowledge_index,
 )
 from image_correction.knowledge_infor_import import (
+    InforFolder,
     InforParseError,
+    InforText,
+    _merge_declared_concepts,
     parse_infor,
     plan_infor_import,
 )
@@ -75,6 +80,7 @@ from tests.support.store_transfer import labelled_store_reader
 from tests.unit.test_knowledge_curator_import import _approved_copy
 from tests.unit.test_knowledge_index import ExplicitEmbedding
 from tests.unit.test_knowledge_index import _settings as _index_settings
+from tests.unit.test_store_settings import DECLARED_BLOCK, ROOT
 
 NOW = datetime(2026, 10, 15, 9, 0, tzinfo=UTC)
 CLASS = "rnd_noncommercial"
@@ -1078,3 +1084,187 @@ def test_the_sidecar_is_not_counted_as_an_image_and_its_name_is_a_profile_value(
         _with_variants(profile, "infor.txt")
     with pytest.raises(ValidationError):
         _with_variants(profile, "sub/variants.txt")
+
+
+def declared_profile(
+    profile: CuratorImportProfile, *, settings: dict[str, str] | None = None, **bounds: int
+) -> CuratorImportProfile:
+    payload = import_profile_payload(profile)
+    payload["infor_import"].update(bounds)
+    payload["infor_import"]["declared_names"] = DECLARED_BLOCK | (settings or {})
+    return CuratorImportProfile.model_validate(payload)
+
+
+def write_declared_folder(
+    source: Path, folder: str, names: str, description: str, colors: tuple[int, ...]
+) -> Path:
+    target = source / folder
+    target.mkdir(parents=True)
+    (target / "infor.txt").write_bytes(f"{names}\n{description}\n".encode())
+    for color in colors:
+        (target / f"{color}.png").write_bytes(png_bytes((color, 12, 27)))
+    return target
+
+
+@pytest.mark.parametrize(
+    ("line", "code"),
+    [
+        (";Hầu đồng", "declared_name_empty"),
+        ("Hầu đồng;", "declared_name_empty"),
+        ("Hầu đồng;;Áo dài", "declared_name_empty"),
+        ("Hầu đồng; ;Áo dài", "declared_name_empty"),
+        ("Hầu đồng\uff1bÁo dài", "keyword_compatibility_form"),
+        ("Hầu đồng\u037eÁo dài", "declared_separator_form"),
+        ("Hầu đồng;Áo d\u0430̀i", "keyword_mixed_script"),
+        ("Hầu đồng;Áo\u200b dài", "control_character"),
+        (f"Hầu đồng;{_nfd('HẦU ĐỒNG')}", "declared_name_duplicate"),
+    ],
+)
+def test_bad_declarations_refuse_the_named_folder(
+    profile: CuratorImportProfile, project_root: Path, project_tmp: Path, line: str, code: str
+) -> None:
+    folder = write_declared_folder(project_tmp, "source", line, "Description", (1,))
+    plan = _plan(declared_profile(profile), project_root, project_tmp)
+    assert not plan.records and not plan.sources
+    assert [(issue.code, issue.file) for issue in plan.issues] == [(code, folder.name)]
+
+
+@given(
+    names=st.lists(
+        st.sampled_from(("Hầu đồng", "Áo dài", "Straße", "帽子", "Шляпа", "Ακτή")),
+        min_size=1,
+        unique=True,
+    ),
+    separator=st.sampled_from((";", "|", "§", "·")),
+)
+def test_split_preserves_exact_normalized_names(names: list[str], separator: str) -> None:
+    settings = DeclaredNamesSettings.model_validate(DECLARED_BLOCK | {"separator": separator})
+    parsed = parse_infor(
+        _nfd(f"{separator.join(f'  {name}  ' for name in names)}\nDescription").encode(),
+        max_bytes=MAX_BYTES,
+        max_description_characters=MAX_DESCRIPTION,
+        declared_names=settings,
+    )
+    assert parsed.declared_names == tuple(names)
+
+
+def test_only_the_configured_separator_splits_a_name_line() -> None:
+    parsed = parse_infor(
+        "Áo dài | Nón quai thao; Khăn vấn\nDescription".encode(),
+        max_bytes=MAX_BYTES,
+        max_description_characters=MAX_DESCRIPTION,
+        declared_names=DeclaredNamesSettings.model_validate(DECLARED_BLOCK),
+    )
+    assert parsed.declared_names == ("Áo dài | Nón quai thao", "Khăn vấn")
+
+
+@given(
+    rows=st.lists(
+        st.sets(st.sampled_from(("Hầu đồng", "Áo dài", "Nón quai thao")), min_size=1),
+        min_size=1,
+        max_size=5,
+    ),
+)
+def test_merging_folders_preserves_names_and_ids_independent_of_input_order(
+    rows: list[set[str]],
+) -> None:
+    profile = declared_profile(example_profile(ROOT))
+    rule = profile.infor_import
+    assert rule is not None
+    topics = {
+        f"folder-{index}": tuple((concept_id_for(name), name) for name in sorted(names))
+        for index, names in enumerate(rows)
+    }
+    folders = [
+        InforFolder(
+            key,
+            "test",
+            InforText("", key, tuple(name for _, name in entries)),
+            (),
+        )
+        for key, entries in topics.items()
+    ]
+    forward, issues = _merge_declared_concepts(folders, topics, {}, profile, rule)
+    backward, other_issues = _merge_declared_concepts(folders[::-1], topics, {}, profile, rule)
+    assert not issues and not other_issues
+    assert forward == backward
+    names = set().union(*rows)
+    assert set(forward) == {concept_id_for(name) for name in names}
+    assert {
+        item.concept.preferred_label
+        for item in forward.values()
+        if isinstance(item, ConceptPayload)
+    } == names
+
+
+def test_all_pictures_and_shared_description_order_are_configurable(
+    profile: CuratorImportProfile, project_root: Path, project_tmp: Path
+) -> None:
+    write_declared_folder(project_tmp, "a", "Áo dài;Nón quai thao", "Shared.", (1, 2, 3, 4))
+    write_declared_folder(project_tmp, "b", "Áo dài", "Solo.", (5,))
+    write_declared_folder(project_tmp, "c", "Áo dài", "Shared.", (6,))
+    configured = declared_profile(profile, max_images_per_folder=4, max_description_characters=14)
+    plan = _plan(configured, project_root, project_tmp)
+    assert not plan.issues
+    assert len(plan.sources) == 6
+    assertions = _payloads(plan, AssertionPayload)
+    assert len(assertions) == 10
+    assert all(item.assertion.qualifiers == {"visibility": "declared"} for item in assertions)
+    labels = {
+        item.concept.preferred_label: item.concept.description
+        for item in _payloads(plan, ConceptPayload)
+    }
+    assert labels == {"Áo dài": "Shared.\n\nSolo.", "Nón quai thao": "Shared."}
+    solo = declared_profile(profile, settings={"description_order": "single_name_folder_first"})
+    assert {
+        item.concept.description
+        for item in _payloads(_plan(solo, project_root, project_tmp), ConceptPayload)
+    } == {"Solo.\n\nShared.", "Shared."}
+    too_long = _plan(
+        declared_profile(profile, max_description_characters=13), project_root, project_tmp
+    )
+    assert not too_long.records and _codes(too_long) == ["description_too_large"]
+    too_many = _plan(declared_profile(profile, max_images_per_folder=3), project_root, project_tmp)
+    assert not too_many.records and not too_many.sources
+    assert [(issue.code, issue.file) for issue in too_many.issues] == [("too_many_files", "a")]
+
+
+def test_picture_bytes_cannot_belong_to_two_folders(
+    profile: CuratorImportProfile, project_root: Path, project_tmp: Path
+) -> None:
+    write_declared_folder(project_tmp, "a", "Áo dài;Nón quai thao", "Shared.", (1,))
+    write_declared_folder(project_tmp, "b", "Áo dài", "Solo.", (1,))
+    plan = _plan(declared_profile(profile), project_root, project_tmp)
+    assert not plan.records and not plan.sources
+    assert [(issue.code, issue.file) for issue in plan.issues] == [("duplicate_image_bytes", "b")]
+
+
+def test_missing_optional_sidecar_cannot_raise_the_picture_limit(
+    profile: CuratorImportProfile, project_root: Path, project_tmp: Path
+) -> None:
+    write_declared_folder(project_tmp, "a", "Áo dài;Nón quai thao", "Shared.", (1, 2))
+    configured = declared_profile(_with_variants(profile), max_images_per_folder=1)
+    plan = _plan(configured, project_root, project_tmp)
+    assert not plan.records and not plan.sources
+    assert [(issue.code, issue.file) for issue in plan.issues] == [("too_many_images", "a")]
+
+
+def test_approved_alias_joins_across_folders_and_same_folder_alias_collision_refuses(
+    project_root: Path, project_tmp: Path
+) -> None:
+    profile = declared_profile(example_profile(project_root))
+    write_declared_folder(project_tmp, "a", "Vịnh Hạ Long", "Shared.", (1,))
+    second = write_declared_folder(project_tmp, "b", "Ha Long Bay", "Solo.", (2,))
+    plan = _plan(profile, project_root, project_tmp)
+    assert not plan.issues
+    (concept,) = _payloads(plan, ConceptPayload)
+    assert concept.concept.concept_id == concept_id_for("Vịnh Hạ Long")
+    assert {item.assertion.subject_id for item in _payloads(plan, AssertionPayload)} == {
+        concept.concept.concept_id
+    }
+    (second / "infor.txt").write_bytes("Vịnh Hạ Long;Ha Long Bay\nSolo.".encode())
+    plan = _plan(profile, project_root, project_tmp)
+    assert not plan.records
+    assert [(issue.code, issue.file) for issue in plan.issues] == [
+        ("duplicate_declared_concept", "b")
+    ]

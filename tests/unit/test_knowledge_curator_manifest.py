@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from base64 import b64decode
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -22,6 +23,8 @@ from image_correction import knowledge_store as storage
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
 from image_correction.knowledge_api import ReviewDecisionBody, reviewed_revision
 from image_correction.knowledge_contracts import (
+    AssertionPayload,
+    AssetPayload,
     AuditAction,
     ConceptPayload,
     KnowledgeRecord,
@@ -35,6 +38,8 @@ from image_correction.knowledge_curator_import import (
     CuratorPreviewError,
 )
 from image_correction.knowledge_curator_manifest import (
+    DECLARED_MANIFEST_SCHEMA,
+    MANIFEST_SCHEMA,
     canonical_folder_manifest,
     execute_folder_manifest,
     prepare_folder_manifest,
@@ -59,6 +64,7 @@ from tests.knowledge_curator_support import (
     remove_link,
 )
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
+from tests.unit.test_knowledge_infor_import import declared_profile, write_declared_folder
 
 CURATOR = "local-curator"
 RIGHTS = "rnd_noncommercial"
@@ -135,6 +141,319 @@ def cli_run(root: Path, profile: CuratorImportProfile, console: ConsoleDouble, *
         console,
         None,
     )
+
+
+@pytest.fixture
+def declared_store(
+    scratch_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile]:
+    _, runtime, legacy = scratch_store
+    folder = project_tmp / "declared-store"
+    folder.mkdir()
+    store = make_store(project_root, folder, max_records_per_transaction=12)
+    runtime = replace(
+        runtime,
+        database_path=store.database_path,
+        blob_root=store.blob_root,
+        store_limits=store._limits,
+    )
+    monkeypatch.setattr(cli, "_runtime", lambda *_args, **_kwargs: (runtime, store))
+    monkeypatch.setattr(cli, "_vault", lambda *_args: VaultDouble())
+    return store, runtime, legacy
+
+
+def test_v3_preview_pin_import_and_replay_exact_graph(
+    declared_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store, _, legacy = declared_store
+    profile = declared_profile(legacy, settings={"separator": "|"})
+    source = project_tmp / "source"
+    write_declared_folder(source, "a", "Áo giao lĩnh | Nón quai thao", "Shared.", (1, 2, 3, 4))
+    write_declared_folder(source, "b", "Nón quai thao | Khăn vấn", "Second.", (5,))
+    args = ("--source", str(source), "--rights-class", RIGHTS)
+    console = ConsoleDouble()
+    assert cli_run(project_root, profile, console, "plan-folder-manifest", *args) == cli.EXIT_OK
+    preview = json.loads(capsys.readouterr().out)
+    manifest = preview["manifest"]
+    assert manifest["schema_version"] == DECLARED_MANIFEST_SCHEMA
+    assert manifest["visibility_mode"] == "trust_declaration"
+    assert manifest["description_source"] == "shared_paragraph"
+    assert {(topic["folder"], topic["keyword"]) for topic in manifest["topics"]} == {
+        ("a", "Áo giao lĩnh"),
+        ("a", "Nón quai thao"),
+        ("b", "Nón quai thao"),
+        ("b", "Khăn vấn"),
+    }
+    assert {item["preferred_label"]: item["description"] for item in manifest["concepts"]} == {
+        "Áo giao lĩnh": "Shared.",
+        "Nón quai thao": "Shared.\n\nSecond.",
+        "Khăn vấn": "Second.",
+    }
+    assert {item["path"] for item in manifest["pictures"]} == {
+        "a/1.png",
+        "a/2.png",
+        "a/3.png",
+        "a/4.png",
+        "b/5.png",
+    }
+    for picture in manifest["pictures"]:
+        expected = (
+            {"Áo giao lĩnh", "Nón quai thao"}
+            if picture["path"].startswith("a/")
+            else {"Nón quai thao", "Khăn vấn"}
+        )
+        assert {link["keyword"] for link in picture["links"]} == expected
+        assert {link["visibility"] for link in picture["links"]} == {"declared"}
+    assert not any(preview["difference"][key] for key in ("unchanged", "changed", "missing"))
+    manifest_id = preview["manifest_id"]
+    assert (
+        cli_run(
+            project_root,
+            profile,
+            console,
+            "approve-folder-manifest",
+            *args,
+            "--curator",
+            CURATOR,
+            "--expect-manifest-id",
+            manifest_id,
+        )
+        == cli.EXIT_OK
+    )
+    approved = json.loads(capsys.readouterr().out)
+    assert approved["manifest"] == manifest
+    assert len(console.prompts) == 1 and manifest_id in console.prompts[0]
+    assert store.list_current(100, require_complete=True) == ()
+    with pytest.raises(CuratorImportError, match="manifest approval is invalid"):
+        read_folder_approval(store, manifest_id, legacy)
+    for created in (44, 0):
+        assert (
+            cli_run(
+                project_root,
+                profile,
+                console,
+                "import-approved-folder",
+                *args,
+                "--manifest-id",
+                manifest_id,
+            )
+            == cli.EXIT_OK
+        )
+        assert json.loads(capsys.readouterr().out)["records_created"] == created
+    assert len(console.prompts) == 1
+    heads = store.list_current(100, require_complete=True)
+    assert len(heads) == 44
+    assert sum(isinstance(record.payload, AssetPayload) for record in heads) == 5
+    assertions = [
+        record.payload.assertion for record in heads if isinstance(record.payload, AssertionPayload)
+    ]
+    assert len(assertions) == 10
+    assert all(item.qualifiers == {"visibility": "declared"} for item in assertions)
+
+
+def test_v3_difference_accepts_additions_and_reports_changed_and_missing(
+    declared_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store, runtime, legacy = declared_store
+    profile = declared_profile(legacy)
+    source = project_tmp / "source"
+    first = write_declared_folder(source, "a", "Áo dài;Nón quai thao", "Shared.", (1, 2))
+    write_declared_folder(source, "b", "Nón quai thao", "Second.", (3,))
+    manifest_args = (project_root, str(source), RIGHTS, {}, profile, runtime, store)
+    for expected_new in (26, 8):
+        with prepare_folder_manifest(*manifest_args) as initial:
+            approval = store.record_manifest_approval(
+                initial.document,
+                curator_id=CURATOR,
+                expected_heads=initial.guard_heads,
+                _authorization=initial._authorization,
+            )
+        with prepare_folder_manifest(*manifest_args, approval=approval) as prepared:
+            assert (
+                execute_folder_manifest(store, prepared, approval)["records_created"]
+                == expected_new
+            )
+        if expected_new == 26:
+            (first / "4.png").write_bytes(png_bytes((4, 12, 27)))
+    args = ("--source", str(source), "--rights-class", RIGHTS)
+    console = ConsoleDouble()
+    assert cli_run(project_root, profile, console, "plan-folder-manifest", *args) == cli.EXIT_OK
+    unchanged = json.loads(capsys.readouterr().out)["difference"]
+    assert len(unchanged["unchanged"]) == 34
+    assert not any(unchanged[key] for key in ("new", "changed", "missing"))
+    (first / "1.png").unlink()
+    (first / "infor.txt").write_bytes("Áo dài;Nón quai thao\nChanged.".encode())
+    assert (
+        cli_run(project_root, profile, console, "plan-folder-manifest", *args) == cli.EXIT_REFUSED
+    )
+    held = json.loads(capsys.readouterr().out)
+    assert held["status"] == "held"
+    assert {row["path"] for row in held["difference"]["missing"] if row["kind"] == "asset"} == {
+        "a/1.png"
+    }
+    assert {row["label"] for row in held["difference"]["changed"] if row["kind"] == "concept"} == {
+        "Áo dài",
+        "Nón quai thao",
+    }
+    assert (
+        cli_run(
+            project_root,
+            profile,
+            console,
+            "approve-folder-manifest",
+            *args,
+            "--curator",
+            CURATOR,
+            "--expect-manifest-id",
+            held["manifest_id"],
+        )
+        == cli.EXIT_REFUSED
+    )
+    assert not console.prompts
+    assert len(store.list_current(100, require_complete=True)) == 34
+
+    for name in ("2.png", "4.png"):
+        (first / name).unlink()
+    with pytest.raises(CuratorImportError, match=r"a: no_images; missing prior pictures: a/1\.png"):
+        cli_run(project_root, profile, console, "plan-folder-manifest", *args)
+
+
+def test_v3_refuses_attachments_before_they_can_select_a_subset(
+    declared_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store, runtime, legacy = declared_store
+    source = project_tmp / "source"
+    write_declared_folder(source, "a", "Áo dài;Nón quai thao", "Shared.", (1, 2))
+    with (
+        pytest.raises(CuratorImportError, match="folder attachments are not implemented yet"),
+        prepare_folder_manifest(
+            project_root,
+            str(source),
+            RIGHTS,
+            {"a": "concept-existing"},
+            declared_profile(legacy),
+            runtime,
+            store,
+        ),
+    ):
+        pytest.fail("declared import accepted an attachment")
+
+
+def test_v3_refuses_the_one_keyword_legacy_prescreen(
+    declared_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+) -> None:
+    _, _, legacy = declared_store
+    payload = import_profile_payload(declared_profile(legacy))
+    payload.update(
+        vlm_prescreen_enabled=True,
+        vlm_prescreen_profile="configs/owned-fixture.yaml",
+        vlm_prescreen_stage="planner",
+        vlm_prescreen_max_images=2,
+    )
+    with pytest.raises(ValidationError, match="pre-screen for declared-name folders"):
+        CuratorImportProfile.model_validate(payload)
+
+
+def test_null_declared_names_preserves_the_v2_manifest_bytes(
+    scratch_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    _, runtime, _ = scratch_store
+    store_dir = project_tmp / "golden-store"
+    store_dir.mkdir()
+    store = make_store(project_root, store_dir)
+    runtime = replace(runtime, store_limits=store._limits)
+    source = project_tmp / "source"
+    folder = write_declared_folder(source, "folder", "Áo giao lĩnh | Nón quai thao", "Shared.", ())
+    # Freeze raster bytes independently of the host's PNG encoder.
+    images = (
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4"
+        "nGNk5JFmwAaYsIoOWgkAJd4AOILMgDMAAAAASUVORK5CYII=",
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4"
+        "nGNk4pFmwAaYsIoOWgkAJqUAOexL8R4AAAAASUVORK5CYII=",
+    )
+    for index, image in enumerate(images, start=1):
+        (folder / f"{index}.png").write_bytes(b64decode(image))
+    profile = example_profile(project_root, concept_labels=None)
+    with prepare_folder_manifest(
+        project_root, str(source), RIGHTS, {}, profile, runtime, store
+    ) as prepared:
+        # Replace machine-specific values so the baseline identity can be checked cross-platform.
+        fixed = {
+            **prepared.content,
+            "source": "fixture/source",
+            "store_binding": "fixture-store",
+            "source_directories": {".": (1, 2), "folder": (1, 3)},
+        }
+        identity, _ = canonical_folder_manifest(fixed)
+    assert identity == "manifest-984e14e710b36e034a7b49d5fbc5395fa2c1ff5b05244243dd7213f422cb8bd6"
+
+
+def test_v3_rejects_v2_approval_and_refuses_changes_after_its_pin(
+    declared_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store, runtime, legacy = declared_store
+    source = project_tmp / "legacy"
+    write_declared_folder(source, "a", "Áo dài | Nón quai thao", "Shared.", (9,))
+    with prepare_folder_manifest(
+        project_root, str(source), RIGHTS, {}, legacy, runtime, store
+    ) as old:
+        assert old.content["schema_version"] == MANIFEST_SCHEMA
+        assert old.content["topics"][0]["keyword"] == "Áo dài | Nón quai thao"
+        assert "pictures" not in old.content
+        legacy_approval = store.record_manifest_approval(
+            old.document,
+            curator_id=CURATOR,
+            expected_heads=old.guard_heads,
+            _authorization=old._authorization,
+        )
+    profile = declared_profile(legacy)
+    assert read_folder_approval(store, legacy_approval.manifest_id, legacy) == legacy_approval
+    with pytest.raises(CuratorImportError, match="manifest approval is invalid"):
+        read_folder_approval(store, legacy_approval.manifest_id, profile)
+    folder = write_declared_folder(project_tmp / "v3", "a", "Áo dài;Nón quai thao", "Shared.", (1,))
+    args = ("--source", str(folder.parent), "--rights-class", RIGHTS)
+    console = ConsoleDouble()
+    assert cli_run(project_root, profile, console, "plan-folder-manifest", *args) == cli.EXIT_OK
+    manifest_id = json.loads(capsys.readouterr().out)["manifest_id"]
+
+    class ChangingVault(VaultDouble):
+        def verify(self, console: ConsoleDouble, *, curator_id: str, action: str) -> None:
+            super().verify(console, curator_id=curator_id, action=action)
+            (folder / "infor.txt").write_bytes("Áo dài;Nón quai thao\nChanged.".encode())
+
+    monkeypatch.setattr(cli, "_vault", lambda *_args: ChangingVault())
+    with pytest.raises(CuratorPreviewError, match="changed after preview"):
+        cli_run(
+            project_root,
+            profile,
+            console,
+            "approve-folder-manifest",
+            *args,
+            "--curator",
+            CURATOR,
+            "--expect-manifest-id",
+            manifest_id,
+        )
+    assert len(console.prompts) == 1
+    assert store.manifest_approval(manifest_id, max_bytes=profile.manifest_max_bytes) is None
+    assert store.list_current(100, require_complete=True) == ()
 
 
 def _seed_decisions(

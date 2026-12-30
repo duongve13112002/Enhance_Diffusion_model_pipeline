@@ -10,7 +10,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from itertools import islice
 from pathlib import Path, PureWindowsPath
-from typing import Any, cast
+from typing import Any, Literal, cast
+from urllib.parse import unquote
 
 from image_correction.config import MAX_CONFIG_BYTES
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
@@ -23,6 +24,7 @@ from image_correction.knowledge_contracts import (
     PublisherPayload,
     ReviewDecision,
     ReviewState,
+    SourceDocumentPayload,
     canonical_json_bytes,
     knowledge_payload_sha256,
 )
@@ -32,13 +34,15 @@ from image_correction.knowledge_curator_import import (
     CuratorPreviewError,
     ImportChunk,
     PlannedImport,
+    _is_approval_of,
     approval_refusal,
     effective_rights,
+    payload_links,
     plan_chunks,
     utc_now,
 )
 from image_correction.knowledge_import import ValidatedAsset, ValidatedKnowledgeImport
-from image_correction.knowledge_infor_import import plan_infor_import
+from image_correction.knowledge_infor_import import declared_source_scope, plan_infor_import
 from image_correction.knowledge_runtime import KnowledgeRuntimeSettings
 from image_correction.knowledge_store import (
     FolderManifestApproval,
@@ -53,7 +57,9 @@ from image_correction.safe_artifact_io import (
 from image_correction.wait_limits import bounded_ssize
 
 MANIFEST_SCHEMA = "knowledge-curator-folder-manifest-v2"
+DECLARED_MANIFEST_SCHEMA = "knowledge-curator-folder-manifest-v3"
 _MANIFEST_ID = re.compile(r"manifest-[0-9a-f]{64}")
+type _Difference = dict[str, list[dict[str, str]]]
 
 
 def _sha256(data: bytes) -> str:
@@ -86,7 +92,7 @@ def _inventory(root: Path, source: Path, profile: CuratorImportProfile) -> tuple
         raise CuratorImportError("folder manifests require infor_import settings")
     files: list[Path] = []
     folders = _entries(source, rule.max_folders)
-    if not folders:
+    if not folders and rule.declared_names is None:
         raise CuratorImportError("folder manifest has no keyword folders")
     for folder in folders:
         require_safe_project_artifact_path(
@@ -96,7 +102,12 @@ def _inventory(root: Path, source: Path, profile: CuratorImportProfile) -> tuple
             raise CuratorImportError("folder manifest source may contain only keyword folders")
         remaining = profile.manifest_max_files - len(files)
         # The required infor file and optional variants sidecar are the only metadata entries.
-        members = _entries(folder, min(remaining, rule.max_images_per_folder + 2))
+        try:
+            members = _entries(folder, min(remaining, rule.max_images_per_folder + 2))
+        except CuratorImportError as error:
+            if rule.declared_names is None:
+                raise
+            raise CuratorImportError(f"folder {folder.name!r}: {error}") from error
         if not members:
             raise CuratorImportError("folder manifest contains an empty keyword folder")
         files.extend(members)
@@ -130,20 +141,30 @@ class PreparedFolderManifest:
     plan: PlannedImport
     chunks: tuple[ImportChunk, ...]
     guard_heads: Mapping[str, str]
+    difference: _Difference | None
     _authorization: _CuratorAuthorization
     verify_input: Callable[[], None]
     verify_screen_profile: Callable[[], None]
 
 
-def _stored_heads(approval: FolderManifestApproval, store: KnowledgeStore) -> dict[str, str]:
+def _manifest_schema(profile: CuratorImportProfile) -> str:
+    if profile.infor_import is not None and profile.infor_import.declared_names is not None:
+        return DECLARED_MANIFEST_SCHEMA
+    return MANIFEST_SCHEMA
+
+
+def _stored_heads(
+    approval: FolderManifestApproval, store: KnowledgeStore, *, schema: str
+) -> dict[str, str]:
     try:
         content = loads_bounded(approval.document, max_depth=MAX_STORED_JSON_DEPTH)
         if (
             not isinstance(content, dict)
-            or content.get("schema_version") != MANIFEST_SCHEMA
+            or content.get("schema_version") != schema
             or content.get("store_binding") != store.manifest_store_binding
             or not isinstance(content.get("guard_heads"), dict)
             or canonical_json_bytes(content) != approval.document
+            or approval.manifest_id != f"manifest-{_sha256(approval.document)}"
         ):
             raise ValueError
         guards = content["guard_heads"]
@@ -164,6 +185,7 @@ def read_folder_approval(
     approval = store.manifest_approval(manifest_id, max_bytes=profile.manifest_max_bytes)
     if approval is None:
         raise CuratorImportError("no human approval exists for this folder manifest")
+    _stored_heads(approval, store, schema=_manifest_schema(profile))
     return approval
 
 
@@ -221,6 +243,11 @@ def prepare_folder_manifest(
     class_rule = profile.rights_classes.get(rights_class)
     if rule is None or class_rule is None:
         raise CuratorImportError("folder manifests need infor settings and a declared rights class")
+    declared = rule.declared_names is not None
+    if declared and attachments:
+        raise CuratorImportError("folder attachments are not implemented yet for declared names")
+    schema = _manifest_schema(profile)
+    prior_guards = None if approval is None else _stored_heads(approval, store, schema=schema)
     supplied = Path(source)
     if any(part.casefold() == ".secrets" for part in supplied.parts) or ".." in supplied.parts:
         raise CuratorImportError("folder manifest source is outside the permitted project paths")
@@ -232,7 +259,6 @@ def prepare_folder_manifest(
     entries = _inventory(root, source_dir, profile)
     directories = _directory_identities(root, source_dir, entries)
     screen_digest = prescreen_profile_digest(root, profile)
-    prior_guards = None if approval is None else _stored_heads(approval, store)
     with store._authorization_scope() as authorization:
         files: list[dict[str, Any]] = []
         fingerprints: dict[Path, tuple[int, str]] = {}
@@ -319,7 +345,23 @@ def prepare_folder_manifest(
             attachments=attached,
             verified_read=read_snapshot,
         )
-        if planned.issues or not planned.records:
+        if declared and not entries and all(issue.code == "no_folders" for issue in planned.issues):
+            planned = replace(
+                planned,
+                issues=(),
+                origin={**planned.origin, "concepts": [], "pictures": []},
+            )
+        if planned.issues or (not declared and not planned.records):
+            if declared:
+                refused = ", ".join(
+                    f"{issue.file or '.'}: {issue.code}" for issue in planned.issues
+                )
+                scope = declared_source_scope(source_dir.relative_to(root))
+                prior_paths = set(_source_record_paths(heads, scope, profile).values())
+                present_paths = {item["path"] for item in files}
+                if missing_paths := sorted(prior_paths - present_paths):
+                    refused += f"; missing prior pictures: {', '.join(missing_paths)}"
+                raise CuratorImportError(f"folder manifest input was refused ({refused})")
             codes = ", ".join(sorted({issue.code for issue in planned.issues}))
             raise CuratorImportError(f"folder manifest input was refused ({codes or 'empty_plan'})")
         if read_paths != fingerprints.keys():
@@ -340,7 +382,26 @@ def prepare_folder_manifest(
                 for bundle, asset in planned.sources.items()
             },
         )
-        guards = _guard_heads(planned, heads, target_info, prior_guards)
+        difference = None
+        if declared:
+            difference, unchanged = _declared_difference(
+                planned, heads, declared_source_scope(source_dir.relative_to(root)), profile
+            )
+            guards = (
+                unchanged
+                if prior_guards is None
+                else {
+                    record_id: version
+                    for record_id, version in unchanged.items()
+                    if record_id in prior_guards
+                }
+            )
+            if prior_guards is not None and (
+                guards != prior_guards or difference["changed"] or difference["missing"]
+            ):
+                raise CuratorImportError("folder manifest dependency head changed or went missing")
+        else:
+            guards = _guard_heads(planned, heads, target_info, prior_guards)
         chunks = tuple(
             plan_chunks(
                 planned.records,
@@ -360,16 +421,16 @@ def prepare_folder_manifest(
             chunk_inventory.append(fresh)
             known.update(record_id for record_id, _ in fresh)
         count = sum(map(len, chunk_inventory))
-        if count == 0:
+        if count == 0 and not declared:
             raise CuratorImportError("folder manifest has no new records")
         drafts = []
         for draft in planned.origin["drafts"]:
             attached_info = target_info.get(draft["folder"])
             drafts.append({**draft, "attachment": attached_info})
-        if len({draft["concept_id"] for draft in drafts}) != len(drafts):
+        if not declared and len({draft["concept_id"] for draft in drafts}) != len(drafts):
             raise CuratorImportError("multiple keyword folders resolve to the same concept")
         content = {
-            "schema_version": MANIFEST_SCHEMA,
+            "schema_version": schema,
             "store_binding": store.manifest_store_binding,
             "source": source_dir.relative_to(root).as_posix(),
             "source_directories": directories,
@@ -394,6 +455,13 @@ def prepare_folder_manifest(
             "vlm_prescreen_stage": profile.vlm_prescreen_stage,
             "vlm_prescreen_max_images": profile.vlm_prescreen_max_images,
         }
+        if declared:
+            content.update(
+                {
+                    key: planned.origin[key]
+                    for key in ("visibility_mode", "description_source", "concepts", "pictures")
+                }
+            )
         manifest_id, encoded = canonical_folder_manifest(content)
         if len(encoded) > profile.manifest_max_bytes:
             raise CuratorImportError("folder manifest exceeds its configured document byte bound")
@@ -408,6 +476,7 @@ def prepare_folder_manifest(
             if (
                 head is not None
                 and draft_record.record_id not in guards
+                and (not declared or approval is not None)
                 and (approval is None or head.etag != _approved_record(draft_record, approval).etag)
             ):
                 raise CuratorImportError("folder manifest conflicts with an existing record")
@@ -419,6 +488,7 @@ def prepare_folder_manifest(
             planned,
             chunks,
             guards,
+            difference,
             authorization,
             verify_input,
             verify_screen_profile,
@@ -482,6 +552,84 @@ def _guard_heads(
     return guards
 
 
+def _declared_difference(
+    planned: PlannedImport,
+    heads: Mapping[str, KnowledgeRecord],
+    source_scope: str,
+    profile: CuratorImportProfile,
+) -> tuple[_Difference, dict[str, str]]:
+    """Compare the exact incoming graph and the prior graph owned by this source."""
+    prior = _source_record_paths(heads, source_scope, profile)
+    incoming = {record.record_id: record for record in planned.records}
+    paths = _source_record_paths(incoming, source_scope, profile)
+    picture_heads = {
+        head.payload.asset.sha256: head
+        for head in heads.values()
+        if isinstance(head.payload, AssetPayload)
+    }
+    difference: _Difference = {key: [] for key in ("new", "unchanged", "changed", "missing")}
+    unchanged: dict[str, str] = {}
+    for record_id, record in sorted(incoming.items()):
+        head = heads.get(record_id)
+        same_bytes = (
+            picture_heads.get(record.payload.asset.sha256)
+            if isinstance(record.payload, AssetPayload)
+            else None
+        )
+        status: Literal["new", "unchanged", "changed", "missing"]
+        if head is None:
+            status = "new" if same_bytes is None else "changed"
+        elif (
+            head.domain == record.domain
+            and head.lifecycle_state is KnowledgeLifecycleState.ACTIVE
+            and head.review.state is ReviewState.APPROVED
+            and (head.payload_sha256 == record.payload_sha256 or _is_approval_of(head, record))
+        ):
+            status = "unchanged"
+            unchanged[record_id] = head.version_id
+        else:
+            status = "changed"
+        row = _difference_row(record, paths.get(record_id))
+        if head is None and same_bytes is not None:
+            row["existing_record_id"] = same_bytes.record_id
+        difference[status].append(row)
+    for record_id in sorted(prior.keys() - incoming.keys()):
+        difference["missing"].append(_difference_row(heads[record_id], prior[record_id]))
+    return difference, unchanged
+
+
+def _source_record_paths(
+    records: Mapping[str, KnowledgeRecord], source_scope: str, profile: CuratorImportProfile
+) -> dict[str, str]:
+    paths: dict[str, str] = {}
+    for record in records.values():
+        if (
+            record.domain != profile.domain
+            or not isinstance(record.payload, SourceDocumentPayload)
+            or not record.payload.source_locator.startswith(source_scope)
+        ):
+            continue
+        relative, _, _ = record.payload.source_locator[len(source_scope) :].partition(":sha256:")
+        path = unquote(relative)
+        pending = [record.record_id]
+        while pending:
+            record_id = pending.pop()
+            if record_id in paths or record_id not in records:
+                continue
+            paths[record_id] = path
+            pending.extend(payload_links(records[record_id].payload))
+    return paths
+
+
+def _difference_row(record: KnowledgeRecord, path: str | None) -> dict[str, str]:
+    row = {"record_id": record.record_id, "kind": record.payload.kind.value}
+    if isinstance(record.payload, ConceptPayload):
+        row["label"] = record.payload.concept.preferred_label
+    elif path is not None:
+        row["path"] = path
+    return row
+
+
 def _approved_record(record: KnowledgeRecord, approval: FolderManifestApproval) -> KnowledgeRecord:
     payload = record.payload
     if isinstance(payload, AssertionPayload):
@@ -523,6 +671,10 @@ def execute_folder_manifest(
     """Import only sealed records and bytes, once per approved chunk."""
     if approval.manifest_id != prepared.manifest_id or approval.document != prepared.document:
         raise CuratorImportError("folder import does not match its human approval")
+    if prepared.difference is not None and (
+        prepared.difference["changed"] or prepared.difference["missing"]
+    ):
+        raise CuratorImportError("folder import contains changed or missing prior records")
     prepared.verify_input()
     report: dict[str, Any] = {
         "manifest_id": approval.manifest_id,

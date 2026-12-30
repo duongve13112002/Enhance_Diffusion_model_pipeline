@@ -123,9 +123,9 @@ def _parser() -> argparse.ArgumentParser:
     reimport.add_argument("--jsonl", required=True, help="knowledge-import JSONL file")
     reimport.add_argument("--archive", help="knowledge-assets ZIP bundle")
     infor = commands.add_parser(
-        "import-infor", help="import keyword folders (infor.txt plus images) as drafts"
+        "import-infor", help="import folders with infor.txt and pictures as drafts"
     )
-    infor.add_argument("--source", required=True, help="folder holding one folder per keyword")
+    infor.add_argument("--source", required=True, help="source directory holding the named folders")
     infor.add_argument(
         "--rights-class",
         required=True,
@@ -625,6 +625,18 @@ def _review_folder(
         "status": "planned",
         "results": [],
     }
+    if prepared.difference is not None:
+        report["difference"] = prepared.difference
+        reason = None
+        if prepared.difference["changed"] or prepared.difference["missing"]:
+            reason = "the folder manifest contains changed or missing prior records"
+        elif approving and prepared.content["record_count"] == 0:
+            reason = "the folder manifest has no new records"
+        if reason is not None:
+            report.update(
+                status="held", refusal=approval_refusal(CuratorPreviewError(reason), None)
+            )
+            return report, EXIT_REFUSED
     if profile.vlm_prescreen_enabled:
         from image_correction.knowledge_curator_prescreen import screen_prepared_folder
 

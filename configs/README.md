@@ -1,15 +1,26 @@
 # Configuration Specification
 
-T22b profiles require explicit `null` keys in each configured parent. The curator
+T22b profiles require explicit keys in each configured parent. The curator
 profile declares `knowledge_curator_import.infor_import.declared_names`.
 Runtime profiles declare `knowledge.image_vectors`, `knowledge.reference_selection`,
 and `generation_pipeline.part_instruction`. A configured
 `generation_pipeline.retrieval.concept_selection` or
 `correction.references.catalogue.selection` declares `batch: null`. A null
-parent needs no children. Missing declarations fail validation. The two knowledge
-blocks may opt into picture vectors and representatives. The other keys require null.
-Disabled declarations preserve existing settings digests. See the
-[T22b configuration note](../docs/note/T22b-store-settings.md).
+parent needs no children. A missing key fails validation. The committed null
+values preserve existing settings digests and behavior. The two knowledge blocks
+may opt into picture vectors and representatives. `batch` and `part_instruction`
+still require null. The curator setting accepts the following block under
+`knowledge_curator_import.infor_import`.
+
+```yaml
+declared_names:
+  separator: "|"
+  visibility_mode: trust_declaration
+  description_mode: shared_paragraph
+  description_order: single_name_folder_first
+```
+
+See the [T22b configuration and import note](../docs/note/T22b-store-settings.md).
 
 For an opt-in example, merge these keys into the knowledge-service profile used
 with an image-capable Qwen3-VL embedding service. Match the embedding service's

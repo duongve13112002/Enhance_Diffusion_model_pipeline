@@ -112,7 +112,7 @@ def test_runtime_store_keys_require_null(
         assert RuntimeSettings.model_validate(profile_payload) == settings
 
 
-def test_curator_declared_names_requires_null() -> None:
+def test_curator_declared_names_is_required_and_null_keeps_the_digest() -> None:
     raw = load_profile_yaml((ROOT / CURATOR).read_text(encoding="utf-8"))
     block = raw["knowledge_curator_import"]["infor_import"]
     assert block.pop("declared_names") is None
@@ -120,7 +120,7 @@ def test_curator_declared_names_requires_null() -> None:
         load_import_profile(CURATOR, ROOT, encoded=yaml.safe_dump(raw).encode())
     for value in INVALID_VALUES:
         block["declared_names"] = value
-        with pytest.raises(CuratorImportError, match=r"declared_names is not implemented yet"):
+        with pytest.raises(CuratorImportError, match=r"infor_import\.declared_names"):
             load_import_profile(CURATOR, ROOT, encoded=yaml.safe_dump(raw).encode())
 
     block["declared_names"] = None
@@ -129,6 +129,60 @@ def test_curator_declared_names_requires_null() -> None:
     assert profile.infor_import.declared_names is None
     assert "declared_names" not in profile.infor_import.model_dump()
     assert hashlib.sha256(canonical_json_bytes(profile)).hexdigest() == HEAD_DIGESTS[CURATOR]
+
+
+DECLARED_BLOCK = {
+    "separator": ";",
+    "visibility_mode": "trust_declaration",
+    "description_mode": "shared_paragraph",
+    "description_order": "folder_order",
+}
+
+
+@pytest.mark.parametrize("field", DECLARED_BLOCK)
+def test_all_declared_name_settings_are_required(field: str) -> None:
+    raw = load_profile_yaml((ROOT / CURATOR).read_text(encoding="utf-8"))
+    infor = raw["knowledge_curator_import"]["infor_import"]
+    infor["declared_names"] = {key: value for key, value in DECLARED_BLOCK.items() if key != field}
+    with pytest.raises(CuratorImportError, match=rf"declared_names\.{field}: Field required"):
+        load_import_profile(CURATOR, ROOT, encoded=yaml.safe_dump(raw).encode())
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "reason"),
+    [
+        ("separator", "", "one normalized"),
+        ("separator", ";;", "one normalized"),
+        ("separator", "x", "one normalized"),
+        ("separator", 1, "valid string"),
+        ("separator", "\u200b", "one normalized"),
+        ("separator", "\uff5c", "one normalized"),
+        ("visibility_mode", "model_check", "not implemented yet"),
+        ("visibility_mode", "automatic", "trust_declaration"),
+        ("description_mode", "model_extract", "not implemented yet"),
+        ("description_mode", "model_describe", "not implemented yet"),
+        ("description_mode", "unknown", "shared_paragraph"),
+        ("description_order", "unknown", "single_name_folder_first"),
+    ],
+)
+def test_invalid_or_unimplemented_declared_settings_are_refused(
+    field: str, value: object, reason: str
+) -> None:
+    raw = load_profile_yaml((ROOT / CURATOR).read_text(encoding="utf-8"))
+    infor = raw["knowledge_curator_import"]["infor_import"]
+    infor["declared_names"] = DECLARED_BLOCK | {field: value}
+    with pytest.raises(CuratorImportError, match=rf"declared_names\.{field}: .*{reason}"):
+        load_import_profile(CURATOR, ROOT, encoded=yaml.safe_dump(raw).encode())
+
+
+def test_declared_block_loads_and_changes_the_curator_profile_digest() -> None:
+    raw = load_profile_yaml((ROOT / CURATOR).read_text(encoding="utf-8"))
+    infor = raw["knowledge_curator_import"]["infor_import"]
+    infor["declared_names"] = DECLARED_BLOCK
+    profile = load_import_profile(CURATOR, ROOT, encoded=yaml.safe_dump(raw).encode())
+    assert profile.infor_import is not None
+    assert profile.infor_import.model_dump()["declared_names"] == DECLARED_BLOCK
+    assert hashlib.sha256(canonical_json_bytes(profile)).hexdigest() != HEAD_DIGESTS[CURATOR]
 
 
 def test_tracked_profile_mappings_declare_every_store_key() -> None:
