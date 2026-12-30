@@ -196,7 +196,13 @@ def test_a_pool_without_restoration_composes_no_model_pool(
     monkeypatch.setattr(knowledge_server, "compose_model_pool", refuse)
 
     composition = _compose(
-        _payload(project_root, root, restoration=False, model_pool_profile=None),
+        _payload(
+            project_root,
+            root,
+            restoration=False,
+            model_pool_profile=None,
+            restored_prompt_scoring=None,
+        ),
         root,
         managed_embedding_backend_factory=_never_loaded,
     )

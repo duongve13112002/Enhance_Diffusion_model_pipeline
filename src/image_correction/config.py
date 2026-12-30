@@ -74,6 +74,7 @@ from .claude_settings import (
     ClaudeSettings,
 )
 from .concept_pool_contracts import MAX_WIRE_POOL_CONCEPTS
+from .concept_pool_contracts import ConceptRestoredScoring as ConceptRestoredScoring
 from .concept_retrieval_contracts import MAX_WIRE_TEXT_CHARACTERS
 from .contracts import (
     ENHANCER_LEDGER_CALLS,
@@ -7265,7 +7266,6 @@ class KnowledgeAutoBundleSettings(FrozenConfigModel):
 # Protocol-bound vocabularies of the concept-retrieval stack (R3-CONCEPT-WIRING). Config cannot
 # import the stack modules (their imports reach this module), so a unit test compares each
 # literal with the stack's own ``get_args`` and refuses drift.
-ConceptRestoredScoring = Literal["max_of_original_and_restored", "original_only"]
 
 
 class ConceptWindowSettings(FrozenConfigModel):
@@ -7385,6 +7385,9 @@ class KnowledgeConceptPoolSettings(FrozenConfigModel):
     k: StrictInt = Field(ge=1)
     t: StrictFloat = Field(ge=-1.0, le=1.0, allow_inf_nan=False)
     restoration: StrictBool
+    restored_prompt_scoring: ConceptRestoredScoring | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # The first sentence of a concept description is cut at a word boundary above this length.
     description_max_characters: StrictInt = Field(ge=1)
     # Null exactly when ``restoration`` is off (no model pool is composed then).
@@ -7417,7 +7420,7 @@ class KnowledgeConceptPoolSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        if set(cls.model_fields) - set(value):
+        if set(cls.model_fields) - set(value) - {"restored_prompt_scoring"}:
             raise ValueError("knowledge.concept_pool must declare every setting explicitly")
         return value
 
@@ -7433,6 +7436,11 @@ class KnowledgeConceptPoolSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_restorer(self) -> Self:
+        if self.restoration != (self.restored_prompt_scoring is not None):
+            raise ValueError(
+                "concept_pool.restored_prompt_scoring is required with restoration on "
+                "and must be absent or null with restoration off"
+            )
         if self.restoration != (self.model_pool_profile is not None):
             raise ValueError(
                 "concept_pool.model_pool_profile is set exactly when restoration is on"
@@ -7683,6 +7691,15 @@ class KnowledgeSettings(FrozenConfigModel):
             raise ValueError("concept pool max_prompt_characters exceeds the API request bound")
         if pool.max_prompt_characters > self.embedding.max_input_characters:
             raise ValueError("concept pool max_prompt_characters exceeds one embedding input")
+        if pool.restored_prompt_scoring == "max_of_original_and_restored":
+            restored_limit = min(MAX_WIRE_TEXT_CHARACTERS, self.embedding.max_input_characters)
+            if (
+                self.embedding.max_batch_inputs < 2
+                or self.embedding.max_total_characters < pool.max_prompt_characters + restored_limit
+            ):
+                raise ValueError(
+                    "concept pool original and restored text must fit one embedding batch"
+                )
         if pool.max_prompt_characters > self.index.max_query_characters:
             raise ValueError("concept pool max_prompt_characters exceeds the index query bound")
         retrieval = self.concept_retrieval

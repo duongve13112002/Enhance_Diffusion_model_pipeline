@@ -4,6 +4,8 @@ Tasks: [guard result](../../tasks/R3_ROUTE_A_GUARD_TASK.md), [W1 knowledge route
 
 ## What it is
 
+The pool always scores the original normalized keyword. When restoration yields a distinct normalized text, the configured max rule embeds both in one batch and scores each concept by its highest cosine across both inputs and both catalogue vectors. It sorts equal scores by concept ID before applying `k` and `t`. The original keyword supplies the text for quotes and request binding. The restored text is a separate chooser hint. The settings and migration are in [configuration](../../configs/README.md#route-a-keys-r3-route-a-experimental-decisions-434-442).
+
 For one keyword the knowledge service returns a small pool of catalogue concepts (top `k` of those whose best cosine over label and label-plus-description vectors reaches `t`; measured regime `k` 1, `t` 0.35, diacritics restoration on). A configured Claude model picks one pooled concept or none. The pick is frozen on `auto-bundle-request-v5` (`concept_id` + `pool_sha256`) and the service resolves the keyword over the asset ids it recorded for that pool, skipping only the cosine floor. Behaviour and configuration: [retrieval](../retrieval.md#route-a-concept-pool-and-the-v3-candidate-path-experimental), [knowledge platform](../knowledge-platform.md#concept-pool-route-concept-pool-v1-and-auto-bundle-request-v5-route-a-experimental), [generation pipeline](../generation-pipeline.md#route-a-concept-selection-experimental-decisions-439-442), [configs](../../configs/README.md#route-a-keys-r3-route-a-experimental-decisions-434-442), [run gate](../../scripts/r3_e2e/README.md#run-preflight-gate-preflight_checkpy).
 
 ## Measurement and status

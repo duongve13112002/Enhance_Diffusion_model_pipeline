@@ -558,7 +558,9 @@ Cross-field refusals: the caller's `retrieval_seconds` plus the merged stage bud
 
 ## Route A keys (R3-ROUTE-A, experimental, decisions 434-442)
 
-Two optional blocks, absent or `null` in every committed profile (every profile digest is unchanged with route A off; a test pins both). Once present, every field is required and a missing or invalid value is refused (decision 315). Behaviour: [retrieval](../docs/retrieval.md#route-a-concept-pool-and-the-v3-candidate-path-experimental), [generation pipeline](../docs/generation-pipeline.md#route-a-concept-selection-experimental-decisions-439-442), [note](../docs/note/R3-route-a.md).
+Two optional blocks, absent or `null` in base profiles (a test pins the route-off digests). Once present, the profile requires explicit choices (decision 315). Behaviour is described in [retrieval](../docs/retrieval.md#route-a-concept-pool-and-the-v3-candidate-path-experimental) and the [generation pipeline](../docs/generation-pipeline.md#route-a-concept-selection-experimental-decisions-439-442).
+
+`knowledge.concept_pool.restored_prompt_scoring` is required with `restoration: true`. The restoring overlays use `max_of_original_and_restored`. This mode needs two embedding input slots and enough aggregate characters for the largest configured keyword plus the largest restored input the embedder and protocol accept. Use `original_only` to score only the original while still running restoration. With restoration off, omit the field or set it to `null`. The pool echoes the configured rule and binds it into the result and profile digests. See [Route A scoring](../docs/note/R3-route-a.md#what-it-is).
 
 | Key | Profile | Effect |
 |---|---|---|
