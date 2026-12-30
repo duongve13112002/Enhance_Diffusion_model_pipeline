@@ -32,7 +32,9 @@ excerpt of any version that still holds a credential shape is refused.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+import json
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, ClassVar, Final, Literal, Self
 
 from pydantic import (
@@ -47,6 +49,7 @@ from pydantic import (
 )
 
 from image_correction.call_limits import CALL_LIMIT_STORAGE_BOUND
+from image_correction.concept_pool_contracts import POOL_CONTRACT_VERSIONS
 from image_correction.route_a_credential_shape import credential_shaped
 from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
@@ -80,6 +83,8 @@ GEMINI_CONCEPT_STAGES: Final = (GEMINI_CONCEPT_STAGE, GEMINI_EDIT_CONCEPT_STAGE)
 EVIDENCE_CLASS_OPENAI: Final = "experimental_openai_route_a"
 ROUTE_OPENAI_CLOUD: Final = "openai_cloud"
 PROVIDERS: Final = (PROVIDER_CLAUDE, PROVIDER_LOCAL, PROVIDER_GEMINI, PROVIDER_OPENAI)
+# Adapters qualified for the nested batch wire contract.
+BATCH_PROVIDERS: Final = (PROVIDER_CLAUDE, PROVIDER_LOCAL, PROVIDER_OPENAI)
 # Protocol-bound: the providers a version 3 record can name (it predates the Gemini adapter).
 _RECORD_V3_PROVIDERS: Final = (PROVIDER_CLAUDE, PROVIDER_LOCAL)
 # Protocol-bound: the VLM stage roles a ``local`` provider implements (their client
@@ -100,6 +105,7 @@ POOL_UNAVAILABLE: Final = "pool_unavailable"
 POOL_FAILED: Final = "pool_failed"
 POOL_EMPTY: Final = "pool_empty"
 POOL_TOO_LARGE: Final = "pool_too_large"
+BATCH_PAYLOAD_TOO_LARGE: Final = "batch_payload_too_large"
 WINDOW_EXHAUSTED: Final = "window_exhausted"
 BUDGET_EXHAUSTED: Final = "budget_exhausted"
 USD_BUDGET_EXHAUSTED: Final = "usd_budget_exhausted"
@@ -140,6 +146,7 @@ OUTCOMES: Final = (
     POOL_FAILED,
     POOL_EMPTY,
     POOL_TOO_LARGE,
+    BATCH_PAYLOAD_TOO_LARGE,
     WINDOW_EXHAUSTED,
     BUDGET_EXHAUSTED,
     USD_BUDGET_EXHAUSTED,
@@ -200,20 +207,22 @@ MISSING_CONTEXT_POLICIES: Final = (MISSING_SKIP, MISSING_KEYWORD_ONLY)
 # them; 3 (decision 456) carries the same fields with the registry's provider ids (``claude``,
 # ``local``). 4 (decisions 454/456) adds ``gemini`` to the vocabulary. All four parse, so old jobs
 # stay verifiable: versions 1 and 2 name the retired ``claude-api`` / ``vlm-role``, version 3 the
-# current ids of ``claude`` and ``local``, and only version 4 may name ``gemini``. A writer emits
-# the lowest version that can name its provider (``record_version_of``), so a ``claude`` or
-# ``local`` record is byte-identical to the one written before the Gemini adapter.
+# current ids of ``claude`` and ``local``. Version 4 adds Gemini and version 5 adds OpenAI.
+# Version 6 binds batch calls. Writers on the single path keep their provider's existing version.
 RECORD_VERSION_1: Final = "1"
 RECORD_VERSION_2: Final = "2"
 RECORD_VERSION_3: Final = "3"
 RECORD_VERSION_4: Final = "4"
 RECORD_VERSION_5: Final = "5"
+RECORD_VERSION_6: Final = "6"
 CURRENT_RECORD_VERSION: Final = RECORD_VERSION_3
 
 
-def record_version_of(provider_id: str) -> str:
-    """The record version a provider's record is written under (``gemini``: 4, the rest: 3)."""
+def record_version_of(provider_id: str, *, batch: bool = False) -> str:
+    """The wire version for the selection form and provider."""
 
+    if batch:
+        return RECORD_VERSION_6
     if provider_id == PROVIDER_OPENAI:
         return RECORD_VERSION_5
     return RECORD_VERSION_4 if provider_id == PROVIDER_GEMINI else CURRENT_RECORD_VERSION
@@ -308,6 +317,66 @@ class _Model(BaseModel):
     model_config = ConfigDict(
         extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
     )
+
+
+class SelectionBatchPolicy(_Model):
+    max_keywords_per_call: Annotated[StrictInt, Field(ge=1)]
+    max_candidates_per_call: Annotated[StrictInt, Field(ge=1)]
+    max_payload_characters: Annotated[StrictInt, Field(ge=1)]
+    on_invalid_reply: Literal["split_to_single", "no_pick"]
+
+
+def batch_call_id(
+    form: str,
+    user_text_sha256: str,
+    payload_characters: int,
+    roster: Sequence[tuple[str, str | None, Sequence[str]]],
+) -> str:
+    """Bind a logical dispatch to its form, payload and ordered keyword/pool/candidate roster."""
+
+    data = json.dumps((form, user_text_sha256, payload_characters, roster), separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+PARSED_BATCH_CALL: Final = "reply_parsed"
+BATCH_RECORD_DIGEST: Final = "concept_selection_sha256"
+_PARSED_ROW_OUTCOMES: Final = frozenset(
+    {PICKED, PICKED_NONE, PICK_AMBIGUOUS, BINDING_REFUSED, STAGE_OVERRUN}
+)
+_FAILED_BATCH_CALLS: Final = frozenset(
+    {
+        CLAUDE_ERROR,
+        CLAUDE_REFUSAL,
+        CLAUDE_TIMEOUT,
+        PROVIDER_ERROR,
+        PROVIDER_TIMEOUT,
+        LEDGER_REFUSED,
+        REPLY_INVALID,
+        MODEL_UNVERIFIED,
+        STAGE_ERROR,
+        STAGE_TIMEOUT,
+    }
+)
+
+
+class SelectionBatchCall(_Model):
+    batch_id: Annotated[StrictStr, Field(pattern=_SHA256_PATTERN)]
+    form: Literal["batch", "single"]
+    keyword_ids: Annotated[list[StrictStr], Field(min_length=1)]
+    user_text_sha256: Annotated[StrictStr, Field(pattern=_SHA256_PATTERN)]
+    payload_characters: Annotated[StrictInt, Field(ge=1)]
+    reply_sha256: Annotated[StrictStr, Field(pattern=_SHA256_PATTERN)] | None
+    outcome: StrictStr
+    elapsed_seconds: Annotated[StrictFloat, Field(ge=0)]
+
+    @model_validator(mode="after")
+    def validate_call(self) -> Self:
+        if self.outcome == PARSED_BATCH_CALL:
+            if self.reply_sha256 is None:
+                raise ValueError("a parsed batch call carries a reply digest")
+        elif self.outcome not in _FAILED_BATCH_CALLS:
+            raise ValueError("unknown batch call outcome")
+        return self
 
 
 def _sorted_unique(values: list[str], name: str) -> None:
@@ -490,7 +559,7 @@ class ConceptSelectionRecord(_Model):
     stage_outcome: Literal["stage_timeout", "stage_error"] | None = None
     # Decision 446. Version 1 (the default, every record written before) has none of the fields
     # below; version 2 has all of them, copied from the profile that ran.
-    record_version: Literal["1", "2", "3", "4", "5"] = RECORD_VERSION_1
+    record_version: Literal["1", "2", "3", "4", "5", "6"] = RECORD_VERSION_1
     order_policy: StrictStr | None = None
     context_mode: StrictStr | None = None
     context_max_characters: Annotated[StrictInt, Field(ge=1)] | None = None
@@ -501,6 +570,10 @@ class ConceptSelectionRecord(_Model):
     # Decision 450: the VLM role a ``local`` provider served the calls through (``None`` on the
     # Claude provider, and on every record written before the field existed).
     vlm_stage: StrictStr | None = None
+    batch: SelectionBatchPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
+    batch_calls: list[SelectionBatchCall] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_calls(self) -> Self:
@@ -510,6 +583,7 @@ class ConceptSelectionRecord(_Model):
             raise ValueError("unknown refusal code")
         self._validate_provider()
         self._validate_version()
+        self._validate_batches()
         return self
 
     def _validate_provider(self) -> None:
@@ -519,7 +593,9 @@ class ConceptSelectionRecord(_Model):
         # Versions 3 and 4 name the current ids only; versions 1 and 2 were written before the
         # rename and name the retired ones, so no record parses under a spelling of another
         # version. Only version 4 may name ``gemini`` (a version 3 record predates its adapter).
-        if self.record_version == RECORD_VERSION_5:
+        if self.record_version == RECORD_VERSION_6:
+            current = self.provider_id if self.provider_id in BATCH_PROVIDERS else None
+        elif self.record_version == RECORD_VERSION_5:
             current = self.provider_id if self.provider_id == PROVIDER_OPENAI else None
         elif self.record_version == RECORD_VERSION_4:
             current = (
@@ -610,6 +686,100 @@ class ConceptSelectionRecord(_Model):
         ):
             raise ValueError("a version-2 record names an unknown policy or mode")
 
+    def _validate_batches(self) -> None:
+        if self.record_version != RECORD_VERSION_6:
+            if {"batch", "batch_calls"} & self.model_fields_set:
+                raise ValueError("a legacy selection record carries no batch fields")
+            return
+        from image_correction.concept_selection_prompts import (
+            BATCH_PARSER_VERSION,
+            BATCH_PROMPT_ID,
+            BATCH_PROMPT_SHA256,
+        )
+
+        policy, calls = self.batch, self.batch_calls
+        if (
+            policy is None
+            or calls is None
+            or self.pool_contract not in POOL_CONTRACT_VERSIONS
+            or (self.prompt_id, self.prompt_sha256, self.parser_version)
+            != (BATCH_PROMPT_ID, BATCH_PROMPT_SHA256, BATCH_PARSER_VERSION)
+        ):
+            raise ValueError("a batch record binds its policy and protocol revision")
+        if (
+            self.calls_dispatched != len(calls)
+            or self.calls_ok != sum(call.outcome == PARSED_BATCH_CALL for call in calls)
+            or len({call.batch_id for call in calls}) != len(calls)
+            or (isinstance(self.max_calls_per_job, int) and len(calls) > self.max_calls_per_job)
+        ):
+            raise ValueError("batch call counts do not match dispatches and cap")
+        rows = {row.keyword_id: row for row in self.keywords}
+        if len(rows) != len(self.keywords) or len(
+            {row.requirement_id for row in rows.values()}
+        ) != len(rows):
+            raise ValueError("batch keyword identities must be unique")
+        last: dict[str, SelectionBatchCall] = {}
+        counts: Counter[str] = Counter()
+        batch_rank = retry_rank = 0
+        parent: SelectionBatchCall | None = None
+        for call in calls:
+            members = [rows.get(key) for key in call.keyword_ids]
+            if any(row is None for row in members):
+                raise ValueError("foreign batch keyword")
+            known = [row for row in members if row is not None]
+            ranks = [row.pool_rank or 0 for row in known]
+            roster = [
+                (row.keyword_id, row.pool_sha256, [item.concept_id for item in row.candidates])
+                for row in known
+            ]
+            if (
+                ranks != sorted(set(ranks))
+                or any(not pool or not candidates for _, pool, candidates in roster)
+                or len(ranks) > policy.max_keywords_per_call
+                or sum(len(candidates) for _, _, candidates in roster)
+                > policy.max_candidates_per_call
+                or call.payload_characters > policy.max_payload_characters
+                or call.batch_id
+                != batch_call_id(call.form, call.user_text_sha256, call.payload_characters, roster)
+            ):
+                raise ValueError("batch call roster does not match its limits or digest")
+            if call.form == "batch":
+                if ranks[0] <= batch_rank:
+                    raise ValueError("batch calls must follow spend order")
+                parent, batch_rank, retry_rank = call, ranks[-1], 0
+            else:
+                if (
+                    policy.on_invalid_reply != "split_to_single"
+                    or parent is None
+                    or parent.outcome != REPLY_INVALID
+                    or len(ranks) != 1
+                    or ranks[0] <= retry_rank
+                    or call.keyword_ids[0] not in parent.keyword_ids
+                ):
+                    raise ValueError("a single retry needs an invalid parent in spend order")
+                retry_rank = ranks[0]
+            for key in call.keyword_ids:
+                last[key] = call
+                counts[key] += 1
+        for key, row in rows.items():
+            if row.calls != counts[key]:
+                raise ValueError("keyword call count disagrees with batch membership")
+            final_call = last.get(key)
+            if final_call is None:
+                if row.outcome in _PARSED_ROW_OUTCOMES or row.reply_sha256 is not None:
+                    raise ValueError("a keyword without a batch call has no reply")
+            elif (
+                row.reply_sha256 != final_call.reply_sha256
+                or row.context is None
+                or row.context.user_text_sha256 != final_call.user_text_sha256
+                or (
+                    row.outcome not in _PARSED_ROW_OUTCOMES
+                    if final_call.outcome == PARSED_BATCH_CALL
+                    else row.outcome != final_call.outcome
+                )
+            ):
+                raise ValueError("keyword reply does not match its last batch call")
+
 
 class StageFailureRecord(_Model):
     """The block of a job whose stage failed or overran before it left a record."""
@@ -660,6 +830,11 @@ def parse_record(document: Mapping[str, Any]) -> ConceptSelectionRecord | StageF
     if "keywords" in document:
         return ConceptSelectionRecord.model_validate(dict(document))
     return StageFailureRecord.model_validate(dict(document))
+
+
+def selection_record_sha256(document: Mapping[str, Any]) -> str:
+    data = json.dumps(dict(document), sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
 def assets_outside_pick(record: ConceptSelectionRecord) -> dict[str, tuple[str, ...]]:

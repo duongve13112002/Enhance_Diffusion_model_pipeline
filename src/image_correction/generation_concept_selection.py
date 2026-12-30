@@ -26,11 +26,12 @@ import asyncio
 import hashlib
 import json
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
+from functools import partial
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
 
 from image_correction.call_limits import admits, record_limit
 from image_correction.claude_arm_manifest import ArmJobManifest
@@ -45,16 +46,27 @@ from image_correction.concept_pool_contracts import (
     CONCEPT_POOL_CONTRACT_VERSION,
     ConceptPoolRequest,
     ConceptPoolResponse,
+    PoolContractVersion,
 )
 from image_correction.concept_selection_prompts import (
+    BATCH_PARSER_VERSION,
+    BATCH_PROMPT_ID,
+    BATCH_SYSTEM,
     PARSER_VERSION,
     ParsedReply,
     SelectionPrompt,
-    resolve_prompt,
-    selection_user_text,
+    batch_entry_text,
+    batch_roster,
+    batch_schema,
+    batch_user_text,
+    parse_batch_reply,
+    render_selection_payload,
+    resolve_selection_prompt,
+    selection_payload,
     wire_ids,
 )
 from image_correction.concept_selection_schema import (
+    BATCH_PAYLOAD_TOO_LARGE,
     BINDING_REFUSED,
     BUDGET_EXHAUSTED,
     CLAUDE_ERROR,
@@ -77,6 +89,7 @@ from image_correction.concept_selection_schema import (
     NOT_ATTEMPTED,
     ORDER_SCORE,
     OUTCOMES,
+    PARSED_BATCH_CALL,
     PICK_AMBIGUOUS,
     PICKED,
     PICKED_NONE,
@@ -96,6 +109,8 @@ from image_correction.concept_selection_schema import (
     STAGE_TIMEOUT,
     USD_BUDGET_EXHAUSTED,
     WINDOW_EXHAUSTED,
+    SelectionBatchPolicy,
+    batch_call_id,
     evidence_class_of,
     record_version_of,
     route_of,
@@ -126,6 +141,8 @@ if TYPE_CHECKING:
     from image_correction.config import GenerationConceptSelectionSettings
     from image_correction.csv_glossary import CompiledGlossary
     from image_correction.generation_references import GenerationKeyword, GenerationReferenceBundle
+
+_Reply = TypeVar("_Reply")
 
 # Protocol-bound detail of a keyword that took no call because the provider's session (a leased VLM
 # server) could not be opened.
@@ -226,6 +243,7 @@ class KeywordSelectionRecord:
     context: dict[str, Any] = field(default_factory=lambda: {"status": CONTEXT_NOT_REQUESTED})
     # Why a ``reply_invalid`` row was invalid: a closed code and a bounded redacted excerpt.
     reply_failure: dict[str, Any] | None = None
+    pool_contract: PoolContractVersion | None = None
 
     def as_record(self) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -290,6 +308,9 @@ class ConceptSelectionJobRecord:
     ledger_calls: int | None = None
     refusal: str | None = None
     keywords: list[KeywordSelectionRecord] = field(default_factory=list)
+    batch: SelectionBatchPolicy | None = None
+    batch_calls: list[dict[str, Any]] = field(default_factory=list)
+    pool_contract: PoolContractVersion = CONCEPT_POOL_CONTRACT_VERSION
 
     def keyword(self, requirement_id: str) -> KeywordSelectionRecord | None:
         for item in self.keywords:
@@ -313,7 +334,7 @@ class ConceptSelectionJobRecord:
             "prompt_sha256": self.prompt_sha256,
             "parser_version": PARSER_VERSION,
             "pick_relations": list(self.pick_relations),
-            "pool_contract": CONCEPT_POOL_CONTRACT_VERSION,
+            "pool_contract": self.pool_contract,
             "max_calls_per_job": record_limit(self.max_calls_per_job),
             "calls_dispatched": self.calls_dispatched,
             "calls_ok": self.calls_ok,
@@ -332,7 +353,23 @@ class ConceptSelectionJobRecord:
             record["vlm_stage"] = self.vlm_stage
         if self.refusal is not None:
             record["refusal"] = self.refusal
+        if self.batch is not None:
+            record.update(
+                record_version=record_version_of(self.provider_id, batch=True),
+                parser_version=BATCH_PARSER_VERSION,
+                batch=self.batch.model_dump(),
+                batch_calls=list(self.batch_calls),
+            )
         return record
+
+
+@dataclass(frozen=True, slots=True)
+class _SelectionInput:
+    keyword: GenerationKeyword
+    row: KeywordSelectionRecord
+    pool: ConceptPoolResponse
+    payload: Mapping[str, Any]
+    context_text: str | None
 
 
 class ConceptSelectionStage:
@@ -363,8 +400,11 @@ class ConceptSelectionStage:
             raise ClaudeSetupError("the route-A stage takes a provider or an arm, not both")
         if settings.provider_id != provider.provider_id or settings.model_id != provider.model_id:
             raise ClaudeSetupError("the route-A settings name another provider or model")
-        self._prompt, self._pick_relations = resolve_prompt(
-            settings.prompt_id, settings.prompt_sha256, settings.pick_relations
+        self._prompt, self._pick_relations = resolve_selection_prompt(
+            settings.prompt_id,
+            settings.prompt_sha256,
+            settings.pick_relations,
+            batch=settings.batch is not None,
         )
         self._settings = settings
         self._provider = provider
@@ -394,8 +434,8 @@ class ConceptSelectionStage:
             window_decision=None if arm is None else arm.window_decision,
             arm_role=None if arm is None else arm.arm_role,
             vlm_stage=self._provider.vlm_stage,
-            prompt_id=self._prompt.prompt_id,
-            prompt_sha256=self._prompt.sha256,
+            prompt_id=settings.prompt_id,
+            prompt_sha256=settings.prompt_sha256,
             pick_relations=self._pick_relations,
             max_calls_per_job=settings.max_calls_per_job,
             order_policy=settings.order_policy,
@@ -404,6 +444,7 @@ class ConceptSelectionStage:
             missing_context=settings.missing_context,
             pool_concurrency=settings.pool_concurrency,
             reply_excerpt_bytes=settings.reply_excerpt_bytes,
+            batch=settings.batch,
         )
 
     async def select(
@@ -454,12 +495,28 @@ class ConceptSelectionStage:
                 record.keywords.append(row)
                 rows.append((keyword, row))
             pools = await self._fetch_pools(job_id, rows)
+            if self._settings.batch is not None:
+                contracts = {row.pool_contract for _, row in rows if row.pool_contract is not None}
+                if len(contracts) > 1:
+                    record.refusal = POOL_FAILED
+                    for _, row in rows:
+                        row.outcome = POOL_FAILED
+                    return ConceptSelection(
+                        {}, {row.requirement_id: row.outcome for _, row in rows}
+                    )
+                if contracts:
+                    record.pool_contract = contracts.pop()
             segments: dict[str, tuple[PromptSegment, ...] | ContextFailure] = {}
             order = self._spend_order(rows, pools)
             # One provider session holds the calls of the job together (a leased VLM server is
             # started once and released when they end; the Claude provider holds nothing). A job
             # with nothing to call opens none.
             async with AsyncExitStack() as stack:
+                limits = self._settings.batch
+                if limits is not None:
+                    batches = self._batches(rows, order, sources, segments, limits)
+                    await self._select_batches(job_id, batches, record, picks, limits, stack)
+                    order = []
                 opened = await self._open_session(stack, bool(order))
                 for index, pool in order:
                     keyword, row = rows[index]
@@ -615,6 +672,42 @@ class ConceptSelectionStage:
         if not admits(record.calls_dispatched + 1, record.max_calls_per_job):
             row.outcome = JOB_CAP
             return None
+        prepared = self._prepare(keyword, row, pool, sources, segments)
+        if prepared is None:
+            return None
+        ids = wire_ids(len(pool.pool))
+        user_text = render_selection_payload(prepared.payload)
+        row.context["user_text_sha256"] = hashlib.sha256(user_text.encode("utf-8")).hexdigest()
+        echo = [self._prompt.system, user_text]
+        if prepared.context_text:
+            echo.append(prepared.context_text)
+        prompt = self._prompt
+        max_reason = settings.max_reason_characters
+        reply = await self._call(
+            job_id,
+            keyword.keyword_id,
+            row,
+            record,
+            prompt.prompt_id,
+            prompt.system,
+            user_text,
+            prompt.schema(ids, max_reason),
+            echo,
+            lambda content: prompt.parse_with_code(content, ids, max_reason, self._pick_relations),
+        )
+        if row.calls == 0:
+            row.context.pop("user_text_sha256", None)
+        return None if reply is None else self._apply(prepared, ids, reply)
+
+    def _prepare(
+        self,
+        keyword: GenerationKeyword,
+        row: KeywordSelectionRecord,
+        pool: ConceptPoolResponse,
+        sources: PromptSources | None,
+        segments: dict[str, tuple[PromptSegment, ...] | ContextFailure],
+    ) -> _SelectionInput | None:
+        settings = self._settings
         sentence: KeywordContext | None = None
         context_text: str | None = None
         if settings.context_mode != CONTEXT_NONE:
@@ -653,27 +746,25 @@ class ConceptSelectionStage:
                     collected.setdefault(hint.matched, hint.target)
             glossary_hints = collected or None
         ids = wire_ids(len(pool.pool))
-        wire_to_concept = dict(zip(ids, pool.pool, strict=True))
-        user_text = selection_user_text(
+        payload = selection_payload(
             keyword.query,
             pool.restored_text,
-            [(wire, item.name, item.description) for wire, item in wire_to_concept.items()],
+            [
+                (wire, item.name, item.description)
+                for wire, item in zip(ids, pool.pool, strict=True)
+            ],
             glossary_hints=glossary_hints,
             context_cut=sentence,
             mark_occurrence=self._prompt.marks_occurrence,
         )
-        row.context["user_text_sha256"] = hashlib.sha256(user_text.encode("utf-8")).hexdigest()
-        # What a reply must not echo back into the evidence: the instructions and the payload.
-        echo = [self._prompt.system, user_text]
-        if context_text:
-            # Whatever its length: a sentence equal to the query is redacted like a longer one.
-            echo.append(context_text)
-        reply = await self._call(job_id, keyword, row, record, ids, user_text, echo)
-        if row.calls == 0:
-            # Nothing was sent (a setup refusal before the call): no payload is claimed.
-            row.context.pop("user_text_sha256", None)
-        if reply is None:
-            return None
+        return _SelectionInput(keyword, row, pool, payload, context_text)
+
+    @staticmethod
+    def _apply(
+        prepared: _SelectionInput, ids: Sequence[str], reply: ParsedReply
+    ) -> ConceptPick | None:
+        keyword, row, pool = prepared.keyword, prepared.row, prepared.pool
+        wire_to_concept = dict(zip(ids, pool.pool, strict=True))
         row.reading = reply.reason
         row.relations = {
             wire_to_concept[wire].concept_id: rel for wire, rel in reply.relations.items()
@@ -699,8 +790,205 @@ class ConceptSelectionStage:
             asset_ids=tuple(chosen.asset_ids),
         )
 
+    def _batches(
+        self,
+        rows: Sequence[tuple[GenerationKeyword, KeywordSelectionRecord]],
+        order: Sequence[tuple[int, ConceptPoolResponse]],
+        sources: PromptSources | None,
+        segments: dict[str, tuple[PromptSegment, ...] | ContextFailure],
+        limits: SelectionBatchPolicy,
+    ) -> Iterator[tuple[list[_SelectionInput], str]]:
+        pending: list[_SelectionInput] = []
+        rendered: list[str] = []
+        candidate_count = 0
+        wrapper_characters = len(batch_user_text(()))
+        characters = wrapper_characters
+        for index, pool in order:
+            keyword, row = rows[index]
+            prepared = self._prepare(keyword, row, pool, sources, segments)
+            if prepared is None:
+                continue
+            size = len(pool.pool)
+            if size > limits.max_candidates_per_call:
+                row.outcome, row.detail = POOL_TOO_LARGE, "batch_candidate_limit"
+                continue
+            first = batch_entry_text(prepared.payload, 1)
+            if wrapper_characters + len(first) > limits.max_payload_characters:
+                row.outcome = BATCH_PAYLOAD_TOO_LARGE
+                continue
+            entry = batch_entry_text(prepared.payload, len(pending) + 1) if pending else first
+            # The comma separating adjacent entries is part of the measured JSON payload.
+            added = len(entry) + bool(pending)
+            if pending and (
+                len(pending) >= limits.max_keywords_per_call
+                or candidate_count + size > limits.max_candidates_per_call
+                or characters + added > limits.max_payload_characters
+            ):
+                yield pending, batch_user_text(rendered)
+                pending, rendered, candidate_count = [], [], 0
+                characters, entry, added = wrapper_characters, first, len(first)
+            pending.append(prepared)
+            rendered.append(entry)
+            candidate_count += size
+            characters += added
+        if pending:
+            yield pending, batch_user_text(rendered)
+
+    async def _select_batches(
+        self,
+        job_id: str,
+        batches: Iterator[tuple[list[_SelectionInput], str]],
+        record: ConceptSelectionJobRecord,
+        picks: dict[str, ConceptPick],
+        limits: SelectionBatchPolicy,
+        stack: AsyncExitStack,
+    ) -> None:
+        opened = None
+        for entries, payload in batches:
+            if not admits(record.calls_dispatched + 1, record.max_calls_per_job):
+                for entry in entries:
+                    entry.row.outcome = JOB_CAP
+                continue
+            if opened is None:
+                opened = await self._open_session(stack, True)
+            if not opened:
+                for entry in entries:
+                    entry.row.outcome, entry.row.detail = SETUP_REFUSED, SESSION_FAILED
+                continue
+            await self._select_batch(job_id, entries, payload, record, picks, limits)
+
+    async def _select_batch(
+        self,
+        job_id: str,
+        entries: Sequence[_SelectionInput],
+        payload: str,
+        record: ConceptSelectionJobRecord,
+        picks: dict[str, ConceptPick],
+        limits: SelectionBatchPolicy,
+    ) -> None:
+        roster = batch_roster([len(entry.pool.pool) for entry in entries])
+        max_reason = self._settings.max_reason_characters
+        replies = await self._dispatch_batch_call(
+            job_id,
+            record,
+            entries,
+            "batch",
+            payload,
+            batch_schema(roster, max_reason),
+            lambda text: parse_batch_reply(text, roster, max_reason, self._pick_relations),
+        )
+        if replies is not None:
+            for entry, (key, ids) in zip(entries, roster.items(), strict=True):
+                if (pick := self._apply(entry, ids, replies[key])) is not None:
+                    picks[pick.requirement_id] = pick
+            return
+        failure = entries[0].row.reply_failure
+        if (
+            limits.on_invalid_reply != "split_to_single"
+            or failure is None
+            or failure["code"] in (CREDENTIAL_IN_REPLY, "model_mismatch")
+        ):
+            return
+        for entry in entries:
+            if not admits(record.calls_dispatched + 1, record.max_calls_per_job):
+                entry.row.detail = JOB_CAP
+                continue
+            ids = wire_ids(len(entry.pool.pool))
+            reply = await self._dispatch_batch_call(
+                job_id,
+                record,
+                [entry],
+                "single",
+                render_selection_payload(entry.payload),
+                self._prompt.schema(ids, max_reason),
+                partial(
+                    self._prompt.parse_with_code,
+                    ids=ids,
+                    max_reason_characters=max_reason,
+                    pick_relations=self._pick_relations,
+                ),
+            )
+            if reply is not None and (pick := self._apply(entry, ids, reply)) is not None:
+                picks[pick.requirement_id] = pick
+
+    async def _dispatch_batch_call(
+        self,
+        job_id: str,
+        record: ConceptSelectionJobRecord,
+        entries: Sequence[_SelectionInput],
+        form: Literal["batch", "single"],
+        payload: str,
+        schema: Mapping[str, Any],
+        parse: Callable[[str], tuple[_Reply | None, str | None]],
+    ) -> _Reply | None:
+        rows = [entry.row for entry in entries]
+        user_sha = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        receipt_id = batch_call_id(
+            form,
+            user_sha,
+            len(payload),
+            [
+                (row.keyword_id, row.pool_sha256, [item["concept_id"] for item in row.candidates])
+                for row in rows
+            ],
+        )
+        call = KeywordSelectionRecord(rows[0].keyword_id, rows[0].requirement_id, rows[0].query)
+        prompt_id, system = (
+            (BATCH_PROMPT_ID, BATCH_SYSTEM)
+            if form == "batch"
+            else (self._prompt.prompt_id, self._prompt.system)
+        )
+        echo = [system, payload, *(entry.context_text for entry in entries if entry.context_text)]
+        clock = asyncio.get_running_loop().time
+        started = clock()
+        reply: _Reply | None = None
+        try:
+            reply = await self._call(
+                job_id,
+                f"selection-batch:{receipt_id}",
+                call,
+                record,
+                prompt_id,
+                system,
+                payload,
+                schema,
+                echo,
+                parse,
+            )
+        except Exception:
+            call.outcome = STAGE_ERROR
+        finally:
+            if call.calls:
+                record.batch_calls.append(
+                    {
+                        "batch_id": receipt_id,
+                        "form": form,
+                        "keyword_ids": [row.keyword_id for row in rows],
+                        "user_text_sha256": user_sha,
+                        "payload_characters": len(payload),
+                        "reply_sha256": call.reply_sha256,
+                        "outcome": PARSED_BATCH_CALL if reply is not None else call.outcome,
+                        "elapsed_seconds": clock() - started,
+                    }
+                )
+            for row in rows:
+                if call.calls:
+                    row.calls += 1
+                    row.context["user_text_sha256"] = user_sha
+                    row.reply_sha256 = call.reply_sha256
+                    row.reply_failure = call.reply_failure
+                    row.outcome = call.outcome
+                elif form == "single":
+                    row.detail = call.outcome
+                else:
+                    row.outcome = call.outcome
+        return reply
+
     async def _ask_pool(
-        self, request: ConceptPoolRequest, catalogue_deadline: float
+        self,
+        request: ConceptPoolRequest,
+        catalogue_deadline: float,
+        initial_client: KnowledgeConceptPoolClient | None = None,
     ) -> ConceptPoolResponse:
         """The pool answer of one keyword, asked again while the catalogue is on its way.
 
@@ -722,7 +1010,8 @@ class ConceptSelectionStage:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._settings.pool_timeout_seconds
         waiting = False
-        response = await self._pool_client().pool(request)
+        client = self._pool_client() if initial_client is None else initial_client
+        response = await client.pool(request)
         while True:
             if response.catalogue_state in CATALOGUE_PENDING:
                 waiting = True
@@ -751,10 +1040,18 @@ class ConceptSelectionStage:
         catalogue_deadline: float,
     ) -> ConceptPoolResponse | None:
         try:
-            request = ConceptPoolRequest(
-                contract_version=CONCEPT_POOL_CONTRACT_VERSION, job_id=job_id, text=keyword.query
+            client = self._pool_client() if self._settings.batch is not None else None
+            request = (
+                ConceptPoolRequest(
+                    contract_version=CONCEPT_POOL_CONTRACT_VERSION,
+                    job_id=job_id,
+                    text=keyword.query,
+                )
+                if client is None
+                else client.make_request(job_id=job_id, text=keyword.query)
             )
-            response = await self._ask_pool(request, catalogue_deadline)
+            row.pool_contract = request.contract_version
+            response = await self._ask_pool(request, catalogue_deadline, client)
         except ConceptPoolClientError as error:
             row.outcome, row.detail = POOL_UNAVAILABLE, error.code
             return None
@@ -778,24 +1075,22 @@ class ConceptSelectionStage:
     async def _call(
         self,
         job_id: str,
-        keyword: GenerationKeyword,
+        call_key: str,
         row: KeywordSelectionRecord,
         record: ConceptSelectionJobRecord,
-        ids: Sequence[str],
+        prompt_id: str,
+        system: str,
         user_text: str,
+        schema: Mapping[str, Any],
         echo: Sequence[str],
-    ) -> ParsedReply | None:
+        parse: Callable[[str], tuple[_Reply | None, str | None]],
+    ) -> _Reply | None:
         settings = self._settings
-        prompt = self._prompt
-        max_reason = settings.max_reason_characters
-        pick_relations = self._pick_relations
         # The parser code of the dispatcher's own parse (the client only sees a ValueError).
         rejected: list[str | None] = []
 
-        def validated(payload: Mapping[str, Any]) -> ParsedReply:
-            parsed, code = prompt.parse_with_code(
-                json.dumps(payload, ensure_ascii=False), ids, max_reason, pick_relations
-            )
+        def validated(payload: Mapping[str, Any]) -> _Reply:
+            parsed, code = parse(json.dumps(payload, ensure_ascii=False))
             if parsed is None:
                 rejected.append(code)
                 raise ValueError("the reply is not a valid selection")
@@ -812,7 +1107,7 @@ class ConceptSelectionStage:
             if text is not None and code in (None, "not_json"):
                 # The client's "not a single JSON object" and a validator refusal are coarse: the
                 # strict parser, run on the same text, names the first defect.
-                code = prompt.parse_with_code(text, ids, max_reason, pick_relations)[1] or code
+                code = parse(text)[1] or code
             row.reply_failure = reply_failure_row(
                 code or REPLY_UNCLASSIFIED, text, settings.reply_excerpt_bytes, echo
             )
@@ -826,11 +1121,11 @@ class ConceptSelectionStage:
         seen = ReplyCapture()
         try:
             request = SelectionRequest(
-                call_id=await self._provider.call_id(job_id, keyword.keyword_id),
-                prompt_revision=prompt.prompt_id,
-                system_text=prompt.system,
+                call_id=await self._provider.call_id(job_id, call_key),
+                prompt_revision=prompt_id,
+                system_text=system,
                 user_text=user_text,
-                schema=prompt.schema(ids, max_reason),
+                schema=schema,
                 identity=record.admission,
             )
             now = asyncio.get_running_loop().time()
@@ -869,9 +1164,7 @@ class ConceptSelectionStage:
                 row.outcome = MODEL_UNVERIFIED
                 return None
             # The content, not the dispatcher's parse, is the truth: parse it again, strictly.
-            parsed, code = prompt.parse_with_code(
-                completion.content, ids, max_reason, pick_relations
-            )
+            parsed, code = parse(completion.content)
             if parsed is None:
                 row.outcome = REPLY_INVALID
                 note_failure(code, completion.content)

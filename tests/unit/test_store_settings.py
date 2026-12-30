@@ -89,7 +89,7 @@ def test_runtime_store_keys_require_null(
         block[key] = value
         message = (
             "configuration did not pass validation"
-            if model is KnowledgeSettings
+            if model in (KnowledgeSettings, GenerationConceptSelectionSettings)
             else rf"{key} is not implemented yet"
         )
         with pytest.raises(ConfigurationError, match=message):

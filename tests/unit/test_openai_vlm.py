@@ -177,9 +177,15 @@ def provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> OpenAIVlmProvid
 
 
 def build_provider(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **overrides: Any
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    selection_updates: dict[str, Any] | None = None,
+    **overrides: Any,
 ) -> OpenAIVlmProvider:
     raw = profile()
+    if selection_updates is not None:
+        raw["generation_pipeline"]["retrieval"]["concept_selection"].update(selection_updates)
     raw["openai_vlm"].update(overrides)
     settings = RuntimeSettings.model_validate(raw)
     paths = ProjectPaths(tmp_path)

@@ -4,6 +4,10 @@
 
 Complete readers page one WAL snapshot with independent row, byte and time budgets. Authorization keeps its existing digest encoding, and index artifact reads use a separate file budget. [Research and Windows cache repair](docs/note/T17-store-pages.md)
 
+## Route A selection batches (R-206, R-258, R-267)
+
+The batch wire uses request-local IDs for every keyword and candidate. Invalid batches refuse atomically, and a configured single retry uses the pinned pc_r5 prompt through the same role. [Configuration, receipt and qualification](docs/note/R3-route-a.md#batching-route-a-selection)
+
 ## Knowledge text script admission (T22c, decision 1197, R-206, R-258, R-261)
 
 Use the UTS #39 Highly Restrictive script criterion with each entry point's existing text syntax. Separate augmented sets preserve the writing-system boundaries that a merged East Asian family would erase. [Rule and property provenance](docs/knowledge-platform.md#script-admission-for-knowledge-text)

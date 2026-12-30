@@ -8,8 +8,8 @@ and `generation_pipeline.part_instruction`. A configured
 `correction.references.catalogue.selection` declares `batch: null`. A null
 parent needs no children. A missing key fails validation. The committed null
 values preserve existing settings digests and behavior. The two knowledge blocks
-may opt into picture vectors and representatives. `batch` and `part_instruction`
-still require null. The curator setting accepts the following block under
+may opt into picture vectors and representatives. The batch block is available
+for CPU-verified opt-in. `part_instruction` requires null. The curator setting accepts the following block under
 `knowledge_curator_import.infor_import`.
 
 ```yaml
@@ -608,6 +608,27 @@ Two optional blocks, both `null` in every committed profile (a test pins this; `
 Cross-field refusals: the caller's `retrieval_seconds` plus the merged stage budget must fit `generation_pipeline.deadlines.planning_seconds` and `correction.service.planning_timeout_seconds`; the service's `retrieval_seconds` stays below `knowledge.api.request_timeout_seconds`; `max_concurrent_requests` within `knowledge.api.max_concurrent_requests`; four times `max_prompt_characters` within `knowledge.api.max_request_bytes`; `sent_concepts` within `pool.documents`. Examples: `overlays/concept-retrieval.example.yaml` (service, with the `concepts:retrieve` scope) and `overlays/merged-concepts.example.yaml` (caller); the H200 pair is `overlays/concept-retrieval.h200.example.yaml` (service, warm pool) and `overlays/merged-concepts.h200.example.yaml` (caller). Their deadlines are unmeasured proposals (8 GB 150.0 s; H200 caller 20.0 s and service 19.0 s). The caller's `retrieval_seconds` bounds the whole concept-source call and is a sub-budget added to the merged stage; the service's counts the wait for a service slot. On the H200 the sum of the caps is 20.0 + 40.0 = 60.0 s, equal to the 60 s hard limit with no margin and above the 40 s target; both are measured gates, not cap-enforced. A cold warm-pool member loads in the pool's own task (a request that meets it gets no concepts and is capped, never passed); [R3_CONCEPT_BUDGET_TASK](../tasks/R3_CONCEPT_BUDGET_TASK.md).
 
 ## Route A keys (R3-ROUTE-A, experimental, decisions 434-442)
+
+Keep `batch: null` for one call per keyword. To opt into batching, pin
+`concept_select_guard_batch_v1` with SHA-256
+`5161d07e70ab0ed6cbead80c99b2e02da1d73ad15627fa28aa5fdd584df00239`.
+Declare a matching named backend for `concept_select`
+or `edit_concept_select`. The implemented batch adapters are Claude, OpenAI
+and local. The block requires three positive integers and an invalid-reply policy.
+The values below illustrate the shape for CPU tests. [Wire and evidence](../docs/note/R3-route-a.md#batching-route-a-selection)
+
+```yaml
+batch:
+  max_keywords_per_call: 3
+  max_candidates_per_call: 6
+  max_payload_characters: 4096
+  on_invalid_reply: no_pick
+```
+
+`max_candidates_per_call` counts all candidates across the group. The character
+limit covers the serialized user payload. `split_to_single` can spend remaining
+calls on fresh pc_r5 requests in keyword order after an invalid batch. Use
+`no_pick` to abstain for the entire invalid batch.
 
 Two optional blocks, absent or `null` in base profiles (a test pins the route-off digests). Once present, the profile requires explicit choices (decision 315). Behaviour is described in [retrieval](../docs/retrieval.md#route-a-concept-pool-and-the-v3-candidate-path-experimental) and the [generation pipeline](../docs/generation-pipeline.md#route-a-concept-selection-experimental-decisions-439-442).
 

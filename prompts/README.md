@@ -132,6 +132,8 @@ Optional V03 generation prompt-enhancer templates (`PROMPT_ENHANCER_GEN_FLUX2_V0
 
 `concept_select_guard_pc_r5` keeps the single-name rule and asks for the reading of the marked use before candidate relations. A structured `judged_use` identifies the use inside its sentence. The field is null when the position cannot be bound to the original query. Select pc_r5 with the existing `generation_pipeline.retrieval.concept_selection` keys `prompt_id` and `prompt_sha256` and enable `context_mode: keyword_sentence`. [Occurrence binding and verification](../docs/note/R3-route-a.md#judging-one-use-of-a-repeated-word)
 
+`concept_select_guard_batch_v1` applies the pc_r5 rules separately to each keyword in one request. `relations_batch_v1` accepts one complete object keyed by the request's keyword IDs, with each candidate ID scoped to its keyword. [Batch configuration and evidence](../docs/note/R3-route-a.md#batching-route-a-selection)
+
 For a name that also refers to things of another origin, pc_r5 requires other words in the sentence to support a `same` or `narrower` relation.
 
 ```yaml

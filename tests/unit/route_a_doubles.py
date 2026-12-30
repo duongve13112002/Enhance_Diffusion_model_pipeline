@@ -24,10 +24,14 @@ from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.claude_settings import ClaudeSettings
 from image_correction.concept_pool_client import ConceptPoolClientError
 from image_correction.concept_pool_contracts import (
+    CONCEPT_POOL_CONTRACT_V2,
+    CONCEPT_POOL_CONTRACT_VERSION,
     ConceptPoolIdentity,
     ConceptPoolRequest,
     ConceptPoolResponse,
     PoolConceptWire,
+    PoolConceptWireV2,
+    PoolContractVersion,
     PoolSettingsWire,
     failed_pool_response,
     ok_pool_response,
@@ -105,6 +109,7 @@ class PoolDouble:
         failed: str | None = None,
         restored: str | None = None,
         top_scores: dict[str, float] | None = None,
+        contract_version: PoolContractVersion = CONCEPT_POOL_CONTRACT_VERSION,
     ) -> None:
         # ``top_scores``: the top retrieval score of a query's pool (default 0.89); each lower
         # rank is 0.01 below the one before.
@@ -115,9 +120,13 @@ class PoolDouble:
         self.failed = failed
         self.restored = restored
         self.requests: list[ConceptPoolRequest] = []
+        self.contract_version = contract_version
 
     def __call__(self) -> PoolDouble:
         return self
+
+    def make_request(self, *, job_id: str, text: str) -> ConceptPoolRequest:
+        return ConceptPoolRequest(contract_version=self.contract_version, job_id=job_id, text=text)
 
     async def pool(self, request: ConceptPoolRequest) -> ConceptPoolResponse:
         self.requests.append(request)
@@ -127,17 +136,27 @@ class PoolDouble:
             return failed_pool_response(request, self.failed, seconds=0.01)
         entries = self.pools.get(request.text, self.default)
         top = self.top_scores.get(request.text, 0.89)
-        wires = tuple(
-            PoolConceptWire(
-                concept_id=concept_id,
-                name=name,
-                description=f"{name} description.",
-                rank=rank,
-                score=round(top - 0.01 * (rank - 1), 4),
-                asset_ids=tuple(assets),
-            )
-            for rank, (concept_id, name, assets) in enumerate(entries, start=1)
-        )
+        wires: list[PoolConceptWire | PoolConceptWireV2] = []
+        for rank, (concept_id, name, assets) in enumerate(entries, start=1):
+            fields = {
+                "concept_id": concept_id,
+                "name": name,
+                "description": f"{name} description.",
+                "rank": rank,
+                "score": round(top - 0.01 * (rank - 1), 4),
+            }
+            if request.contract_version == CONCEPT_POOL_CONTRACT_V2:
+                wires.append(
+                    PoolConceptWireV2.model_validate(
+                        {
+                            **fields,
+                            "representative_asset_ids": tuple(assets),
+                            "asset_count": len(assets),
+                        }
+                    )
+                )
+            else:
+                wires.append(PoolConceptWire.model_validate({**fields, "asset_ids": tuple(assets)}))
         return ok_pool_response(
             request,
             query=request.text,
@@ -156,7 +175,7 @@ class PoolDouble:
             ),
             restoration="restored" if self.restored is not None else "off",
             restored_text=self.restored,
-            pool=wires,
+            pool=tuple(wires),
             seconds=0.01,
         )
 

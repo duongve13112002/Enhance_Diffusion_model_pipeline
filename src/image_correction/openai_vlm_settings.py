@@ -182,22 +182,57 @@ class Registration:
 class SelectionCodec:
     def __init__(self, settings: Any) -> None:
         self.selection = settings.generation_pipeline.retrieval.concept_selection
-        self.schemas = (_selection_schema(self.selection),)
+        self.schemas = _selection_schemas(self.selection)
 
     def __call__(self, request: ProviderRequest, admission: CallAdmission) -> StageContract:
-        from .concept_selection_prompts import resolve_prompt, wire_ids
+        from .concept_selection_prompts import (
+            BATCH_PROMPT_ID,
+            BATCH_SYSTEM,
+            batch_roster,
+            batch_schema,
+            resolve_selection_prompt,
+            wire_ids,
+        )
 
         selection = self.selection
-        prompt, _ = resolve_prompt(
-            selection.prompt_id, selection.prompt_sha256, selection.pick_relations
+        limits = selection.batch
+        prompt, _ = resolve_selection_prompt(
+            selection.prompt_id,
+            selection.prompt_sha256,
+            selection.pick_relations,
+            batch=limits is not None,
         )
         fields = request.schema["properties"]
+        if limits is not None and request.prompt_revision == BATCH_PROMPT_ID:
+            if not 0 < len(fields) <= limits.max_keywords_per_call:
+                raise ValueError("unsupported OpenAI selector keyword count")
+            counts = [
+                len(entry["properties"]["relations"]["properties"]) for entry in fields.values()
+            ]
+            if (
+                any(not 0 < count <= selection.max_pool_candidates for count in counts)
+                or sum(counts) > limits.max_candidates_per_call
+                or len(request.user_text) > limits.max_payload_characters
+            ):
+                raise ValueError("unsupported OpenAI selector batch size")
+            return StageContract(
+                BATCH_PROMPT_ID,
+                BATCH_SYSTEM,
+                batch_schema(batch_roster(counts), selection.max_reason_characters),
+                (),
+                None,
+            )
+        if limits is not None and limits.on_invalid_reply != "split_to_single":
+            raise ValueError("the OpenAI selector does not allow single retries")
         count = (
             len(fields["relations"]["properties"])
             if "relations" in fields
             else len(fields["picks"]["items"]["enum"])
         )
-        if not 0 < count <= selection.max_pool_candidates:
+        max_candidates = selection.max_pool_candidates
+        if limits is not None:
+            max_candidates = min(max_candidates, limits.max_candidates_per_call)
+        if not 0 < count <= max_candidates:
             raise ValueError("unsupported OpenAI selector pool")
         ids = wire_ids(count)
 
@@ -995,15 +1030,39 @@ def strict_format(schema: Any, role: Role = STAGE) -> dict[str, Any]:
     return {"type": "json_schema", "strict": True, "name": role, "schema": root}
 
 
-def _selection_schema(selection: Any) -> dict[str, Any]:
-    from .concept_selection_prompts import resolve_prompt, wire_ids
-
-    prompt, _ = resolve_prompt(
-        selection.prompt_id, selection.prompt_sha256, selection.pick_relations
+def _selection_schemas(selection: Any) -> tuple[dict[str, Any], ...]:
+    from .concept_selection_prompts import (
+        RELATIONS,
+        batch_roster,
+        batch_schema,
+        resolve_selection_prompt,
+        wire_ids,
     )
-    # Each smaller pool removes object properties or enum entries only.
-    return prompt.schema(wire_ids(selection.max_pool_candidates), selection.max_reason_characters)
+
+    limits = selection.batch
+    prompt, _ = resolve_selection_prompt(
+        selection.prompt_id,
+        selection.prompt_sha256,
+        selection.pick_relations,
+        batch=limits is not None,
+    )
+    max_pool = selection.max_pool_candidates
+    reason = selection.max_reason_characters
+    if limits is None:
+        return (prompt.schema(wire_ids(max_pool), reason),)
+    candidates = min(limits.max_candidates_per_call, limits.max_keywords_per_call * max_pool)
+    if candidates * len(RELATIONS) > MAX_STRICT_ENUM_CHOICES:
+        raise ValueError("unsupported OpenAI selector batch schema enum size")
+    keywords = min(limits.max_keywords_per_call, candidates)
+    each, remainder = divmod(candidates, keywords)
+    schemas: tuple[dict[str, Any], ...] = (
+        batch_schema(batch_roster([each + (i < remainder) for i in range(keywords)]), reason),
+    )
+    if limits.on_invalid_reply == "split_to_single":
+        schemas += (prompt.schema(wire_ids(min(max_pool, candidates)), reason),)
+    return schemas
 
 
 def check_selection_schema(selection: Any) -> None:
-    strict_format(_selection_schema(selection))
+    for schema in _selection_schemas(selection):
+        strict_format(schema)

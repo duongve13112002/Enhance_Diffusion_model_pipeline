@@ -78,6 +78,7 @@ from .claude_settings import (
 from .concept_pool_contracts import MAX_WIRE_POOL_CONCEPTS
 from .concept_pool_contracts import ConceptRestoredScoring as ConceptRestoredScoring
 from .concept_retrieval_contracts import MAX_WIRE_TEXT_CHARACTERS
+from .concept_selection_schema import SelectionBatchPolicy
 from .contracts import (
     ENHANCER_LEDGER_CALLS,
     ENHANCER_REWRITE_CALLS,
@@ -9827,8 +9828,8 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     (``prompt_id`` with its pinned ``prompt_sha256``; the parser derives the pick from
     ``pick_relations``) and freezes the pick on the auto-bundle request (v3 ``concept_id``).
     Every value is a profile value: a missing field is refused, and nothing here is clamped in
-    source. The stage has no repair call, so the block declares no repair count (a stale
-    ``repair_attempts`` key is refused as an unknown field; c13le fix 1, ruling S9).
+    source. Batch splitting can retry an invalid group as fresh single selections through the
+    same role. The existing job cap includes those requests.
 
     ``label`` names the evidence class written to the job record and the report and must equal the
     class of ``provider_id`` (``experimental_claude_route_a`` for ``claude``,
@@ -9908,7 +9909,7 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     # The byte cap of the redacted reply excerpt a ``reply_invalid`` row keeps (0: code and digest
     # only); a deployment choice about evidence size, never a source constant.
     reply_excerpt_bytes: StrictInt = Field(ge=0)
-    batch: object
+    batch: SelectionBatchPolicy | None
 
     @model_validator(mode="before")
     @classmethod
@@ -9918,15 +9919,15 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
             raise _undeclared_settings("generation concept_selection", missing)
         return value
 
-    @model_validator(mode="after")
-    def validate_batch(self) -> Self:
-        if self.batch is not None:
-            raise _PendingStoreSettingError("batch is not implemented yet")
-        return self
-
     def require_stage_capacity(self, max_keywords: int) -> None:
         pool_rounds = -(-max_keywords // self.pool_concurrency)
         calls = max_keywords if self.max_calls_per_job is None else self.max_calls_per_job
+        if (
+            self.max_calls_per_job is None
+            and self.batch is not None
+            and self.batch.on_invalid_reply == "split_to_single"
+        ):
+            calls += max_keywords
         # No request starts for a waiting keyword after the catalogue wait, so every keyword needs
         # at most one more pool request then.
         if self.stage_seconds < (
@@ -9948,9 +9949,10 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     def validate_selection(self) -> Self:
         from image_correction.concept_selection_prompts import (
             SelectionPromptError,
-            resolve_prompt,
+            resolve_selection_prompt,
         )
         from image_correction.concept_selection_schema import (
+            BATCH_PROVIDERS,
             CONTEXT_MODES,
             CONTEXT_NONE,
             GEMINI_CONCEPT_STAGES,
@@ -9973,6 +9975,8 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
             )
         if self.provider_id not in PROVIDERS:
             raise ValueError(f"generation concept_selection.provider_id must be one of {PROVIDERS}")
+        if self.batch is not None and self.provider_id not in BATCH_PROVIDERS:
+            raise ValueError("the configured selection adapter does not support batches")
         # The label is the evidence class of the provider, so a local block can never carry the
         # metered arm's label (or the reverse) into a job record or a report.
         evidence_class = evidence_class_of(self.provider_id)
@@ -10021,7 +10025,12 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
                 f"in {GEMINI_CONCEPT_STAGES}, a window_key and vlm_stage null"
             )
         try:
-            prompt, _ = resolve_prompt(self.prompt_id, self.prompt_sha256, self.pick_relations)
+            prompt, _ = resolve_selection_prompt(
+                self.prompt_id,
+                self.prompt_sha256,
+                self.pick_relations,
+                batch=self.batch is not None,
+            )
         except SelectionPromptError as error:
             raise ValueError(f"generation concept_selection: {error}") from None
         for name, allowed in (
@@ -13493,6 +13502,8 @@ class RuntimeSettings(FrozenConfigModel):
 
         pipeline = self.generation_pipeline
         selection = None if pipeline is None else pipeline.retrieval.concept_selection
+        if selection is not None:
+            self._require_selection_batch_role(selection, "concept_select")
         claude = self.claude
         named = None if claude is None else claude.escalation.named_primary_roles
         if (
@@ -14138,6 +14149,19 @@ class RuntimeSettings(FrozenConfigModel):
                 "concept_selection.max_calls_per_job"
             )
         return self
+
+    def _require_selection_batch_role(
+        self, selection: GenerationConceptSelectionSettings, role: str
+    ) -> None:
+        if selection.batch is None:
+            return
+        backend = bound_backend(self, role)
+        if (
+            backend is None
+            or backend.provider != selection.provider_id
+            or backend.model_id != selection.model_id
+        ):
+            raise ValueError(f"batch selection needs a matching named {role} backend")
 
     def _validate_vlm_role_selection(
         self,
@@ -17951,6 +17975,7 @@ class RuntimeSettings(FrozenConfigModel):
             from image_correction.vlm_providers import provider_entry
 
             selection = references.catalogue.selection
+            self._require_selection_batch_role(selection, "edit_concept_select")
             entry = provider_entry(selection.provider_id)
             if entry.factory is None:
                 raise ValueError("correction catalogue selector provider has no adapter")

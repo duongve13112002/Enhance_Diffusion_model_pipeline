@@ -98,9 +98,15 @@ from image_correction.candidate_text import (
     judge_candidate_text,
 )
 from image_correction.concept_selection_schema import (
+    BATCH_RECORD_DIGEST,
+    ConceptSelectionRecord,
+    selection_outcome_available,
+    selection_record_sha256,
+)
+from image_correction.concept_selection_schema import (
     evidence_class_of as concept_evidence_class_of,
 )
-from image_correction.concept_selection_schema import selection_outcome_available
+from image_correction.concept_selection_schema import parse_record as parse_concept_selection_record
 from image_correction.config import (
     PROMPT_TEXT_TOO_LARGE,
     GenerationPipelineSettings,
@@ -4246,19 +4252,40 @@ class GenerationPipelineService:
         ):
             raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE)
         stages = retrieval.get("stages")
+        selection = settings.concept_selection
+        batch = selection is not None and selection.batch is not None
+        if batch and selection is not None:
+            raw = job.record.get("concept_selection")
+            if not isinstance(stages, Mapping) or not isinstance(raw, Mapping):
+                raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE)
+            try:
+                if raw != {"status": "skipped", "reason": "ledger_untrusted"}:
+                    saved = parse_concept_selection_record(raw)
+                    if isinstance(saved, ConceptSelectionRecord) and (
+                        saved.batch != selection.batch
+                        or saved.prompt_sha256 != selection.prompt_sha256
+                    ):
+                        raise ValueError("stored selection policy mismatch")
+                digest = selection_record_sha256(raw)
+            except (TypeError, ValueError):
+                raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE) from None
+            if stages.get(BATCH_RECORD_DIGEST) != digest:
+                raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE)
         if (
-            bundle.references
-            and (
-                stages is not None
-                or settings.concept_selection is not None
-                or settings.refill_reserve_per_keyword
+            batch
+            or (
+                bundle.references
+                and (
+                    stages is not None
+                    or selection is not None
+                    or settings.refill_reserve_per_keyword
+                )
             )
-            and not valid_reference_stage_record(
-                stages,
-                job_id=job.job_id,
-                profile_sha256=self._config_sha256,
-                bundle_sha256=bundle.sha256,
-            )
+        ) and not valid_reference_stage_record(
+            stages,
+            job_id=job.job_id,
+            profile_sha256=self._config_sha256,
+            bundle_sha256=bundle.sha256,
         ):
             raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE)
         images: dict[str, bytes] = {}
@@ -6549,7 +6576,10 @@ class GenerationPipelineService:
         if plan.untrusted is not None and plan.keyword_judge_record is None:
             # A partial ledger needs its own independent affirmation before concept selection.
             run.record["concept_selection"] = {"status": "skipped", "reason": "ledger_untrusted"}
-            return await self._retrieve(run, plan, reference_limit)
+            result = await self._retrieve(run, plan, reference_limit)
+            if selection.batch is not None:
+                _bind_selection_record(run.record)
+            return result
         stage_code: str | None = None
         chosen: ConceptSelection | None
         try:
@@ -6593,6 +6623,8 @@ class GenerationPipelineService:
                     ),
                     **({} if stage_code is None else {"stage_outcome": stage_code}),
                 }
+                if selection.batch is not None:
+                    _bind_selection_record(run.record)
 
     async def _retrieve(
         self, run: _Run, plan: PlanOutcome, reference_limit: int
@@ -9059,6 +9091,17 @@ _RESULT_STATES: Final = frozenset(
         GenerationJobState.NOT_COMPLETED,
     }
 )
+
+
+def _bind_selection_record(record: dict[str, Any]) -> None:
+    retrieval = record.get("retrieval")
+    if not isinstance(retrieval, dict):
+        return
+    stages = retrieval.get("stages")
+    if isinstance(stages, dict):
+        body = {key: value for key, value in stages.items() if key != "sha256"}
+        body[BATCH_RECORD_DIGEST] = selection_record_sha256(record["concept_selection"])
+        retrieval["stages"] = reference_stage_record(body)
 
 
 def _resumes_of(record: Mapping[str, Any]) -> int:

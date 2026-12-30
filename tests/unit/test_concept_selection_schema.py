@@ -94,7 +94,13 @@ async def test_the_record_keys_are_the_schema_keys(project_tmp: Path) -> None:
     row = document["keywords"][0]
 
     # A Claude record keeps run 439's keys: vlm_stage appears on a local-provider record only.
-    assert RECORD_KEYS - set(document) == {"refusal", "stage_outcome", "vlm_stage"}
+    assert RECORD_KEYS - set(document) == {
+        "refusal",
+        "stage_outcome",
+        "vlm_stage",
+        "batch",
+        "batch_calls",
+    }
     assert set(row) | {"detail", "reply_failure"} == KEYWORD_KEYS
     assert set(row["candidates"][0]) == CANDIDATE_KEYS
     assert isinstance(parse_record(document), ConceptSelectionRecord)
