@@ -101,6 +101,7 @@ from image_correction.requirement_ledger import (
     BoundEditCount,
     BoundSourceSelector,
     CoverageVerdict,
+    LanguageItemRecord,
     LedgerRequirement,
     LedgerStatus,
     OperationFacts,
@@ -911,6 +912,207 @@ def _added_entities(ledger: RequirementLedger) -> frozenset[str]:
         if requirement.kind is RequirementKind.ENTITY
         and getattr(requirement, "change_kind", None) is ChangeKind.OBJECT_ADD
     )
+
+
+@dataclass(frozen=True, slots=True)
+class AuditAddedQuantity:
+    """A COUNT obligation on a typed ADD subject, with its original prompt coordinates."""
+
+    owner_id: str
+    target_id: str
+    form: CountForm
+    value: int
+    owner_span: tuple[int, int]
+    noun_span: tuple[int, int]
+    quantity_span: tuple[int, int] | None
+
+
+# Protocol-bound: existing typed ledger bases supported by the ADD placement grammar.
+_AUDIT_ADD_COUNT_FORMS: Final = {
+    "added": CountForm.DELTA,
+    "total": CountForm.TOTAL,
+    "ordinal": CountForm.ORDINAL,
+}
+
+
+def _audit_count_item(
+    row: LedgerRequirement, records: Sequence[LanguageItemRecord]
+) -> tuple[LanguageItemRecord, ...]:
+    if row.source.start is None or row.source.end is None:
+        return ()
+    span = row.source.start, row.source.end
+    return tuple(
+        item
+        for item in records
+        if (item.start, item.end) == span
+        or (item.count is not None and (item.count.start, item.count.end) == span)
+    )
+
+
+def _affirmative_count_item(item: LanguageItemRecord) -> bool:
+    return item.status == "ok" and not item.reasons and item.polarity == "affirmative"
+
+
+def _audit_count_span(row: LedgerRequirement, original: str) -> tuple[int, int] | None:
+    start, end = row.source.start, row.source.end
+    if (
+        start is None
+        or end is None
+        or not spans_coincide((start, end), (start, end), text=original)
+    ):
+        return None
+    if original[start:end] != row.source.excerpt:
+        return None
+    return start, end
+
+
+def _audit_added_quantity(
+    row: LedgerRequirement,
+    target: LedgerRequirement,
+    original: str,
+    records: Sequence[LanguageItemRecord],
+    claim: BoundEditCount | None,
+) -> AuditAddedQuantity | None:
+    owner = _audit_count_span(row, original)
+    noun = _audit_count_span(target, original)
+    if owner is None or noun is None or not owner[0] <= noun[0] < noun[1] <= owner[1]:
+        return None
+    items = _audit_count_item(row, records)
+    target_items = _audit_count_item(target, records)
+    if (
+        len(items) > 1
+        or len(target_items) > 1
+        or any(not _affirmative_count_item(item) or item.image_index is not None for item in items)
+        or any(
+            not _affirmative_count_item(item)
+            or item.image_index is not None
+            or item.count is not None
+            for item in target_items
+        )
+    ):
+        return None
+    language = items[0].count if items else None
+    if claim is None and (language is None or not target_items):
+        return None
+    if claim is not None:
+        first, last = claim.quantity_span
+        if (
+            claim.target_ids != (target.id,)
+            or claim.noun_span != noun
+            or not spans_coincide(
+                claim.quantity_span, claim.quantity_span, owner=owner, text=original
+            )
+            or not (last <= noun[0] or noun[1] <= first)
+        ):
+            return None
+    if language is not None:
+        if (
+            (items[0].start, items[0].end) != owner
+            or (language.start, language.end) != owner
+            or language.unit != "single"
+            or language.value_high is not None
+            or language.noun_quote is None
+            or nfc_occurrences(original[owner[0] : owner[1]], language.noun_quote)
+            != ((noun[0] - owner[0], noun[1] - owner[0]),)
+        ):
+            return None
+        if claim is not None and (claim.basis, claim.value) != (language.basis, language.value):
+            return None
+    if claim is None:
+        assert language is not None
+        basis, value = language.basis, language.value
+    else:
+        basis, value = claim.basis, claim.value
+    form = _AUDIT_ADD_COUNT_FORMS.get(basis)
+    if form is None or type(value) is not int or not 0 < value <= COUNT_VALUE_MAX or owner == noun:
+        return None
+    return AuditAddedQuantity(
+        row.id, target.id, form, value, owner, noun, None if claim is None else claim.quantity_span
+    )
+
+
+def openai_added_quantities(
+    ledger: RequirementLedger, original: str
+) -> tuple[AuditAddedQuantity, ...] | None:
+    """Admit a separate COUNT row only as evidence of the number on a proven ADD.
+
+    None is a refusal. Returned obligations are the newly admitted split COUNT form;
+    existing ADD-tagged counts continue through their original audit path.
+    """
+
+    if any(selector.remove_count is not None for selector in ledger.source_selectors):
+        return None
+    claims = {claim.requirement_id: claim for claim in ledger.bound_edit_counts}
+    records = () if ledger.language_fields is None else ledger.language_fields.items
+    if any(item.count is not None and item.count.basis == "removed" for item in records):
+        return None
+    by_id = {row.id: row for row in ledger.requirements}
+    count_rows = tuple(
+        row
+        for row in ledger.requirements
+        if row.kind is RequirementKind.COUNT
+        or row.change_kind is ChangeKind.COUNT
+        or row.id in claims
+    )
+    if not count_rows:
+        return ()
+    if (
+        len(by_id) != len(ledger.requirements)
+        or len(claims) != len(ledger.bound_edit_counts)
+        or not claims.keys() <= by_id.keys()
+        or hashlib.sha256(original.encode("utf-8")).hexdigest() != ledger.original_prompt_sha256
+    ):
+        return None
+    replacements = replacement_sources(ledger)
+    excluded = _negated_requirement_ids(ledger) | {
+        row.negative_target for row in ledger.requirements if row.kind is RequirementKind.NEGATIVE
+    }
+    quantities: list[AuditAddedQuantity] = []
+    counted_targets: set[str] = set()
+    for row in count_rows:
+        claim = claims.get(row.id)
+        if row.change_kind is ChangeKind.OBJECT_ADD:
+            # This shape was already admitted. Keep its original grammar, including
+            # historical ledgers without a typed declaration, while refusing removal.
+            if (
+                row.id in replacements
+                or row.id in excluded
+                or (claim is not None and claim.basis == "removed")
+            ):
+                return None
+            counted_targets.update(row.depends_on or (row.id,))
+            continue
+        if (
+            row.kind is not RequirementKind.COUNT
+            or row.change_kind is not ChangeKind.COUNT
+            or ledger.edit_job is None
+            or ledger.planner_payload_version not in SELECTOR_PAYLOAD_VERSIONS
+            or (ledger.planner_payload_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION)
+            != (claim is not None)
+            or len(row.depends_on) != 1
+        ):
+            return None
+        target = by_id.get(row.depends_on[0])
+        if (
+            target is None
+            or target.kind is not RequirementKind.ENTITY
+            or target.change_kind is not ChangeKind.OBJECT_ADD
+            or row.id in excluded
+            or target.id in excluded
+            or row.id in replacements
+            or target.id in replacements
+        ):
+            return None
+        quantity = _audit_added_quantity(row, target, original, records, claim)
+        if quantity is None:
+            return None
+        quantities.append(quantity)
+
+    for quantity in quantities:
+        if quantity.target_id in counted_targets:
+            return None
+        counted_targets.add(quantity.target_id)
+    return tuple(quantities)
 
 
 _NO_RELATION_READINGS: Mapping[str, LedgerRelation] = MappingProxyType({})
@@ -2610,6 +2812,7 @@ def assemble_audit_plan(
     editor_placed: bool = False,
     original_prompt: str = "",
     count_verdicts: tuple[PromptCountVerdict, ...] = (),
+    added_quantities: tuple[AuditAddedQuantity, ...] = (),
     attested_removals: Mapping[str, ChangeScope] = _NO_REMOVALS,
     policy: CorrectionPolicy | None = None,
     change_kind_ceiling: Collection[ChangeKindGrant] | None = None,
@@ -2741,6 +2944,16 @@ def assemble_audit_plan(
             open_questions=["The role or requested transfer of a user reference is ambiguous."],
         )
         reasons.append(REFERENCE_AMBIGUOUS_REASON)
+        return base
+    violated_ids = {ledger.requirements[index].id for index in violated}
+    if editor_placed and any(
+        {quantity.owner_id, quantity.target_id} & violated_ids for quantity in added_quantities
+    ):
+        # This path has no structured placement reading for the admitted ADD quantity.
+        base.update(
+            recommendation=Recommendation.REVIEW.value,
+            open_questions=[EDIT_COUNT_VERDICT_REQUIRED],
+        )
         return base
     if (
         ledger.planner_payload_version == CONTEXTUAL_PLANNER_PAYLOAD_VERSION
@@ -5946,6 +6159,42 @@ def _placement_count_authorized(
     )
 
 
+def _placement_matches_added_quantity(
+    ledger: RequirementLedger,
+    group: PlacementGroup,
+    reading: CountReading,
+    original: str,
+    quantities: tuple[AuditAddedQuantity, ...],
+) -> bool:
+    if not quantities:
+        return True
+    subjects = _group_subject_ids(ledger, group.indices)
+    members = {ledger.requirements[index].id for index in group.indices}
+    relevant = tuple(
+        item for item in quantities if item.target_id in subjects or item.owner_id in members
+    )
+    if not relevant:
+        return True
+    quantity = relevant[0]
+    if (
+        len(relevant) != 1
+        or subjects != {quantity.target_id}
+        or (reading.form, reading.value) != (quantity.form, quantity.value)
+    ):
+        return False
+    # The reply may quote the number alone or the enclosing clause. Its evidence must
+    # reach the part of this owner that carries quantity, rather than a different noun.
+    start, end = quantity.owner_span
+    noun_start, noun_end = quantity.noun_span
+    bound = quantity.quantity_span
+    return any(
+        spans_coincide((first, last), (start, end), text=original)
+        and (max(first, start) < noun_start or noun_end < min(last, end))
+        and (bound is None or first <= bound[0] < bound[1] <= last)
+        for first, last in nfc_occurrences(original, reading.span)
+    )
+
+
 def _replacement_count_authorized(
     ledger: RequirementLedger,
     row: LedgerRequirement,
@@ -6132,6 +6381,7 @@ def validate_placement(
     *,
     original_prompt: str,
     count_verdicts: tuple[PromptCountVerdict, ...] = (),
+    added_quantities: tuple[AuditAddedQuantity, ...] = (),
     anchor_observations: tuple[AnchorObservation, ...] = (),
     source_sha256: str | None = None,
 ) -> PlacementDecision:
@@ -6152,6 +6402,7 @@ def validate_placement(
         original_prompt=original_prompt,
         mode="single",
         count_verdicts=count_verdicts,
+        added_quantities=added_quantities,
         anchor_observations=anchor_observations,
         source_sha256=source_sha256,
     )
@@ -6169,6 +6420,7 @@ def _validate_placement(
     original_prompt: str,
     mode: _ValidationMode,
     count_verdicts: tuple[PromptCountVerdict, ...],
+    added_quantities: tuple[AuditAddedQuantity, ...],
     anchor_observations: tuple[AnchorObservation, ...],
     source_sha256: str | None,
 ) -> PlacementDecision:
@@ -6242,6 +6494,10 @@ def _validate_placement(
         )
     if not reading_supported(reading, original_prompt):
         return reject(PlacementCode.COUNT_UNESTABLISHED)
+    if not _placement_matches_added_quantity(
+        ledger, group, reading, original_prompt, added_quantities
+    ):
+        return reject(PlacementCode.COUNT_INCONSISTENT)
     if not _placement_count_authorized(ledger, group, reading, original_prompt, count_verdicts):
         return reject(PlacementCode.COUNT_VERDICT_REQUIRED)
     if len(reply.existing_boxes) != reply.visible_count:
@@ -6503,6 +6759,7 @@ class PlacementSession:
         limits: PlacementLimits,
         original_prompt: str,
         count_verdicts: tuple[PromptCountVerdict, ...] = (),
+        added_quantities: tuple[AuditAddedQuantity, ...] = (),
         anchor_observations: tuple[AnchorObservation, ...] = (),
         source_sha256: str | None = None,
     ) -> None:
@@ -6511,6 +6768,7 @@ class PlacementSession:
         self._limits = limits
         self._prompt = original_prompt
         self._count_verdicts = count_verdicts
+        self._added_quantities = added_quantities
         self._anchor_observations = anchor_observations
         self._source_sha256 = source_sha256
         self._batches = _placement_batches(ledger, plan.groups, limits)
@@ -6640,6 +6898,7 @@ class PlacementSession:
             original_prompt=self._prompt,
             mode=mode,
             count_verdicts=self._count_verdicts,
+            added_quantities=self._added_quantities,
             anchor_observations=self._anchor_observations,
             source_sha256=self._source_sha256,
         )
@@ -6712,6 +6971,7 @@ class PlacementSession:
             original_prompt=self._prompt,
             mode="merged",
             count_verdicts=self._count_verdicts,
+            added_quantities=self._added_quantities,
             anchor_observations=self._anchor_observations,
             source_sha256=self._source_sha256,
         )

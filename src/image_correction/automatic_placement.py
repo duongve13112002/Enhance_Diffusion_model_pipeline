@@ -76,6 +76,7 @@ from image_correction.observation_audit import (
     MAX_PLAN_KINDS,
     PLACEMENT_COORDINATE_SCALE,
     AnchorObservation,
+    AuditAddedQuantity,
     EditProposal,
     ObservationVerdict,
     PlacementCode,
@@ -83,6 +84,7 @@ from image_correction.observation_audit import (
     PlacementLimits,
     PlacementSession,
     assemble_audit_plan,
+    openai_added_quantities,
     placement_prompt_revision,
     placement_proposal_groups,
     verify_anchor_observation_evidence,
@@ -97,6 +99,7 @@ from image_correction.user_supplied_references import (
     USER_REFERENCE_MODE_OPTIONAL,
     declared_user_references,
 )
+from image_correction.vlm_provider_ids import PROVIDER_OPENAI
 
 if TYPE_CHECKING:
     from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
@@ -556,17 +559,18 @@ def derive_selection(
         limits=placement_limit,
         original_prompt=request.original_prompt,
         count_verdicts=count_verdicts,
+        added_quantities=() if anchor_replay is None else anchor_replay.added_quantities,
         anchor_observations=() if anchor_replay is None else anchor_replay.observations,
         source_sha256=request.source_sha256,
     )
     pending = list(payloads)
+    revisions = None if anchor_replay is None else anchor_replay.placement_revisions
     while (call := session.next_call()) is not None:
         if not pending:
             raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
-        if anchor_replay is not None and (
-            call.index >= len(anchor_replay.placement_revisions)
-            or anchor_replay.placement_revisions[call.index]
-            != placement_prompt_revision(ledger, call.groups)
+        if revisions is not None and (
+            call.index >= len(revisions)
+            or revisions[call.index] != placement_prompt_revision(ledger, call.groups)
         ):
             raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
         try:
@@ -840,7 +844,9 @@ class VerifiedAnchorReplay:
     """In-process observations and call order checked against the original audit artifacts."""
 
     observations: tuple[AnchorObservation, ...]
-    placement_revisions: tuple[str, ...]
+    # None when only quantity is bound and the audit carried no anchor evidence.
+    placement_revisions: tuple[str, ...] | None
+    added_quantities: tuple[AuditAddedQuantity, ...] = ()
 
 
 def verify_placement_anchor_source(
@@ -869,8 +875,9 @@ def verify_placement_anchor_source(
         return None
     try:
         receipt = parse_audit_receipt(raw.get("placement_receipt"))
+        view = audit_receipt_view(receipt)
         bind_audit_receipt(
-            audit_receipt_view(receipt),
+            view,
             request_id=request.request_id,
             source_sha256=request.source_sha256,
             original_prompt_sha256=ledger.original_prompt_sha256,
@@ -888,9 +895,16 @@ def verify_placement_anchor_source(
         )
         if not compared:
             refuse_undeclared_audit_pictures(receipt)
+        quantities = (
+            openai_added_quantities(ledger, request.original_prompt)
+            if view.provider_id == PROVIDER_OPENAI
+            else ()
+        )
+        if quantities is None:
+            raise ValueError("OpenAI placement quantity is not bound to an added object")
     except (TypeError, ValueError) as error:
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
-    if stored is None:
+    if stored is None and not quantities:
         return None
     from image_correction.qwen_client import QwenClientError, parse_single_json_object
 
@@ -901,6 +915,8 @@ def verify_placement_anchor_source(
         identity = configured_audit_identity(resolved)
         paths = resolved.project_paths
         view = verify_audit_receipt(paths, receipt, request.output_dir, expected=identity)
+        if stored is None:
+            return VerifiedAnchorReplay((), None, quantities)
         binding = view.anchor_observation
         if binding is None or len(binding.placement_calls) != len(evidence.reply_payloads):
             raise ValueError("anchor replay lacks the original calls")
@@ -952,7 +968,7 @@ def verify_placement_anchor_source(
     except (OSError, QwenClientError, TypeError, ValueError) as error:
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID) from error
     return VerifiedAnchorReplay(
-        observations, tuple(item.prompt_revision for item in binding.placement_calls)
+        observations, tuple(item.prompt_revision for item in binding.placement_calls), quantities
     )
 
 
