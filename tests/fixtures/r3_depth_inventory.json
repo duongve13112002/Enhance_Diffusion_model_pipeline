@@ -1,5 +1,15 @@
 [
   {
+    "file": "_unplanned_verification.py",
+    "function": "_planning_outcome",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data.decode('utf-8'), max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_reject_duplicate_keys)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Revalidates the original planning artifact from the owned correction job using the stored depth bound and strict duplicate-key rejection."
+  },
+  {
     "file": "api.py",
     "function": "create_app.validate_service_info",
     "parser": "FASTAPI-BODY",
