@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [Durable job waiting](T59-queue-core.md) documents queue settings, SQLite ordering and recovery, and the slice B interface. Verification covers Windows CPU and synthetic inputs.
+
 - [Generation mask uploads](T6-generation-mask.md) describes source orientation, mask polarity and outside-pixel evidence for R-200, R-242 and R-261. CPU contract scope. Hosted masks remain unverified.
 
 - [Knowledge text script admission](../knowledge-platform.md#script-admission-for-knowledge-text) records the Unicode rule and property provenance. Use it to trace script refusals in retrieval or curator inputs. Verification covers CPU admission and the frozen query replay.

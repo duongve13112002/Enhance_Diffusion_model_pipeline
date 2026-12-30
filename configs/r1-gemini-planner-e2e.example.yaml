@@ -981,6 +981,11 @@ correction:
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0
     auto_reference_retention_interval_seconds: null
+    queue:
+      disk_budget_bytes: 4294967296
+      min_free_bytes: 2147483648
+      max_wait_seconds: null
+      fairness: tenant_fifo
     sam_max_candidates: 32
     candidate_timeout_seconds: 900.0
     cleanup_timeout_seconds: 20.0

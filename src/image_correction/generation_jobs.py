@@ -46,6 +46,13 @@ from uuid import uuid4
 
 from image_correction.deliverable_label import SHA256_HEX, failed_generation_record
 from image_correction.image_generation import CANDIDATE_INDEX_DIGITS, MAX_CANDIDATES_PER_JOB
+from image_correction.job_queue import (
+    DurableJobQueue,
+    QueueClaim,
+    QueueStates,
+    initialize_queue,
+    require_legacy_submission_available,
+)
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.model_memory_pass import LABEL as MODEL_MEMORY_LABEL
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
@@ -67,10 +74,12 @@ from image_correction.wait_limits import (
 
 if TYPE_CHECKING:
     from image_correction.audit_receipt import GeneratedSourceDispatch
+    from image_correction.config import GenerationAdmissionSettings
     from image_correction.generation_references import GenerationReferenceBundle
 
 # Protocol-bound: schema version of the store file; a different version is refused.
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
+_PRE_QUEUE_SCHEMA_VERSION: Final = 1
 # Protocol-bound: record bytes reserved per candidate. Measured with labelled doubles at about
 # 550 B (``interruption_policy: fail``) and 650 B (``resume``) per seed; the reserve keeps room
 # for an escalation block, generator retry codes and failed seeds
@@ -634,6 +643,48 @@ class GenerationJobStore:
     def limits(self) -> GenerationStoreLimits:
         return self._limits
 
+    def waiting_queue(self, settings: GenerationAdmissionSettings) -> DurableJobQueue:
+        return DurableJobQueue(
+            project_root=self._project_root,
+            database=self._database_path,
+            connection=self._connection,
+            write=self._write,
+            states=QueueStates(
+                GenerationJobState.ACCEPTED,
+                GenerationJobState.ACCEPTED,
+                GenerationJobState.CANCELLED,
+                GenerationJobState.TIMED_OUT,
+                GenerationJobState.FAILED,
+                frozenset(TERMINAL_STATES),
+            ),
+            settings=settings.queue,
+            clock=self._clock,
+            legacy_conflict=self._queue_legacy_conflict,
+            job_registered=self._queue_job_registered,
+        )
+
+    @staticmethod
+    def _queue_job_registered(connection: SqliteConnection, job_id: str) -> bool:
+        return (
+            connection.execute("SELECT 1 FROM generation_jobs WHERE job_id=?", (job_id,)).fetchone()
+            is not None
+        )
+
+    def _queue_legacy_conflict(
+        self, connection: SqliteConnection, job_id: str, actor: str, key: str, now: datetime
+    ) -> bool:
+        if _JOB_ID.fullmatch(job_id) is None:
+            raise ValueError("job_id is invalid")
+        if self._queue_job_registered(connection, job_id):
+            return True
+        key_hash = hashlib.sha256(f"{actor}\0{key}".encode()).hexdigest()
+        prior = connection.execute(
+            "SELECT created_at FROM generation_idempotency WHERE key_sha256=?", (key_hash,)
+        ).fetchone()
+        return prior is not None and now - _parse(str(prior[0])) < timedelta(
+            seconds=bounded_offset(self._limits.idempotency_ttl_seconds)
+        )
+
     # --- connections -----------------------------------------------------------------
 
     @contextmanager
@@ -688,7 +739,7 @@ class GenerationJobStore:
                         "SELECT schema_version FROM generation_store_meta"
                     )
                 ]
-                if versions != [SCHEMA_VERSION]:
+                if versions not in ([_PRE_QUEUE_SCHEMA_VERSION], [SCHEMA_VERSION]):
                     raise GenerationJobStoreError("store_schema_incompatible")
             # The state allowlist grew (``correcting``): a file created by an older build keeps
             # its old trigger under ``IF NOT EXISTS``, so the allowlist is always recreated.
@@ -710,6 +761,11 @@ class GenerationJobStore:
                 "(id, schema_version, store_instance_id) VALUES (1, ?, ?)",
                 (SCHEMA_VERSION, uuid4().hex),
             )
+            initialize_queue(connection)
+            connection.execute(
+                "UPDATE generation_store_meta SET schema_version=? WHERE schema_version=?",
+                (SCHEMA_VERSION, _PRE_QUEUE_SCHEMA_VERSION),
+            )
 
     # --- jobs ------------------------------------------------------------------------
 
@@ -723,6 +779,7 @@ class GenerationJobStore:
         deadline_at: datetime,
         now: datetime,
         job_id: str | None = None,
+        queue_claim: tuple[DurableJobQueue, QueueClaim] | None = None,
     ) -> tuple[GenerationJob, bool]:
         """Create a job, or return the prior job of the same actor, key and request.
 
@@ -735,11 +792,31 @@ class GenerationJobStore:
         key = _identifier(idempotency_key, "idempotency_key")
         request = _digest(request_sha256, "request_sha256")
         config = _digest(config_sha256, "config_sha256")
+        transaction = self._write()
+        accepted = now
+        if queue_claim is not None:
+            queue, claim = queue_claim
+            if (
+                queue.database_path != self.database_path
+                or claim.receipt.job_id != job_id
+                or claim.receipt.deadline_at != deadline_at
+                or claim.receipt.started_at is None
+            ):
+                raise GenerationJobConflictError("queue_claim_mismatch")
+            transaction = queue.register_inputs(
+                claim, actor_id=actor, idempotency_key=key, request_sha256=request
+            )
+            now = claim.receipt.started_at
+            accepted = claim.receipt.accepted_at
         identifier = new_job_id() if job_id is None else job_id
         if _JOB_ID.fullmatch(identifier) is None:
             raise ValueError("job_id is invalid")
         key_sha256 = hashlib.sha256(f"{actor}\0{key}".encode()).hexdigest()
-        with self._write() as connection:
+        with transaction as connection:
+            if queue_claim is None:
+                require_legacy_submission_available(
+                    connection, job_id=identifier, actor_id=actor, idempotency_key=key
+                )
             prior = connection.execute(
                 "SELECT request_sha256, job_id, created_at FROM generation_idempotency "
                 "WHERE key_sha256 = ?",
@@ -750,7 +827,14 @@ class GenerationJobStore:
                 if age < timedelta(seconds=bounded_offset(self._limits.idempotency_ttl_seconds)):
                     if str(prior[0]) != request:
                         raise GenerationJobConflictError("idempotency_key_reused")
-                    return self._load(connection, str(prior[1])), False
+                    existing = self._load(connection, str(prior[1]))
+                    if queue_claim is not None and (
+                        existing.job_id != identifier
+                        or existing.deadline_at != deadline_at
+                        or existing.config_sha256 != config
+                    ):
+                        raise GenerationJobConflictError("queue_claim_mismatch")
+                    return existing, False
                 connection.execute(
                     "DELETE FROM generation_idempotency WHERE key_sha256 = ?", (key_sha256,)
                 )
@@ -764,7 +848,7 @@ class GenerationJobStore:
                     actor,
                     request,
                     config,
-                    stamp,
+                    _stamp(accepted),
                     stamp,
                     _stamp(deadline_at),
                     self._initial_record,

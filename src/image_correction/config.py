@@ -13,6 +13,7 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from enum import StrEnum
 from fractions import Fraction
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
@@ -7922,7 +7923,34 @@ def _standalone_execution_placeholder() -> ExecutionSettings:
     )
 
 
+class QueueFairness(StrEnum):
+    TENANT_FIFO = "tenant_fifo"
+
+
+class QueueSettings(FrozenConfigModel):
+    """Waiting spool limits. Null explicitly leaves the wait clock unlimited."""
+
+    # Artifact-bound: the SQLite INTEGER storage limit of the spool counter.
+    disk_budget_bytes: StrictInt = Field(gt=0, le=SQLITE_COUNT_LIMIT_MAX)
+    min_free_bytes: StrictInt = Field(gt=0)
+    max_wait_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
+    fairness: QueueFairness
+
+    @field_validator("max_wait_seconds")
+    @classmethod
+    def wait_fits_clock(cls, value: float | None) -> float | None:
+        if value is not None:
+            try:
+                rounded = timedelta(seconds=value)
+            except OverflowError as error:
+                raise ValueError("queue wait exceeds timestamp representation") from error
+            if rounded <= timedelta(0):
+                raise ValueError("queue wait is below timestamp resolution")
+        return value
+
+
 class CorrectionServiceSettings(FrozenConfigModel):
+    queue: QueueSettings
     # Independent housekeeping override, including when references is absent.
     # Explicit null selects the configured references cadence; startup refuses
     # retained data without an ongoing cleanup cadence.
@@ -11312,6 +11340,7 @@ class GenerationAdmissionSettings(FrozenConfigModel):
     can never grow a job record past the store's bound.
     """
 
+    queue: QueueSettings
     max_concurrent_jobs: StrictInt = Field(ge=2)
     max_queue_jobs: StrictInt = Field(ge=0)
     max_concurrent_heavy_stages: StrictInt = Field(ge=1)
@@ -18389,6 +18418,11 @@ def correction_store_identity_payload(settings: CorrectionSettings) -> dict[str,
 def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, Any]:
     """Runtime evidence projection, distinct from reconstructable profile data."""
     payload = settings.model_dump(mode="json")
+    # Intake policy cannot change the identity of already accepted execution work.
+    if settings.correction is not None:
+        payload["correction"]["service"].pop("queue")
+    if settings.generation_pipeline is not None:
+        payload["generation_pipeline"]["admission"].pop("queue")
     if settings.vlm_backends is not None and settings.vlm_role_backends is not None:
         # Decision 1011 Q5. Aliases label jobs. Evidence binds the full definitions
         # and each role's selection, including connection, capabilities and member order.

@@ -1,5 +1,14 @@
 # Configuration Specification
 
+Full generation and correction profiles require a `queue` block under
+`generation_pipeline.admission` and `correction.service`, respectively. Set
+`disk_budget_bytes` and `min_free_bytes` to positive byte counts, choose
+`fairness: tenant_fifo`, and set `max_wait_seconds` to a positive duration or
+explicit `null` for unlimited wait. The committed profiles declare a 4 GiB
+spool budget and a 2 GiB free-space reserve per queue. Slice A provides the
+storage and claim interface. The existing HTTP and runner paths use their
+current admission settings until slice B connects the queue.
+
 Every correction route declares `correction.preservation.<route>.keep_unchanged` with
 `enabled`, `difference_threshold` (mean RGB difference on the 8-bit sample scale),
 `blur_sigma` and `transition_width` (pixels), and `color_match`. Editing profiles enable

@@ -855,6 +855,12 @@ def generation_admission_payload(**overrides: object) -> dict[str, object]:
     block: dict[str, object] = {
         "max_concurrent_jobs": 2,
         "max_queue_jobs": 8,
+        "queue": {
+            "disk_budget_bytes": 4_294_967_296,
+            "min_free_bytes": 2_147_483_648,
+            "max_wait_seconds": None,
+            "fairness": "tenant_fifo",
+        },
         "max_concurrent_heavy_stages": 1,
         "generator_busy_retries": 2,
         "generator_busy_backoff_seconds": 5.0,

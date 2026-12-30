@@ -1,0 +1,877 @@
+"""Transactional waiting metadata and a project-local, claim-only input spool."""
+
+from __future__ import annotations
+
+import errno
+import hashlib
+import os
+import re
+import shutil
+import stat
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager, suppress
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from pathlib import Path
+from struct import Struct
+from typing import TYPE_CHECKING, NamedTuple
+from uuid import uuid4
+
+from image_correction.safe_artifact_io import (
+    read_bounded_project_file,
+    require_safe_project_artifact_path,
+)
+from image_correction.sqlite_driver import SqliteConnection
+
+if TYPE_CHECKING:
+    from image_correction.config import QueueSettings
+
+
+class QueueError(RuntimeError):
+    """A stable reason for an admission, ownership, or storage refusal."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+@dataclass(frozen=True)
+class QueueStates:
+    waiting: StrEnum
+    started: StrEnum
+    cancelled: StrEnum
+    timed_out: StrEnum
+    failed: StrEnum
+    terminal: frozenset[StrEnum]
+
+
+@dataclass(frozen=True)
+class QueueReceipt:
+    job_id: str
+    actor_id: str
+    request_sha256: str
+    state: str
+    accepted_at: datetime
+    expires_at: datetime | None
+    started_at: datetime | None
+    deadline_at: datetime | None
+    finished_at: datetime | None
+    reason: str | None
+
+    def waiting_seconds(self, now: datetime) -> float:
+        return ((self.started_at or self.finished_at or now) - self.accepted_at).total_seconds()
+
+    def working_seconds(self, now: datetime) -> float:
+        if self.started_at is None:
+            return 0.0
+        return ((self.finished_at or now) - self.started_at).total_seconds()
+
+
+@dataclass(frozen=True)
+class QueuePosition:
+    receipt: QueueReceipt
+    position: int | None
+    snapshot_version: int
+
+
+@dataclass(frozen=True)
+class QueueClaim:
+    receipt: QueueReceipt
+    token: str = field(repr=False)
+    # The first part is opaque request metadata. The rest are ordered request images.
+    parts: tuple[bytes, ...] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class QueueRecovery:
+    orphans_removed: int
+    missing_settled: int
+    retired_removed: int
+
+
+@dataclass(frozen=True)
+class _WaitingTurn:
+    ticket: int
+    head: int
+    count: int
+
+
+class _Entry(NamedTuple):
+    job_id: str
+    actor: str
+    request_hash: str
+    state: str
+    accepted: str
+    expires: str | None
+    started: str | None
+    deadline: str | None
+    finished: str | None
+    reason: str | None
+    seq: int
+    expiry_reason: str | None
+    token: str | None
+    spool_id: str | None
+    spool_hash: str
+    spool_size: int
+    retired: int
+
+    @property
+    def waiting(self) -> bool:
+        return self.started is None and self.finished is None
+
+
+# Protocol-bound: unsigned 64-bit length per frame and integer keys derived from SQLite row IDs.
+_WORD = Struct(">Q")
+_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+_DIGEST = re.compile(r"[a-f0-9]{64}")
+_SPOOL_NAME = re.compile(r"([a-f0-9]{32})\.input")
+_GLOBAL_RANK = 0  # Positive SQLite row IDs identify tenant rank scopes.
+_ONE_ROW = 1
+_DISK_FULL = frozenset((errno.ENOSPC, errno.EDQUOT))
+_SQLITE_FULL = 13  # SQLite primary result code, shared by the two store drivers.
+_SQLITE_PRIMARY_MASK = 0xFF
+
+_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS job_queue_meta (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        spool_bytes INTEGER NOT NULL DEFAULT 0 CHECK(spool_bytes >= 0),
+        last_round INTEGER NOT NULL DEFAULT 0,
+        snapshot INTEGER NOT NULL DEFAULT 0
+    )""",
+    "INSERT OR IGNORE INTO job_queue_meta (id) VALUES (1)",
+    """CREATE TABLE IF NOT EXISTS job_queue_entries (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_id TEXT NOT NULL UNIQUE,
+        actor TEXT NOT NULL,
+        key_hash TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        state TEXT NOT NULL,
+        accepted TEXT NOT NULL,
+        expires TEXT,
+        expiry_reason TEXT,
+        started TEXT,
+        deadline TEXT,
+        finished TEXT,
+        reason TEXT,
+        token TEXT,
+        spool_id TEXT UNIQUE,
+        spool_hash TEXT NOT NULL,
+        spool_size INTEGER NOT NULL CHECK(spool_size > 0),
+        retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0, 1)),
+        UNIQUE (actor, key_hash)
+    )""",
+    """CREATE INDEX IF NOT EXISTS job_queue_waiting_actor ON job_queue_entries (actor, seq)
+        WHERE started IS NULL AND finished IS NULL""",
+    """CREATE INDEX IF NOT EXISTS job_queue_expiry ON job_queue_entries (expires, seq)
+        WHERE started IS NULL AND finished IS NULL AND expires IS NOT NULL""",
+    """CREATE INDEX IF NOT EXISTS job_queue_owned_files ON job_queue_entries (seq)
+        WHERE spool_id IS NOT NULL""",
+    """CREATE INDEX IF NOT EXISTS job_queue_open_claims ON job_queue_entries (seq)
+        WHERE started IS NOT NULL AND finished IS NULL""",
+    """CREATE TABLE IF NOT EXISTS job_queue_tenants (
+        actor TEXT PRIMARY KEY,
+        ticket INTEGER NOT NULL UNIQUE,
+        head INTEGER NOT NULL,
+        count INTEGER NOT NULL CHECK(count > 0)
+    ) WITHOUT ROWID""",
+    "CREATE INDEX IF NOT EXISTS job_queue_turn ON job_queue_tenants (head, ticket)",
+    """CREATE TABLE IF NOT EXISTS job_queue_rank (
+        scope INTEGER NOT NULL,
+        depth INTEGER NOT NULL,
+        prefix BLOB NOT NULL,
+        count INTEGER NOT NULL CHECK(count >= 0),
+        PRIMARY KEY (scope, depth, prefix)
+    ) WITHOUT ROWID""",
+)
+
+_ENTRY = ", ".join(_Entry._fields)
+_WAITING = "started IS NULL AND finished IS NULL"
+
+
+def initialize_queue(connection: SqliteConnection) -> None:
+    """Run additive DDL inside the owning store's schema transaction."""
+    for statement in _SCHEMA:
+        connection.execute(statement)
+
+
+def _stamp(value: datetime) -> str:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("queue timestamps must be timezone aware")
+    return value.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def _time(value: object) -> datetime | None:
+    return None if value is None else datetime.fromisoformat(str(value))
+
+
+def _receipt(row: _Entry) -> QueueReceipt:
+    return QueueReceipt(
+        row.job_id,
+        row.actor,
+        row.request_hash,
+        row.state,
+        datetime.fromisoformat(row.accepted),
+        _time(row.expires),
+        _time(row.started),
+        _time(row.deadline),
+        _time(row.finished),
+        row.reason,
+    )
+
+
+def _ident(value: str) -> str:
+    if not isinstance(value, str) or _IDENTIFIER.fullmatch(value) is None:
+        raise ValueError("invalid queue identifier")
+    return value
+
+
+def _key_hash(key: str) -> str:
+    return hashlib.sha256(_ident(key).encode()).hexdigest()
+
+
+def require_legacy_submission_available(
+    connection: SqliteConnection, *, job_id: str, actor_id: str, idempotency_key: str
+) -> None:
+    """Keep the legacy creation path from bypassing ownership of a queued receipt."""
+    if (
+        connection.execute(
+            "SELECT 1 FROM job_queue_entries WHERE job_id=? OR (actor=? AND key_hash=?)",
+            (job_id, actor_id, _key_hash(idempotency_key)),
+        ).fetchone()
+        is not None
+    ):
+        raise QueueError("queue_use_receipt")
+
+
+def _measure(parts: tuple[bytes, ...]) -> int:
+    if not parts or any(type(part) is not bytes or not part for part in parts):
+        raise ValueError("queue parts must contain metadata and zero or more nonempty byte images")
+    return sum(_WORD.size + len(part) for part in parts)
+
+
+def _frames(parts: tuple[bytes, ...]) -> Iterator[bytes]:
+    for part in parts:
+        yield _WORD.pack(len(part))
+        yield part
+
+
+def _payload_hash(parts: tuple[bytes, ...]) -> str:
+    digest = hashlib.sha256()
+    for frame in _frames(parts):
+        digest.update(frame)
+    return digest.hexdigest()
+
+
+def _parts(data: bytes) -> tuple[bytes, ...]:
+    parts: list[bytes] = []
+    offset = 0
+    while offset < len(data):
+        if len(data) - offset < _WORD.size:
+            raise ValueError("truncated queue frame")
+        (size,) = _WORD.unpack_from(data, offset)
+        offset += _WORD.size
+        end = offset + size
+        if not size or end > len(data):
+            raise ValueError("invalid queue frame size")
+        parts.append(data[offset:end])
+        offset = end
+    if not parts:
+        raise ValueError("missing queue metadata")
+    return tuple(parts)
+
+
+def _rank_add(connection: SqliteConnection, scope: int, key: bytes, delta: int) -> None:
+    cells = [(scope, depth, key[:depth]) for depth in range(1, len(key) + 1)]
+    if delta > 0:
+        connection.executemany(
+            "INSERT INTO job_queue_rank VALUES (?, ?, ?, 1) "
+            "ON CONFLICT DO UPDATE SET count=count+1",
+            cells,
+        )
+        return
+    connection.executemany(
+        "UPDATE job_queue_rank SET count=count-1 WHERE scope=? AND depth=? AND prefix=?", cells
+    )
+    connection.executemany(
+        "DELETE FROM job_queue_rank WHERE scope=? AND depth=? AND prefix=? AND count=0", cells
+    )
+
+
+def _rank_before(connection: SqliteConnection, scope: int, key: bytes) -> int:
+    """Sum preceding sibling subtrees. Each index range contains at most a byte of siblings."""
+    count = 0
+    for index, byte in enumerate(key):
+        if byte:
+            (subtotal,) = connection.execute(
+                "SELECT COALESCE(SUM(count), 0) FROM job_queue_rank "
+                "WHERE scope=? AND depth=? AND prefix>=? AND prefix<?",
+                (scope, index + 1, key[:index] + b"\0", key[: index + 1]),
+            ).fetchone()
+            count += int(subtotal)
+    return count
+
+
+def _turn_key(round_number: int, ticket: int) -> bytes:
+    return _WORD.pack(round_number) + _WORD.pack(ticket)
+
+
+def _tenant(connection: SqliteConnection, actor: str) -> _WaitingTurn:
+    row = connection.execute(
+        "SELECT ticket, head, count FROM job_queue_tenants WHERE actor=?", (actor,)
+    ).fetchone()
+    if row is None:
+        raise QueueError("queue_rank_invalid")
+    return _WaitingTurn(*row)
+
+
+def _append_turn(connection: SqliteConnection, actor: str, seq: int) -> None:
+    (last_round,) = connection.execute(
+        "SELECT last_round FROM job_queue_meta WHERE id=1"
+    ).fetchone()
+    ticket, head, count = connection.execute(
+        "INSERT INTO job_queue_tenants (actor,ticket,head,count) VALUES (?,?,?,1) "
+        "ON CONFLICT(actor) DO UPDATE SET count=count+1 RETURNING ticket,head,count",
+        (actor, seq, last_round + 1),
+    ).fetchone()
+    _rank_add(connection, ticket, _WORD.pack(seq), 1)
+    _rank_add(connection, _GLOBAL_RANK, _turn_key(head + count - 1, ticket), 1)
+
+
+def _remove_turn(connection: SqliteConnection, actor: str, seq: int, *, claimed: bool) -> None:
+    turn = _tenant(connection, actor)
+    # Cancelled/expired jobs surrender their tenant's last turn. FIFO fills the gap, so even
+    # cancelling a large prefix cannot leave a tenant's next live job hundreds of rounds out.
+    removed = turn.head if claimed else turn.head + turn.count - 1
+    _rank_add(connection, turn.ticket, _WORD.pack(seq), -1)
+    _rank_add(connection, _GLOBAL_RANK, _turn_key(removed, turn.ticket), -1)
+    if turn.count == _ONE_ROW:
+        connection.execute("DELETE FROM job_queue_tenants WHERE actor=?", (actor,))
+    else:
+        connection.execute(
+            "UPDATE job_queue_tenants SET head=head+?, count=count-1 WHERE actor=?",
+            (int(claimed), actor),
+        )
+    if claimed:
+        connection.execute("UPDATE job_queue_meta SET last_round=? WHERE id=1", (removed,))
+    connection.execute("UPDATE job_queue_meta SET snapshot=snapshot+1 WHERE id=1")
+
+
+class DurableJobQueue:
+    """A store-owned intake queue. Call blocking methods on a worker thread from async code."""
+
+    def __init__(
+        self,
+        *,
+        project_root: Path,
+        database: Path,
+        connection: Callable[[], AbstractContextManager[SqliteConnection]],
+        write: Callable[[], AbstractContextManager[SqliteConnection]],
+        states: QueueStates,
+        settings: QueueSettings,
+        clock: Callable[[], datetime],
+        legacy_conflict: Callable[[SqliteConnection, str, str, str, datetime], bool],
+        job_registered: Callable[[SqliteConnection, str], bool],
+    ) -> None:
+        self._root = project_root
+        self.database_path = database
+        self._spool = database.with_name(database.name + ".queue")
+        self._connect = connection
+        self._write = write
+        self._states = states
+        self._settings = settings
+        self._clock = clock
+        self._legacy_conflict = legacy_conflict
+        self._job_registered = job_registered
+        if settings.fairness.value != "tenant_fifo":
+            raise ValueError("unsupported queue fairness")
+        self._safe_spool(must_exist=False).mkdir(exist_ok=True)
+        self._safe_spool()
+
+    @property
+    def spool_path(self) -> Path:
+        return self._spool
+
+    def _safe_spool(self, *, must_exist: bool = True) -> Path:
+        return require_safe_project_artifact_path(
+            self._spool, project_root=self._root, must_exist=must_exist, require_file=False
+        )
+
+    def _path(self, spool_id: str, *, must_exist: bool) -> Path:
+        name = spool_id + ".input"
+        if _SPOOL_NAME.fullmatch(name) is None:
+            raise QueueError("queue_input_invalid")
+        return require_safe_project_artifact_path(
+            self._spool / name, project_root=self._root, must_exist=must_exist
+        )
+
+    def _store_parts(self, spool_id: str, parts: tuple[bytes, ...]) -> str:
+        self._safe_spool()
+        digest = hashlib.sha256()
+        with self._path(spool_id, must_exist=False).open("xb") as stream:
+            for frame in _frames(parts):
+                stream.write(frame)
+                digest.update(frame)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.name == "posix":
+            descriptor = os.open(self._safe_spool(), os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+        return digest.hexdigest()
+
+    def _read_parts(self, row: _Entry) -> tuple[bytes, ...]:
+        if row.spool_id is None:
+            raise ValueError("queue job has no spool file")
+        return _parts(
+            read_bounded_project_file(
+                self._path(row.spool_id, must_exist=True),
+                project_root=self._root,
+                max_bytes=row.spool_size,
+                expected_bytes=row.spool_size,
+                expected_sha256=row.spool_hash,
+                require_single_link=True,
+            )
+        )
+
+    def _entry(self, connection: SqliteConnection, job_id: str) -> _Entry | None:
+        row = connection.execute(
+            f"SELECT {_ENTRY} FROM job_queue_entries WHERE job_id=?", (job_id,)
+        ).fetchone()
+        return None if row is None else _Entry(*row)
+
+    def _require_entry(self, connection: SqliteConnection, job_id: str) -> _Entry:
+        row = self._entry(connection, job_id)
+        if row is None:
+            raise QueueError("queue_job_unknown")
+        return row
+
+    def _expiry(self, now: datetime, paid_until: datetime | None) -> tuple[str | None, str | None]:
+        limit = self._settings.max_wait_seconds
+        wait_until = None if limit is None else now + timedelta(seconds=limit)
+        if paid_until is not None:
+            _stamp(paid_until)
+            if paid_until <= now:
+                raise QueueError("queue_paid_permission_expired")
+            if wait_until is None or paid_until <= wait_until:
+                return _stamp(paid_until), "queue_paid_permission_expired"
+        if wait_until is None:
+            return None, None
+        return _stamp(wait_until), "queue_wait_expired"
+
+    def accept(
+        self,
+        *,
+        job_id: str,
+        actor_id: str,
+        idempotency_key: str,
+        request_sha256: str,
+        parts: tuple[bytes, ...],
+        paid_until: datetime | None = None,
+    ) -> tuple[QueueReceipt, bool]:
+        """Commit an attested request digest and its immutable ordered input together."""
+        _ident(job_id)
+        _ident(actor_id)
+        key_hash = _key_hash(idempotency_key)
+        if _DIGEST.fullmatch(request_sha256) is None:
+            raise ValueError("invalid queue request digest")
+        size = _measure(parts)
+        spool_id: str | None = None
+        try:
+            with self._write() as connection:
+                prior = connection.execute(
+                    f"SELECT {_ENTRY} FROM job_queue_entries WHERE actor=? AND key_hash=?",
+                    (actor_id, key_hash),
+                ).fetchone()
+                if prior is not None:
+                    existing = _Entry(*prior)
+                    if (
+                        request_sha256 != existing.request_hash
+                        or _payload_hash(parts) != existing.spool_hash
+                    ):
+                        raise QueueError("queue_idempotency_conflict")
+                    return _receipt(existing), False
+                if self._entry(connection, job_id) is not None:
+                    raise QueueError("queue_job_id_conflict")
+                now = self._clock()
+                if self._legacy_conflict(connection, job_id, actor_id, idempotency_key, now):
+                    raise QueueError("queue_legacy_job_exists")
+                self._expiry(now, paid_until)
+                (used,) = connection.execute(
+                    "SELECT spool_bytes FROM job_queue_meta WHERE id=1"
+                ).fetchone()
+                if size > self._settings.disk_budget_bytes - used:
+                    raise QueueError("queue_storage_budget")
+                free = shutil.disk_usage(self._safe_spool()).free
+                if size > free - self._settings.min_free_bytes:
+                    raise QueueError("queue_disk_reserve")
+                spool_id = uuid4().hex
+                digest_hex = self._store_parts(spool_id, parts)
+                if shutil.disk_usage(self._safe_spool()).free < self._settings.min_free_bytes:
+                    raise QueueError("queue_disk_reserve")
+                now = self._clock()
+                expires, reason = self._expiry(now, paid_until)
+                (seq,) = connection.execute(
+                    "INSERT INTO job_queue_entries "
+                    "(job_id,actor,key_hash,request_hash,state,accepted,expires,expiry_reason,"
+                    "spool_id,spool_hash,spool_size) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING seq",
+                    (
+                        job_id,
+                        actor_id,
+                        key_hash,
+                        request_sha256,
+                        self._states.waiting.value,
+                        _stamp(now),
+                        expires,
+                        reason,
+                        spool_id,
+                        digest_hex,
+                        size,
+                    ),
+                ).fetchone()
+                _append_turn(connection, actor_id, seq)
+                connection.execute(
+                    "UPDATE job_queue_meta SET spool_bytes=spool_bytes+?, snapshot=snapshot+1 "
+                    "WHERE id=1",
+                    (size,),
+                )
+                return _receipt(self._require_entry(connection, job_id)), True
+        except BaseException as error:
+            if spool_id is not None:
+                # Even an ambiguous commit may have published a live row. Check ownership first.
+                with suppress(Exception):
+                    self._remove_orphan(spool_id)
+            sqlite_code = getattr(error, "sqlite_errorcode", 0)
+            if (isinstance(error, OSError) and error.errno in _DISK_FULL) or (
+                type(sqlite_code) is int and sqlite_code & _SQLITE_PRIMARY_MASK == _SQLITE_FULL
+            ):
+                raise QueueError("queue_disk_reserve") from error
+            raise
+
+    def bytes_used(self) -> int:
+        """Committed bytes, including retired files pending safe unlink."""
+        with self._connect() as connection:
+            (used,) = connection.execute(
+                "SELECT spool_bytes FROM job_queue_meta WHERE id=1"
+            ).fetchone()
+            return int(used)
+
+    def position(self, job_id: str, *, actor_id: str) -> QueuePosition | None:
+        """One owner-scoped WAL snapshot, indexed rank and receipt as seen together."""
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            row = self._entry(connection, _ident(job_id))
+            if row is None or row.actor != _ident(actor_id):
+                return None
+            (version,) = connection.execute(
+                "SELECT snapshot FROM job_queue_meta WHERE id=1"
+            ).fetchone()
+            rank = None
+            if row.waiting:
+                turn = _tenant(connection, row.actor)
+                local_rank = _rank_before(connection, turn.ticket, _WORD.pack(row.seq))
+                rank = 1 + _rank_before(
+                    connection, _GLOBAL_RANK, _turn_key(turn.head + local_rank, turn.ticket)
+                )
+            return QueuePosition(_receipt(row), rank, version)
+
+    def _settle_waiting(
+        self, connection: SqliteConnection, row: _Entry, state: StrEnum, reason: str, now: str
+    ) -> QueueReceipt:
+        _remove_turn(connection, row.actor, row.seq, claimed=False)
+        connection.execute(
+            "UPDATE job_queue_entries SET state=?, finished=?, reason=?, retired=1 WHERE seq=?",
+            (state.value, now, reason, row.seq),
+        )
+        return _receipt(self._require_entry(connection, row.job_id))
+
+    def _expire(self, connection: SqliteConnection, row: _Entry, now: str) -> QueueReceipt:
+        if row.expiry_reason == "queue_paid_permission_expired":
+            state = self._states.failed
+        elif row.expiry_reason == "queue_wait_expired":
+            state = self._states.timed_out
+        else:
+            raise QueueError("queue_expiry_invalid")
+        return self._settle_waiting(connection, row, state, row.expiry_reason, now)
+
+    def expire_next(self) -> QueueReceipt | None:
+        """Settle one indexed due job so a maintenance pass is naturally bounded."""
+        with self._write() as connection:
+            now = _stamp(self._clock())
+            row = connection.execute(
+                f"SELECT {_ENTRY} FROM job_queue_entries WHERE {_WAITING} AND expires<=? "
+                "ORDER BY expires,seq LIMIT 1",
+                (now,),
+            ).fetchone()
+            if row is None:
+                return None
+            receipt = self._expire(connection, _Entry(*row), now)
+        self._try_reap(receipt.job_id)
+        return receipt
+
+    def cancel_waiting(self, job_id: str, *, actor_id: str) -> QueueReceipt | None:
+        """Cancel only while waiting. A claim winner remains the runner's responsibility."""
+        with self._write() as connection:
+            row = self._entry(connection, _ident(job_id))
+            if row is None or row.actor != _ident(actor_id):
+                return None
+            if not row.waiting:
+                return _receipt(row)
+            receipt = self._settle_waiting(
+                connection, row, self._states.cancelled, "queue_cancelled", _stamp(self._clock())
+            )
+        self._try_reap(job_id)
+        return receipt
+
+    def claim_next(self, *, execution_seconds: float) -> QueueClaim | QueueReceipt | None:
+        """Start one eligible job's clock. Return a terminal receipt for a refused head."""
+        if type(execution_seconds) not in (int, float) or not 0 < execution_seconds < float("inf"):
+            raise ValueError("queue execution budget must be finite and positive")
+        duration = timedelta(seconds=execution_seconds)
+        if duration <= timedelta(0):
+            raise ValueError("queue execution budget is below clock resolution")
+        with self._write() as connection:
+            tenant = connection.execute(
+                "SELECT actor FROM job_queue_tenants ORDER BY head,ticket LIMIT 1"
+            ).fetchone()
+            if tenant is None:
+                return None
+            raw = connection.execute(
+                f"SELECT {_ENTRY} FROM job_queue_entries WHERE actor=? AND {_WAITING} "
+                "ORDER BY seq LIMIT 1",
+                (tenant[0],),
+            ).fetchone()
+            if raw is None:
+                raise QueueError("queue_rank_invalid")
+            row = _Entry(*raw)
+            now = _stamp(self._clock())
+            result: QueueClaim | QueueReceipt
+            if row.expires is not None and row.expires <= now:
+                result = self._expire(connection, row, now)
+            else:
+                result = self._start(connection, row, duration)
+        if isinstance(result, QueueReceipt):
+            self._try_reap(result.job_id)
+        return result
+
+    def _start(
+        self, connection: SqliteConnection, row: _Entry, duration: timedelta
+    ) -> QueueClaim | QueueReceipt:
+        try:
+            parts = self._read_parts(row)
+        except (FileNotFoundError, ValueError):
+            return self._settle_waiting(
+                connection, row, self._states.failed, "queue_input_invalid", _stamp(self._clock())
+            )
+        now = self._clock()
+        stamp = _stamp(now)
+        if row.expires is not None and row.expires <= stamp:
+            return self._expire(connection, row, stamp)
+        deadline = _stamp(now + duration)
+        token = uuid4().hex
+        _remove_turn(connection, row.actor, row.seq, claimed=True)
+        connection.execute(
+            "UPDATE job_queue_entries SET state=?, started=?, deadline=?, token=? WHERE seq=?",
+            (self._states.started.value, stamp, deadline, token, row.seq),
+        )
+        return QueueClaim(_receipt(self._require_entry(connection, row.job_id)), token, parts)
+
+    def _owned_claim(self, connection: SqliteConnection, job_id: str, token: str) -> _Entry:
+        row = self._require_entry(connection, _ident(job_id))
+        if not token or row.token != token or row.started is None or row.finished is not None:
+            raise QueueError("queue_claim_stale")
+        if row.deadline is None:
+            raise QueueError("queue_clock_invalid")
+        return row
+
+    def restore_claim(self, job_id: str, *, token: str) -> QueueClaim | QueueReceipt:
+        """Rotate an interrupted intake claim. Caller establishes that the prior owner stopped."""
+        with self._write() as connection:
+            row = self._owned_claim(connection, job_id, token)
+            if row.retired:
+                # The existing job store owns resumed execution once its inputs are durable.
+                return self._rotate_claim(connection, row, ())
+            if row.deadline is None or row.deadline <= _stamp(self._clock()):
+                result = self._finish(connection, row, self._states.timed_out, "deadline_exceeded")
+            else:
+                try:
+                    parts = self._read_parts(row)
+                except (FileNotFoundError, ValueError):
+                    result = self._finish(
+                        connection, row, self._states.failed, "queue_input_invalid"
+                    )
+                else:
+                    if row.deadline > _stamp(self._clock()):
+                        return self._rotate_claim(connection, row, parts)
+                    result = self._finish(
+                        connection, row, self._states.timed_out, "deadline_exceeded"
+                    )
+        self._try_reap(job_id)
+        return result
+
+    @staticmethod
+    def _rotate_claim(
+        connection: SqliteConnection, row: _Entry, parts: tuple[bytes, ...]
+    ) -> QueueClaim:
+        successor = uuid4().hex
+        connection.execute("UPDATE job_queue_entries SET token=? WHERE seq=?", (successor, row.seq))
+        return QueueClaim(_receipt(row), successor, parts)
+
+    def pending_claim(self, *, after: int = 0) -> tuple[int, str, str] | None:
+        """Page open claims at startup. An entry alone proves no owner stopped."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT seq,job_id,token FROM job_queue_entries WHERE seq>? "
+                "AND started IS NOT NULL AND finished IS NULL ORDER BY seq LIMIT 1",
+                (after,),
+            ).fetchone()
+            return None if row is None else (int(row[0]), str(row[1]), str(row[2]))
+
+    @contextmanager
+    def register_inputs(
+        self, claim: QueueClaim, *, actor_id: str, idempotency_key: str, request_sha256: str
+    ) -> Iterator[SqliteConnection]:
+        """Fence a same-database job registration. Release only after inputs are durable there."""
+        with self._write() as connection:
+            row = self._owned_claim(connection, claim.receipt.job_id, claim.token)
+            if row.retired:
+                raise QueueError("queue_inputs_already_handed_off")
+            if (
+                _receipt(row) != claim.receipt
+                or row.actor != actor_id
+                or row.request_hash != request_sha256
+                or _payload_hash(claim.parts) != row.spool_hash
+                or connection.execute(
+                    "SELECT 1 FROM job_queue_entries WHERE seq=? AND key_hash=?",
+                    (row.seq, _key_hash(idempotency_key)),
+                ).fetchone()
+                is None
+            ):
+                raise QueueError("queue_claim_mismatch")
+            if row.deadline is None or row.deadline <= _stamp(self._clock()):
+                raise QueueError("deadline_exceeded")
+            yield connection
+
+    def release_inputs(self, claim: QueueClaim) -> None:
+        """Retire the spool after the caller has durably registered all execution inputs."""
+        with self._write() as connection:
+            row = self._owned_claim(connection, claim.receipt.job_id, claim.token)
+            if not self._job_registered(connection, row.job_id):
+                raise QueueError("queue_inputs_unregistered")
+            connection.execute("UPDATE job_queue_entries SET retired=1 WHERE seq=?", (row.seq,))
+        self._try_reap(claim.receipt.job_id)
+
+    def finish(self, claim: QueueClaim, *, state: StrEnum, reason: str) -> QueueReceipt:
+        """Record the runner's terminal result and freeze the working clock under its fence."""
+        if state not in self._states.terminal:
+            raise ValueError("invalid queue terminal state")
+        _ident(reason)
+        with self._write() as connection:
+            row = self._owned_claim(connection, claim.receipt.job_id, claim.token)
+            receipt = self._finish(connection, row, state, reason)
+        self._try_reap(receipt.job_id)
+        return receipt
+
+    def _finish(
+        self, connection: SqliteConnection, row: _Entry, state: StrEnum, reason: str
+    ) -> QueueReceipt:
+        connection.execute(
+            "UPDATE job_queue_entries SET state=?, finished=?, reason=?, retired=1 WHERE seq=?",
+            (state.value, _stamp(self._clock()), reason, row.seq),
+        )
+        return _receipt(self._require_entry(connection, row.job_id))
+
+    def _unlink(self, spool_id: str) -> None:
+        self._path(spool_id, must_exist=False).unlink(missing_ok=True)
+
+    def _remove_orphan(self, spool_id: str) -> bool:
+        with self._write() as connection:
+            if (
+                connection.execute(
+                    "SELECT 1 FROM job_queue_entries WHERE spool_id=?", (spool_id,)
+                ).fetchone()
+                is not None
+            ):
+                return False
+            self._unlink(spool_id)
+            return True
+
+    def _try_reap(self, job_id: str) -> None:
+        # A live result is already committed. A sharing violation leaves bytes charged for recovery.
+        with suppress(OSError, ValueError):
+            self._reap(job_id)
+
+    def _reap(self, job_id: str) -> bool:
+        with self._write() as connection:
+            row = self._require_entry(connection, job_id)
+            if row.spool_id is None or not row.retired:
+                return False
+            self._unlink(row.spool_id)
+            connection.execute("UPDATE job_queue_entries SET spool_id=NULL WHERE seq=?", (row.seq,))
+            connection.execute(
+                "UPDATE job_queue_meta SET spool_bytes=spool_bytes-? WHERE id=1", (row.spool_size,)
+            )
+            return True
+
+    def recover(self) -> QueueRecovery:
+        """Reconcile owned filenames and rows on startup without reading waiting payload bytes."""
+        orphans = missing = retired = 0
+        with self._connect() as connection, os.scandir(self._safe_spool()) as files:
+            for file in files:
+                match = _SPOOL_NAME.fullmatch(file.name)
+                if (
+                    match
+                    and file.is_file(follow_symlinks=False)
+                    and connection.execute(
+                        "SELECT 1 FROM job_queue_entries WHERE spool_id=?", (match[1],)
+                    ).fetchone()
+                    is None
+                ):
+                    orphans += self._remove_orphan(match[1])
+        after = 0
+        with self._connect() as connection:
+            (through,) = connection.execute(
+                "SELECT COALESCE(MAX(seq),0) FROM job_queue_entries"
+            ).fetchone()
+            while after < through:
+                row = connection.execute(
+                    "SELECT seq, job_id, spool_id, retired, spool_size FROM job_queue_entries "
+                    "WHERE spool_id IS NOT NULL AND seq>? AND seq<=? ORDER BY seq LIMIT 1",
+                    (after, through),
+                ).fetchone()
+                if row is None:
+                    break
+                after, job_id, spool_id, is_retired, size = row
+                if is_retired:
+                    retired += self._reap(job_id)
+                elif not self._file_has_size(spool_id, size):
+                    missing += self._settle_bad_file(job_id)
+        return QueueRecovery(orphans, missing, retired)
+
+    def _file_has_size(self, spool_id: str, size: int) -> bool:
+        try:
+            info = self._path(spool_id, must_exist=True).lstat()
+        except (FileNotFoundError, ValueError):
+            return False
+        return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == size
+
+    def _settle_bad_file(self, job_id: str) -> bool:
+        with self._write() as connection:
+            row = self._require_entry(connection, job_id)
+            if (
+                row.retired
+                or row.spool_id is None
+                or self._file_has_size(row.spool_id, row.spool_size)
+            ):
+                return False
+            reason = "queue_input_invalid"
+            if row.waiting:
+                self._settle_waiting(
+                    connection, row, self._states.failed, reason, _stamp(self._clock())
+                )
+            else:
+                self._finish(connection, row, self._states.failed, reason)
+        self._try_reap(job_id)
+        return True

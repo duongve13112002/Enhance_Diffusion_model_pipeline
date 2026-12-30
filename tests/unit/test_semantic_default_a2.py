@@ -628,7 +628,7 @@ def test_a2_schema_eight_migrates_without_rebinding_historical_job(project_tmp: 
     with closing(sqlite3.connect(migrated.database_path)) as connection:
         assert (
             connection.execute("SELECT schema_version FROM correction_store_meta").fetchone()[0]
-            == 9
+            == 10
         )
 
 
