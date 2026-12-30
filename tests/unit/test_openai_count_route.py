@@ -83,10 +83,10 @@ from tests.unit.test_claude_count_attestation import (
 from tests.unit.test_correction_pipeline import image_payload
 from tests.unit.test_count_attestation import SERVICE, assert_g17, count_plan, counted_result
 from tests.unit.test_count_qualification import LENIENT, bind, registered
-from tests.unit.test_openai_visual_verifier import (
+from tests.unit.test_openai_visual_verifier import (  # noqa: F401  (credential_double is a fixture)
     ROOT,
     _sample,
-    credential_double,  # noqa: F401
+    credential_double,
     raw_profile,
     requests,
 )

@@ -548,4 +548,5 @@ def test_openai_count_proof_refuses_another_owner(value: str) -> None:
         "prompt_sha256": digest,
     }
     assert proof.binds(SimpleNamespace(**provenance))  # type: ignore[arg-type]
-    assert not proof.binds(SimpleNamespace(**(provenance | {"request_id": value})))  # type: ignore[arg-type]
+    foreign = SimpleNamespace(**(provenance | {"request_id": value}))
+    assert not proof.binds(foreign)  # type: ignore[arg-type]

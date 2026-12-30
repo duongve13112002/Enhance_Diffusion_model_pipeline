@@ -93,12 +93,12 @@ from tests.unit.test_openai_edit_reference_media import (
     verified_assets,
     wire,
 )
-from tests.unit.test_openai_visual_verifier import (
+from tests.unit.test_openai_visual_verifier import (  # noqa: F401  (credential_double is a fixture)
     EDIT,
     _content,
     _ledger,
     _sample,
-    credential_double,  # noqa: F401
+    credential_double,
     raw_profile,
     requests,
     resolved_profile,
