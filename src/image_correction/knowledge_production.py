@@ -266,7 +266,6 @@ _ACTIVE_POINTER_MAX_BYTES = 32_768
 _BUNDLE_OPERATION_MAX_BYTES = 16_384
 _SNAPSHOT_FILE_BASE_BYTES = 65_536
 _SNAPSHOT_RECORD_METADATA_BYTES = 262_144
-_SERIALIZED_FLOAT_MAX_BYTES = 32
 _MILLISECONDS_PER_SECOND = 1_000
 
 
@@ -1181,9 +1180,7 @@ class ConcreteKnowledgeProductionService:
         with self._store.read_snapshot() as snapshot:
             if snapshot.commit_generation() != generation:
                 raise ConceptCatalogueError("the knowledge store advanced during catalogue build")
-            heads = snapshot.list_current(
-                self._runtime.api.record_scan_limit, require_complete=True
-            )
+            heads = snapshot.list_current()
         membership = {
             (item.reference_asset_id, item.reference_version_id, item.reference_sha256)
             for row in active.snapshot.records
@@ -1742,9 +1739,7 @@ class ConcreteKnowledgeProductionService:
             by_id = {
                 record_id: snapshot.get_current(record_id) for record_id in sorted(touched_ids)
             }
-            with closing(
-                snapshot.iter_current(scan_limit, kind=KnowledgeRecordKind.CONFLICT)
-            ) as conflicts:
+            with closing(snapshot.iter_current(kind=KnowledgeRecordKind.CONFLICT)) as conflicts:
                 if any(
                     isinstance(record.payload, ConflictPayload)
                     and record.lifecycle_state is KnowledgeLifecycleState.DRAFT
@@ -3056,7 +3051,7 @@ class ConcreteKnowledgeProductionService:
             lambda: prepare_knowledge_index_build(
                 self._store,
                 settings,
-                max_records=self._runtime.store_limits.max_read_records,
+                max_records=None,
                 evaluated_at=self._now(),
                 **picture_arguments,
             )
@@ -3177,10 +3172,13 @@ class ConcreteKnowledgeProductionService:
         )
         built = replace(built, embedding_identity=identity)
         self._validate_owned_path_lineage(candidate_database)
-        manifest_size, manifest_sha256 = self._write_snapshot_manifest(candidate_manifest, built)
-        self._validate_owned_path_lineage(candidate_database)
         database_size = candidate_database.stat().st_size
         self._validate_owned_path_lineage(candidate_database)
+        if database_size > self._runtime.max_snapshot_file_bytes:
+            raise KnowledgeIndexError("knowledge snapshot database exceeds its byte budget")
+        manifest_size, manifest_sha256 = self._write_snapshot_manifest(candidate_manifest, built)
+        if manifest_size > self._runtime.max_snapshot_file_bytes:
+            raise KnowledgeIndexError("knowledge snapshot manifest exceeds its byte budget")
         return built, database_size, manifest_size, manifest_sha256
 
     async def _settle_failed_build(
@@ -3694,7 +3692,7 @@ class ConcreteKnowledgeProductionService:
             persisted = self._read_owned_model(
                 manifest_path,
                 _PersistedSnapshot,
-                max_bytes=self._snapshot_manifest_max_bytes(),
+                max_bytes=self._runtime.max_snapshot_file_bytes,
                 expected_bytes=manifest_size_bytes,
                 expected_sha256=manifest_sha256,
             )
@@ -3752,7 +3750,7 @@ class ConcreteKnowledgeProductionService:
         self._require_image_projection_binding(persisted)
         database_bytes = self._read_owned_bytes(
             database_path,
-            max_bytes=self._snapshot_database_max_bytes(),
+            max_bytes=self._runtime.max_snapshot_file_bytes,
             expected_bytes=database_size_bytes,
         )
         descriptor = persisted.descriptor.model_copy(update={"database_path": database_path})
@@ -3933,7 +3931,7 @@ class ConcreteKnowledgeProductionService:
 
     def _required_candidate_database_size(self) -> int:
         size = self._state.candidate_database_size_bytes
-        if size is None or size > self._snapshot_database_max_bytes():
+        if size is None or size > self._runtime.max_snapshot_file_bytes:
             raise KnowledgeApiError(
                 409, "index_candidate_invalid", "Index candidate size is invalid."
             )
@@ -3941,7 +3939,7 @@ class ConcreteKnowledgeProductionService:
 
     def _required_candidate_manifest_size(self) -> int:
         size = self._state.candidate_manifest_size_bytes
-        if size is None or size > self._snapshot_manifest_max_bytes():
+        if size is None or size > self._runtime.max_snapshot_file_bytes:
             raise KnowledgeApiError(
                 409, "index_candidate_invalid", "Index candidate size is invalid."
             )
@@ -3954,30 +3952,6 @@ class ConcreteKnowledgeProductionService:
                 409, "index_candidate_invalid", "Index candidate identity is invalid."
             )
         return digest
-
-    def _snapshot_database_max_bytes(self) -> int:
-        record_limit = self._runtime.store_limits.max_read_records
-        input_characters = self._embedding_max_input_characters()
-        return _SNAPSHOT_FILE_BASE_BYTES + record_limit * (
-            input_characters * 4
-            + self._runtime.retrieval.dimensions * 8
-            + _SNAPSHOT_RECORD_METADATA_BYTES
-            + self._transfer_proof_max_bytes()
-        )
-
-    def _snapshot_manifest_max_bytes(self) -> int:
-        record_limit = self._runtime.store_limits.max_read_records
-        input_characters = self._embedding_max_input_characters()
-        # The image channel stores a second vector of the same dimension per record.
-        vectors_per_record = 1 if self._runtime.image_channel is None else 2
-        picture_metadata = _SNAPSHOT_RECORD_METADATA_BYTES if self._runtime.image_vectors else 0
-        return _SNAPSHOT_FILE_BASE_BYTES + record_limit * (
-            input_characters * 8
-            + vectors_per_record * self._runtime.retrieval.dimensions * _SERIALIZED_FLOAT_MAX_BYTES
-            + _SNAPSHOT_RECORD_METADATA_BYTES
-            + picture_metadata
-            + self._transfer_proof_max_bytes()
-        )
 
     def _bundle_file_max_bytes(self) -> int:
         entry_limit = min(

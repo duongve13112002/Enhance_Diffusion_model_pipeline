@@ -5984,6 +5984,9 @@ class KnowledgeStoreSettings(SqliteSettings):
     busy_timeout_ms: StrictInt = Field(gt=0)
     max_records_per_transaction: StrictInt = Field(gt=0)
     max_read_records: StrictInt = Field(gt=0, le=SQLITE_COUNT_LIMIT_MAX)
+    scan_page_rows: StrictInt = Field(gt=0)
+    scan_page_bytes: StrictInt = Field(gt=0)
+    scan_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_read_connections: StrictInt = Field(ge=2)
     max_write_connections: StrictInt = Field(ge=1)
     # safety-bound (R3 Batch 6, decision 315): a failed import never deletes a committed blob.
@@ -6367,6 +6370,7 @@ class KnowledgeIndexSettings(FrozenConfigModel):
         default=None, pattern=VLM_BACKEND_MODEL_ID_PATTERN, exclude_if=lambda value: value is None
     )
     build_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    max_snapshot_file_bytes: StrictInt = Field(gt=0)
     # Registry keys (``method_registry``): the implementation is a profile choice among the
     # registered ones; each profile names today's value.
     lexical_backend: LexicalBackend

@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## T17 knowledge head scans (decision 1201, R-206 and R-258)
+
+Complete readers page one WAL snapshot with independent row, byte and time budgets. Authorization keeps its existing digest encoding, and index artifact reads use a separate file budget. [Research and Windows cache repair](docs/note/T17-store-pages.md)
+
 ## Knowledge text script admission (T22c, decision 1197, R-206, R-258, R-261)
 
 Use the UTS #39 Highly Restrictive script criterion with each entry point's existing text syntax. Separate augmented sets preserve the writing-system boundaries that a merged East Asian family would erase. [Rule and property provenance](docs/knowledge-platform.md#script-admission-for-knowledge-text)

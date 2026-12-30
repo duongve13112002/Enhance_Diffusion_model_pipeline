@@ -333,7 +333,7 @@ def prepare_folder_manifest(
             read_paths.add(path)
             return contents[path]
 
-        heads, _, _ = authorization.read_heads(runtime.store_limits.max_read_records)
+        heads, _, _ = authorization.read_heads()
         attached, target_info = _attachment_targets(attachments, heads, profile)
         planned = plan_infor_import(
             profile,

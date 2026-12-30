@@ -500,6 +500,9 @@ knowledge:
     busy_timeout_ms: 5000
     max_records_per_transaction: 1000
     max_read_records: 10000
+    scan_page_rows: 256
+    scan_page_bytes: 8388608
+    scan_timeout_seconds: 120.0
     max_read_connections: 8
     max_write_connections: 2
   import_limits:
@@ -617,6 +620,7 @@ knowledge:
       max_calls: 1
       max_envelope_bytes: 1048576
     build_timeout_seconds: 1800.0
+    max_snapshot_file_bytes: 1073741824
     lexical_backend: sqlite_fts5
     # Indexed text form (N076): canonical_json_v1 is the current whole-payload JSON; semantic_text_v2
     # is the allowlist projection. Changing it needs an index rebuild; a mismatched index is refused.

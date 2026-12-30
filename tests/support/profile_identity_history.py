@@ -398,6 +398,19 @@ def _replace_key_in_place(
     node.update(entries)
 
 
+def restore_pre_store_pages(payload: dict[str, Any]) -> dict[str, Any]:
+    """Reverse T17's committed scan and artifact settings for historical profile pins."""
+    knowledge = payload.get("knowledge")
+    if knowledge is not None:
+        store = knowledge["store"]
+        if "scan_page_rows" in store:
+            assert store.pop("scan_page_rows") == 256
+            assert store.pop("scan_page_bytes") == 8388608
+            assert store.pop("scan_timeout_seconds") == 120.0
+            assert knowledge["index"].pop("max_snapshot_file_bytes") == 1073741824
+    return payload
+
+
 def restore_pre_1011_planner_backend(payload: dict[str, Any]) -> dict[str, Any]:
     """Put the pre-1011 planner chain, Gemini fallback and Claude planner switches back.
 
@@ -407,6 +420,7 @@ def restore_pre_1011_planner_backend(payload: dict[str, Any]) -> dict[str, Any]:
     former Gemini fallback of ``r1-gemini-planner-e2e`` (``local_vlm`` twice then ``gemini``, the
     fallback on). Anything else fails loudly rather than guessing.
     """
+    restore_pre_store_pages(payload)
     # Decision 1040 added one required switch after these identities were frozen.
     # Legacy authorization dumps and a second projection lack this leaf.
     pipeline = payload.get("generation_pipeline")
@@ -1522,9 +1536,17 @@ def pre_b1reader_base_profile_bytes(data: bytes) -> bytes:
 def pre_t22b_store_keys_profile_bytes(
     data: bytes, *, knowledge: bool = False, batch: bool = False
 ) -> bytes:
-    """Recover historical YAML bytes by removing only the expected T22b null lines."""
+    """Recover historical YAML bytes before T17 budgets and T22b declarations."""
     data = _replace_overlay_bytes(data, b"  part_instruction: null\n", b"")
     if knowledge:
+        data = _replace_overlay_bytes(
+            data,
+            b"    scan_page_rows: 256\n"
+            b"    scan_page_bytes: 8388608\n"
+            b"    scan_timeout_seconds: 120.0\n",
+            b"",
+        )
+        data = _replace_overlay_bytes(data, b"    max_snapshot_file_bytes: 1073741824\n", b"")
         data = _replace_overlay_bytes(
             data, b"  image_vectors: null\n  reference_selection: null\n", b""
         )

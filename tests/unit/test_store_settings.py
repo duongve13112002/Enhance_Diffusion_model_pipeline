@@ -27,7 +27,8 @@ from image_correction.knowledge_curator_import import (
     InforImportRule,
     load_import_profile,
 )
-from image_correction.reviewed_authorizations import runtime_config_sha256
+from image_correction.reviewed_authorizations import _canonical_json, runtime_config_sha256
+from tests.support.profile_identity_history import restore_pre_store_pages
 from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -102,8 +103,11 @@ def test_runtime_store_keys_require_null(
         parsed = getattr(parsed, name)
     assert isinstance(parsed, model)
     assert getattr(parsed, key) is None
-    assert key not in _parent(runtime_settings_identity_payload(settings), parent)
-    assert runtime_config_sha256(resolved) == HEAD_DIGESTS[profile]
+    identity = runtime_settings_identity_payload(settings)
+    assert key not in _parent(identity, parent)
+    assert runtime_config_sha256(resolved) != HEAD_DIGESTS[profile]
+    restored = restore_pre_store_pages(identity)
+    assert hashlib.sha256(_canonical_json(restored)).hexdigest() == HEAD_DIGESTS[profile]
     assert RuntimeSettings.model_validate(settings.model_dump(mode="python")) == settings
     for mode in ("python", "json"):
         profile_payload = runtime_settings_profile_payload(settings, mode=mode)

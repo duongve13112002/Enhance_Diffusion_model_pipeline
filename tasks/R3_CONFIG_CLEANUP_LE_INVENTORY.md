@@ -843,8 +843,8 @@ Total caps: **1110** in 133 files. Classes: protocol-bound 822, artifact-bound 1
 | 822 | `knowledge_production.py` | `ConcreteKnowledgeProductionService._load_auto_bundle` | `stored` | `max_bytes=_BUNDLE_OPERATION_MAX_BYTES` | - | safety-bound | keep | R501 |
 | 823 | `knowledge_production.py` | `ConcreteKnowledgeProductionService._load_state` | `state` | `max_bytes=_STATE_MAX_BYTES` | - | safety-bound | keep | R502 |
 | 824 | `knowledge_production.py` | `ConcreteKnowledgeProductionService._load_active_snapshot` | `pointer` | `max_bytes=_ACTIVE_POINTER_MAX_BYTES` | - | safety-bound | keep | R502 |
-| 825 | `knowledge_production.py` | `ConcreteKnowledgeProductionService._read_snapshot_manifest` | `persisted` | `max_bytes=self._snapshot_manifest_max_bytes()` | - | protocol-bound | keep | R503 |
-| 826 | `knowledge_production.py` | `ConcreteKnowledgeProductionService._read_snapshot_manifest` | `database_bytes` | `max_bytes=self._snapshot_database_max_bytes()` | - | protocol-bound | keep | R503 |
+| 825 | `knowledge_production.py` | `ConcreteKnowledgeProductionService._read_snapshot_manifest` | `persisted` | `max_bytes=self._runtime.max_snapshot_file_bytes` | - | protocol-bound | keep | R503 |
+| 826 | `knowledge_production.py` | `ConcreteKnowledgeProductionService._read_snapshot_manifest` | `database_bytes` | `max_bytes=self._runtime.max_snapshot_file_bytes` | - | protocol-bound | keep | R503 |
 | 827 | `licence_provenance.py` | `LicenceEntry` | `uses` | `max_length=len(LICENCE_USES)` | - | protocol-bound | keep | R504 |
 | 828 | `merged_concept_evidence.py` | `MergedConceptRow` | `bound` | `max_length=MAX_BOUND_TARGETS` | - | protocol-bound | keep | R505 |
 | 829 | `merged_concept_evidence.py` | `MergedConceptEvidence` | `model` | `max_length=256` | - | artifact-bound | keep | R506 |
@@ -1636,7 +1636,7 @@ Total caps: **1110** in 133 files. Classes: protocol-bound 822, artifact-bound 1
 | R500 | protocol-bound | 1 | The applicability context binds a machine entity identifier used by the index relation record. |
 | R501 | safety-bound | 3 | Reads the service-owned frozen-operation metadata envelope within its explicit bounded parser budget. |
 | R502 | safety-bound | 3 | Reads only the small internal pointer or run state record used to resolve the owned index snapshot. |
-| R503 | protocol-bound | 3 | Versioned bundle/snapshot byte envelope derives capacity from validated record counts, embedding dimensions and the serialized per-record budget. |
+| R503 | protocol-bound | 3 | Versioned bundle and snapshot readers take a validated profile budget or a byte budget derived from validated profile settings. |
 | R504 | protocol-bound | 1 | One entry per permitted licence use in the closed provenance vocabulary. |
 | R505 | protocol-bound | 1 | Closed merged-concept evidence schema uses one binding per bounded target in its graph window. |
 | R506 | artifact-bound | 1 | The evidence records the model identity bound to the merged concept read. |

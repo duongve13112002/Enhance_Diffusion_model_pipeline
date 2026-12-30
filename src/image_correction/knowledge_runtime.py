@@ -132,6 +132,7 @@ class KnowledgeRuntimeSettings:
     managed_embedding: ManagedEmbeddingSettings | None
     external_embedding: ExternalEmbeddingRuntime | None
     build_timeout_seconds: float
+    max_snapshot_file_bytes: int
     retrieval: HybridRetrievalSettings
     bundle: ReferenceBundleSettings
     api: KnowledgeApiSettings
@@ -267,6 +268,9 @@ def assemble_knowledge_runtime_settings(
         busy_timeout_ms=knowledge.store.busy_timeout_ms,
         max_records_per_transaction=knowledge.store.max_records_per_transaction,
         max_read_records=knowledge.store.max_read_records,
+        scan_page_rows=knowledge.store.scan_page_rows,
+        scan_page_bytes=knowledge.store.scan_page_bytes,
+        scan_timeout_seconds=knowledge.store.scan_timeout_seconds,
         max_read_connections=knowledge.store.max_read_connections,
         max_write_connections=knowledge.store.max_write_connections,
     )
@@ -405,6 +409,7 @@ def assemble_knowledge_runtime_settings(
         managed_embedding=managed,
         external_embedding=external,
         build_timeout_seconds=knowledge.index.build_timeout_seconds,
+        max_snapshot_file_bytes=knowledge.index.max_snapshot_file_bytes,
         retrieval=retrieval,
         bundle=bundle,
         api=knowledge.api,

@@ -2463,6 +2463,9 @@ def store_lookup(resolved: Any, scratch_root: Path, copy_retries: int) -> AssetL
         busy_timeout_ms=settings.busy_timeout_ms,
         max_records_per_transaction=settings.max_records_per_transaction,
         max_read_records=settings.max_read_records,
+        scan_page_rows=settings.scan_page_rows,
+        scan_page_bytes=settings.scan_page_bytes,
+        scan_timeout_seconds=settings.scan_timeout_seconds,
         max_read_connections=settings.max_read_connections,
         max_write_connections=settings.max_write_connections,
     )

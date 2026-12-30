@@ -289,7 +289,6 @@ def _run_import(args: argparse.Namespace, root: Path, profile: CuratorImportProf
         project_root=root,
         limits=runtime.import_limits,
         max_records_per_transaction=runtime.store_limits.max_records_per_transaction,
-        max_read_records=runtime.store_limits.max_read_records,
         commit=not args.dry_run,
         command=args.command,
     )
@@ -298,8 +297,8 @@ def _run_import(args: argparse.Namespace, root: Path, profile: CuratorImportProf
 
 
 def _run_pending(args: argparse.Namespace, root: Path) -> int:
-    runtime, store = _runtime(root, args.config)
-    groups = pending_groups(store, runtime.store_limits.max_read_records)
+    _, store = _runtime(root, args.config)
+    groups = pending_groups(store)
     if args.as_json:
         print(json.dumps([group.as_json() for group in groups], indent=2, sort_keys=True))
     else:
@@ -407,9 +406,8 @@ def _run_decide(
     refusal = None
     try:
         with store._authorization_scope() as authorization:
-            limit = runtime.store_limits.max_read_records
-            heads, _, head_digest = authorization.read_heads(limit)
-            groups = pending_groups(store, limit, heads=heads.values())
+            heads, _, head_digest = authorization.read_heads()
+            groups = pending_groups(store, heads=heads.values())
             try:
                 targets = _targets(groups, args)
             except CuratorImportError as error:
@@ -733,7 +731,7 @@ def _run_set_labels(
     # user's own table, so the importer-versus-reviewer separation of `decide` does not apply.
     check_curator_identity(args.curator, profile)
     limits = runtime.store_limits
-    heads = store.list_current(limits.max_read_records, require_complete=True)
+    heads = store.list_current()
     changes = plan_changes(
         inputs.entries, heads, max_records_per_transaction=limits.max_records_per_transaction
     )

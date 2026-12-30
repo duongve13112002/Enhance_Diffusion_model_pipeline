@@ -5,8 +5,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import math
+import ntpath
+import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier, Event
 from typing import Any
 
 import pytest
@@ -216,8 +220,63 @@ def test_reference_selection_refuses_the_v3_concept_retrieval_route(project_root
         image_vectors=_vector_settings().model_dump(mode="json"),
         concept_retrieval=overlay["knowledge"]["concept_retrieval"],
     )
-    with pytest.raises(ConfigurationError, match=r"incompatible with knowledge\.concept_retrieval"):
+    with pytest.raises(ConfigurationError, match="cannot be combined with concept-retrieval-v3"):
         load_runtime_settings(path, project_root, encoded=yaml.safe_dump(profile).encode())
+
+
+def test_cache_concurrent_first_creation(project_tmp: Path) -> None:
+    directory = project_tmp / "nested" / "vectors"
+    barrier = Barrier(8, timeout=10)
+
+    def write(index: int) -> tuple[float, ...] | None:
+        cache = ImageVectorCache(
+            directory, project_root=project_tmp, binding_sha256="a" * 64, dimensions=2
+        )
+        digest = f"{index:064x}"
+        barrier.wait()
+        cache.write(digest, (float(index), 1.0))
+        return cache.read(digest)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert list(pool.map(write, range(8))) == [(float(index), 1.0) for index in range(8)]
+    assert len(list(directory.iterdir())) == 8
+
+
+@pytest.mark.skipif(os.name != "nt", reason="exercises CPython's Windows realpath fallback")
+def test_cache_first_path_probe_can_overlap_another_writer(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = project_tmp / "nested" / "vectors"
+    cache = ImageVectorCache(
+        directory, project_root=project_tmp, binding_sha256="a" * 64, dimensions=2
+    )
+    first = "b" * 64
+    second = "c" * 64
+    target = directory / cache._key(first).hex()
+    lookup_failed = Event()
+    second_finished = Event()
+    original = ntpath._getfinalpathname
+
+    def lookup(path: str) -> str:
+        try:
+            return original(path)
+        except OSError:
+            if Path(path) == target and not lookup_failed.is_set():
+                lookup_failed.set()
+                assert second_finished.wait(timeout=10)
+            raise
+
+    monkeypatch.setattr(ntpath, "_getfinalpathname", lookup)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        writing = pool.submit(cache.write, first, (1.0, 0.0))
+        try:
+            assert lookup_failed.wait(timeout=10)
+            cache.write(second, (0.0, 1.0))
+        finally:
+            second_finished.set()
+        writing.result(timeout=10)
+    assert cache.read(first) == (1.0, 0.0)
+    assert cache.read(second) == (0.0, 1.0)
 
 
 def test_cache_refuses_foreign_replayed_and_damaged_frames(project_tmp: Path) -> None:

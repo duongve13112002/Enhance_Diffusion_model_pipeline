@@ -1515,6 +1515,14 @@ def restore_pinned_stack_payload(
     restore_pre_945_second_look(payload)
     # AUD-005 made the disabled Curator context explicit in these stacks.
     assert payload["knowledge"]["api"].pop("curator_context") is None
+    # T22b required the disabled store and selection declarations in full model dumps.
+    for key in ("image_vectors", "reference_selection"):
+        assert payload["knowledge"].pop(key) is None
+    generation = payload["generation_pipeline"]
+    assert generation.pop("part_instruction") is None
+    selection = generation["retrieval"].get("concept_selection")
+    if selection is not None:
+        assert selection.pop("batch") is None
     # Decision 980 / C3 / host_contact_base_fraction: inert post-pin additions stripped here to
     # match the historical A1 pins (runtime_settings_identity_payload omits them too).
     assert payload.pop("glossary") is None

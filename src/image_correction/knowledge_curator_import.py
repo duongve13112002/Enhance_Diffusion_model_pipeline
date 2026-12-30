@@ -1717,7 +1717,6 @@ def execute_import(
     project_root: str | Path,
     limits: KnowledgeImportLimits,
     max_records_per_transaction: int,
-    max_read_records: int,
     commit: bool,
     command: str,
 ) -> dict[str, Any]:
@@ -1736,7 +1735,7 @@ def execute_import(
     except ProjectPathError as error:
         raise CuratorImportError("the staging directory must be inside the project") from error
     with store._authorization_scope() as authorization:
-        current, _, _ = authorization.read_heads(max_read_records)
+        current, _, _ = authorization.read_heads()
         heads = _preflight(current, planned, report)
         if report["conflicts"] or report["issues"]:
             report["status"] = "refused"

@@ -324,23 +324,19 @@ def prepare_knowledge_index_build(
     store: KnowledgeStore,
     settings: HybridRetrievalSettings,
     *,
-    max_records: int,
+    max_records: int | None = None,
     evaluated_at: datetime,
     include_pictures: bool = False,
 ) -> PreparedKnowledgeIndex:
     """Materialize and validate one store snapshot before asynchronous embedding."""
 
-    if not isinstance(max_records, int) or isinstance(max_records, bool) or max_records <= 0:
+    if max_records is not None and (type(max_records) is not int or max_records <= 0):
         raise KnowledgeIndexError("knowledge index max_records must be a positive integer")
     if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
         raise KnowledgeIndexError("knowledge index evaluation time must include a timezone")
     pictures: list[RepresentativePicture] | None = [] if include_pictures else None
     with store.read_snapshot() as snapshot:
-        current = (
-            tuple(snapshot.iter_current(max_records))
-            if include_pictures
-            else snapshot.list_current(max_records)
-        )
+        current = snapshot.list_current(max_records, require_complete=True)
         projected, skipped_rights_class = _project_snapshot_counted(
             snapshot,
             current,
@@ -351,7 +347,7 @@ def prepare_knowledge_index_build(
         )
     if not projected:
         raise KnowledgeIndexError("knowledge snapshot has no indexable authoritative assets")
-    if len(projected) > max_records:
+    if max_records is not None and len(projected) > max_records:
         raise KnowledgeIndexError("knowledge projection exceeds its configured document bound")
 
     request = IndexEmbeddingRequest(

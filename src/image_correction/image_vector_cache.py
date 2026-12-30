@@ -106,11 +106,8 @@ class ImageVectorCache:
         key = self._key(picture_sha256)
         payload = self._vector.pack(*vector)
         path = self._directory / key.hex()
+        directory = self._ensure_directory()
         require_safe_project_artifact_path(path, project_root=self._root, must_exist=False)
-        self._directory.mkdir(parents=True, exist_ok=True)
-        directory = require_safe_project_artifact_path(
-            self._directory, project_root=self._root, must_exist=True, require_file=False
-        )
         owned_directory = directory.stat()
         with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
             staging = Path(stream.name)
@@ -130,6 +127,23 @@ class ImageVectorCache:
         finally:
             if os.path.samestat(directory.stat(), owned_directory):
                 staging.unlink(missing_ok=True)
+
+    def _ensure_directory(self) -> Path:
+        # With a verified parent, a missing child has one Windows resolution error even
+        # while another writer creates it. Probing a leaf through missing parents can
+        # switch from PATH_NOT_FOUND to FILE_NOT_FOUND within one realpath call.
+        root = self._root.resolve(strict=True)
+        relative = self._directory.relative_to(root)
+        directory = root
+        for part in relative.parts:
+            directory = require_safe_project_artifact_path(
+                directory / part, project_root=root, must_exist=False, require_file=False
+            )
+            directory.mkdir(exist_ok=True)
+            require_safe_project_artifact_path(
+                directory, project_root=root, must_exist=True, require_file=False
+            )
+        return directory
 
 
 def _valid_vector(vector: tuple[float, ...]) -> bool:

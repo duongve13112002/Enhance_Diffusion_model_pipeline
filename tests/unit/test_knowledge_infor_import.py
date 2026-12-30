@@ -421,7 +421,6 @@ def test_import_commits_drafts_only_and_a_changed_image_fails_the_commit(
         "project_root": project_root,
         "limits": import_limits(),
         "max_records_per_transaction": 200,
-        "max_read_records": 2_000,
         "command": "test",
     }
     dry = execute_import(

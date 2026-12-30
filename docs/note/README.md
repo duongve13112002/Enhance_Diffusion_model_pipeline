@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [T17 complete store reads](T17-store-pages.md) covers paging, digest compatibility, and the Windows picture cache's first-write race. Use it to qualify larger stores and migrate local profiles. Verification uses synthetic Windows CPU fixtures.
+
 - [Knowledge text script admission](../knowledge-platform.md#script-admission-for-knowledge-text) records the Unicode rule and property provenance. Use it to trace script refusals in retrieval or curator inputs. Verification covers CPU admission and the frozen query replay.
 - [Route A for single-name catalogues](R3-route-a.md#single-name-catalogues) covers the messy-query pool and the [optional chooser for one use of a repeated word](R3-route-a.md#judging-one-use-of-a-repeated-word). CPU fixture and configuration checks only. Live measurement is pending.
 - [T22b store settings and import](T22b-store-settings.md) covers profile migration, PIN-bound repeat reporting, picture vectors, the v2 representative pool and request-wide representative selection. Use it for declared-name folders, picture indexes, Route A deployment or older local profiles. Verification uses synthetic CPU fixtures.

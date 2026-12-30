@@ -65,12 +65,15 @@ NOW = datetime(2026, 9, 19, 10, 0, tzinfo=UTC)
 PNG = b"\x89PNG\r\n\x1a\nstore-test"
 
 
-def store_limits(**overrides: int) -> KnowledgeStoreLimits:
+def store_limits(**overrides: int | float) -> KnowledgeStoreLimits:
     values = {
         "sqlite_policy": TEST_SQLITE_POLICY,
         "busy_timeout_ms": 2_321,
         "max_records_per_transaction": 7,
         "max_read_records": 31,
+        "scan_page_rows": 64,
+        "scan_page_bytes": 1048576,
+        "scan_timeout_seconds": 30.0,
         "max_read_connections": 3,
         "max_write_connections": 2,
     }

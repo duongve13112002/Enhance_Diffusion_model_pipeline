@@ -404,7 +404,7 @@ def test_pending_lists_one_group_per_image_with_label_licence_and_url(
 
 def _group_of(root: Path, label: str) -> str:
     store = _store(root)
-    for group in pending_groups(store, 500):
+    for group in pending_groups(store):
         if label in group.labels:
             return group.group_id
     raise AssertionError(label)
@@ -474,7 +474,7 @@ def test_decide_approve_moves_one_image_group_and_its_shared_records(
     for record in approved:
         assert record.lifecycle_state is KnowledgeLifecycleState.ACTIVE
         assert record.review.reviewed_by == CURATOR
-    remaining = pending_groups(store, 500)
+    remaining = pending_groups(store)
     assert [g.labels for g in remaining] == [("Beagle dog",)]
     # The decisions are audit events written by the real API route.
     assert any(event.actor_id == CURATOR for event in store.list_audit_events(500))

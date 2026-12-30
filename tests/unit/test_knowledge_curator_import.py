@@ -124,7 +124,6 @@ def _run(
         project_root=project_root,
         limits=limits or import_limits(),
         max_records_per_transaction=per_transaction,
-        max_read_records=2_000,
         commit=commit,
         command="test",
     )
