@@ -3,9 +3,8 @@
 ``generation_pipeline.acceptance.identity_judge`` names the VLM provider that judges whether a
 candidate shows each sent reference's identity. Acceptance still calls one ``JudgeCallable``
 (``run_identity_judgement``); this module builds that callable for a job from one provider call
-(the local stage client, the Claude reference verifier or the Gemini verifier: the same
-``ReferenceVerifyCallable`` shape every other cloud stage uses), so no acceptance code knows a
-provider.
+(the local stage client, the Claude or Gemini reference verifier, or the generation-only OpenAI
+identity role). Acceptance supplies the candidate roster through the same judgement entry point.
 
 Fail-closed invariant (an allowlist): a judge call returns text only when the job allows the
 provider (admission), the job's identity call cap and the call deadline admit it, every image may
@@ -26,12 +25,20 @@ from __future__ import annotations
 import hashlib
 import re
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import Any, Final
+from dataclasses import asdict, dataclass, field
+from functools import partial
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from image_correction.auto_reference_access import AutomaticReferenceImage
-from image_correction.auto_reference_audit import JudgeCallable, JudgeReplyError, inline_judgement
+from image_correction.auto_reference_audit import (
+    JudgeCallable,
+    JudgedItem,
+    JudgeReplyError,
+    identity_request,
+    inline_judgement,
+)
 from image_correction.call_limits import admits
 from image_correction.config import GenerationIdentityJudgeSettings
 from image_correction.generation_media_authority import (
@@ -46,7 +53,15 @@ from image_correction.generation_reference_verification import (
 )
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
+)
+
+if TYPE_CHECKING:
+    from image_correction.openai_identity_judge import OpenAIIdentityCallEvidence
 
 # Protocol-bound closed failure codes of a call without a usable reply.
 ADMISSION_REFUSED_PREFIX: Final = "admission_"
@@ -56,6 +71,7 @@ DEADLINE_EXPIRED: Final = "deadline_expired"
 CALL_FAILED: Final = "call_failed"
 REPLY_UNBOUND: Final = "reply_unbound"
 MODEL_INCONSISTENT: Final = "model_inconsistent"
+ROSTER_UNBOUND: Final = "roster_unbound"
 _CODE: Final = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 # Protocol-bound: the most failure codes one candidate's record keeps (distinct, in order).
 _MAX_RECORDED_FAILURES: Final = 8
@@ -71,6 +87,24 @@ class IdentityCallRefusedError(RuntimeError):
         self.code = code
 
 
+class OwnedIdentityCall(Protocol):
+    def __call__(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: tuple[InlineImageAttachment, ...],
+        response_schema: Mapping[str, Any],
+        timeout_seconds: float,
+        job_id: str,
+        candidate_id: str,
+        original_prompt_sha256: str,
+        candidate_generated_here: bool,
+        allow_cloud: bool,
+        is_active: Callable[[], bool],
+    ) -> tuple[VerifierReply, OpenAIIdentityCallEvidence]: ...
+
+
 @dataclass(frozen=True, slots=True)
 class IdentityJudgeRecord:
     """What judged the identity of one candidate: the provider, the answering model (``None``
@@ -80,6 +114,7 @@ class IdentityJudgeRecord:
     model_id: str | None
     calls: int
     failures: tuple[str, ...] = ()
+    openai_calls: tuple[OpenAIIdentityCallEvidence, ...] = ()
 
     def __post_init__(self) -> None:
         if (
@@ -108,6 +143,8 @@ class IdentityJudgeRecord:
             row["model_id"] = self.model_id
         if self.failures:
             row["failures"] = list(self.failures)
+        if self.openai_calls:
+            row["openai_calls"] = [asdict(item) for item in self.openai_calls]
         return row
 
 
@@ -127,6 +164,13 @@ class _CandidateRecord:
     calls: int = 0
     model: str | None = None
     failures: list[str] = field(default_factory=list)
+    openai_calls: list[OpenAIIdentityCallEvidence] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class _CandidateRoster:
+    owner_run_id: str
+    batches: Mapping[str, tuple[str, Mapping[str, Any], tuple[InlineImageAttachment, ...]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,11 +180,12 @@ class IdentityJudgeRoute:
     pass of a job, so the call cap is per job)."""
 
     settings: GenerationIdentityJudgeSettings
-    call: ReferenceVerifyCallable
+    call: ReferenceVerifyCallable | None
     admission: Callable[..., str | None] | None = None
     budgets: dict[str, IdentityJudgeBudget] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
     backend: VlmBackendDefinition | None = None
+    owned_call: OwnedIdentityCall | None = None
 
     def bind(
         self,
@@ -150,6 +195,9 @@ class IdentityJudgeRoute:
         original_prompt_sha256: str,
         remaining_seconds: Callable[[], float] | None,
         media_authority: GenerationMediaAuthority | None = None,
+        cancelled: Callable[[], bool] | None = None,
+        candidate_sha256s: Mapping[str, str] | None = None,
+        candidates_generated_here: bool = False,
     ) -> BoundIdentityJudge:
         """The ``JudgeCallable`` of one job's acceptance pass (``remaining_seconds`` is ``None``
         for a job without a deadline: each call is then bounded by ``timeout_seconds`` alone)."""
@@ -164,6 +212,9 @@ class IdentityJudgeRoute:
             original_prompt_sha256=original_prompt_sha256,
             remaining_seconds=remaining_seconds,
             media_authority=media_authority,
+            cancelled=cancelled,
+            candidate_sha256s=candidate_sha256s,
+            candidates_generated_here=candidates_generated_here,
         )
 
     def release(self, job_id: str) -> None:
@@ -184,6 +235,9 @@ class BoundIdentityJudge:
         original_prompt_sha256: str,
         remaining_seconds: Callable[[], float] | None,
         media_authority: GenerationMediaAuthority | None,
+        cancelled: Callable[[], bool] | None = None,
+        candidate_sha256s: Mapping[str, str] | None = None,
+        candidates_generated_here: bool = False,
     ) -> None:
         self._route = route
         self._budget = budget
@@ -192,7 +246,37 @@ class BoundIdentityJudge:
         self._original_prompt_sha256 = original_prompt_sha256
         self._remaining_seconds = remaining_seconds
         self._media_authority = media_authority
+        self._cancelled = cancelled
+        self._candidate_sha256s = dict(candidate_sha256s or {})
+        self._candidates_generated_here = candidates_generated_here
         self._records: dict[str, _CandidateRecord] = {}
+
+    def for_candidate(
+        self,
+        *,
+        owner_run_id: str,
+        candidate: InlineImageAttachment,
+        items: Sequence[JudgedItem],
+        per_call: int,
+        max_extra_calls: int | None,
+    ) -> JudgeCallable:
+        """Bind the exact acceptance roster before the judgement driver renders a request."""
+
+        if self._route.settings.provider_id != PROVIDER_OPENAI or per_call <= 0:
+            return self
+        if self._candidate_sha256s.get(owner_run_id) != candidate.sha256:
+            return self
+        starts = range(0, len(items), per_call)
+        if max_extra_calls is not None:
+            starts = starts[: 1 + max_extra_calls]
+        batches = {}
+        for start in starts:
+            group = items[start : start + per_call]
+            system, text, schema = identity_request(
+                [(item.keyword_id, item.description, item.stated_attributes) for item in group]
+            )
+            batches[text] = (system, schema, (candidate, *(item.reference for item in group)))
+        return partial(self, roster=_CandidateRoster(owner_run_id, batches))
 
     def __call__(
         self,
@@ -202,11 +286,30 @@ class BoundIdentityJudge:
         images: Sequence[InlineImageAttachment],
         owner_run_id: str,
         response_schema: Mapping[str, Any],
+        roster: _CandidateRoster | None = None,
     ) -> tuple[str, str]:
         record = self._records.setdefault(owner_run_id, _CandidateRecord())
         settings = self._route.settings
         cloud = settings.provider_id != PROVIDER_LOCAL
         try:
+            owned_call = self._route.owned_call
+            if settings.provider_id == PROVIDER_OPENAI:
+                if not self._candidates_generated_here:
+                    from image_correction.openai_identity_judge import OPENAI_IDENTITY_JOB_BINDING
+
+                    raise IdentityCallRefusedError(OPENAI_IDENTITY_JOB_BINDING)
+                expected = None if roster is None else roster.batches.get(user_text)
+                if (
+                    owned_call is None
+                    or roster is None
+                    or owner_run_id != roster.owner_run_id
+                    or expected is None
+                    or system_text != expected[0]
+                    or response_schema != expected[1]
+                    or len(images) != len(expected[2])
+                    or any(a is not b for a, b in zip(images, expected[2], strict=True))
+                ):
+                    raise IdentityCallRefusedError(ROSTER_UNBOUND)
             self._admit(images, cloud=cloud)
             seconds = float(settings.timeout_seconds)
             if self._remaining_seconds is not None:
@@ -218,14 +321,42 @@ class BoundIdentityJudge:
                     raise IdentityCallRefusedError(CALL_CAP_REACHED)
                 self._budget.calls += 1
             record.calls += 1
-            reply = self._route.call(
-                system_text=system_text,
-                user_text=user_text,
-                images=tuple(images),
-                owner_run_id=owner_run_id,
-                response_schema=response_schema,
-                timeout_seconds=seconds,
-            )
+            evidence = None
+            if owned_call is not None:
+                end = time.monotonic() + seconds
+
+                def is_active() -> bool:
+                    return time.monotonic() < end and self._media_current(images)
+
+                reply, evidence = owned_call(
+                    system_text=system_text,
+                    user_text=user_text,
+                    images=tuple(images),
+                    response_schema=response_schema,
+                    timeout_seconds=seconds,
+                    job_id=self._job_id,
+                    candidate_id=owner_run_id,
+                    original_prompt_sha256=self._original_prompt_sha256,
+                    candidate_generated_here=self._candidates_generated_here,
+                    allow_cloud=self._allow_cloud,
+                    is_active=is_active,
+                )
+                if not is_active():
+                    raise IdentityCallRefusedError(CLOUD_MEDIA_NOT_AUTHORIZED)
+                if reply.model != settings.model_id:
+                    raise IdentityCallRefusedError(MODEL_INCONSISTENT)
+            else:
+                call = self._route.call
+                if call is None:
+                    raise IdentityCallRefusedError(CALL_FAILED)
+                reply = call(
+                    system_text=system_text,
+                    user_text=user_text,
+                    images=tuple(images),
+                    owner_run_id=owner_run_id,
+                    response_schema=response_schema,
+                    timeout_seconds=seconds,
+                )
             if not _bound(reply):
                 raise IdentityCallRefusedError(REPLY_UNBOUND)
             with self._budget.lock:
@@ -233,6 +364,8 @@ class BoundIdentityJudge:
                     raise IdentityCallRefusedError(MODEL_INCONSISTENT)
                 self._budget.model = reply.model
             record.model = reply.model
+            if evidence is not None:
+                record.openai_calls.append(evidence)
         except IdentityCallRefusedError as error:
             self._note(record, error.code)
             raise
@@ -273,20 +406,28 @@ class BoundIdentityJudge:
             # A guarded automatic reference has no byte accessor and no cloud release.
             raise IdentityCallRefusedError(REFERENCE_NOT_RELEASABLE)
         if (
-            provider not in (PROVIDER_CLAUDE, PROVIDER_GEMINI)
+            provider not in (PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI)
             or admission is None
             or self._allow_cloud is not True
             or len(images) < 2
             or any(hashlib.sha256(item.data).hexdigest() != item.sha256 for item in images)
-            or not external_media_permitted(
-                self._media_authority,
-                job_id=self._job_id,
-                prompt_sha256=self._original_prompt_sha256,
-                references=(item.sha256 for item in images[1:]),
-                candidate=images[0].sha256,
-            )
+            or not self._media_current(images)
         ):
             raise IdentityCallRefusedError(CLOUD_MEDIA_NOT_AUTHORIZED)
+
+    def _media_current(self, images: Sequence[InlineImageAttachment]) -> bool:
+        if self._route.settings.provider_id == PROVIDER_OPENAI and (
+            self._route.budgets.get(self._job_id) is not self._budget
+            or (self._cancelled is not None and self._cancelled())
+        ):
+            return False
+        return external_media_permitted(
+            self._media_authority,
+            job_id=self._job_id,
+            prompt_sha256=self._original_prompt_sha256,
+            references=(item.sha256 for item in images[1:]),
+            candidate=images[0].sha256,
+        )
 
     @staticmethod
     def _note(record: _CandidateRecord, code: str) -> None:
@@ -301,7 +442,11 @@ class BoundIdentityJudge:
 
         found = self._records.get(owner_run_id) or _CandidateRecord()
         return IdentityJudgeRecord(
-            self._route.settings.provider_id, found.model, found.calls, tuple(found.failures)
+            self._route.settings.provider_id,
+            found.model,
+            found.calls,
+            tuple(found.failures),
+            tuple(found.openai_calls),
         )
 
 

@@ -618,6 +618,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "openai_planner_schema.py",
     "openai_reader_provider.py",
     "openai_reference_verifier.py",
+    "openai_identity_judge.py",
     "generation_reference_second_look.py",
     "openai_requirement_provider.py",
     "openai_visual_verifier.py",

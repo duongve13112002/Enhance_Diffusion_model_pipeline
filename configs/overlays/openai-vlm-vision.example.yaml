@@ -37,6 +37,33 @@
 #     max_calls_per_job: 60
 # reference-block-end
 #
+# Generation identity judge (R-261). Apply this block as an opt-in overlay. Add
+# identity_judge to the reviewed generation job's roles and add this transfer:
+#   {role: identity_judge, receipts: [{runtime: candidate}, {runtime: reference}]}
+# The reference slot repeats for the ordered, consented batch. Keep or disable
+# reference screening independently. Review the variant and repin the manifest.
+# When applying both reference and identity blocks, set openai_vlm.window.max_calls_per_job to 60.
+# identity-block-begin
+# verification:
+#   attesting_providers: [local, openai]
+# vlm_role_backends:
+#   identity_judge: luna_vision
+# generation_pipeline:
+#   acceptance:
+#     max_identity_references_per_call: 1
+#     max_identity_extra_calls: 1
+#     identity_judge:
+#       provider_id: openai
+#       model_id: gpt-6-luna
+#       vlm_stage: null
+#       max_calls_per_job: 2
+#       timeout_seconds: 15
+# openai_vlm:
+#   window:
+#     role_limits: {identity_judge: 2}
+#     max_calls_per_job: 36
+# identity-block-end
+#
 # A generated picture that is then edited, audited and checked by OpenAI (decision 1175). Off
 # here: uncomment these lines in an own overlay. Listing openai lets its audited plan authorize
 # an edit. The edit grant of the job manifest then names the generation job as parent and leaves

@@ -10270,7 +10270,8 @@ class GenerationIdentityJudgeSettings(FrozenConfigModel):
     ``claude`` books each call under the arm/named role ``reference_verify_primary`` and
     ``gemini`` in the ``gemini_vlm`` window stage ``reference_verify``, so both share the
     reference verifier's role caps and window (``max_calls_per_job`` is added to the
-    reference verification's in every ceiling check); a cloud provider needs ``model_id`` equal
+    reference verification's in every ceiling check). OpenAI uses its own generation-only
+    role. A cloud provider needs ``model_id`` equal
     to the model its window serves, ``vlm_stage`` null, and a listing in
     ``verification.attesting_providers`` (decision 537). ``max_calls_per_job`` bounds the
     identity calls of one job over all candidates (``null`` is unlimited, decision 457; the
@@ -10294,7 +10295,7 @@ class GenerationIdentityJudgeSettings(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def require_current_provider_id(cls, value: object) -> str:
-        return role_provider_id(
+        return profile_provider_id(
             value, field="generation_pipeline.acceptance.identity_judge.provider_id"
         )
 
@@ -12096,15 +12097,18 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
         """The calls one job may book under the reference-verifier role of ``provider_id``
         (``reference_verify_primary`` / the Gemini stage ``reference_verify``): the reference
         verification's own limit (second look included) while that provider serves it, plus the
-        identity judge's while that provider serves it (decision 950). ``None`` when a part is
-        unlimited, ``0`` when the provider serves neither."""
+        identity judge's while that provider serves it through the same role (decision 950).
+        OpenAI identity has its own role. ``None`` when a part is unlimited."""
 
         total = 0
         check = self.retrieval.reference_verification
         identity = self.acceptance.identity_judge
         for used, calls in (
             (check.mode == "on" and check.provider_id == provider_id, check.calls_per_job),
-            (identity.provider_id == provider_id, identity.max_calls_per_job),
+            (
+                provider_id != PROVIDER_OPENAI and identity.provider_id == provider_id,
+                identity.max_calls_per_job,
+            ),
         ):
             if used:
                 if calls is None:
@@ -13708,13 +13712,14 @@ class RuntimeSettings(FrozenConfigModel):
         """Decision 950: the identity judge's provider is its own profile value.
 
         A provider without a verifier adapter in this build is refused by name. ``local`` reads no
-        cloud block. A cloud provider books under the reference verifier's role and window, so it
-        needs the cloud policy and a listing in ``verification.attesting_providers`` (decision 537:
+        cloud block. A cloud provider needs the cloud policy and a listing in
+        ``verification.attesting_providers`` (decision 537:
         its verdict gates a pass); ``claude`` also the Claude profile granting
         ``reference_verify_primary``, an SDK without retries, its escalation model as
         ``model_id`` and a role ceiling that holds the job's summed calls; ``gemini`` the
         ``gemini_vlm`` window that lists ``reference_verify`` with room for the candidate and every
         identity reference, its model as ``model_id`` and limits that hold the summed calls.
+        OpenAI uses only its independent vision grant and allowance.
         """
 
         identity = self._identity_judge_in_use()
@@ -13732,6 +13737,9 @@ class RuntimeSettings(FrozenConfigModel):
         subject = f"generation_pipeline.acceptance.identity_judge provider {provider}"
         if not verifier_may_attest(provider, self.verification.attesting_providers):
             raise ValueError(f"{subject} must be listed in verification.attesting_providers")
+        if provider == PROVIDER_OPENAI:
+            self._require_openai_identity_window(pipeline, identity)
+            return self
         role_calls = pipeline.reference_role_calls(provider)
         if provider == PROVIDER_GEMINI:
             window = self._require_gemini_window(
@@ -13787,6 +13795,40 @@ class RuntimeSettings(FrozenConfigModel):
                 "calls plus the reference verification's"
             )
         return self
+
+    def _require_openai_identity_window(
+        self, pipeline: GenerationPipelineSettings, identity: GenerationIdentityJudgeSettings
+    ) -> None:
+        from .openai_vlm_settings import IDENTITY_STAGE
+
+        block = self.openai_vlm
+        backend = bound_backend(self, IDENTITY_STAGE)
+        vision = None if block is None else block.capability.vision
+        if (
+            block is None
+            or vision is None
+            or backend is None
+            or backend.provider != PROVIDER_OPENAI
+            or backend.model_id != block.model
+            or identity.model_id != block.model
+            or not block.credential_required
+            or not block.base_url.startswith("https://")
+            or self.policy.allow_cloud is not True
+            or self.loopback_test_security is not None
+        ):
+            raise ValueError(
+                "OpenAI identity_judge requires its named vision binding and model, "
+                "an HTTPS credential and policy.allow_cloud"
+            )
+        calls = identity.max_calls_per_job
+        role_limit = block.window.role_limits.get(IDENTITY_STAGE)
+        if calls is None or role_limit is None or calls > role_limit:
+            raise ValueError("OpenAI identity_judge requires a finite cap within its role limit")
+        if calls * (1 + block.max_retries) > block.window.max_calls_per_job:
+            raise ValueError("OpenAI identity_judge attempts exceed the parent job allowance")
+        images = 1 + pipeline.acceptance.max_identity_references_per_call
+        if images > min(vision.max_images, backend.capabilities.max_images):
+            raise ValueError(f"OpenAI identity_judge needs room for {images} images per call")
 
     def _require_reference_provider_listed(self, provider_id: str) -> None:
         """Decision 537: a reference verifier's verdict admits or drops references, so its provider

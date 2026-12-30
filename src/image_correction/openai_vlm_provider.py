@@ -50,6 +50,7 @@ from .openai_vlm_media import transfer_receipt as transfer_receipt
 from .openai_vlm_settings import (
     ATTESTING_ROLES,
     COUNT_STAGE,
+    IDENTITY_STAGE,
     ROLE_CONTRACTS,
     SDK_VERSION,
     STAGE,
@@ -837,7 +838,7 @@ class OpenAIVlmProvider:
                 identity,
             )
             try:
-                if source is None and identity.admission.role == COUNT_STAGE:
+                if source is None and identity.admission.role in (COUNT_STAGE, IDENTITY_STAGE):
                     cancelled = Event()
 
                     def dispatch_current() -> bool:
@@ -846,7 +847,7 @@ class OpenAIVlmProvider:
                         )
 
                     owner = await _run_source_worker(
-                        partial(reserve, count_dispatch_current=dispatch_current), cancelled
+                        partial(reserve, dispatch_current=dispatch_current), cancelled
                     )
                 elif source is None and edit_references is None:
                     owner = await run_non_abandonable_thread(reserve)
@@ -999,7 +1000,7 @@ class OpenAIVlmProvider:
         ``capture_text`` gets the reply before it is validated and ``capture_call`` the ledger
         call id and the request digest of the attempt that answered, so a caller can keep a
         refused reply as evidence of its own attempt.
-        COUNT's ``dispatch_is_active`` reads only thread-safe local ownership state under the
+        ``dispatch_is_active`` reads only thread-safe local ownership state under the
         ledger lock. ``is_active`` remains the full pre-HTTP and retry guard.
         """
         seen.text = seen.code = None

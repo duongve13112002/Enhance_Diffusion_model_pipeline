@@ -259,7 +259,13 @@ def test_no_committed_profile_lists_openai_or_binds_a_verifier_role_to_it() -> N
         seen.add(path)
         assert "openai" not in ((raw.get("verification") or {}).get("attesting_providers") or ())
         backends = raw.get("vlm_backends") or {}
-        for role in ("reference_verifier", "generation_verifier", "edit_verifier", "count"):
+        for role in (
+            "reference_verifier",
+            "identity_judge",
+            "generation_verifier",
+            "edit_verifier",
+            "count",
+        ):
             name = (raw.get("vlm_role_backends") or {}).get(role)
             assert (backends.get(name) or {}).get("provider") != "openai", (path, role)
             # Both committed OpenAI examples name their OpenAI backends this way.
@@ -330,6 +336,7 @@ def test_the_reference_role_takes_only_its_two_runtime_grants(receipts: list[Any
 
 
 OTHERS = tuple(role for role in get_args(Role) if role != "reference_verifier")
+EXACT_SLOTS = tuple(role for role in OTHERS if role != "identity_judge")
 
 
 @pytest.mark.parametrize("role", OTHERS)
@@ -340,7 +347,7 @@ def test_no_other_role_takes_a_reference_slot(role: str) -> None:
 
 
 @given(
-    role=st.sampled_from(OTHERS),
+    role=st.sampled_from(EXACT_SLOTS),
     slots=st.lists(
         st.one_of(
             st.sampled_from([SHA, "b" * 64]),

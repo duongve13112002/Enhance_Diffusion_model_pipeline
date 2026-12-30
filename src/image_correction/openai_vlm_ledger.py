@@ -21,6 +21,7 @@ from .call_limits import CALL_LIMIT_STORAGE_BOUND
 from .openai_vlm_media import EDIT_LEAD_LABELS
 from .openai_vlm_settings import (
     COUNT_STAGE,
+    IDENTITY_STAGE,
     STAGE,
     AttemptIdentity,
     CallAdmission,
@@ -441,7 +442,7 @@ class OpenAILedger:
         attempt: AttemptIdentity | None = None,
         *,
         source_guard: AbstractContextManager[GeneratedSourceDispatch] | None = None,
-        count_dispatch_current: Callable[[], bool] | None = None,
+        dispatch_current: Callable[[], bool] | None = None,
         edit_reference_guard: AbstractContextManager[GeneratedSourceDispatch] | None = None,
     ) -> str:
         """Inclusive ceilings. A crash after this commit never frees a possibly billed slot."""
@@ -458,7 +459,7 @@ class OpenAILedger:
             or role != self.stage.role
             or registered_stage(role, admission.mode) != self.stage
             or role not in self.settings.window.role_limits
-            or (count_dispatch_current is not None and role != COUNT_STAGE)
+            or (dispatch_current is not None and role not in (COUNT_STAGE, IDENTITY_STAGE))
             or not self.authorize(admission, job)
             or not job
             or not call_id
@@ -539,8 +540,8 @@ class OpenAILedger:
                 ):
                     raise LedgerError()
                 dispatch = edit_dispatch
-            # The COUNT signal checks local ownership only. No job store access under this lock.
-            if count_dispatch_current is not None and not count_dispatch_current():
+            # This signal checks local ownership only. No job store access under this lock.
+            if dispatch_current is not None and not dispatch_current():
                 raise TimeoutError
             self._store.admit(db, arm, time.time(), self._instance)
             db.execute(

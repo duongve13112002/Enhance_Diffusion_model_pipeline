@@ -4,6 +4,10 @@
 
 The generation verifier measures and consumes the same V06 observation. Qualification uses a distinct synthetic original digest for each labelled trial so repeated claims can have separate exact candidate grants. The report pins the reviewed manifest and variant, and ordinary COUNT authority requires a settled initial attempt from them. Source hashes change for affected historical reports. [Qualification and setup](docs/note/GENCOUNT-1226.md#openai-generation-route-t55b2-r-256-r-261-r-267)
 
+## OpenAI generation identity (T55c, R-256, R-261, R-267)
+
+Generation acceptance binds the stage roster to the candidate and the parent job's original prompt digest. OpenAI identity and second look require proof from the generation record before booking a provider call. The manifest grants identity separately from screening. [Profile and evidence](docs/note/R3-identity-judge-route.md#openai-t55c-decisions-1151-and-1174).
+
 ## Laptop r18 observations (1162, 1183–1184, R-242, R-261, R-267)
 
 The [r18 comparison](docs/note/R3-r18-observations.md) reuses the original ledger and media to avoid confounding a new generation with a new observer. A fresh generation is still a separate test for the [mixed X01 arm](tasks/T55F_LUNA_PREFLIGHT.md). The Luna result on X03 supports a provider-dependent decision. It does not justify bypassing ambiguity checks. No default route change.

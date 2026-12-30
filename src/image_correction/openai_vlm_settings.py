@@ -48,10 +48,11 @@ PLANNER_STAGE: Final[Role] = "edit_planner"
 REVIEWED_READER_STAGE: Final = "reviewed_second_reader"
 MODEL_TEXT_READER_STAGE: Final = "model_text_reader"
 REFERENCE_STAGE: Final = "reference_verifier"
+IDENTITY_STAGE: Final = "identity_judge"
 COUNT_STAGE: Final = "count"
 # Safety-bound: these OpenAI verdicts require proof of which request produced them.
 ATTESTING_ROLES: Final = frozenset(
-    {REFERENCE_STAGE, "edit_verifier", "generation_verifier", COUNT_STAGE}
+    {REFERENCE_STAGE, IDENTITY_STAGE, "edit_verifier", "generation_verifier", COUNT_STAGE}
 )
 SDK_VERSION: Final = "3.13.0"  # Artifact-bound to requirements.txt.
 MAX_STRICT_ENUM_CHOICES: Final = 1000  # Protocol-bound Structured Outputs enum budget.
@@ -79,6 +80,7 @@ Role = Literal[
     "edit_verifier",
     "generation_verifier",
     "reference_verifier",
+    "identity_judge",
     "count",
 ]
 Mode = Literal["generate", "edit"]
@@ -130,6 +132,9 @@ ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
     ),
     "reference_verifier": RoleContract(
         modes=frozenset({"generate"}), minimum_images=1, maximum_images=None
+    ),
+    IDENTITY_STAGE: RoleContract(
+        modes=frozenset({"generate"}), minimum_images=2, maximum_images=None
     ),
     COUNT_STAGE: RoleContract(modes=frozenset({"edit"}), minimum_images=2, maximum_images=2),
 }
@@ -256,6 +261,12 @@ def _reference_codec(settings: Any) -> RoleCodec:
     return ReferenceCodec(settings)
 
 
+def _identity_codec(settings: Any) -> RoleCodec:
+    from .openai_identity_judge import IdentityCodec
+
+    return IdentityCodec(settings)
+
+
 def _count_codec(settings: Any) -> RoleCodec:
     from .openai_visual_verifier import VisualVerifierCodec
 
@@ -276,6 +287,7 @@ REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
         ),
         REFERENCE_STAGE: Registration(REFERENCE_STAGE, _reference_codec),
         COUNT_STAGE: Registration(COUNT_STAGE, _count_codec, dynamic_schema=True),
+        IDENTITY_STAGE: Registration(IDENTITY_STAGE, _identity_codec),
     }
 )
 ACTIVE_ROLES: Final = frozenset(REGISTRY)
@@ -411,6 +423,13 @@ class JobGrant(JobKey):
         ):
             raise ValueError("OpenAI COUNT trial grant must bind only its standalone registration")
         for role in self.roles:
+            if role == IDENTITY_STAGE:
+                if self.receipts(role) != (
+                    RuntimeSlot(runtime="candidate"),
+                    RuntimeSlot(runtime="reference"),
+                ):
+                    raise ValueError("OpenAI identity needs ordered candidate and reference slots")
+                continue
             if role == REFERENCE_STAGE:
                 # A candidate is what the second look adds. Without it the grant permits the first
                 # check and its refills only.
@@ -448,8 +467,10 @@ class JobGrant(JobKey):
         return next((item.count_trial for item in self.transfers if item.role == COUNT_STAGE), None)
 
     def call_slots(self, role: Role, count: int, *, candidate: bool) -> tuple[Any, ...]:
-        """The slots of one call. Only the reference verifier's last slot repeats."""
+        """The slots of one call. The reference slot of each comparison role can repeat."""
         slots = self.receipts(role)
+        if role == IDENTITY_STAGE:
+            return (*slots[:1], *slots[1:] * (count - 1)) if candidate and count >= 2 else ()
         lead = slots[:-1] if candidate else ()
         if role != REFERENCE_STAGE or count <= len(lead):
             return slots
@@ -457,7 +478,11 @@ class JobGrant(JobKey):
 
     def permits(self, admission: CallAdmission) -> bool:
         slots = self.receipts(admission.role)
-        if admission.role == REFERENCE_STAGE and admission.source_receipts:
+        if admission.role == IDENTITY_STAGE:
+            if len(admission.source_receipts) < ROLE_CONTRACTS[IDENTITY_STAGE].minimum_images:
+                return False
+            slots = self.call_slots(IDENTITY_STAGE, len(admission.source_receipts), candidate=True)
+        elif admission.role == REFERENCE_STAGE and admission.source_receipts:
             # Which picture fills which slot is proved by the ledger's seal over these receipts.
             slots = self.call_slots(
                 REFERENCE_STAGE, len(admission.source_receipts), candidate=False
