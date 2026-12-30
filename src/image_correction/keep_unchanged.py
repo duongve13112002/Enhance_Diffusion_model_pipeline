@@ -12,21 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Restore unchanged pixels, adapted from Diffusers' Ideogram 4.6 snapback."""
+"""Restore unchanged pixels, adapted from Diffusers' Ideogram 4.6 snapback.
+
+Use the displayed sRGB canvas, reuse the distance map for the LAB ring, keep
+strong exterior edits visible, and record restoration and verification evidence.
+"""
 
 from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, Self
 
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, model_validator
 
 from image_correction.contracts import Sha256Digest
 from image_correction.deterministic_composite import (
     CompositeRefusalError,
-    candidate_color_interpretation,
     canonical_rgba8,
     decode_support_mask,
     encode_color_png,
@@ -37,6 +40,7 @@ from image_correction.technical_verifier import (
     TechnicalCheckStatus,
     TechnicalOutcome,
     TechnicalVerificationReport,
+    UnitRatio,
     is_editor_placed_shape,
 )
 
@@ -47,7 +51,9 @@ _PNG_COMPRESSION = 1
 _SCHEMA: Final = "keep-unchanged/1"
 
 
-class KeepUnchangedSettings(BaseModel):
+class LegacyKeepUnchangedSettings(BaseModel):
+    """Read stored evidence from before global restoration was measured against a limit."""
+
     model_config = ConfigDict(extra="forbid", frozen=True, validate_default=True)
 
     enabled: StrictBool
@@ -55,6 +61,20 @@ class KeepUnchangedSettings(BaseModel):
     blur_sigma: StrictFloat = Field(ge=0, allow_inf_nan=False)
     transition_width: StrictFloat = Field(ge=0, allow_inf_nan=False)
     color_match: StrictBool
+
+
+class KeepUnchangedSettings(LegacyKeepUnchangedSettings):
+    max_global_restored_fraction: UnitRatio
+
+
+def require_opencv(settings: KeepUnchangedSettings, *, setting_path: str) -> None:
+    if settings.enabled:
+        try:
+            import cv2  # noqa: F401
+        except (ImportError, OSError, RuntimeError, ValueError) as error:
+            raise ValueError(
+                f"{setting_path} requires an importable opencv-python-headless (cv2)"
+            ) from error
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,7 +170,8 @@ class KeepUnchangedEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     schema_version: Literal["keep-unchanged/1"] = _SCHEMA
-    settings: KeepUnchangedSettings
+    settings: KeepUnchangedSettings | LegacyKeepUnchangedSettings
+    global_edit: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
     source_sha256: Sha256Digest
     raw_sha256: Sha256Digest
     final_sha256: Sha256Digest
@@ -160,6 +181,19 @@ class KeepUnchangedEvidence(BaseModel):
     lost_edit: StrictBool
     strong_outside_mask: StrictBool
     raw_technical_report: TechnicalVerificationReport
+
+    @model_validator(mode="after")
+    def global_scope_is_recorded(self) -> Self:
+        if isinstance(self.settings, KeepUnchangedSettings) != (self.global_edit is not None):
+            raise ValueError("restoration settings and recorded global scope differ")
+        return self
+
+    @property
+    def delivery_skip_reason(self) -> str | None:
+        # Older labels have no advisory field. Disabled routes are an explicit choice.
+        if self.global_edit is None or self.skip_reason == "disabled":
+            return None
+        return self.skip_reason
 
     @property
     def edit_restored_away(self) -> bool:
@@ -181,6 +215,12 @@ class KeepUnchangedEvidence(BaseModel):
         reasons = []
         if self.lost_edit:
             reasons.append("keep_unchanged_edit_lost")
+        elif (
+            self.global_edit
+            and isinstance(self.settings, KeepUnchangedSettings)
+            and self.restored_fraction > self.settings.max_global_restored_fraction
+        ):
+            reasons.append("keep_unchanged_global_edit_partially_lost")
         if self.strong_outside_mask:
             reasons.append("keep_unchanged_outside_user_mask")
         raw = self.raw_technical_report
@@ -202,14 +242,14 @@ def restore_candidate(
     if source.descriptor.size != raw.descriptor.size:
         return raw.data, None, "canvas_mismatch"
     try:
-        src = canonical_rgba8(source.data, max_image_pixels=max_image_pixels, role="source")
-        candidate = canonical_rgba8(raw.data, max_image_pixels=max_image_pixels, role="candidate")
+        src = canonical_rgba8(
+            source.data, max_image_pixels=max_image_pixels, role="source", normalize_srgb=True
+        )
+        candidate = canonical_rgba8(
+            raw.data, max_image_pixels=max_image_pixels, role="candidate", normalize_srgb=True
+        )
         if src.size != candidate.size:
             return raw.data, None, "canvas_mismatch"
-        if candidate_color_interpretation(src.color, candidate.color) is None:
-            return raw.data, None, "color_metadata_mismatch"
-        if settings.color_match and any(name != "sRGB" for name in src.color.chunk_names):
-            return raw.data, None, "color_match_requires_srgb"
         mask = (
             None
             if user_mask_png is None
@@ -236,9 +276,12 @@ def evidence_for(
     user_mask_png: bytes | None,
     pixels: RestoredPixels | None,
     reason: str | None,
+    *,
+    global_edit: bool,
 ) -> KeepUnchangedEvidence:
     return KeepUnchangedEvidence(
         settings=settings,
+        global_edit=global_edit,
         source_sha256=source.descriptor.sha256,
         raw_sha256=raw.descriptor.sha256,
         final_sha256=final.descriptor.sha256,

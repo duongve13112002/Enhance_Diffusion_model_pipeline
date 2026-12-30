@@ -8,6 +8,8 @@ import math
 from typing import Literal
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from PIL import Image, ImageDraw
 from pydantic import ValidationError
 
@@ -18,6 +20,7 @@ from image_correction.technical_verifier import (
     TechnicalCheckStatus,
     TechnicalOutcome,
     TechnicalVerificationRequest,
+    outside_user_mask_changes,
     verify_raw_candidate,
 )
 
@@ -43,6 +46,47 @@ def mask(*boxes: tuple[int, int, int, int]) -> bytes:
     for x0, y0, x1, y1 in boxes:
         draw.rectangle((x0, y0, x1 - 1, y1 - 1), fill=255)
     return encode_binary_mask(image)
+
+
+@given(
+    left=st.binary(min_size=48, max_size=48),
+    right=st.binary(min_size=48, max_size=48),
+    support=st.binary(min_size=11, max_size=11),
+    threshold=st.one_of(st.integers(min_value=0, max_value=255), st.sampled_from((0, 255))),
+)
+def test_outside_mask_numpy_matches_byte_loop(left, right, support, threshold) -> None:
+    def raster(mode: str, data: bytes) -> bytes:
+        with io.BytesIO() as stream, Image.frombytes(mode, (4, 3), data) as image:
+            image.save(stream, format="PNG")
+            return stream.getvalue()
+
+    # The original loop treats any nonzero mask byte as editable. Anchor one preserved sample.
+    mask_bytes = support + b"\x00"
+    changed = bytes(
+        any(abs(left[offset + band] - right[offset + band]) > threshold for band in range(4))
+        for offset in range(0, len(left), 4)
+    )
+    expected = sum(
+        delta for delta, editable in zip(changed, mask_bytes, strict=True) if not editable
+    )
+    assert outside_user_mask_changes(
+        raster("RGBA", left),
+        raster("RGBA", right),
+        raster("L", mask_bytes),
+        max_image_pixels=12,
+        threshold=threshold,
+    ) == (expected, mask_bytes.count(0))
+
+
+def test_outside_mask_with_no_preserved_pixels_is_refused() -> None:
+    with pytest.raises(ValueError, match="no preserved pixels"):
+        outside_user_mask_changes(
+            png((80, 80, 80)),
+            changed_png(),
+            mask((0, 0, 4, 3)),
+            max_image_pixels=12,
+            threshold=0,
+        )
 
 
 def request(

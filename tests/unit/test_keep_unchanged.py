@@ -1,20 +1,32 @@
 """Synthetic restoration checks. The editor and visual judge are test doubles."""
 
+import builtins
+import hashlib
+import io
+import struct
 from dataclasses import replace
 
 import numpy as np
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
-from PIL import Image
+from PIL import Image, ImageCms, PngImagePlugin
 from pydantic import ValidationError
 from test_composite_pipeline import Editor, _compose, _decoded, _png, _profile, _strategy
 
 from image_correction.correction_pipeline import PipelineReplayRecord, PipelineStatus
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
+from image_correction.editor_contracts import (
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+)
+from image_correction.image_headers import read_encoded_image_header
 from image_correction.keep_unchanged import (
     KeepUnchangedLimits,
     KeepUnchangedSettings,
+    restore_candidate,
     restore_pixels,
 )
 
@@ -27,6 +39,7 @@ def settings(**overrides: object) -> KeepUnchangedSettings:
             "blur_sigma": 0.0,
             "transition_width": 2.0,
             "color_match": False,
+            "max_global_restored_fraction": 0.0,
             **overrides,
         }
     )
@@ -48,6 +61,10 @@ def test_settings_require_every_value(field: str) -> None:
         ("blur_sigma", float("inf")),
         ("transition_width", -1),
         ("color_match", "true"),
+        ("max_global_restored_fraction", -0.01),
+        ("max_global_restored_fraction", 1.01),
+        ("max_global_restored_fraction", float("nan")),
+        ("max_global_restored_fraction", True),
     ],
 )
 def test_settings_refuse_invalid_values(field: str, value: object) -> None:
@@ -185,6 +202,184 @@ def test_whole_image_restyle_is_recorded_and_never_passes() -> None:
     assert visual.judged == [result.keep_unchanged.final_sha256]
 
 
+@pytest.mark.parametrize(
+    ("kind", "limit", "blocked"),
+    [("global", 0.0, True), ("global", 0.9375, False), ("visible", 0.0, False)],
+)
+def test_partial_global_restoration_uses_route_limit(kind, limit, blocked) -> None:
+    binding, editor, visual = _compose(
+        NATIVE_ONLY_PRESERVATION,
+        kind=kind,
+        profile=_native_profile(transition_width=0.0, max_global_restored_fraction=limit),
+    )
+    editor.data = _raw_for(binding)
+    result = binding.runner(binding.work)
+    evidence = result.keep_unchanged
+    assert evidence.restored_fraction == 0.9375 and not evidence.lost_edit
+    assert ("keep_unchanged_global_edit_partially_lost" in result.reason_codes) is blocked
+    assert (result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS) is not blocked
+    assert visual.judged == [evidence.final_sha256]
+    replay = PipelineReplayRecord(key=result.replay_key, result=result)
+    assert binding.runner(binding.work, replay=replay).status is result.status
+    assert editor.calls == 1
+
+
+def _tagged_payload(image, fmt, role, **kwargs) -> ImagePayload:
+    with io.BytesIO() as stream:
+        image.save(stream, format=fmt, **kwargs)
+        data = stream.getvalue()
+    header = read_encoded_image_header(data, max_image_pixels=4096)
+    return ImagePayload(
+        descriptor=ImageDescriptor(
+            image_id=role.value,
+            role=role,
+            sha256=hashlib.sha256(data).hexdigest(),
+            media_type=ImageMediaType(header.media_type),
+            size={"width": header.width, "height": header.height},
+            byte_count=len(data),
+        ),
+        data=data,
+    )
+
+
+@pytest.mark.parametrize("fmt", ["PNG", "JPEG", "WEBP"])
+@pytest.mark.parametrize("tagged_role", [ImageRole.SOURCE, ImageRole.CANDIDATE])
+def test_restores_in_displayed_srgb_for_tagged_inputs(fmt, tagged_role) -> None:
+    source = Image.new("RGB", (24, 32), (80, 80, 80))
+    candidate = Image.new("RGB", source.size, (87, 87, 87))
+    candidate.paste((245, 245, 245), (0, 0, 8, 8))
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+
+    def payload(image, role):
+        if role is not tagged_role:
+            return _tagged_payload(image, "PNG", role)
+        stored = image.transpose(Image.Transpose.ROTATE_90)
+        exif = stored.getexif()
+        exif[274] = 6
+        return _tagged_payload(stored, fmt, role, exif=exif, icc_profile=profile, lossless=True)
+
+    raw = payload(candidate, ImageRole.CANDIDATE)
+    data, pixels, skipped = restore_candidate(
+        payload(source, ImageRole.SOURCE),
+        raw,
+        settings(color_match=True, transition_width=0.0),
+        max_image_pixels=4096,
+        max_candidate_bytes=65536,
+        user_mask_png=None,
+    )
+    assert skipped is None and pixels is not None
+    assert data != raw.data
+    with Image.open(io.BytesIO(data)) as final:
+        assert final.size == (24, 32)
+        assert final.getpixel((2, 2)) == (245, 245, 245)
+        assert final.getpixel((23, 31)) == (80, 80, 80)
+        assert final.getexif().get(274) is None
+
+
+def test_restores_in_srgb_for_png_gamma() -> None:
+    info = PngImagePlugin.PngInfo()
+    info.add(b"gAMA", struct.pack(">I", 50000))
+    source = _tagged_payload(
+        Image.new("RGB", (8, 8), (128,) * 3), "PNG", ImageRole.SOURCE, pnginfo=info
+    )
+    candidate = Image.new("RGB", (8, 8), (143,) * 3)
+    candidate.putpixel((0, 0), (230,) * 3)
+    raw = _tagged_payload(candidate, "PNG", ImageRole.CANDIDATE)
+    data, pixels, skipped = restore_candidate(
+        source,
+        raw,
+        settings(transition_width=0.0),
+        max_image_pixels=4096,
+        max_candidate_bytes=65536,
+        user_mask_png=None,
+    )
+    assert skipped is None and pixels is not None
+    assert data != raw.data and pixels.image.getpixel((7, 7)) == (137,) * 3
+
+
+@pytest.mark.parametrize("role", [ImageRole.SOURCE, ImageRole.CANDIDATE])
+def test_canonical_comparison_converts_non_srgb_rgb_icc(role) -> None:
+    # Build an RGB ICC with a different red primary but the same profile description.
+    # This catches classification based only on the embedded name.
+    from image_correction.deterministic_composite import canonical_rgba8
+
+    srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
+    altered = bytearray(srgb.tobytes())
+    count = struct.unpack_from(">I", altered, 128)[0]
+    for index in range(count):
+        signature, offset, _ = struct.unpack_from(">4sII", altered, 132 + index * 12)
+        if signature == b"rXYZ":
+            assert altered[offset : offset + 4] == b"XYZ "
+            struct.pack_into(">i", altered, offset + 8, round(0.55 * 65536))
+            break
+    else:
+        pytest.fail("the fixture ICC has no red colorant")
+    profile = ImageCms.ImageCmsProfile(io.BytesIO(altered))
+    image = Image.new("RGB", (8, 8), (170, 90, 60))
+    expected = ImageCms.profileToProfile(
+        image, profile, srgb, renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC
+    )
+    assert expected is not None and expected.tobytes() != image.tobytes()
+    tagged = _tagged_payload(image, "PNG", role, icc_profile=bytes(altered))
+    decoded = canonical_rgba8(
+        tagged.data, role=role.value, max_image_pixels=4096, normalize_srgb=True
+    )
+    assert decoded.rgba.tobytes() == expected.convert("RGBA").tobytes()
+
+
+def test_gamma_on_candidate_is_used_for_comparison() -> None:
+    info = PngImagePlugin.PngInfo()
+    info.add(b"gAMA", struct.pack(">I", 50000))
+    source = _tagged_payload(Image.new("RGB", (8, 8), (132,) * 3), "PNG", ImageRole.SOURCE)
+    edited = Image.new("RGB", (8, 8), (128,) * 3)
+    edited.putpixel((0, 0), (230,) * 3)
+    raw = _tagged_payload(edited, "PNG", ImageRole.CANDIDATE, pnginfo=info)
+    _, pixels, skipped = restore_candidate(
+        source,
+        raw,
+        settings(transition_width=0.0),
+        max_image_pixels=4096,
+        max_candidate_bytes=65536,
+        user_mask_png=None,
+    )
+    assert skipped is None and pixels is not None
+    assert pixels.image.getpixel((7, 7)) == (132,) * 3
+    assert pixels.image.getpixel((0, 0)) != (230,) * 3
+
+
+@pytest.mark.parametrize(
+    "failure", [ModuleNotFoundError, ImportError, OSError, RuntimeError, ValueError]
+)
+def test_missing_opencv_refuses_enabled_route_before_editor(monkeypatch, failure) -> None:
+    real_import = builtins.__import__
+
+    def without_cv2(name, *args, **kwargs):
+        if name == "cv2":
+            raise failure("test cannot load cv2")
+        return real_import(name, *args, **kwargs)
+
+    editor = Editor()
+    monkeypatch.setattr(builtins, "__import__", without_cv2)
+    _compose(NATIVE_ONLY_PRESERVATION, profile=_native_profile(enabled=False), editor=editor)
+    with pytest.raises(ValueError, match=r"keep_unchanged\.enabled.*opencv-python-headless"):
+        _compose(NATIVE_ONLY_PRESERVATION, profile=_native_profile(), editor=editor)
+    assert editor.calls == 0
+
+
+def test_final_byte_limit_keeps_raw_and_runs_ordinary_verification() -> None:
+    profile = replace(
+        _native_profile(transition_width=0.0),
+        keep_unchanged=KeepUnchangedLimits(settings(transition_width=0.0), 4096, 1),
+    )
+    binding, editor, visual = _compose(NATIVE_ONLY_PRESERVATION, kind="global", profile=profile)
+    editor.data = _raw_for(binding)
+    result = binding.runner(binding.work)
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert result.final_candidate.data == editor.data
+    assert result.keep_unchanged.skip_reason == "final_byte_limit"
+    assert visual.judged == [result.keep_unchanged.raw_sha256]
+
+
 @pytest.mark.parametrize("raw_is", ["source", "restyle"])
 def test_only_an_edit_the_restoration_removed_is_reviewable(raw_is: str) -> None:
     """A returned source is a rejected source reuse; a restyle the restoration undid is not."""
@@ -313,19 +508,24 @@ def test_raw_preservation_failure_remains_blocking_after_restoration() -> None:
 
 
 @pytest.mark.parametrize(
-    ("enabled", "swap"),
+    ("enabled", "swap", "scenario"),
     [
-        (True, None),
-        (False, None),
-        (True, "source_sha256"),
-        (True, "raw_sha256"),
-        (True, "final_sha256"),
-        (True, "user_mask_sha256"),
-        (True, "settings"),
+        (True, None, "ordinary"),
+        (False, None, "ordinary"),
+        (True, "source_sha256", "ordinary"),
+        (True, "raw_sha256", "ordinary"),
+        (True, "final_sha256", "ordinary"),
+        (True, "user_mask_sha256", "ordinary"),
+        (True, "settings", "ordinary"),
+        (True, "global_edit", "ordinary"),
+        (True, None, "final_byte_limit"),
+        (True, None, "invalid_icc"),
+        (True, None, "global_loss"),
+        (True, None, "legacy"),
     ],
 )
 def test_durable_delivery_selects_only_bound_final(
-    project_tmp, enabled: bool, swap: str | None
+    project_tmp, enabled: bool, swap: str | None, scenario: str
 ) -> None:
     from datetime import UTC, datetime
 
@@ -340,13 +540,21 @@ def test_durable_delivery_selects_only_bound_final(
     from image_correction.correction_jobs import (
         CorrectionJobState as State,
     )
+    from image_correction.deliverable_label import REASON_CANDIDATE_REPORT_UNREADABLE
 
-    binding, editor, _ = _compose(
-        NATIVE_ONLY_PRESERVATION, profile=_native_profile(enabled=enabled)
-    )
+    profile = _native_profile(enabled=enabled, transition_width=0.0)
+    if scenario == "final_byte_limit":
+        profile = replace(profile, keep_unchanged=KeepUnchangedLimits(settings(), 4096, 1))
+    kind = "global" if scenario == "global_loss" else "visible"
+    binding, editor, _ = _compose(NATIVE_ONLY_PRESERVATION, kind=kind, profile=profile)
     editor.data = _raw_for(binding)
+    if scenario == "invalid_icc":
+        editor.data = _tagged_payload(
+            _decoded(editor.data).convert("RGB"), "PNG", ImageRole.CANDIDATE, icc_profile=b"broken"
+        ).data
     result = binding.runner(binding.work)
-    assert (result.restored_candidate is not None) is enabled
+    expected_restoration = enabled and scenario not in {"final_byte_limit", "invalid_icc"}
+    assert (result.restored_candidate is not None) is expected_restoration
     store = job_store(project_tmp)
     job = automatic_running_job(store, result.job_id)
     store.add_artifact(
@@ -361,8 +569,15 @@ def test_durable_delivery_selects_only_bound_final(
     summary = _result_summary(result, composite_artifact_id=None)
     if swap == "settings":
         summary["keep_unchanged"]["settings"]["enabled"] = False
+    elif swap == "global_edit":
+        summary["keep_unchanged"]["global_edit"] = True
     elif swap is not None:
         summary["keep_unchanged"][swap] = "0" * 64
+    if scenario == "legacy":
+        summary["keep_unchanged"]["settings"].pop("max_global_restored_fraction")
+        summary["keep_unchanged"].pop("global_edit")
+        summary["replay_key"]["keep_unchanged"].pop("max_global_restored_fraction")
+        summary["replay_key"].pop("keep_unchanged_global_edit")
     import json
 
     report, _ = store.add_artifact(
@@ -389,7 +604,18 @@ def test_durable_delivery_selects_only_bound_final(
         assert store.read_deliverable(job.job_id) is None
         return
     selected, data = store.read_deliverable(job.job_id)
-    assert selected.kind == ("restored_candidate" if enabled else "raw_candidate")
+    assert selected.kind == ("restored_candidate" if expected_restoration else "raw_candidate")
     assert selected.sha256 == final.sha256
     assert data == result.final_candidate.data
     assert store.read_artifact(raw.artifact_id) == editor.data
+    skip_reason = {
+        "final_byte_limit": "final_byte_limit",
+        "invalid_icc": "composite_candidate_color_ambiguous",
+    }.get(scenario)
+    assert selected.label.restoration_skip_reason == skip_reason
+    headers = selected.label.headers(selected.sha256)
+    assert headers.get("X-Image-Restoration-Skip-Reason") == skip_reason
+    if scenario == "global_loss":
+        assert "keep_unchanged_global_edit_partially_lost" in selected.label.reason_codes
+        assert REASON_CANDIDATE_REPORT_UNREADABLE not in selected.label.reason_codes
+        assert not selected.label.is_pass

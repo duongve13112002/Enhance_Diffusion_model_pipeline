@@ -1131,7 +1131,7 @@ Total caps: **1119** in 136 files. Classes: protocol-bound 830, artifact-bound 1
 | 1110 | `editor_contracts.py` | `SoftMaskBinding` | `edit_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R597 |
 | 1111 | `reference_representatives.py` | `ReferenceSelectionSettings` | `representatives_per_concept` | `MAX_WIRE_ASSET_IDS` | `ge=1` | protocol-bound | keep | R598 |
 | 1112 | `reference_representatives.py` | `ReferenceSelectionSettings` | `near_duplicate_cosine` | `1` | `gt=-1` | protocol-bound | keep | R8 |
-| 1113 | `keep_unchanged.py` | `KeepUnchangedSettings` | `difference_threshold` | `_RGB_MAX` | `gt=0` | protocol-bound | keep | R8 |
+| 1113 | `keep_unchanged.py` | `LegacyKeepUnchangedSettings` | `difference_threshold` | `_RGB_MAX` | `gt=0` | protocol-bound | keep | R8 |
 | 1114 | `keep_unchanged.py` | `KeepUnchangedEvidence` | `restored_fraction` | `1` | `ge=0` | protocol-bound | keep | R8 |
 | 1115 | `image_vector_cache.py` | `ImageVectorCache.read` | `data` | `max_bytes=size` | - | artifact-bound | keep | R599 |
 | 1116 | `generation_references.py` | `GenerationReferencePart` | `subject` | `max_length=256` | - | protocol-bound | keep | R600 |

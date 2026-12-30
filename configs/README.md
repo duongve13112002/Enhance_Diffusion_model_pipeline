@@ -2,9 +2,13 @@
 
 Every correction route declares `correction.preservation.<route>.keep_unchanged` with
 `enabled`, `difference_threshold` (mean RGB difference on the 8-bit sample scale),
-`blur_sigma` and `transition_width` (pixels), and `color_match`. Editing profiles enable
-the step. Set `enabled: false` on a route to keep its previous output bytes. A global
-edit below the threshold can be erased and is recorded as an unverified edit. See
+`blur_sigma` and `transition_width` (pixels), `color_match`, and
+`max_global_restored_fraction` (a fraction of the total canvas from 0 to 1).
+Editing profiles enable the step and declare a global limit of `0.0`. An enabled
+route requires an importable `opencv-python-headless`. Set `enabled: false` on a
+route to keep the raw editor bytes. For an edit with global scope, restoration
+beyond the route limit prevents a pass. Add the required key to local profiles
+that declare their own correction routes. See
 [restoration evidence](../docs/note/T58-keep-unchanged.md).
 
 T22b profiles require explicit keys in each configured parent. The curator

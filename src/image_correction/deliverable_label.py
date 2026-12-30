@@ -31,6 +31,7 @@ HEADER_STATUS: Final = "X-Image-Status"
 HEADER_SHA256: Final = "X-Image-Sha256"
 HEADER_REASON_CODES: Final = "X-Image-Reason-Codes"
 HEADER_UNMET_REQUIREMENTS: Final = "X-Image-Unmet-Requirements"
+HEADER_RESTORATION_SKIP_REASON: Final = "X-Image-Restoration-Skip-Reason"
 
 # Protocol-bound reason tokens named by the label model (S0.4). A token is lower-case with no
 # comma, so the comma-joined header value is unambiguous.
@@ -137,11 +138,17 @@ class DeliverableLabel:
     label: str
     reason_codes: tuple[str, ...] = ()
     unmet_requirement_ids: tuple[str, ...] = ()
+    restoration_skip_reason: str | None = None
 
     def __post_init__(self) -> None:
         if self.label not in DELIVERABLE_LABELS:
             raise ValueError("deliverable label is not in the vocabulary")
         _require_tokens(self.reason_codes, REASON_TOKEN, MAX_REASON_CODES, "reason code")
+        if self.restoration_skip_reason is not None and (
+            not isinstance(self.restoration_skip_reason, str)
+            or REASON_TOKEN.fullmatch(self.restoration_skip_reason) is None
+        ):
+            raise ValueError("restoration skip reason is invalid")
         _require_tokens(
             self.unmet_requirement_ids,
             REQUIREMENT_ID,
@@ -169,11 +176,14 @@ class DeliverableLabel:
     def record(self) -> dict[str, object]:
         """The JSON-ready form stored in a ``DELIVERABLE`` artifact and receipt."""
 
-        return {
+        document: dict[str, object] = {
             "label": self.label,
             "reason_codes": list(self.reason_codes),
             "unmet_requirement_ids": list(self.unmet_requirement_ids),
         }
+        if self.restoration_skip_reason is not None:
+            document["restoration_skip_reason"] = self.restoration_skip_reason
+        return document
 
     def headers(self, sha256: str) -> dict[str, str]:
         """The ``X-Image-*`` response headers for these bytes; unmet only on ``not_met``.
@@ -191,6 +201,8 @@ class DeliverableLabel:
             HEADER_SHA256: sha256,
             HEADER_REASON_CODES: ",".join(self.reason_codes),
         }
+        if self.restoration_skip_reason is not None:
+            headers[HEADER_RESTORATION_SKIP_REASON] = self.restoration_skip_reason
         if self.label == LABEL_NOT_MET:
             kept = header_unmet_ids(self.unmet_requirement_ids)
             headers[HEADER_UNMET_REQUIREMENTS] = ",".join(kept)
@@ -205,14 +217,16 @@ class DeliverableLabel:
         label = value.get("label")
         reasons = value.get("reason_codes")
         unmet = value.get("unmet_requirement_ids")
+        skip = value.get("restoration_skip_reason")
         if (
             not isinstance(label, str)
             or not isinstance(reasons, list)
             or not isinstance(unmet, list)
+            or ("restoration_skip_reason" in value and not isinstance(skip, str))
             or not all(isinstance(item, str) for item in (*reasons, *unmet))
         ):
             raise ValueError("deliverable label record is malformed")
-        return cls(label, tuple(reasons), tuple(unmet))
+        return cls(label, tuple(reasons), tuple(unmet), skip if isinstance(skip, str) else None)
 
 
 def _require_tokens(

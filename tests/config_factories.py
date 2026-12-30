@@ -644,6 +644,7 @@ def keep_unchanged_off_payload() -> dict[str, object]:
         "blur_sigma": 8.0,
         "transition_width": 60.0,
         "color_match": True,
+        "max_global_restored_fraction": 0.0,
     }
 
 

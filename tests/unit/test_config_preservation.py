@@ -126,6 +126,7 @@ _KEEP_UNCHANGED = {
     "blur_sigma": 8.0,
     "transition_width": 60.0,
     "color_match": True,
+    "max_global_restored_fraction": 0.0,
 }
 
 NATIVE_ENTRY: dict[str, object] = {
@@ -428,6 +429,27 @@ def test_preservation_block_and_route_entries_are_mandatory() -> None:
     )
     with pytest.raises(ValueError, match="exactly the verified routes"):
         RuntimeSettings.model_validate(extra_route)
+
+
+def test_global_restoration_limit_must_be_explicit_and_maps_per_route() -> None:
+    from image_correction.correction_composition import technical_profiles_from_runtime
+
+    payload = _payload()
+    route_id = "sdxl-images-edit"
+    route = _preservation(payload)[route_id]
+    route["keep_unchanged"] = dict(route["keep_unchanged"])
+    del route["keep_unchanged"]["max_global_restored_fraction"]
+    with pytest.raises(ValueError, match="max_global_restored_fraction"):
+        RuntimeSettings.model_validate(payload)
+
+    route["keep_unchanged"]["max_global_restored_fraction"] = 0.25
+    profiles = technical_profiles_from_runtime(_resolved(RuntimeSettings.model_validate(payload)))
+    assert profiles[route_id].keep_unchanged.settings.max_global_restored_fraction == 0.25
+    assert all(
+        profile.keep_unchanged.settings.max_global_restored_fraction == 0.0
+        for service, profile in profiles.items()
+        if service != route_id
+    )
 
 
 def test_automatic_composite_example_override_reaches_configured_route() -> None:

@@ -29,6 +29,7 @@ _T58_ROUTE_SETTINGS = {
     "blur_sigma": 8.0,
     "transition_width": 60.0,
     "color_match": True,
+    "max_global_restored_fraction": 0.0,
 }
 
 
@@ -47,7 +48,8 @@ def pre_t58_base_profile_bytes(data: bytes) -> bytes:
         b"        difference_threshold: 15.0\n"
         b"        blur_sigma: 8.0\n"
         b"        transition_width: 60.0\n"
-        b"        color_match: true\n",
+        b"        color_match: true\n"
+        b"        max_global_restored_fraction: 0.0\n",
         b"",
     )
 

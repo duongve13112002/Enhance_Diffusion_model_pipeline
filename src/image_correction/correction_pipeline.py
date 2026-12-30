@@ -112,7 +112,9 @@ from image_correction.keep_unchanged import (
     KeepUnchangedEvidence,
     KeepUnchangedLimits,
     KeepUnchangedSettings,
+    LegacyKeepUnchangedSettings,
     evidence_for,
+    require_opencv,
     restore_candidate,
 )
 from image_correction.masking import combine_masks
@@ -504,7 +506,10 @@ class PipelineReplayKey(PipelineModel):
     # C07 attempt 2 (Sol F1): the support that authorized the edit. Required, so a key
     # built without it can never equal a current key and a replay cannot borrow support.
     support_identity_sha256: Sha256Digest
-    keep_unchanged: KeepUnchangedSettings | None = Field(
+    keep_unchanged: KeepUnchangedSettings | LegacyKeepUnchangedSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    keep_unchanged_global_edit: StrictBool | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -775,6 +780,7 @@ class CorrectionPipelineResult(PipelineModel):
                 or hashlib.sha256(final.data).hexdigest() != restoration.final_sha256
                 or restoration.raw_technical_report.candidate_sha256 != restoration.raw_sha256
                 or restoration.settings != self.replay_key.keep_unchanged
+                or restoration.global_edit != self.replay_key.keep_unchanged_global_edit
                 or (
                     self.technical_report is not None
                     and self.technical_report.candidate_sha256 != restoration.final_sha256
@@ -1353,6 +1359,8 @@ class CorrectionPipeline:
             source_geometry if source_geometry is not None else preflight_geometry
         )
         self._preservation = preservation
+        if keep_unchanged is not None:
+            require_opencv(keep_unchanged.settings, setting_path="keep_unchanged.enabled")
         self._keep_unchanged = keep_unchanged
         # Decision 55: the route's per-reference pixel cap, applied before transport.
         self._reference_cap = reference_cap
@@ -2179,8 +2187,9 @@ class CorrectionPipeline:
                 work.user_mask_png,
                 pixels,
                 skip,
+                global_edit=bool(key.keep_unchanged_global_edit),
             )
-            if skip in {"restore_failed", "final_byte_limit"}:
+            if skip == "restore_failed":
                 return _result(
                     work,
                     PipelineStatus.FAILED,
@@ -3600,6 +3609,15 @@ def _replay_key(
         support_preview_sha256=work.support_preview_sha256,
         support_identity_sha256=_support_identity_sha256(work),
         keep_unchanged=keep_unchanged,
+        keep_unchanged_global_edit=(
+            None
+            if keep_unchanged is None or request is None
+            else _is_global_edit(request)
+            or (
+                work._reference_pass is not None
+                and _requires_global_structure(request, work._reference_pass.whole_regions)
+            )
+        ),
     )
 
 

@@ -70,8 +70,8 @@ All note prose is English. Exact original-language inputs or quotations may rema
 
 ## Active note register
 
-T58 records the shared restoration settings, the deliverable evidence and the upstream
-algorithm verified by source inspection. [Unchanged pixels](T58-keep-unchanged.md)
+T58 records the shared restoration settings, sRGB decoding, result labels and the
+CPU replay behind the global loss limit. [Unchanged pixels](T58-keep-unchanged.md)
 
 - [CI run 46948563306](CI-cifix11.md) records runtime deadline and fetch diagnostics contracts and the corresponding CPU verification scope.
 

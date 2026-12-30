@@ -48,7 +48,7 @@ from image_correction.editor_contracts import (
 )
 from image_correction.editor_placed_exterior import EditorPlacedVerification
 from image_correction.global_structure_metrics import GlobalStructureParameters
-from image_correction.keep_unchanged import KeepUnchangedLimits
+from image_correction.keep_unchanged import KeepUnchangedLimits, require_opencv
 from image_correction.masking import combine_masks, encode_binary_mask
 from image_correction.preservation_metric import PreservationMetricBinding
 from image_correction.reference_downscale import ReferenceCap
@@ -375,6 +375,11 @@ def technical_profiles_from_runtime(
     correction = resolved.settings.correction
     if correction is None:
         raise ValueError("correction runtime is not configured")
+    for service_id, preservation in correction.preservation.items():
+        require_opencv(
+            preservation.keep_unchanged,
+            setting_path=f"correction.preservation.{service_id}.keep_unchanged.enabled",
+        )
     return {
         service_id: TechnicalVerificationProfile(
             max_candidate_bytes=profile.max_candidate_bytes,

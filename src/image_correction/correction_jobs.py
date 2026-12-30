@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -73,6 +73,7 @@ from image_correction.wait_limits import (
 
 if TYPE_CHECKING:
     from image_correction.audit_receipt import GeneratedSourceDispatch
+    from image_correction.keep_unchanged import KeepUnchangedEvidence
     from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
 
 # Construction is necessary but insufficient: the live issuer must also register identity.
@@ -2201,6 +2202,7 @@ class CorrectionJobStore:
             return None
         artifacts = {item.artifact_id: item for item in self.artifacts_for_job(current.job_id)}
         restoration_defects: tuple[str, ...] = ()
+        restoration_skip_reason = None
         replay = summary.get("replay_key")
         if (
             isinstance(replay, dict)
@@ -2236,7 +2238,9 @@ class CorrectionJobStore:
                 bound = self._bound_restoration(summary, raw, artifacts)
                 if bound is None:
                     return None
-                artifact, restoration_defects = bound
+                artifact, restoration = bound
+                restoration_defects = restoration.blocking_reasons
+                restoration_skip_reason = restoration.delivery_skip_reason
                 kind = DELIVERABLE_KIND_RAW if artifact is raw else DELIVERABLE_KIND_RESTORED
             else:
                 if raw_unreviewed and not _raw_candidate_structurally_verified(
@@ -2289,13 +2293,15 @@ class CorrectionJobStore:
             violated_requirement_ids=violated,
             unmet_list_available=unmet_available,
             composite_certified=certified,
-            report_readable=not restoration_defects
-            and (ranked or not (to_state is CorrectionJobState.COMPLETED and ranking_expected)),
+            report_readable=ranked
+            or not (to_state is CorrectionJobState.COMPLETED and ranking_expected),
             # Decisions 384, 397: provenance recorded with the candidate when it was stored,
             # so no terminal path (automatic, review accept, legacy mode) can turn a soft
             # guide into a pass.
             soft_guide_mask=REASON_USER_MASK_SOFT_GUIDE in record.reason_codes,
         )
+        if restoration_skip_reason is not None:
+            label = replace(label, restoration_skip_reason=restoration_skip_reason)
         return _DeliverablePlan(
             kind=kind,
             artifact_id=artifact.artifact_id,
@@ -2398,7 +2404,7 @@ class CorrectionJobStore:
         summary: dict[str, Any],
         raw: CorrectionArtifactRecord,
         artifacts: dict[str, CorrectionArtifactRecord],
-    ) -> tuple[CorrectionArtifactRecord, tuple[str, ...]] | None:
+    ) -> tuple[CorrectionArtifactRecord, KeepUnchangedEvidence] | None:
         from image_correction.keep_unchanged import KeepUnchangedEvidence
 
         try:
@@ -2409,6 +2415,11 @@ class CorrectionJobStore:
                 raw.kind is not CorrectionArtifactKind.RAW_CANDIDATE
                 or summary.get("job_id") != raw.job_id
                 or evidence.settings.model_dump(mode="json") != key.get("keep_unchanged")
+                or evidence.global_edit is not key.get("keep_unchanged_global_edit")
+                or (
+                    evidence.delivery_skip_reason is not None
+                    and REASON_TOKEN.fullmatch(evidence.delivery_skip_reason) is None
+                )
                 or evidence.raw_sha256 != raw.sha256
                 or evidence.raw_technical_report.candidate_sha256 != raw.sha256
                 or evidence.raw_technical_report.outcome.value == "failed"
@@ -2443,7 +2454,7 @@ class CorrectionJobStore:
             self.read_artifact(source.artifact_id)
             self.read_artifact(raw.artifact_id)
             if evidence.final_sha256 == raw.sha256:
-                return raw, evidence.blocking_reasons
+                return raw, evidence
             if evidence.skip_reason is not None:
                 return None
             final = next(
@@ -2453,7 +2464,7 @@ class CorrectionJobStore:
                 and item.sha256 == evidence.final_sha256
             )
             self.read_artifact(final.artifact_id)
-            return final, evidence.blocking_reasons
+            return final, evidence
         except (
             CorrectionJobStoreError,
             OSError,
@@ -2497,7 +2508,12 @@ class CorrectionJobStore:
                 artifacts = {item.artifact_id: item for item in self.artifacts_for_job(job_id)}
                 raw = artifacts.get(record.raw_candidate_artifact_id or "")
                 bound = None if raw is None else self._bound_restoration(summary, raw, artifacts)
-                if bound is None or bound[0].artifact_id != deliverable.artifact_id:
+                if (
+                    bound is None
+                    or bound[0].artifact_id != deliverable.artifact_id
+                    or bound[1].delivery_skip_reason != deliverable.label.restoration_skip_reason
+                    or (deliverable.label.is_pass and bound[1].blocking_reasons)
+                ):
                     raise CorrectionJobIntegrityError("restored deliverable evidence differs")
         return deliverable, data
 

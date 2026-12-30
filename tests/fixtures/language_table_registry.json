@@ -3,7 +3,7 @@
  "tables": [
   {"file": "src/image_correction/generation_prompt_composition.py", "name": "_PART_KEYS", "class": "protocol-bound", "entries": 1, "reason": "wire-vocabulary"},
   {"file": "src/image_correction/image_vector_cache.py", "name": "ImageVectorSettings.model_config", "class": "protocol-bound", "entries": 1, "reason": "Pydantic schema controls define object parsing and serialization behavior."},
-  {"file": "src/image_correction/keep_unchanged.py", "name": "KeepUnchangedSettings.model_config", "class": "protocol-bound", "entries": 1, "reason": "Pydantic schema controls define object parsing and serialization behavior."},
+  {"file": "src/image_correction/keep_unchanged.py", "name": "LegacyKeepUnchangedSettings.model_config", "class": "protocol-bound", "entries": 1, "reason": "Pydantic schema controls define object parsing and serialization behavior."},
   {"file": "src/image_correction/keep_unchanged.py", "name": "KeepUnchangedEvidence.model_config", "class": "protocol-bound", "entries": 1, "reason": "Pydantic schema controls define object parsing and serialization behavior."},
   {"file": "src/image_correction/knowledge_declared_names_settings.py", "name": "DeclaredNamesSettings.model_config", "class": "protocol-bound", "entries": 1, "reason": "Pydantic schema controls define object parsing and serialization behavior."},
   {"file": "src/image_correction/reference_representatives.py", "name": "ReferenceSelectionSettings.model_config", "class": "protocol-bound", "entries": 1, "reason": "Pydantic schema controls define object parsing and serialization behavior."},

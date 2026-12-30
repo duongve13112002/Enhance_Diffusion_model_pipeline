@@ -780,20 +780,19 @@ def _changed_pixel_flags(
     *,
     threshold: int,
 ) -> bytes:
+    import numpy as np
+
     bands = len(source.getbands())
     source_bytes = source.tobytes()
     candidate_bytes = candidate.tobytes()
     if len(source_bytes) != len(candidate_bytes) or len(source_bytes) % bands:
         raise ValueError("raw pixel buffers are incompatible")
-    return bytes(
-        1
-        if any(
-            abs(source_bytes[offset + band] - candidate_bytes[offset + band]) > threshold
-            for band in range(bands)
-        )
-        else 0
-        for offset in range(0, len(source_bytes), bands)
-    )
+    # Signed subtraction preserves the full difference between unsigned 8-bit channels.
+    left = np.frombuffer(source_bytes, dtype=np.uint8).reshape(-1, bands)
+    right = np.frombuffer(candidate_bytes, dtype=np.uint8).reshape(-1, bands)
+    delta = np.subtract(left, right, dtype=np.int16)
+    np.abs(delta, out=delta)
+    return (delta > threshold).any(axis=1).tobytes()
 
 
 def _mask_flags(png: bytes) -> bytes:
@@ -811,6 +810,7 @@ def outside_user_mask_changes(
     threshold: int,
 ) -> tuple[int, int]:
     """Return changed and total preserved pixels in the oriented RGBA grid."""
+    import numpy as np
 
     with (
         _decode_full_image(source, max_image_pixels=max_image_pixels) as original,
@@ -821,14 +821,12 @@ def outside_user_mask_changes(
             raise ValueError("outside-mask comparison geometry is incompatible")
         with original.convert("RGBA") as left, edited.convert("RGBA") as right:
             changed = _changed_pixel_flags(left, right, threshold=threshold)
-        outside = count = 0
-        for delta, editable in zip(changed, support.tobytes(), strict=True):
-            if not editable:
-                outside += 1
-                count += delta
+        preserved = np.frombuffer(support.tobytes(), dtype=np.uint8) == 0
+        outside = np.count_nonzero(preserved)
         if not outside:
             raise ValueError("outside-mask comparison has no preserved pixels")
-        return count, outside
+        count = np.count_nonzero(np.frombuffer(changed, dtype=np.bool_) & preserved)
+        return int(count), int(outside)
 
 
 def _worse_outcome(left: TechnicalOutcome, right: TechnicalOutcome) -> TechnicalOutcome:
