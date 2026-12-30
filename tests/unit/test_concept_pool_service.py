@@ -497,7 +497,8 @@ async def test_pool_stage_failures_are_logged_with_the_class_only(
     ("text", "code"),
     [
         ("​‍", "text_unusable"),
-        ("pho 斗笠", "text_unusable"),
+        ("ph\u043e 斗笠", "text_unusable"),
+        ("ph\u03bf 斗笠", "text_unusable"),
         ("x" * 401, "prompt_too_long"),
     ],
 )
@@ -509,6 +510,25 @@ async def test_an_unusable_text_is_a_closed_code_before_any_model_work(
         queries, events = list(env.embedder.query_calls), list(env.lender.events)
     assert (answer.status, answer.failure) == ("failed", code)
     assert queries == [] and events == []
+
+
+@pytest.mark.parametrize(
+    ("text", "normalized"),
+    [
+        ("pho 斗笠", "pho 斗笠"),
+        ("ベトナムの交領衣", "ベトナムの交領衣"),
+        ("越南DK1海上平台", "越南dk1海上平台"),
+        ("西贡地标塔 Landmark 81", "西贡地标塔 landmark 81"),
+        ("베트남 해상 시설 DK1", "베트남 해상 시설 dk1"),
+    ],
+)
+async def test_east_asian_queries_reach_pool_retrieval(
+    project_tmp: Path, text: str, normalized: str
+) -> None:
+    async with harness(project_tmp, restoration=False, model_pool_profile=None) as env:
+        answer = await env.pool(text)
+        assert answer.status == "ok"
+        assert env.embedder.query_calls == [(normalized,)]
 
 
 async def test_a_request_without_an_index_is_unusable_and_the_first_one_with_it_is_answered(

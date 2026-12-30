@@ -64,7 +64,7 @@ from image_correction.knowledge_curator_import import (
     rights_permissions,
 )
 from image_correction.knowledge_import import KnowledgeImportLimits
-from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
+from image_correction.knowledge_unicode import has_allowed_scripts, is_default_ignorable
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.references import MAX_CONCEPT_LABEL_CHARACTERS, ReferenceConcept
 from image_correction.rights_classes import rights_class_license_id
@@ -150,13 +150,10 @@ def _check_keyword(keyword: str) -> None:
             "keyword_compatibility_form",
             "the keyword holds full-width or other compatibility characters",
         )
-    families = {
-        family for character in keyword if (family := letter_script_family(character)) is not None
-    }
-    if len(families) > 1:
+    if not has_allowed_scripts(keyword):
         raise InforParseError(
             "keyword_mixed_script",
-            f"the keyword mixes letters of several scripts ({', '.join(sorted(families))})",
+            "the keyword has an incompatible script combination",
         )
 
 

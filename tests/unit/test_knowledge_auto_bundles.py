@@ -39,7 +39,6 @@ from image_correction.knowledge_auto_bundles import (
     NormalizedKeyword,
     build_auto_reference_bundle,
     derive_auto_projections,
-    letter_script_families,
     normalize_auto_bundle_request,
     normalize_ingress_text,
     rank_scored_records,
@@ -59,10 +58,11 @@ from image_correction.knowledge_contracts import (
 from image_correction.knowledge_index import KnowledgeCandidateEvidence
 from image_correction.knowledge_unicode import (
     DEFAULT_IGNORABLE_RANGES,
-    LETTER_SCRIPT_RUNS,
+    SCRIPT_RUNS,
     UNICODE_TABLE_VERSION,
+    _augmented_script_mask,
+    has_allowed_scripts,
     is_default_ignorable,
-    letter_script_family,
 )
 from image_correction.reference_retrieval import (
     HybridRetrievalError,
@@ -531,11 +531,12 @@ def test_single_script_homoglyph_is_a_residual_uni_02() -> None:
     # Residual: an all-Cyrillic look-alike is one script, so it is accepted as a
     # different string and simply cannot match Latin records. No transliteration.
     cyrillic = "\u0441\u043e\u0440"
-    assert letter_script_families(normalize_ingress_text(cyrillic, field="keyword")) == {"CYRILLIC"}
+    assert has_allowed_scripts(normalize_ingress_text(cyrillic, field="keyword"))
     assert normalize_ingress_text(cyrillic, field="keyword") != "cop"
 
 
-def test_mixed_script_keyword_is_refused_uni_02() -> None:
+@pytest.mark.parametrize("spoof", ["p\u043elice", "p\u03bflice", "\u03bf\u043e"])
+def test_mixed_script_keyword_is_refused_uni_02(spoof: str) -> None:
     request = AutoBundleRequest.model_validate(
         _request(
             keywords=[
@@ -543,7 +544,7 @@ def test_mixed_script_keyword_is_refused_uni_02() -> None:
                     "requirement_id": "req-1",
                     "requirement_kind": "entity",
                     "polarity": "positive",
-                    "query": "p\u043elice",
+                    "query": spoof,
                     "facets": [],
                 }
             ]
@@ -565,58 +566,74 @@ def test_plural_and_tone_placement_are_residuals_uni_03_uni_04() -> None:
     )
 
 
-def test_script_family_edges_are_pinned() -> None:
-    assert letter_script_families("cảnh sát giao thông") == {"LATIN"}
-    assert letter_script_families("警察 けいさつ ケイサツ 경찰") == {
-        "HANI",
-        "HIRAGANA",
-        "KATAKANA",
-        "HANGUL",
-    }
+def test_script_admission_after_normalization() -> None:
     # Fullwidth letters survive NFC (no NFKC folding) but still count as Latin.
     fullwidth = normalize_ingress_text("\uff30\uff2f\uff2c\uff29\uff23\uff25", field="keyword")
     assert fullwidth != "police"
-    assert letter_script_families(fullwidth) == {"LATIN"}
+    assert has_allowed_scripts(fullwidth)
     # The micro sign folds to Greek mu, so "5µm" becomes a mixed-script keyword.
-    assert letter_script_families(normalize_ingress_text("5µm", field="keyword")) == {
-        "GREEK",
-        "LATIN",
-    }
-    assert letter_script_families("ʰello") == {"LATIN"}
-    assert letter_script_families("2026 !") == frozenset()
-    # Attempt 1 grouped unnamed Tangut ideographs as "UNNAMED"; the Script property
-    # names them, so Tangut is its own family and a Tangut-plus-Latin keyword is refused.
-    assert letter_script_families("\U00017000") == {"TANGUT"}
-    assert letter_script_families("\U00017000a") == {"TANGUT", "LATIN"}
-    # Residual: Latin beside Japanese stays mixed (UTS #39 "Highly Restrictive" would
-    # allow it; that is a PM proposal, not this contract).
-    assert letter_script_families("tシャツ") == {"KATAKANA", "LATIN"}
+    assert not has_allowed_scripts(normalize_ingress_text("5µm", field="keyword"))
+    assert has_allowed_scripts("ʰello")
+    assert has_allowed_scripts("2026 !")
+    assert has_allowed_scripts("\U00017000")
+    assert not has_allowed_scripts("\U00017000a")
 
 
 @pytest.mark.parametrize(
-    ("keyword", "families"),
+    "keyword",
     [
-        # Common or Inherited letters whose Script_Extensions name one family.
-        ("コーヒー", {"KATAKANA"}),  # katakana with the prolonged sound mark
-        ("ビール", {"KATAKANA"}),
-        ("ひらがなー", {"HIRAGANA"}),  # hiragana with U+30FC
-        # Neutral Common letters: ordinal indicators and the script-small l.
-        ("1\u00aa edici\u00f3n", {"LATIN"}),
-        ("3\u00ba andar", {"LATIN"}),
-        ("5\u2113 bottle", {"LATIN"}),
-        ("\u2113", frozenset()),
+        "ベトナムの交領衣",
+        "越南DK1海上平台",
+        "西贡地标塔 Landmark 81",
+        "베트남 해상 시설 DK1",
+        "日本のコーヒー",
+        "ビール",
+        "ひらがなー",
+        "tシャツ 2",
+        "越南海上平台",
+        "越南海上平台 1",
+        "越南 DK",
+        "베트남 해상 시설",
+        "베트남 해상 시설 1",
+        "韓國 한글 DK",
+        "漢字 ㄅㄆ Latin 2",
+        "漢字 ㄅㄆ",
+        "cảnh sát giao thông",
+        "1\u00aa edici\u00f3n",
+        "3\u00ba andar",
+        "5\u2113 bottle",
+        "\u2113",
     ],
 )
-def test_common_letters_resolve_by_script_extensions_t2(
-    keyword: str, families: frozenset[str]
-) -> None:
+def test_allowed_scripts_in_bundle_keywords_and_facets(keyword: str) -> None:
     normalized = normalize_ingress_text(keyword, field="keyword")
-    assert letter_script_families(normalized) == families
     request = AutoBundleRequest.model_validate(
-        _request(keywords=[_keyword_payload("req-1", keyword, [])])
+        _request(
+            keywords=[_keyword_payload("req-1", keyword, [{"name": "rank", "value": keyword}])]
+        )
     )
     (accepted,) = normalize_auto_bundle_request(request, max_keywords=8, max_query_characters=64)
     assert accepted.query_text == normalized
+    assert accepted.facets == (("rank", normalized),)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "警察 けいさつ ケイサツ 경찰",
+        "Latin 漢 한 あ",
+        "Latin 漢 ㄅ 한",
+        "p\u043elice 漢",
+        "p\u03bflice 日本",
+        "한글ー",  # Prolonged sound mark has Hiragana and Katakana Script_Extensions.
+        "Latin\u0483",  # Cyrillic combining titlo.
+        "Latin\u0661",  # Arabic-Indic digit.
+        "a\u0378",
+    ],
+)
+def test_incompatible_script_sets_do_not_cover_one_another(text: str) -> None:
+    assert not has_allowed_scripts(text)
+    assert not has_allowed_scripts(text[::-1])
 
 
 def test_unicode_tables_match_the_unicode_properties() -> None:
@@ -634,61 +651,44 @@ def test_unicode_tables_match_the_unicode_properties() -> None:
     assert generator.TARGET.read_bytes().decode("utf-8") == rendered
 
 
-def test_unicode_tables_are_ordered_and_cover_every_runtime_letter() -> None:
-    for table in (DEFAULT_IGNORABLE_RANGES, LETTER_SCRIPT_RUNS):
+def test_unicode_tables_are_ordered_and_cover_assigned_public_code_points() -> None:
+    for table in (DEFAULT_IGNORABLE_RANGES, SCRIPT_RUNS):
         starts = [row[0] for row in table]
         assert starts == sorted(starts)
         for previous, current in itertools.pairwise(table):
             assert previous[0] <= previous[1] < current[0]
     assert is_default_ignorable("\u034f") and is_default_ignorable("\U000e0fff")
     assert not is_default_ignorable("a") and not is_default_ignorable("\u2800")
-    assert letter_script_family("7") is None
     if unicodedata.unidata_version != UNICODE_TABLE_VERSION:
         pytest.skip("the runtime Unicode version differs from the generated tables")
     unlisted = [
         hex(code)
         for code in range(0x110000)
-        if chr(code).isalpha() and (letter_script_family(chr(code)) or "").startswith("UNLISTED")
+        if unicodedata.category(chr(code)) not in ("Cn", "Co", "Cs")
+        and not _augmented_script_mask(chr(code))
     ]
     assert unlisted == []
 
 
 @given(
-    letters=st.text(st.characters(categories=("Lu", "Ll", "Lo", "Lm")), min_size=1, max_size=8),
-    neutrals=st.text(
-        st.characters(categories=("Nd", "Zs", "Po", "Pd", "Sm", "Sc")), min_size=0, max_size=8
-    ),
-    data=st.data(),
+    text=st.text(max_size=32),
+    neutral=st.sampled_from(" 07!?😀\u034f"),
+    position=st.integers(min_value=0, max_value=32),
 )
-def test_one_script_plus_neutral_characters_is_never_mixed_property(
-    letters: str, neutrals: str, data: st.DataObject
+def test_adding_a_neutral_code_point_preserves_script_admission(
+    text: str, neutral: str, position: int
 ) -> None:
-    # Keep only letters of the first letter's family (or neutral letters), then mix in
-    # characters that carry no script; the keyword must never be refused as mixed.
-    family = letter_script_family(letters[0])
-    same = "".join(c for c in letters if letter_script_family(c) in {family, None})
-    pieces = list(same)
-    for character in neutrals:
-        pieces.insert(data.draw(st.integers(min_value=0, max_value=len(pieces))), character)
-    keyword = "".join(pieces)
-    try:
-        normalized = normalize_ingress_text(keyword, field="keyword")
-    except AutoBundleError as error:
-        event(f"refused={error.code}")
-        return
-    request = AutoBundleRequest.model_validate(
-        _request(keywords=[_keyword_payload("req-1", keyword, [])])
+    assert has_allowed_scripts(text[:position] + neutral + text[position:]) == has_allowed_scripts(
+        text
     )
-    try:
-        normalize_auto_bundle_request(request, max_keywords=8, max_query_characters=512)
-    except AutoBundleError as error:
-        # Casefolding may move a letter into another script (the micro sign residual);
-        # only then may the normalized keyword be mixed.
-        assert error.code == "keyword_mixed_script"
-        assert letter_script_families(normalized) != letter_script_families(same)
-        event("casefold-moved-script")
-        return
-    event("accepted")
+
+
+@pytest.mark.parametrize(
+    "alphabet", ["aĐúô", "漢字あカ漢ー", "漢字ㄅㄆ", "漢字한글", "коп", "Σθξ", "पद्म"]
+)
+@given(data=st.data())
+def test_any_text_in_one_writing_system_is_admitted(alphabet: str, data: st.DataObject) -> None:
+    assert has_allowed_scripts(data.draw(st.text(alphabet=alphabet, min_size=1, max_size=32)))
 
 
 @given(st.text(max_size=40))

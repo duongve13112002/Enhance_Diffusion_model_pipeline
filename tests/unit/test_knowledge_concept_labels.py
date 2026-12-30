@@ -315,6 +315,7 @@ def test_bom_crlf_and_trailing_newline_are_accepted(rule: ConceptLabelRule) -> N
         (" ab", "text_blank_or_padded"),
         ("ab ", "text_blank_or_padded"),
         ("sơn\u0430", "text_mixed_script"),
+        ("p\u03bflice 日本", "text_mixed_script"),
         ("x" * 33, "text_too_long"),
     ],
 )
@@ -497,6 +498,16 @@ def test_the_version_id_is_deterministic_and_changes_with_any_label() -> None:
 def test_check_text_accepts_ordinary_vietnamese_and_english() -> None:
     for text in ("Hầu đồng", "áo dài", "Ha Long Bay", "Landmark81", "phở bò"):
         assert check_text(text, "x", max_chars=64) == text
+
+
+def test_label_table_preserves_east_asian_names_and_derives_the_existing_identity() -> None:
+    previous = "ベトナムの交領衣"
+    preferred = "西贡地标塔 Landmark 81"
+    alias = "베트남 해상 시설 DK1"
+    (entry,) = parse_label_table(_table([(ONE, previous, preferred, alias)]), _RULE)
+    expected = ConceptLabelEntry(ONE, previous, preferred, (alias,))
+    assert entry == expected
+    assert entry.version_id == expected.version_id
 
 
 def test_the_approval_model_is_closed(project_root: Path) -> None:

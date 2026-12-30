@@ -136,6 +136,18 @@ def test_reversed_combining_marks_normalize_to_the_same_keyword() -> None:
 
 
 @pytest.mark.parametrize(
+    "keyword",
+    ["ベトナムの交領衣", "越南DK1海上平台", "西贡地标塔 Landmark 81", "베트남 해상 시설 DK1"],
+)
+def test_east_asian_keywords_preserve_import_text_and_identity(keyword: str) -> None:
+    description = "Context p\u03bflice, with a mixed-script word."
+    parsed = _parse(f"{keyword}\n{description}".encode())
+    assert parsed.keyword == keyword
+    assert parsed.description == description
+    assert concept_id_for(parsed.keyword) == concept_id_for(keyword)
+
+
+@pytest.mark.parametrize(
     ("data", "code"),
     [
         (b"\nkeyword on line two\nmore", "keyword_missing"),  # PARSE-01
@@ -148,6 +160,7 @@ def test_reversed_combining_marks_normalize_to_the_same_keyword() -> None:
         ((chr(0xFF22) + "ánh\nx").encode(), "keyword_compatibility_form"),  # UNI-07 full width B
         (("Bánh " + chr(0xFB01) + "\nx").encode(), "keyword_compatibility_form"),  # fi ligature
         (("B" + chr(0x430) + "nh bột lọc\nx").encode(), "keyword_mixed_script"),  # UNI-06 Cyrillic
+        ("p\u03bflice 日本\nx".encode(), "keyword_mixed_script"),
         (("K" * 1_025 + "\nx").encode(), "keyword_too_long"),
     ],
 )

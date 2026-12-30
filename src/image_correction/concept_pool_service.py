@@ -76,9 +76,9 @@ from image_correction.diacritics_restoration import restoration_eligible
 from image_correction.embedding_families import EmbeddingRunIdentity
 from image_correction.knowledge_auto_bundles import (
     AutoBundleError,
-    letter_script_families,
     normalize_ingress_text,
 )
+from image_correction.knowledge_unicode import has_allowed_scripts
 
 # Protocol-bound: why a catalogue build attempt failed, and the closed pool failure code a request
 # gets for it in the failed state. The wire vocabulary has no code of its own for a build, so only
@@ -318,7 +318,7 @@ class ConceptPoolService:
         # The same refusals the bundle applies to a keyword, so a pooled text is a usable one.
         if len(query) > self._settings.max_prompt_characters:
             return failed("prompt_too_long")
-        if len(letter_script_families(query)) > 1:
+        if not has_allowed_scripts(query):
             return failed("text_unusable")
         if self._waiting >= self._settings.max_queue_requests and (
             self._running >= self._settings.max_concurrent_requests

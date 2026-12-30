@@ -3893,13 +3893,6 @@
    "reason": "unicode-property"
   },
   {
-   "file": "src/image_correction/knowledge_unicode.py",
-   "name": "LETTER_SCRIPT_RUNS",
-   "class": "safety-bound",
-   "entries": 241,
-   "reason": "Unicode category, script-name or credential-identity invariant, stated as categories."
-  },
-  {
    "file": "src/image_correction/language_fields.py",
    "name": "LanguageFieldsMode",
    "class": "protocol-bound",

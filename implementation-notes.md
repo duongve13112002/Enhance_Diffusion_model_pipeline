@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Knowledge text script admission (T22c, decision 1197, R-206, R-258, R-261)
+
+Use the UTS #39 Highly Restrictive script criterion with each entry point's existing text syntax. Separate augmented sets preserve the writing-system boundaries that a merged East Asian family would erase. [Rule and property provenance](docs/knowledge-platform.md#script-admission-for-knowledge-text)
+
 ## T55b.2 OpenAI generation count (R-256, R-261, R-267)
 
 The generation verifier measures and consumes the same V06 observation. Qualification uses a distinct synthetic original digest for each labelled trial so repeated claims can have separate exact candidate grants. The report pins the reviewed manifest and variant, and ordinary COUNT authority requires a settled initial attempt from them. Source hashes change for affected historical reports. [Qualification and setup](docs/note/GENCOUNT-1226.md#openai-generation-route-t55b2-r-256-r-261-r-267)
