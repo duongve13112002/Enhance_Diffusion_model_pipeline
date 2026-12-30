@@ -314,7 +314,11 @@ from image_correction.image_generation import (
     GenerationError,
     normalize_generation,
 )
-from image_correction.image_headers import read_encoded_image_header
+from image_correction.image_headers import (
+    ImagePixelBoundError,
+    read_encoded_image_header,
+    require_single_frame_image,
+)
 from image_correction.images_edit_endpoint import build_image_payload
 from image_correction.json_depth import (
     MAX_STORED_JSON_DEPTH,
@@ -383,8 +387,15 @@ from image_correction.resources import run_non_abandonable_thread, wait_non_aban
 from image_correction.result_gate import FinalResultStatus
 from image_correction.source_text_attribution import SourceTextScope
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
+from image_correction.technical_verifier import outside_user_mask_changes
 from image_correction.text_carriers import occurs_on_unit_boundary
 from image_correction.text_check import TEXT_CHECK_MODES, extract_prompt_excerpt
+from image_correction.user_mask import (
+    USER_MASK_MEDIA_TYPE,
+    UserMaskError,
+    ValidatedUserMask,
+    validate_user_mask,
+)
 from image_correction.user_supplied_references import UserReferenceError, UserSuppliedReference
 from image_correction.variant_selection import decisions_document
 from image_correction.wait_limits import bounded_offset, bounded_wait
@@ -436,6 +447,8 @@ _ORIGINAL_PROMPT_DISPATCH: Final = "original_prompt_dispatch"
 _PLANNER_STOP: Final = "planner_stop"
 # Protocol-bound non-pass reason for the adopted source of a reference-guided edit.
 INPUT_REFERENCE_EDIT_UNVERIFIED: Final = "input_reference_edit_unverified"
+INPUT_MASK_EDIT_UNVERIFIED: Final = "input_mask_edit_unverified"
+USER_MASK_OUTSIDE_CHANGE: Final = "user_mask_outside_change"
 CAP_VERIFICATION_TIMEOUT: Final = "verification_timeout"
 # Protocol-bound: the enhancement modes that admit a caller-supplied enhanced prompt.
 _CALLER_ENHANCED_MODES: Final = frozenset({"caller_supplied", "caller_or_vlm"})
@@ -672,6 +685,7 @@ OPTIONAL_REQUEST_FIELDS: Final = (
     "input_image",
     "user_references",
     "edit_scope",
+    "user_mask",
 )
 # The optional fields this build consumes (the production capability set). ``text_check`` and
 # ``expected_text`` have no consumer yet (batch E2, stage E2e) and are refused by name;
@@ -679,7 +693,7 @@ OPTIONAL_REQUEST_FIELDS: Final = (
 # ``_execute`` (batch E1). ``edit_scope`` is consumed only while the profile lets an edit reach the
 # editor without a plan (``PlanlessEditOptions.from_generation``).
 SUPPORTED_REQUEST_FIELDS: Final[frozenset[str]] = frozenset(
-    {"aspect_ratio", "size", "input_image", "user_references"}
+    {"aspect_ratio", "size", "input_image", "user_references", "user_mask"}
 )
 # Protocol-bound: the correction stage's refusal for an editor whose capability takes no
 # references, and the request-level code the job record names it by when the user sent some.
@@ -749,6 +763,22 @@ class GenerationSubmission:
     # Decision 1052: the user's own scope of an ``input_image`` edit (``whole_image``), used when
     # the edit is sent without a plan. Left out of the digest documents while None, as above.
     edit_scope: str | None = None
+    user_mask: RequestMask | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RequestMask:
+    """The identity of the separate, role-bound generation mask upload."""
+
+    sha256: str
+    media_type: str
+
+    def document(self) -> dict[str, str]:
+        return {"sha256": self.sha256, "media_type": self.media_type}
+
+
+def _user_mask_document(mask: RequestMask | None) -> dict[str, Any]:
+    return {} if mask is None else {"user_mask": mask.document()}
 
 
 def _edit_scope_document(scope: str | None) -> dict[str, Any]:
@@ -811,6 +841,7 @@ class ResolvedSubmission:
             "seed": self.seed,
             "input_image": None if self.input_image is None else self.input_image.document(),
             "user_references": _images_document(self.user_references),
+            **_user_mask_document(self.requested.user_mask),
             "requested": _requested_values(self.requested),
             "resolved": {
                 "n": self.n,
@@ -845,6 +876,7 @@ class ResolvedSubmission:
             "text_check": self.text_check,
             **self._expected_text_record(),
             **_edit_scope_document(self.requested.edit_scope),
+            **_user_mask_document(self.requested.user_mask),
             "input_image_sha256": None if self.input_image is None else self.input_image.sha256,
             "user_reference_count": None if references is None else len(references),
             "user_references_sha256": (
@@ -876,12 +908,17 @@ class ResolvedSubmission:
         head = () if self.input_image is None else (self.input_image,)
         return head + (self.user_references or ())
 
+    def request_parts(self) -> tuple[RequestImage | RequestMask, ...]:
+        images = self.request_images()
+        mask = self.requested.user_mask
+        return images if mask is None else (*images, mask)
+
 
 def bind_request_images(resolved: ResolvedSubmission, images: Sequence[bytes]) -> tuple[bytes, ...]:
-    """The request image bytes, one per declaration in ``request_images()`` order, each
+    """The request image and mask bytes, one per declaration in ``request_parts()`` order, each
     hashing to its declared SHA-256 (the digest binds the bytes, never a path or a name)."""
 
-    declared = resolved.request_images()
+    declared = resolved.request_parts()
     if not isinstance(images, Sequence) or len(images) != len(declared):
         raise GenerationPipelineError("request_image_parts_mismatch")
     for image, data in zip(declared, images, strict=True):
@@ -1322,6 +1359,7 @@ class CorrectionHandoff:
     # Decision 1052: the user's own scope of the edit, or None when the request named none (the
     # profile never fills it in).
     edit_scope: str | None = None
+    user_mask: tuple[RequestMask, bytes] | None = None
     # Decision 1066: ``PlanOutcome.planner_stop``; the ledger then holds no plan and no edit job.
     planner_stop: str | None = None
     # True only for a candidate that a generator of this job made. Safety-bound: absent, the
@@ -1698,6 +1736,7 @@ class _Facts:
     model_memory_waiver: bool = False
     # The adopted SOURCE is only the input to a reference-guided edit.
     requires_reference_edit: bool = False
+    requires_mask_edit: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1773,6 +1812,8 @@ def _verdict_gate(facts: _Facts) -> _Decision | None:
         return _Decision(GenerationJobState.FAILED, "verdict_cap_mismatch")
     if facts.requires_reference_edit:
         return _Decision(GenerationJobState.COMPLETED_UNVERIFIED, INPUT_REFERENCE_EDIT_UNVERIFIED)
+    if facts.requires_mask_edit:
+        return _Decision(GenerationJobState.COMPLETED_UNVERIFIED, INPUT_MASK_EDIT_UNVERIFIED)
     return None
 
 
@@ -2530,7 +2571,7 @@ class _Run:
     original_prompt_transport_attempts: int | None = None
     # The reason and decision-1050 labels of that dispatch, written again at the terminal record.
     original_prompt_dispatch: dict[str, str] | None = None
-    # The verified bytes of ``submission.request_images()``, in that order; never converted.
+    # Verified bytes in ``submission.request_parts()`` order, without conversion.
     request_images: tuple[bytes, ...] = ()
     planning_source: PlannerImage | None = field(default=None, repr=False)
     user_references: tuple[UserSuppliedReference, ...] = field(default=(), repr=False)
@@ -2679,6 +2720,7 @@ class GenerationPipelineService:
         ) = None,
         cloud_authorized: bool | None = None,
         planless_edit: PlanlessEditOptions | None = None,
+        user_mask_pixel_change_threshold: int | None = None,
     ) -> None:
         correction = settings.correction
         if correction is not None and correction.mode == "after_generation" and corrector is None:
@@ -2698,6 +2740,13 @@ class GenerationPipelineService:
             else cloud_authorized
         )
         self._capabilities = request_capabilities
+        self._user_mask_pixel_change_threshold = user_mask_pixel_change_threshold
+        if (
+            settings.request_images is None
+            or corrector is None
+            or user_mask_pixel_change_threshold is None
+        ):
+            self._capabilities -= {"user_mask"}
         if text_checker is not None and text_checker.can_attest:
             self._capabilities |= {"text_check", "expected_text"}
         self._planless_edit = PlanlessEditOptions() if planless_edit is None else planless_edit
@@ -3034,6 +3083,11 @@ class GenerationPipelineService:
             raise GenerationPipelineError("request_invalid")
         if submission.expected_text is not None and submission.text_check == "off":
             raise GenerationPipelineError("expected_text_requires_text_check")
+        if submission.user_mask is not None and "user_mask" in self._capabilities:
+            if submission.input_image is None:
+                raise GenerationPipelineError("user_mask_requires_input_image")
+            if submission.edit_scope is not None:
+                raise GenerationPipelineError("user_mask_conflicts_with_edit_scope")
         for name in self.unsupported_request_fields:
             if getattr(submission, name) is not None:
                 raise GenerationPipelineError(f"{name}_unsupported")
@@ -3075,6 +3129,17 @@ class GenerationPipelineService:
                 ):
                     raise GenerationPipelineError("text_expectation_limit")
         input_image, user_references = _request_images(submission, label_limit=limit)
+        mask = submission.user_mask
+        if mask is not None:
+            if (
+                not isinstance(mask, RequestMask)
+                or not _digest_text(mask.sha256)
+                or mask.media_type != USER_MASK_MEDIA_TYPE
+            ):
+                raise GenerationPipelineError("user_mask_invalid")
+            assert input_image is not None
+            if mask.sha256 in {input_image.sha256, *(ref.sha256 for ref in user_references or ())}:
+                raise GenerationPipelineError("user_mask_role_conflict")
         if submission.edit_scope is not None:
             if submission.edit_scope != EDIT_SCOPE_WHOLE_IMAGE:
                 raise GenerationPipelineError("edit_scope_invalid")
@@ -3154,8 +3219,7 @@ class GenerationPipelineService:
         self-hosted generator that takes references; they are never silently left out. Together
         with an ``input_image`` (E1c, decision 497) they go to the correction's editor instead,
         within ``correction.max_reference_images``; whether the configured editor takes
-        references is that editor's own capability, answered when the correction runs. A mask is
-        a field of its own and is not part of this request (decision 384)."""
+        references is that editor's own capability, answered when the correction runs."""
 
         pipeline = self._settings
         if input_image is not None:
@@ -3260,7 +3324,7 @@ class GenerationPipelineService:
         """Admit a job (``(job, created)``); a refusal creates no job and calls no stage.
 
         ``images`` are the bytes of the declared request images in
-        :meth:`ResolvedSubmission.request_images` order; the transport has checked their
+        :meth:`ResolvedSubmission.request_parts` order; the transport has checked their
         format and pixel bound, this binds each to its declared digest.
         """
 
@@ -3268,10 +3332,61 @@ class GenerationPipelineService:
             raise GenerationPipelineError("generation_pipeline_disabled", 503)
         self._require_open()
         resolved = self._resolve(submission)
-        request_images = bind_request_images(resolved, images)
+        request_parts = bind_request_images(resolved, images)
+        mask_info = None
+        if submission.user_mask is not None:
+            mask_info = await run_non_abandonable_thread(
+                self._validate_request_mask, resolved, request_parts
+            )
         return await asyncio.shield(
-            self._own_operation(self._submit(actor_id, idempotency_key, resolved, request_images))
+            self._own_operation(
+                self._submit(actor_id, idempotency_key, resolved, request_parts, mask_info)
+            )
         )
+
+    def _validate_request_mask(
+        self, resolved: ResolvedSubmission, parts: tuple[bytes, ...]
+    ) -> ValidatedUserMask:
+        limits = self._edit_receiving_limits()
+        envelope = self._edit_source_envelope
+        if envelope is not None:
+            if envelope.host_max_image_bytes is not None and any(
+                len(data) > envelope.host_max_image_bytes for data in parts
+            ):
+                raise GenerationPipelineError("request_image_too_large", 413)
+            if (
+                envelope.host_max_request_bytes is not None
+                and sum(len(data) for data in parts) > envelope.host_max_request_bytes
+            ):
+                raise GenerationPipelineError("generation_request_too_large", 413)
+        try:
+            source = read_encoded_image_header(
+                parts[0], max_image_pixels=limits.request_image_max_pixels
+            )
+            require_single_frame_image(parts[0])
+        except ImagePixelBoundError:
+            raise GenerationPipelineError("request_image_too_large", 413) from None
+        except ValueError:
+            raise GenerationPipelineError("edit_source_invalid", 422) from None
+        assert resolved.input_image is not None
+        assert self._settings.request_images is not None
+        if source.media_type != resolved.input_image.media_type:
+            raise GenerationPipelineError("request_image_media_type_mismatch")
+        long_side = self._settings.request_images.edit_source_long_side
+        if long_side is not None and long_side != max(source.width, source.height):
+            raise GenerationPipelineError("user_mask_source_resize", 422)
+        try:
+            mask = validate_user_mask(
+                parts[-1],
+                source_width=source.width,
+                source_height=source.height,
+                max_image_pixels=limits.request_image_max_pixels,
+            )
+        except UserMaskError as error:
+            raise GenerationPipelineError(error.code, 422) from None
+        if mask.editable_pixels == mask.width * mask.height:
+            raise GenerationPipelineError("user_mask_full_canvas", 422)
+        return mask
 
     async def _submit(
         self,
@@ -3279,6 +3394,7 @@ class GenerationPipelineService:
         idempotency_key: str,
         resolved: ResolvedSubmission,
         request_images: tuple[bytes, ...],
+        mask_info: ValidatedUserMask | None = None,
     ) -> tuple[GenerationJob, bool]:
         digest = resolved.sha256()
         admission = self._settings.admission
@@ -3335,6 +3451,16 @@ class GenerationPipelineService:
             run.record["request"] = resolved.record_document()
             run.record["escalation_job_id"] = job.job_id
             try:
+                if mask_info is not None:
+                    artifact = await self._put_artifact(
+                        run, "request_mask", 0, request_images[-1], media_type=USER_MASK_MEDIA_TYPE
+                    )
+                    run.record["user_mask"] = {
+                        "sha256": artifact.sha256,
+                        "width": mask_info.width,
+                        "height": mask_info.height,
+                        "editable_pixels": mask_info.editable_pixels,
+                    }
                 if self._resume:
                     await self._store_request(job.job_id, resolved, request_images)
                 await self._publish_runner(run)
@@ -7464,12 +7590,15 @@ class GenerationPipelineService:
             requires_reference_edit=(
                 run.submission.input_image is not None and bool(run.submission.user_references)
             ),
+            requires_mask_edit=run.submission.requested.user_mask is not None,
         )
         # The generation verdict alone first (it decides whether a correction runs), then the
         # same single writer once more with the correction claim: one terminal write follows.
         generation = _terminal_for_verdict(facts)
         correction, claim = await self._correct(pending, selection, generation, stored)
         decision = generation
+        if correction is not None and correction.get("reason") == USER_MASK_OUTSIDE_CHANGE:
+            decision = _Decision(GenerationJobState.COMPLETED_UNVERIFIED, USER_MASK_OUTSIDE_CHANGE)
         if claim is not None:
             # The bundle a claim must echo is the one the handoff froze (none while withheld);
             # an unset value matches no claim, so it fails closed.
@@ -7777,9 +7906,27 @@ class GenerationPipelineService:
                 CANDIDATE_REFERENCE_TEXT_LEAK,
                 CANDIDATE_LEAK_CHECK_UNAVAILABLE,
                 INPUT_REFERENCE_EDIT_UNVERIFIED,
+                INPUT_MASK_EDIT_UNVERIFIED,
+                USER_MASK_OUTSIDE_CHANGE,
             }
             else ()
         )
+        offered = _correction_image(correction)
+        if (
+            decision.reason == USER_MASK_OUTSIDE_CHANGE
+            and offered is not None
+            and stored is not None
+            and offered.label.reason_codes[:1] == (USER_MASK_OUTSIDE_CHANGE,)
+        ):
+            return _Delivery(
+                "correction",
+                stored.index,
+                offered.sha256,
+                offered.label,
+                stored.sha256,
+                offered.sha256,
+                offered.correction_job_id,
+            )
         return _choose_deliverable(
             decision,
             verdict=verdict,
@@ -7787,7 +7934,7 @@ class GenerationPipelineService:
             candidate_sha256=None if stored is None else stored.sha256,
             caps=tuple(sorted(run.caps)),
             claim=claim,
-            offered=_correction_image(correction),
+            offered=offered,
             extra_reasons=extra_reasons,
             unplanned_edit=self._delivers_unplanned_edit(run),
         )
@@ -7809,8 +7956,12 @@ class GenerationPipelineService:
             run.record, run.job_id, None if stored is None else stored.sha256
         )
         passed, unverifiable = verdict_measurement_flags(verdict)
-        source_only = generation.reason == INPUT_REFERENCE_EDIT_UNVERIFIED
-        if source_only:
+        source_only = generation.reason in {
+            INPUT_REFERENCE_EDIT_UNVERIFIED,
+            INPUT_MASK_EDIT_UNVERIFIED,
+        }
+        outside_change = decision.reason == USER_MASK_OUTSIDE_CHANGE
+        if source_only or outside_change:
             passed, unverifiable = False, True
         update: dict[str, Any] = {
             **run.record,
@@ -7822,19 +7973,25 @@ class GenerationPipelineService:
                 "selection_status": selection.selection_status,
                 "status": (
                     FinalResultStatus.COMPLETED_UNVERIFIED.value
-                    if source_only
+                    if source_only or outside_change
                     else verdict.status.value
                 ),
                 "passed": decision.passed,
                 "reason_codes": (
-                    [INPUT_REFERENCE_EDIT_UNVERIFIED] if source_only else list(verdict.reason_codes)
+                    [decision.reason]
+                    if outside_change
+                    else [generation.reason]
+                    if source_only
+                    else list(verdict.reason_codes)
                 ),
             },
             # PM-5: one aggregate measurement record per job (the selected candidate's flags;
             # the human label is added by the evaluation, never here).
             "measurement": {
                 "candidates": len(run.candidates),
-                "automatic_passes": 0 if source_only else len(pending.result.automatic_passes),
+                "automatic_passes": (
+                    0 if source_only or outside_change else len(pending.result.automatic_passes)
+                ),
                 "selected_passed": passed,
                 "selected_unverifiable": unverifiable,
             },
@@ -7909,7 +8066,11 @@ class GenerationPipelineService:
         return (
             options.from_generation
             and submission.input_image is not None
-            and (submission.requested.edit_scope is not None or options.implied_whole_image_scope)
+            and (
+                submission.requested.user_mask is not None
+                or submission.requested.edit_scope is not None
+                or options.implied_whole_image_scope
+            )
         )
 
     def _unusable_reply_dispatch(self, submission: ResolvedSubmission) -> bool:
@@ -7963,7 +8124,8 @@ class GenerationPipelineService:
         if decision.state is GenerationJobState.FAILED:
             reason = "generation_not_deliverable"
             return {"status": "skipped", "reason": reason, "policy": policy}, None
-        if config.correct_when == "not_passed" and decision.passed:
+        requested_mask = run.submission.requested.user_mask
+        if requested_mask is None and config.correct_when == "not_passed" and decision.passed:
             return {"status": "skipped", "reason": "candidate_passed", "policy": policy}, None
         # Decision 930: an attested wrong count of the selected candidate starts the count repair
         # (the same correction, with the verified counts and its own round cap); an unattested
@@ -7985,7 +8147,10 @@ class GenerationPipelineService:
         planless = self._planless_dispatch_possible(run)
         limits = (
             correction_limits(verdict.status, run.caps, verdict.reason_codes)
-            if config.correct_when == "not_passed" and not repair_facts and not planless
+            if requested_mask is None
+            and config.correct_when == "not_passed"
+            and not repair_facts
+            and not planless
             else None
         )
         # These protocol caps limit the verdict. The user's samples still need an editor call.
@@ -8020,6 +8185,7 @@ class GenerationPipelineService:
             and not repair_facts
             and not planless
             and not text_scope_unverified
+            and requested_mask is None
             and not (run.submission.input_image is not None and run.submission.user_references)
             and nothing_violated(verdict.status, verdict.violated_count)
         ):
@@ -8067,6 +8233,17 @@ class GenerationPipelineService:
             if job is None:
                 raise StageFailureError("job_missing")
             user_references = self._correction_user_references(run)
+            user_mask = None
+            if requested_mask is not None:
+                mask_bytes, mask_artifact = await self._db(
+                    self._store.read_artifact, run.job_id, "request_mask", 0
+                )
+                if (mask_artifact.sha256, mask_artifact.media_type) != (
+                    requested_mask.sha256,
+                    requested_mask.media_type,
+                ):
+                    raise StageFailureError("user_mask_integrity")
+                user_mask = (requested_mask, mask_bytes)
             generated_source = await self._generated_source(run, stored.sha256, job.actor_id)
             header = read_encoded_image_header(
                 stored.data,
@@ -8124,6 +8301,7 @@ class GenerationPipelineService:
             ),
             count_repair=repair_facts,
             edit_scope=run.submission.requested.edit_scope,
+            user_mask=user_mask,
             planner_stop=run.record.get(_PLANNER_STOP),
             source_generated=self._is_generated(run, stored),
             generated_source=generated_source,
@@ -8199,12 +8377,78 @@ class GenerationPipelineService:
             entry["finished_at"] = self._monotonic()
         part = self._correction_record(handoff, outcome)
         if (
+            handoff.user_mask is not None
+            and isinstance(outcome, CorrectionOutcome)
+            and outcome.correction_job_id != record["correction_job_id"]
+        ):
+            return {**record, "status": "refused", "reason": "correction_binding_mismatch"}, None
+        if (
             isinstance(outcome, CorrectionOutcome)
             and part["status"] != "binding_mismatch"
             and outcome.correction_job_id == record["correction_job_id"]
         ):
             pending.correction_media_inputs = outcome.media_inputs
+            if handoff.user_mask is not None:
+                part = await self._check_user_mask_result(
+                    corrector, handoff, outcome, part, run.deadline_monotonic - self._monotonic()
+                )
         return {**record, **part}, self._correction_claim(outcome, part)
+
+    async def _check_user_mask_result(
+        self,
+        corrector: GenerationCorrector,
+        handoff: CorrectionHandoff,
+        outcome: CorrectionOutcome,
+        part: dict[str, Any],
+        remaining_seconds: float,
+    ) -> dict[str, Any]:
+        corrected = part["status"] == "corrected"
+        digest = outcome.result_sha256 if corrected else outcome.delivered_sha256
+        if not corrected and (digest is None or digest == handoff.candidate_sha256):
+            return part
+        assert handoff.user_mask is not None
+        assert self._settings.request_images is not None
+        threshold = self._user_mask_pixel_change_threshold
+        assert threshold is not None
+        try:
+            if digest is None or digest == handoff.candidate_sha256:
+                raise ValueError("masked correction has no distinct result")
+            if corrected and outcome.delivered_sha256 not in (None, digest):
+                raise ValueError("masked correction offered a different result")
+            async with asyncio.timeout(remaining_seconds):
+                data, _ = await corrector.result_bytes(outcome.correction_job_id, digest)
+                if hashlib.sha256(data).hexdigest() != digest:
+                    raise ValueError("masked correction result digest mismatch")
+                count, outside = await run_non_abandonable_thread(
+                    outside_user_mask_changes,
+                    handoff.candidate_bytes,
+                    data,
+                    handoff.user_mask[1],
+                    max_image_pixels=self._edit_receiving_limits().candidate_max_pixels,
+                    threshold=threshold,
+                )
+        except Exception as error:
+            if is_release_refusal(error):
+                raise
+            part.pop("delivered", None)
+            return {**part, "status": "refused", "reason": "user_mask_result_unproven"}
+        part["user_mask_comparison"] = {
+            "source_sha256": handoff.candidate_sha256,
+            "candidate_sha256": digest,
+            "user_mask_sha256": handoff.user_mask[0].sha256,
+            "changed_pixels": count,
+            "outside_pixels": outside,
+            "changed_share": count / outside,
+            "pixel_change_threshold": threshold,
+        }
+        if count == 0:
+            return part
+        part.pop("delivered", None)
+        if self._settings.request_images.outside_user_mask_change == "deliver_unverified":
+            label = DeliverableLabel(LABEL_UNVERIFIED, (USER_MASK_OUTSIDE_CHANGE,))
+            part["delivered"] = {"sha256": digest, **label.record()}
+            return {**part, "status": "not_corrected", "reason": USER_MASK_OUTSIDE_CHANGE}
+        return {**part, "status": "refused", "reason": USER_MASK_OUTSIDE_CHANGE}
 
     def _frozen_withheld(
         self, bundle: GenerationReferenceBundle, service_bytes: bytes

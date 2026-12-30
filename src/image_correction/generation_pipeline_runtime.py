@@ -3794,6 +3794,16 @@ def generation_service_from_runtime(
         getattr(stages, "leak_readers", None)
     )
     cloud_authorized = bool(getattr(stages, "cloud_authorized", False))
+    correction = resolved.settings.correction
+    # Use the most sensitive configured threshold across the eligible correction routes.
+    mask_threshold = (
+        None
+        if correction is None
+        else min(
+            correction.technical_verification[route].pixel_change_threshold
+            for route in correction.candidate_policy.route_chain
+        )
+    )
     return GenerationPipelineService(
         settings=pipeline,
         store=store,
@@ -3807,6 +3817,7 @@ def generation_service_from_runtime(
         leak_readers=leak_readers,
         cloud_authorized=cloud_authorized,
         planless_edit=_planless_edit_options(resolved),
+        user_mask_pixel_change_threshold=mask_threshold,
     )
 
 

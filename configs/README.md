@@ -21,6 +21,8 @@ count_verification:
       max_image_bytes: 16777216
 ```
 
+All six complete generation profiles declare `generation_pipeline.request_images.outside_user_mask_change: deliver_unverified`. The request-image block requires this key. Set `refuse` to withhold an edited candidate with outside-mask changes. A profile without the block cannot accept user masks. [Mask transport and delivery](../docs/generation-pipeline.md#request-contract-generation-jobs2-r-260-f-13-decision-355-phase-a)
+
 All six complete generation profiles set `generation_pipeline.dispatch_original_on_planner_schema_rejection` to `true`. Existing deployments must add this required boolean. Set `false` to retain the planner rejection for plain requests. A missing key, string or number fails validation. See [admission, evidence and terminal states](../docs/generation-pipeline.md#original-text-after-planner-rejection-1040). The switch does not enable generation or grant cloud access.
 
 Two more required booleans extend that route to the standalone local planner (decision 1050): `generation_pipeline.dispatch_original_on_local_planner_schema_rejection` (a payload rejected by the schema, with a reply bound to the configured artifact) and `generation_pipeline.dispatch_original_on_planner_unavailable` (no reply, or an overrun that interrupted the planner's own call). Both are `false` in every committed profile, and a missing or non-boolean value fails validation. A dispatched job ends `completed_unverified` and never passes. See [local planner rejection and planner unavailable](../docs/generation-pipeline.md#local-planner-rejection-and-planner-unavailable-1050).

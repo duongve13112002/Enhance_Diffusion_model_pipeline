@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Generation mask delivery (T6, decision 1200)
+
+The generation gate checks exterior pixels independently of correction's verdict. Supplied-image resume stays refused. [Mask research and threshold selection](docs/note/T6-generation-mask.md)
+
 ## Knowledge text script admission (T22c, decision 1197, R-206, R-258, R-261)
 
 Use the UTS #39 Highly Restrictive script criterion with each entry point's existing text syntax. Separate augmented sets preserve the writing-system boundaries that a merged East Asian family would erase. [Rule and property provenance](docs/knowledge-platform.md#script-admission-for-knowledge-text)

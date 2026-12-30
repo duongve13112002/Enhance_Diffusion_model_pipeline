@@ -581,7 +581,7 @@ def is_generated_candidate(job_id: str, metadata: Mapping[str, object]) -> bool:
     )
 
 
-GenerationScope = Literal["global_edit", "implied"]
+GenerationScope = Literal["global_edit", "implied", "user_mask"]
 
 
 def generation_scope(job_id: str, metadata: Mapping[str, object]) -> GenerationScope | None:
@@ -592,6 +592,8 @@ def generation_scope(job_id: str, metadata: Mapping[str, object]) -> GenerationS
         return None
     if GENERATION_EDIT_SCOPE_KEY not in metadata:
         return SCOPE_IMPLIED
+    if metadata[GENERATION_EDIT_SCOPE_KEY] == SCOPE_USER_MASK:
+        return SCOPE_USER_MASK
     return (
         SCOPE_GLOBAL_EDIT if metadata[GENERATION_EDIT_SCOPE_KEY] == EDIT_SCOPE_WHOLE_IMAGE else None
     )
@@ -921,9 +923,14 @@ def admit_unplanned(facts: UnplannedFacts) -> DispatchDecision:
     if facts.text_expectation:
         return DispatchDecision(REFUSED_TEXT_EXPECTATION)
     mask = facts.user_mask_count > 0
-    if (mask and (leg or facts.request_global_grant)) or (
-        facts.generation_scope_requested and facts.generation_scope_implied
-    ):
+    if (
+        mask
+        and (
+            facts.request_global_grant
+            or facts.generation_scope_requested
+            or facts.generation_scope_implied
+        )
+    ) or (facts.generation_scope_requested and facts.generation_scope_implied):
         return DispatchDecision(REFUSED_SCOPE_AMBIGUOUS)
     granted = (
         facts.generation_scope_requested or facts.generation_scope_implied
@@ -1074,7 +1081,6 @@ class UnplannedEditDispatch(_RecordModel):
             raise ValueError("unplanned dispatch trigger is not allowlisted")
         if (
             self.generation_keys != _generation_keys(self.scope, self.trigger)
-            or self.scope == SCOPE_USER_MASK
             if generation
             else self.scope == SCOPE_IMPLIED or self.references
         ):
@@ -1321,7 +1327,7 @@ def unplanned_descriptor(
     come from the stored request; the keys that admit them are named in the descriptor.
     """
 
-    granted = global_grant if leg_scope is None else True
+    granted = global_grant if leg_scope is None else leg_scope != SCOPE_USER_MASK
     if (user_mask is not None) == granted:
         raise ValueError("an unplanned dispatch needs exactly one user scope")
     scope = leg_scope or (SCOPE_GLOBAL_EDIT if user_mask is None else SCOPE_USER_MASK)

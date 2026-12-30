@@ -719,7 +719,10 @@ async def linked_handoff(
     ``twin`` is a picture another generation of the same prompt already made."""
     settings = edit_settings(
         request_images=GenerationRequestImagesSettings(
-            edit_source_long_side=long_side, reference_as_canvas="off", canvas_roles=()
+            edit_source_long_side=long_side,
+            reference_as_canvas="off",
+            canvas_roles=(),
+            outside_user_mask_change="deliver_unverified",
         )
     )
     corrector = StubCorrector()

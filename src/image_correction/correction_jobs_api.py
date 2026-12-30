@@ -87,6 +87,7 @@ from image_correction.planning_dispatch import (
     GENERATION_EDIT_SCOPE_KEY,
     GENERATION_SOURCE_ORIGIN_KEY,
     IN_PROCESS_JOB_ID,
+    SCOPE_USER_MASK,
     generation_scope,
     is_generated_candidate,
 )
@@ -119,6 +120,7 @@ from image_correction.user_mask import (
     MASK_METADATA_MISMATCH,
     REFERENCE_PART_NOT_ACCEPTED,
     REFERENCE_SENT_AS_MASK,
+    USER_MASK_MEDIA_TYPE,
     USER_MASK_ROLE,
     UserMaskError,
     user_mask_part_issue,
@@ -484,6 +486,7 @@ class DurableCorrectionDispatcher:
         *,
         prior: PriorGenerationMaterial,
         user_references: tuple[UserSuppliedReference, ...] = (),
+        user_mask: bytes | None = None,
     ) -> CorrectionSubmission:
         """Submit a generate-then-correct job (GEN-CORRECT): the generation job's trusted
         ledger and frozen bundle replace the planner call and the retrieval.
@@ -510,15 +513,30 @@ class DurableCorrectionDispatcher:
             raise ValueError("in-process correction submission is not admissible")
         plan = prior.edit_reference_plan
         metadata = request.upstream_metadata or {}
+        scope = generation_scope(request.request_id, metadata)
         if metadata.get(EDIT_REFERENCE_PLAN_SHA256) != (None if plan is None else plan.sha256) or (
             plan is not None and plan.source_sha256 != request.source_sha256
         ):
             raise ValueError("in-process edit reference plan does not match")
-        if GENERATION_EDIT_SCOPE_KEY in metadata and (
-            request.edit_job is None or generation_scope(request.request_id, metadata) is None
-        ):
+        if GENERATION_EDIT_SCOPE_KEY in metadata and (request.edit_job is None or scope is None):
             # The user's scope belongs to a typed edit of the generation job this request names.
             raise ValueError("in-process edit scope is not admissible")
+        part = envelope.user_mask
+        if (scope == SCOPE_USER_MASK) != (part is not None and user_mask is not None):
+            raise UserMaskError(MASK_METADATA_MISMATCH)
+        if part is not None and user_mask is not None:
+            issue = user_mask_part_issue(
+                part.role,
+                part.media_type,
+                part.byte_count,
+                part.sha256,
+                part_media_type=USER_MASK_MEDIA_TYPE,
+                data=user_mask,
+            )
+            if issue is not None:
+                raise UserMaskError(issue)
+            if any(item.sha256 == part.sha256 for item in user_references):
+                raise UserMaskError(REFERENCE_SENT_AS_MASK)
         if GENERATION_SOURCE_ORIGIN_KEY in metadata and (
             request.edit_job is not None
             or not is_generated_candidate(request.request_id, metadata)
@@ -532,7 +550,7 @@ class DurableCorrectionDispatcher:
         if declared != tuple((item.sha256, item.subject) for item in user_references):
             # The digest-bound declaration and the bytes must be the same set, in the same order.
             raise ValueError("in-process correction submission is not admissible")
-        return await self._submit(envelope, source, actor_id, prior, None, user_references)
+        return await self._submit(envelope, source, actor_id, prior, user_mask, user_references)
 
     async def _submit(
         self,

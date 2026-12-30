@@ -56,6 +56,7 @@ from image_correction.correction_jobs import (
 )
 from image_correction.correction_jobs_api import (
     CorrectionJobSubmissionEnvelope,
+    CorrectionUserMaskPart,
     DurableCorrectionDispatcher,
 )
 from image_correction.correction_licence import delivered_licence
@@ -86,6 +87,7 @@ from image_correction.planning_dispatch import (
     GENERATION_SOURCE_ORIGIN_KEY,
     IN_PROCESS_JOB_SUFFIX,
     PLANNER_STOP_UNUSABLE_REPLY,
+    SCOPE_USER_MASK,
     SOURCE_ORIGIN_GENERATED,
     STAGE_PLANNER,
     TRIGGER_PLACEMENT_REFUSED,
@@ -113,6 +115,7 @@ from image_correction.requirement_reconciliation import (
     RECOMMENDATION_CONFLICT_REASON,
     VIOLATION_WITHOUT_EDIT_REASON,
 )
+from image_correction.user_mask import USER_MASK_MEDIA_TYPE, USER_MASK_ROLE
 from image_correction.user_supplied_references import (
     USER_REFERENCE_CLOUD_DIGESTS_KEY,
     UserReferenceError,
@@ -244,6 +247,7 @@ class InProcessGenerationCorrector:
                 handoff.actor_id,
                 prior=prior,
                 user_references=handoff.user_references,
+                **({} if handoff.user_mask is None else {"user_mask": handoff.user_mask[1]}),
             )
             job = await self._wait(job_id)
         except asyncio.CancelledError:
@@ -357,6 +361,23 @@ class InProcessGenerationCorrector:
             if handoff.edit_scope != EDIT_SCOPE_WHOLE_IMAGE or not handoff.edit_instruction:
                 raise GenerationCorrectionError("edit_scope_binding_mismatch")
             metadata[GENERATION_EDIT_SCOPE_KEY] = handoff.edit_scope
+        mask_part = None
+        if handoff.user_mask is not None:
+            declaration, mask = handoff.user_mask
+            if (
+                not handoff.edit_instruction
+                or handoff.edit_scope is not None
+                or declaration.media_type != USER_MASK_MEDIA_TYPE
+                or hashlib.sha256(mask).hexdigest() != declaration.sha256
+            ):
+                raise GenerationCorrectionError("user_mask_integrity")
+            metadata[GENERATION_EDIT_SCOPE_KEY] = SCOPE_USER_MASK
+            mask_part = CorrectionUserMaskPart(
+                role=USER_MASK_ROLE,
+                media_type=declaration.media_type,
+                sha256=declaration.sha256,
+                byte_count=len(mask),
+            )
         if planner_stop is not None:
             # Bound by the request digest: path B then needs ``after_unusable_planner_reply``.
             metadata[GENERATION_PLANNER_STOP_KEY] = planner_stop
@@ -448,6 +469,7 @@ class InProcessGenerationCorrector:
             request=request,
             source_media_type=cast(_MediaType, handoff.media_type),
             source_byte_count=len(handoff.candidate_bytes),
+            user_mask=mask_part,
         )
         prior = PriorGenerationMaterial(
             ledger=handoff.ledger,

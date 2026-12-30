@@ -79,6 +79,10 @@ def test_two_verdict_caps_move_only_the_current_profile_identity(group: str, nam
     restore_pre_coldstart_deadlines(payload)
     # poolfix added the caller's retry interval to every route-A block (committed value checked).
     restore_pre_poolfix_retry_leaves(payload)
+    # The pinned profiles predate decision 1200's explicit generation mask delivery policy.
+    images = payload["generation_pipeline"].get("request_images")
+    if images is not None:
+        assert images.pop("outside_user_mask_change") == "deliver_unverified"
     prior, current = PINS[group][name]
     assert _digest(payload) == current
     # ``current`` carries the cqual-fix rate and the decision-936 reader re-read counts, both
