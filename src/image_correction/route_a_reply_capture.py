@@ -44,6 +44,9 @@ class ReplyCapture:
     # otherwise. The digests and sizes only, never bytes.
     image_transfers: tuple[Mapping[str, Any], ...] = ()
     sent: bool = False
+    # OpenAI records this only when the initial attempt settled successfully.
+    initial_response_id_sha256: str | None = None
+    initial_wire_binding_sha256: str | None = None
 
 
 _CAPTURE: ContextVar[ReplyCapture | None] = ContextVar("route_a_reply_capture", default=None)

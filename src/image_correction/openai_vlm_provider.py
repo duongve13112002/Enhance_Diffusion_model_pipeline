@@ -1005,6 +1005,8 @@ class OpenAIVlmProvider:
         seen.text = seen.code = None
         seen.sent = False
         seen.image_transfers = ()
+        seen.initial_response_id_sha256 = None
+        seen.initial_wire_binding_sha256 = None
         admitted = self._original.get()
         identity = request.identity
         if (
@@ -1212,6 +1214,9 @@ class OpenAIVlmProvider:
                 PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=seen.sent
             )
         seen.text = content
+        if attempt == 0:
+            seen.initial_response_id_sha256 = _digest(data["id"].encode())
+            seen.initial_wire_binding_sha256 = binding
         if self.stage.role == "prompt_enhancement" and followup is None:
             self._enhancement_candidate.set((job_id, admitted, _digest(payload["prompt"].encode())))
         return ProviderReply(content, digest, True, ledger_call_id, request_sha256)

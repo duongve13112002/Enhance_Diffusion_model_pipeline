@@ -125,3 +125,33 @@ openai_vlm:
     max_calls_per_job: 32
     job_manifest_path: configs/overlays/openai-vlm-vision-jobs.example.json
     job_manifest_sha256: '4c13dd3fad424214dbb6758092aabca02de1d3557b71453ca40478086cb5eb50'
+#
+# Scoped generation COUNT, disabled. Enable in a separate overlay with standalone planning,
+# the approved generation_verifier budget, and a reviewed combined manifest. Use
+# docs/note/GENCOUNT-1226.md to register the exact qualification candidates. The generation
+# verifier's ordinary job grants use the actual pre-rewrite prompt digest.
+# requirement_planner:
+#   language_fields: {mode: required}
+# verification:
+#   attesting_providers: [local, openai]
+# vlm_role_backends:
+#   generation_verifier: luna_vision
+# openai_vlm:
+#   window:
+#     role_limits: {generation_verifier: 4}
+#     max_calls_per_job: 40
+# count_verification:
+#   enforcement: {generation: qualified_route}
+#   generation:
+#     route: openai
+#     use: qualify_only
+#     qualification:
+#       set_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+#       report_path: null
+#       report_sha256: null
+#       min_cases: 20
+#       max_false_attestations: 0
+#       min_attested_positive_rate: 0.8
+#       confidence: 0.95
+#       max_image_pixels: 1048576
+#       max_image_bytes: 24000

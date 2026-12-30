@@ -682,6 +682,33 @@ class GenerationVerificationEscalation(VerificationModel):
         return self
 
 
+class OpenAIGenerationCountEvidence(VerificationModel):
+    """The settled, first-attempt observation made by the owned generation verifier."""
+
+    request_id: RegistryId
+    candidate_sha256: Sha256Digest
+    original_prompt_sha256: Sha256Digest
+    prompt_sha256: Sha256Digest
+    candidate_receipt: Sha256Digest
+    variant_sha256: Sha256Digest
+    manifest_sha256: Sha256Digest
+    wire_binding_sha256: Sha256Digest
+    request_sha256: Sha256Digest
+    reply_sha256: Sha256Digest
+    response_id_sha256: Sha256Digest
+    reservation_sha256: Sha256Digest
+
+    def binds(self, provenance: GenerationVerificationProvenance) -> bool:
+        return (
+            provenance.verifier_provider_id == PROVIDER_OPENAI
+            and provenance.prompt_revision == GEN_SCOPED_REVISION
+            and self.request_id == provenance.request_id
+            and self.candidate_sha256 == provenance.candidate_sha256
+            and self.original_prompt_sha256 == provenance.original_prompt_sha256
+            and self.prompt_sha256 == provenance.prompt_sha256
+        )
+
+
 class GenerationVerificationProvenance(VerificationModel):
     """Trusted application metadata of one generation verification (no source digest).
 
@@ -727,6 +754,9 @@ class GenerationVerificationProvenance(VerificationModel):
     escalation: GenerationVerificationEscalation | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    openai_count: OpenAIGenerationCountEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_provider_binding(self) -> Self:
@@ -737,6 +767,8 @@ class GenerationVerificationProvenance(VerificationModel):
             raise ValueError("verifier runtime revision does not match the verifier provider")
         if self.escalation is not None and not claude:
             raise ValueError("only live Claude verification can carry an escalation label")
+        if self.openai_count is not None and not self.openai_count.binds(self):
+            raise ValueError("OpenAI COUNT provenance belongs to another observation")
         if (
             self.escalation is not None
             and self.escalation.local_evidence_request_id != self.request_id

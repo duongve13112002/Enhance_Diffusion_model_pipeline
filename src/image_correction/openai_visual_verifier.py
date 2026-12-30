@@ -17,6 +17,7 @@ from .editor_contracts import ImagePayload
 from .image_transfer import ImageTransferLog, ImageTransferRecord
 from .immutables import deep_thaw
 from .observation_audit import EVIDENCE_PATTERN
+from .observation_verify import GEN_SCOPED_REVISION
 from .openai_edit_reference_media import (
     OPENAI_EDIT_REFERENCE_BINDING,
     OPENAI_EDIT_REFERENCE_STORE_BUSY,
@@ -46,6 +47,7 @@ from .verifier_attestation import VERIFIER_NOT_LISTED_REASON, verifier_may_attes
 from .visual_verifier import (
     GenerationVerificationRequest,
     ObservationPrompt,
+    OpenAIGenerationCountEvidence,
     VisualImageAttachment,
     VisualVerificationRequest,
     VisualVerifier,
@@ -383,6 +385,7 @@ class OpenAIVisualTransport:
         self._edit_references = edit_references
         self.ledger_calls: int | None = None
         self.count_variant_sha256: str | None = None
+        self._generation_count_evidence: dict[str, OpenAIGenerationCountEvidence] = {}
 
     @property
     def evidence_store(self) -> VisualEvidenceStore:
@@ -482,6 +485,11 @@ class OpenAIVisualTransport:
     def require_reference_media(self, request: ObservationRequest) -> None:
         media = None if self._edit_references is None else self._edit_references.media
         _require_reference_media(request, self._role, media, self._job_id)
+
+    def take_generation_count_evidence(
+        self, request_id: str
+    ) -> OpenAIGenerationCountEvidence | None:
+        return self._generation_count_evidence.pop(request_id, None)
 
     async def __call__(self, call: VisualVerifierCall) -> str:
         from .openai_audit_enhancement import role_provider
@@ -706,6 +714,34 @@ class OpenAIVisualTransport:
         if self._role == COUNT_STAGE:
             assert provider is not None  # A reply came from this provider.
             self.count_variant_sha256 = provider.reviewed_variant_sha256
+        count = settings.count_verification
+        if (
+            isinstance(visual, GenerationVerificationRequest)
+            and count is not None
+            and count.generation is not None
+            and count.generation.route == PROVIDER_OPENAI
+            and call.prompt_revision == GEN_SCOPED_REVISION
+            and len(wire) == 1
+            and seen.initial_response_id_sha256 is not None
+            and seen.initial_wire_binding_sha256 is not None
+            and seen.image_transfers
+            and (self._is_active is None or self._is_active())
+        ):
+            assert provider is not None
+            self._generation_count_evidence[call.request_id] = OpenAIGenerationCountEvidence(
+                request_id=call.request_id,
+                candidate_sha256=visual.candidate.descriptor.sha256,
+                original_prompt_sha256=self._original,
+                prompt_sha256=call.prompt_sha256,
+                candidate_receipt=transfer_receipt(0, wire[0]),
+                variant_sha256=provider.reviewed_variant_sha256,
+                manifest_sha256=block.window.job_manifest_sha256,
+                wire_binding_sha256=seen.initial_wire_binding_sha256,
+                request_sha256=reply.request_sha256,
+                reply_sha256=reply.sha256,
+                response_id_sha256=seen.initial_response_id_sha256,
+                reservation_sha256=call_id_sha256,
+            )
         self.evidence_store.register(
             VisualRawEvidence(
                 call.request_id,

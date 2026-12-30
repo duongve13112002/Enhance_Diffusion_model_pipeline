@@ -622,6 +622,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "openai_requirement_provider.py",
     "openai_visual_verifier.py",
     "openai_count_route.py",
+    "openai_generation_count.py",
     "openai_image_settings.py",
     "openai_image_ledger.py",
     "openai_image_backend.py",

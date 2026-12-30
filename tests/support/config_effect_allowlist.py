@@ -375,6 +375,10 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "observations and provenance under a validated report digest, not deployment inputs",
     ),
     (
+        "openai_generation_count.OpenAIGenerationReport",
+        "scoped generation observations and OpenAI receipts bound by validated report settings",
+    ),
+    (
         "count_qualification.CountVerifierSet",
         "registered count-verifier case set (data); a scanned key binds its digest",
     ),

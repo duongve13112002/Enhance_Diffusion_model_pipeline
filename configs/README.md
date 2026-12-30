@@ -2,6 +2,8 @@
 
 Complete count profiles must specify `count_verification.generation`. Use `null` to leave generation counts unscoped; a generation COUNT row then never attests by the qualified route, also under `count_verification.use: attest`. The following example measures the named reader with required planner language fields and generation enforcement `qualified_route`. Substitute the registered set digest. For `use: attest` supply both the new report path under `runs/` and the digest returned by the [generation runner](../docs/note/GENCOUNT-1226.md).
 
+For the OpenAI generation verifier, select `count_verification.generation.route: openai` with the OpenAI backend bound to `generation_verifier`. Its separate report and reviewed manifest are described in [OpenAI generation qualification](../docs/note/GENCOUNT-1226.md#openai-generation-route-t55b2-r-256-r-261-r-267). The [vision overlay](overlays/openai-vlm-vision.example.yaml) illustrates the opt-in selection.
+
 ```yaml
 count_verification:
   generation:

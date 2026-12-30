@@ -8330,8 +8330,8 @@ class CountVerifierQualificationSettings(FrozenConfigModel):
 
 
 # R3-COUNT-ROUTES (decisions 313, 316, 317, R-256): the count verifier is a configured route.
-GenerationCountRouteKind = Literal["vlm", "claude", "sam", "gemini", "agreement", "none"]
-CountRouteKind = Literal[GenerationCountRouteKind, "openai"]
+GenerationCountRouteKind = Literal["vlm", "claude", "sam", "gemini", "agreement", "none", "openai"]
+CountRouteKind = GenerationCountRouteKind
 CountCounterKind = Literal["vlm", "claude", "sam", "gemini"]
 CandidateCountKind = Literal[CountCounterKind, "openai"]
 COUNT_COUNTER_KINDS: Final[tuple[CountCounterKind, ...]] = ("vlm", "claude", "sam", "gemini")

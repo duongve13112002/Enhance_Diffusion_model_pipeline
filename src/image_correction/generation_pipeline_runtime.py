@@ -3680,7 +3680,7 @@ def generation_count_gate(
     route = block.route if generation is None else generation.route
     return GenerationCountGate(
         enforcement=block.enforcement.generation,
-        route="none" if route == "openai" else route,
+        route="none" if generation is None and route == "openai" else route,
         qualification=qualification,
         # Decision 309: the committed primary Claude arm's verification never attests a count on
         # its own. Allowlist, not deny-list: a provider the table does not know, or the profile's
