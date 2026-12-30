@@ -48,11 +48,27 @@ from image_correction.generation_concept_selection import (
     KeywordSelectionRecord,
     PromptSources,
 )
-from image_correction.generation_retrieval import freeze_reference_request
+from image_correction.generation_retrieval import (
+    build_generation_keyword_set,
+    freeze_reference_request,
+    original_prompt_envelope,
+)
+from image_correction.language_fields import attach_language_record
+from image_correction.requirement_ledger import (
+    CoverageVerdict,
+    ExtractionMethod,
+    LedgerStatus,
+    analyse_planner_reply,
+    decode_planner_reply,
+    ledger_from_planner_payload,
+)
 from image_correction.route_a_context import ContextFailure, recompute_context, segments_of
+from tests.support.generation_polarity import FIELDS_QUOTE_LIMIT, planner_attempt, required_planner
+from tests.support.generation_prose import prose_ledger
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.route_a_doubles import PoolDouble, concept, keyword, same, stage_for
 from tests.unit.test_generation_concept_selection import run
+from tests.unit.test_generation_retrieval import planner_settings, retrieval_settings
 
 # What a version-1 or version-2 writer stored for each current provider id (decision 456).
 RETIRED_SPELLING = {PROVIDER_CLAUDE: "claude-api", PROVIDER_LOCAL: "vlm-role"}
@@ -309,7 +325,9 @@ async def test_same_query_has_two_requests_and_only_its_own_pick_travels(
 ) -> None:
     offsets = [raw.index(surface), raw.rindex(surface)]
     keywords = [
-        replace(keyword(i, query), source_span=(offset, offset + len(surface)))
+        replace(
+            keyword(i, query), source_span=(offset, offset + len(surface)), source_span_text=surface
+        )
         for i, offset in enumerate(offsets, start=1)
     ]
     sources = PromptSources({"original": raw}, {"original": sha(raw)})
@@ -354,6 +372,145 @@ async def test_same_query_has_two_requests_and_only_its_own_pick_travels(
 
 
 @pytest.mark.asyncio
+async def test_equal_composed_queries_mark_their_own_ledger_occurrences(project_tmp: Path) -> None:
+    raw = "Une boutique nommée rose blanche vend une rose blanche"
+    original = original_prompt_envelope("original-prompt", raw)
+    rows: list[dict[str, Any]] = []
+    for context in ("nommée ", "vend une "):
+        parent = len(rows)
+        rows.extend(
+            (
+                {
+                    "kind": "entity",
+                    "excerpt": "rose",
+                    "left_context": context,
+                    "right_context": " blanche",
+                    "change_kind": "object_add",
+                    "plain_noun_phrase": True,
+                },
+                {
+                    "kind": "attribute",
+                    "excerpt": "blanche",
+                    "left_context": context + "rose ",
+                    "right_context": "",
+                    "change_kind": "attribute",
+                    "depends_on": [parent],
+                    "negative_target": "none",
+                },
+            )
+        )
+    payload = decode_planner_reply(
+        {
+            "contract_version": "6",
+            "stage": "requirement_planning",
+            "coverage_complete": True,
+            "source_selectors": [],
+            "non_visual": [
+                {"segment": 0, "excerpt": text, "left_context": "", "right_context": ""}
+                for text in ("Une boutique nommée", "vend une")
+            ],
+            "requirements": [
+                dict(row, segment=0, atomic=True, polarity="affirmative", role="final")
+                for row in rows
+            ],
+        },
+        "v16",
+    )
+    analysis = analyse_planner_reply(original, payload, edit_instruction=False)
+    ledger = ledger_from_planner_payload(
+        original=original,
+        enhanced=None,
+        payload=payload,
+        extraction_method=ExtractionMethod.LOCAL,
+        provider_id="planner-double",
+        attempts=(planner_attempt(),),
+        order_verdicts=None,
+        edit_instruction=False,
+        analysis=analysis,
+    )
+    assert ledger.status is LedgerStatus.COMPLETE
+    assert ledger.coverage_verdict is CoverageVerdict.TRUSTED, ledger.diagnostics
+    ledger = attach_language_record(
+        ledger,
+        payload,
+        original,
+        max_quote_characters=FIELDS_QUOTE_LIMIT,
+        source_spans=analysis.source_spans,
+    )
+    keywords = build_generation_keyword_set(
+        ledger,
+        original=original,
+        planner_settings=required_planner(planner_settings()),
+        settings=retrieval_settings(),
+    ).requested
+    sources = PromptSources({"original": raw}, {"original": original.sha256})
+    stage, _, double, _ = stage_for(
+        project_tmp,
+        same(of=1),
+        same("C1", of=1),
+        selection={**USE_CONTEXT, "missing_context": "skip"},
+    )
+
+    selection, record = await run(stage, list(keywords), sources=sources)
+
+    assert record.calls_dispatched == 2
+    assert sent_text(double.calls[0]) != sent_text(double.calls[1])
+    offsets = (raw.index("rose"), raw.rindex("rose"))
+    for sent, start in zip(payloads(double.calls), offsets, strict=True):
+        assert sent["query"] == "rose blanche"
+        assert sent["judged_use"] == {
+            "before": raw[:start],
+            "text": "rose",
+            "after": raw[start + len("rose") :],
+            "source_start": start,
+        }
+    (pick,) = selection.route_a_picks()
+    assert pick.requirement_id == keywords[1].requirement_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw", "kind", "entity", "modifier", "stale"),
+    [
+        ("A lantern green", "attribute", "lantern", "green", False),
+        ("A shop Meridian", "identity", "shop", "Meridian", False),
+        ("A lantern green", "attribute", "lantern", "green", True),
+    ],
+    ids=("one-use-attribute", "one-use-identity", "stale-span"),
+)
+async def test_composed_query_marks_only_bound_source_text(
+    project_tmp: Path, raw: str, kind: str, entity: str, modifier: str, stale: bool
+) -> None:
+    original, ledger = prose_ledger(raw, [("entity", entity, None), (kind, modifier, [0])])
+    (item,) = build_generation_keyword_set(
+        ledger,
+        original=original,
+        planner_settings=required_planner(planner_settings()),
+        settings=retrieval_settings(),
+    ).requested
+    # Keep the old offsets and use a self-consistent source digest so the marker must check the cut.
+    source = f"A large {raw[2:]}" if stale else raw
+    sources = PromptSources({"original": source}, {"original": sha(source)})
+    stage, _, double, _ = stage_for(project_tmp, same(of=1), selection=USE_CONTEXT)
+
+    await run(stage, [item], sources=sources)
+
+    (sent,) = payloads(double.calls)
+    assert sent["query"] == f"{entity} {modifier}"
+    if stale:
+        assert sent["judged_use"] is None
+        assert sent["context"] == source
+    else:
+        start = raw.index(entity)
+        assert sent["judged_use"] == {
+            "before": raw[:start],
+            "text": entity,
+            "after": raw[start + len(entity) :],
+            "source_start": start,
+        }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["missing", "moved", "changed_source", "context_off", "skip"])
 async def test_unknown_occurrence_is_explicit_when_the_profile_allows_a_call(
     project_tmp: Path, case: str
@@ -375,7 +532,8 @@ async def test_unknown_occurrence_is_explicit_when_the_profile_allows_a_call(
     }
     stage, _, double, _ = stage_for(project_tmp, same(of=1), selection=selection)
 
-    _, record = await run(stage, [replace(keyword(1, "rose"), source_span=span)], sources=sources)
+    item = replace(keyword(1, "rose"), source_span=span, source_span_text="rose")
+    _, record = await run(stage, [item], sources=sources)
 
     if case == "skip":
         assert not double.calls and record.keywords[0].outcome == CONTEXT_UNAVAILABLE
@@ -395,7 +553,7 @@ async def test_restoration_does_not_move_the_original_span(project_tmp: Path) ->
     assert moved_offset != offset
     sources = PromptSources({"original": raw}, {"original": sha(raw)})
     keywords = [
-        replace(keyword(i, query), source_span=(start, start + len(query)))
+        replace(keyword(i, query), source_span=(start, start + len(query)), source_span_text=query)
         for i, start in enumerate((offset, moved_offset), start=1)
     ]
     pool = PoolDouble(default=[concept(1)], restored=restored)

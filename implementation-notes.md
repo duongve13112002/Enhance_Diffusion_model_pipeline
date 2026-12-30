@@ -11,6 +11,9 @@ The generation verifier measures and consumes the same V06 observation. Qualific
 ## OpenAI generation identity (T55c, R-256, R-261, R-267)
 
 Generation acceptance binds the stage roster to the candidate and the parent job's original prompt digest. OpenAI identity and second look require proof from the generation record before booking a provider call. The manifest grants identity separately from screening. [Profile and evidence](docs/note/R3-identity-judge-route.md#openai-t55c-decisions-1151-and-1174).
+## Route-A occurrence repair (R-206, R-258, R-261)
+
+`pc_r5` uses the entity excerpt as its occurrence anchor when the pool query includes modifiers. The new prompt pin distinguishes the clarified instructions from the previous wording. [Occurrence contract and evidence](docs/note/R3-route-a.md#judging-one-use-of-a-repeated-word)
 
 ## Laptop r18 observations (1162, 1183–1184, R-242, R-261, R-267)
 

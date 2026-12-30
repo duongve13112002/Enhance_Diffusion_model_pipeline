@@ -660,6 +660,7 @@ class ConceptSelectionStage:
             [(wire, item.name, item.description) for wire, item in wire_to_concept.items()],
             glossary_hints=glossary_hints,
             context_cut=sentence,
+            source_span_text=keyword.source_span_text,
             mark_occurrence=self._prompt.marks_occurrence,
         )
         row.context["user_text_sha256"] = hashlib.sha256(user_text.encode("utf-8")).hexdigest()

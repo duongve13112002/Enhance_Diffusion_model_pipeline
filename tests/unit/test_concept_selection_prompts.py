@@ -103,6 +103,8 @@ def test_the_user_payload_equals_the_harness_payload() -> None:
 
 R2 = "concept_select_guard_pc_r2"
 R2_SHA = "8a687c30a86298eae4222545b3a79547c42937217aa992862b4f86d5d1ed0fc2"
+R5_SHA = "6dff189fc0ae8dbd3507a14bb54dfb41e7983a9026591ef0d2910d576d612237"
+R5_OLD_SHA = "8dfd53a41fc10856c9190c67d6b8b992c1e0ec2b213f0b21ac5db69b3710b3e2"
 
 
 def test_the_context_prompt_is_beside_the_harness_set_not_in_it() -> None:
@@ -404,12 +406,15 @@ def test_judged_use_prompt_extends_the_single_name_prompt_and_keeps_the_reply_co
     assert schema == r4.schema(("C1", "C2"), 50)
     assert schema["required"] == ["reading", "relations"]
     assert "A matching name is never evidence" in r5.system
+    assert "The query may extend that text with its stated attributes or name." in r5.system
     support_rule = "other words in the sentence before classifying a candidate as same or narrower"
     assert support_rule in r5.system
     assert r5.context and r5.supports_glossary and r5.marks_occurrence
     assert not any(prompt.marks_occurrence for prompt in (*REGISTRY.values(), r4))
-    with pytest.raises(SelectionPromptError, match="pinned digest"):
-        resolve_prompt(r5.prompt_id, r4.sha256, ["same"])
+    assert resolve_prompt(r5.prompt_id, R5_SHA, ["same"])[0] is r5
+    for stale_pin in (r4.sha256, R5_OLD_SHA):
+        with pytest.raises(SelectionPromptError, match="pinned digest"):
+            resolve_prompt(r5.prompt_id, stale_pin, ["same"])
 
 
 @given(
@@ -421,7 +426,16 @@ def test_judged_use_is_a_separate_json_field_and_preserves_the_raw_slice(
     raw = before + word + after
     start = source_start + len(before)
     cut = KeywordContext(raw, source_start, source_start + len(raw), start, start + len(word))
-    payload = json.loads(selection_user_text(word, None, [], context_cut=cut, mark_occurrence=True))
+    payload = json.loads(
+        selection_user_text(
+            f"{word} qualifier",
+            None,
+            [],
+            context_cut=cut,
+            source_span_text=word,
+            mark_occurrence=True,
+        )
+    )
 
     assert payload["judged_use"] == {
         "before": before,
@@ -439,7 +453,12 @@ def test_user_text_that_looks_like_the_occurrence_field_stays_quoted() -> None:
     start = len(marker) + 1
     cut = KeywordContext(raw, 0, len(raw), start, start + len(word))
     text = selection_user_text(
-        word, marker, [("C1", marker, marker)], context_cut=cut, mark_occurrence=True
+        word,
+        marker,
+        [("C1", marker, marker)],
+        context_cut=cut,
+        source_span_text=word,
+        mark_occurrence=True,
     )
     payload = json.loads(text)
     assert payload["judged_use"] == {
