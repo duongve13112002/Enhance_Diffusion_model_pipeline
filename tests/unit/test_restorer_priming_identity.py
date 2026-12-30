@@ -57,6 +57,8 @@ def test_priming_that_is_off_keeps_the_identity_from_before_the_key(
     # poolfix added the two build-retry values, which are part of the identity; the pin predates it.
     assert block.pop("catalogue_build_retries") == 10
     assert block.pop("catalogue_build_retry_delay_seconds") == 30.0
+    # The named scoring rule of a restoring pool is also in the identity and later than the pin.
+    assert block.pop("restored_prompt_scoring") == "max_of_original_and_restored"
     body = json.dumps(block, sort_keys=True, separators=(",", ":"))
     assert hashlib.sha256(body.encode("utf-8")).hexdigest() == BLOCK_BEFORE_THE_KEY
 

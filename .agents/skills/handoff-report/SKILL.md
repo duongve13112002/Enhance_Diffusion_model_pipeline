@@ -5,9 +5,9 @@ description: Required final report format for every delegated task in this repos
 
 # Delegated task handoff report
 
-The authoritative rule is section 13 of `CLAUDE.md`. Finish every delegated task with this report, in English, and write the same content into the task file's `## Completion report` and `## Handoff` sections.
+The authoritative rule is section 13 of `CLAUDE.md`. Write the full report below, in English, into the task file's `## Completion report` and `## Handoff` sections. The final message is one page: the result, checks with their real outcome, a configuration-audit summary, `not_run`, the four labels of sections 6 to 9, the findings index of section 10 where it applies, and the task file's path.
 
-## Report sections
+## Report sections (task file)
 
 1. **Work completed:** what you changed, by file.
 2. **Result and evidence:** exact commands you ran and their real results (test counts, skips, coverage, static checks, live evidence paths and hashes). Label each result: unit, mock_contract, replay, CPU live, GPU live, cloud live, quality review, performance. Write `not_run` for anything you did not run.

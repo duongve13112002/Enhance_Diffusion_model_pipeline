@@ -755,6 +755,7 @@ class ConceptSelectionStage:
             ],
             glossary_hints=glossary_hints,
             context_cut=sentence,
+            source_span_text=keyword.source_span_text,
             mark_occurrence=self._prompt.marks_occurrence,
         )
         return _SelectionInput(keyword, row, pool, payload, context_text)

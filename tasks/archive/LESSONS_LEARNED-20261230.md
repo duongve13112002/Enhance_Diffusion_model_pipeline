@@ -1,5 +1,13 @@
 # Lessons through Dec 30 | R-151, R-261
 
+## Dec 27–30 integration and comparison
+
+- A hung xdist process can keep the test slot after the outer timeout. Measure the launch deadline from the process start, track the exact owner and release children on failure. Read timestamps from the host clock.
+- A merged provider schema passed focused tests but failed consumers. Check the merged manifest, all ratchets and evidence pins, then direct and indirect importers. Recheck provider acceptance on one approved call before claiming a working wire. Decisions 1146 and 1155, commits 71034755 and 4d30e7f4.
+- A cap is part of the ledger identity. Compare authorized window, spend and role partitions before changing a ceiling. Preserve prior debits in the aggregate. Decisions 1141 and 1150.
+- A runtime encoder can emit different compressed bytes for the same pixels. Pin the source artifact. Bind the actual transferred bytes at dispatch and grade historical parity only when the stored receipt matches. A brief must distinguish original bytes, wire bytes, logical content and decoded pixels. See the [r18 observation comparison](../../docs/note/R3-r18-observations.md).
+- In the first 1108 launcher, Python optimization stripped argument assertions and a new submission key still shared the old recovery store. Reject optimized execution before any work, test the actual CLI, and separate store and artifact locations while retaining the shared cost ledger. PM verified seven refusal cases and three dry launches after repair. No original jobs were launched by these checks.
+
 - **1041** The PM mistook green CI for project completion. Check [the queue](IMPLEMENTATION_PLAN.md), update owner and deadline, and continue independent work across blockers.
 - **1049** A new bound executor method and a new failure exit broke 68 tests late. After adding either, search the tests for doubles of that class (also tests skipped locally) and the audit tables.
 

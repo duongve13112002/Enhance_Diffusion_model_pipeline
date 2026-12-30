@@ -16,6 +16,9 @@ Complete readers page one WAL snapshot with independent row, byte and time budge
 ## Route A selection batches (R-206, R-258, R-267)
 
 The batch wire uses request-local IDs for every keyword and candidate. Invalid batches refuse atomically, and a configured single retry uses the pinned pc_r5 prompt through the same role. [Configuration, receipt and qualification](docs/note/R3-route-a.md#batching-route-a-selection)
+## Generation first replies and count scope (1149, 1155, 1187, R-256, R-261)
+
+Commit 71034755 updated the standalone v15 generation inventory to V04 and the affected merged template to `merged_vlm_v31`. The v16 generation inventory retains V03. The [first-reply comparison](docs/note/R3-r18-observations.md#first-replies-after-the-negative-target-fix) separates successful participant binding from cue completeness. Preserve the inline two-row count qualification boundary. The approved laptop experiment must measure the separate candidate-only check and retain the ordinary rich verdict.
 
 ## Knowledge text script admission (T22c, decision 1197, R-206, R-258, R-261)
 
@@ -32,6 +35,10 @@ The generation verifier measures and consumes the same V06 observation. Qualific
 ## OpenAI generation identity (T55c, R-256, R-261, R-267)
 
 Generation acceptance binds the stage roster to the candidate and the parent job's original prompt digest. OpenAI identity and second look require proof from the generation record before booking a provider call. The manifest grants identity separately from screening. [Profile and evidence](docs/note/R3-identity-judge-route.md#openai-t55c-decisions-1151-and-1174).
+
+## Route-A occurrence repair (R-206, R-258, R-261)
+
+`pc_r5` uses the entity excerpt as its occurrence anchor when the pool query includes modifiers. The new prompt pin distinguishes the clarified instructions from the previous wording. [Occurrence contract and evidence](docs/note/R3-route-a.md#judging-one-use-of-a-repeated-word)
 
 ## Laptop r18 observations (1162, 1183–1184, R-242, R-261, R-267)
 

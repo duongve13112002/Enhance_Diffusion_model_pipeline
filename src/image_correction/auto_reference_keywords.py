@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unicodedata
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from image_correction.audit_plan import AuditPlan, EditOperationKind, RequirementKind
@@ -59,6 +59,8 @@ class KeywordCandidate:
     refusal_code: str | None = None
     entity_span_query: str | None = None
     entity_span: tuple[int, int] | None = None
+    source_span: tuple[int, int] | None = None
+    source_span_text: str | None = field(default=None, repr=False)
 
     @property
     def ledger_id(self) -> str:
@@ -249,6 +251,8 @@ def extract_reference_keywords(
                 requested_count += 1
             else:
                 status = "keyword_limit_exceeded"
+        start, end = entity.source.start, entity.source.end
+        source_span = None if start is None or end is None else (start, end)
         candidates.append(
             KeywordCandidate(
                 keyword_id=keyword_id,
@@ -257,6 +261,8 @@ def extract_reference_keywords(
                 status=status,
                 stated_attributes=query.stated_attributes,
                 facets=query.facets,
+                source_span=source_span,
+                source_span_text=entity.source.excerpt if source_span is not None else None,
             )
         )
     return KeywordExtraction(

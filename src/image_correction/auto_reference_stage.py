@@ -833,6 +833,7 @@ class AutoReferenceStage:
                     status = "keyword_limit_exceeded"
                 else:
                     requested += 1
+                bound_text = raw[picked.start : picked.end]
                 candidates.append(
                     KeywordCandidate(
                         keyword_id=f"K{len(candidates) + 1}",
@@ -841,7 +842,9 @@ class AutoReferenceStage:
                         status=status,
                         stated_attributes=picked.stated_attributes,
                         ledger_requirement_id=parent_id,
-                        subject=raw[picked.start : picked.end],
+                        subject=bound_text,
+                        source_span=(picked.start, picked.end),
+                        source_span_text=bound_text,
                     )
                 )
         evidence = AutoMixedSpanRepair(
@@ -1955,24 +1958,22 @@ class AutoReferenceStage:
                     if record.max_calls_per_job is None
                     else min(left, record.max_calls_per_job)
                 )
-            spans = {item.id: (item.source.start, item.source.end) for item in ledger.requirements}
-            keywords = []
-            for item in requested:
-                start, end = spans[item.ledger_id]
-                keywords.append(
-                    GenerationKeyword(
-                        keyword_id=item.keyword_id,
-                        requirement_id=item.requirement_id,
-                        ledger_requirement_id=item.ledger_id,
-                        source="original",
-                        query=item.query,
-                        status="request",
-                        subject=item.subject,
-                        stated_attributes=item.stated_attributes,
-                        facets=item.facets,
-                        source_span=None if start is None or end is None else (start, end),
-                    )
+            keywords = [
+                GenerationKeyword(
+                    keyword_id=item.keyword_id,
+                    requirement_id=item.requirement_id,
+                    ledger_requirement_id=item.ledger_id,
+                    source="original",
+                    query=item.query,
+                    status="request",
+                    subject=item.subject,
+                    stated_attributes=item.stated_attributes,
+                    facets=item.facets,
+                    source_span=item.source_span,
+                    source_span_text=item.source_span_text,
                 )
+                for item in requested
+            ]
 
             async def select() -> None:
                 nonlocal picks

@@ -336,19 +336,8 @@ async def plan_caller_enhanced_keywords(
     return EnhancedKeywordPlan("caller_enhanced_unavailable", calls)
 
 
-def _source_span(ledger: RequirementLedger, requirement_id: str) -> tuple[int, int] | None:
-    """The requirement's planner offsets (``None`` when the ledger holds none for it)."""
-
-    for item in ledger.requirements:
-        if item.id == requirement_id:
-            start, end = item.source.start, item.source.end
-            return None if start is None or end is None else (start, end)
-    return None
-
-
 def _candidate_keyword(
     candidate: KeywordCandidate,
-    ledger: RequirementLedger,
     *,
     keyword_id: str,
     source: GenerationKeywordSource,
@@ -372,7 +361,8 @@ def _candidate_keyword(
         subject=candidate.subject,
         stated_attributes=candidate.stated_attributes,
         facets=candidate.facets,
-        source_span=_source_span(ledger, candidate.requirement_id),
+        source_span=candidate.source_span,
+        source_span_text=candidate.source_span_text,
         refusal_code=candidate.refusal_code,
         entity_span_query=candidate.entity_span_query,
         entity_span=candidate.entity_span,
@@ -443,7 +433,6 @@ def build_generation_keyword_set(
         keywords.append(
             _candidate_keyword(
                 candidate,
-                ledger,
                 keyword_id=f"G{len(keywords) + 1}",
                 source="original",
             )
@@ -477,7 +466,7 @@ def build_generation_keyword_set(
             if extra.failure is not None:
                 used_source = "caller_enhanced_untrusted"
             else:
-                _admit_caller_keywords(plan.ledger, extra, denied, keywords, excluded, k)
+                _admit_caller_keywords(extra, denied, keywords, excluded, k)
                 if any(item.source == "caller_enhanced" and item.can_judge for item in keywords):
                     ledger_sha = combined_ledger_sha256(ledger.sha256, plan.ledger.sha256)
     ids = [item.requirement_id for item in keywords]
@@ -498,7 +487,6 @@ def build_generation_keyword_set(
 
 
 def _admit_caller_keywords(
-    plan_ledger: RequirementLedger,
     extra: KeywordExtraction,
     denied: tuple[str, ...],
     keywords: list[GenerationKeyword],
@@ -543,7 +531,6 @@ def _admit_caller_keywords(
         taken.add(candidate.query)
         keyword = _candidate_keyword(
             candidate,
-            plan_ledger,
             keyword_id=f"G{len(keywords) + 1}",
             source="caller_enhanced",
         )

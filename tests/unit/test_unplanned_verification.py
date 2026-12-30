@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -670,6 +672,27 @@ async def test_linked_edit_refuses_parent_deadline_and_driver_failures(
         assert read(GEN_JOB) == original and len(rig.editor.calls) == 1
     finally:
         await rig.close()
+
+
+@pytest.mark.parametrize(
+    ("raised", "expected"),
+    [
+        (sqlite3.OperationalError, UnplannedVerificationError),
+        (sqlite3.IntegrityError, sqlite3.IntegrityError),
+    ],
+)
+def test_only_an_operational_driver_failure_of_the_correction_store_is_unavailable(
+    raised, expected
+):
+    def get_job(_job_id):
+        raise raised("synthetic driver failure")
+
+    # Labelled doubles: only the store read is reached.
+    runtime = SimpleNamespace(store=SimpleNamespace(get_job=get_job))
+    with pytest.raises(expected) as failure:
+        build_unplanned_verification_evidence(runtime, SimpleNamespace(job_id=JOB))
+    if expected is UnplannedVerificationError:
+        assert str(failure.value) == "unplanned_verification_evidence_unavailable"
 
 
 @pytest.mark.asyncio

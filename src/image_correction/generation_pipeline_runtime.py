@@ -501,6 +501,7 @@ def _split_keywords(
                 subject=subject if generation_subject_is_safe(subject) else None,
                 stated_attributes=query.stated_attributes,
                 source_span=(query.start, query.end),
+                source_span_text=raw,
             )
         )
     return keywords

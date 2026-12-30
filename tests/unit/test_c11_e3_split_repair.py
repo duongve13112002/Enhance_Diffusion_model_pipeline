@@ -39,6 +39,7 @@ from image_correction.auto_reference_keywords import KeywordExtraction
 from image_correction.auto_reference_negation_judge import NegationJudgeReply, NegationRun
 from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.config import LanguageFieldsSettings
+from image_correction.generation_concept_selection import ConceptSelectionStage
 from image_correction.generation_pipeline import StageContext
 from image_correction.generation_pipeline_runtime import (
     REWRITE_WITHDRAWN_MIXED_SPAN,
@@ -68,6 +69,8 @@ from image_correction.mixed_span_repair import (
 )
 from tests.support.reviewed_fork_profile import required_language_fields
 from tests.unit.test_correction_negation_judgement import VLM, NegationDouble, _tags
+from tests.unit.test_route_a_ordering import USE_CONTEXT
+from tests.unit.test_route_a_provider import Lease, VlmClientDouble, good, local_stage, owned
 
 C11 = "Cô gái mặc áo dài đỏ, không đội nón lá"
 IDENTITY = ("local", "qwen-test-double")  # test-only stand-in of an LMF-1 listed identity
@@ -226,6 +229,10 @@ def test_c11_replay_admits_ao_dai_and_negates_non_la() -> None:
     result, mixed = _run(splitter, reader)
     queries = {item.query for item in result.requested}
     assert "áo dài đỏ" in queries
+    decorated = next(item for item in result.requested if item.query == "áo dài đỏ")
+    start = C11.index("áo dài")
+    assert decorated.source_span == (start, start + len("áo dài"))
+    assert decorated.source_span_text == "áo dài"
     assert not any("nón lá" in query for query in queries)
     assert all(item.ledger_requirement_id == "req_c11" for item in result.requested)
     assert ADMISSION_MIXED_SPAN_UNREPAIRED not in _admission(result)
@@ -1246,6 +1253,8 @@ def _dispute_run(
     prompt: str,
     disputed_text: str,
     split_items: list[tuple[str, str, str, int]],
+    *,
+    selector: ConceptSelectionStage | None = None,
 ) -> tuple[Any, Any, Any, Any]:
     """The real ``AutoReferenceStage.run`` with one disputed ENTITY (labelled doubles as above)."""
 
@@ -1272,8 +1281,13 @@ def _dispute_run(
         required_language_fields(repair_max_calls=1, reader_max_calls=2)
     )
     splitter = _SyncSplitter(_reply(prompt, split_items))
+    catalogue = (
+        {"selection": selector._settings, "reserve_per_keyword": 0}
+        if selector is not None
+        else None
+    )
     harness.stage = AutoReferenceStage(
-        settings=_references(negation_judgement=VLM),
+        settings=_references(negation_judgement=VLM, catalogue=catalogue),
         planner_settings=PLANNER.model_copy(update={"language_fields": fields}),
         client_factory=lambda: knowledge_client(harness.service),
         judge=harness.judge,
@@ -1282,12 +1296,16 @@ def _dispute_run(
         max_source_bytes=1_000_000,
         clock=lambda: NOW,
         span_splitter=splitter,  # type: ignore[arg-type]
+        concept_selector_factory=None if selector is None else lambda: selector,
     )
     parent = next(item for item in ledger.requirements if item.text == disputed_text)
     monkeypatch.setattr(stage_module, "polarity_decisions", lambda *a: {parent.id: "ok"})
     monkeypatch.setattr(stage_module, "checked_item_ok", lambda decision: decision == "ok")
     monkeypatch.setattr(stage_module, "_ledger_identity", lambda value: IDENTITY)
-    request = _request(original_prompt=prompt, policy=CorrectionPolicy(max_extra_vlm_calls=3))
+    request = _request(
+        original_prompt=prompt,
+        policy=CorrectionPolicy(max_extra_vlm_calls=3 if selector is None else 6),
+    )
     result = stage_run(harness, ledger, original, _source(project_tmp), request=request)
     return result, parent, double, request
 
@@ -1311,6 +1329,39 @@ def test_edit_several_affirmed_sub_spans_each_become_a_keyword(
     assert parent.id not in ids and len(ids) == len(set(ids))
     assert {f"{parent.id}.split1", f"{parent.id}.split2"} <= set(ids)
     assert parent.id not in {item.requirement_id for item in evidence.excluded}
+
+
+def test_edit_catalogue_marks_each_split_child_span(
+    project_tmp: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prompt = "entity:hat, entity:cat orange dog"
+    items = [
+        ("cat", "entity", "affirmative", -1),
+        ("orange", "attribute", "affirmative", 0),
+        ("dog", "entity", "affirmative", -1),
+    ]
+    provider_double = VlmClientDouble(owned(good()))
+    selector, _ = local_stage(Lease(provider_double), stage_seconds=2000, **USE_CONTEXT)
+
+    result, parent, _, _ = _dispute_run(
+        project_tmp, monkeypatch, prompt, "cat orange dog", items, selector=selector
+    )
+
+    by_query = {
+        payload["query"]: payload["judged_use"]
+        for call in provider_double.calls
+        for payload in (json.loads(call["user_text"]),)
+    }
+    assert set(by_query) == {"hat", "cat orange", "dog"}
+    for query, entity in (("hat", "hat"), ("cat orange", "cat"), ("dog", "dog")):
+        start = prompt.index(entity)
+        use = by_query[query]
+        assert (use["text"], use["source_start"]) == (entity, start)
+    assert result.evidence.catalogue_selection is not None
+    assert set(result.evidence.catalogue_selection) >= {
+        f"{parent.id}.split1",
+        f"{parent.id}.split2",
+    }
 
 
 def _cloud_payload(

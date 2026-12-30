@@ -130,7 +130,7 @@ Optional V03 generation prompt-enhancer templates (`PROMPT_ENHANCER_GEN_FLUX2_V0
 
 `concept_select_guard_pc_r4` keeps context and glossary hints and removes the combined-label sentence for catalogues with one concept per name. Select it by ID and digest through the existing route-A profile fields. [Route A qualification](../docs/note/R3-route-a.md#single-name-catalogues)
 
-`concept_select_guard_pc_r5` keeps the single-name rule and asks for the reading of the marked use before candidate relations. A structured `judged_use` identifies the use inside its sentence. The field is null when the position cannot be bound to the original query. Select pc_r5 with the existing `generation_pipeline.retrieval.concept_selection` keys `prompt_id` and `prompt_sha256` and enable `context_mode: keyword_sentence`. [Occurrence binding and verification](../docs/note/R3-route-a.md#judging-one-use-of-a-repeated-word)
+`concept_select_guard_pc_r5` keeps the single-name rule and asks for the reading of the marked use before candidate relations. A structured `judged_use` identifies the bound entity inside its sentence. The pool query can also contain the entity's stated attributes or name. The field is null when the position cannot be verified against the bound excerpt. Select pc_r5 with the existing `generation_pipeline.retrieval.concept_selection` keys `prompt_id` and `prompt_sha256` and enable `context_mode: keyword_sentence`. [Occurrence binding and verification](../docs/note/R3-route-a.md#judging-one-use-of-a-repeated-word)
 
 `concept_select_guard_batch_v1` applies the pc_r5 rules separately to each keyword in one request. `relations_batch_v1` accepts one complete object keyed by the request's keyword IDs, with each candidate ID scoped to its keyword. [Batch configuration and evidence](../docs/note/R3-route-a.md#batching-route-a-selection)
 
@@ -141,7 +141,7 @@ generation_pipeline:
   retrieval:
     concept_selection:
       prompt_id: concept_select_guard_pc_r5
-      prompt_sha256: 8dfd53a41fc10856c9190c67d6b8b992c1e0ec2b213f0b21ac5db69b3710b3e2
+      prompt_sha256: 6dff189fc0ae8dbd3507a14bb54dfb41e7983a9026591ef0d2910d576d612237
       context_mode: keyword_sentence
 ```
 
