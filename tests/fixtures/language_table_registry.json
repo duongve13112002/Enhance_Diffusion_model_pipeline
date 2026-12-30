@@ -1395,7 +1395,7 @@
    "file": "src/image_correction/concept_pool_contracts.py",
    "name": "__all__",
    "class": "protocol-bound",
-   "entries": 6,
+   "entries": 7,
    "reason": "exports"
   },
   {
@@ -7081,6 +7081,8 @@
   {"file": "src/image_correction/object_fit.py", "name": "ObjectFitEvidence.model_config", "class": "protocol-bound", "entries": 1, "reason": "Full assignment and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4C-runtime-05.md:143."},
   {"file": "src/image_correction/observation_audit.py", "name": "NO_REMOVE_COUNT", "class": "protocol-bound", "entries": 1, "reason": "Full assignment and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4C-runtime-05.md:144."},
   {"file": "src/image_correction/observation_audit.py", "name": "_DEFAULT_PRESERVE", "class": "protocol-bound", "entries": 1, "reason": "Full assignment and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4C-runtime-05.md:145."},
+  {"file": "src/image_correction/observation_audit.py", "name": "_AUDIT_ADD_COUNT_FORMS", "class": "protocol-bound", "entries": 3, "reason": "Maps the typed ledger count basis to the count form of the placement audit wire; closed identifiers, never matched against user text."},
+  {"file": "tests/unit/test_openai_added_count_admission.py", "name": "NOUN", "class": "test-only", "entries": 1, "reason": "Test-owned object name of the count admission fixtures."},
   {"file": "src/image_correction/observation_audit.py", "name": "ATTESTED_ROUTES", "class": "protocol-bound", "entries": 2, "reason": "Closed set of the three verifier route labels (direct, primary_arm, escalated) carried in the attested-violation document and checked against its schema; protocol identifiers, not language words."},
   {"file": "src/image_correction/observation_audit.py", "name": "AttestedRoute", "class": "protocol-bound", "entries": 2, "reason": "Literal type of the same three route labels; the static twin of ATTESTED_ROUTES for the attested-violation wire document."},
   {"file": "src/image_correction/observation_audit.py", "name": "_ATTESTED_DOCUMENT_KEYS", "class": "protocol-bound", "entries": 2, "reason": "Exact key set of one item of the hash-bound attested-violation document; a wire-schema field list that rejects any extra or missing key."},
