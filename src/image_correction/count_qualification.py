@@ -2870,6 +2870,7 @@ def _verify_openai_report_transfers(
     if block is None or block.capability.vision is None or correction is None:
         raise CountQualificationError("OpenAI count report needs its edit profile")
     vision = block.capability.vision
+    max_bytes = min(correction.service.max_image_bytes, vision.max_image_bytes)
     try:
         grants, _, variant = block.resolve_grant(paths)
         cases = {case.case_id: case for case in report.count_set.cases}
@@ -2885,7 +2886,7 @@ def _verify_openai_report_transfers(
                 reader=reader,
                 allow_cloud=True,
                 max_pixels=correction.service.max_image_pixels,
-                max_bytes=min(correction.service.max_image_bytes, vision.max_image_bytes),
+                max_bytes=max_bytes,
                 max_pair_bytes=vision.max_total_bytes,
             )
             proof = row.openai_count

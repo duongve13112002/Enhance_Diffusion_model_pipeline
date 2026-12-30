@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +26,7 @@ from image_correction.generation_acceptance import (
 )
 from image_correction.generation_pipeline_runtime import generation_count_gate
 from image_correction.generation_verifier_route import OpenAIGenerationVerifierSource
+from image_correction.openai_vlm_ledger import OpenAILedger
 from image_correction.openai_vlm_provider import transfer_receipt
 from image_correction.openai_vlm_settings import OpenAIVlmSettings
 from image_correction.paths import ProjectPaths
@@ -157,6 +159,7 @@ def offline_sdk(
     count: int,
     *,
     seen: int = 2,
+    final_seen: int | str | None = None,
     failures: tuple[int, ...] = (),
     failures_after: int = 0,
 ) -> list[dict[str, Any]]:
@@ -167,6 +170,9 @@ def offline_sdk(
     call = gen._renderer(resolved.settings, resolved.project_paths).build_generation_call(probe)
     reply = observation_reply(call, counts={"r1": {"counted": seen}})
     replies: list[Any] = [_sample(chat, reply) for _ in range(count)]
+    if final_seen is not None:
+        last_reply = observation_reply(call, counts={"r1": {"counted": final_seen}})
+        replies[-1] = _sample(chat, last_reply)
     replies[failures_after:failures_after] = failures
     return mock_sdk(monkeypatch, replies, chat=chat)
 
@@ -207,7 +213,7 @@ async def verify(
     *,
     original: str = "two cups",
     owner: str | None = None,
-    active: bool = True,
+    is_active: Callable[[], bool] = lambda: True,
 ) -> Any:
     record = source.new_record()
     try:
@@ -217,7 +223,7 @@ async def verify(
             original_prompt_sha256=generation_prompt_sha256(original),
             record=record,
             candidate_sha256s={request.request_id: owner or request.candidate.descriptor.sha256},
-            is_active=lambda: active,
+            is_active=is_active,
         ) as verifier:
             return await verifier.verify_generation_live(request)
     finally:
@@ -292,14 +298,13 @@ async def test_qualified_generation_uses_existing_blind_call(
         {"observed": 3},
     ):
         assert not qualified.admits(answer.provenance, (replace(reading, **change),))
-    assert not qualified.admits(
-        answer.provenance.model_copy(
-            update={
-                "openai_count": proof.model_copy(update={"variant_sha256": "f" * 64}),
-            }
-        ),
-        (reading,),
-    )
+    for digest in ("variant_sha256", "manifest_sha256"):
+        assert not qualified.admits(
+            answer.provenance.model_copy(
+                update={"openai_count": proof.model_copy(update={digest: "f" * 64})},
+            ),
+            (reading,),
+        )
 
 
 @pytest.mark.asyncio
@@ -346,9 +351,53 @@ async def test_ordinary_generation_refuses_unowned_or_ungranted_call(
             request,
             original="another job" if problem == "grant" else "two cups",
             owner="f" * 64 if problem == "owner" else None,
-            active=problem != "revoked",
+            is_active=lambda: problem != "revoked",
         )
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_ordinary_count_revoked_after_debit_sends_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved, _, _ = fixture(tmp_path, False)
+    calls = offline_sdk(monkeypatch, resolved, False, 0)
+    _, _, request, source = await ordinary_request(resolved)
+    active = True
+    debits: list[str] = []
+    dispatch = OpenAILedger.dispatch
+
+    def revoke_after_debit(ledger: OpenAILedger, *args: Any, **kwargs: Any) -> str:
+        nonlocal active
+        debit = dispatch(ledger, *args, **kwargs)
+        debits.append(debit)
+        active = False
+        return debit
+
+    monkeypatch.setattr(OpenAILedger, "dispatch", revoke_after_debit)
+    with pytest.raises(VisualVerifierError):
+        await verify(source, request, is_active=lambda: active)
+    assert len(debits) == 1
+    assert not calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("seen", "expected"),
+    [(1, "not_completed"), (3, "not_completed"), ("unknown", "needs_review")],
+)
+async def test_passing_report_cannot_attest_wrong_or_unknown_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen: int | str, expected: str
+) -> None:
+    resolved, pictures, raw = fixture(tmp_path, False)
+    calls = offline_sdk(monkeypatch, resolved, False, 4, final_seen=seen)
+    report = await gen.run_generation(resolved, pictures, concurrency=1, confirm_live=True)
+    assert report.summary.passed
+    active = pin(resolved, raw, write_report(report, tmp_path / "runs/report.json"))
+    ledger, candidate, request, source = await ordinary_request(active)
+    answer = await verify(source, request)
+    assert verdict(active, ledger, candidate, answer).status.value == expected
+    assert len(calls) == 4
 
 
 @pytest.mark.asyncio

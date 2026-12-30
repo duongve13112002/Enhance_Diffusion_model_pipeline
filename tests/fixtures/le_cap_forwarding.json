@@ -212,7 +212,17 @@
       }
     },
     {
-      "key": "image_correction/count_qualification.py::run_qualification::-::max_bytes=max_bytes",
+      "key": "image_correction/count_qualification.py::_verify_openai_report_transfers::request::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "Report verification forwards the tighter of the configured correction and OpenAI vision per-image byte limits.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "CorrectionServiceSettings.max_image_bytes",
+        "declaration": "max_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/count_qualification.py::run_qualification::requests::max_bytes=max_bytes",
       "operand": "max_bytes",
       "reason": "The prepared qualification run forwards correction.service.max_image_bytes through each image parser.",
       "profile_value": {

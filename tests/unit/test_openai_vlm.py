@@ -1290,6 +1290,8 @@ def test_ordered_images(api: str) -> None:
     settings = copy.deepcopy(EXAMPLE["openai_vlm"])
     settings["wire_api"] = api
     settings["capability"]["vision"] = OTHER["capability.vision"]
+    settings["window"]["role_limits"]["edit_verifier"] = 1
+    settings["edit_verifier"] = {"reference_media": "source_candidate_only"}
     block = OpenAIVlmSettings.model_validate(settings)
     stream = BytesIO()
     Image.new("RGB", (10, 11), "blue").save(stream, format="PNG")
@@ -1921,7 +1923,6 @@ def test_text_role_in_a_mixed_grant_sends_no_image() -> None:
         (("reviewed_second_reader",), [("edit_verifier", ("1" * 64, "2" * 64))]),
         (("edit_verifier",), []),
         (("edit_verifier",), [("edit_verifier", ("1" * 64,))]),
-        (("edit_verifier",), [("edit_verifier", ("1" * 64, "2" * 64, "3" * 64))]),
         (("audit", "edit_verifier"), [("edit_verifier", ("1" * 64, "2" * 64))]),
         (("audit",), [("audit", ("1" * 64,)), ("audit", ("1" * 64,))]),
         (("edit_planner",), [("edit_planner", ())]),
@@ -2402,6 +2403,7 @@ def test_runtime_source_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, a
     raw["wire_api"] = api
     raw["capability"]["vision"] = OTHER["capability.vision"]
     raw["window"]["role_limits"][role] = 1
+    raw[role] = {"reference_media": "source_candidate_only"}
     block = OpenAIVlmSettings.model_validate(raw)
     scope = dict(
         child_data,

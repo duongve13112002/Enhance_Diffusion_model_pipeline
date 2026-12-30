@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
@@ -168,6 +168,7 @@ if TYPE_CHECKING:
     )
     from image_correction.count_source import ConceptBasis, SourceCounterIdentity
     from image_correction.language_fields import CountReading as FieldCountReading
+    from image_correction.openai_count_route import OpenAICountRouteReader
     from image_correction.placement_verification import (
         PlacementJudgement,
         PlacementVerificationPolicy,
@@ -2116,8 +2117,15 @@ class CandidateCoordinator:
             candidate = candidate_payload(retained)
         except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
             return CountRouteReadings((), COUNT_ROUTE_ROW_UNMEASURED)
-        read = partial(
-            reader.read,
+        read = reader.read
+        if reader.route_kind == "openai":
+            read = partial(
+                cast("OpenAICountRouteReader", reader).read,
+                expected_candidate_sha256=plan.decision_candidate_sha256,
+                is_active=is_active,
+                dispatch_is_active=dispatch_is_active,
+            )
+        return await read(
             job_id=job_id,
             service_id=route.service_id,
             rows=rows,
@@ -2129,13 +2137,6 @@ class CandidateCoordinator:
             deadline_monotonic=deadline_monotonic,
             original_prompt_sha256=original_prompt_sha256,
         )
-        if reader.route_kind == "openai":
-            return await read(
-                expected_candidate_sha256=plan.decision_candidate_sha256,
-                is_active=is_active,
-                dispatch_is_active=dispatch_is_active,
-            )
-        return await read()
 
     def _final_count_plan(
         self, route: CandidateRoute, job_id: str, result: CorrectionPipelineResult

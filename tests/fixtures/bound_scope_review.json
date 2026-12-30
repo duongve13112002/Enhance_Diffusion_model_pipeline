@@ -2,6 +2,18 @@
   "schema": "bound-scope-review-v1",
   "rows": [
     {
+      "key": "scripts-cap::tests/unit/test_openai_count_route.py::qualified_report::requests_by_trial::max_bytes=4096",
+      "class": "test-only",
+      "reason": "This test prepares the exact media transfer receipt for tiny synthetic qualification images.",
+      "call_sha256": "6dde0cf470a74cc23028b557eef98da96e51ddbab127a1d4aeb7a37c0b03251e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_openai_count_route.py::test_cli_confirms_qualifies_and_refuses_previously_reserved_batch::request::max_bytes=4096",
+      "class": "test-only",
+      "reason": "The CLI regression uses a fixed byte allowance for its generated fixture images.",
+      "call_sha256": "0bc6f9bf0beb63faf75fceb06088f4bc8b46adb983321b2baaca8d764820af05"
+    },
+    {
       "key": "scripts-cap::tests/unit/test_generation_planner_rejection_dispatch.py::test_transport_attempt_and_prompt_evidence_via_sdks.image_http::-::max_bytes=endpoint.max_candidate_bytes",
       "class": "test-only",
       "reason": "The inert HTTP double serializes a synthetic image using the candidate byte limit of the endpoint fixture.",
