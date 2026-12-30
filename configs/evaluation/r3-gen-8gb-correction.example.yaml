@@ -2029,6 +2029,7 @@ generation_pipeline:
       disk_budget_bytes: 4294967296
       min_free_bytes: 2147483648
       max_wait_seconds: null
+      input_read_retry_seconds: 30.0
       fairness: tenant_fifo
     generator_busy_retries: 2
     generator_busy_backoff_seconds: 5.0
@@ -2662,6 +2663,7 @@ correction:
       disk_budget_bytes: 4294967296
       min_free_bytes: 2147483648
       max_wait_seconds: null
+      input_read_retry_seconds: 30.0
       fairness: tenant_fifo
     sam_max_candidates: 32
     candidate_timeout_seconds: 1400.0

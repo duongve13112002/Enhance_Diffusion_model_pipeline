@@ -7,9 +7,10 @@ import hashlib
 import os
 import re
 import shutil
+import sqlite3
 import stat
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager, suppress
+from contextlib import AbstractContextManager, closing, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -31,8 +32,9 @@ if TYPE_CHECKING:
 class QueueError(RuntimeError):
     """A stable reason for an admission, ownership, or storage refusal."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, details: dict[str, str | int | None] | None = None) -> None:
         self.code = code
+        self.details = {} if details is None else details
         super().__init__(code)
 
 
@@ -131,6 +133,11 @@ _ONE_ROW = 1
 _DISK_FULL = frozenset((errno.ENOSPC, errno.EDQUOT))
 _SQLITE_FULL = 13  # SQLite primary result code, shared by the two store drivers.
 _SQLITE_PRIMARY_MASK = 0xFF
+# Protocol-bound: SQLite primary result codes are shared by both drivers.
+_SQLITE_LOCK_ERRORS = frozenset((sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
+_INPUT_UNREADABLE = "queue_input_unreadable"
+_INPUT_READ_EXPIRED = "queue_input_read_expired"
+_LAST_UTC_TIMESTAMP = datetime.max.replace(tzinfo=UTC)
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS job_queue_meta (
@@ -205,6 +212,20 @@ def _time(value: object) -> datetime | None:
     return None if value is None else datetime.fromisoformat(str(value))
 
 
+def _wait_until(now: datetime, seconds: float) -> str:
+    # At the timestamp representation boundary there is no later representable receipt.
+    utc = now.astimezone(UTC)
+    return _stamp(utc + min(timedelta(seconds=seconds), _LAST_UTC_TIMESTAMP - utc))
+
+
+def _fsync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def _receipt(row: _Entry) -> QueueReceipt:
     return QueueReceipt(
         row.job_id,
@@ -230,18 +251,31 @@ def _key_hash(key: str) -> str:
     return hashlib.sha256(_ident(key).encode()).hexdigest()
 
 
+def _retired_key(key_hash: str, seq: int) -> str:
+    # Protocol-bound: the separator cannot occur in a live hex digest.
+    return f"{key_hash}:{seq}"
+
+
 def require_legacy_submission_available(
-    connection: SqliteConnection, *, job_id: str, actor_id: str, idempotency_key: str
+    connection: SqliteConnection,
+    *,
+    job_id: str,
+    actor_id: str,
+    idempotency_key: str,
+    now: datetime,
+    key_lifetime: timedelta | None = None,
 ) -> None:
     """Keep the legacy creation path from bypassing ownership of a queued receipt."""
-    if (
-        connection.execute(
-            "SELECT 1 FROM job_queue_entries WHERE job_id=? OR (actor=? AND key_hash=?)",
-            (job_id, actor_id, _key_hash(idempotency_key)),
-        ).fetchone()
-        is not None
+    for existing_id, accepted in connection.execute(
+        "SELECT job_id,accepted FROM job_queue_entries WHERE job_id=? OR (actor=? AND key_hash=?)",
+        (job_id, actor_id, _key_hash(idempotency_key)),
     ):
-        raise QueueError("queue_use_receipt")
+        if (
+            existing_id == job_id
+            or key_lifetime is None
+            or now - datetime.fromisoformat(accepted) < key_lifetime
+        ):
+            raise QueueError("queue_use_receipt")
 
 
 def _measure(parts: tuple[bytes, ...]) -> int:
@@ -353,7 +387,9 @@ def _remove_turn(connection: SqliteConnection, actor: str, seq: int, *, claimed:
             (int(claimed), actor),
         )
     if claimed:
-        connection.execute("UPDATE job_queue_meta SET last_round=? WHERE id=1", (removed,))
+        connection.execute(
+            "UPDATE job_queue_meta SET last_round=MAX(last_round,?) WHERE id=1", (removed,)
+        )
     connection.execute("UPDATE job_queue_meta SET snapshot=snapshot+1 WHERE id=1")
 
 
@@ -372,6 +408,7 @@ class DurableJobQueue:
         clock: Callable[[], datetime],
         legacy_conflict: Callable[[SqliteConnection, str, str, str, datetime], bool],
         job_registered: Callable[[SqliteConnection, str], bool],
+        key_lifetime: timedelta | None = None,
     ) -> None:
         self._root = project_root
         self.database_path = database
@@ -383,9 +420,18 @@ class DurableJobQueue:
         self._clock = clock
         self._legacy_conflict = legacy_conflict
         self._job_registered = job_registered
+        self._key_lifetime = key_lifetime
         if settings.fairness.value != "tenant_fifo":
             raise ValueError("unsupported queue fairness")
-        self._safe_spool(must_exist=False).mkdir(exist_ok=True)
+        spool = self._safe_spool(must_exist=False)
+        try:
+            spool.mkdir()
+        except FileExistsError:
+            if not self._safe_spool().is_dir():
+                raise
+        else:
+            if os.name == "posix":
+                _fsync_directory(spool.parent)
         self._safe_spool()
 
     @property
@@ -415,11 +461,7 @@ class DurableJobQueue:
             stream.flush()
             os.fsync(stream.fileno())
         if os.name == "posix":
-            descriptor = os.open(self._safe_spool(), os.O_RDONLY)
-            try:
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
+            _fsync_directory(self._safe_spool())
         return digest.hexdigest()
 
     def _read_parts(self, row: _Entry) -> tuple[bytes, ...]:
@@ -450,16 +492,16 @@ class DurableJobQueue:
 
     def _expiry(self, now: datetime, paid_until: datetime | None) -> tuple[str | None, str | None]:
         limit = self._settings.max_wait_seconds
-        wait_until = None if limit is None else now + timedelta(seconds=limit)
-        if paid_until is not None:
-            _stamp(paid_until)
-            if paid_until <= now:
+        wait_until = None if limit is None else _wait_until(now, limit)
+        paid_expiry = None if paid_until is None else _stamp(paid_until)
+        if paid_expiry is not None:
+            if paid_expiry <= _stamp(now):
                 raise QueueError("queue_paid_permission_expired")
-            if wait_until is None or paid_until <= wait_until:
-                return _stamp(paid_until), "queue_paid_permission_expired"
+            if wait_until is None or paid_expiry <= wait_until:
+                return paid_expiry, "queue_paid_permission_expired"
         if wait_until is None:
             return None, None
-        return _stamp(wait_until), "queue_wait_expired"
+        return wait_until, "queue_wait_expired"
 
     def accept(
         self,
@@ -479,8 +521,10 @@ class DurableJobQueue:
             raise ValueError("invalid queue request digest")
         size = _measure(parts)
         spool_id: str | None = None
+        free: int | None = None
         try:
             with self._write() as connection:
+                now = self._clock()
                 prior = connection.execute(
                     f"SELECT {_ENTRY} FROM job_queue_entries WHERE actor=? AND key_hash=?",
                     (actor_id, key_hash),
@@ -488,29 +532,41 @@ class DurableJobQueue:
                 if prior is not None:
                     existing = _Entry(*prior)
                     if (
-                        request_sha256 != existing.request_hash
-                        or _payload_hash(parts) != existing.spool_hash
+                        self._key_lifetime is None
+                        or now - datetime.fromisoformat(existing.accepted) < self._key_lifetime
                     ):
-                        raise QueueError("queue_idempotency_conflict")
-                    return _receipt(existing), False
+                        if (
+                            request_sha256 != existing.request_hash
+                            or _payload_hash(parts) != existing.spool_hash
+                        ):
+                            raise QueueError("queue_idempotency_conflict")
+                        return _receipt(existing), False
+                    connection.execute(
+                        "UPDATE job_queue_entries SET key_hash=? WHERE seq=?",
+                        (_retired_key(key_hash, existing.seq), existing.seq),
+                    )
                 if self._entry(connection, job_id) is not None:
                     raise QueueError("queue_job_id_conflict")
-                now = self._clock()
                 if self._legacy_conflict(connection, job_id, actor_id, idempotency_key, now):
                     raise QueueError("queue_legacy_job_exists")
                 self._expiry(now, paid_until)
                 (used,) = connection.execute(
                     "SELECT spool_bytes FROM job_queue_meta WHERE id=1"
                 ).fetchone()
-                if size > self._settings.disk_budget_bytes - used:
-                    raise QueueError("queue_storage_budget")
+                budget = self._settings.disk_budget_bytes
+                if size > budget - used:
+                    raise QueueError(
+                        "queue_storage_budget",
+                        details={"setting": "disk_budget_bytes", "limit": budget, "usage": used},
+                    )
                 free = shutil.disk_usage(self._safe_spool()).free
                 if size > free - self._settings.min_free_bytes:
-                    raise QueueError("queue_disk_reserve")
+                    raise self._disk_reserve_error(free)
                 spool_id = uuid4().hex
                 digest_hex = self._store_parts(spool_id, parts)
-                if shutil.disk_usage(self._safe_spool()).free < self._settings.min_free_bytes:
-                    raise QueueError("queue_disk_reserve")
+                free = shutil.disk_usage(self._safe_spool()).free
+                if free < self._settings.min_free_bytes:
+                    raise self._disk_reserve_error(free)
                 now = self._clock()
                 expires, reason = self._expiry(now, paid_until)
                 (seq,) = connection.execute(
@@ -547,8 +603,18 @@ class DurableJobQueue:
             if (isinstance(error, OSError) and error.errno in _DISK_FULL) or (
                 type(sqlite_code) is int and sqlite_code & _SQLITE_PRIMARY_MASK == _SQLITE_FULL
             ):
-                raise QueueError("queue_disk_reserve") from error
+                raise self._disk_reserve_error(free) from error
             raise
+
+    def _disk_reserve_error(self, free: int | None) -> QueueError:
+        return QueueError(
+            "queue_disk_reserve",
+            details={
+                "setting": "min_free_bytes",
+                "limit": self._settings.min_free_bytes,
+                "usage": free,
+            },
+        )
 
     def bytes_used(self) -> int:
         """Committed bytes, including retired files pending safe unlink."""
@@ -588,7 +654,7 @@ class DurableJobQueue:
         return _receipt(self._require_entry(connection, row.job_id))
 
     def _expire(self, connection: SqliteConnection, row: _Entry, now: str) -> QueueReceipt:
-        if row.expiry_reason == "queue_paid_permission_expired":
+        if row.expiry_reason in ("queue_paid_permission_expired", _INPUT_READ_EXPIRED):
             state = self._states.failed
         elif row.expiry_reason == "queue_wait_expired":
             state = self._states.timed_out
@@ -626,45 +692,52 @@ class DurableJobQueue:
         return receipt
 
     def claim_next(self, *, execution_seconds: float) -> QueueClaim | QueueReceipt | None:
-        """Start one eligible job's clock. Return a terminal receipt for a refused head."""
+        """Start one eligible job, settle a refused head, or return None if no head can run."""
         if type(execution_seconds) not in (int, float) or not 0 < execution_seconds < float("inf"):
             raise ValueError("queue execution budget must be finite and positive")
         duration = timedelta(seconds=execution_seconds)
         if duration <= timedelta(0):
             raise ValueError("queue execution budget is below clock resolution")
-        with self._write() as connection:
-            tenant = connection.execute(
-                "SELECT actor FROM job_queue_tenants ORDER BY head,ticket LIMIT 1"
-            ).fetchone()
-            if tenant is None:
-                return None
-            raw = connection.execute(
-                f"SELECT {_ENTRY} FROM job_queue_entries WHERE actor=? AND {_WAITING} "
-                "ORDER BY seq LIMIT 1",
-                (tenant[0],),
-            ).fetchone()
-            if raw is None:
-                raise QueueError("queue_rank_invalid")
-            row = _Entry(*raw)
-            now = _stamp(self._clock())
-            result: QueueClaim | QueueReceipt
-            if row.expires is not None and row.expires <= now:
-                result = self._expire(connection, row, now)
-            else:
+        result: QueueClaim | QueueReceipt | None
+        with (
+            self._write() as connection,
+            closing(
+                connection.execute("SELECT actor FROM job_queue_tenants ORDER BY head,ticket")
+            ) as tenants,
+        ):
+            for (actor,) in tenants:
+                raw = connection.execute(
+                    f"SELECT {_ENTRY} FROM job_queue_entries WHERE actor=? AND {_WAITING} "
+                    "ORDER BY seq LIMIT 1",
+                    (actor,),
+                ).fetchone()
+                if raw is None:
+                    raise QueueError("queue_rank_invalid")
+                row = _Entry(*raw)
+                now = _stamp(self._clock())
+                if row.expires is not None and row.expires <= now:
+                    result = self._expire(connection, row, now)
+                    break
                 result = self._start(connection, row, duration)
+                if result is not None:
+                    break
+            else:
+                return None
         if isinstance(result, QueueReceipt):
             self._try_reap(result.job_id)
         return result
 
     def _start(
         self, connection: SqliteConnection, row: _Entry, duration: timedelta
-    ) -> QueueClaim | QueueReceipt:
+    ) -> QueueClaim | QueueReceipt | None:
         try:
             parts = self._read_parts(row)
         except (FileNotFoundError, ValueError):
             return self._settle_waiting(
                 connection, row, self._states.failed, "queue_input_invalid", _stamp(self._clock())
             )
+        except OSError:
+            return self._defer_unreadable(connection, row)
         now = self._clock()
         stamp = _stamp(now)
         if row.expires is not None and row.expires <= stamp:
@@ -673,10 +746,28 @@ class DurableJobQueue:
         token = uuid4().hex
         _remove_turn(connection, row.actor, row.seq, claimed=True)
         connection.execute(
-            "UPDATE job_queue_entries SET state=?, started=?, deadline=?, token=? WHERE seq=?",
+            "UPDATE job_queue_entries SET state=?, started=?, deadline=?, token=?, reason=NULL "
+            "WHERE seq=?",
             (self._states.started.value, stamp, deadline, token, row.seq),
         )
         return QueueClaim(_receipt(self._require_entry(connection, row.job_id)), token, parts)
+
+    def _defer_unreadable(self, connection: SqliteConnection, row: _Entry) -> QueueReceipt | None:
+        now = self._clock()
+        stamp = _stamp(now)
+        if row.expires is not None and row.expires <= stamp:
+            return self._expire(connection, row, stamp)
+        if row.reason != _INPUT_UNREADABLE:
+            expires, expiry_reason = row.expires, row.expiry_reason
+            read_expiry = _wait_until(now, self._settings.input_read_retry_seconds)
+            if expires is None or read_expiry < expires:
+                expires, expiry_reason = read_expiry, _INPUT_READ_EXPIRED
+            connection.execute(
+                "UPDATE job_queue_entries SET reason=?,expires=?,expiry_reason=? WHERE seq=?",
+                (_INPUT_UNREADABLE, expires, expiry_reason, row.seq),
+            )
+            connection.execute("UPDATE job_queue_meta SET snapshot=snapshot+1 WHERE id=1")
+        return None
 
     def _owned_claim(self, connection: SqliteConnection, job_id: str, token: str) -> _Entry:
         row = self._require_entry(connection, _ident(job_id))
@@ -686,8 +777,8 @@ class DurableJobQueue:
             raise QueueError("queue_clock_invalid")
         return row
 
-    def restore_claim(self, job_id: str, *, token: str) -> QueueClaim | QueueReceipt:
-        """Rotate an interrupted intake claim. Caller establishes that the prior owner stopped."""
+    def restore_claim(self, job_id: str, *, token: str) -> QueueClaim | QueueReceipt | None:
+        """Rotate a stopped owner's claim, or defer an unreadable input until its deadline."""
         with self._write() as connection:
             row = self._owned_claim(connection, job_id, token)
             if row.retired:
@@ -701,6 +792,16 @@ class DurableJobQueue:
                 except (FileNotFoundError, ValueError):
                     result = self._finish(
                         connection, row, self._states.failed, "queue_input_invalid"
+                    )
+                except OSError:
+                    if row.deadline > _stamp(self._clock()):
+                        connection.execute(
+                            "UPDATE job_queue_entries SET reason=? WHERE seq=?",
+                            (_INPUT_UNREADABLE, row.seq),
+                        )
+                        return None
+                    result = self._finish(
+                        connection, row, self._states.timed_out, "deadline_exceeded"
                     )
                 else:
                     if row.deadline > _stamp(self._clock()):
@@ -716,8 +817,10 @@ class DurableJobQueue:
         connection: SqliteConnection, row: _Entry, parts: tuple[bytes, ...]
     ) -> QueueClaim:
         successor = uuid4().hex
-        connection.execute("UPDATE job_queue_entries SET token=? WHERE seq=?", (successor, row.seq))
-        return QueueClaim(_receipt(row), successor, parts)
+        connection.execute(
+            "UPDATE job_queue_entries SET token=?,reason=NULL WHERE seq=?", (successor, row.seq)
+        )
+        return QueueClaim(_receipt(row._replace(reason=None)), successor, parts)
 
     def pending_claim(self, *, after: int = 0) -> tuple[int, str, str] | None:
         """Page open claims at startup. An entry alone proves no owner stopped."""
@@ -734,6 +837,7 @@ class DurableJobQueue:
         self, claim: QueueClaim, *, actor_id: str, idempotency_key: str, request_sha256: str
     ) -> Iterator[SqliteConnection]:
         """Fence a same-database job registration. Release only after inputs are durable there."""
+        key_hash = _key_hash(idempotency_key)
         with self._write() as connection:
             row = self._owned_claim(connection, claim.receipt.job_id, claim.token)
             if row.retired:
@@ -744,8 +848,8 @@ class DurableJobQueue:
                 or row.request_hash != request_sha256
                 or _payload_hash(claim.parts) != row.spool_hash
                 or connection.execute(
-                    "SELECT 1 FROM job_queue_entries WHERE seq=? AND key_hash=?",
-                    (row.seq, _key_hash(idempotency_key)),
+                    "SELECT 1 FROM job_queue_entries WHERE seq=? AND key_hash IN (?,?)",
+                    (row.seq, key_hash, _retired_key(key_hash, row.seq)),
                 ).fetchone()
                 is None
             ):
@@ -798,10 +902,17 @@ class DurableJobQueue:
             self._unlink(spool_id)
             return True
 
-    def _try_reap(self, job_id: str) -> None:
-        # A live result is already committed. A sharing violation leaves bytes charged for recovery.
-        with suppress(OSError, ValueError):
-            self._reap(job_id)
+    def _try_reap(self, job_id: str) -> bool:
+        # The result is already committed. Keep the bytes charged when cleanup has to retry.
+        try:
+            return self._reap(job_id)
+        except (OSError, ValueError):
+            return False
+        except Exception as error:
+            code = getattr(error, "sqlite_errorcode", None)
+            if type(code) is int and code & _SQLITE_PRIMARY_MASK in _SQLITE_LOCK_ERRORS:
+                return False
+            raise
 
     def _reap(self, job_id: str) -> bool:
         with self._write() as connection:
@@ -845,7 +956,7 @@ class DurableJobQueue:
                     break
                 after, job_id, spool_id, is_retired, size = row
                 if is_retired:
-                    retired += self._reap(job_id)
+                    retired += self._try_reap(job_id)
                 elif not self._file_has_size(spool_id, size):
                     missing += self._settle_bad_file(job_id)
         return QueueRecovery(orphans, missing, retired)
@@ -855,6 +966,9 @@ class DurableJobQueue:
             info = self._path(spool_id, must_exist=True).lstat()
         except (FileNotFoundError, ValueError):
             return False
+        except OSError:
+            # A metadata read failure is inconclusive. Dispatch owns the bounded retry.
+            return True
         return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == size
 
     def _settle_bad_file(self, job_id: str) -> bool:

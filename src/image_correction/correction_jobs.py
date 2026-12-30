@@ -1000,7 +1000,11 @@ class CorrectionJobStore:
         with transaction as connection:
             if queue_claim is None:
                 require_legacy_submission_available(
-                    connection, job_id=job_id, actor_id=actor_id, idempotency_key=idempotency_key
+                    connection,
+                    job_id=job_id,
+                    actor_id=actor_id,
+                    idempotency_key=idempotency_key,
+                    now=now,
                 )
             if reviewed_parent is not None:
                 parent_id, parent_etag, evidence_kind, evidence_sha256 = reviewed_parent

@@ -1301,6 +1301,7 @@ correction:
       disk_budget_bytes: 4294967296
       min_free_bytes: 2147483648
       max_wait_seconds: null
+      input_read_retry_seconds: 30.0
       fairness: tenant_fifo
     sam_max_candidates: 32
     # Decision 282c: covers support + max_edit_rounds x editor deadline + cleanup.

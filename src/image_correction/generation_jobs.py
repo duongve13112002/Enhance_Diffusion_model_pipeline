@@ -661,7 +661,20 @@ class GenerationJobStore:
             clock=self._clock,
             legacy_conflict=self._queue_legacy_conflict,
             job_registered=self._queue_job_registered,
+            key_lifetime=self._idempotency_lifetime(),
         )
+
+    def _idempotency_lifetime(self) -> timedelta:
+        return timedelta(seconds=bounded_offset(self._limits.idempotency_ttl_seconds))
+
+    @staticmethod
+    def _legacy_idempotency(connection: SqliteConnection, key_hash: str) -> Any:
+        # Queue receipts own queued keys, including jobs registered by an earlier version.
+        return connection.execute(
+            "SELECT request_sha256, job_id, created_at FROM generation_idempotency "
+            "WHERE key_sha256=? AND job_id NOT IN (SELECT job_id FROM job_queue_entries)",
+            (key_hash,),
+        ).fetchone()
 
     @staticmethod
     def _queue_job_registered(connection: SqliteConnection, job_id: str) -> bool:
@@ -678,12 +691,8 @@ class GenerationJobStore:
         if self._queue_job_registered(connection, job_id):
             return True
         key_hash = hashlib.sha256(f"{actor}\0{key}".encode()).hexdigest()
-        prior = connection.execute(
-            "SELECT created_at FROM generation_idempotency WHERE key_sha256=?", (key_hash,)
-        ).fetchone()
-        return prior is not None and now - _parse(str(prior[0])) < timedelta(
-            seconds=bounded_offset(self._limits.idempotency_ttl_seconds)
-        )
+        prior = self._legacy_idempotency(connection, key_hash)
+        return prior is not None and now - _parse(str(prior[2])) < self._idempotency_lifetime()
 
     # --- connections -----------------------------------------------------------------
 
@@ -815,29 +824,31 @@ class GenerationJobStore:
         with transaction as connection:
             if queue_claim is None:
                 require_legacy_submission_available(
-                    connection, job_id=identifier, actor_id=actor, idempotency_key=key
+                    connection,
+                    job_id=identifier,
+                    actor_id=actor,
+                    idempotency_key=key,
+                    now=now,
+                    key_lifetime=self._idempotency_lifetime(),
                 )
-            prior = connection.execute(
-                "SELECT request_sha256, job_id, created_at FROM generation_idempotency "
-                "WHERE key_sha256 = ?",
-                (key_sha256,),
-            ).fetchone()
-            if prior is not None:
-                age = now - _parse(str(prior[2]))
-                if age < timedelta(seconds=bounded_offset(self._limits.idempotency_ttl_seconds)):
+                prior = self._legacy_idempotency(connection, key_sha256)
+                if prior is not None and now - _parse(str(prior[2])) < self._idempotency_lifetime():
                     if str(prior[0]) != request:
                         raise GenerationJobConflictError("idempotency_key_reused")
-                    existing = self._load(connection, str(prior[1]))
-                    if queue_claim is not None and (
-                        existing.job_id != identifier
-                        or existing.deadline_at != deadline_at
-                        or existing.config_sha256 != config
-                    ):
-                        raise GenerationJobConflictError("queue_claim_mismatch")
-                    return existing, False
+                    return self._load(connection, str(prior[1])), False
                 connection.execute(
                     "DELETE FROM generation_idempotency WHERE key_sha256 = ?", (key_sha256,)
                 )
+            elif self._queue_job_registered(connection, identifier):
+                existing = self._load(connection, identifier)
+                if (
+                    existing.actor_id != actor
+                    or existing.request_sha256 != request
+                    or existing.deadline_at != deadline_at
+                    or existing.config_sha256 != config
+                ):
+                    raise GenerationJobConflictError("queue_claim_mismatch")
+                return existing, False
             stamp = _stamp(now)
             connection.execute(
                 "INSERT INTO generation_jobs(job_id, actor_id, state, version, request_sha256, "
@@ -854,11 +865,12 @@ class GenerationJobStore:
                     self._initial_record,
                 ),
             )
-            connection.execute(
-                "INSERT INTO generation_idempotency(key_sha256, actor_id, request_sha256, "
-                "job_id, created_at) VALUES (?, ?, ?, ?, ?)",
-                (key_sha256, actor, request, identifier, stamp),
-            )
+            if queue_claim is None:
+                connection.execute(
+                    "INSERT INTO generation_idempotency(key_sha256, actor_id, request_sha256, "
+                    "job_id, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (key_sha256, actor, request, identifier, stamp),
+                )
             return self._load(connection, identifier), True
 
     def lookup_replay(
@@ -875,16 +887,20 @@ class GenerationJobStore:
         request = _digest(request_sha256, "request_sha256")
         key_sha256 = hashlib.sha256(f"{actor}\0{key}".encode()).hexdigest()
         with self._connection() as connection:
-            prior = connection.execute(
-                "SELECT request_sha256, job_id, created_at FROM generation_idempotency "
-                "WHERE key_sha256 = ?",
-                (key_sha256,),
-            ).fetchone()
+            prior = self._legacy_idempotency(connection, key_sha256)
             if prior is None:
-                return None
-            if now - _parse(str(prior[2])) >= timedelta(
-                seconds=bounded_offset(self._limits.idempotency_ttl_seconds)
-            ):
+                prior = connection.execute(
+                    "SELECT q.request_hash, q.job_id, q.accepted FROM job_queue_entries AS q "
+                    "JOIN generation_jobs AS j ON j.job_id=q.job_id "
+                    "WHERE q.actor=? AND q.key_hash=?",
+                    (actor, hashlib.sha256(key.encode()).hexdigest()),
+                ).fetchone()
+                if prior is None:
+                    return None
+                accepted = datetime.fromisoformat(str(prior[2]))
+            else:
+                accepted = _parse(str(prior[2]))
+            if now - accepted >= self._idempotency_lifetime():
                 return None
             if str(prior[0]) != request:
                 raise GenerationJobConflictError("idempotency_key_reused")

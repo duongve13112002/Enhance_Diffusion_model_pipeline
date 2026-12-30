@@ -12,7 +12,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from fractions import Fraction
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -7934,18 +7934,22 @@ class QueueSettings(FrozenConfigModel):
     disk_budget_bytes: StrictInt = Field(gt=0, le=SQLITE_COUNT_LIMIT_MAX)
     min_free_bytes: StrictInt = Field(gt=0)
     max_wait_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
+    input_read_retry_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     fairness: QueueFairness
 
-    @field_validator("max_wait_seconds")
+    @field_validator("max_wait_seconds", "input_read_retry_seconds")
     @classmethod
     def wait_fits_clock(cls, value: float | None) -> float | None:
         if value is not None:
             try:
                 rounded = timedelta(seconds=value)
             except OverflowError as error:
-                raise ValueError("queue wait exceeds timestamp representation") from error
+                raise ValueError("queue duration exceeds timestamp representation") from error
+            # Protocol-bound: a UTC receipt cannot serialize a deadline after datetime.max.
+            if rounded > datetime.max.replace(tzinfo=UTC) - datetime.now(UTC):
+                raise ValueError("queue duration exceeds timestamp representation")
             if rounded <= timedelta(0):
-                raise ValueError("queue wait is below timestamp resolution")
+                raise ValueError("queue duration is below timestamp resolution")
         return value
 
 

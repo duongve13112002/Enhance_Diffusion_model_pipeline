@@ -48,6 +48,7 @@ QUEUE_PROFILE = {
     "disk_budget_bytes": 8_000_000,
     "min_free_bytes": 1,
     "max_wait_seconds": None,
+    "input_read_retry_seconds": 30.0,
     "fairness": "tenant_fifo",
 }
 THREAD_LIMIT = 30
@@ -73,14 +74,14 @@ def profile(**overrides: object) -> QueueSettings:
 
 
 def open_store(
-    root: Path, clock: ClockDouble, kind: str
+    root: Path, clock: ClockDouble, kind: str, *, ttl: int = 120
 ) -> GenerationJobStore | CorrectionJobStore:
     if kind == "generation":
         return GenerationJobStore(
             root,
             "generation.sqlite",
             "generation-artifacts",
-            GenerationStoreLimits(20_000, 60, 60, 4, "resume", 4, 4),
+            GenerationStoreLimits(20_000, ttl, 60, 4, "resume", 4, 4),
             TEST_SQLITE_POLICY,
             clock,
         )
@@ -127,6 +128,260 @@ def claim_one(queue: DurableJobQueue, seconds: float = 12) -> QueueClaim:
     result = queue.claim_next(execution_seconds=seconds)
     assert isinstance(result, QueueClaim)
     return result
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        PermissionError(errno.EACCES, "read denied"),
+        OSError(errno.EIO, "device read failed"),
+        BlockingIOError(errno.EAGAIN, "would block"),
+    ],
+)
+def test_unreadable_head_yields_to_other_tenants(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, error: OSError
+) -> None:
+    clock = ClockDouble()
+    queue = open_queue(open_store(project_tmp, clock, "generation"), clock)
+    submit(queue, 1)
+    submit(queue, 2)
+    submit(queue, 3, tenant="second")
+    submit(queue, 4, tenant="third")
+    original = queue._read_parts
+
+    def read(row):
+        if row.job_id == job(1):
+            raise error
+        return original(row)
+
+    with monkeypatch.context() as faults:
+        faults.setattr(queue, "_read_parts", read)
+        assert claim_one(queue).receipt.job_id == job(3)
+        assert claim_one(queue).receipt.job_id == job(4)
+        assert queue.claim_next(execution_seconds=12) is None
+        waiting = queue.position(job(1), actor_id="first")
+        assert waiting is not None and waiting.position == 1
+        assert waiting.receipt.reason == "queue_input_unreadable"
+    recovered = claim_one(queue).receipt
+    assert recovered.job_id == job(1) and recovered.reason is None
+    assert claim_one(queue).receipt.job_id == job(2)
+
+
+def test_recovered_head_does_not_rewind_the_dispatch_round(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ClockDouble()
+    queue = open_queue(open_store(project_tmp, clock, "generation"), clock)
+    submit(queue, 1)
+    for index in range(2, 6):
+        submit(queue, index, tenant="second")
+    original = queue._read_parts
+
+    def read(row):
+        if row.job_id == job(1):
+            raise PermissionError(errno.EACCES, "sharing violation")
+        return original(row)
+
+    with monkeypatch.context() as faults:
+        faults.setattr(queue, "_read_parts", read)
+        for index in range(2, 5):
+            assert claim_one(queue).receipt.job_id == job(index)
+    assert claim_one(queue).receipt.job_id == job(1)
+    submit(queue, 6, tenant="third")
+    assert claim_one(queue).receipt.job_id == job(5)
+    assert claim_one(queue).receipt.job_id == job(6)
+
+
+@pytest.mark.parametrize("state", ["cancelled", "finished", "waiting"])
+def test_generation_queue_key_expires_at_the_store_ttl(project_tmp: Path, state: str) -> None:
+    clock = ClockDouble()
+    ttl = 11
+    store = open_store(project_tmp, clock, "generation", ttl=ttl)
+    queue = open_queue(store, clock)
+    original, _ = submit(queue, 1)
+    if state == "cancelled":
+        original = queue.cancel_waiting(job(1), actor_id="first")
+    elif state == "finished":
+        original = queue.finish(
+            claim_one(queue), state=GenerationJobState.COMPLETED_UNVERIFIED, reason="finished"
+        )
+    clock.advance(ttl - 0.000001)
+    assert submit(queue, 2, idempotency_key="key-1") == (original, False)
+    with pytest.raises(QueueError, match="queue_idempotency_conflict"):
+        submit(queue, 2, idempotency_key="key-1", parts=(b"new request",))
+    clock.advance(0.000001)
+    new, created = submit(queue, 2, idempotency_key="key-1", parts=(b"new request",))
+    assert created and new.job_id == job(2)
+    previous = queue.position(job(1), actor_id="first")
+    assert previous is not None and previous.receipt == original
+
+
+@pytest.mark.parametrize("kind", ["generation", "correction"])
+def test_permanent_input_error_expires_at_the_first_retry_deadline(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    clock = ClockDouble()
+    store = open_store(project_tmp, clock, kind)
+    queue = open_queue(store, clock, input_read_retry_seconds=2.0)
+    submit(queue, 1)
+    clock.advance(60)
+
+    def unreadable(_row):
+        raise OSError(errno.EIO, "device read failed")
+
+    monkeypatch.setattr(queue, "_read_parts", unreadable)
+    assert queue.claim_next(execution_seconds=12) is None
+    assert queue.expire_next() is None
+    clock.advance(1)
+    assert queue.claim_next(execution_seconds=12) is None
+    queue = open_queue(open_store(project_tmp, clock, kind), clock, input_read_retry_seconds=2.0)
+    clock.advance(1)
+    terminal = queue.expire_next()
+    assert terminal is not None and terminal.state == "failed"
+    assert terminal.reason == "queue_input_read_expired" and terminal.finished_at == clock()
+    assert terminal.started_at is None
+    check_bytes(queue, 0)
+
+
+@pytest.mark.parametrize("paid", [False, True])
+def test_unreadable_job_retains_earlier_expiry(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, paid: bool
+) -> None:
+    clock = ClockDouble()
+    store = open_store(project_tmp, clock, "generation")
+    queue = open_queue(store, clock, max_wait_seconds=3.0)
+    submit(queue, 1, paid_until=clock() + timedelta(seconds=2) if paid else None)
+
+    def unreadable(_row):
+        raise PermissionError(errno.EACCES, "read denied")
+
+    monkeypatch.setattr(queue, "_read_parts", unreadable)
+    assert queue.claim_next(execution_seconds=12) is None
+    clock.advance(2 if paid else 3)
+    terminal = queue.claim_next(execution_seconds=12)
+    assert isinstance(terminal, QueueReceipt)
+    assert terminal.reason == ("queue_paid_permission_expired" if paid else "queue_wait_expired")
+
+
+@pytest.mark.parametrize("release", [False, True])
+def test_unreadable_interrupted_claim_keeps_its_token_and_deadline(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, release: bool
+) -> None:
+    clock = ClockDouble()
+    queue = open_queue(open_store(project_tmp, clock, "generation"), clock)
+    submit(queue, 1)
+    claim = claim_one(queue, seconds=5)
+
+    def unreadable(_row):
+        raise PermissionError(errno.EACCES, "sharing violation")
+
+    with monkeypatch.context() as faults:
+        faults.setattr(queue, "_read_parts", unreadable)
+        assert queue.restore_claim(job(1), token=claim.token) is None
+        position = queue.position(job(1), actor_id="first")
+        assert position is not None and position.receipt.reason == "queue_input_unreadable"
+        pending = queue.pending_claim()
+        assert pending is not None and pending[2] == claim.token
+    clock.advance(1 if release else 5)
+    recovered = queue.restore_claim(job(1), token=claim.token)
+    if release:
+        assert isinstance(recovered, QueueClaim)
+        assert recovered.receipt == claim.receipt and recovered.token != claim.token
+    else:
+        assert isinstance(recovered, QueueReceipt)
+        assert recovered.reason == "deadline_exceeded"
+
+
+@pytest.mark.parametrize("newer_first", [False, True])
+def test_reused_key_keeps_each_generation_claim_bound(project_tmp: Path, newer_first: bool) -> None:
+    clock = ClockDouble()
+    store = open_store(project_tmp, clock, "generation", ttl=3)
+    assert isinstance(store, GenerationJobStore)
+    queue = open_queue(store, clock)
+    submit(queue, 1)
+    first = claim_one(queue)
+    clock.advance(3)
+    second_request = hashlib.sha256(b"second generation request").hexdigest()
+    submit(queue, 2, idempotency_key="key-1", request_sha256=second_request)
+    second = claim_one(queue)
+    for claim in (second, first) if newer_first else (first, second):
+        args = {
+            "job_id": claim.receipt.job_id,
+            "actor_id": "first",
+            "idempotency_key": "key-1",
+            "request_sha256": claim.receipt.request_sha256,
+            "config_sha256": REQUEST,
+            "deadline_at": claim.receipt.deadline_at,
+            "now": clock(),
+            "queue_claim": (queue, claim),
+        }
+        with pytest.raises(QueueError, match="queue_claim_mismatch"):
+            store.create_job(**(args | {"idempotency_key": "wrong"}))
+        registered, created = store.create_job(**args)
+        assert created and registered.job_id == claim.receipt.job_id
+        assert store.create_job(**args) == (registered, False)
+    assert submit(queue, 3, idempotency_key="key-1", request_sha256=second_request) == (
+        second.receipt,
+        False,
+    )
+
+
+def test_generation_legacy_replay_and_queued_key_share_the_expiry_boundary(
+    project_tmp: Path,
+) -> None:
+    clock = ClockDouble()
+    store = open_store(project_tmp, clock, "generation", ttl=3)
+    assert isinstance(store, GenerationJobStore)
+    queue = open_queue(store, clock)
+    submit(queue, 1)
+    clock.advance(2)
+    first = claim_one(queue)
+    store.create_job(
+        actor_id="first",
+        idempotency_key="key-1",
+        request_sha256=REQUEST,
+        config_sha256=REQUEST,
+        deadline_at=first.receipt.deadline_at,
+        now=clock(),
+        job_id=job(1),
+        queue_claim=(queue, first),
+    )
+    key_hash = hashlib.sha256(b"first\x00key-1").hexdigest()
+    # Model the pre-fix mirror, which used registration time instead of acceptance time.
+    with closing(sqlite3.connect(store.database_path)) as connection, connection:
+        connection.execute(
+            "INSERT INTO generation_idempotency "
+            "SELECT ?,actor_id,request_sha256,job_id,updated_at "
+            "FROM generation_jobs WHERE job_id=?",
+            (key_hash, job(1)),
+        )
+    legacy = {
+        "actor_id": "first",
+        "idempotency_key": "key-1",
+        "request_sha256": REQUEST,
+        "config_sha256": REQUEST,
+        "deadline_at": clock() + timedelta(seconds=10),
+        "job_id": job(2),
+    }
+    with pytest.raises(QueueError, match="queue_use_receipt"):
+        store.create_job(**legacy, now=clock())
+    replay = store.lookup_replay(
+        actor_id="first", idempotency_key="key-1", request_sha256=REQUEST, now=clock()
+    )
+    assert replay is not None and replay.job_id == job(1)
+    clock.advance(1)
+    assert (
+        store.lookup_replay(
+            actor_id="first", idempotency_key="key-1", request_sha256=REQUEST, now=clock()
+        )
+        is None
+    )
+    created, fresh = store.create_job(**legacy, now=clock())
+    assert fresh and created.job_id == job(2)
+    with pytest.raises(QueueError, match="queue_legacy_job_exists"):
+        submit(queue, 3, idempotency_key="key-1")
+    clock.advance(3)
+    assert submit(queue, 3, idempotency_key="key-1")[1]
 
 
 def check_bytes(queue: DurableJobQueue, expected: int) -> None:
@@ -269,6 +524,17 @@ def test_required_queue_settings(field: str) -> None:
         ("max_wait_seconds", 1e-9),
         ("max_wait_seconds", 1e20),
         ("max_wait_seconds", True),
+        ("max_wait_seconds", 1e12),
+        ("max_wait_seconds", 300e9),
+        ("input_read_retry_seconds", None),
+        ("input_read_retry_seconds", 0),
+        ("input_read_retry_seconds", -1),
+        ("input_read_retry_seconds", True),
+        ("input_read_retry_seconds", "2.0"),
+        ("input_read_retry_seconds", float("inf")),
+        ("input_read_retry_seconds", float("nan")),
+        ("input_read_retry_seconds", 1e-9),
+        ("input_read_retry_seconds", 1e12),
         ("fairness", "shortest_first"),
     ],
 )
@@ -285,18 +551,79 @@ def test_exact_disk_budget_and_free_reserve(
     queue = open_queue(store, clock, disk_budget_bytes=SPOOL_BYTES, min_free_bytes=10)
     free = SPOOL_BYTES + 9
     monkeypatch.setattr(job_queue.shutil, "disk_usage", lambda path: SimpleNamespace(free=free))
-    with pytest.raises(QueueError, match="queue_disk_reserve"):
+    with pytest.raises(QueueError, match="queue_disk_reserve") as low_space:
         submit(queue, 1)
+    assert low_space.value.details == {"setting": "min_free_bytes", "limit": 10, "usage": free}
     check_bytes(queue, 0)
     free += 1
     assert submit(queue, 1)[1]
     assert submit(queue, 1)[1] is False
-    with pytest.raises(QueueError, match="queue_storage_budget"):
+    with pytest.raises(QueueError, match="queue_storage_budget") as over_budget:
         submit(queue, 2, parts=(b"a",))
+    assert over_budget.value.details == {
+        "setting": "disk_budget_bytes",
+        "limit": SPOOL_BYTES,
+        "usage": SPOOL_BYTES,
+    }
     check_bytes(queue, SPOOL_BYTES)
     queue.cancel_waiting(job(1), actor_id="first")
     check_bytes(queue, 0)
     assert submit(queue, 2)[1]
+
+
+def test_spool_parent_is_synced_once_on_posix_creation(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ClockDouble()
+    store = open_store(project_tmp, clock, "generation")
+    synced: list[Path] = []
+    monkeypatch.setattr(job_queue, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(job_queue, "_fsync_directory", synced.append)
+    queue = open_queue(store, clock)
+    assert synced == [queue.spool_path.parent]
+    open_queue(store, clock)
+    assert synced == [queue.spool_path.parent]
+
+
+def test_disk_reserve_refusal_reports_post_write_free_bytes(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ClockDouble()
+    queue = open_queue(open_store(project_tmp, clock, "generation"), clock, min_free_bytes=10)
+    observations = iter((SPOOL_BYTES + 10, 9))
+    monkeypatch.setattr(
+        job_queue.shutil, "disk_usage", lambda _path: SimpleNamespace(free=next(observations))
+    )
+    with pytest.raises(QueueError, match="queue_disk_reserve") as below_reserve:
+        submit(queue, 1)
+    assert below_reserve.value.details == {"setting": "min_free_bytes", "limit": 10, "usage": 9}
+    check_bytes(queue, 0)
+
+
+@pytest.mark.parametrize(
+    "code", [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_BUSY_SNAPSHOT]
+)
+def test_finish_survives_cleanup_database_lock(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    clock = ClockDouble()
+    queue = open_queue(open_store(project_tmp, clock, "generation"), clock)
+    submit(queue, 1)
+    claim = claim_one(queue)
+
+    def busy(_job_id):
+        error = sqlite3.OperationalError("database is locked")
+        error.sqlite_errorcode = code
+        raise error
+
+    with monkeypatch.context() as faults:
+        faults.setattr(queue, "_reap", busy)
+        receipt = queue.finish(claim, state=GenerationJobState.FAILED, reason="finished")
+        assert receipt.state == "failed" and receipt.reason == "finished"
+        check_bytes(queue, SPOOL_BYTES)
+        assert queue.recover().retired_removed == 0
+    assert queue.recover().retired_removed == 1
+    check_bytes(queue, 0)
 
 
 def test_execution_budget_refusal_leaves_job_waiting(project_tmp: Path) -> None:
@@ -311,9 +638,10 @@ def test_execution_budget_refusal_leaves_job_waiting(project_tmp: Path) -> None:
     assert receipt.deadline_at == clock() + timedelta(seconds=27)
 
 
-def test_idempotency_binds_order_owner_and_terminal_result(project_tmp: Path) -> None:
+@pytest.mark.parametrize("kind", ["generation", "correction"])
+def test_idempotency_binds_order_owner_and_terminal_result(project_tmp: Path, kind: str) -> None:
     clock = ClockDouble()
-    queue = open_queue(open_store(project_tmp, clock, "generation"), clock)
+    queue = open_queue(open_store(project_tmp, clock, kind, ttl=2_000), clock)
     original, _ = submit(queue, 1)
     assert submit(queue, 2, idempotency_key="key-1") == (original, False)
     with pytest.raises(QueueError, match="queue_idempotency_conflict"):
@@ -571,7 +899,7 @@ def test_queue_queries_use_bounded_index_ranges(project_tmp: Path) -> None:
                 "SELECT seq FROM job_queue_entries WHERE started IS NULL AND finished IS NULL "
                 "AND expires<='2026' ORDER BY expires,seq LIMIT 1"
             ),
-            "job_queue_turn": "SELECT actor FROM job_queue_tenants ORDER BY head,ticket LIMIT 1",
+            "job_queue_turn": "SELECT actor FROM job_queue_tenants ORDER BY head,ticket",
             "PRIMARY KEY": (
                 "SELECT SUM(count) FROM job_queue_rank WHERE scope=0 AND depth=1 "
                 "AND prefix>=X'00' AND prefix<X'ff'"

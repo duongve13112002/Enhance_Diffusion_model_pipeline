@@ -859,6 +859,7 @@ def generation_admission_payload(**overrides: object) -> dict[str, object]:
             "disk_budget_bytes": 4_294_967_296,
             "min_free_bytes": 2_147_483_648,
             "max_wait_seconds": None,
+            "input_read_retry_seconds": 30.0,
             "fairness": "tenant_fifo",
         },
         "max_concurrent_heavy_stages": 1,
