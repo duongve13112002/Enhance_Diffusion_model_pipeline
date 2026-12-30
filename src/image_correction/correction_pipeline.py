@@ -2194,8 +2194,8 @@ class CorrectionPipeline:
                     restoration=restoration,
                 )
         final_override = restored if composite is None else composite.final
-        lost_edit = restoration is not None and restoration.lost_edit
-        visual_candidate = (final_override or raw) if lost_edit else final_override
+        restored_away = restoration is not None and restoration.edit_restored_away
+        visual_candidate = (final_override or raw) if restored_away else final_override
         if restored is not None:
             stop = self._stop_result(
                 work,
@@ -2261,7 +2261,7 @@ class CorrectionPipeline:
         if (
             technical.outcome is TechnicalOutcome.PASSED
             or is_editor_placed_shape(technical)
-            or (lost_edit and is_source_reuse_shape(technical))
+            or (restored_away and is_source_reuse_shape(technical))
         ):
             stop = self._stop_result(
                 work,
@@ -2445,7 +2445,11 @@ class CorrectionPipeline:
                 restoration=restoration,
                 restored=restored,
             )
-        blocking = () if restoration is None else restoration.blocking_reasons
+        # A returned source is already rejected by the technical report, which never passes. The
+        # restoration's reasons would only hide that rejection and keep the job from its next
+        # route.
+        returned_source = is_source_reuse_shape(technical) and not restored_away
+        blocking = () if restoration is None or returned_source else restoration.blocking_reasons
         decision = _guard_restoration_decision(decision, blocking)
         reasons = decision.reason_codes
         return _result(

@@ -51,6 +51,7 @@ from image_correction.reference_representatives import (
     select_representatives,
 )
 from image_correction.references import RightsAction, RightsDecision
+from image_correction.rights_classes import RightsClassUse
 from tests.unit import test_auto_bundle_v3_service as route
 from tests.unit import test_embedding_role_header as wire
 from tests.unit import test_image_channel_production as channel_fixture
@@ -514,6 +515,20 @@ def _enable(env: Any, selection: ReferenceSelectionSettings | None = None, **opt
     )
 
 
+def _enable_catalogue(env: Any, **retrieval: Any) -> None:
+    """Index semantic text, which the catalogue needs, with room for whole evidence documents."""
+    runtime = env.service._runtime
+    external = runtime.external_embedding
+    config = external.config.model_copy(update={"max_input_characters": 100_000})
+    env.service._runtime = replace(
+        runtime,
+        external_embedding=replace(external, config=config),
+        retrieval=runtime.retrieval.model_copy(
+            update={"text_projection": "semantic_text_v3", **retrieval}
+        ),
+    )
+
+
 async def test_fixture_representatives_reuse_vectors_and_bind_the_picked_concept(
     project_root: Path,
     project_tmp: Path,
@@ -622,6 +637,95 @@ async def test_withdrawal_or_lost_image_right_removes_pictures(
             {"concept-1": ("asset-1",), "concept-2": ("asset-1",)} if change == "withdrawn" else {}
         )
         assert len(embedding.image_calls) == 2
+
+
+@pytest.mark.parametrize("denied_by", ["right", "class", None])
+async def test_an_image_right_without_a_text_right_is_never_a_representative(
+    project_root: Path,
+    project_tmp: Path,
+    denied_by: str | None,
+) -> None:
+    """Review finding F1: such a picture entered the representatives and the catalogue refused."""
+    embedding = _VisualEmbedding()
+    async with service._service(
+        project_root, project_tmp, embedding=embedding, activate=False
+    ) as env:
+        _add_shared_links(env)
+        _add_solo(env, "solo-2", 2, (33, 114, 255))
+        shared = env.store.get_current("rights-1").payload.rights_policy
+        permissions = dict(shared.permissions)
+        if denied_by == "right":
+            permissions[RightsAction.INDEX_TEXT] = RightsDecision.DENIED
+        own = shared.model_copy(
+            update={
+                "policy_id": "rights-solo",
+                "version_id": "rights-solo-reference",
+                "permissions": permissions,
+                "license_id": "rights-class:image_only" if denied_by == "class" else None,
+            }
+        )
+        solo = env.store.get_current("solo-2")
+        _write(
+            env,
+            index_fixture._record(RightsPolicyPayload(rights_policy=own)),
+            _revise(
+                solo,
+                solo.payload.model_copy(
+                    update={
+                        "asset": solo.payload.asset.model_copy(
+                            update={
+                                "rights_policy_id": "rights-solo",
+                                "version_id": "solo-2-reference-v2",
+                            }
+                        )
+                    }
+                ),
+            ),
+        )
+        _enable(env, _selection(threshold=1.0))
+        uses = {"image_only": frozenset({RightsClassUse.IMAGE_INDEX})}
+        _enable_catalogue(env, rights_class_uses=uses)
+        await service._activate(env.service, "first")
+
+        projection = env.service._active.image_projection
+        expected = ("asset-1",) if denied_by else ("solo-2", "asset-1")
+        assert projection.representatives == {"concept-1": ("asset-1",), "concept-2": expected}
+        assert ("solo-2" in {item.record_id for item in projection.pictures}) is not bool(denied_by)
+        assert len(embedding.image_calls) == (1 if denied_by else 2)
+        catalogue = await env.service.load_concept_catalogue(await env.service.catalogue_key())
+        assert {
+            item.concept_id: item.representative_asset_ids for item in catalogue.concepts
+        } == projection.representatives
+
+
+async def test_a_picture_withdrawn_after_the_build_keeps_the_catalogue(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    """Review note N1 on the live projection: no rebuild is needed to keep the other concepts."""
+    async with service._service(
+        project_root, project_tmp, embedding=_VisualEmbedding(), activate=False
+    ) as env:
+        _add_shared_links(env)
+        _add_solo(env, "solo-2", 2, (33, 114, 255))
+        _enable(env, _selection(threshold=1.0))
+        _enable_catalogue(env)
+        await service._activate(env.service, "original")
+        asset = env.store.get_current("solo-2")
+        related = (asset.payload.applicability_id, asset.payload.transfer_policy_id)
+        _write(
+            env,
+            *(
+                _revise(record, record.payload, lifecycle=KnowledgeLifecycleState.WITHDRAWN)
+                for record in (asset, *(env.store.get_current(item) for item in related))
+            ),
+        )
+        assert "solo-2" in env.service._active.image_projection.representatives["concept-2"]
+        catalogue = await env.service.load_concept_catalogue(await env.service.catalogue_key())
+        assert {item.concept_id: item.representative_asset_ids for item in catalogue.concepts} == {
+            "concept-1": ("asset-1",),
+            "concept-2": ("asset-1",),
+        }
 
 
 @pytest.mark.parametrize(

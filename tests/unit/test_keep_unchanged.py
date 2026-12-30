@@ -185,6 +185,38 @@ def test_whole_image_restyle_is_recorded_and_never_passes() -> None:
     assert visual.judged == [result.keep_unchanged.final_sha256]
 
 
+@pytest.mark.parametrize("raw_is", ["source", "restyle"])
+def test_only_an_edit_the_restoration_removed_is_reviewable(raw_is: str) -> None:
+    """A returned source is a rejected source reuse; a restyle the restoration undid is not."""
+    from image_correction.candidate_coordinator import _is_reviewable
+
+    binding, editor, visual = _compose(
+        NATIVE_ONLY_PRESERVATION, kind="global", profile=_native_profile()
+    )
+    source = binding.work.edit_request.source.data
+    # Re-encoded: other bytes, the same pixels.
+    editor.data = (
+        _png(_decoded(source).convert("RGB"))
+        if raw_is == "source"
+        else _raw_for(binding, edit=False)
+    )
+    result = binding.runner(binding.work)
+    evidence = result.keep_unchanged
+    restyled = raw_is == "restyle"
+    assert evidence.lost_edit
+    assert evidence.edit_restored_away is restyled
+    assert _is_reviewable(result) is restyled
+    # The plain rejection is the one reason a job may answer with its next route.
+    assert (result.reason_codes == ("technical_candidate_rejected",)) is not restyled
+    assert ("keep_unchanged_edit_lost" in result.reason_codes) is restyled
+    # The evidence keeps its reason: a whole-image check of a later pass compares with another
+    # source, so only this reason stops a returned pass source there.
+    assert "keep_unchanged_edit_lost" in evidence.blocking_reasons
+    # A reused source is rejected before the visual judge, which would only spend a call on it.
+    assert visual.judged == ([evidence.final_sha256] if restyled else [])
+    assert result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+
+
 def test_composite_records_skip_without_second_restore() -> None:
     strategy = _strategy()
     profile = replace(

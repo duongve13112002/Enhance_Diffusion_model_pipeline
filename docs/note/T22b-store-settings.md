@@ -14,7 +14,8 @@ used by generation and the correction catalogue.
 ## Picture vectors and representatives
 
 R-206, R-258, R-261. The S2 build accepts explicitly approved and active pictures
-whose current rights grant image indexing and whose rights class permits it. It
+whose current rights grant image indexing and text indexing and whose rights class
+permits both; without a text record the catalogue could not resolve the picture. It
 checks the current raster bounds, consults a project-local cache, then refuses
 before image dispatch if the number of misses exceeds the configured build cap.
 Qwen3-VL and Mistral supply bound preprocessing evidence through service-info.
@@ -32,8 +33,10 @@ With `knowledge.reference_selection` configured, Route A publishes
 `asset_count`. The catalogue digest covers order, count and full membership.
 The pool echoes the activated index ID. Freeze admission uses the published
 representative allowlist, and full membership stays in the service. A concept
-without representatives is excluded from the representative catalogue. Foreign
-or stale representative evidence prevents publication. Align both deployment
+without representatives is excluded from the representative catalogue. A
+representative that was withdrawn or lost its right after the build is left out
+and the other pictures and concepts stay published. A representative the index
+never held, or whose picture digest differs, prevents publication. Align both deployment
 profiles before opting in. The generation-side selection stage needs the
 configured client's request builder for fresh v2 requests. Stored v1 replies
 remain readable. With `reference_selection: null`, the v1 wire and digest

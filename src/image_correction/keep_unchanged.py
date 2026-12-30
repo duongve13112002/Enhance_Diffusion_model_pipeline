@@ -33,6 +33,8 @@ from image_correction.deterministic_composite import (
 )
 from image_correction.editor_contracts import ImagePayload
 from image_correction.technical_verifier import (
+    TechnicalCheckId,
+    TechnicalCheckStatus,
     TechnicalOutcome,
     TechnicalVerificationReport,
     is_editor_placed_shape,
@@ -158,6 +160,19 @@ class KeepUnchangedEvidence(BaseModel):
     lost_edit: StrictBool
     strong_outside_mask: StrictBool
     raw_technical_report: TechnicalVerificationReport
+
+    @property
+    def edit_restored_away(self) -> bool:
+        """The editor did edit, and the restoration brought every pixel back to the source.
+
+        ``lost_edit`` alone also holds for an editor that returned the source itself; that
+        candidate is a source reuse and stays rejected.
+        """
+        return self.lost_edit and any(
+            check.check_id is TechnicalCheckId.SOURCE_REUSE
+            and check.status is TechnicalCheckStatus.PASSED
+            for check in self.raw_technical_report.checks
+        )
 
     @property
     def blocking_reasons(self) -> tuple[str, ...]:

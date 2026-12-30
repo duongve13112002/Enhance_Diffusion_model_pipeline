@@ -304,6 +304,7 @@ def build_concept_catalogue(
         if representative_projection is None
         else _representative_pictures(representative_projection)
     )
+    indexed_pictures = {(asset_id, sha256) for asset_id, _, sha256 in indexed_assets or ()}
     live_hashes = (
         {}
         if representative_projection is None
@@ -326,8 +327,16 @@ def build_concept_catalogue(
                 excluded[concept_id, asset_id] = "concept_unusable"
             continue
         if representative_projection is not None:
-            representatives = representative_projection.representatives.get(concept_id)
-            if representatives is None:
+            # A representative the index holds but whose link is no longer live or permitted
+            # (withdrawn after the build) is left out like that link; the concept keeps the
+            # others. One the index never held is broken evidence and is refused below.
+            representatives = tuple(
+                asset_id
+                for asset_id in representative_projection.representatives.get(concept_id, ())
+                if asset_id in built.asset_ids
+                or (asset_id, pictures[asset_id].picture_sha256) not in indexed_pictures
+            )
+            if not representatives:
                 skipped += 1
                 for asset_id in built.asset_ids:
                     excluded[concept_id, asset_id] = "representative_unavailable"

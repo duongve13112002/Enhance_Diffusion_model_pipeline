@@ -435,7 +435,12 @@ def _replace_key_in_place(
 
 
 def restore_pre_store_pages(payload: dict[str, Any]) -> dict[str, Any]:
-    """Reverse T17's committed scan and artifact settings for historical profile pins."""
+    """Reverse T17's committed scan and artifact settings for historical profile pins.
+
+    T58 and T6 declared their keys after T17, so theirs leave first (newest first).
+    """
+    restore_pre_t58(payload)
+    _restore_pre_t6_generation_mask(payload)
     knowledge = payload.get("knowledge")
     if knowledge is not None:
         store = knowledge["store"]
@@ -457,8 +462,6 @@ def restore_pre_1011_planner_backend(payload: dict[str, Any]) -> dict[str, Any]:
     fallback on). Anything else fails loudly rather than guessing.
     """
     restore_pre_store_pages(payload)
-    restore_pre_t58(payload)
-    _restore_pre_t6_generation_mask(payload)
     # Decision 1040 added one required switch after these identities were frozen.
     # Legacy authorization dumps and a second projection lack this leaf.
     pipeline = payload.get("generation_pipeline")

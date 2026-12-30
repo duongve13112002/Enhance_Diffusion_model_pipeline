@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1110** in 133 files. Classes: protocol-bound 822, artifact-bound 139, safety-bound 149.
+Total caps: **1119** in 136 files. Classes: protocol-bound 830, artifact-bound 140, safety-bound 149.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -31,7 +31,7 @@ Total caps: **1110** in 133 files. Classes: protocol-bound 822, artifact-bound 1
 | 10 | `call_limits.py` | `<module>` | `CallLimitOrZero` | `CALL_LIMIT_STORAGE_BOUND` | `ge=0` | artifact-bound | keep | R6 |
 | 11 | `claude_settings.py` | `ClaudeLedgerSettings` | `escalation_window_seconds` | `2 ** 62` | `ge=1` | artifact-bound | keep | R6 |
 | 12 | `claude_settings.py` | `ClaudeSettings` | `sampling_temperature` | `1` | `ge=0` | protocol-bound | keep | R7 |
-| 13 | `concept_pool_contracts.py` | `PoolConceptWire` | `score` | `1.0` | `ge=-1.0` | protocol-bound | keep | R8 |
+| 13 | `concept_pool_contracts.py` | `_PoolConcept` | `score` | `1.0` | `ge=-1.0` | protocol-bound | keep | R8 |
 | 14 | `concept_pool_contracts.py` | `PoolSettingsWire` | `t` | `1.0` | `ge=-1.0` | protocol-bound | keep | R8 |
 | 15 | `concept_retrieval_contracts.py` | `ConceptEvidenceWire` | `raw_cosine` | `1.0` | `ge=-1.0` | protocol-bound | keep | R8 |
 | 16 | `concept_selection_schema.py` | `ConceptSelectionRecord` | `max_calls_per_job` | `CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R6 |
@@ -399,9 +399,9 @@ Total caps: **1110** in 133 files. Classes: protocol-bound 822, artifact-bound 1
 | 378 | `concept_pool_contracts.py` | `ConceptPoolRequest` | `text` | `max_length=MAX_WIRE_TEXT_CHARACTERS` | - | protocol-bound | keep | R113 |
 | 379 | `concept_pool_contracts.py` | `ConceptPoolResponse` | `pool` | `max_length=MAX_WIRE_POOL_CONCEPTS` | - | protocol-bound | keep | R114 |
 | 380 | `concept_pool_contracts.py` | `ConceptPoolResponse` | `restored_text` | `max_length=MAX_WIRE_TEXT_CHARACTERS` | - | protocol-bound | keep | R115 |
-| 381 | `concept_pool_contracts.py` | `PoolConceptWire` | `asset_ids` | `max_length=MAX_WIRE_ASSET_IDS` | - | protocol-bound | keep | R116 |
-| 382 | `concept_pool_contracts.py` | `PoolConceptWire` | `description` | `max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS` | - | protocol-bound | keep | R117 |
-| 383 | `concept_pool_contracts.py` | `PoolConceptWire` | `name` | `max_length=MAX_WIRE_NAME_CHARACTERS` | - | protocol-bound | keep | R118 |
+| 381 | `concept_pool_contracts.py` | `<module>` | `PoolAssetIds` | `max_length=MAX_WIRE_ASSET_IDS` | - | protocol-bound | keep | R116 |
+| 382 | `concept_pool_contracts.py` | `_PoolConcept` | `description` | `max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS` | - | protocol-bound | keep | R117 |
+| 383 | `concept_pool_contracts.py` | `_PoolConcept` | `name` | `max_length=MAX_WIRE_NAME_CHARACTERS` | - | protocol-bound | keep | R118 |
 | 384 | `concept_retrieval_contracts.py` | `ConceptEvidenceWire` | `asset_ids` | `max_length=MAX_WIRE_ASSET_IDS` | - | protocol-bound | keep | R119 |
 | 385 | `concept_retrieval_contracts.py` | `ConceptEvidenceWire` | `description` | `max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS` | - | protocol-bound | keep | R120 |
 | 386 | `concept_retrieval_contracts.py` | `ConceptEvidenceWire` | `mention_spans` | `max_length=MAX_WIRE_SPANS` | - | protocol-bound | keep | R121 |
@@ -1129,6 +1129,15 @@ Total caps: **1110** in 133 files. Classes: protocol-bound 822, artifact-bound 1
 | 1108 | `openai_image_settings.py` | `OpenAIImageSettings.read_qualification` | `data` | `max_bytes=MAX_MANIFEST_BYTES` | - | safety-bound | keep | R596 |
 | 1109 | `editor_contracts.py` | `SoftMaskBinding` | `region_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R597 |
 | 1110 | `editor_contracts.py` | `SoftMaskBinding` | `edit_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R597 |
+| 1111 | `reference_representatives.py` | `ReferenceSelectionSettings` | `representatives_per_concept` | `MAX_WIRE_ASSET_IDS` | `ge=1` | protocol-bound | keep | R598 |
+| 1112 | `reference_representatives.py` | `ReferenceSelectionSettings` | `near_duplicate_cosine` | `1` | `gt=-1` | protocol-bound | keep | R8 |
+| 1113 | `keep_unchanged.py` | `KeepUnchangedSettings` | `difference_threshold` | `_RGB_MAX` | `gt=0` | protocol-bound | keep | R8 |
+| 1114 | `keep_unchanged.py` | `KeepUnchangedEvidence` | `restored_fraction` | `1` | `ge=0` | protocol-bound | keep | R8 |
+| 1115 | `image_vector_cache.py` | `ImageVectorCache.read` | `data` | `max_bytes=size` | - | artifact-bound | keep | R599 |
+| 1116 | `generation_references.py` | `GenerationReferencePart` | `subject` | `max_length=256` | - | protocol-bound | keep | R600 |
+| 1117 | `knowledge_auto_bundles.py` | `ShownConcept` | `name` | `max_length=MAX_CONCEPT_LABEL_CHARACTERS` | - | protocol-bound | keep | R520 |
+| 1118 | `knowledge_auto_bundles.py` | `PictureConceptMatch` | `description` | `max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS` | - | protocol-bound | keep | R520 |
+| 1119 | `knowledge_auto_bundles.py` | `AutoKeywordResolution` | `concept_name` | `max_length=MAX_CONCEPT_LABEL_CHARACTERS` | - | protocol-bound | keep | R520 |
 
 ## Reasons
 
@@ -1141,7 +1150,7 @@ Total caps: **1110** in 133 files. Classes: protocol-bound 822, artifact-bound 1
 | R5 | protocol-bound | 1 | TCP/UDP port range of the socket API (16-bit) |
 | R6 | artifact-bound | 45 | SQLite INTEGER storage limit (signed 64-bit): the largest value the ledger column, count parameter or evidence integer can hold; not a deployment ceiling |
 | R7 | protocol-bound | 13 | documented parameter range of the OpenAI-compatible, Gemini or Anthropic API |
-| R8 | protocol-bound | 78 | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
+| R8 | protocol-bound | 81 | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
 | R9 | protocol-bound | 7 | 16-bit socket port domain with zero disallowed for a configured listener. |
 | R10 | protocol-bound | 2 | int32 wire width of top_k on the narrowest supported runtime (llama.cpp int32_t, vlm_runtime.MAX_TOP_K); vLLM and SGLang take larger ints, so the shared bound is the narrowest |
 | R11 | safety-bound | 6 | parser, archive or import bound that guards against hostile or corrupt input |
@@ -1249,7 +1258,7 @@ Total caps: **1110** in 133 files. Classes: protocol-bound 822, artifact-bound 1
 | R113 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:145. |
 | R114 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:146. |
 | R115 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:147. |
-| R116 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:148. |
+| R116 | protocol-bound | 1 | The asset id list of one pooled concept in the concept-pool-v1 and concept-pool-v2 replies (asset_ids, representative_asset_ids): the unchanged v1 wire bound of the former PoolConceptWire.asset_ids row, shared by both versions. |
 | R117 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:149. |
 | R118 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:150. |
 | R119 | protocol-bound | 1 | Full runtime declaration and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md:151. |
@@ -1653,7 +1662,7 @@ Total caps: **1110** in 133 files. Classes: protocol-bound 822, artifact-bound 1
 | R517 | safety-bound | 1 | R1 replay and smoke CLI readers use the versioned manifest parser's bounded input envelope. |
 | R518 | artifact-bound | 1 | The bound is the exact encoded length described by the digest-bound image descriptor. |
 | R519 | protocol-bound | 2 | The retrieval snapshot and record identifiers match the corresponding automatic-bundle wire identifier fields. |
-| R520 | protocol-bound | 3 | Shared concept and variant widths bound the corresponding store and retrieval wire fields. |
+| R520 | protocol-bound | 6 | Shared concept and variant widths bound the corresponding store and retrieval wire fields. |
 | R521 | protocol-bound | 1 | Bounds a MIME media-type identifier in the typed reference asset record. |
 | R522 | protocol-bound | 1 | The extracted source-selector excerpt uses the same MAX_SOURCE_SELECTOR_CHARACTERS invariant as the ledger selector validation. |
 | R523 | protocol-bound | 3 | Bounded result-gate evidence variants mirror the per-plan verification item domain and closed result reason record. |
@@ -1731,6 +1740,9 @@ Total caps: **1110** in 133 files. Classes: protocol-bound 822, artifact-bound 1
 | R595 | protocol-bound | 1 | output_compression is a percentage of the Images API request: 0 to 100 (documented parameter range) |
 | R596 | safety-bound | 1 | Bounded read of the pinned live qualification record before its digest check: a longer file is refused, never cut, so a pinned prefix cannot vouch for the rest (MAX_MANIFEST_BYTES, the manifest parser's input envelope). |
 | R597 | protocol-bound | 2 | Count of the region or edit ids that one soft mask of an editor request names, MAX_BINDINGS (512): the same bound as the lists of that request which the ids come from. |
+| R598 | protocol-bound | 1 | The concept-pool-v2 wire carries at most MAX_WIRE_ASSET_IDS representative ids per concept (PoolAssetIds); the profile follows the wire, because a longer list would make every reply with that concept fail. |
+| R599 | artifact-bound | 1 | The exact frame length of one cached vector (key, checksum and the packed values of the configured dimensions); the read also requires that length and verifies both digests. |
+| R600 | protocol-bound | 1 | The keyword subject copied into the stored per-part record, with the width of GenerationReferenceRecord.subject, which carries the same text in the same bundle. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

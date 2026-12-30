@@ -556,6 +556,13 @@ def _project_snapshot_counted(
         rights_record = _required_record(by_id, asset.rights_policy_id, RightsPolicyPayload, record)
         rights_payload = cast(RightsPolicyPayload, rights_record.payload)
         rights = rights_payload.rights_policy
+        if not _may_index_text(rights, evaluated_at):
+            continue
+        if not class_permits(rights, RightsClassUse.TEXT_INDEX, rights_class_uses):
+            skipped_rights_class += 1
+            continue
+        # Past the text gate only: the concept catalogue and the freeze resolve a representative
+        # through its text records, so a picture without them could never be used.
         if (
             pictures is not None
             and _may_index(rights, evaluated_at, RightsAction.INDEX_IMAGE)
@@ -585,11 +592,6 @@ def _project_snapshot_counted(
                     concept_ids=tuple(sorted(depicted)),
                 )
             )
-        if not _may_index_text(rights, evaluated_at):
-            continue
-        if not class_permits(rights, RightsClassUse.TEXT_INDEX, rights_class_uses):
-            skipped_rights_class += 1
-            continue
         applicability_record = _required_record(
             by_id, record.payload.applicability_id, ApplicabilityPayload, record
         )

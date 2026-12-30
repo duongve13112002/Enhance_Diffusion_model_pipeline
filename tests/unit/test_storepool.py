@@ -39,6 +39,7 @@ from image_correction.concept_pool_contracts import (
 )
 from image_correction.concept_pool_service import ConceptPoolService
 from image_correction.config import KnowledgeConceptPoolSettings
+from image_correction.knowledge_contracts import KnowledgeLifecycleState
 from image_correction.knowledge_production import ConcreteKnowledgeProductionService
 from image_correction.reference_representatives import (
     ImageProjection,
@@ -227,6 +228,51 @@ def test_catalogue_refuses_foreign_or_stale_representatives(defect: str) -> None
         catalogue(records, projection.model_copy(update={"pictures": tuple(pictures)}))
 
 
+@pytest.mark.parametrize("withdrawn", [("asset-0001",), ("asset-0001", "asset-0002")])
+def test_a_withdrawn_representative_leaves_the_other_pictures_and_concepts(
+    withdrawn: tuple[str, ...],
+) -> None:
+    """One picture withdrawn after the build must not take the whole catalogue down."""
+    records, projection = records_and_projection(3)
+    records += simple_records("rice", "Rice", asset_id="asset-rice")
+    rice = RepresentativePicture(record_id="asset-rice", picture_sha256=SHA, concept_ids=("rice",))
+    projection = projection.model_copy(
+        update={
+            "pictures": (*projection.pictures, rice),
+            "representatives": {
+                "pho-bo": ("asset-0001", "asset-0002"),
+                "rice": ("asset-rice",),
+            },
+        }
+    )
+    indexed = asset_membership(records)
+    heads = [
+        wrap(row.payload, row.version_id, lifecycle=KnowledgeLifecycleState.WITHDRAWN)
+        if row.record_id in withdrawn
+        else row
+        for row in records
+    ]
+    projected = build_concept_catalogue(
+        heads,
+        text_projection="semantic_text_v3",
+        evaluated_at=NOW,
+        rights_class_uses={},
+        indexed_assets=indexed,
+        representative_projection=projection,
+        representative_snapshot_id=KEY[0],
+    )
+    kept = {item.concept_id: item.representative_asset_ids for item in projected.concepts}
+    assert projected.coverage is not None
+    reasons = projected.coverage.excluded_by_reason
+    if len(withdrawn) == 1:
+        assert kept == {"pho-bo": ("asset-0002",), "rice": ("asset-rice",)}
+        assert reasons == {"asset_inactive": 1}
+    else:
+        # "asset-0000" is live but was never a representative, so the concept waits for a rebuild.
+        assert kept == {"rice": ("asset-rice",)}
+        assert reasons == {"asset_inactive": 2, "representative_unavailable": 1}
+
+
 async def test_service_refuses_a_catalogue_from_another_snapshot() -> None:
     records, projection = records_and_projection(1)
     stale = replace(catalogue(records, projection), representative_snapshot_id="index-0")
@@ -268,7 +314,10 @@ def test_v2_catalogue_excludes_a_concept_with_no_representative() -> None:
 def test_live_projection_requires_the_active_index_and_settings_seals() -> None:
     records, projection = records_and_projection(3)
     selection = ReferenceSelectionSettings(
-        representatives_per_concept=2, near_duplicate_cosine=0.95
+        representatives_per_concept=2,
+        near_duplicate_cosine=0.95,
+        max_pictures_per_concept=1,
+        order_policy=("representative_rank",),
     )
     projection = projection.model_copy(update={"selection_sha256": selection.sha256()})
     # Labelled store and index boundaries. The live catalogue projection is the production call.

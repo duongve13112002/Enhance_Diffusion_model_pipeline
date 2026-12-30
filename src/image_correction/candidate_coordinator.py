@@ -5011,7 +5011,7 @@ def _is_reviewable(result: CorrectionPipelineResult) -> bool:
             or is_editor_placed_shape(technical)
             or (
                 result.keep_unchanged is not None
-                and result.keep_unchanged.lost_edit
+                and result.keep_unchanged.edit_restored_away
                 and is_source_reuse_shape(technical)
             )
         )
