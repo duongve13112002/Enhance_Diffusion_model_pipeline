@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Generation first replies and count scope (1149, 1155, 1187, R-256, R-261)
+
+Commit 71034755 updated the standalone v15 generation inventory to V04 and the affected merged template to `merged_vlm_v31`. The v16 generation inventory retains V03. The [first-reply comparison](docs/note/R3-r18-observations.md#first-replies-after-the-negative-target-fix) separates successful participant binding from cue completeness. Preserve the inline two-row count qualification boundary. The approved laptop experiment must measure the separate candidate-only check and retain the ordinary rich verdict.
+
 ## Laptop r18 observations (1162, 1183–1184, R-242, R-261, R-267)
 
 The [r18 comparison](docs/note/R3-r18-observations.md) reuses the original ledger and media to avoid confounding a new generation with a new observer. A fresh generation is still a separate test for the [mixed X01 arm](tasks/T55F_LUNA_PREFLIGHT.md). The Luna result on X03 supports a provider-dependent decision. It does not justify bypassing ambiguity checks. No default route change.

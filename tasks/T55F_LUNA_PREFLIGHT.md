@@ -33,7 +33,15 @@ The PM set a local USD 1 ceiling in addition to the five-attempt limit. The wors
 
 ## Handoff
 
-- **Current status** — Offline profile passes. QA1 found stale witness, unsuitable corrected source and partial-call accounting faults. All three fixed, 38 focused tests passed and QA2 accepted the delta. PM dry at 03:31 ICT reported evidence binds, free ports, Haiku 60 plus reserve 28 within 267 and DRY OK. Decision-scoped profile 2808/2808 keys matched. Doctor and editor-bootstrap exited 0. No live attempt yet.
+Dec 30, 05:58 ICT. To isolate startup recovery from prior jobs, the PM moved only the generation and correction database and artifact paths into a dedicated local store. These four configurable path overrides matched the approved delta (2,808 keys, zero unexplained differences). The previous ten role changes still match. No spend ledger moved. Fresh dry run passed with the same evidence, and 19 refusals passed. Total earlier Luna use now 6/500. Aggregate budgets need a final check immediately before launch.
+
+- **Current status** — Mixed X01 ran. Generation met by eye, edit missed, neither passed automatically. Offline profile passes. QA1 found stale witness, unsuitable corrected source and partial-call accounting faults. All three fixed, 38 focused tests passed and QA2 accepted the delta. PM dry at 03:31 ICT reported evidence binds, free ports, Haiku 60 plus reserve 28 within 267 and DRY OK. Decision-scoped profile 2808/2808 keys matched. Doctor and editor-bootstrap exited 0. The single live attempt is recorded below.
 - **What was already done** — Checked the active settings and grant. Private launcher unit checks passed with 40 dummy tests.
-- **What the next agent must do** — Coordinate with peers, check resources and current limits at launch, inspect actual images and compare stage inputs.
+- **What the next agent must do** — Keep the one-shot evidence and follow the separate admission diagnosis.
 - **What must not be repeated** — Never replace the baseline, historical ledger, prior evidence or an attempted mixed job.
+
+## Live result, Dec 30 06:41–06:47 ICT
+
+The PM launched `.tmp/lunakit1230/kit.py --live` with the approved profile digest above and X01 via `.tmp/pm-state/1011-resume/step.ps1`. Dry and approval passed with a 28-call Haiku reserve and a five-attempt Luna ceiling. No retry. The project ports were initially free. The RTX 5070 Laptop GPU started and ended at 0 MiB. Embedding, knowledge, editor, SAM and correction reported ready in 65.64, 34.14, 16.92, 9.81 and 10.30 seconds respectively, then all five stopped and released their ports. Kit peak 5,303 MiB, outer sampler 5,087 MiB, peak tree RSS 3,908,136,960 bytes and minimum free RAM 15,629 MiB. The outer command exited 0 after 361.3 seconds. The edit did not meet the request.
+
+The original photo in `runs/fluxref1019/1035/fixtures/pho.png` was inspected before the run. Its 512×512 (1:1) transfer plan retained SHA-256 `93156b688893ed8dcedadd92086ad3cfc4f8f991c5dab686d31c3e298a1f8fde`. The source at `runs/fluxref1019/luna1175/X01/generation/deliverable.png` was generated within this job. The source and returned edit measured 1024×1024 (1:1), identical by SHA-256. No image was dispatched to a Luna audit or FLUX edit. [Observations and cause](../docs/note/R3-r18-observations.md#mixed-x01-1175). No live attempt remains for this case in this arm.

@@ -16,7 +16,7 @@ Unless the header says `Trivial: yes`, write into the task file first:
 2. **Questions:** at most 5, ranked by impact, each with a proposed answer.
 3. **Plan:** what exists, what is missing, the steps, and finish checks mapped to the done check.
 
-A file-changing task then replies with Step 0 and stops until the plan is approved (who reads it: [PM_WORKFLOW_RULES](PM_WORKFLOW_RULES.md)). Reviewers, scouts, checkers and researchers put Step 0 at the top of their report and continue. Step 0 reuses `Research required before code` and the hazard map; it adds no separate research step.
+Only a large task (new feature, architecture or contract change; decision 878) replies with Step 0 and stops until the plan is approved (who reads it: [PM_WORKFLOW_RULES](PM_WORKFLOW_RULES.md)); every other file-changing task continues in the same turn. Reviewers, scouts, checkers and researchers put Step 0 at the top of their report and continue. Step 0 reuses `Research required before code` and the hazard map; it adds no separate research step.
 
 After approval, build one step at a time inside scope, with a two-line summary per step under `## Steps` in the task file. Deliver the output, the plan, the check results and `not_run` (what was not done, with the reason).
 

@@ -1,10 +1,12 @@
 # PM dispatch policy
 
-Updated 2026-12-29. Decisions 1177, 1180–1182 govern this Codex PM. [Previous policy](archive/PM_POLICY-before-1022.md) is historical.
+Updated 2026-12-30. Decisions 1178–1180, 1182, 1189 and 1190 govern selection. [Previous policy](archive/PM_POLICY-before-1022.md) is historical.
 
 ## Current selection
 
-Use only in-app Codex agents. Select model and effort for each task by scope, cost and risk. No single model is mandatory. Use an independent reviewer. The previous CLI and alternating assignments are inactive.
+Claude is the PM (1189). Development tasks alternate between Codex and Claude Code, and the other one reviews (1178, 1179, 1190). Both run as interactive CLI workers ([launcher](../docs/note/R3-interactive-cli-workers.md)); no Antigravity (1110). When the provider filter stops Codex, Claude does that task. Select model and effort for each task by scope, cost and risk; no single model is mandatory (1180).
+
+For Claude, map the table below by capability (1043, 1051): Luna rows to Haiku 5.5, Terra to Sonnet 5.6 medium, Sol to Sonnet 5.6 high, high-risk Sol work and review to Opus 5.6 high, Astra to Fable 5.2 with the same approval. Native in-app Codex agents apply only while the user makes Codex the PM (1181).
 
 The project supports [CLI workers](../tools/agent-workflow/README.md#codex-workers) and [coordination across agent families](archive/ORCHESTRATION-before-1022.md).
 
@@ -26,8 +28,8 @@ PM routing guidance for new assignments (R-151, R-156). Pick the least costly co
 
 Astra stays an escalation choice (642, updated by 1022). Keep Sol at 6.2. High risk includes security, authorization, evidence binding, GPU or process lifecycle and architecture. An escalated change merits a fresh reviewer of matching capability.
 
-- Verify native model IDs and supported efforts before assignment. Specify both explicitly when available. Record the requested settings, reason and actual confirmation in the brief and tracker. If unavailable, report the limitation. Never claim an unverified setting, downgrade to save quota or switch families.
-- When the native tool requires a new context for model or effort selection, pass a self-contained brief and paths. Keep an existing agent's settings unchanged. Continue timed-out work from its checkpoint with a suitable Codex successor. If no suitable Codex worker is available, preserve progress and report the blocker.
+- Verify native model IDs and supported efforts before assignment. Specify both explicitly when available. Record the requested settings, reason and actual confirmation in the brief and tracker. If unavailable, report the limitation. Never claim an unverified setting, downgrade to save quota or switch families outside 1179.
+- When the native tool requires a new context for model or effort selection, pass a self-contained brief and paths. Keep an existing agent's settings unchanged. Continue timed-out work from its checkpoint with a suitable successor. If no suitable worker is available, preserve progress and report the blocker.
 - Implementation tiers (101, 128, 134, 1022) follow the work table. Start bounded implementation at tier 2 (Terra, up to three attempts) and multi-module or hard work at tier 3 (Sol, up to four). Move up only after exhausting the tier or recording a blocker. Tier 4 (Astra, up to two) requires the user's approval to go beyond tier 3. Luna is read-only. Independent review uses its own row.
 - A handoff never resets counts. At the [fix-round cap](PM_WORKFLOW_RULES.md#plan-gate-and-fix-round-cap-decision-336) or on exhaustion of tier 4, whichever comes first, mark the task `BLOCKED` and return it to the user.
 

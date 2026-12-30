@@ -1,6 +1,7 @@
 ---
 name: fable-escalation-high
-description: Tier-4 implementer. Use only after Opus 5.6 has used its tier-3 attempts on the same task and the concrete blocker is recorded in the task handoff (ladder in tasks/PM_POLICY.md).model: claude-fable-5-2
+description: Tier-4 implementer. Use only after Opus 5.6 has used its tier-3 attempts on the same task and the concrete blocker is recorded in the task handoff (ladder in tasks/PM_POLICY.md).
+model: claude-fable-5-2
 effort: high
 tools: Read, Grep, Glob, Edit, Write, PowerShell, Bash, Skill, ToolSearch, Monitor
 skills:

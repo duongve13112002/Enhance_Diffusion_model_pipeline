@@ -1,8 +1,8 @@
 # Research Note Index and Manager
 
-- [Laptop r18 observations](R3-r18-observations.md) compares X01 and X03 at matched first-observation inputs. Use it to separate delivery, dispatch, verification and model responses. Two laptop jobs, two Luna calls, Gemini setup refused, server gate unmeasured.
+- [Laptop r18 observations](R3-r18-observations.md) separates dispatch, delivery, verification and model responses. Includes two laptop jobs, the historical G02 count, three fixed API controls, paired observer outcomes, six live planner replies and a registered 20-picture count set. Count and server qualification remain unmeasured.
 
-- [OpenAI requirement planning](OAIPLAN-1227.md) covers the shared window, main-checkout probe, reference verifier, audited plan authority and generated SOURCE dispatch. Both SDK formats have offline evidence for fixed-length framing, exact body bytes and SOURCE revocation. Live acceptance is pending.
+- [OpenAI requirement planning](OAIPLAN-1227.md) covers the shared window, main-checkout probe, reference verifier, audited plan authority and generated SOURCE dispatch. Both SDK formats have offline evidence for fixed-length framing, exact body bytes and SOURCE revocation. See the laptop image input section for X03 live observation and usage limits. End-to-end acceptance is pending.
 
 - [Named empty placement regions](R3-auto-add.md#named-empty-placement-regions) describes the three independent votes, integer-grid containment and receipt-bound automatic replay. Use it to diagnose hosted ADD occlusion refusals. Synthetic CPU checks cover the protocol and geometry. Live qualification is pending.
 

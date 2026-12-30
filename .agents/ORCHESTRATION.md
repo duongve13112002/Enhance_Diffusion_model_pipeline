@@ -1,16 +1,16 @@
 # Agent orchestration and reuse
 
-Updated 2026-12-29 (decisions 1177, 1181–1182). [CLI and cross-agent procedures](../tasks/archive/ORCHESTRATION-before-1022.md) remain available. [PM_POLICY](../tasks/PM_POLICY.md) governs current routing and review.
+Updated 2026-12-30 (decisions 1178, 1179, 1189, 1190). [CLI and cross-agent procedures](../tasks/archive/ORCHESTRATION-before-1022.md) remain available. [PM_POLICY](../tasks/PM_POLICY.md) governs current routing and review.
 
 ## 0. Scope
 
-Use native Codex agents only. Pick model and effort for each assignment per PM_POLICY. Fill free slots only with work that is really needed. At most four busy workers per project (818), subject to available host slots and resources. Idle agents do not count. Prefer warm agents for related work within S15. Each task has a fresh independent reviewer. Only the same task's delta review returns to that reviewer.
+Claude is the PM. Development tasks go to Codex and Claude Code in turn, and the other one reviews (Opus for high-risk work). Only these two run (no Antigravity), as interactive CLI consoles, under the same rules. Pick model and effort for each assignment per PM_POLICY. Fill free slots only with work that is really needed. At most four busy workers per project (818), subject to available host slots and resources. Idle agents do not count. Prefer warm agents for related work within S15. Each task has a fresh independent reviewer. Only the same task's delta review returns to that reviewer.
 
 ## 1. Working mode
 
 The current mode is the `CURRENT MODE` line in the `ORCHESTRATION` block of CLAUDE.md and AGENTS.md (section 12). If it is missing, the default is **DELEGATE**.
 
-- **DELEGATE (default):** delegating to Codex agents is allowed; every rule in this file applies.
+- **DELEGATE (default):** delegating to worker agents is allowed; every rule in this file applies.
 - **SOLO:** the orchestrator does every task itself, creates no agent and delegates nothing. A running agent may finish its current work; it gets nothing more and is retired per section 4 when it is no longer used.
 
 Changing the mode:
@@ -89,7 +89,7 @@ When to clean up:
 Reuse a QA agent only for a delta review of the same task (S15, S18).
 
 When there is something to evaluate (a task just finished, or a retest after a fix):
-1. For a new task, assign a fresh independent Codex reviewer. For a retest, prefer the same reviewer and send only the delta.
+1. For a new task, assign a fresh independent reviewer from the other tool. For a retest, prefer the same reviewer and send only the delta.
 2. If no suitable slot is free, queue the review. Never let the author review their own work.
 3. The PM checks the report and evidence before accepting or returning findings.
 

@@ -1,15 +1,19 @@
 # Implementation Status
 
-- Dec 30 04:38 ICT (R-151, R-261). [Prior CI](archive/STATUS_R3_2026-12-30.md). CI 52609484742 on a214b037 passed all Ubuntu shards. Windows shard 1 timed out waiting for Node. Coverage skipped. PRIVATE confirmed. Two bounded UI test fixes reviewed, 2/2 local passes.
+- 1189, 1193, 1194. Claude is PM, hold 1188 lifted Dec 30 12:15 ICT. RAM start guard for laptop FLUX jobs 8,192 MB.
+- Dec 30 06:58 ICT. [Prior CI](archive/STATUS_R3_2026-12-30.md). 52624902029 and 52632345572 green, db5148b5 PRIVATE.
 
 Current state only. Keep one short row per active, blocked or pending item ([character budgets](../tools/agent-workflow/doc_budgets.json), decision 263). Archives: [2026-12-26](archive/STATUS-condensed-20261226.md), [2026-12-15](archive/STATUS-condensed-20261215.md), [2026-12-13](archive/STATUS-condensed-20261213.md), [2026-12-08](archive/STATUS-condensed-20261208.md), [2026-12-07](archive/STATUS-condensed-20261207.md), [2026-11-29](archive/STATUS-condensed-20261129.md), [2026-11-06](archive/STATUS-condensed-20261106.md). [Decisions](DECISIONS_INDEX.md), [snapshot](PROJECT_CONTEXT.md), [plan](IMPLEMENTATION_PLAN.md), PM state `.tmp/pm-state/next-tasks.md`.
 
 ## Current state
 
 - **1041, Dec 21.** R3 implementing. The PM continues the [approved queue](IMPLEMENTATION_PLAN.md) across milestones. See [the pre-reconciliation snapshot](archive/STATUS-before-1041.md) for the original 36 entries, decisions and remaining historical issues. PM ownership and target times are in the local tracker.
-- T4h 2437589c. Residual placement conflict signal for place-only ban tagged identity. Older incomplete v15 repairs can admit an unrelated addition. T55f 64d2180b integrated. Matched X03 audit verified, full-flow proof pending. Native Codex PM and independent QA (1181–1182).
-- [Laptop r18](../docs/note/R3-r18-observations.md) X01 edit delivered unverified, X03 stopped before editing. Luna disagreed with Haiku on X03 and failed response validation on X01. Gemini setup refused. No rental. Q256 pending for Images API.
-- PM decision pending user review. One mixed X01 probe per 1125, 1151, 1162, 1175, 1184. Luna reviewed second reader on both legs plus edit audit. Both Haiku verifiers unchanged. Up to five attempts within 500. Offline only so far. No new defaults.
+- T4h 2437589c. Residual placement conflict signal for place-only ban tagged identity. Older incomplete v15 repairs can admit an unrelated addition. T55f 64d2180b integrated. Matched X03 audit verified, full-flow proof pending.
+- [Laptop r18](../docs/note/R3-r18-observations.md) X01 edit delivered unverified, X03 stopped before editing. Luna disagreed with Haiku on X03 and failed response validation on X01. Gemini setup refused. No rental. Fixed API controls (1185) met 3/3 primary intents by eye, preservation partial.
+- Q257 approved (T55g, R-242, R-267). Opt-in OpenAI edit checks for exact consented user references and review on proven malformed Claude placement replies. No new spend. Allowance accounting proceeds separately.
+- PM decision pending user review (1145, 1061). T56 starts with trusted requirements. Implied scope remains unverified. No extra grant.
+- Q258 approved (R-256). Trial one blind count call per eligible laptop job after qualification (1187).
+- [1175](T55F_LUNA_PREFLIGHT.md) X01 generated, edit refused before audit. COUNT linked to ADD. T55h diagnosis.
 - Dec 24 17:19 to Dec 25 19:07 entries: [archived verbatim](archive/STATUS-condensed-20261226.md).
 - Dec 25 20:58 to Dec 28 21:30 dated entries: [archived verbatim](archive/STATUS_R3_2026-12-28.md).
 - **Accepted by the user (1073)**, kit and laptop local profiles only: `job_seconds` 7300 with bundle ages 12400; reader timeouts 60 s; the kit accepts exactly the 2 explained `ambiguous` reader rows (both count as spent); only FLUX steps 06 and 07 rerun; kit service-start waits 900/600 s.
