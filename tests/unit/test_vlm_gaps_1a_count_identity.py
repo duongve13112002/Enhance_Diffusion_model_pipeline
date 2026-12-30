@@ -298,8 +298,8 @@ def test_reader_admits_holds_the_provider_and_model_equal(
     assert not route.reader_admits("sam", call_provenance("gemini"), "total")
 
 
-def test_both_cloud_providers_are_cloud_call_routes() -> None:
-    assert {"claude", "gemini"} == CLOUD_CALL_ROUTES
+def test_every_cloud_provider_is_a_cloud_call_route() -> None:
+    assert {"claude", "gemini", "openai"} == CLOUD_CALL_ROUTES
 
 
 @given(

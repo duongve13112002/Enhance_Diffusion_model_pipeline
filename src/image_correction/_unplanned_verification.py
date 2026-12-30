@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -22,6 +21,7 @@ from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
 from image_correction.correction_jobs import (
     CorrectionArtifactKind,
     CorrectionArtifactRecord,
+    CorrectionJobDriverOperationalError,
     CorrectionJobState,
     CorrectionJobStoreError,
     DurableCorrectionJob,
@@ -596,7 +596,7 @@ def build_unplanned_verification_evidence(
     capability, current authority and the selected verifier's own wire grant.
     """
     store = runtime.store
-    database_failures: tuple[type[Exception], ...] = (sqlite3.OperationalError,)
+    database_failures: tuple[type[Exception], ...] = (CorrectionJobDriverOperationalError,)
     if isinstance(generation_store, GenerationJobStore):
         database_failures += (generation_store._sqlite.OperationalError,)
     try:

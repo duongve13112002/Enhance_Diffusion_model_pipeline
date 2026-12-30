@@ -69,6 +69,8 @@ from image_correction.mixed_span_repair import (
 )
 from tests.support.reviewed_fork_profile import required_language_fields
 from tests.unit.test_correction_negation_judgement import VLM, NegationDouble, _tags
+from tests.unit.test_route_a_ordering import USE_CONTEXT
+from tests.unit.test_route_a_provider import Lease, VlmClientDouble, good, local_stage, owned
 
 C11 = "Cô gái mặc áo dài đỏ, không đội nón lá"
 IDENTITY = ("local", "qwen-test-double")  # test-only stand-in of an LMF-1 listed identity
@@ -1332,9 +1334,6 @@ def test_edit_several_affirmed_sub_spans_each_become_a_keyword(
 def test_edit_catalogue_marks_each_split_child_span(
     project_tmp: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tests.unit.test_route_a_ordering import USE_CONTEXT
-    from tests.unit.test_route_a_provider import Lease, VlmClientDouble, good, local_stage, owned
-
     prompt = "entity:hat, entity:cat orange dog"
     items = [
         ("cat", "entity", "affirmative", -1),

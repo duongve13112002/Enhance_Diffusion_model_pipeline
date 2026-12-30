@@ -113,9 +113,10 @@ class EditReferenceStoreBusyError(CorrectionJobStoreError):
     """The correction writer could not be reserved within its dispatch wait."""
 
 
-# The database driver's own error class, exported so that callers of the store can
+# The database driver's own error classes, exported so that callers of the store can
 # catch a raw driver failure without importing the driver module themselves.
 CorrectionJobDriverError = sqlite3.Error
+CorrectionJobDriverOperationalError = sqlite3.OperationalError
 
 
 class CorrectionJobIntegrityError(CorrectionJobStoreError):
