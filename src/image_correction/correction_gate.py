@@ -61,7 +61,7 @@ from image_correction.audit_service import (
     execution_audit_receipt,
 )
 from image_correction.auto_reference_client import AutoReferenceClientError
-from image_correction.auto_reference_evidence import AutoReferenceEvidence
+from image_correction.auto_reference_evidence import AutoReferenceEvidence, canonical_sha256
 from image_correction.auto_reference_keywords import NegationQuestion
 from image_correction.auto_reference_negation_judge import (
     NegationJudgeCallable,
@@ -471,6 +471,10 @@ class PreEditorOutcome(GateModel):
     # R3-A3: the evidence (omitted when off) and, in process only, the bundle bytes
     # and member blobs the runtime persists beside it.
     auto_references: AutoReferenceEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Binds the unchanged primary placement to this job's full audit and stage result.
+    unchanged_placement_reference_sha256: Sha256Digest | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     auto_reference_payload: SkipValidation[AutoReferenceStageResult] | None = Field(
@@ -1504,6 +1508,13 @@ class RequirementAuditCoordinator:
                     ),
                     auto_references=None if auto is None else auto.evidence,
                     auto_reference_payload=auto,
+                    unchanged_placement_reference_sha256=(
+                        unchanged_placement_reference_sha256(
+                            placement_receipt, pending_placement, auto.evidence
+                        )
+                        if auto is not None and final_proposal == pending_placement
+                        else None
+                    ),
                 )
             # Placement codes say which check stopped an added object; they are fixed
             # application identifiers, filtered again so no other text can pass.
@@ -2850,6 +2861,30 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
             raise BundleRefusalError(
                 "audit_receipt", "audit receipt does not match the frozen review bundle"
             ) from error
+
+
+def unchanged_placement_reference_sha256(
+    receipt: QwenAuditExecutionReceipt | AuditExecutionReceiptV2,
+    proposal: PendingPlacementEvidence,
+    references: AutoReferenceEvidence,
+) -> str | None:
+    """Bind a stage's source-only placement evidence to the original job audit."""
+
+    if (
+        proposal.anchor_observation_evidence is None
+        or references.placement_response_sha256s
+        or references.plan_synthesis is not None
+        or references.model_text_reading is not None
+        or any(keyword.decision == "reference_edit" for keyword in references.keywords)
+    ):
+        return None
+    return canonical_sha256(
+        (
+            receipt.model_dump(mode="json"),
+            proposal.model_dump(mode="json"),
+            references.model_dump(mode="json"),
+        )
+    )
 
 
 def bind_placement_receipt(

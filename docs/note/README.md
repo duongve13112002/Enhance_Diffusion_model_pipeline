@@ -10,7 +10,7 @@
 
 - [OpenAI requirement planning](OAIPLAN-1227.md) covers the shared window, main-checkout probe, reference verifier, audited plan authority and generated SOURCE dispatch. Both SDK formats have offline evidence for fixed-length framing, exact body bytes, SOURCE revocation and reference-roster checks. Live acceptance is pending. [Edit verification and count](../verification.md#openai-edit-verification-with-user-references)
 
-- [Named empty placement regions](R3-auto-add.md#named-empty-placement-regions) describes the three independent votes, integer-grid containment and receipt-bound automatic replay. Use it to diagnose hosted ADD occlusion refusals. Synthetic CPU checks cover the protocol and geometry. Live qualification is pending.
+- [Named empty placement regions](R3-auto-add.md#named-empty-placement-regions) describes the three votes, integer-grid containment and receipt-bound replay, including a completed reference stage that leaves a source-only placement unchanged. Use it to diagnose ADD occlusion refusals. Synthetic CPU verification only.
 
 - [Generation count scope and qualification](GENCOUNT-1226.md) describes set registration, separate Claude and OpenAI reports, route pins and measured cells. CPU contracts use doubles. Live reader quality is unmeasured.
 
