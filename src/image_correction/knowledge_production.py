@@ -3426,11 +3426,16 @@ class ConcreteKnowledgeProductionService:
         return await _run_owned_index_stage(finalize_projection), vectors
 
     def _image_runtime(self, identity: EmbeddingRunIdentity | None) -> ImageEmbeddingRuntime:
+        """The image side of the embedding service, shared by the channel and the vector cache.
+
+        The cache's narrower family rule stays in ``_build_image_projection``: the image channel
+        also serves a family whose preprocessing is not attested (EmbeddingGemma 2).
+        """
+
         images = cast(ImageEmbeddingRuntime, self._embeddings)
         if (
             identity is None
             or "image" not in identity.modalities
-            or identity.family not in IMAGE_VECTOR_FAMILIES
             or not getattr(images, "supports_images", False)
         ):
             raise KnowledgeRuntimeConfigurationError(

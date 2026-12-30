@@ -52,6 +52,10 @@ from image_correction.generation_correction import (
 )
 from image_correction.generation_jobs import GeneratedPicture
 from image_correction.generation_pipeline import CorrectionHandoff, StageFailureError
+from image_correction.generation_references import (
+    AllocationOutcome,
+    GenerationAllocationRecord,
+)
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
@@ -411,6 +415,28 @@ def adapter(dispatcher: Any, store: FakeStore, **config: Any) -> InProcessGenera
     )
 
 
+def frozen_allocations(
+    built: Any, outcome: AllocationOutcome
+) -> tuple[GenerationAllocationRecord, ...]:
+    """One allocation record per service-bundle member, without picture parts."""
+
+    return tuple(
+        GenerationAllocationRecord(
+            keyword_id=f"G{index}",
+            requirement_id=keyword.requirement_id,
+            record_id=entry.record_id,
+            reference_asset_id=entry.binding.reference_asset_id,
+            blob_id=entry.blob.blob_id,
+            rank=entry.rank,
+            fusion=entry.scores.fusion,
+            raw_cosine=entry.scores.raw_cosine,
+            outcome=outcome,
+        )
+        for index, keyword in enumerate(built.bundle.keywords, start=1)
+        for entry in keyword.entries
+    )
+
+
 def frozen_service(ledger: Any, **overrides: Any) -> tuple[Any, Any]:
     """A generation-principal service bundle and the generation-bundle stand-in naming it."""
 
@@ -433,7 +459,9 @@ def frozen_service(ledger: Any, **overrides: Any) -> tuple[Any, Any]:
         catalogue_binding=False,
         # R3-MERGED-VLM: no merged concept record unless a test sets one.
         merged_concepts=None,
+        # No picture was sent, so every member was dropped; a test that sets references says "sent".
         references=(),
+        allocations=frozen_allocations(built, "dropped_by_cap"),
     )
     return built, bundle
 
@@ -667,6 +695,7 @@ async def test_a_frozen_bundle_with_an_unkept_member_is_never_submitted(case: st
     assert dispatcher.submitted == []
     # Every member kept: the frozen bundle is reused.
     bundle.reference_verification = SimpleNamespace(status="verified")
+    bundle.allocations = frozen_allocations(built, "sent")
     bundle.references = tuple(
         SimpleNamespace(
             requirement_ids=(keyword.requirement_id,),

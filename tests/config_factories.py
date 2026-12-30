@@ -632,6 +632,21 @@ def generation_acceptance_payload(**overrides: object) -> dict[str, object]:
     return block
 
 
+def keep_unchanged_off_payload() -> dict[str, object]:
+    """The required ``keep_unchanged`` block switched off, with the profiles' other values.
+
+    Off keeps the editor output of a fixture written before the restoration step (0f27e6a5).
+    """
+
+    return {
+        "enabled": False,
+        "difference_threshold": 15.0,
+        "blur_sigma": 8.0,
+        "transition_width": 60.0,
+        "color_match": True,
+    }
+
+
 def managed_vision_payload() -> dict[str, object]:
     """Read the explicit development Qwen profile for test-only variations."""
 

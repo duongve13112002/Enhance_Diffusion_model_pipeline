@@ -19,6 +19,7 @@ permits both; without a text record the catalogue could not resolve the picture.
 checks the current raster bounds, consults a project-local cache, then refuses
 before image dispatch if the number of misses exceeds the configured build cap.
 Qwen3-VL and Mistral supply bound preprocessing evidence through service-info.
+Only this cache needs that evidence; `knowledge.image_channel` also serves EmbeddingGemma 2.
 
 Each concept first takes a picture from the smallest group of depicted concepts.
 The first pick is closest to the centroid of its concept. Picks after that maximize

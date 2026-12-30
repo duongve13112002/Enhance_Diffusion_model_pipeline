@@ -150,9 +150,15 @@ async def test_external_service_info_depth_guard_precedes_recursive_parser(monke
 def test_snapshot_union_depth_limit_property(depth: int) -> None:
     """The shared stored ceiling admits valid shallow documents and refuses deeper ones."""
     record = bundles._record("property")
-    payload = record.evidence_document[:-1] + ',"nested":' + "[" * (depth - 1)
+    # The index joins the candidate's own assertion; the shared double leaves the evidence empty.
+    document = json.loads(record.evidence_document)
+    assertion_id, selector = record.candidate.source_assertion_id, "page=1"
+    document["asset"]["assertion_ids"] = [assertion_id]
+    document["evidence"] = [{"assertion": {"assertion_id": assertion_id, "selector": selector}}]
+    payload = json.dumps(document)[:-1] + ',"nested":' + "[" * (depth - 1)
     payload += "0" + "]" * (depth - 1) + "}"
-    record = record.model_copy(update={"evidence_document": payload})
+    candidate = record.candidate.model_copy(update={"selector": selector})
+    record = record.model_copy(update={"evidence_document": payload, "candidate": candidate})
     if depth > json_depth.MAX_STORED_JSON_DEPTH:
         with pytest.raises(KnowledgeApiError) as caught:
             _snapshot_selection(record, record.candidate)

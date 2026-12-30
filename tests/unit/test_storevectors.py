@@ -755,6 +755,22 @@ async def test_image_admission_refuses_build_instead_of_cutting(
     assert embedding.closed
 
 
+async def test_a_family_without_attested_preprocessing_never_fills_the_vector_cache(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    """The image channel serves EmbeddingGemma 2; the vector cache still refuses it."""
+    embedding = channel_fixture._ImageEmbedding()
+    async with service._service(
+        project_root, project_tmp, embedding=embedding, activate=False
+    ) as env:
+        channel_fixture._external_runtime(env, None)
+        env.service._runtime = replace(env.service._runtime, image_vectors=_vector_settings())
+        assert (await channel_fixture._build_status(env)).state == "failed"
+        assert embedding.image_calls == []
+        assert env.service._active is None
+
+
 @pytest.mark.parametrize("outcome", ["wrong_identity", "cancel"])
 async def test_failed_or_cancelled_build_drains_the_embedding_request(
     project_root: Path,
