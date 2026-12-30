@@ -4,6 +4,22 @@
 
 Commit 71034755 updated the standalone v15 generation inventory to V04 and the affected merged template to `merged_vlm_v31`. The v16 generation inventory retains V03. The [first-reply comparison](docs/note/R3-r18-observations.md#first-replies-after-the-negative-target-fix) separates successful participant binding from cue completeness. Preserve the inline two-row count qualification boundary. The approved laptop experiment must measure the separate candidate-only check and retain the ordinary rich verdict.
 
+## Knowledge text script admission (T22c, decision 1197, R-206, R-258, R-261)
+
+Use the UTS #39 Highly Restrictive script criterion with each entry point's existing text syntax. Separate augmented sets preserve the writing-system boundaries that a merged East Asian family would erase. [Rule and property provenance](docs/knowledge-platform.md#script-admission-for-knowledge-text)
+
+## T55b.2 OpenAI generation count (R-256, R-261, R-267)
+
+The generation verifier measures and consumes the same V06 observation. Qualification uses a distinct synthetic original digest for each labelled trial so repeated claims can have separate exact candidate grants. The report pins the reviewed manifest and variant, and ordinary COUNT authority requires a settled initial attempt from them. Source hashes change for affected historical reports. [Qualification and setup](docs/note/GENCOUNT-1226.md#openai-generation-route-t55b2-r-256-r-261-r-267)
+
+## OpenAI generation identity (T55c, R-256, R-261, R-267)
+
+Generation acceptance binds the stage roster to the candidate and the parent job's original prompt digest. OpenAI identity and second look require proof from the generation record before booking a provider call. The manifest grants identity separately from screening. [Profile and evidence](docs/note/R3-identity-judge-route.md#openai-t55c-decisions-1151-and-1174).
+
+## Route-A occurrence repair (R-206, R-258, R-261)
+
+`pc_r5` uses the entity excerpt as its occurrence anchor when the pool query includes modifiers. The new prompt pin distinguishes the clarified instructions from the previous wording. [Occurrence contract and evidence](docs/note/R3-route-a.md#judging-one-use-of-a-repeated-word)
+
 ## Laptop r18 observations (1162, 1183–1184, R-242, R-261, R-267)
 
 The [r18 comparison](docs/note/R3-r18-observations.md) reuses the original ledger and media to avoid confounding a new generation with a new observer. A fresh generation is still a separate test for the [mixed X01 arm](tasks/T55F_LUNA_PREFLIGHT.md). The Luna result on X03 supports a provider-dependent decision. It does not justify bypassing ambiguity checks. No default route change.

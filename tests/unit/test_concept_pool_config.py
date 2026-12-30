@@ -81,6 +81,7 @@ OVERRIDES: dict[str, Any] = {
     "k": 3,
     "t": 0.5,
     "restoration": False,
+    "restored_prompt_scoring": "original_only",
     "description_max_characters": 120,
     "model_pool_profile": None,
     "max_prompt_characters": 1_000,
@@ -104,6 +105,8 @@ INVALID: list[tuple[str, Any]] = [
     ("t", float("inf")),
     ("t", "0.35"),
     ("restoration", "yes"),
+    ("restored_prompt_scoring", "restored_only"),
+    ("restored_prompt_scoring", None),
     ("description_max_characters", 0),
     ("description_max_characters", True),
     ("model_pool_profile", ""),
@@ -177,6 +180,7 @@ def test_the_overlay_is_a_fragment_with_the_measured_values() -> None:
     settings = KnowledgeConceptPoolSettings.model_validate(_block())
 
     assert (settings.k, settings.t, settings.restoration) == (1, 0.35, True)
+    assert settings.restored_prompt_scoring == "max_of_original_and_restored"
     assert settings.description_max_characters == 300
 
 
@@ -215,6 +219,8 @@ def test_a_non_default_value_is_stored(key: str) -> None:
         updates["model_pool_profile"] = None
     if key == "model_pool_profile":
         updates["restoration"] = False
+    if updates.get("restoration") is False:
+        updates["restored_prompt_scoring"] = None
 
     changed = KnowledgeConceptPoolSettings.model_validate({**block, **updates})
 
@@ -227,7 +233,12 @@ def test_a_missing_key_is_refused(key: str) -> None:
     block = _block()
     del block[key]
 
-    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+    message = (
+        "restored_prompt_scoring is required"
+        if key == "restored_prompt_scoring"
+        else "declare every setting explicitly"
+    )
+    with pytest.raises(ValidationError, match=message):
         KnowledgeConceptPoolSettings.model_validate(block)
 
 
@@ -246,16 +257,19 @@ def test_the_restorer_profile_is_set_exactly_when_restoration_is_on() -> None:
     block = _block()
     with pytest.raises(ValidationError, match="set exactly when restoration is on"):
         KnowledgeConceptPoolSettings.model_validate({**block, "model_pool_profile": None})
+    block.pop("restored_prompt_scoring")
     with pytest.raises(ValidationError, match="set exactly when restoration is on"):
         KnowledgeConceptPoolSettings.model_validate({**block, "restoration": False})
     off = KnowledgeConceptPoolSettings.model_validate(
         {**block, "restoration": False, "model_pool_profile": None}
     )
     assert off.model_pool_profile is None
+    assert off.restored_prompt_scoring is None
 
 
 def test_a_priming_deadline_needs_a_restorer_and_every_committed_overlay_keeps_it_off() -> None:
     block = {**_block(), "restoration": False, "model_pool_profile": None}
+    block.pop("restored_prompt_scoring")
     with pytest.raises(ValidationError, match="needs restoration on"):
         KnowledgeConceptPoolSettings.model_validate(
             {**block, "restorer_priming_timeout_seconds": 45.0}
@@ -361,6 +375,29 @@ def test_the_prompt_bound_must_fit_the_request_bytes_and_one_embedding_input() -
     index_payload["knowledge"]["index"]["max_query_characters"] = 1_999
     with pytest.raises(ValueError, match="exceeds the index query bound"):
         RuntimeSettings.model_validate(index_payload)
+
+
+@pytest.mark.parametrize("key", ["max_batch_inputs", "max_total_characters"])
+def test_the_two_query_mode_requires_one_embedding_batch(key: str) -> None:
+    payload = _payload()
+    knowledge = payload["knowledge"]
+    embedding = knowledge["embedding"]
+    if key == "max_batch_inputs":
+        embedding[key] = 1
+        knowledge["auto_bundle"]["max_keywords"] = 1
+    else:
+        embedding[key] = (
+            embedding["max_input_characters"]
+            + knowledge["concept_pool"]["max_prompt_characters"]
+            - 1
+        )
+        knowledge["auto_bundle"]["max_keywords"] = 1
+
+    with pytest.raises(ValueError, match="must fit one embedding batch"):
+        RuntimeSettings.model_validate(payload)
+
+    knowledge["concept_pool"]["restored_prompt_scoring"] = "original_only"
+    RuntimeSettings.model_validate(payload)
 
 
 def test_the_two_routes_share_one_model_pool_profile() -> None:

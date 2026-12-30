@@ -54,6 +54,10 @@ from image_correction.named_edit_verification import (
     current_edit_source,
     named_edit_visual_slot,
 )
+from image_correction.openai_edit_reference_media import (
+    OPENAI_EDIT_REFERENCES_UNSUPPORTED,
+    EditReferenceMediaError,
+)
 from image_correction.qwen_client import (
     InlineImageAttachment,
     ManagedQwenClientPool,
@@ -100,6 +104,7 @@ from image_correction.window_refusal import is_window_refusal
 
 if TYPE_CHECKING:
     from image_correction.claude_escalation import ClaudeEscalationController
+    from image_correction.openai_edit_reference_media import LiveEditReferenceMedia
     from image_correction.reviewed_authorizations import RegistryResolvedReview
 
 
@@ -485,6 +490,7 @@ class PipelineVisualVerifier:
         not_applicable_kinds: frozenset[str] = frozenset(),
         count_readings: Mapping[str, CountReading] | None = None,
         named_edit_runtime: ResolvedRuntimeSettings | None = None,
+        openai_edit_references: LiveEditReferenceMedia | None = None,
     ) -> None:
         # T-LANG-MODEL-FIRST G2: the ledger's checked counts; None keeps the word grammar.
         self._count_readings = count_readings
@@ -508,6 +514,7 @@ class PipelineVisualVerifier:
         self._transport = transport
         self._allow_cloud = allow_cloud is True
         self._named_edit_runtime = named_edit_runtime
+        self._openai_edit_references = openai_edit_references
 
     @property
     def evidence_store(self) -> VisualEvidenceStore:
@@ -552,10 +559,22 @@ class PipelineVisualVerifier:
         withheld_preservation_ids: tuple[str, ...] = (),
         placer_not_applicable_ids: frozenset[str] = frozenset(),
     ) -> VerificationReport:
-        if getattr(self._verifier, "provider_id", None) == PROVIDER_OPENAI and (
-            request.references or verification_reference_inputs
-        ):
-            raise VisualVerificationUnverifiedError("openai_verifier_references_unsupported")
+        if getattr(self._verifier, "provider_id", None) == PROVIDER_OPENAI:
+            if self._openai_edit_references is None:
+                if request.references or verification_reference_inputs:
+                    raise VisualVerificationUnverifiedError(OPENAI_EDIT_REFERENCES_UNSUPPORTED)
+            else:
+                if (
+                    verification_suffix
+                    or verification_reference_inputs is not None
+                    or verification_region_inputs is not None
+                    or pending_requirement_ids
+                ):
+                    raise VisualVerificationUnverifiedError(OPENAI_EDIT_REFERENCES_UNSUPPORTED)
+                try:
+                    self._openai_edit_references.media.require_editor_references(request.references)
+                except EditReferenceMediaError as refused:
+                    raise VisualVerificationUnverifiedError(refused.code) from None
         verification_request = build_visual_verification_request(
             self._context,
             request,
@@ -1237,6 +1256,8 @@ def visual_pipeline_verifier_from_settings(
     count_readings: Mapping[str, CountReading] | None = None,
     named_edit_route_id: str | None = None,
     cancel_requested: Callable[[], bool] | None = None,
+    dispatch_cancel_requested: Callable[[], bool] | None = None,
+    openai_edit_references: LiveEditReferenceMedia | None = None,
 ) -> PipelineVisualVerifier:
     """Compose the one verifier named by ``verification.provider_id``.
 
@@ -1251,6 +1272,8 @@ def visual_pipeline_verifier_from_settings(
 
     provider_id = resolved.settings.verification.provider_id
     named_edit = resolved.settings.named_edit_verification
+    if openai_edit_references is not None and provider_id != PROVIDER_OPENAI:
+        raise ValueError("OpenAI edit reference proof requires the configured OpenAI verifier")
     if provider_id in (PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI):
         if allow_cloud is not True:
             raise ValueError("Request policy forbids cloud verification")
@@ -1277,7 +1300,11 @@ def visual_pipeline_verifier_from_settings(
                 transfers=ImageTransferLog(),
                 source_sha256=context.source_sha256,
                 is_active=None if cancel_requested is None else lambda: not cancel_requested(),
+                dispatch_is_active=None
+                if dispatch_cancel_requested is None
+                else lambda: not dispatch_cancel_requested(),
                 generated_source=authority.generated_source,
+                edit_references=openai_edit_references,
             )
         elif named_edit is not None:
             source = current_edit_source()
@@ -1382,6 +1409,7 @@ def visual_pipeline_verifier_from_settings(
             count_readings=count_readings,
             not_applicable_kinds=_not_applicable_kinds(resolved),
             named_edit_runtime=resolved if named_edit is not None else None,
+            openai_edit_references=openai_edit_references,
         )
     if named_edit is not None:
         raise ValueError(

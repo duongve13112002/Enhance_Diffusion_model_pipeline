@@ -70,7 +70,6 @@ from image_correction.audit_reply_failure import (
     classify_audit_reply_error,
 )
 from image_correction.change_kinds import (
-    ChangeKind,
     ChangeKindGate,
     ChangeKindGrant,
     ChangeScope,
@@ -100,6 +99,7 @@ from image_correction.observation_audit import (
     AnchorObservation,
     AttestedRemovalRoute,
     AttestedViolation,
+    AuditAddedQuantity,
     AuditComparisonReference,
     CountRepairFact,
     EditProposal,
@@ -121,6 +121,7 @@ from image_correction.observation_audit import (
     capture_anchor_observation_evidence,
     check_attested_violations,
     observation_anchor_ids,
+    openai_added_quantities,
     parse_edit_proposals,
     parse_observations,
     placement_groups,
@@ -170,7 +171,7 @@ from image_correction.user_supplied_references import (
 )
 from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal, bound_backend
 from image_correction.vlm_prompts import RenderedVlmPrompt, VlmPromptRenderer
-from image_correction.vlm_provider_ids import PROVIDER_LOCAL, PROVIDER_OPENAI
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_LOCAL, PROVIDER_OPENAI
 
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
@@ -779,10 +780,13 @@ class QwenAuditService:
     def provider_id(self) -> str:
         return self._provider_id
 
-    def _admit(self, invocation: AuditInvocation, *, comparison: bool = True) -> None:
+    def _admit(
+        self, invocation: AuditInvocation, *, comparison: bool = True
+    ) -> tuple[AuditAddedQuantity, ...]:
         """Safety-bound: a cloud audit sends the prompt and images to a third party, so the
         request's policy must allow the cloud before any client, credential or ledger is touched."""
 
+        quantities: tuple[AuditAddedQuantity, ...] = ()
         if self._provider_id == PROVIDER_OPENAI:
             ledger = invocation.trusted_requirement_ledger
             source = invocation.source_image.manifest
@@ -792,23 +796,13 @@ class QwenAuditService:
                 or invocation.count_repair
                 or source.label != "SOURCE"
                 or source.sha256 != invocation.request.source_sha256
-                or (
-                    ledger is not None
-                    # A number is supported only for the objects an edit adds. Counted removal
-                    # needs the instance selection call, which this lane does not have.
-                    and any(
-                        row.change_kind is not ChangeKind.OBJECT_ADD
-                        and (
-                            row.kind is RequirementKind.COUNT
-                            or any(
-                                claim.requirement_id == row.id for claim in ledger.bound_edit_counts
-                            )
-                        )
-                        for row in ledger.requirements
-                    )
-                )
             ):
                 raise AuditExecutionError(AUDIT_UNSUPPORTED)
+            if ledger is not None:
+                admitted = openai_added_quantities(ledger, invocation.request.original_prompt)
+                if admitted is None:
+                    raise AuditExecutionError(AUDIT_UNSUPPORTED)
+                quantities = admitted
         if not comparison:
             # Source-only spatial calls always need exactly one image. A text-only
             # backend cannot read that source, regardless of the request.
@@ -851,13 +845,14 @@ class QwenAuditService:
             _ORIGINAL_PROMPT_SHA256.set(
                 hashlib.sha256(invocation.request.original_prompt.encode("utf-8")).hexdigest()
             )
+        return quantities
 
     def audit(self, invocation: AuditInvocation) -> AuditExecution:
         """Execute one bounded audit and stop its owned service on every path."""
 
-        self._admit(invocation)
+        quantities = self._admit(invocation)
         if self._protocol == "observation_first_v1":
-            return self._audit_observation_first(invocation)
+            return self._audit_observation_first(invocation, quantities)
         context = invocation.validation_context()
         images = (*invocation.comparison_images, *invocation.reference_images)
         prompt = self._renderer.render_audit(
@@ -923,7 +918,9 @@ class QwenAuditService:
             repaired=result.repaired,
         )
 
-    def _audit_observation_first(self, invocation: AuditInvocation) -> AuditExecution:
+    def _audit_observation_first(
+        self, invocation: AuditInvocation, quantities: tuple[AuditAddedQuantity, ...]
+    ) -> AuditExecution:
         """Run the verdict call, then the edit call only if something is violated."""
 
         ledger = invocation.trusted_requirement_ledger
@@ -1058,6 +1055,7 @@ class QwenAuditService:
                                 started=started,
                                 extra_call_budget=_policy_limit(request.policy),
                                 count_verdicts=count_verdicts,
+                                added_quantities=quantities,
                                 read_placement_counts=lambda: read_counts(
                                     planned.value, violated, placement=True
                                 ),
@@ -1090,6 +1088,7 @@ class QwenAuditService:
                 editor_placed=self._editor_placed,
                 original_prompt=request.original_prompt,
                 count_verdicts=count_verdicts,
+                added_quantities=quantities,
                 attested_removals=removals,
                 policy=None if context.change_kind_gate is None else request.policy,
                 change_kind_ceiling=ceiling,
@@ -1525,6 +1524,7 @@ class QwenAuditService:
         extra_call_budget: int | None,
         budget_seconds: float | None = None,
         count_verdicts: tuple[PromptCountVerdict, ...] = (),
+        added_quantities: tuple[AuditAddedQuantity, ...] = (),
         read_placement_counts: Callable[[], tuple[PromptCountVerdict, ...]] | None = None,
         placement_slot_base: int | None = None,
         anchor_observations: tuple[AnchorObservation, ...] = (),
@@ -1568,6 +1568,7 @@ class QwenAuditService:
             limits=limits,
             original_prompt=request.original_prompt,
             count_verdicts=count_verdicts,
+            added_quantities=added_quantities,
             anchor_observations=anchor_observations,
             source_sha256=request.source_sha256,
         )
@@ -1640,10 +1641,11 @@ class QwenAuditService:
                 if error.code not in _PLACEMENT_REPLY_FAILURES:
                     raise
                 if (
-                    not error.raw_responses and self._provider_id == PROVIDER_OPENAI
+                    not error.raw_responses
+                    and self._provider_id in (PROVIDER_CLAUDE, PROVIDER_OPENAI)
                 ) or not self._attribute_calls(STAGE_PLACEMENT, prompt, error.raw_responses):
                     # A refused reply whose pictures are not proven cannot complete a receipt
-                    # that records them, and a paid OpenAI call without a stored reply would go
+                    # that records them, and a paid Claude or OpenAI call without a reply would go
                     # unrecorded. Preserve the actual reply refusal code.
                     raise
                 responses.extend(error.raw_responses)

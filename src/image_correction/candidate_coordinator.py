@@ -12,7 +12,8 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from functools import partial
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
@@ -167,6 +168,7 @@ if TYPE_CHECKING:
     )
     from image_correction.count_source import ConceptBasis, SourceCounterIdentity
     from image_correction.language_fields import CountReading as FieldCountReading
+    from image_correction.openai_count_route import OpenAICountRouteReader
     from image_correction.placement_verification import (
         PlacementJudgement,
         PlacementVerificationPolicy,
@@ -578,7 +580,15 @@ class CandidateCoordinatorSettings:
 
         if self.relative_count_method not in RELATIVE_COUNT_METHODS:
             raise ValueError("relative count method is invalid")
-        if self.count_route not in ("vlm", "claude", "gemini", "sam", "agreement", "none"):
+        if self.count_route not in (
+            "vlm",
+            "claude",
+            "gemini",
+            "openai",
+            "sam",
+            "agreement",
+            "none",
+        ):
             raise ValueError("count route is invalid")
         if self.automatic_count_pass == "count_verified" and self.count_route == "none":
             raise ValueError("count route none never attests")
@@ -1354,6 +1364,7 @@ class CandidateCoordinator:
             # Relation and decision-148 count pauses precede every completion path,
             # including automatic unverified completion, in both modes.
             count_attested = False
+            route_readings: CountRouteReadings | None = None
             count_unqualified = False
             placement_judgement: PlacementJudgement | None = None
             if _is_reviewable(result):
@@ -1380,7 +1391,6 @@ class CandidateCoordinator:
                 # Decision 295 F4: a qualified count route attests the count itself;
                 # the editor-placed policy above keeps its own count (no double count). A
                 # reading route (R-256) reads first; its refusal reason joins G17.
-                route_readings: CountRouteReadings | None = None
                 # Decision 502: an automatic placement attests only after the independent
                 # post-edit verification. It is judged first, so a refused placement spends
                 # no paid count reading.
@@ -1395,9 +1405,15 @@ class CandidateCoordinator:
                     and (placement_judgement is None or placement_judgement.verified)
                 ):
                     route_readings = await self._read_count_route(
-                        route, job_id, result, deadline_monotonic=work_deadline
+                        route,
+                        job_id,
+                        result,
+                        deadline_monotonic=work_deadline,
+                        is_active=lambda: not cancellation_requested(),
+                        dispatch_is_active=lambda: not dispatch_cancellation_requested(),
                     )
-                    count_attested = self._count_attested(route, job_id, result, route_readings)
+                    if self._settings.count_route != "openai" or not cancellation_requested():
+                        count_attested = self._count_attested(route, job_id, result, route_readings)
                 gate_counted = gate_counted or count_attested
                 if (
                     automatic_exits
@@ -1653,6 +1669,11 @@ class CandidateCoordinator:
                                 if placement_judgement is None
                                 or placement_judgement.evidence is None
                                 else placement_judgement.evidence.record()
+                            ),
+                            count_verification=(
+                                self._openai_count_record(route_readings)
+                                if count_attested
+                                else None
                             ),
                             reason_codes=(
                                 "candidate_accepted_automatically",
@@ -2042,6 +2063,8 @@ class CandidateCoordinator:
         result: CorrectionPipelineResult,
         *,
         deadline_monotonic: float | None = None,
+        is_active: Callable[[], bool] | None = None,
+        dispatch_is_active: Callable[[], bool] | None = None,
     ) -> CountRouteReadings | None:
         """The reading route's readings of this result, or ``None`` (verifier route, no plan).
 
@@ -2069,9 +2092,23 @@ class CandidateCoordinator:
         rows = self._count_rows(plan)
         if not rows:
             return CountRouteReadings((), COUNT_ROUTE_ROW_UNMEASURED)
+        if reader.route_kind == "openai":
+            from image_correction.count_qualification import tag_languages
+
+            qualification = self._settings.count_qualification
+            if qualification is None or any(
+                tag_languages(row.languages) not in qualification.language_sets
+                or not any(kind.kind == row.kind for kind in qualification.kinds)
+                for row in rows
+            ):
+                return CountRouteReadings((), COUNT_ROUTE_ROW_UNMEASURED)
         visual, retained = result.visual_report, result.final_candidate
-        if visual is None or retained is None:
-            return None
+        if (
+            visual is None
+            or retained is None
+            or retained.descriptor.sha256 != plan.decision_candidate_sha256
+        ):
+            return CountRouteReadings((), COUNT_ROUTE_ROW_UNMEASURED)
         provenance = visual.provenance
         try:
             source, allow_cloud, original_prompt_sha256 = await asyncio.to_thread(
@@ -2080,7 +2117,15 @@ class CandidateCoordinator:
             candidate = candidate_payload(retained)
         except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
             return CountRouteReadings((), COUNT_ROUTE_ROW_UNMEASURED)
-        return await reader.read(
+        read = reader.read
+        if reader.route_kind == "openai":
+            read = partial(
+                cast("OpenAICountRouteReader", reader).read,
+                expected_candidate_sha256=plan.decision_candidate_sha256,
+                is_active=is_active,
+                dispatch_is_active=dispatch_is_active,
+            )
+        return await read(
             job_id=job_id,
             service_id=route.service_id,
             rows=rows,
@@ -2524,7 +2569,7 @@ class CandidateCoordinator:
             return False
         observed: list[dict[str, CountObservation]] = []
         for counter in counters:
-            if counter in ("claude", "gemini"):
+            if counter in ("claude", "gemini", "openai"):
                 found = self._cloud_call_observations(
                     counter, plan, job_id, route, readings, qualification
                 )
@@ -2594,6 +2639,34 @@ class CandidateCoordinator:
             return None
         return text
 
+    def _openai_count_record(
+        self, readings: CountRouteReadings | None
+    ) -> Mapping[str, object] | None:
+        qualification = self._settings.count_qualification
+        if qualification is None or qualification.route_kind != "openai" or readings is None:
+            return None
+        from image_correction.count_route_reading import CountRouteReading
+
+        rows = [
+            {
+                "requirement_id": item.row.requirement_id,
+                "prompt_sha256": item.report.provenance.prompt_sha256,
+                "source_sha256": item.report.provenance.source_sha256,
+                "candidate_sha256": item.report.provenance.candidate_sha256,
+                **proof.model_dump(mode="json"),
+            }
+            for item in readings.readings
+            if isinstance(item, CountRouteReading)
+            and (proof := item.report.openai_count) is not None
+        ]
+        return {
+            "provider_id": qualification.provider_id,
+            "model_id": qualification.model_id,
+            "report_sha256": qualification.report_sha256,
+            "route_sha256": qualification.route_sha256,
+            "rows": rows,
+        }
+
     def _cloud_call_observations(
         self,
         counter: str,
@@ -2617,11 +2690,23 @@ class CandidateCoordinator:
         from image_correction.count_qualification import REQUIREMENT_ID
         from image_correction.count_route_reading import CountRouteReading, route_request_id
         from image_correction.verification_contracts import VerificationEvidenceSource
-        from image_correction.visual_verifier import observation_prompt
+        from image_correction.visual_verifier import generation_prompt_sha256, observation_prompt
 
         candidate_sha256 = plan.decision_candidate_sha256
         source_sha256 = plan.visual.provenance.source_sha256
         found: dict[str, CountObservation] = {}
+        original_sha256 = None
+        if counter == "openai":
+            from image_correction.count_route_reading import stored_route_inputs
+
+            try:
+                _, allow_cloud, original_sha256 = stored_route_inputs(
+                    self._store, job_id, source_sha256
+                )
+            except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
+                return None
+            if not allow_cloud:
+                return None
         for reading in readings.readings:
             if not isinstance(reading, CountRouteReading):
                 continue
@@ -2650,6 +2735,21 @@ class CandidateCoordinator:
             ):
                 return None
             provenance = report.provenance
+            if counter == "openai":
+                from image_correction.openai_count_route import count_media_receipts
+
+                proof = report.openai_count
+                if (
+                    proof is None
+                    or proof.variant_sha256 != qualification.openai_variant_sha256
+                    or proof.original_sha256 != original_sha256
+                    or proof.trial_registration_sha256 is not None
+                    or proof.claim_sha256 != generation_prompt_sha256(request.original_prompt)
+                    or proof.request_id != request.request_id
+                    or (proof.source_receipt, proof.candidate_receipt)
+                    != count_media_receipts(request)
+                ):
+                    return None
             checks = report.payload.checks
             if (
                 not provenance.is_trusted_verifier

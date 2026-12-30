@@ -1,6 +1,12 @@
 {
  "description": "Application and operator-script AST tables, including single characters, small collections, nested scopes and inline maketrans. Every row is classified; no linguistic residual is admitted.",
  "tables": [
+  {"file": "src/image_correction/openai_generation_count.py", "name": "_MODE", "class": "protocol-bound", "entries": 1, "reason": "The OpenAI generation qualification runner checks the generation grant and never selects a job mode."},
+  {"file": "src/image_correction/config.py", "name": "CandidateCountKind", "class": "protocol-bound", "entries": 1, "reason": "Candidate-specific counter vocabulary includes OpenAI and grants no SOURCE or agreement authority."},
+  {"file": "src/image_correction/openai_visual_verifier.py", "name": "VerifierRole", "class": "protocol-bound", "entries": 1, "reason": "The visual codec recognizes three exact provider stage identifiers."},
+  {"file": "src/image_correction/openai_vlm_settings.py", "name": "COUNT_STAGE", "class": "protocol-bound", "entries": 1, "reason": "The stage identifier binds the OpenAI edit count grant, codec and ledger role."},
+  {"file": "src/image_correction/openai_vlm_media.py", "name": "EDIT_LEAD_LABELS", "class": "protocol-bound", "entries": 2, "reason": "Fixed SOURCE and CANDIDATE wire labels ahead of the ordered reference roster."},
+  {"file": "tests/unit/test_openai_edit_reference_media.py", "name": "VISION", "class": "test-only", "entries": 1, "reason": "Synthetic vision fixture detail and MIME settings used to exercise exact reference preflight."},
   {"file": "src/image_correction/requirement_ledger.py", "name": "CountScope", "class": "protocol-bound", "entries": 3, "reason": "Closed planner contract count-scope tokens; not natural-language matching."},
   {"file": "tests/unit/test_generation_count_qualification.py", "name": "_MISSING", "class": "test-only", "entries": 1, "reason": "Test-only sentinel for omitted count scope fields."},
   {"file": "src/image_correction/config.py", "name": "CorrectionReferenceKnowledgeSettings._label", "class": "protocol-bound", "entries": 1, "reason": "exports"},
@@ -1389,7 +1395,7 @@
    "file": "src/image_correction/concept_pool_contracts.py",
    "name": "__all__",
    "class": "protocol-bound",
-   "entries": 6,
+   "entries": 7,
    "reason": "exports"
   },
   {
@@ -1681,9 +1687,9 @@
   },
   {
    "file": "src/image_correction/config.py",
-   "name": "CountRouteKind",
+   "name": "GenerationCountRouteKind",
    "class": "protocol-bound",
-   "entries": 6,
+   "entries": 7,
    "reason": "wire-vocabulary"
   },
   {
@@ -1711,7 +1717,7 @@
    "file": "src/image_correction/config.py",
    "name": "COUNT_ATTEST_READER_ROUTES",
    "class": "protocol-bound",
-   "entries": 5,
+   "entries": 6,
    "reason": "wire-vocabulary"
   },
   {
@@ -1924,7 +1930,7 @@
    "file": "src/image_correction/count_qualification.py",
    "name": "REPORT_ROUTE_KINDS",
    "class": "protocol-bound",
-   "entries": 5,
+   "entries": 6,
    "reason": "wire-vocabulary"
   },
   {
@@ -1959,14 +1965,14 @@
    "file": "src/image_correction/count_qualification.py",
    "name": "VERIFIER_CALL_ROUTES",
    "class": "protocol-bound",
-   "entries": 3,
+   "entries": 4,
    "reason": "wire-vocabulary"
   },
   {
    "file": "src/image_correction/count_qualification.py",
    "name": "CLOUD_CALL_ROUTES",
    "class": "protocol-bound",
-   "entries": 2,
+   "entries": 3,
    "reason": "wire-vocabulary"
   },
   {
@@ -3885,13 +3891,6 @@
    "class": "artifact-bound",
    "entries": 692,
    "reason": "unicode-property"
-  },
-  {
-   "file": "src/image_correction/knowledge_unicode.py",
-   "name": "LETTER_SCRIPT_RUNS",
-   "class": "safety-bound",
-   "entries": 241,
-   "reason": "Unicode category, script-name or credential-identity invariant, stated as categories."
   },
   {
    "file": "src/image_correction/language_fields.py",
@@ -7082,6 +7081,8 @@
   {"file": "src/image_correction/object_fit.py", "name": "ObjectFitEvidence.model_config", "class": "protocol-bound", "entries": 1, "reason": "Full assignment and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4C-runtime-05.md:143."},
   {"file": "src/image_correction/observation_audit.py", "name": "NO_REMOVE_COUNT", "class": "protocol-bound", "entries": 1, "reason": "Full assignment and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4C-runtime-05.md:144."},
   {"file": "src/image_correction/observation_audit.py", "name": "_DEFAULT_PRESERVE", "class": "protocol-bound", "entries": 1, "reason": "Full assignment and consumer witness. Reviewed as protocol-bound in R3_T93_RATCHET_EVIDENCE_4C-runtime-05.md:145."},
+  {"file": "src/image_correction/observation_audit.py", "name": "_AUDIT_ADD_COUNT_FORMS", "class": "protocol-bound", "entries": 3, "reason": "Maps the typed ledger count basis to the count form of the placement audit wire; closed identifiers, never matched against user text."},
+  {"file": "tests/unit/test_openai_added_count_admission.py", "name": "NOUN", "class": "test-only", "entries": 1, "reason": "Test-owned object name of the count admission fixtures."},
   {"file": "src/image_correction/observation_audit.py", "name": "ATTESTED_ROUTES", "class": "protocol-bound", "entries": 2, "reason": "Closed set of the three verifier route labels (direct, primary_arm, escalated) carried in the attested-violation document and checked against its schema; protocol identifiers, not language words."},
   {"file": "src/image_correction/observation_audit.py", "name": "AttestedRoute", "class": "protocol-bound", "entries": 2, "reason": "Literal type of the same three route labels; the static twin of ATTESTED_ROUTES for the attested-violation wire document."},
   {"file": "src/image_correction/observation_audit.py", "name": "_ATTESTED_DOCUMENT_KEYS", "class": "protocol-bound", "entries": 2, "reason": "Exact key set of one item of the hash-bound attested-violation document; a wire-schema field list that rejects any extra or missing key."},
@@ -7403,6 +7404,9 @@
   {"file": "tests/support/config_effect_allowlist.py", "name": "EXEMPTIONS", "class": "test-only", "entries": 13, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/support/config_effect_allowlist.py", "name": "EXTRA_ROOTS", "class": "test-only", "entries": 12, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-01.md:127."},
   {"file": "tests/support/config_effect_allowlist.py", "name": "PARAMETER_HINTS", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-01.md:128."},
+  {"file": "tests/support/config_effect_allowlist.py", "name": "SKIPPED_ROOTS", "class": "test-only", "entries": 1, "reason": "Test-owned list of validated classes that the configuration scan skips, each with its reason."},
+  {"file": "tests/unit/test_openai_identity_judge.py", "name": "SLOTS", "class": "test-only", "entries": 4, "reason": "Test-owned order of the candidate and reference transfer slots."},
+  {"file": "src/image_correction/auto_reference_audit.py", "name": "IDENTITY_VERDICTS", "class": "protocol-bound", "entries": 3, "reason": "Closed verdict vocabulary of the strict identity reply, shared by every identity provider."},
   {"file": "tests/support/config_effect_allowlist.py", "name": "REVIEWED_UNREACHABLE", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/support/config_effect_modules.py", "name": "LOADER_NAME", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-01.md:130."},
   {"file": "tests/support/config_effect_modules.py", "name": "TOOL_NAME_PATTERN", "class": "test-only", "entries": 3, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-01.md:131."},
@@ -9664,7 +9668,7 @@
   {"file": "src/image_correction/openai_vlm_settings.py", "name": "Role", "class": "protocol-bound", "entries": 2, "reason": "Closed stage role names of the OpenAI provider contract, matched exactly; not a language table."},
   {"file": "src/image_correction/openai_vlm_settings.py", "name": "REGISTRY", "class": "protocol-bound", "entries": 2, "reason": "Closed stage role names of the OpenAI provider contract, matched exactly; not a language table."},
   {"file": "src/image_correction/openai_vlm_settings.py", "name": "Mode", "class": "protocol-bound", "entries": 2, "reason": "Closed job mode names of the OpenAI provider contract, matched exactly; not a language table."},
-  {"file": "src/image_correction/openai_vlm_settings.py", "name": "ROLE_CONTRACTS", "class": "protocol-bound", "entries": 17, "reason": "Reviewed per-role job modes and transfer cardinalities. Generation composes the planner and both text readers."},
+  {"file": "src/image_correction/openai_vlm_settings.py", "name": "ROLE_CONTRACTS", "class": "protocol-bound", "entries": 16, "reason": "Reviewed OpenAI role modes and transfer cardinalities include the edit count role's exact SOURCE and CANDIDATE pair and the generation identity judge."},
   {"file": "src/image_correction/openai_vlm_settings.py", "name": "_Profile.model_config", "class": "protocol-bound", "entries": 1, "reason": "Pydantic schema controls define object parsing and serialization behavior."},
   {"file": "src/image_correction/vlm_provider_ids.py", "name": "PROVIDER_OPENAI", "class": "protocol-bound", "entries": 1, "reason": "Canonical provider identity used by the backend registry and attribution."},
   {"file": "src/image_correction/vlm_provider_ids.py", "name": "PROVIDER_CLAUDE", "class": "protocol-bound", "entries": 1,"reason": "Reviewed R3_T93_RATCHET_EVIDENCE_4C-runtime-08.md:86 for the full expression and consumer."},

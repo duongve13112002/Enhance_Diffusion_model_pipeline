@@ -69,6 +69,7 @@ from image_correction.observation_audit import (
     PLACEMENT_COORDINATE_SCALE,
     PLACEMENT_REVISION,
     AnchorObservationEvidence,
+    AuditAddedQuantity,
     EditProposal,
     EditScope,
     ObservationVerdict,
@@ -76,6 +77,7 @@ from image_correction.observation_audit import (
     PlacementProposalEvidence,
     assemble_audit_plan,
     finalize_placements,
+    openai_added_quantities,
     parse_placement_reply,
     placement_prompt_revision,
     placement_proposal_groups,
@@ -89,7 +91,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam3_contracts import SamProvenance
-from image_correction.vlm_provider_ids import same_stored_identity
+from image_correction.vlm_provider_ids import PROVIDER_OPENAI, same_stored_identity
 from image_correction.wait_limits import bounded_offset
 
 from .reviewed_ledger import _view_character_allowed
@@ -389,6 +391,15 @@ def proposal_limits(proposal: PlacementProposal) -> PlacementLimits:
     )
 
 
+def _proposal_added_quantities(proposal: PlacementProposal) -> tuple[AuditAddedQuantity, ...]:
+    if proposal.planner_provider_id != PROVIDER_OPENAI:
+        return ()
+    quantities = openai_added_quantities(proposal.ledger, proposal.parent_request.original_prompt)
+    if quantities is None:
+        raise ValueError("OpenAI placement quantity is not bound to an added object")
+    return quantities
+
+
 def revalidate_proposal(proposal: PlacementProposal) -> PlacementPlanData:
     """Reconstruct groups and run original C2 parsing, geometry and finalization."""
     evidence = proposal.evidence
@@ -439,7 +450,13 @@ def revalidate_proposal(proposal: PlacementProposal) -> PlacementPlanData:
     original_prompt = proposal.parent_request.original_prompt
     count_verdicts = evidence.count_verdicts(proposal.parent_request, ledger)
     decision = validate_placement(
-        ledger, group, reply, limits, original_prompt=original_prompt, count_verdicts=count_verdicts
+        ledger,
+        group,
+        reply,
+        limits,
+        original_prompt=original_prompt,
+        count_verdicts=count_verdicts,
+        added_quantities=_proposal_added_quantities(proposal),
     )
     outcome = finalize_placements(grouped, (decision,), limits, original_prompt=original_prompt)
     if decision.code is not None or not outcome.accepted_by_index():
@@ -1146,12 +1163,17 @@ def placement_support_masks(proposal: PlacementProposal) -> tuple[bytes, ...]:
         raise ValueError("placement protected evidence is invalid")
     group = grouped.groups[0]
     reply = parse_placement_reply(proposal.ledger, group, limits, evidence.reply_payload)
+    quantities = _proposal_added_quantities(proposal)
     decision = validate_placement(
         proposal.ledger,
         group,
         reply,
         limits,
         original_prompt=proposal.parent_request.original_prompt,
+        count_verdicts=(
+            evidence.count_verdicts(proposal.parent_request, proposal.ledger) if quantities else ()
+        ),
+        added_quantities=quantities,
     )
     if decision.code is not None:
         raise ValueError("placement protected evidence no longer validates")

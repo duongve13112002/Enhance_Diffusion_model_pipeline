@@ -128,6 +128,7 @@ from image_correction.observation_verify import (
     SOURCE_COUNT_VERIFY_REVISION,
     EditRevision,
 )
+from image_correction.openai_vlm_settings import COUNT_STAGE, SDK_VERSION, CountTrialGrant
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.preservation_calibration import clopper_pearson_upper
 from image_correction.requirement_ledger import LANGUAGE_TAG_PATTERN
@@ -153,6 +154,7 @@ from image_correction.sam_count_route import (
     sam_reading,
 )
 from image_correction.verification_contracts import (
+    OpenAIEditCountEvidence,
     VerificationEvidenceSource,
     VerificationReport,
 )
@@ -162,6 +164,7 @@ from image_correction.visual_verifier import (
     VerificationRequirementInput,
     VisualVerificationRequest,
     VisualVerifierError,
+    generation_prompt_sha256,
     observation_prompt,
 )
 from image_correction.vlm_provider_ids import (
@@ -169,6 +172,7 @@ from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
     PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
     same_provider,
 )
 from image_correction.vlm_selection import identity_digest
@@ -187,6 +191,7 @@ REPORT_ROUTE_KINDS: Final[tuple[CountRouteKind, ...]] = (
     "vlm",
     "claude",
     "gemini",
+    "openai",
     "sam",
     "agreement",
 )
@@ -206,6 +211,8 @@ MAX_ALTERNATIVE_COUNTS: Final = 16
 # thresholds and the summary; the route alone is bounded before any call. They are derived
 # from the record layout, not chosen: a deployment cannot change them without a new schema.
 ROW_FIXED_BYTES: Final = 6144
+# An OpenAI row adds one ASCII request ID and bounded SHA-256 fields plus JSON field names.
+OPENAI_PROOF_ROW_BYTES: Final = 1024
 REPORT_RESERVE_BYTES: Final = 1024 * 1024
 MAX_ROUTE_BYTES: Final = 256 * 1024
 # Protocol-bound project areas: set images, the set file, and reports (containment roots, not
@@ -220,9 +227,9 @@ _BOUND_TOLERANCE: Final = 1e-9
 
 CountKind = Literal["total", "relative"]
 # Protocol-bound: the routes whose reading is one verifier call (``CountReading`` admission).
-VERIFIER_CALL_ROUTES: Final = frozenset({"vlm", "claude", "gemini"})
+VERIFIER_CALL_ROUTES: Final = frozenset({"vlm", "claude", "gemini", "openai"})
 # Protocol-bound: the routes that read through a labelled, ledger-budgeted CLOUD call.
-CLOUD_CALL_ROUTES: Final = frozenset({"claude", "gemini"})
+CLOUD_CALL_ROUTES: Final = frozenset({"claude", "gemini", "openai"})
 # The F4 prompt revision of each kind: a total is attested from a V04 call, a relative COUNT
 # or a T2 removal from a V06 call (both SOURCE rows, wire-identical, research question 3).
 KIND_REVISIONS: Final[Mapping[str, EditRevision]] = MappingProxyType(
@@ -1061,6 +1068,9 @@ class TrialRow(_Model):
     agreement: AgreementReading | None = Field(default=None, exclude_if=lambda value: value is None)
     # Decision 325: rows of a case with accepted alternatives only (``accepted_match``).
     accepted: AcceptedMatch | None = Field(default=None, exclude_if=lambda value: value is None)
+    openai_count: OpenAIEditCountEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     def held_at(self) -> int | None:
         """The accepted CANDIDATE count the claim holds at (positive probe), else ``None``."""
@@ -1356,8 +1366,10 @@ class CountQualificationReport(_Model):
             raise ValueError("rows must be exactly the set's claims, in order (no exclusions)")
         sam_route = kind == "sam"
         agreement_route = kind == "agreement"
+        reservations: set[str] = set()
         order = _agreement_members(self.route, self.members) if agreement_route else ()
         guard = _route_copy_guard(self.route, kind)
+        trial_set = self.set_sha256 if self.rescored_from is None else self.rescored_from.set_sha256
         if not agreement_route and self.members is not None:
             raise ValueError("only an agreement report names member reports")
         for trial, row in zip(trials, self.rows, strict=True):
@@ -1401,6 +1413,8 @@ class CountQualificationReport(_Model):
                 or (agreement_route and not _agreement_row_consistent(trial, row, order, guard))
             ):
                 raise ValueError(f"row {row.case_id}.{row.index} is not its route's reading")
+            if not _valid_openai_trial(kind, trial_set, trial, row, reservations):
+                raise ValueError(f"row {row.case_id}.{row.index} has invalid OpenAI COUNT evidence")
         revisions = (
             SAM_KIND_REVISIONS
             if sam_route
@@ -1414,6 +1428,34 @@ class CountQualificationReport(_Model):
         if self.passed != recomputed.passed:
             raise ValueError("the verdict differs from the recomputed verdict")
         return self
+
+
+def openai_edit_count_trial(set_sha256: str, request_id: str, claim: str) -> CountTrialGrant:
+    """The manifest scope of one measured claim, independent of a production prompt's digest."""
+    return CountTrialGrant(
+        set_sha256=set_sha256,
+        request_id=request_id,
+        claim_sha256=generation_prompt_sha256(claim),
+    )
+
+
+def _valid_openai_trial(
+    kind: object, set_sha256: str, trial: Trial, row: TrialRow, reservations: set[str]
+) -> bool:
+    proof = row.openai_count
+    if kind != PROVIDER_OPENAI or row.outcome != "answered":
+        return proof is None
+    expected = openai_edit_count_trial(set_sha256, f"{trial.case_id}.{trial.index}", trial.claim)
+    if (
+        proof is None
+        or proof.request_id != expected.request_id
+        or proof.claim_sha256 != expected.claim_sha256
+        or proof.trial_registration_sha256 != expected.registration_sha256
+        or proof.reservation_sha256 in reservations
+    ):
+        return False
+    reservations.add(proof.reservation_sha256)
+    return True
 
 
 def _route_copy_guard(route: Mapping[str, Any], kind: object) -> ConceptGuard | None:
@@ -1842,6 +1884,8 @@ def route_identity(settings: RuntimeSettings) -> dict[str, Any]:
         return {"kind": "claude", "claude": claude_route_identity(settings)}
     if block.route == "gemini":
         return {"kind": "gemini", "gemini": gemini_route_identity(settings)}
+    if block.route == "openai":
+        return {"kind": "openai", "openai": openai_route_identity(settings)}
     if block.route == "sam":
         return {"kind": "sam", "sam": sam_route_identity(settings)}
     if block.route == "agreement":
@@ -2148,7 +2192,32 @@ def reader_identity(route: Mapping[str, Any]) -> tuple[str, str]:
         return str(route["claude"]["provider_id"]), str(route["claude"]["model_id"])
     if kind == "gemini":
         return str(route["gemini"]["provider_id"]), str(route["gemini"]["model_id"])
+    if kind == "openai":
+        return str(route["openai"]["provider_id"]), str(route["openai"]["model_id"])
     raise CountQualificationError(f"count route {kind} has no single reader in this build")
+
+
+def openai_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
+    from image_correction.openai_visual_verifier import count_visual_settings
+
+    block = settings.openai_vlm
+    if block is None or block.capability.vision is None:
+        raise CountQualificationError("the OpenAI edit COUNT vision window is not configured")
+    return {
+        "provider_id": PROVIDER_OPENAI,
+        "model_id": block.model,
+        "runtime_revision": f"openai-{SDK_VERSION}",
+        "flow": "edit",
+        "role": COUNT_STAGE,
+        "wire": block.wire_api,
+        "grant_settings_sha256": block.grant_sha256,
+        "manifest_sha256": block.window.job_manifest_sha256,
+        "visual": count_visual_settings(settings).model_dump(mode="json", exclude_none=True),
+        "prompts": {
+            kind: _prompt_fingerprint(kind, block.model, PROVIDER_OPENAI)
+            for kind in ("total", "relative")
+        },
+    }
 
 
 def vlm_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
@@ -2328,6 +2397,7 @@ class QualifiedCountRoute:
     sam: QualifiedSam | None = None
     # Route ``agreement`` only: its two member kinds, sorted.
     agreement_members: tuple[str, ...] = ()
+    openai_variant_sha256: str | None = None
 
     @property
     def flow(self) -> Literal["edit"]:
@@ -2506,6 +2576,11 @@ def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> Qu
         )
     if not report.passed:
         raise CountQualificationError("the report verdict is failed")
+    openai_variant = (
+        _verify_openai_report_transfers(report, settings, project_paths)
+        if kind == PROVIDER_OPENAI
+        else None
+    )
     if _route_has_translator(route_identity(settings)) and translator_reading_count(report) < 1:
         # Decision 564: a report in which the translator converted nothing (every claim exactly
         # English, or a hand-edited report) binds a translator no row exercised.
@@ -2547,6 +2622,7 @@ def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> Qu
         route_kind=kind,
         provider_id=provider_id,
         model_id=model_id,
+        openai_variant_sha256=openai_variant,
         kinds=tuple(
             QualifiedKind(
                 kind=item.kind, prompt_revision=item.prompt_revision, max_count=item.max_count
@@ -2618,6 +2694,7 @@ def _row(
     latency: float,
     sam: SamTrialReading | None = None,
     agreement: AgreementReading | None = None,
+    openai_count: OpenAIEditCountEvidence | None = None,
 ) -> TrialRow:
     attested, false, exact, unverifiable = row_flags(trial, status, count)
     return TrialRow(
@@ -2644,6 +2721,7 @@ def _row(
         sam=sam,
         agreement=agreement,
         accepted=accepted_match(trial),
+        openai_count=openai_count,
     )
 
 
@@ -2656,6 +2734,7 @@ def _trial_request(
     allow_cloud: bool,
     max_pixels: int,
     max_bytes: int,
+    max_pair_bytes: int | None = None,
 ) -> VisualVerificationRequest:
     """The request of one trial; the images are re-read, so the bytes sent are the bytes just
     hashed against the registration."""
@@ -2668,13 +2747,16 @@ def _trial_request(
         max_pixels,
         max_bytes,
     )
+    candidate_limit = (
+        max_bytes if max_pair_bytes is None else min(max_bytes, max_pair_bytes - len(source.data))
+    )
     candidate = read_image(
         project_paths,
         case.candidate_image,
         case.candidate_sha256,
         ImageRole.CANDIDATE,
         max_pixels,
-        max_bytes,
+        candidate_limit,
     )
     return trial_request(
         request_id=f"{trial.case_id}.{trial.index}",
@@ -2701,7 +2783,9 @@ async def _run_trial(
     allow_cloud: bool,
     max_pixels: int,
     max_bytes: int,
+    max_pair_bytes: int | None,
     clock: Callable[[], float],
+    set_sha256: str,
 ) -> TrialRow:
     request = await asyncio.to_thread(
         _trial_request,
@@ -2712,12 +2796,19 @@ async def _run_trial(
         allow_cloud=allow_cloud,
         max_pixels=max_pixels,
         max_bytes=max_bytes,
+        max_pair_bytes=max_pair_bytes,
     )
     started = clock()
+
+    def failed(code: str, latency: float) -> TrialRow:
+        if reader[0] == PROVIDER_OPENAI:
+            raise CountRouteStopError(f"OpenAI COUNT trial evidence was refused ({code})")
+        return _failed_row(trial, code, latency)
+
     try:
         report = await verifier.verify_live(request)
     except VisualVerifierError as error:
-        return _failed_row(trial, error.code, clock() - started)
+        return failed(error.code, clock() - started)
     latency = clock() - started
     provenance = report.provenance
     if (
@@ -2729,14 +2820,97 @@ async def _run_trial(
         or provenance.source_sha256 != case.source_sha256
         or provenance.candidate_sha256 != case.candidate_sha256
     ):
-        return _failed_row(trial, "provenance_mismatch", latency)
+        return failed("provenance_mismatch", latency)
     checks = [item for item in report.payload.checks if item.requirement_id == REQUIREMENT_ID]
     if len(checks) != 1:
-        return _failed_row(trial, "count_check_missing", latency)
+        return failed("count_check_missing", latency)
     check = checks[0]
+    proof = report.openai_count
+    if reader[0] == PROVIDER_OPENAI and not _openai_trial_transfer_matches(
+        request, proof, provenance.prompt_sha256, set_sha256
+    ):
+        return failed("openai_count_proof_mismatch", latency)
     return _row(
-        trial, "answered", None, provenance.prompt_sha256, check.status, check.count, latency
+        trial,
+        "answered",
+        None,
+        provenance.prompt_sha256,
+        check.status,
+        check.count,
+        latency,
+        openai_count=proof,
     )
+
+
+def _openai_trial_transfer_matches(
+    request: VisualVerificationRequest,
+    proof: OpenAIEditCountEvidence | None,
+    prompt_sha256: str | None,
+    set_sha256: str,
+) -> bool:
+    from image_correction.openai_count_route import count_media_receipts
+
+    expected = openai_edit_count_trial(set_sha256, request.request_id, request.original_prompt)
+    return (
+        proof is not None
+        and proof.request_id == request.request_id
+        and proof.original_sha256 is None
+        and proof.claim_sha256 == expected.claim_sha256
+        and proof.trial_registration_sha256 == expected.registration_sha256
+        and (proof.source_receipt, proof.candidate_receipt) == count_media_receipts(request)
+        and prompt_sha256 == observation_prompt(request).prompt_sha256
+    )
+
+
+def _verify_openai_report_transfers(
+    report: CountQualificationReport, settings: RuntimeSettings, paths: ProjectPaths
+) -> str:
+    block = settings.openai_vlm
+    correction = settings.correction
+    if block is None or block.capability.vision is None or correction is None:
+        raise CountQualificationError("OpenAI count report needs its edit profile")
+    vision = block.capability.vision
+    max_bytes = min(correction.service.max_image_bytes, vision.max_image_bytes)
+    try:
+        grants, _, variant = block.resolve_grant(paths)
+        cases = {case.case_id: case for case in report.count_set.cases}
+        reader = reader_identity(report.route)
+        trial_set = (
+            report.set_sha256 if report.rescored_from is None else report.rescored_from.set_sha256
+        )
+        for trial, row in zip(report.count_set.trials(), report.rows, strict=True):
+            request = _trial_request(
+                trial,
+                project_paths=paths,
+                case=cases[trial.case_id],
+                reader=reader,
+                allow_cloud=True,
+                max_pixels=correction.service.max_image_pixels,
+                max_bytes=max_bytes,
+                max_pair_bytes=vision.max_total_bytes,
+            )
+            proof = row.openai_count
+            if (
+                proof is None
+                or proof.variant_sha256 != variant
+                or not _openai_trial_transfer_matches(request, proof, row.prompt_sha256, trial_set)
+            ):
+                raise CountQualificationError("OpenAI count report has a foreign trial receipt")
+            trial_grant = openai_edit_count_trial(
+                trial_set, request.request_id, request.original_prompt
+            )
+            grant = grants.get(("edit", trial_grant.registration_sha256))
+            if (
+                grant is None
+                or grant.count_trial != trial_grant
+                or grant.receipts(COUNT_STAGE) != (proof.source_receipt, proof.candidate_receipt)
+            ):
+                raise CountQualificationError("OpenAI count report lacks an exact trial grant")
+        return variant
+    except (OSError, ValueError, VisualVerifierError) as error:
+        raise CountQualificationError(
+            "OpenAI count report transfers could not be verified"
+        ) from error
 
 
 def _prepared_run(
@@ -2772,7 +2946,8 @@ def _prepared_run(
         raise CountQualificationError("correction is not configured")
     max_pixels = correction.service.max_image_pixels
     max_bytes = correction.service.max_image_bytes
-    for case in count_set.cases:
+    # OpenAI's streaming preflight validates each request under its stricter transfer bounds.
+    for case in () if route["kind"] == PROVIDER_OPENAI else count_set.cases:
         read_image(
             project_paths,
             case.source_image,
@@ -2790,7 +2965,15 @@ def _prepared_run(
             max_bytes,
         )
     cases = {case.case_id: case for case in count_set.cases}
-    return block, route, (max_pixels, max_bytes), cases, count_set.trials()
+    trials = count_set.trials()
+    if (
+        route["kind"] == PROVIDER_OPENAI
+        and report_bytes_bound(count_set.model_dump(mode="json"), trials)
+        + len(trials) * OPENAI_PROOF_ROW_BYTES
+        > MAX_REPORT_BYTES
+    ):
+        raise CountQualificationError("OpenAI COUNT proof rows could exceed the report size bound")
+    return block, route, (max_pixels, max_bytes), cases, trials
 
 
 async def run_qualification(
@@ -2801,7 +2984,7 @@ async def run_qualification(
     *,
     concurrency: int,
     clock: Callable[[], float] = time.monotonic,
-    preflight: Callable[[tuple[VisualVerificationRequest, ...]], None] | None = None,
+    preflight: Callable[[Iterable[VisualVerificationRequest]], None] | None = None,
 ) -> CountQualificationReport:
     """Run every claim of the registered set once through ``verifier``; build the report.
 
@@ -2819,21 +3002,30 @@ async def run_qualification(
     )
     reader = reader_identity(route)
     allow_cloud = route["kind"] in CLOUD_CALL_ROUTES
+    openai_route = route["kind"] == PROVIDER_OPENAI
+    max_pair_bytes = None
+    if openai_route:
+        block_openai = settings.openai_vlm
+        if preflight is None or block_openai is None or block_openai.capability.vision is None:
+            raise CountQualificationError("OpenAI edit COUNT requires whole-batch vision preflight")
+        vision = block_openai.capability.vision
+        max_bytes = min(max_bytes, vision.max_image_bytes)
+        max_pair_bytes = vision.max_total_bytes
     if preflight is not None:
-        preflight(
-            tuple(
-                _trial_request(
-                    trial,
-                    project_paths=project_paths,
-                    case=cases[trial.case_id],
-                    reader=reader,
-                    allow_cloud=allow_cloud,
-                    max_pixels=max_pixels,
-                    max_bytes=max_bytes,
-                )
-                for trial in trials
+        requests = (
+            _trial_request(
+                trial,
+                project_paths=project_paths,
+                case=cases[trial.case_id],
+                reader=reader,
+                allow_cloud=allow_cloud,
+                max_pixels=max_pixels,
+                max_bytes=max_bytes,
+                max_pair_bytes=max_pair_bytes,
             )
+            for trial in trials
         )
+        preflight(requests if openai_route else tuple(requests))
     rows: list[TrialRow | None] = [None] * len(trials)
     pending = iter(range(len(trials)))
 
@@ -2850,7 +3042,9 @@ async def run_qualification(
                 allow_cloud=allow_cloud,
                 max_pixels=max_pixels,
                 max_bytes=max_bytes,
+                max_pair_bytes=max_pair_bytes,
                 clock=clock,
+                set_sha256=block.set_sha256,
             )
 
     try:
@@ -3047,6 +3241,7 @@ def rescore_rows(trials: Sequence[Trial], rows: Sequence[TrialRow]) -> tuple[Tri
                 row.latency_seconds,
                 row.sam,
                 row.agreement,
+                row.openai_count,
             )
         )
     return tuple(rescored)

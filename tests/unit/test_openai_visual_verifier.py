@@ -119,6 +119,7 @@ def raw_profile(*, edit: bool = True, generate: bool = True, chat: bool = True) 
         raw["verification"].update(provider_id="openai", model_id=MODEL)
         raw["vlm_role_backends"][EDIT] = "picture"
         limits[EDIT] = baseline.execution.max_edit_rounds
+        block["edit_verifier"] = {"reference_media": "source_candidate_only"}
     if generate:
         raw["vlm_role_backends"][GENERATE] = "picture"
         limits[GENERATE] = pipeline.verification_candidates(pipeline.n.upper_bound())
@@ -155,6 +156,7 @@ def resolved_profile(
     generated: GenerationVerificationRequest,
     linked: bool = True,
     dynamic_source: bool = False,
+    reference_receipts: tuple[str, ...] = (),
 ) -> ResolvedRuntimeSettings:
     paths = ProjectPaths(root)
     parsed = OpenAIVlmSettings.model_validate(raw["openai_vlm"])
@@ -193,6 +195,7 @@ def resolved_profile(
                             if dynamic_source
                             else transfer_receipt(0, source),
                             {"runtime": "candidate"},
+                            *reference_receipts,
                         ],
                     }
                 ],

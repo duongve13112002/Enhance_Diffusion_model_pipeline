@@ -19,6 +19,11 @@ import yaml
 from pydantic import ValidationError
 
 from image_correction.claude_settings import LEGACY_ARM_GRANTS
+from image_correction.concept_selection_prompts import (
+    CONTEXT_REGISTRY,
+    JUDGED_USE_PROMPT_ID,
+    SINGLE_NAME_PROMPT_ID,
+)
 from image_correction.config import (
     GenerationConceptSelectionSettings,
     GenerationRetrievalSettings,
@@ -404,6 +409,33 @@ def test_a_sentence_is_refused_for_a_prompt_that_does_not_define_it() -> None:
     assert (
         GenerationConceptSelectionSettings.model_validate(overlay_values()).context_mode == "none"
     )
+
+
+@pytest.mark.parametrize("prompt_id", [SINGLE_NAME_PROMPT_ID, JUDGED_USE_PROMPT_ID])
+def test_single_name_prompt_is_an_opt_in_context_profile_choice(prompt_id: str) -> None:
+    prompt = CONTEXT_REGISTRY[prompt_id]
+    values = {
+        **overlay_values(),
+        "prompt_id": prompt.prompt_id,
+        "prompt_sha256": prompt.sha256,
+        "pick_relations": ("same",),
+        "context_mode": "keyword_sentence",
+    }
+    settings = GenerationConceptSelectionSettings.model_validate(values)
+    assert settings.prompt_id == prompt.prompt_id
+    assert settings.context_mode == "keyword_sentence"
+    assert prompt.marks_occurrence == (prompt_id == JUDGED_USE_PROMPT_ID)
+    for key in ("prompt_id", "prompt_sha256", "pick_relations"):
+        with pytest.raises(ValidationError):
+            GenerationConceptSelectionSettings.model_validate(
+                {name: value for name, value in values.items() if name != key}
+            )
+    with pytest.raises(ValidationError, match="pinned digest"):
+        GenerationConceptSelectionSettings.model_validate({**values, "prompt_sha256": R2_SHA})
+    with pytest.raises(ValidationError, match="pick relations"):
+        GenerationConceptSelectionSettings.model_validate(
+            {**values, "pick_relations": ("broader",)}
+        )
 
 
 def test_the_context_overlay_changes_only_the_context_values_of_the_main_overlay() -> None:

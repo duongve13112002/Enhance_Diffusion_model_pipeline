@@ -1192,6 +1192,8 @@ def role_readings(settings: Any) -> dict[str, RoleReading]:
                 members.append(LegacyMember(PROVIDER_CLAUDE, None))
             elif kind == "gemini":
                 members.append(LegacyMember(PROVIDER_GEMINI, None))
+            elif kind == "openai":
+                members.append(LegacyMember(PROVIDER_OPENAI, None))
         if members:
             found["count"] = RoleReading("count", tuple(members), 2, shared=len(members) == 1)
     if count is not None:

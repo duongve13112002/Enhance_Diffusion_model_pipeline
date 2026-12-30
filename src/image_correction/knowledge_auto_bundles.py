@@ -77,7 +77,7 @@ from image_correction.knowledge_text_projection import (
     TextProjection,
     validate_lexical_column_weights,
 )
-from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
+from image_correction.knowledge_unicode import has_allowed_scripts, is_default_ignorable
 from image_correction.reference_image_channel import ImageChannelThresholds
 from image_correction.reference_retrieval import RetrievalRecord, ScoredRetrievalRecord
 from image_correction.references import (
@@ -687,19 +687,6 @@ def normalize_ingress_text(value: str, *, field: Literal["keyword", "facet"]) ->
     return normalized
 
 
-def letter_script_families(text: str) -> frozenset[str]:
-    """Return the Unicode script families of the letters in ``text``.
-
-    Families come from the Script and Script_Extensions properties (the generated
-    ``knowledge_unicode`` table): Common and Inherited letters, marks, digits and
-    symbols are neutral, and Han, Hiragana, Katakana, Hangul and Bopomofo are one family.
-    """
-
-    return frozenset(
-        family for character in text if (family := letter_script_family(character)) is not None
-    )
-
-
 def normalize_auto_bundle_request(
     request: AutoBundleRequest,
     *,
@@ -731,11 +718,11 @@ def normalize_auto_bundle_request(
                 "keyword_too_long",
                 f"Keyword {keyword.requirement_id} exceeds the configured query length.",
             )
-        if len(letter_script_families(query)) > 1:
+        if not has_allowed_scripts(query):
             raise AutoBundleError(
                 422,
                 "keyword_mixed_script",
-                f"Keyword {keyword.requirement_id} mixes letter scripts.",
+                f"Keyword {keyword.requirement_id} has an incompatible script combination.",
             )
         facets: dict[str, str] = {}
         for facet in keyword.facets:
@@ -758,11 +745,11 @@ def normalize_auto_bundle_request(
                     "facet_value_too_long",
                     f"Keyword {keyword.requirement_id} has a facet value that is too long.",
                 )
-            if len(letter_script_families(value)) > 1:
+            if not has_allowed_scripts(value):
                 raise AutoBundleError(
                     422,
                     "facet_mixed_script",
-                    f"Keyword {keyword.requirement_id} has a facet that mixes letter scripts.",
+                    f"Keyword {keyword.requirement_id} has a facet with incompatible scripts.",
                 )
             facets[facet.name] = value
         normalized.append(
@@ -1978,7 +1965,6 @@ __all__ = [
     "derive_auto_projections",
     "destination_vlm_use",
     "editor_class_permits",
-    "letter_script_families",
     "may_send_to_cloud",
     "normalize_auto_bundle_request",
     "normalize_ingress_text",

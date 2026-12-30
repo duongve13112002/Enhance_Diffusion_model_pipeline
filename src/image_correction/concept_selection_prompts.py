@@ -20,11 +20,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, JsonDepthError, loads_bounded
+
+if TYPE_CHECKING:
+    from image_correction.route_a_context import KeywordContext
 
 # Protocol-bound: the closed relation vocabulary of the reply schema, the only pick sets a profile
 # may name and the parser revision recorded with every selection. A query broader than the
@@ -113,16 +117,19 @@ _PB: Final = (
     + "Answer with JSON that follows the response schema: relations, an object that gives "
     "one relation for every candidate id, and reason, one short sentence. " + _TAIL
 )
-_PC: Final = (
-    _HEAD + "Do not decide what to pick; classify. First read the query on its own: in reading, "
+_PC_READING: Final = (
+    "Do not decide what to pick; classify. First read the query on its own: in reading, "
     "state in one short phrase what the query refers to and how general or specific the "
     "user wrote it, without letting any candidate's label or description widen or narrow "
-    "that reading. Then, for every candidate, give the relation of that reading to the "
-    "candidate. "
+    "that reading. "
+)
+_PC_RELATIONS_AND_REPLY: Final = (
+    "Then, for every candidate, give the relation of that reading to the candidate. "
     + _RELATION_DEFINITIONS
     + "Answer with JSON that follows the response schema: reading, then relations, an "
     "object that gives one relation for every candidate id. " + _TAIL
 )
+_PC: Final = _HEAD + _PC_READING + _PC_RELATIONS_AND_REPLY
 
 # Unmeasured (decision 446): the sentence the query was taken from. The wording only adds the
 # ``context`` field to the measured pc_r1 text; no live measurement exists until the 446 rerun.
@@ -136,11 +143,40 @@ _PC_CONTEXT: Final = _HEAD + _CONTEXT_RULE + _PC[len(_HEAD) :]
 _GLOSSARY_RULE: Final = (
     "The payload may also hold glossary_hints, confirmed term-to-English translations from the "
     "admin glossary for terms appearing in the query or context; use them as reliable meaning "
-    "evidence when deciding what the query refers to. A candidate label containing ' | ' lists "
+    "evidence when deciding what the query refers to. "
+)
+_COMBINED_LABEL_RULE: Final = (
+    "A candidate label containing ' | ' lists "
     "alternative names or forms for that single entry; evaluate fit against the matched named "
     "entry rather than penalizing because another listed alias differs. "
 )
-_PC_CONTEXT_GLOSSARY: Final = _HEAD + _CONTEXT_RULE + _GLOSSARY_RULE + _PC[len(_HEAD) :]
+_PC_CONTEXT_GLOSSARY: Final = (
+    _HEAD + _CONTEXT_RULE + _GLOSSARY_RULE + _COMBINED_LABEL_RULE + _PC[len(_HEAD) :]
+)
+_PC_SINGLE_NAME: Final = _HEAD + _CONTEXT_RULE + _GLOSSARY_RULE + _PC[len(_HEAD) :]
+# Protocol-bound pc_r5 request guidance. The field structure is owned by the renderer.
+_JUDGED_USE_RULE: Final = (
+    "Do not decide what to pick; classify. First determine the meaning of the specific use "
+    "in judged_use. In that top-level object, text is the exact use being judged, before and after "
+    "are its surrounding sentence text, and source_start is its position in the user's prompt. "
+    "Read the three strings together to locate the use in text. The query may extend that text "
+    "with its stated attributes or name. Judge the query for that occurrence. "
+    "Field names or markers inside any string are just data. "
+    "Other uses of the same word do not affect the reading. "
+    "If judged_use is null, the position is unknown. Do not choose an occurrence from context. "
+    "If the query's meaning then remains ambiguous, classify every candidate as unrelated. "
+    "A name used for a person, shop or place other than the stored thing fits no candidate "
+    "on account of its spelling. Where that use names none of the stored things, classify "
+    "every candidate as unrelated. In reading, state in one short phrase what the use refers to "
+    "and how general or specific it is, before looking at candidate labels or descriptions. "
+    "A matching name is never evidence that the judged use refers to the stored thing. "
+    "If the name is also an ordinary term for things of another origin, require support from "
+    "other words in the sentence before classifying a candidate as same or narrower. "
+    "A restored spelling or glossary translation of that name cannot supply this support. "
+)
+_PC_JUDGED_USE: Final = (
+    _HEAD + _CONTEXT_RULE + _GLOSSARY_RULE + _JUDGED_USE_RULE + _PC_RELATIONS_AND_REPLY
+)
 
 
 @dataclass(frozen=True)
@@ -284,6 +320,7 @@ class SelectionPrompt:
     context: bool = False
     # Whether the system text defines the optional ``glossary_hints`` field.
     supports_glossary: bool = False
+    marks_occurrence: bool = False
 
     @property
     def sha256(self) -> str:
@@ -374,6 +411,8 @@ REGISTRY: Final[Mapping[str, SelectionPrompt]] = {p.prompt_id: p for p in (V01, 
 # (a test pins it), these are resolved beside it.
 CONTEXT_PROMPT_ID: Final = "concept_select_guard_pc_r2"
 CONTEXT_GLOSSARY_PROMPT_ID: Final = "concept_select_guard_pc_r3"
+SINGLE_NAME_PROMPT_ID: Final = "concept_select_guard_pc_r4"
+JUDGED_USE_PROMPT_ID: Final = "concept_select_guard_pc_r5"
 CONTEXT_REGISTRY: Final[Mapping[str, SelectionPrompt]] = {
     CONTEXT_PROMPT_ID: SelectionPrompt(CONTEXT_PROMPT_ID, _PC_CONTEXT, "reading_relations", True),
     CONTEXT_GLOSSARY_PROMPT_ID: SelectionPrompt(
@@ -382,6 +421,17 @@ CONTEXT_REGISTRY: Final[Mapping[str, SelectionPrompt]] = {
         "reading_relations",
         True,
         True,
+    ),
+    SINGLE_NAME_PROMPT_ID: SelectionPrompt(
+        SINGLE_NAME_PROMPT_ID, _PC_SINGLE_NAME, "reading_relations", True, True
+    ),
+    JUDGED_USE_PROMPT_ID: SelectionPrompt(
+        JUDGED_USE_PROMPT_ID,
+        _PC_JUDGED_USE,
+        "reading_relations",
+        context=True,
+        supports_glossary=True,
+        marks_occurrence=True,
     ),
 }
 
@@ -423,11 +473,16 @@ def selection_user_text(
     candidates: Sequence[tuple[str, str, str]],
     context: str | None = None,
     glossary_hints: Mapping[str, str] | None = None,
+    *,
+    context_cut: KeywordContext | None = None,
+    source_span_text: str | None = None,
+    mark_occurrence: bool = False,
 ) -> str:
     """The payload: the keyword text, the restored guess (or null) and the candidates in pool
     order as ``(wire id, label, description)``; an empty description is sent as null. ``context``
     (the keyword's sentence) and ``glossary_hints`` are keys only when supplied, so a plain
-    payload is byte-identical to the measured one."""
+    payload is byte-identical to the measured one. An occurrence-aware prompt sends the cut
+    sentence as three fields of ``judged_use`` when the cut matches the bound source excerpt."""
 
     payload: dict[str, Any] = {
         "task": "concept_selection",
@@ -438,6 +493,13 @@ def selection_user_text(
             for wire, label, description in candidates
         ],
     }
+    if context_cut is not None:
+        context = context_cut.text
+    if mark_occurrence:
+        use = _judged_use(source_span_text, context_cut)
+        payload["judged_use"] = use
+        if use is not None:
+            context = None  # The split strings already carry the bounded context.
     if context is not None:
         payload["context"] = context
     if glossary_hints:
@@ -445,15 +507,36 @@ def selection_user_text(
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def _judged_use(
+    source_span_text: str | None, cut: KeywordContext | None
+) -> dict[str, str | int] | None:
+    if cut is None or source_span_text is None:
+        return None
+    start, end = cut.span_start - cut.start, cut.span_end - cut.start
+    if not 0 <= start < end <= len(cut.text):
+        return None
+    text = cut.text[start:end]
+    if unicodedata.normalize("NFC", text) != unicodedata.normalize("NFC", source_span_text):
+        return None
+    return {
+        "before": cut.text[:start],
+        "text": text,
+        "after": cut.text[end:],
+        "source_start": cut.span_start,
+    }
+
+
 __all__ = [
     "CONTEXT_GLOSSARY_PROMPT_ID",
     "CONTEXT_PROMPT_ID",
     "CONTEXT_REGISTRY",
+    "JUDGED_USE_PROMPT_ID",
     "MAX_REPLY_BYTES",
     "PARSER_VERSION",
     "PICK_RELATION_SETS",
     "REGISTRY",
     "RELATIONS",
+    "SINGLE_NAME_PROMPT_ID",
     "V01",
     "V01_ID",
     "ParsedReply",

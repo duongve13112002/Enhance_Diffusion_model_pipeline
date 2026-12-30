@@ -145,6 +145,7 @@ def block(**changes: Any) -> dict[str, Any]:
         "k": 1,
         "t": 0.35,
         "restoration": True,
+        "restored_prompt_scoring": "max_of_original_and_restored",
         "description_max_characters": 300,
         "model_pool_profile": "configs/services/concept-models.dev-8gb.example.yaml",
         "max_prompt_characters": 400,
@@ -158,6 +159,8 @@ def block(**changes: Any) -> dict[str, Any]:
         "binding_max_entries": 16,
         "restorer_priming_timeout_seconds": None,
     }
+    if changes.get("restoration") is False:
+        values.pop("restored_prompt_scoring")
     return {**values, **changes}
 
 
@@ -395,17 +398,51 @@ async def test_pool_nfd_and_nfc_queries_are_one_result(project_tmp: Path) -> Non
     assert bound[0] is not None and bound[0] == bound[1]
 
 
-async def test_an_unaccented_query_is_restored_and_scored_as_restored(project_tmp: Path) -> None:
+async def test_an_unaccented_query_and_its_restoration_are_embedded_together(
+    project_tmp: Path,
+) -> None:
     async with harness(project_tmp) as env:
         answer = await env.pool("Pho  Bo")
         events = list(env.lender.events)
         queries = list(env.embedder.query_calls)
     assert answer.restoration == "restored" and answer.restored_text == "phở bò"
     assert [item.concept_id for item in answer.pool] == ["pho-bo"]
-    assert queries == [("phở bò",)]
+    assert answer.settings is not None
+    assert answer.settings.restored_prompt_scoring == "max_of_original_and_restored"
+    assert queries == [("pho bo", "phở bò")]
     assert events == ["enter", "exit"]
     # The digest still binds the original normalized keyword, which the bundle keyword holds.
     assert answer.query_sha256 == query_sha256("pho bo")
+
+
+async def test_a_wrong_restoration_preserves_original_similarity_and_binding(
+    project_tmp: Path,
+) -> None:
+    async with harness(project_tmp, k=2) as env:
+        env.restorer.mapping["phở bò"] = "bún chả"
+        answer = await env.pool("Phở Bò")
+        assert answer.pool_sha256 is not None
+        binding = env.bindings.lookup(PRINCIPAL, answer.pool_sha256)
+    assert env.embedder.query_calls == [("phở bò", "bún chả")]
+    assert [(item.concept_id, item.score) for item in answer.pool] == [
+        ("bun-cha", 1.0),
+        ("pho-bo", 1.0),
+    ]
+    assert answer.query_sha256 == query_sha256("phở bò")
+    assert binding is not None and binding.query_sha256 == answer.query_sha256
+
+
+async def test_original_only_honours_the_override_and_still_runs_restoration(
+    project_tmp: Path,
+) -> None:
+    async with harness(project_tmp, restored_prompt_scoring="original_only") as env:
+        answer = await env.pool("pho bo")
+    assert env.restorer.calls == ["pho bo"]
+    assert env.embedder.query_calls == [("pho bo",)]
+    assert answer.status == "ok" and answer.pool == ()
+    assert answer.restored_text == "phở bò"
+    assert answer.settings is not None
+    assert answer.settings.restored_prompt_scoring == "original_only"
 
 
 async def test_a_restorer_that_changes_nothing_leaves_the_query_unrestored(
@@ -416,6 +453,7 @@ async def test_a_restorer_that_changes_nothing_leaves_the_query_unrestored(
         answer = await env.pool("pho bo")
     assert answer.restoration == "unchanged" and answer.restored_text is None
     assert answer.pool == ()
+    assert env.embedder.query_calls == [("pho bo",)]
 
 
 async def test_an_accented_query_reaches_the_configured_restorer_without_a_script_gate(
@@ -427,6 +465,7 @@ async def test_an_accented_query_reaches_the_configured_restorer_without_a_scrip
         calls = list(env.restorer.calls)
     assert answer.restoration == "restored" and answer.pool
     assert calls == ["phở bò"] and events == ["enter", "exit"]
+    assert env.embedder.query_calls == [("phở bò",)]
 
 
 async def test_restoration_off_scores_the_normalized_text_and_runs_no_restorer(
@@ -436,6 +475,7 @@ async def test_restoration_off_scores_the_normalized_text_and_runs_no_restorer(
         answer = await env.pool("pho bo")
     assert answer.restoration == "off" and answer.restored_text is None
     assert answer.pool == () and env.restorer.calls == []
+    assert env.embedder.query_calls == [("pho bo",)]
     assert answer.identity is not None and answer.identity.restorer_identity_sha256 is None
 
 
@@ -497,7 +537,8 @@ async def test_pool_stage_failures_are_logged_with_the_class_only(
     ("text", "code"),
     [
         ("​‍", "text_unusable"),
-        ("pho 斗笠", "text_unusable"),
+        ("ph\u043e 斗笠", "text_unusable"),
+        ("ph\u03bf 斗笠", "text_unusable"),
         ("x" * 401, "prompt_too_long"),
     ],
 )
@@ -509,6 +550,25 @@ async def test_an_unusable_text_is_a_closed_code_before_any_model_work(
         queries, events = list(env.embedder.query_calls), list(env.lender.events)
     assert (answer.status, answer.failure) == ("failed", code)
     assert queries == [] and events == []
+
+
+@pytest.mark.parametrize(
+    ("text", "normalized"),
+    [
+        ("pho 斗笠", "pho 斗笠"),
+        ("ベトナムの交領衣", "ベトナムの交領衣"),
+        ("越南DK1海上平台", "越南dk1海上平台"),
+        ("西贡地标塔 Landmark 81", "西贡地标塔 landmark 81"),
+        ("베트남 해상 시설 DK1", "베트남 해상 시설 dk1"),
+    ],
+)
+async def test_east_asian_queries_reach_pool_retrieval(
+    project_tmp: Path, text: str, normalized: str
+) -> None:
+    async with harness(project_tmp, restoration=False, model_pool_profile=None) as env:
+        answer = await env.pool(text)
+        assert answer.status == "ok"
+        assert env.embedder.query_calls == [(normalized,)]
 
 
 async def test_a_request_without_an_index_is_unusable_and_the_first_one_with_it_is_answered(
@@ -760,7 +820,12 @@ def test_the_profile_digest_binds_every_value_and_the_extra_identities() -> None
     assert pool_profile_digest(base, "x") == reference
     assert pool_profile_digest(base, "y") != reference
     assert pool_profile_digest(base) != reference
-    for key, value in (("k", 2), ("t", 0.5), ("description_max_characters", 100)):
+    for key, value in (
+        ("k", 2),
+        ("t", 0.5),
+        ("description_max_characters", 100),
+        ("restored_prompt_scoring", "original_only"),
+    ):
         changed = KnowledgeConceptPoolSettings.model_validate(block(**{key: value}))
         assert pool_profile_digest(changed, "x") != reference
 
@@ -775,6 +840,7 @@ async def test_the_digest_binds_the_result_and_a_tampered_response_is_refused(
     for change in (
         {"pool_sha256": "0" * 64},
         {"query_sha256": "1" * 64},
+        {"settings": dict(body["settings"], restored_prompt_scoring="original_only")},
         {"pool": [*body["pool"][:1], dict(body["pool"][1], rank=3)]},
         {"pool": [dict(item, score=0.0) for item in body["pool"]]},
     ):

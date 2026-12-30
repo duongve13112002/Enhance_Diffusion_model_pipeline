@@ -1116,6 +1116,8 @@ class StageContext:
     # cancellation that is committed but not yet signalled, and it must not run on the event
     # loop. ``None`` outside a job run.
     stopped: Callable[[], bool] | None = None
+    # Acceptance alone supplies proof that this job generated its candidates.
+    candidates_generated_here: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -5106,6 +5108,7 @@ class GenerationPipelineService:
             extra_reference_images=run.extra_reference_images,
             reference_ocr_cache=run.reference_ocr_cache,
             source_text=run.source_text,
+            candidates_generated_here=all(self._is_generated(run, item) for item in run.candidates),
         )
         try:
             result = await self._stage(
@@ -6190,7 +6193,10 @@ class GenerationPipelineService:
             )
             verify = partial(
                 stages.accept,
-                run.context(),
+                replace(
+                    run.context(),
+                    candidates_generated_here=all(self._is_generated(run, item) for item in fresh),
+                ),
                 plan,
                 candidates=candidates,
                 references=items,

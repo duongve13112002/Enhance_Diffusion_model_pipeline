@@ -128,4 +128,19 @@ The English rewrite changes runtime wording, so these are V06 templates even tho
 
 Optional V03 generation prompt-enhancer templates (`PROMPT_ENHANCER_GEN_FLUX2_V03`, `PROMPT_ENHANCER_GEN_QWEN_IMAGE_V03`, `PROMPT_ENHANCER_GEN_GEMINI_V03` in `prompts/vlm/`) and `concept_select_guard_pc_r3` (`concept_selection_prompts.py`) support optional admin-configured `glossary_hints` while leaving all committed `*_V02` and `concept_select_guard_pc_r2` digests unchanged.
 
+`concept_select_guard_pc_r4` keeps context and glossary hints and removes the combined-label sentence for catalogues with one concept per name. Select it by ID and digest through the existing route-A profile fields. [Route A qualification](../docs/note/R3-route-a.md#single-name-catalogues)
+
+`concept_select_guard_pc_r5` keeps the single-name rule and asks for the reading of the marked use before candidate relations. A structured `judged_use` identifies the bound entity inside its sentence. The pool query can also contain the entity's stated attributes or name. The field is null when the position cannot be verified against the bound excerpt. Select pc_r5 with the existing `generation_pipeline.retrieval.concept_selection` keys `prompt_id` and `prompt_sha256` and enable `context_mode: keyword_sentence`. [Occurrence binding and verification](../docs/note/R3-route-a.md#judging-one-use-of-a-repeated-word)
+
+For a name that also refers to things of another origin, pc_r5 requires other words in the sentence to support a `same` or `narrower` relation.
+
+```yaml
+generation_pipeline:
+  retrieval:
+    concept_selection:
+      prompt_id: concept_select_guard_pc_r5
+      prompt_sha256: 6dff189fc0ae8dbd3507a14bb54dfb41e7983a9026591ef0d2910d576d612237
+      context_mode: keyword_sentence
+```
+
 The V04 generation templates (`PROMPT_ENHANCER_GEN_FLUX2_V04`, `PROMPT_ENHANCER_GEN_QWEN_IMAGE_V04`, `PROMPT_ENHANCER_GEN_GEMINI_V04`; `prompts/vlm/prompt-enhancer-*-v04.md`) are selected by the committed profiles (decisions 1090, 1091, 1092, 1096). A referenced concept is written by its name only, as the user wrote it, because its picture decides its look; no detail from a picture goes to a thing without a reference (setting, lighting, composition and pose may be added). Input contract: the user message is the plain prompt, or JSON `{original_prompt, referenced_names, glossary_hints}` with empty fields omitted. `referenced_names` holds the unique labels of all supplied references in roster order, also of images beyond `max_reference_images`, and is sent only to the templates in `REFERENCED_NAMES_PROMPT_IDS` (`vlm_prompts.py`); V02 and V03 stay selectable and their requests are unchanged. The names travel as text to the configured rewrite provider. A supplied label that names an image index refuses the rewrite (`reference_label_contains_image_index`). The guidance is instruction text only: nothing rejects a rewrite that still describes a look, and live behaviour is unmeasured.

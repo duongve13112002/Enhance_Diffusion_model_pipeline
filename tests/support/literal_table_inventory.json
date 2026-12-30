@@ -144,20 +144,20 @@
       "source_sha256": "8dd4600c2bc32ad318e3b67a2f198fce32dec5e20d212b8f8c9fb5fd3b61c1b6"
     },
     {
-      "key": "image_correction/candidate_coordinator.py::CandidateCoordinator._route_readings_attest::name-set::claude,gemini",
+      "key": "image_correction/candidate_coordinator.py::CandidateCoordinator._route_readings_attest::name-set::claude,gemini,openai",
       "class": "adapter-wiring",
       "action": "keep",
       "owner": "",
       "reason": "Dispatch of one configured counter kind to the cloud reading branch versus the sam or vlm branch of _route_readings_attest; the counters belong to the qualified route the profile chose.",
-      "source_sha256": "9bdc848b29e2aa519175fba36893766e79a658b536bc0098f99e4cf1253cd693"
+      "source_sha256": "757538cacf4eb4c8f2fd0714fe4d42aca4e52c5875745c498ade0a25ed11239f"
     },
     {
-      "key": "image_correction/candidate_coordinator.py::CandidateCoordinatorSettings.__post_init__::name-set::claude,gemini",
+      "key": "image_correction/candidate_coordinator.py::CandidateCoordinatorSettings.__post_init__::name-set::claude,gemini,openai",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
       "reason": "Closed list of count route kinds the coordinator can execute; settings.count_route comes from the profile and an unknown kind is refused, so the tuple selects no deployment route.",
-      "source_sha256": "53af28ee05c08e5068ff17afbc1bb5fce6c60d11e91290b57562e1aa3509d0db"
+      "source_sha256": "666b63e2fc590370618758db4ee43a07871f61f07703aa7e216c911806daecc9"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude",
@@ -176,15 +176,15 @@
       "source_sha256": "a8ebe08fd628bd06d9ae092e794f72fd6d20c62f49ccb4e250dfdb62e32a63d8"
     },
     {
-      "key": "image_correction/config.py::<module>::name-set::claude,gemini",
+      "key": "image_correction/config.py::<module>::name-set::claude,gemini,openai",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "CountRouteKind, the Literal of count verification route kinds the code can execute (vlm, claude, sam, gemini, agreement, none); CountVerificationSettings.route is a profile value from this closed set and decision 659 left the Literal unchanged.",
-      "source_sha256": "ed8b6814378df37b118ff0377c03092a2d09ff045e4bfbd677c88235b33cf6a1"
+      "reason": "GenerationCountRouteKind closes the count route vocabulary. The profile chooses the route and per-flow validators check its prerequisites.",
+      "source_sha256": "9b74791c4f5e1d19752352b43c9faba879f66eb5fb60b89f62ca342aa5af3d2f"
     },
     {
-      "key": "image_correction/config.py::<module>::name-set::claude,gemini#2",
+      "key": "image_correction/config.py::<module>::name-set::claude,gemini",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
@@ -192,7 +192,15 @@
       "source_sha256": "d9764d883c0b402418f5c2dfe18b02280c60d8e9cf6d6cd18b12c94d968e339b"
     },
     {
-      "key": "image_correction/config.py::<module>::name-set::claude,gemini#3",
+      "key": "image_correction/config.py::<module>::name-set::openai",
+      "class": "protocol-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "CandidateCountKind allows an OpenAI candidate reader alongside the existing counter kinds. It does not grant independent SOURCE or agreement authority.",
+      "source_sha256": "bb6fc4bb2b6d4ccda3f7c3bd5a67f931a839f9751800674d2c56c6321f21ed52"
+    },
+    {
+      "key": "image_correction/config.py::<module>::name-set::claude,gemini#2",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
@@ -200,15 +208,15 @@
       "source_sha256": "fede232da013316d799cb1909d4b80a48d89e777ebd1c8559879b0f4d3ad75b5"
     },
     {
-      "key": "image_correction/config.py::<module>::name-set::claude,gemini#4",
+      "key": "image_correction/config.py::<module>::name-set::claude,gemini,openai#2",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "COUNT_ATTEST_READER_ROUTES, the route kinds (vlm, claude, sam, gemini, agreement) whose production reading can attest a count, that is every route but none; a membership check on the configured route, not a route selection.",
-      "source_sha256": "b68b9c0c67b7550d4440801bc5700b468d86cd749be81747ad385b0a571a45b4"
+      "reason": "COUNT_ATTEST_READER_ROUTES checks whether the configured route supports candidate attestation. The route, qualification and authority come from the profile and evidence.",
+      "source_sha256": "b2f64d415e413c92a2b56ca78c3cd2540f9a790a8cafbfc828f9215828c01333"
     },
     {
-      "key": "image_correction/config.py::<module>::name-set::claude,gemini#5",
+      "key": "image_correction/config.py::<module>::name-set::claude,gemini#3",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
@@ -312,28 +320,28 @@
       "source_sha256": "8e34aad3cc0183b089d86f50b30da65682b695a636629db798bf8bd79b441e71"
     },
     {
-      "key": "image_correction/count_qualification.py::<module>::name-set::claude,gemini",
+      "key": "image_correction/count_qualification.py::<module>::name-set::claude,gemini,openai",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "REPORT_ROUTE_KINDS, the route kinds (vlm, claude, gemini, sam, agreement) a count-verifier qualification report may name; it validates stored reports of that schema and the profile route says which kind to qualify, so nothing here picks a deployment route.",
-      "source_sha256": "024ee190f3ffe223906c80cb221363b8d5faa7e10f1768cbd59c302d1eab1abb"
+      "reason": "REPORT_ROUTE_KINDS closes the stored qualification report vocabulary. The profile names the route to qualify.",
+      "source_sha256": "d72a4d4f554e593c753d0af50abcecffc568b208c5360f24e2deee6239769f67"
     },
     {
-      "key": "image_correction/count_qualification.py::<module>::name-set::claude,gemini#2",
+      "key": "image_correction/count_qualification.py::<module>::name-set::claude,gemini,openai#2",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "VERIFIER_CALL_ROUTES, the route kinds (vlm, claude, gemini) whose reading is one verifier call, used to admit a CountReading; a membership check on the configured route, never a route selection.",
-      "source_sha256": "f3ea301581309549df2cc69c52a4717b4a6a83408e89260dd283bbecf707ada0"
+      "reason": "VERIFIER_CALL_ROUTES identifies the count report types that require verifier-call evidence for a reading.",
+      "source_sha256": "e6a398d3fe6347fdaa3d23679dd5d09bb8a9c708f544c059e97705bbda549640"
     },
     {
-      "key": "image_correction/count_qualification.py::<module>::name-set::claude,gemini#3",
+      "key": "image_correction/count_qualification.py::<module>::name-set::claude,gemini,openai#3",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "CLOUD_CALL_ROUTES, the route kinds (claude, gemini) that read through a labelled, ledger-budgeted cloud call, so those readings are booked against the budget; the budget and whether the route is used stay profile values.",
-      "source_sha256": "6a1e3b31a18e8ebbb9da24ba8ad2ccbed00631f0aa090c271db11b91d9ac1106"
+      "reason": "CLOUD_CALL_ROUTES identifies the route evidence that requires ledger-budgeted cloud calls. The budget and chosen route are profile values.",
+      "source_sha256": "d9cb5a13c01f3ed2aee234c52042df0ea33c4cb72ad1c19d8addd0156f92c326"
     },
     {
       "key": "image_correction/count_source.py::<module>::name-set::claude,gemini",
@@ -440,12 +448,12 @@
       "source_sha256": "cbb3eec2bffb391766db38238ff49b12bfa12bd274e253ef9e0262bc4c27143a"
     },
     {
-      "key": "image_correction/generation_acceptance.py::GenerationCountGate.__post_init__::name-set::claude,gemini",
+      "key": "image_correction/generation_acceptance.py::GenerationCountGate.__post_init__::name-set::claude,gemini,openai",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "Closed list of count route kinds GenerationCountGate accepts in __post_init__; the route is the configured one and gemini has no qualification report to bind, so its count row stays unattested.",
-      "source_sha256": "f31735907bce5fa2af170034433924009a52b36aa0073c178a8272463dddcf4f"
+      "reason": "Closed list of count route kinds GenerationCountGate accepts. The profile chooses the route and only matching generation qualification may attest its count.",
+      "source_sha256": "1e3a0f33034e2a77d56399e4bf2d446595ce50d9fd8004c5676c6f891a5919c8"
     },
     {
       "key": "image_correction/generation_registry.py::<module>::decision-set::512",

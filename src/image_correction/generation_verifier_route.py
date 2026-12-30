@@ -57,6 +57,8 @@ if TYPE_CHECKING:
     from image_correction.claude_call_ledger import ClaudeCallLedger
     from image_correction.claude_escalation import ClaudeEscalationController
     from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
+    from image_correction.visual_composition import VisualEvidenceStore
+    from image_correction.visual_verifier import OpenAIGenerationCountEvidence
 
 # Protocol-bound record vocabulary (``job.json`` ``record["verifier"]``).
 VERIFIER_ROUTE_LOCAL: Final = "local"
@@ -174,9 +176,16 @@ class VerifierJobRecord:
 class _CountingVerifier:
     """Counts the calls and reports of one job around the verifier that serves them."""
 
-    def __init__(self, inner: GenerationVerifier, record: VerifierJobRecord) -> None:
+    def __init__(
+        self,
+        inner: GenerationVerifier,
+        record: VerifierJobRecord,
+        *,
+        take_count_evidence: Callable[[str], OpenAIGenerationCountEvidence | None] | None = None,
+    ) -> None:
         self._inner = inner
         self._record = record
+        self._take_count_evidence = take_count_evidence
 
     async def verify_generation_live(
         self, request: GenerationVerificationRequest, *, deadline_monotonic: float | None = None
@@ -204,7 +213,17 @@ class _CountingVerifier:
                     entry[key] = value
             self._record.failures.append(entry)
             raise
+        finally:
+            proof = (
+                None
+                if self._take_count_evidence is None
+                else self._take_count_evidence(request.request_id)
+            )
         self._record.calls_ok += 1
+        if proof is not None and proof.binds(report.provenance):
+            return report.model_copy(
+                update={"provenance": report.provenance.model_copy(update={"openai_count": proof})}
+            )
         return report
 
 
@@ -532,6 +551,7 @@ class OpenAIGenerationVerifierSource:
         record: VerifierJobRecord,
         candidate_sha256s: Mapping[str, str] | None = None,
         is_active: Callable[[], bool] | None = None,
+        evidence_store: VisualEvidenceStore | None = None,
     ) -> AsyncIterator[GenerationVerifier]:
         from image_correction.openai_visual_verifier import OpenAIVisualTransport
         from image_correction.visual_composition import VisualEvidenceStore
@@ -554,7 +574,7 @@ class OpenAIGenerationVerifierSource:
             job_id=job_id,
             original_sha256=original_prompt_sha256,
             allow_cloud=allow_cloud,
-            evidence_store=VisualEvidenceStore(),
+            evidence_store=evidence_store if evidence_store is not None else VisualEvidenceStore(),
             transfers=record.transfers,
             candidate_sha256s=candidate_sha256s,
             is_active=is_active,
@@ -566,7 +586,9 @@ class OpenAIGenerationVerifierSource:
             return
         verifier = VisualVerifier(self._resolved.project_paths.root, self._verifier, transport)
         try:
-            yield _CountingVerifier(verifier, record)
+            yield _CountingVerifier(
+                verifier, record, take_count_evidence=transport.take_generation_count_evidence
+            )
         finally:
             if transport.ledger_calls is not None:
                 record.ledger_calls = transport.ledger_calls

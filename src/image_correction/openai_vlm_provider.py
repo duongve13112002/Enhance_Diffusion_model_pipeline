@@ -28,8 +28,13 @@ from .audit_receipt import GeneratedSourceDispatch, LiveGeneratedSource
 from .claude_escalation import escalation_call_id
 from .concept_selection_prompts import read_strict_reply
 from .concept_selection_schema import CLOUD_NOT_ALLOWED, JOB_NOT_REGISTERED
-from .image_headers import read_encoded_image_header
+from .correction_jobs import EditReferenceStoreBusyError
 from .job_manifest import reject_constant, reject_duplicate_keys
+from .openai_edit_reference_media import (
+    EditReferenceMediaError,
+    LiveEditReferenceMedia,
+    require_edit_reference_slots,
+)
 from .openai_transport_safety import reject_ambient_openai_configuration
 from .openai_vlm_ledger import (
     CallsExhaustedError,
@@ -40,13 +45,18 @@ from .openai_vlm_ledger import (
     Usage,
     image_tokens,
 )
+from .openai_vlm_media import EDIT_LEAD_LABELS, inspect_vision_image
+from .openai_vlm_media import transfer_receipt as transfer_receipt
 from .openai_vlm_settings import (
     ATTESTING_ROLES,
+    COUNT_STAGE,
+    IDENTITY_STAGE,
     ROLE_CONTRACTS,
     SDK_VERSION,
     STAGE,
     AttemptIdentity,
     CallAdmission,
+    CountTrialGrant,
     JobGrant,
     JobKey,
     OpenAIVlmSettings,
@@ -281,6 +291,10 @@ class TransferNotCurrentError(ProviderSetupError):
     """The producer no longer proves SOURCE. A committed debit remains charged."""
 
 
+class EditReferencesNotCurrentError(TransferNotCurrentError):
+    """The owning correction job no longer proves the exact user reference transfers."""
+
+
 @contextmanager
 def _guard_source(
     source: LiveGeneratedSource, dispatch: GeneratedSourceDispatch
@@ -299,15 +313,50 @@ def _guard_source(
         yield dispatch
 
 
+@contextmanager
+def _guard_edit_references(
+    references: LiveEditReferenceMedia, dispatch: GeneratedSourceDispatch
+) -> Iterator[GeneratedSourceDispatch]:
+    dispatch.require_active()
+    with ExitStack() as stack:
+        try:
+            current = stack.enter_context(references.guard(references.media, dispatch))
+        except EditReferenceStoreBusyError:
+            raise
+        except Exception:
+            dispatch.require_active()
+            raise EditReferencesNotCurrentError(
+                "OpenAI edit reference transfer lost ownership"
+            ) from None
+        dispatch.require_active()
+        if current is not True:
+            raise EditReferencesNotCurrentError("OpenAI edit reference transfer lost ownership")
+        yield dispatch
+
+
 async def _run_source_worker[R](work: Callable[[], R], cancelled: Event) -> R:
     task = asyncio.create_task(asyncio.to_thread(work))
     try:
         return await asyncio.shield(task)
-    except asyncio.CancelledError:
+    except asyncio.CancelledError as cancellation:
         cancelled.set()
         with suppress(Exception, asyncio.CancelledError):
             await wait_non_abandonable_task(task)
+        if not task.cancelled() and isinstance(
+            busy := task.exception(), EditReferenceStoreBusyError
+        ):
+            # Keep cancellation intact and preserve the cause for the deadline handler.
+            raise cancellation from busy
         raise
+
+
+def edit_reference_busy_after_timeout(error: BaseException) -> EditReferenceStoreBusyError | None:
+    cancellation = error.__cause__
+    if isinstance(cancellation, asyncio.CancelledError) and isinstance(
+        cancellation.__cause__, EditReferenceStoreBusyError
+    ):
+        return cancellation.__cause__
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,11 +379,6 @@ class StageImage:
     index: int
     image: ProviderImage
     generated_source: LiveGeneratedSource | None = None
-
-
-def transfer_receipt(index: int, image: ProviderImage) -> str:
-    """Stage consent binds the labelled, ordered bytes exactly as transferred."""
-    return _digest(_encoded([index, image.label, image.mime_type, _digest(image.data)]))
 
 
 def wire_input(
@@ -364,6 +408,7 @@ def wire_input(
         )
         or count < spec.minimum_images
         or (spec.maximum_images is not None and count > spec.maximum_images)
+        or (admission.role == "edit_verifier" and not settings.accepts_edit_verifier_images(count))
         or (
             (admission.role != "prompt_enhancement" or count != 0)
             if text_only_followup
@@ -401,13 +446,7 @@ def wire_input(
             or transfer_receipt(index, image) != receipts[index]
         ):
             raise ValueError("OpenAI transfer identity refused")
-        edge = vision.patch_edge_pixels
-        header = read_encoded_image_header(
-            image.data, max_image_pixels=vision.max_patches * edge**2
-        )
-        patches = ((header.width + edge - 1) // edge) * ((header.height + edge - 1) // edge)
-        if header.media_type != image.mime_type or patches > vision.max_patches:
-            raise ValueError("unsupported OpenAI image")
+        _, patches = inspect_vision_image(image, vision)
         patch_tokens += image_tokens(settings.capability, patches)
         url = f"data:{image.mime_type};base64," + base64.b64encode(image.data).decode("ascii")
         parts.append({"type": text_type, "text": image.label})
@@ -500,7 +539,18 @@ class OpenAIVlmProvider:
         window = self._settings.window
         self.arm = ArmIdentity(window.arm_id, window.authorizing_decision, self.stage.role)
 
-    def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
+    @property
+    def reviewed_variant_sha256(self) -> str:
+        """The variant and trust anchors proved by this provider's grant."""
+        return self._ledger.variant
+
+    def admission_refusal(
+        self,
+        *,
+        allow_cloud: bool,
+        original_prompt_sha256: str,
+        count_trial: CountTrialGrant | None = None,
+    ) -> str | None:
         """Only trusted composition supplies the pre-rewrite digest and job consent."""
         self._original.set(None)
         self._generated_source.set(None)
@@ -511,7 +561,7 @@ class OpenAIVlmProvider:
         if type(original_prompt_sha256) is not str:
             return JOB_NOT_REGISTERED
         grant = self._ledger.jobs.get((stage.mode, original_prompt_sha256))
-        if grant is None or stage.role not in grant.roles:
+        if grant is None or stage.role not in grant.roles or grant.count_trial != count_trial:
             return JOB_NOT_REGISTERED
         slots = grant.receipts(stage.role)
         self._original.set(
@@ -520,6 +570,7 @@ class OpenAIVlmProvider:
                 mode=stage.mode,
                 original_sha256=original_prompt_sha256,
                 source_receipts=tuple(item for item in slots if isinstance(item, str)),
+                count_trial=count_trial,
             )
         )
         return None
@@ -733,7 +784,9 @@ class OpenAIVlmProvider:
         *,
         transferred: tuple[str, ...],
         source: _BoundSource | None,
+        edit_references: LiveEditReferenceMedia | None = None,
         is_active: Callable[[], bool] | None = None,
+        dispatch_is_active: Callable[[], bool] | None = None,
     ) -> tuple[str, bytes, str]:
         settings = self._settings
         dispatched = False
@@ -785,24 +838,60 @@ class OpenAIVlmProvider:
                 identity,
             )
             try:
-                if source is None:
+                if source is None and identity.admission.role in (COUNT_STAGE, IDENTITY_STAGE):
+                    cancelled = Event()
+
+                    def dispatch_current() -> bool:
+                        return not cancelled.is_set() and (
+                            dispatch_is_active is None or dispatch_is_active()
+                        )
+
+                    owner = await _run_source_worker(
+                        partial(reserve, dispatch_current=dispatch_current), cancelled
+                    )
+                elif source is None and edit_references is None:
                     owner = await run_non_abandonable_thread(reserve)
                 else:
                     cancelled = Event()
+
+                    def dispatch_cancelled() -> bool:
+                        return cancelled.is_set() or (
+                            edit_references is not None
+                            and dispatch_is_active is not None
+                            and not dispatch_is_active()
+                        )
+
+                    if source is not None:
+                        byte_count = source.byte_size
+                    else:
+                        assert edit_references is not None
+                        byte_count = edit_references.media.byte_count
                     dispatch = GeneratedSourceDispatch(
-                        self._ledger.path, identity.deadline, source.byte_size, cancelled.is_set
+                        self._ledger.path, identity.deadline, byte_count, dispatch_cancelled
                     )
-                    owner = await _run_source_worker(
-                        partial(reserve, source_guard=_guard_source(source.owner, dispatch)),
-                        cancelled,
-                    )
+                    guarded = reserve
+                    if source is not None:
+                        guarded = partial(
+                            guarded, source_guard=_guard_source(source.owner, dispatch)
+                        )
+                    if edit_references is not None:
+                        guarded = partial(
+                            guarded,
+                            edit_reference_guard=_guard_edit_references(edit_references, dispatch),
+                        )
+                    owner = await _run_source_worker(guarded, cancelled)
                     if is_active is not None and not is_active():
                         raise TimeoutError()
 
                     def check_handoff() -> None:
-                        # The store decides again after the paid work and closes before HTTP.
-                        with _guard_source(source.owner, dispatch):
-                            pass
+                        # Keep the debit lock order, and release the stores before HTTP.
+                        with ExitStack() as current:
+                            if source is not None:
+                                current.enter_context(_guard_source(source.owner, dispatch))
+                            if edit_references is not None:
+                                current.enter_context(
+                                    _guard_edit_references(edit_references, dispatch)
+                                )
 
                     await _run_source_worker(check_handoff, cancelled)
             except (CallsExhaustedError, DollarsExhaustedError):
@@ -814,8 +903,14 @@ class OpenAIVlmProvider:
                 raise
             if not matches_request(request, checked_body) or request.content != checked_body:
                 raise ValueError("invalid SDK request at handoff")
-            if asyncio.get_running_loop().time() >= identity.deadline or (
-                is_active is not None and not is_active()
+            if (
+                asyncio.get_running_loop().time() >= identity.deadline
+                or (is_active is not None and not is_active())
+                or (
+                    edit_references is not None
+                    and dispatch_is_active is not None
+                    and not dispatch_is_active()
+                )
             ):
                 raise TimeoutError()
             # HTTPX2 transport reads the stream. Use the same bytes that the ledger bound.
@@ -878,6 +973,7 @@ class OpenAIVlmProvider:
                         DollarsExhaustedError,
                         TimeoutError,
                         TransferNotCurrentError,
+                        EditReferenceStoreBusyError,
                     ),
                 ):
                     raise exc.__cause__ from None
@@ -896,16 +992,22 @@ class OpenAIVlmProvider:
         capture_text: Callable[[str], None] | None = None,
         capture_call: Callable[[str, str], None] | None = None,
         is_active: Callable[[], bool] | None = None,
+        dispatch_is_active: Callable[[], bool] | None = None,
+        edit_references: LiveEditReferenceMedia | None = None,
     ) -> ProviderReply:
         """One admitted call with its retries.
 
         ``capture_text`` gets the reply before it is validated and ``capture_call`` the ledger
         call id and the request digest of the attempt that answered, so a caller can keep a
         refused reply as evidence of its own attempt.
+        ``dispatch_is_active`` reads only thread-safe local ownership state under the
+        ledger lock. ``is_active`` remains the full pre-HTTP and retry guard.
         """
         seen.text = seen.code = None
         seen.sent = False
         seen.image_transfers = ()
+        seen.initial_response_id_sha256 = None
+        seen.initial_wire_binding_sha256 = None
         admitted = self._original.get()
         identity = request.identity
         if (
@@ -925,6 +1027,24 @@ class OpenAIVlmProvider:
             raise ProviderSetupError("OpenAI job requires cloud consent and admission")
         original = admitted.original_sha256
         settings = self._settings
+        needs_edit_references = self.stage.role == "edit_verifier" and (
+            len(admitted.source_receipts) > len(EDIT_LEAD_LABELS)
+        )
+        if needs_edit_references != (edit_references is not None):
+            raise ProviderSetupError("OpenAI edit reference ownership refused")
+        if edit_references is not None:
+            grant = self._ledger.jobs[(admitted.mode, original)]
+            if (
+                type(edit_references) is not LiveEditReferenceMedia
+                or edit_references.media.original_sha256 != original
+                or dispatch_is_active is None
+            ):
+                raise ProviderSetupError("OpenAI edit reference ownership refused")
+            try:
+                require_edit_reference_slots(grant.receipts("edit_verifier"), edit_references.media)
+                edit_references.media.require_wire(job_id, request.images)
+            except EditReferenceMediaError:
+                raise ProviderSetupError("OpenAI edit reference ownership refused") from None
         try:
             reject_ambient_openai_configuration()
         except RuntimeError:
@@ -1001,13 +1121,17 @@ class OpenAIVlmProvider:
                             admission=admitted,
                             logical_id=request.call_id,
                             ordinal=attempt,
-                            deadline=deadline if source is None else min(deadline, now + remaining),
+                            deadline=deadline
+                            if source is None and edit_references is None
+                            else min(deadline, now + remaining),
                         ),
                         transferred=() if followup is not None else admitted.source_receipts,
                         source=source,
+                        edit_references=edit_references,
                         is_active=is_active,
+                        dispatch_is_active=dispatch_is_active,
                     )
-            except TransferNotCurrentError:
+            except (TransferNotCurrentError, EditReferenceStoreBusyError):
                 raise
             except (CallsExhaustedError, DollarsExhaustedError) as exc:
                 if isinstance(exc, JobLimitError):
@@ -1038,7 +1162,9 @@ class OpenAIVlmProvider:
                 raise PlannerProviderError(
                     PlannerAttemptOutcome.RATE_LIMITED, request_sent=seen.sent
                 ) from None
-            except (TimeoutError, openai.APITimeoutError):
+            except (TimeoutError, openai.APITimeoutError) as timeout:
+                if (busy := edit_reference_busy_after_timeout(timeout)) is not None:
+                    raise busy from None
                 raise PlannerProviderError(
                     PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=seen.sent
                 ) from None
@@ -1089,6 +1215,9 @@ class OpenAIVlmProvider:
                 PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=seen.sent
             )
         seen.text = content
+        if attempt == 0:
+            seen.initial_response_id_sha256 = _digest(data["id"].encode())
+            seen.initial_wire_binding_sha256 = binding
         if self.stage.role == "prompt_enhancement" and followup is None:
             self._enhancement_candidate.set((job_id, admitted, _digest(payload["prompt"].encode())))
         return ProviderReply(content, digest, True, ledger_call_id, request_sha256)

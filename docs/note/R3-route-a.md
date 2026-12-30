@@ -4,6 +4,8 @@ Tasks: [guard result](../../tasks/R3_ROUTE_A_GUARD_TASK.md), [W1 knowledge route
 
 ## What it is
 
+The pool always scores the original normalized keyword. When restoration yields a distinct normalized text, the configured max rule embeds both in one batch and scores each concept by its highest cosine across both inputs and both catalogue vectors. It sorts equal scores by concept ID before applying `k` and `t`. The original keyword supplies the text for quotes and request binding. The restored text is a separate chooser hint. The settings and migration are in [configuration](../../configs/README.md#route-a-keys-r3-route-a-experimental-decisions-434-442).
+
 For one keyword the knowledge service returns a small pool of catalogue concepts (top `k` of those whose best cosine over label and label-plus-description vectors reaches `t`; measured regime `k` 1, `t` 0.35, diacritics restoration on). A configured Claude model picks one pooled concept or none. The pick is frozen on `auto-bundle-request-v5` (`concept_id` + `pool_sha256`) and the service resolves the keyword over the asset ids it recorded for that pool, skipping only the cosine floor. Behaviour and configuration: [retrieval](../retrieval.md#route-a-concept-pool-and-the-v3-candidate-path-experimental), [knowledge platform](../knowledge-platform.md#concept-pool-route-concept-pool-v1-and-auto-bundle-request-v5-route-a-experimental), [generation pipeline](../generation-pipeline.md#route-a-concept-selection-experimental-decisions-439-442), [configs](../../configs/README.md#route-a-keys-r3-route-a-experimental-decisions-434-442), [run gate](../../scripts/r3_e2e/README.md#run-preflight-gate-preflight_checkpy).
 
 ## Measurement and status
@@ -15,6 +17,16 @@ For one keyword the knowledge service returns a small pool of catalogue concepts
 | Cost control | Every call is booked in the decision-439 window under the internal role `concept_select_primary` (`ARM_ROLE_WINDOWS` allows only 439); a paid run needs the user's per-run go (decision 365). |
 | Off by default | Both blocks are absent in every committed profile; with route A off every committed profile digest is unchanged. |
 | Unproven | No live pool, Claude, GPU or H200 round has run. The deadlines, admission and binding numbers in the overlays are unmeasured proposals. The loss of correct picks to a merged-call `unclear` verdict on the same concept is unmeasured (the job record carries `dropped_concept_unclear` counts to measure it in the first GPU round). |
+
+## Single-name catalogues
+
+The S5a opt-in [selection prompt](../../prompts/README.md) applies to a store with one concept per name (decision 1080). The R-258/R-261 T6 preregistration scores named clean, unaccented, misspelled, bilingual and translated queries alongside negatives. The offline kit reproduces pool admission, restoration and max-cosine k/t scoring. Match catalogue bytes and embedding identity to the runtime for deployment claims. Pool recall and the rate of negative queries producing candidates describe this component. The R-261 image-job gate still requires its own run.
+
+## Judging one use of a repeated word
+
+Decision 1197 adds optional `concept_select_guard_pc_r5` for R-206, R-258 and R-261. Use the existing prompt keys and `context_mode: keyword_sentence`. Route A checks the source slice against the bound entity excerpt. The pool query can include attributes or a name beyond that excerpt. Generation and edit split keywords carry their own entity offsets and text. The bounded context becomes `judged_use.before`, `text` and `after`, with `source_start` indexing the original prompt in Unicode code points. JSON string escaping keeps user text inside these fields. A missing, mismatched or disabled span gives `judged_use: null` on a call without a bound occurrence. The configured `skip` still skips when no context cut is available. [Route-A prompt keys](../../prompts/README.md#versioning-and-evaluation)
+
+The chooser states the meaning of the marked use before judging candidates. A matching name supplies no evidence for the stored thing. When the name is also an ordinary term for things of another origin, other words in the sentence must support a `same` or `narrower` relation. Separate planner requirements keep separate choices through catalogue allocation. CPU payload and binding checks use labelled doubles. Live pool, chooser accuracy and image quality are unmeasured.
 
 ## Context-aware route A (decisions 445 A, 446 A; task [R3-ROUTEA-CONTEXT](../../tasks/R3_ROUTEA_CONTEXT_TASK.md))
 

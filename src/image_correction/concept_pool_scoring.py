@@ -3,9 +3,9 @@
 Moved from ``scripts/retrieval_eval/concept_route.py`` (the measured spike harness) with no change
 of behaviour, so the harness and the knowledge service call one implementation. A concept has one
 or two vectors: its label, and its label plus the first sentence of its description. A query is
-scored against a concept by its best cosine over those vectors (max-sim); the pool is the top-k
-concepts whose score reaches the threshold. Nothing here loads a model or reads a profile: k, the
-threshold and the description cut are arguments, and a missing or invalid one is refused.
+scored against a concept by its best cosine over those vectors and any additional query vector.
+The pool is the top-k concepts whose score reaches the threshold. The caller supplies k, the
+threshold and the description cut. These functions validate the arguments without loading a model.
 """
 
 from __future__ import annotations
@@ -87,16 +87,25 @@ def vector_texts(label: str, short: str) -> tuple[str, ...]:
 
 
 def rank_concepts(
-    query_vector: Sequence[float], concept_vectors: Mapping[str, Sequence[Sequence[float]]]
+    query_vector: Sequence[float],
+    concept_vectors: Mapping[str, Sequence[Sequence[float]]],
+    *,
+    restored_vector: Sequence[float] | None = None,
 ) -> list[tuple[str, float]]:
-    """Concepts by their best cosine (max-sim over the concept's vectors), then by id."""
+    """Concepts by their best cosine over the supplied query and concept vectors, then by ID."""
 
+    queries: tuple[tuple[float, ...], ...] = (tuple(query_vector),)
+    if restored_vector is not None:
+        queries += (tuple(restored_vector),)
     scored = []
     for concept_id, vectors in concept_vectors.items():
         if not vectors:
             raise PoolScoringError("every concept needs at least one vector")
         scored.append(
-            (max(_raw_cosine(tuple(query_vector), tuple(vector)) for vector in vectors), concept_id)
+            (
+                max(_raw_cosine(query, tuple(vector)) for vector in vectors for query in queries),
+                concept_id,
+            )
         )
     if any(not math.isfinite(score) for score, _ in scored):
         raise PoolScoringError("a concept score is not finite")

@@ -4,7 +4,7 @@ The route turns one keyword text into a small pool of catalogue concepts for a V
 (decision 435; the measured route A). The pool is the top-k concepts whose best cosine over their
 label and label-plus-description vectors reaches the threshold t. The response models the whole
 evidence: the normalized query, the restoration outcome and text, every pooled concept with its
-score and the catalogue's asset ids, the k, t and restoration values the pool was cut with, and the
+score and the catalogue's asset ids, the k, t and scoring settings the pool was cut with, and the
 identity of everything that produced it. ``pool_sha256`` binds all of that, so a later
 auto-bundle request can name exactly this result (``knowledge_auto_bundles`` request v3).
 
@@ -45,6 +45,7 @@ _RESTORATION = r"^[a-z][a-z_]{0,63}$"
 RESTORATION_OFF: Final = "off"
 RESTORATION_NOT_ELIGIBLE: Final = "not_eligible"
 RESTORATION_RESTORED: Final = "restored"
+ConceptRestoredScoring = Literal["max_of_original_and_restored", "original_only"]
 
 # Protocol-bound closed failure codes of a pool that produced no concepts.
 POOL_FAILURES: Final[tuple[str, ...]] = (
@@ -131,6 +132,10 @@ class PoolSettingsWire(WireModel):
     t: Annotated[StrictFloat, Field(ge=-1.0, le=1.0)]
     restoration: StrictBool
     description_max_characters: Annotated[StrictInt, Field(ge=1)]
+    # Absent when restoration is off or from a historical producer without scoring metadata.
+    restored_prompt_scoring: ConceptRestoredScoring | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ConceptPoolIdentity(WireModel):
@@ -314,6 +319,7 @@ __all__ = [
     "ConceptPoolIdentity",
     "ConceptPoolRequest",
     "ConceptPoolResponse",
+    "ConceptRestoredScoring",
     "PoolConceptWire",
     "PoolSettingsWire",
     "canonical_pool_response_bytes",

@@ -74,6 +74,7 @@ from .claude_settings import (
     ClaudeSettings,
 )
 from .concept_pool_contracts import MAX_WIRE_POOL_CONCEPTS
+from .concept_pool_contracts import ConceptRestoredScoring as ConceptRestoredScoring
 from .concept_retrieval_contracts import MAX_WIRE_TEXT_CHARACTERS
 from .contracts import (
     ENHANCER_LEDGER_CALLS,
@@ -7265,7 +7266,6 @@ class KnowledgeAutoBundleSettings(FrozenConfigModel):
 # Protocol-bound vocabularies of the concept-retrieval stack (R3-CONCEPT-WIRING). Config cannot
 # import the stack modules (their imports reach this module), so a unit test compares each
 # literal with the stack's own ``get_args`` and refuses drift.
-ConceptRestoredScoring = Literal["max_of_original_and_restored", "original_only"]
 
 
 class ConceptWindowSettings(FrozenConfigModel):
@@ -7385,6 +7385,9 @@ class KnowledgeConceptPoolSettings(FrozenConfigModel):
     k: StrictInt = Field(ge=1)
     t: StrictFloat = Field(ge=-1.0, le=1.0, allow_inf_nan=False)
     restoration: StrictBool
+    restored_prompt_scoring: ConceptRestoredScoring | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # The first sentence of a concept description is cut at a word boundary above this length.
     description_max_characters: StrictInt = Field(ge=1)
     # Null exactly when ``restoration`` is off (no model pool is composed then).
@@ -7417,7 +7420,7 @@ class KnowledgeConceptPoolSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        if set(cls.model_fields) - set(value):
+        if set(cls.model_fields) - set(value) - {"restored_prompt_scoring"}:
             raise ValueError("knowledge.concept_pool must declare every setting explicitly")
         return value
 
@@ -7433,6 +7436,11 @@ class KnowledgeConceptPoolSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_restorer(self) -> Self:
+        if self.restoration != (self.restored_prompt_scoring is not None):
+            raise ValueError(
+                "concept_pool.restored_prompt_scoring is required with restoration on "
+                "and must be absent or null with restoration off"
+            )
         if self.restoration != (self.model_pool_profile is not None):
             raise ValueError(
                 "concept_pool.model_pool_profile is set exactly when restoration is on"
@@ -7683,6 +7691,15 @@ class KnowledgeSettings(FrozenConfigModel):
             raise ValueError("concept pool max_prompt_characters exceeds the API request bound")
         if pool.max_prompt_characters > self.embedding.max_input_characters:
             raise ValueError("concept pool max_prompt_characters exceeds one embedding input")
+        if pool.restored_prompt_scoring == "max_of_original_and_restored":
+            restored_limit = min(MAX_WIRE_TEXT_CHARACTERS, self.embedding.max_input_characters)
+            if (
+                self.embedding.max_batch_inputs < 2
+                or self.embedding.max_total_characters < pool.max_prompt_characters + restored_limit
+            ):
+                raise ValueError(
+                    "concept pool original and restored text must fit one embedding batch"
+                )
         if pool.max_prompt_characters > self.index.max_query_characters:
             raise ValueError("concept pool max_prompt_characters exceeds the index query bound")
         retrieval = self.concept_retrieval
@@ -8330,8 +8347,10 @@ class CountVerifierQualificationSettings(FrozenConfigModel):
 
 
 # R3-COUNT-ROUTES (decisions 313, 316, 317, R-256): the count verifier is a configured route.
-CountRouteKind = Literal["vlm", "claude", "sam", "gemini", "agreement", "none"]
+GenerationCountRouteKind = Literal["vlm", "claude", "sam", "gemini", "agreement", "none", "openai"]
+CountRouteKind = GenerationCountRouteKind
 CountCounterKind = Literal["vlm", "claude", "sam", "gemini"]
+CandidateCountKind = Literal[CountCounterKind, "openai"]
 COUNT_COUNTER_KINDS: Final[tuple[CountCounterKind, ...]] = ("vlm", "claude", "sam", "gemini")
 # Protocol-bound: the counters an agreement route pairs (decision 555, part 1A leaves ``gemini``
 # out: an agreement of a metered cloud counter is a separate qualification, not built here).
@@ -8343,7 +8362,7 @@ SAM_COUNT_MAX: Final = SAM_QUERY_MAX_CANDIDATES - 1
 # Protocol-bound: the routes whose candidate reading production jobs can make (every route
 # but ``none``, which never attests).
 COUNT_ATTEST_READER_ROUTES: Final[frozenset[str]] = frozenset(
-    {"vlm", "claude", "sam", "gemini", "agreement"}
+    {"vlm", "claude", "sam", "gemini", "openai", "agreement"}
 )
 # Protocol-bound: a count call compares the SOURCE and the CANDIDATE image.
 COUNT_CALL_MIN_IMAGES: Final = 2
@@ -8547,7 +8566,7 @@ class GenerationQualificationSettings(CountVerifierQualificationSettings):
 
 
 class GenerationCountSettings(FrozenConfigModel):
-    route: CountRouteKind
+    route: GenerationCountRouteKind
     use: Literal["attest", "qualify_only"]
     qualification: GenerationQualificationSettings
 
@@ -8610,7 +8629,7 @@ class CountVerificationSettings(FrozenConfigModel):
         )
         return translates or self.source_counter() == "vlm"
 
-    def counters(self) -> tuple[CountCounterKind, ...]:
+    def counters(self) -> tuple[CandidateCountKind, ...]:
         """The counters that read the candidate count (empty for ``none``)."""
 
         if self.route == "none":
@@ -10268,7 +10287,8 @@ class GenerationIdentityJudgeSettings(FrozenConfigModel):
     ``claude`` books each call under the arm/named role ``reference_verify_primary`` and
     ``gemini`` in the ``gemini_vlm`` window stage ``reference_verify``, so both share the
     reference verifier's role caps and window (``max_calls_per_job`` is added to the
-    reference verification's in every ceiling check); a cloud provider needs ``model_id`` equal
+    reference verification's in every ceiling check). OpenAI uses its own generation-only
+    role. A cloud provider needs ``model_id`` equal
     to the model its window serves, ``vlm_stage`` null, and a listing in
     ``verification.attesting_providers`` (decision 537). ``max_calls_per_job`` bounds the
     identity calls of one job over all candidates (``null`` is unlimited, decision 457; the
@@ -10292,7 +10312,7 @@ class GenerationIdentityJudgeSettings(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def require_current_provider_id(cls, value: object) -> str:
-        return role_provider_id(
+        return profile_provider_id(
             value, field="generation_pipeline.acceptance.identity_judge.provider_id"
         )
 
@@ -12094,15 +12114,18 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
         """The calls one job may book under the reference-verifier role of ``provider_id``
         (``reference_verify_primary`` / the Gemini stage ``reference_verify``): the reference
         verification's own limit (second look included) while that provider serves it, plus the
-        identity judge's while that provider serves it (decision 950). ``None`` when a part is
-        unlimited, ``0`` when the provider serves neither."""
+        identity judge's while that provider serves it through the same role (decision 950).
+        OpenAI identity has its own role. ``None`` when a part is unlimited."""
 
         total = 0
         check = self.retrieval.reference_verification
         identity = self.acceptance.identity_judge
         for used, calls in (
             (check.mode == "on" and check.provider_id == provider_id, check.calls_per_job),
-            (identity.provider_id == provider_id, identity.max_calls_per_job),
+            (
+                provider_id != PROVIDER_OPENAI and identity.provider_id == provider_id,
+                identity.max_calls_per_job,
+            ),
         ):
             if used:
                 if calls is None:
@@ -13273,12 +13296,18 @@ class RuntimeSettings(FrozenConfigModel):
         planner = self.requirement_planner
         if planner is None or GEMINI_AUDIT_STAGE not in block.stages:
             return 0
-        return self._audit_call_minimum(planner)
+        return self._audit_scheduled_calls(planner)
 
     @staticmethod
     def _audit_call_minimum(planner: RequirementPlannerSettings) -> int:
         # Protocol-bound: observation-first reads then proposes edits. Full-plan takes one call.
         return 2 if planner.audit_protocol == "observation_first_v1" else 1
+
+    def _audit_scheduled_calls(self, planner: RequirementPlannerSettings) -> int:
+        """Budget one audit, including one eligible placement batch."""
+        base = self._audit_call_minimum(planner)
+        places_boxes = planner.audit_protocol == "observation_first_v1" and self.audit_places_boxes
+        return base + int(places_boxes)
 
     @property
     def audit_places_boxes(self) -> bool:
@@ -13298,9 +13327,8 @@ class RuntimeSettings(FrozenConfigModel):
         )
 
     def _openai_audit_calls(self, planner: RequirementPlannerSettings) -> int:
-        """The calls one OpenAI audit needs. A larger plan can ask for more placements."""
-
-        return self._audit_call_minimum(planner) + int(self.audit_places_boxes)
+        """The calls one admitted OpenAI audit needs."""
+        return self._audit_scheduled_calls(planner)
 
     def _gemini_edit_rewrite_demand(self, block: GeminiVlmSettings) -> tuple[int, int]:
         """Planner-stage and shared-window demand for one audited rewrite."""
@@ -13701,13 +13729,14 @@ class RuntimeSettings(FrozenConfigModel):
         """Decision 950: the identity judge's provider is its own profile value.
 
         A provider without a verifier adapter in this build is refused by name. ``local`` reads no
-        cloud block. A cloud provider books under the reference verifier's role and window, so it
-        needs the cloud policy and a listing in ``verification.attesting_providers`` (decision 537:
+        cloud block. A cloud provider needs the cloud policy and a listing in
+        ``verification.attesting_providers`` (decision 537:
         its verdict gates a pass); ``claude`` also the Claude profile granting
         ``reference_verify_primary``, an SDK without retries, its escalation model as
         ``model_id`` and a role ceiling that holds the job's summed calls; ``gemini`` the
         ``gemini_vlm`` window that lists ``reference_verify`` with room for the candidate and every
         identity reference, its model as ``model_id`` and limits that hold the summed calls.
+        OpenAI uses only its independent vision grant and allowance.
         """
 
         identity = self._identity_judge_in_use()
@@ -13725,6 +13754,9 @@ class RuntimeSettings(FrozenConfigModel):
         subject = f"generation_pipeline.acceptance.identity_judge provider {provider}"
         if not verifier_may_attest(provider, self.verification.attesting_providers):
             raise ValueError(f"{subject} must be listed in verification.attesting_providers")
+        if provider == PROVIDER_OPENAI:
+            self._require_openai_identity_window(pipeline, identity)
+            return self
         role_calls = pipeline.reference_role_calls(provider)
         if provider == PROVIDER_GEMINI:
             window = self._require_gemini_window(
@@ -13780,6 +13812,40 @@ class RuntimeSettings(FrozenConfigModel):
                 "calls plus the reference verification's"
             )
         return self
+
+    def _require_openai_identity_window(
+        self, pipeline: GenerationPipelineSettings, identity: GenerationIdentityJudgeSettings
+    ) -> None:
+        from .openai_vlm_settings import IDENTITY_STAGE
+
+        block = self.openai_vlm
+        backend = bound_backend(self, IDENTITY_STAGE)
+        vision = None if block is None else block.capability.vision
+        if (
+            block is None
+            or vision is None
+            or backend is None
+            or backend.provider != PROVIDER_OPENAI
+            or backend.model_id != block.model
+            or identity.model_id != block.model
+            or not block.credential_required
+            or not block.base_url.startswith("https://")
+            or self.policy.allow_cloud is not True
+            or self.loopback_test_security is not None
+        ):
+            raise ValueError(
+                "OpenAI identity_judge requires its named vision binding and model, "
+                "an HTTPS credential and policy.allow_cloud"
+            )
+        calls = identity.max_calls_per_job
+        role_limit = block.window.role_limits.get(IDENTITY_STAGE)
+        if calls is None or role_limit is None or calls > role_limit:
+            raise ValueError("OpenAI identity_judge requires a finite cap within its role limit")
+        if calls * (1 + block.max_retries) > block.window.max_calls_per_job:
+            raise ValueError("OpenAI identity_judge attempts exceed the parent job allowance")
+        images = 1 + pipeline.acceptance.max_identity_references_per_call
+        if images > min(vision.max_images, backend.capabilities.max_images):
+            raise ValueError(f"OpenAI identity_judge needs room for {images} images per call")
 
     def _require_reference_provider_listed(self, provider_id: str) -> None:
         """Decision 537: a reference verifier's verdict admits or drops references, so its provider
@@ -14686,7 +14752,7 @@ class RuntimeSettings(FrozenConfigModel):
         ``requirement_planner.audit_provider_id`` is the one key; the Claude ``audit`` role and the
         Gemini ``audit`` stage must be on exactly when it names that provider (a granted role must
         be used, a used role must be granted). A cloud audit needs its block enabled, the cloud
-        policy, and a finite call limit that holds at least one audit of the configured protocol.
+        policy, and room for at least one audit of the configured protocol.
         """
 
         planner = self.requirement_planner
@@ -14713,7 +14779,6 @@ class RuntimeSettings(FrozenConfigModel):
             return self
         if self.policy.allow_cloud is not True:
             raise ValueError(f"a {provider} audit requires policy.allow_cloud")
-        minimum = self._audit_call_minimum(planner)
         if provider == PROVIDER_OPENAI:
             openai = self.openai_vlm
             backend = bound_backend(self, "audit")
@@ -14740,14 +14805,22 @@ class RuntimeSettings(FrozenConfigModel):
                     f"protocol and placement mode ({needed} calls)"
                 )
             return self
+        minimum = self._audit_scheduled_calls(planner)
         if provider == PROVIDER_CLAUDE:
             assert claude is not None
             if not claude.enabled or not planner.enabled:
                 raise ValueError("a claude audit requires claude.enabled and the planner")
-            if not fits_within(minimum, claude.ledger.role_limits.audit):
+            # Named edits admit only registered slots. Their exact weighted capacity is
+            # checked when the pinned manifest is resolved.
+            needed_attempts = (
+                minimum * claude.attempts_per_call
+                if self.named_edit_verification is None
+                else self._audit_call_minimum(planner)
+            )
+            if not fits_within(needed_attempts, claude.ledger.role_limits.audit):
                 raise ValueError(
                     "claude.ledger.role_limits.audit cannot hold one audit of the configured "
-                    f"protocol ({minimum} calls)"
+                    f"protocol ({needed_attempts} attempts required)"
                 )
             return self
         assert block is not None
@@ -15789,6 +15862,37 @@ class RuntimeSettings(FrozenConfigModel):
     # Defined after require_configured_qwen_profile so a missing vision profile is
     # reported by its general check first; this one names only count-route gaps.
     @model_validator(mode="after")
+    def validate_openai_count_route(self) -> RuntimeSettings:
+        """The OpenAI count allowance belongs only to the independent edit counter."""
+        block = self.count_verification
+        selected = block is not None and block.route == "openai"
+        window = self.openai_vlm
+        granted = window is not None and "count" in window.window.role_limits
+        if selected != granted:
+            raise ValueError(
+                "OpenAI count grant belongs exactly to count_verification.route openai"
+            )
+        if not selected:
+            return self
+        backend = bound_backend(self, "count")
+        if (
+            self.correction is None
+            or window is None
+            or window.capability.vision is None
+            or window.capability.vision.max_images < COUNT_CALL_MIN_IMAGES
+            or backend is None
+            or backend.provider != PROVIDER_OPENAI
+            or backend.model_id != window.model
+            or self.policy.allow_cloud is not True
+            or not window.credential_required
+            or not window.base_url.startswith("https://")
+            or self.loopback_test_security is not None
+            or not verifier_may_attest(PROVIDER_OPENAI, self.verification.attesting_providers)
+        ):
+            raise ValueError("OpenAI count needs its listed edit vision backend and HTTPS grant")
+        return self
+
+    @model_validator(mode="after")
     def validate_count_verification(self) -> RuntimeSettings:
         """R-256: the count route block is explicit and its counters are configured.
 
@@ -15817,7 +15921,7 @@ class RuntimeSettings(FrozenConfigModel):
             if self.generation_pipeline is not None or self.correction is not None:
                 raise ValueError(
                     "count_verification is required with generation_pipeline or correction "
-                    "(route vlm | claude | sam | gemini | agreement | none)"
+                    "(route vlm | claude | sam | gemini | openai | agreement | none)"
                 )
             if self.gemini_vlm is not None and GEMINI_COUNT_STAGE in self.gemini_vlm.stages:
                 raise ValueError("gemini_vlm.stages lists count but there is no count_verification")
@@ -15830,7 +15934,7 @@ class RuntimeSettings(FrozenConfigModel):
 
             validate_selection(self)
         candidate_counters = block.counters()
-        counters = {*candidate_counters}
+        counters: set[CandidateCountKind] = set(candidate_counters)
         source = block.source_counter()
         if source is not None:
             counters.add(source)
@@ -19042,6 +19146,16 @@ def resolve_runtime_settings(
             )
         else:
             grants = block.registered(project_paths)
+        if block.edit_verifier is not None:
+            backend = bound_backend(settings, "edit_verifier")
+            if backend is None or any(
+                len(grant.receipts("edit_verifier"))
+                > min(settings.verification.max_images, backend.capabilities.max_images)
+                for grant in grants.values()
+            ):
+                raise ConfigurationError(
+                    "OpenAI edit verifier grant exceeds the selected verifier or backend capacity"
+                )
         if block.planner is not None:
             planner = settings.requirement_planner
             assert planner is not None

@@ -23,6 +23,7 @@ knowledge:
     k: 1
     t: 0.35
     restoration: true
+    restored_prompt_scoring: max_of_original_and_restored
     description_max_characters: 300
     # The diacritics restorer is a member of this pool profile (the profile
     # overlays/concept-retrieval.example.yaml names too: one pool per process), loaded on demand

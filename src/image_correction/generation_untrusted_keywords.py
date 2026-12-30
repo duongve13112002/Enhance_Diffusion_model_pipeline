@@ -375,6 +375,7 @@ def build_untrusted_plan(
         # judge, which must affirm it under every unknown policy.
         exposed.add(f"G{len(keywords) + 1}")
         spans = quotes.get(text, set())
+        source_span = next(iter(spans)) if len(spans) == 1 else None
         keywords.append(
             GenerationKeyword(
                 keyword_id=f"G{len(keywords) + 1}",
@@ -384,7 +385,8 @@ def build_untrusted_plan(
                 query=query,
                 status=status,
                 subject=subject,
-                source_span=next(iter(spans)) if len(spans) == 1 else None,
+                source_span=source_span,
+                source_span_text=raw[slice(*source_span)] if source_span is not None else None,
                 refusal_code=refusal,
             )
         )
@@ -727,6 +729,7 @@ def apply_judgement(
                         query=entity,
                         subject=entity,
                         source_span=entity_span,
+                        source_span_text=entity,
                         stated_attributes=(),
                         facets=(),
                     )
@@ -778,6 +781,7 @@ def apply_judgement(
                             query=entity,
                             subject=entity,
                             source_span=entity_span,
+                            source_span_text=entity,
                             stated_attributes=(),
                             facets=(),
                         )

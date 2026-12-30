@@ -500,6 +500,7 @@ def _split_keywords(
                 subject=subject if generation_subject_is_safe(subject) else None,
                 stated_attributes=query.stated_attributes,
                 source_span=(query.start, query.end),
+                source_span_text=raw,
             )
         )
     return keywords
@@ -560,6 +561,11 @@ def _planner_record(ledger: RequirementLedger, *, source_not_shown: bool = False
 
 def _unconfigured_reference_verifier(**_: Any) -> VerifierReply:
     raise ReferenceVerifierError("verifier_not_configured")
+
+
+def _refuse_openai_second_look_job_binding(**_: Any) -> str:
+    # Protocol-bound second-look refusal for an unproven generation origin.
+    return "openai_second_look_job_binding"
 
 
 def _edit_comparisons(
@@ -2900,7 +2906,7 @@ class ProductionGenerationStages:
                 cap_reasons=cap_reasons,
                 settings=acceptance,
                 verifier=verifier,
-                judge=self._identity_judge(context, plan),
+                judge=self._identity_judge(context, plan, candidates),
                 dino_client=dino,
                 planner_provider_id=plan.planner_provider_id,
                 planner_model_id=plan.planner_model_id,
@@ -2911,7 +2917,9 @@ class ProductionGenerationStages:
                 count_gate=self._count_gate,
                 verification_requests=requests,
                 comparisons=comparisons,
-                second_look=self._second_look_stage(),
+                second_look=self._second_look_stage(
+                    candidates_generated_here=context.candidates_generated_here
+                ),
                 leak_readers=self._leak_readers,
                 cloud_authorized=self._cloud_authorized,
                 extra_reference_images=context.extra_reference_images,
@@ -2922,7 +2930,9 @@ class ProductionGenerationStages:
                 source_text=context.source_text,
             )
 
-    def _identity_judge(self, context: Any, plan: Any) -> JudgeCallable | None:
+    def _identity_judge(
+        self, context: Any, plan: Any, candidates: Sequence[GenerationCandidate]
+    ) -> JudgeCallable | None:
         """Decision 950: the job's identity judge, bound to its admission inputs and deadline
         (the plain ``judge`` when no route was composed)."""
 
@@ -2936,22 +2946,38 @@ class ProductionGenerationStages:
             original_prompt_sha256=plan.ledger.original_prompt_sha256,
             remaining_seconds=None if deadline is None else lambda: deadline - time.monotonic(),
             media_authority=context.media_authority,
+            cancelled=context.cancelled if route.settings.provider_id == PROVIDER_OPENAI else None,
+            candidate_sha256s=(
+                {
+                    candidate_request_id(context.job_id, candidate.index): candidate.expected_sha256
+                    for candidate in candidates
+                }
+                if route.settings.provider_id == PROVIDER_OPENAI
+                else None
+            ),
+            candidates_generated_here=context.candidates_generated_here,
         )
 
-    def _second_look_stage(self) -> SecondLookStage | None:
+    def _second_look_stage(
+        self, *, candidates_generated_here: bool = False
+    ) -> SecondLookStage | None:
         """Decision 945: the second look rides the reference verifier's provider, role and window
         (``reference_verification.provider_id``); ``None`` while the profile has it off."""
 
         settings = self._settings.retrieval.reference_verification.second_look
         if settings.mode != "on":
             return None
+        provider = self._settings.retrieval.reference_verification.provider_id
+        admission = self._reference_admission
+        if provider == PROVIDER_OPENAI and not candidates_generated_here:
+            admission = _refuse_openai_second_look_job_binding
         return SecondLookStage(
             settings,
             self._reference_verifier,
-            self._reference_admission,
+            admission,
             budgets=self._second_look_budgets,
             backend=self._reference_backend,
-            provider_id=self._settings.retrieval.reference_verification.provider_id,
+            provider_id=provider,
             wall_end=time.monotonic() + self._settings.verification_stage_seconds,
         )
 
@@ -3523,7 +3549,8 @@ def identity_judge_route_from_settings(
     same inline judgement every earlier profile ran, with no admission rule; ``claude`` composes
     the metered reference verifier (the arm or named window granting ``reference_verify_primary``,
     its manifest and ledger); ``gemini`` the Gemini ``reference_verify`` stage of the
-    ``gemini_vlm`` window. A cloud provider the profile does not list in
+    ``gemini_vlm`` window. OpenAI books the generation-only identity role in its own window.
+    A cloud provider the profile does not list in
     ``verification.attesting_providers`` is refused (decision 537, beside the loader). Any other
     id composes nothing and is refused by name, never served by another family. Inert: nothing is
     sent and no credential is read here.
@@ -3551,7 +3578,7 @@ def identity_judge_route_from_settings(
             local_identity_call(context, stage=settings.vlm_stage or "audit"),
             backend=backend,
         )
-    if provider in (PROVIDER_CLAUDE, PROVIDER_GEMINI) and not verifier_may_attest(
+    if provider in (PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI) and not verifier_may_attest(
         provider, resolved.settings.verification.attesting_providers
     ):
         raise ClaudeSetupError(
@@ -3576,6 +3603,13 @@ def identity_judge_route_from_settings(
             role_cap=pipeline.reference_role_calls(PROVIDER_GEMINI),
         )
         return IdentityJudgeRoute(settings, gemini, gemini.admission_refusal, backend=backend)
+    if provider == PROVIDER_OPENAI:
+        from image_correction.openai_identity_judge import openai_identity_judge_from_settings
+
+        openai = openai_identity_judge_from_settings(resolved)
+        return IdentityJudgeRoute(
+            settings, None, openai.admission_refusal, backend=backend, owned_call=openai
+        )
     raise ClaudeSetupError(
         f"vlm_provider_unavailable: identity_judge.provider_id {provider!r} has no adapter "
         "in this build"
@@ -3677,9 +3711,10 @@ def generation_count_gate(
             raise StageFailureError("count_qualification_refused") from error
     settings = resolved.settings
     verification = settings.generation_verification
+    route = block.route if generation is None else generation.route
     return GenerationCountGate(
         enforcement=block.enforcement.generation,
-        route=block.route if generation is None else generation.route,
+        route="none" if generation is None and route == "openai" else route,
         qualification=qualification,
         # Decision 309: the committed primary Claude arm's verification never attests a count on
         # its own. Allowlist, not deny-list: a provider the table does not know, or the profile's

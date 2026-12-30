@@ -442,7 +442,7 @@ def test_a_count_grant_cannot_wait_for_a_generated_source() -> None:
             "original_sha256": "2" * 64,
             "roles": ["count"],
             "parent": {"mode": "generate", "original_sha256": PARENT},
-            "transfers": [{"role": "count", "receipts": [receipt]}],
+            "transfers": [{"role": "count", "receipts": [receipt, "3" * 64]}],
         }
 
     JobGrant.model_validate(grant("1" * 64))

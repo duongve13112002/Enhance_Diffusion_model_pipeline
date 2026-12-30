@@ -920,7 +920,7 @@ def test_a_local_provider_without_its_stage_context_is_refused_by_name() -> None
         )
 
 
-@pytest.mark.parametrize("provider", ["claude", "gemini"])
+@pytest.mark.parametrize("provider", ["claude", "gemini", "openai"])
 def test_an_unlisted_cloud_identity_provider_composes_nothing(
     provider: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -935,9 +935,9 @@ def test_an_unlisted_cloud_identity_provider_composes_nothing(
 
 
 def test_the_composition_refuses_an_unknown_identity_provider_by_name() -> None:
-    with pytest.raises(ClaudeSetupError, match=r"identity_judge\.provider_id 'openai'"):
+    with pytest.raises(ClaudeSetupError, match=r"identity_judge\.provider_id 'unknown-provider'"):
         identity_judge_route_from_settings(
-            stub_resolved("openai", attesting=("local", "claude", "openai")),
+            stub_resolved("unknown-provider"),
             stage_contexts={"audit": lambda: None},
             ledger=None,
         )

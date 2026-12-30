@@ -1,13 +1,13 @@
 """The knowledge service's concept-pool service (R3-ROUTE-A W1): admission, deadline, catalogue.
 
 ``ConceptPoolService.pool`` answers one ``concept-pool-v1`` request with the measured route-A pool
-(decisions 434, 435, 440): the keyword is normalized as an auto-bundle keyword is, an unaccented
-one may be restored to its diacritic form (kept only when the restorer reports ``restored``),
-the text goes through the query embedder, each catalogue concept scores by the best cosine over its
-label vector and its label-plus-first-sentence vector, and the pool is the top k scoring at least
-t. It owns what a service owes (bounded concurrent admission with a bounded queue, one deadline
-per request, a closed answer for every failure) and the catalogue lifecycle, and records each ok
-pool in the ``PoolBindingRegistry`` so a request-v3 bundle can name it.
+(decisions 434, 435, 440): the keyword is normalized as an auto-bundle keyword is and may be
+restored (kept only when the restorer reports ``restored``). The query embedder takes
+the original and, with max scoring, a distinct restored form together. Each catalogue concept
+scores by its best cosine over those inputs and its label and label-plus-first-sentence vectors.
+The pool is the top k scoring at least t. The service owns bounded concurrent admission, request
+deadlines, closed failure responses and the catalogue lifecycle. It records each successful pool
+in the ``PoolBindingRegistry`` so a bundle request can name it.
 
 Catalogue lifecycle (the C2 rules of ``concept_retrieval_service``): the catalogue is keyed to the
 knowledge index's active revision. A stale catalogue, or one whose rights horizon has passed, is
@@ -76,9 +76,9 @@ from image_correction.diacritics_restoration import restoration_eligible
 from image_correction.embedding_families import EmbeddingRunIdentity
 from image_correction.knowledge_auto_bundles import (
     AutoBundleError,
-    letter_script_families,
     normalize_ingress_text,
 )
+from image_correction.knowledge_unicode import has_allowed_scripts
 
 # Protocol-bound: why a catalogue build attempt failed, and the closed pool failure code a request
 # gets for it in the failed state. The wire vocabulary has no code of its own for a build, so only
@@ -318,7 +318,7 @@ class ConceptPoolService:
         # The same refusals the bundle applies to a keyword, so a pooled text is a usable one.
         if len(query) > self._settings.max_prompt_characters:
             return failed("prompt_too_long")
-        if len(letter_script_families(query)) > 1:
+        if not has_allowed_scripts(query):
             return failed("text_unusable")
         if self._waiting >= self._settings.max_queue_requests and (
             self._running >= self._settings.max_concurrent_requests
@@ -373,15 +373,29 @@ class ConceptPoolService:
                 restoration, restored = await self._restore(query)
             except _StageFailureError as error:
                 return failed(error.code, error.state)
-            scoring_text = query if restored is None else restored
+            scoring = self._settings.restored_prompt_scoring
+            texts = [query]
+            if (
+                scoring == "max_of_original_and_restored"
+                and restored is not None
+                and restored != query
+            ):
+                texts.append(restored)
             try:
-                (vector,) = await self._embedder.embed_queries([scoring_text])
+                vectors = await self._embedder.embed_queries(texts)
+                if len(vectors) != len(texts):
+                    raise ValueError("the embedding batch must contain one vector per text")
             except asyncio.CancelledError:
                 raise
             except Exception as error:
                 log_stage_failure("embedder", "embedder_failed", error)
                 return failed("embedder_failed", None)
-            ranked = await asyncio.to_thread(rank_concepts, vector, active.vectors)
+            ranked = await asyncio.to_thread(
+                rank_concepts,
+                vectors[0],
+                active.vectors,
+                restored_vector=vectors[1] if len(texts) > 1 else None,
+            )
             key = await self._catalogue_key()
             if key != active.key or self._rights_lapsed(active):
                 return failed("catalogue_unusable", self._state(key))
@@ -413,6 +427,7 @@ class ConceptPoolService:
                     t=self._settings.t,
                     restoration=self._settings.restoration,
                     description_max_characters=self._settings.description_max_characters,
+                    restored_prompt_scoring=scoring,
                 ),
                 restoration=restoration,
                 restored_text=restored,

@@ -49,6 +49,7 @@ if TYPE_CHECKING:
         ResolvedRuntimeSettings,
         RuntimeSettings,
     )
+    from image_correction.openai_generation_count import OpenAIGenerationReport
     from image_correction.visual_verifier import VisualVerifierCall
 
 
@@ -126,6 +127,8 @@ class QualifiedGenerationRoute:
     planner: tuple[str, str]
     cells: frozenset[tuple[str, frozenset[str], int]]
     flow: Literal["generation"]
+    openai_variant_sha256: str | None = None
+    openai_manifest_sha256: str | None = None
 
     def reader_admits(
         self, counter: str, provenance: GenerationVerificationProvenance, kind: str
@@ -138,12 +141,23 @@ class QualifiedGenerationRoute:
             and provenance.prompt_revision == GEN_SCOPED_REVISION
             and provenance.verifier_provider_id == self.provider_id
             and provenance.verifier_model_id == self.model_id
-            and provenance.verifier_runtime_revision == CLAUDE_RUNTIME_REVISION
+            and self._runtime_admits(provenance)
             and (provenance.planner_provider_id, provenance.planner_model_id) == self.planner
             and provenance.escalation is None
             and provenance.evidence_source is VerificationEvidenceSource.LIVE_SERVICE
             and provenance.references_sha256 == generation_references_sha256(())
         )
+
+    def _runtime_admits(self, provenance: GenerationVerificationProvenance) -> bool:
+        if self.route_kind == "openai":
+            proof = provenance.openai_count
+            return (
+                proof is not None
+                and proof.binds(provenance)
+                and proof.variant_sha256 == self.openai_variant_sha256
+                and proof.manifest_sha256 == self.openai_manifest_sha256
+            )
+        return provenance.verifier_runtime_revision == CLAUDE_RUNTIME_REVISION
 
     def admits(
         self, provenance: GenerationVerificationProvenance, readings: tuple[MeasuredReading, ...]
@@ -183,10 +197,14 @@ def validate_selection(settings: RuntimeSettings) -> None:
         or (settings.merged_vlm is not None and settings.merged_vlm.mode != "off")
     ):
         raise ValueError("generation count requires standalone planning with required fields")
-    if (
-        block.route != settings.generation_verification.provider_id
-        or settings.named_generation_verification is None
-    ):
+    if block.route != settings.generation_verification.provider_id:
+        raise ValueError("generation count route must match an implemented named generation reader")
+    if block.route == "openai":
+        from image_correction.openai_generation_count import validate_openai_selection
+
+        validate_openai_selection(settings)
+        return
+    if settings.named_generation_verification is None:
         raise ValueError("generation count route must match an implemented named generation reader")
     refusal = named_verifier_refusal(
         settings, allow_cloud=settings.policy.allow_cloud, registered=True, bound=True
@@ -483,7 +501,8 @@ def _bindings(
         or provenance.prompt_sha256 != call.prompt_sha256
         or provenance.verifier_provider_id != selection_row.provider_id
         or provenance.verifier_model_id != selection_row.model_id
-        or provenance.verifier_runtime_revision != CLAUDE_RUNTIME_REVISION
+        or provenance.verifier_runtime_revision
+        != (None if selection_row.provider_id == "openai" else CLAUDE_RUNTIME_REVISION)
         or (provenance.planner_provider_id, provenance.planner_model_id) != _planner(settings)
         or provenance.escalation is not None
         or provenance.evidence_source is not VerificationEvidenceSource.LIVE_SERVICE
@@ -515,6 +534,10 @@ def verified_generation_route(
         raw = edit._read_json(path, limit=edit.MAX_REPORT_BYTES, label="generation qualification")
         if identity_digest(raw) != profile.report_sha256:
             raise ValueError("unregistered report")
+        if block.route == "openai":
+            from image_correction.openai_generation_count import verify_openai_report
+
+            return verify_openai_report(settings, project_paths, raw, profile.report_sha256)
         report = GenerationReport.model_validate(raw)
         renderer = _renderer(settings, project_paths)
         if (
@@ -592,7 +615,7 @@ def require_capacity(resolved: ResolvedRuntimeSettings, trials: int) -> None:
 
 async def run_generation(
     resolved: ResolvedRuntimeSettings, pictures: PictureSet, *, concurrency: int, confirm_live: bool
-) -> GenerationReport:
+) -> GenerationReport | OpenAIGenerationReport:
     from image_correction.claude_call_ledger import (
         ClaudeCallLedger,
         read_capacity_snapshot,
@@ -615,6 +638,10 @@ async def run_generation(
         raise ValueError(
             "live qualification needs confirmation, positive concurrency and registered set"
         )
+    if block.route == "openai":
+        from image_correction.openai_generation_count import run_openai_generation
+
+        return await run_openai_generation(resolved, pictures, concurrency=concurrency)
     planner = _planner(settings)
     thresholds = edit.thresholds_of(profile)
     renderer = _renderer(settings, paths)

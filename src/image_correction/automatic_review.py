@@ -672,6 +672,7 @@ def write_disposition(
     passed_automated_checks: bool,
     partial_result: Mapping[str, object] | None = None,
     placement_verification: Mapping[str, object] | None = None,
+    count_verification: Mapping[str, object] | None = None,
 ) -> None:
     """Persist the R-075 false-pass record for a settled automatic job.
 
@@ -711,6 +712,10 @@ def write_disposition(
         if not passed_automated_checks:
             raise AutomaticReviewError("a placement verification belongs to a pass")
         record["placement_verification"] = dict(placement_verification)
+    if count_verification is not None:
+        if not passed_automated_checks:
+            raise AutomaticReviewError("a qualified final count belongs to a pass")
+        record["count_verification"] = dict(count_verification)
     try:
         store.add_artifact(
             job.job_id,
@@ -1263,6 +1268,7 @@ def record_automatic_pass(
     ordinal: int,
     reason_codes: tuple[str, ...],
     placement_verification: Mapping[str, object] | None = None,
+    count_verification: Mapping[str, object] | None = None,
 ) -> None:
     """Record the false-pass fields for an automatically passed (COMPLETED) job."""
     if job.state is not CorrectionJobState.COMPLETED:
@@ -1279,6 +1285,7 @@ def record_automatic_pass(
         reason_codes=_unique(reason_codes),
         passed_automated_checks=delivered is not None,
         placement_verification=placement_verification if delivered is not None else None,
+        count_verification=count_verification if delivered is not None else None,
     )
 
 

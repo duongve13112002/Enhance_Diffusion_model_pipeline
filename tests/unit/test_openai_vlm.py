@@ -1290,6 +1290,8 @@ def test_ordered_images(api: str) -> None:
     settings = copy.deepcopy(EXAMPLE["openai_vlm"])
     settings["wire_api"] = api
     settings["capability"]["vision"] = OTHER["capability.vision"]
+    settings["window"]["role_limits"]["edit_verifier"] = 1
+    settings["edit_verifier"] = {"reference_media": "source_candidate_only"}
     block = OpenAIVlmSettings.model_validate(settings)
     stream = BytesIO()
     Image.new("RGB", (10, 11), "blue").save(stream, format="PNG")
@@ -1463,6 +1465,7 @@ def test_linked_edit_scope_is_checked_without_enabling_dispatch(tmp_path: Path) 
     raw = copy.deepcopy(EXAMPLE["openai_vlm"])
     raw["capability"]["vision"] = OTHER["capability.vision"]
     raw["window"]["role_limits"]["edit_verifier"] = 1
+    raw["edit_verifier"] = {"reference_media": "source_candidate_only"}
     block = OpenAIVlmSettings.model_validate(raw)
     paths = ProjectPaths(tmp_path)
     target = paths.root / block.window.job_manifest_path
@@ -1521,7 +1524,7 @@ def test_linked_edit_scope_is_checked_without_enabling_dispatch(tmp_path: Path) 
 
 
 def test_role_scope_and_unknown_modes() -> None:
-    assert len(ROLE_CONTRACTS) == 10
+    assert len(ROLE_CONTRACTS) == 11
     assert {
         "concept_select",
         "edit_planner",
@@ -1530,8 +1533,10 @@ def test_role_scope_and_unknown_modes() -> None:
         "audit",
         "prompt_enhancement",
         "reference_verifier",
+        "identity_judge",
         "edit_verifier",
         "generation_verifier",
+        "count",
     } == ACTIVE_ROLES
     for role, spec in ROLE_CONTRACTS.items():
         for mode in ("edit", "generate"):
@@ -1918,7 +1923,6 @@ def test_text_role_in_a_mixed_grant_sends_no_image() -> None:
         (("reviewed_second_reader",), [("edit_verifier", ("1" * 64, "2" * 64))]),
         (("edit_verifier",), []),
         (("edit_verifier",), [("edit_verifier", ("1" * 64,))]),
-        (("edit_verifier",), [("edit_verifier", ("1" * 64, "2" * 64, "3" * 64))]),
         (("audit", "edit_verifier"), [("edit_verifier", ("1" * 64, "2" * 64))]),
         (("audit",), [("audit", ("1" * 64,)), ("audit", ("1" * 64,))]),
         (("edit_planner",), [("edit_planner", ())]),
@@ -2089,9 +2093,14 @@ def test_closed_flow_matrix() -> None:
 
     for role, spec in ROLE_CONTRACTS.items():
         modes = {"generate", "edit"}
-        if role in ("concept_select", "generation_verifier", "reference_verifier"):
+        if role in (
+            "concept_select",
+            "generation_verifier",
+            "reference_verifier",
+            "identity_judge",
+        ):
             modes = {"generate"}
-        if role in ("audit", "edit_verifier"):
+        if role in ("audit", "edit_verifier", "count"):
             modes = {"edit"}
         assert spec.modes == modes
         for mode in ("generate", "edit"):
@@ -2394,6 +2403,7 @@ def test_runtime_source_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, a
     raw["wire_api"] = api
     raw["capability"]["vision"] = OTHER["capability.vision"]
     raw["window"]["role_limits"][role] = 1
+    raw[role] = {"reference_media": "source_candidate_only"}
     block = OpenAIVlmSettings.model_validate(raw)
     scope = dict(
         child_data,

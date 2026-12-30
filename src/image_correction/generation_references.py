@@ -225,6 +225,8 @@ class GenerationKeyword:
     refusal_code: str | None = None
     entity_span_query: str | None = None
     entity_span: tuple[int, int] | None = None
+    # Bound entity excerpt, which may be shorter than the composed query. Request-local only.
+    source_span_text: str | None = field(default=None, repr=False)
 
     @property
     def can_judge(self) -> bool:

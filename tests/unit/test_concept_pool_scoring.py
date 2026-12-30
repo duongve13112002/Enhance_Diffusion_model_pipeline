@@ -83,6 +83,33 @@ def test_a_concept_scores_by_its_best_vector_and_ties_break_by_id() -> None:
     assert [score for _, score in ranked] == pytest.approx([1.0, 1.0, 0.0])
 
 
+_NONZERO_VECTOR = st.tuples(st.integers(-3, 3), st.integers(-3, 3)).filter(any)
+
+
+@given(
+    original=_NONZERO_VECTOR,
+    restored=_NONZERO_VECTOR,
+    concepts=st.dictionaries(
+        st.sampled_from(["z", "c", "a"]), st.lists(_NONZERO_VECTOR, min_size=1, max_size=2)
+    ),
+)
+def test_combined_ranking_takes_the_max_for_each_concept(
+    original: tuple[int, int],
+    restored: tuple[int, int],
+    concepts: dict[str, list[tuple[int, int]]],
+) -> None:
+    original_scores = dict(scoring.rank_concepts(original, concepts))
+    restored_scores = dict(scoring.rank_concepts(restored, concepts))
+    expected = sorted(
+        ((key, max(original_scores[key], restored_scores[key])) for key in concepts),
+        key=lambda item: (-item[1], item[0]),
+    )
+    assert scoring.rank_concepts(original, concepts, restored_vector=restored) == expected
+    assert scoring.rank_concepts(original, concepts, restored_vector=original) == list(
+        original_scores.items()
+    )
+
+
 def test_a_concept_without_a_vector_or_with_a_bad_vector_is_refused() -> None:
     with pytest.raises(scoring.PoolScoringError, match="at least one vector"):
         scoring.rank_concepts((1.0, 0.0), {"a": []})

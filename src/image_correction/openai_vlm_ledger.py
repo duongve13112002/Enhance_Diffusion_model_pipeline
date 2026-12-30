@@ -8,7 +8,7 @@ import json
 import math
 import secrets
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from fractions import Fraction
@@ -18,11 +18,15 @@ from uuid import uuid4
 
 from .arm_window_store import ArmWindowStore, WindowTables
 from .call_limits import CALL_LIMIT_STORAGE_BOUND
+from .openai_vlm_media import EDIT_LEAD_LABELS
 from .openai_vlm_settings import (
+    COUNT_STAGE,
+    IDENTITY_STAGE,
     STAGE,
     AttemptIdentity,
     CallAdmission,
     Capability,
+    Mode,
     OpenAIVlmSettings,
     Prices,
     RuntimeSlot,
@@ -329,6 +333,56 @@ class OpenAILedger:
         with self._transaction() as db:
             return self._capacity(db)
 
+    def require_batch_capacity(
+        self,
+        demands: Mapping[tuple[Mode, str], tuple[int, int]],
+        *,
+        unused_jobs: frozenset[str] = frozenset(),
+    ) -> None:
+        """Advisory preflight for a reviewed batch; each attempt still reserves atomically."""
+        attempts_per_call = self.settings.max_retries + 1
+        role = self.stage.role
+        parents: dict[str, int] = {}
+        total_attempts = 0
+        total_quote = Fraction()
+        for key, (calls, output_tokens) in demands.items():
+            grant = self.jobs.get(key)
+            if grant is None or key[0] != self.stage.mode or role not in grant.roles:
+                raise LedgerError()
+            parent_key = grant.parent or grant
+            digest = hashlib.sha256(
+                f"{parent_key.mode}:{parent_key.original_sha256}".encode()
+            ).hexdigest()
+            parents[digest] = parents.get(digest, 0) + calls
+            attempts = attempts_per_call * calls
+            total_attempts += attempts
+            total_quote += maximum_cost(self.settings, output_tokens) * attempts
+        with self._transaction() as db:
+            if unused_jobs:
+                used_jobs = db.execute(
+                    "SELECT DISTINCT job FROM openai_attempts "
+                    "WHERE variant=? AND role=? AND mode=?",
+                    (self.variant, role, self.stage.mode),
+                )
+                if any(job in unused_jobs for (job,) in used_jobs):
+                    raise LedgerError("an OpenAI trial was already reserved")
+            capacity = self._capacity(db)
+            if capacity.remaining_calls < total_attempts:
+                raise CallsExhaustedError()
+            if capacity.remaining_usd < total_quote:
+                raise DollarsExhaustedError()
+            for parent, calls in parents.items():
+                attempts, logical = db.execute(
+                    "SELECT COUNT(*), COUNT(DISTINCT CASE WHEN role=? THEN logical_id END) "
+                    "FROM openai_attempts WHERE variant=? AND parent_sha256=?",
+                    (role, self.variant, parent),
+                ).fetchone()
+                if (
+                    logical + calls > self.settings.window.role_limits[role]
+                    or attempts + attempts_per_call * calls > self.settings.window.max_calls_per_job
+                ):
+                    raise JobLimitError()
+
     def reservations(self, job: str) -> int:
         """Attempts this stage already holds for ``job`` in this variant.
 
@@ -388,6 +442,8 @@ class OpenAILedger:
         attempt: AttemptIdentity | None = None,
         *,
         source_guard: AbstractContextManager[GeneratedSourceDispatch] | None = None,
+        dispatch_current: Callable[[], bool] | None = None,
+        edit_reference_guard: AbstractContextManager[GeneratedSourceDispatch] | None = None,
     ) -> str:
         """Inclusive ceilings. A crash after this commit never frees a possibly billed slot."""
         admission = (
@@ -403,6 +459,7 @@ class OpenAILedger:
             or role != self.stage.role
             or registered_stage(role, admission.mode) != self.stage
             or role not in self.settings.window.role_limits
+            or (dispatch_current is not None and role not in (COUNT_STAGE, IDENTITY_STAGE))
             or not self.authorize(admission, job)
             or not job
             or not call_id
@@ -410,9 +467,16 @@ class OpenAILedger:
             raise LedgerError()
         if not 0 < output <= self.settings.max_output_tokens:
             raise LedgerError()
-        first = next(iter(grant.receipts(role)), None)
+        slots = grant.receipts(role)
+        first = next(iter(slots), None)
         needs_source = isinstance(first, RuntimeSlot) and first.runtime == "source"
-        if needs_source != (source_guard is not None) or (needs_source and attempt is None):
+        needs_references = role == "edit_verifier" and len(slots) > len(EDIT_LEAD_LABELS)
+        needs_guard = needs_source or needs_references
+        if (
+            needs_source != (source_guard is not None)
+            or needs_references != (edit_reference_guard is not None)
+            or (needs_guard and attempt is None)
+        ):
             raise LedgerError()
         quote = maximum_cost(self.settings, output)
         key = grant.parent or grant
@@ -424,9 +488,9 @@ class OpenAILedger:
         owner = uuid4().hex
         # Two variants of one job build the same wire id. Each still owns its own paid row.
         row = f"{self.variant}:{call_id}"
-        # The outer stack releases generation's writer only after the ledger commits or rolls
-        # back. Generation never waits for the ledger while it owns its writer.
-        busy_deadline = attempt.deadline if needs_source and attempt is not None else None
+        # Lock order is ledger, generation, correction. The outer stack keeps the producer
+        # writers until the debit commits or rolls back. Neither store calls the ledger.
+        busy_deadline = attempt.deadline if needs_guard and attempt is not None else None
         with ExitStack() as source, self._transaction(busy_deadline=busy_deadline) as db:
             # A job id names one original prompt, whichever variant runs it.
             if db.execute(
@@ -466,6 +530,19 @@ class OpenAILedger:
                 or dispatch.deadline != busy_deadline
             ):
                 raise LedgerError()
+            if edit_reference_guard is not None:
+                edit_dispatch = source.enter_context(edit_reference_guard)
+                if (
+                    edit_dispatch is None
+                    or edit_dispatch.ledger_path != self.path
+                    or edit_dispatch.deadline != busy_deadline
+                    or (dispatch is not None and dispatch is not edit_dispatch)
+                ):
+                    raise LedgerError()
+                dispatch = edit_dispatch
+            # This signal checks local ownership only. No job store access under this lock.
+            if dispatch_current is not None and not dispatch_current():
+                raise TimeoutError
             self._store.admit(db, arm, time.time(), self._instance)
             db.execute(
                 "INSERT INTO openai_attempts (call_id,job,original_sha256,request_sha256,"

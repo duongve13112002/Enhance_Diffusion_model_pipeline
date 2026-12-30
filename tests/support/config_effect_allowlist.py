@@ -375,6 +375,10 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "observations and provenance under a validated report digest, not deployment inputs",
     ),
     (
+        "openai_generation_count.OpenAIGenerationReport",
+        "scoped generation observations and OpenAI receipts bound by validated report settings",
+    ),
+    (
         "count_qualification.CountVerifierSet",
         "registered count-verifier case set (data); a scanned key binds its digest",
     ),
@@ -493,6 +497,11 @@ _TEST_UI = (
     "for services that already run, so no served path imports it"
 )
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
+    (
+        "_unplanned_verification",
+        "Path B verification evidence builder. Its first slice has only synthetic-test callers; "
+        "the production hook is a separate slice.",
+    ),
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
     ("correction_http_client", _TEST_UI + " (its edit client)"),
     ("test_ui", _TEST_UI),
@@ -1881,12 +1890,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "confidence",
         "count_qualification.py|thresholds_of",
         _COUNT_GATE_TESTS.format("drifted_confidence"),
-    ),
-    *_gates(
-        "config.CountVerificationSettings",
-        "qualification",
-        "config.py|_verify_count_qualification",
-        _COUNT_GATE_TESTS.format("missing_qualification_block"),
     ),
     *_gates(
         "config.RuntimeSettings",

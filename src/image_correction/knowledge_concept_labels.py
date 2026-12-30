@@ -12,8 +12,8 @@ preferred label rebuilds exactly the stored concept payload (id, label, aliases 
 ``version_id``), so the preflight sees it as already present instead of a duplicate concept or a
 conflict.
 
-Fail-closed invariant: every table cell is NFC, free of compatibility forms, hidden characters
-and mixed scripts; the alias namespace is disjoint from the label namespace and unique under
+Fail-closed invariant: every table cell is NFC, free of compatibility forms and hidden
+characters, and passes the script criterion. Aliases are disjoint from labels and unique under
 casefolding across the whole batch and against every other concept in the store; banned aliases
 come from the profile; the batch is all-or-nothing.
 """
@@ -54,7 +54,7 @@ from image_correction.knowledge_curator_import import (
     CuratorImportError,
     describe_validation_error,
 )
-from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
+from image_correction.knowledge_unicode import has_allowed_scripts, is_default_ignorable
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.references import MAX_CONCEPT_LABEL_CHARACTERS, ReferenceConcept
 from image_correction.safe_artifact_io import ProjectArtifactSizeError, read_bounded_project_file
@@ -128,7 +128,7 @@ class ConceptLabelEntry:
 
 
 def check_text(value: str, what: str, *, max_chars: int) -> str:
-    """One label cell: strict NFC visible text with single spaces and a single script family."""
+    """Check NFC visible text with single spaces and an allowed script combination."""
 
     if not value or value != value.strip():
         raise ConceptLabelError("text_blank_or_padded", f"{what} is empty or padded")
@@ -153,12 +153,9 @@ def check_text(value: str, what: str, *, max_chars: int) -> str:
             )
     if "  " in value:
         raise ConceptLabelError("text_double_space", f"{what} holds a repeated space")
-    families = {
-        family for character in value if (family := letter_script_family(character)) is not None
-    }
-    if len(families) > 1:
+    if not has_allowed_scripts(value):
         raise ConceptLabelError(
-            "text_mixed_script", f"{what} mixes scripts ({', '.join(sorted(families))})"
+            "text_mixed_script", f"{what} has an incompatible script combination"
         )
     return value
 

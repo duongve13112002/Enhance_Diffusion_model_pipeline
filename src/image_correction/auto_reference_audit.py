@@ -329,6 +329,16 @@ def run_identity_judgement(
 ) -> JudgementRun:
     """Judge reference identity on the delivered candidate; unjudged is ``unknown``."""
 
+    bind_candidate = getattr(type(judge), "for_candidate", None)
+    if callable(bind_candidate):
+        judge = bind_candidate(
+            judge,
+            owner_run_id=owner_run_id,
+            candidate=candidate,
+            items=items,
+            per_call=max_references_per_call,
+            max_extra_calls=max_extra_calls,
+        )
     return _run(
         judge,
         anchor=candidate,
@@ -339,10 +349,52 @@ def run_identity_judgement(
         owner_run_id=owner_run_id,
         system_text=_IDENTITY_SYSTEM,
         template_sha256=AUTO_REFERENCE_IDENTITY_TEMPLATE_SHA256,
-        allowed=("match", "mismatch", "unknown"),
+        allowed=IDENTITY_VERDICTS,
         fallback="unknown",
         stage="reference_identity",
         remaining_seconds=remaining_seconds,
+    )
+
+
+def identity_request(
+    rows: Sequence[tuple[str, str, Sequence[str]]],
+) -> tuple[str, str, dict[str, Any]]:
+    """The identity stage's canonical system text, roster and schema."""
+
+    text, schema = _judgement_request("reference_identity", "CANDIDATE", rows, IDENTITY_VERDICTS)
+    return _IDENTITY_SYSTEM, text, schema
+
+
+IDENTITY_VERDICTS = ("match", "mismatch", "unknown")
+
+
+def _judgement_request(
+    stage: str,
+    anchor_label: str,
+    rows: Sequence[tuple[str, str, Sequence[str]]],
+    allowed: tuple[str, ...],
+) -> tuple[str, dict[str, Any]]:
+    payload = {
+        "stage": stage,
+        "images": [
+            {"position": 1, "label": anchor_label},
+            *(
+                {"position": position, "label": "REFERENCE", "keyword_id": keyword_id}
+                for position, (keyword_id, _, _) in enumerate(rows, start=2)
+            ),
+        ],
+        "keywords": [
+            {
+                "keyword_id": keyword_id,
+                "description": description,
+                "stated_attributes": list(attributes),
+            }
+            for keyword_id, description, attributes in rows
+        ],
+    }
+    return (
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+        _response_schema([keyword_id for keyword_id, _, _ in rows], allowed),
     )
 
 
@@ -384,26 +436,12 @@ def _run(
             break
         images = [anchor, *(item.reference for item in group)]
         ids = [item.keyword_id for item in group]
-        payload = {
-            "stage": stage,
-            "images": [
-                {"position": 1, "label": anchor_label},
-                *(
-                    {"position": position, "label": "REFERENCE", "keyword_id": item.keyword_id}
-                    for position, item in enumerate(group, start=2)
-                ),
-            ],
-            "keywords": [
-                {
-                    "keyword_id": item.keyword_id,
-                    "description": item.description,
-                    "stated_attributes": list(item.stated_attributes),
-                }
-                for item in group
-            ],
-        }
-        user_text = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        schema = _response_schema(ids, allowed)
+        user_text, schema = _judgement_request(
+            stage,
+            anchor_label,
+            [(item.keyword_id, item.description, item.stated_attributes) for item in group],
+            allowed,
+        )
         attempted_calls += 1
         try:
             content, digest = judge(

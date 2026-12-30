@@ -285,19 +285,31 @@ def test_a_refused_placement_reply_leaves_the_object_in_review_on_every_provider
         )
         service = audit.service
         calls = lambda: len(audit.sdk_calls())  # noqa: E731
-    if provider == "claude" and samples:
-        # Its client names no picture of a refused reply, so a receipt that must list the
-        # pictures of every call cannot be completed. The refusal keeps its own code.
-        with pytest.raises(AuditExecutionError) as refused:
-            service.audit(invoked)
-        assert refused.value.code == "response_validation_failed"
-        return
     execution = service.audit(invoked)
     assert calls() == 3
     assert execution.placement_proposal is None
     assert execution.plan.recommendation is Recommendation.REVIEW
     assert execution.review_reason_codes == (PlacementCode.RESPONSE_INVALID.value,)
     assert len(execution.raw_response_artifacts) == 3
+    if provider == "claude":
+        receipt = execution.audit_receipt
+        assert isinstance(receipt, AuditExecutionReceiptV2)
+        cloud.verify(audit, invoked, execution)
+        with closing(sqlite3.connect(audit.extra["ledger"]._path)) as connection:
+            call_id, request_sha256, state = connection.execute(
+                "SELECT call_id, request_sha256, state FROM claude_call_reservations ORDER BY rowid"
+            ).fetchall()[2]
+        placement_call = receipt.calls[2]
+        assert state == "succeeded"
+        assert placement_call.call_id_sha256 == hashlib.sha256(call_id.encode()).hexdigest()
+        assert placement_call.request_sha256 == request_sha256
+        assert placement_call.response_sha256 == hashlib.sha256(replies[2].encode()).hexdigest()
+        if samples:
+            transfers = placement_call.image_transfers
+            assert transfers is not None
+            assert [(item.label, item.original_sha256) for item in transfers] == [
+                ("SOURCE", invoked.source_image.manifest.sha256)
+            ]
 
 
 @pytest.mark.parametrize("samples", [0, 1])

@@ -29,6 +29,7 @@ from .call_limits import CALL_LIMIT_STORAGE_BOUND
 from .contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS
 from .job_manifest import MAX_MANIFEST_BYTES, ManifestRules, parse_job_manifest
 from .openai_transport_safety import validate_openai_model_identifier
+from .openai_vlm_media import EDIT_LEAD_LABELS, EXACT_USER_ROSTER, EditReferenceMode
 from .outbound_tls import (
     client_verify,
     is_loopback_ip_literal,
@@ -47,8 +48,12 @@ PLANNER_STAGE: Final[Role] = "edit_planner"
 REVIEWED_READER_STAGE: Final = "reviewed_second_reader"
 MODEL_TEXT_READER_STAGE: Final = "model_text_reader"
 REFERENCE_STAGE: Final = "reference_verifier"
+IDENTITY_STAGE: Final = "identity_judge"
+COUNT_STAGE: Final = "count"
 # Safety-bound: these OpenAI verdicts require proof of which request produced them.
-ATTESTING_ROLES: Final = frozenset({REFERENCE_STAGE, "edit_verifier", "generation_verifier"})
+ATTESTING_ROLES: Final = frozenset(
+    {REFERENCE_STAGE, IDENTITY_STAGE, "edit_verifier", "generation_verifier", COUNT_STAGE}
+)
 SDK_VERSION: Final = "3.13.0"  # Artifact-bound to requirements.txt.
 MAX_STRICT_ENUM_CHOICES: Final = 1000  # Protocol-bound Structured Outputs enum budget.
 MANIFEST_SCHEMA: Final = "openai-vlm-jobs-v2"
@@ -75,6 +80,7 @@ Role = Literal[
     "edit_verifier",
     "generation_verifier",
     "reference_verifier",
+    "identity_judge",
     "count",
 ]
 Mode = Literal["generate", "edit"]
@@ -118,16 +124,19 @@ ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
     "prompt_enhancement": RoleContract(
         modes=frozenset({"generate", "edit"}), minimum_images=0, maximum_images=None
     ),
-    "edit_verifier": RoleContract(modes=frozenset({"edit"}), minimum_images=2, maximum_images=2),
+    "edit_verifier": RoleContract(
+        modes=frozenset({"edit"}), minimum_images=len(EDIT_LEAD_LABELS), maximum_images=None
+    ),
     "generation_verifier": RoleContract(
         modes=frozenset({"generate"}), minimum_images=1, maximum_images=1
     ),
     "reference_verifier": RoleContract(
         modes=frozenset({"generate"}), minimum_images=1, maximum_images=None
     ),
-    "count": RoleContract(
-        modes=frozenset({"generate", "edit"}), minimum_images=1, maximum_images=2
+    IDENTITY_STAGE: RoleContract(
+        modes=frozenset({"generate"}), minimum_images=2, maximum_images=None
     ),
+    COUNT_STAGE: RoleContract(modes=frozenset({"edit"}), minimum_images=2, maximum_images=2),
 }
 
 
@@ -252,6 +261,18 @@ def _reference_codec(settings: Any) -> RoleCodec:
     return ReferenceCodec(settings)
 
 
+def _identity_codec(settings: Any) -> RoleCodec:
+    from .openai_identity_judge import IdentityCodec
+
+    return IdentityCodec(settings)
+
+
+def _count_codec(settings: Any) -> RoleCodec:
+    from .openai_visual_verifier import VisualVerifierCodec
+
+    return VisualVerifierCodec(settings, COUNT_STAGE)
+
+
 REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
     {
         STAGE: Registration(STAGE, SelectionCodec),
@@ -265,6 +286,8 @@ REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
             "generation_verifier", _generation_verifier_codec, dynamic_schema=True
         ),
         REFERENCE_STAGE: Registration(REFERENCE_STAGE, _reference_codec),
+        COUNT_STAGE: Registration(COUNT_STAGE, _count_codec, dynamic_schema=True),
+        IDENTITY_STAGE: Registration(IDENTITY_STAGE, _identity_codec),
     }
 )
 ACTIVE_ROLES: Final = frozenset(REGISTRY)
@@ -320,11 +343,28 @@ class RuntimeSlot(_Profile):
     runtime: Literal["source", "candidate", "reference"]
 
 
+class CountTrialGrant(_Profile):
+    """Qualification purpose sealed to a registered set, exact trial and claim text."""
+
+    set_sha256: Digest
+    request_id: StrictStr = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}\.[0-9]{1,2}$")
+    claim_sha256: Digest
+
+    @property
+    def registration_sha256(self) -> str:
+        record = {"schema": "openai-edit-count-trial-v1", **self.model_dump(mode="json")}
+        payload = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+        return hashlib.sha256(payload).hexdigest()
+
+
 class CallAdmission(StageIdentity):
     original_sha256: Digest
     source_receipts: tuple[Digest, ...] = ()
     runtime_job: StrictStr | None = None
     runtime_proof: Digest | None = Field(default=None, repr=False)
+    count_trial: CountTrialGrant | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class AttemptIdentity(_Profile):
@@ -344,6 +384,17 @@ class RoleTransfer(_Profile):
 
     role: Role
     receipts: tuple[Digest | RuntimeSlot, ...] = Field(min_length=1)
+    count_trial: CountTrialGrant | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def require_exact_count_trial_media(self) -> Self:
+        if self.count_trial is not None and (
+            self.role != COUNT_STAGE or any(isinstance(item, RuntimeSlot) for item in self.receipts)
+        ):
+            raise ValueError("an OpenAI COUNT trial needs exact qualification media")
+        return self
 
 
 class JobGrant(JobKey):
@@ -364,7 +415,21 @@ class JobGrant(JobKey):
         bound = [item.role for item in self.transfers]
         if len(set(bound)) != len(bound) or not set(bound) <= set(self.roles):
             raise ValueError("OpenAI transfers need one entry per granted role")
+        trial = self.count_trial
+        if trial is not None and (
+            self.parent is not None
+            or self.roles != (COUNT_STAGE,)
+            or self.original_sha256 != trial.registration_sha256
+        ):
+            raise ValueError("OpenAI COUNT trial grant must bind only its standalone registration")
         for role in self.roles:
+            if role == IDENTITY_STAGE:
+                if self.receipts(role) != (
+                    RuntimeSlot(runtime="candidate"),
+                    RuntimeSlot(runtime="reference"),
+                ):
+                    raise ValueError("OpenAI identity needs ordered candidate and reference slots")
+                continue
             if role == REFERENCE_STAGE:
                 # A candidate is what the second look adds. Without it the grant permits the first
                 # check and its refills only.
@@ -377,14 +442,14 @@ class JobGrant(JobKey):
                 if isinstance(slot, RuntimeSlot):
                     if slot.runtime == "source" and (self.parent is None or index != 0):
                         raise ValueError("invalid runtime source position or parent")
-                    if slot.runtime == "source" and role == "count":
+                    if slot.runtime == "source" and role == COUNT_STAGE:
                         raise ValueError("the count role takes no runtime source")
                     if slot.runtime == "reference":
                         raise ValueError("runtime references belong to the reference verifier")
                     if slot.runtime == "candidate" and not (
                         (role == "generation_verifier" and index == 0)
                         or (role == "edit_verifier" and index == 1)
-                        or (role == "count" and index == count - 1)
+                        or (role == COUNT_STAGE and index == 1)
                     ):
                         raise ValueError("invalid runtime candidate role or position")
             if count < spec.minimum_images:
@@ -397,9 +462,15 @@ class JobGrant(JobKey):
         """What ``role`` may send, empty for a role without an entry."""
         return next((item.receipts for item in self.transfers if item.role == role), ())
 
+    @property
+    def count_trial(self) -> CountTrialGrant | None:
+        return next((item.count_trial for item in self.transfers if item.role == COUNT_STAGE), None)
+
     def call_slots(self, role: Role, count: int, *, candidate: bool) -> tuple[Any, ...]:
-        """The slots of one call. Only the reference verifier's last slot repeats."""
+        """The slots of one call. The reference slot of each comparison role can repeat."""
         slots = self.receipts(role)
+        if role == IDENTITY_STAGE:
+            return (*slots[:1], *slots[1:] * (count - 1)) if candidate and count >= 2 else ()
         lead = slots[:-1] if candidate else ()
         if role != REFERENCE_STAGE or count <= len(lead):
             return slots
@@ -407,7 +478,11 @@ class JobGrant(JobKey):
 
     def permits(self, admission: CallAdmission) -> bool:
         slots = self.receipts(admission.role)
-        if admission.role == REFERENCE_STAGE and admission.source_receipts:
+        if admission.role == IDENTITY_STAGE:
+            if len(admission.source_receipts) < ROLE_CONTRACTS[IDENTITY_STAGE].minimum_images:
+                return False
+            slots = self.call_slots(IDENTITY_STAGE, len(admission.source_receipts), candidate=True)
+        elif admission.role == REFERENCE_STAGE and admission.source_receipts:
             # Which picture fills which slot is proved by the ledger's seal over these receipts.
             slots = self.call_slots(
                 REFERENCE_STAGE, len(admission.source_receipts), candidate=False
@@ -418,6 +493,7 @@ class JobGrant(JobKey):
         return (
             (self.mode, self.original_sha256) == (admission.mode, admission.original_sha256)
             and admission.role in self.roles
+            and admission.count_trial == self.count_trial
             and len(slots) == len(admission.source_receipts)
             and all(
                 isinstance(slot, RuntimeSlot) or slot == actual
@@ -552,6 +628,10 @@ class PlannerAttempts(_Profile):
         return 1 + self.repair_attempts + self.fresh_attempts
 
 
+class EditVerifierMediaSettings(_Profile):
+    reference_media: EditReferenceMode
+
+
 class OpenAIVlmSettings(_Profile):
     model: StrictStr
     capability: Capability
@@ -574,11 +654,16 @@ class OpenAIVlmSettings(_Profile):
     window: Window
     ledger: Ledger
     planner: PlannerAttempts | None = Field(default=None, exclude_if=lambda value: value is None)
+    edit_verifier: EditVerifierMediaSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def coherent(self) -> Self:
         if (PLANNER_STAGE in self.window.role_limits) != (self.planner is not None):
             raise ValueError("OpenAI edit_planner requires its explicit planner attempt settings")
+        if ("edit_verifier" in self.window.role_limits) != (self.edit_verifier is not None):
+            raise ValueError("OpenAI edit_verifier requires its explicit reference media settings")
         if self.planner is not None:
             # The standalone service implements one lineage-preserving repair. Generation
             # and its linked edit reserve separate sequences on the same parent.
@@ -624,6 +709,19 @@ class OpenAIVlmSettings(_Profile):
         if vision is None and self.max_request_bytes > self.capability.max_input_tokens:
             raise ValueError("OpenAI text byte budget exceeds reviewed input capacity")
         return self
+
+    def accepts_edit_verifier_images(self, count: int) -> bool:
+        """Apply the configured media mode and reviewed wire capacity to an exact slot count."""
+
+        lead = len(EDIT_LEAD_LABELS)
+        vision = self.capability.vision
+        verifier = self.edit_verifier
+        return (
+            verifier is not None
+            and vision is not None
+            and lead <= count <= vision.max_images
+            and (count == lead or verifier.reference_media == EXACT_USER_ROSTER)
+        )
 
     def grant(self) -> dict[str, Any]:
         """A manifest pins the spend rules and destination, including the ledger path."""
@@ -710,6 +808,14 @@ class OpenAIVlmSettings(_Profile):
             if not set(grant.roles) <= self.window.role_limits.keys():
                 raise ValueError("unbudgeted OpenAI role")
             for role in grant.roles:
+                if role == "edit_verifier" and not self.accepts_edit_verifier_images(
+                    len(grant.receipts(role))
+                ):
+                    raise ValueError("OpenAI edit verifier grant exceeds its enabled media scope")
+                if role == COUNT_STAGE:
+                    parent = grant.parent or grant
+                    parent_demand[parent.mode, parent.original_sha256, role] += 1
+                    continue
                 if role not in ("audit", "prompt_enhancement"):
                     continue
                 parent = grant.parent or grant

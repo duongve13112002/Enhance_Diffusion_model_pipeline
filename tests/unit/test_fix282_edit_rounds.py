@@ -125,6 +125,7 @@ def run(
     cancel_after_first: bool = False,
     deadline_seconds: float = 30.0,
     on_select_source: Callable[[float], None] | None = None,
+    single_pass_user_references: bool = False,
 ) -> Any:
     support = _support(request_rounds=request_rounds)
     real_preflight = assembly._preflight
@@ -196,6 +197,7 @@ def run(
         deadline_monotonic=deadline,
         cancelled=lambda: cancellation[0],
         select_transport_source=select_source,
+        single_pass_user_references=single_pass_user_references,
     )
     return SimpleNamespace(
         result=result,
@@ -257,6 +259,19 @@ def test_exhausted_rounds_stay_not_completed_and_name_the_exhaustion(monkeypatch
         "edit-round-3",
     ]
     assert "whole-" not in "".join(suffix for _, suffix in run_.visual.calls)
+
+
+def test_approved_user_roster_cannot_be_reused_for_a_second_edit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_ = run(monkeypatch, single_pass_user_references=True)
+    assert run_.first.status is PipelineStatus.NOT_COMPLETED
+    assert set(run_.first.reason_codes) == RETRYABLE_REASON_CODES
+    assert round_scope(run_.first, run_.binding, run_.support, 2) is not None
+    assert run_.result.status is PipelineStatus.NOT_COMPLETED
+    assert ROUND_SCOPE_UNSUPPORTED in run_.result.reason_codes
+    assert len(run_.editor.requests) == 1
+    assert not run_.sources and not run_.result.edit_rounds
 
 
 @pytest.mark.parametrize(

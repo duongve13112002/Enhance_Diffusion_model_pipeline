@@ -339,6 +339,8 @@ def extract_generation_keywords(
                 entity_span = None
             else:
                 judge_slots += 1
+        start, end = entity.source.start, entity.source.end
+        source_span = None if start is None or end is None else (start, end)
         candidates.append(
             KeywordCandidate(
                 keyword_id=f"K{len(candidates) + 1}",
@@ -355,6 +357,8 @@ def extract_generation_keywords(
                 else None,
                 entity_span_query=entity_query,
                 entity_span=entity_span,
+                source_span=source_span,
+                source_span_text=entity.source.excerpt if source_span is not None else None,
             )
         )
     return KeywordExtraction(

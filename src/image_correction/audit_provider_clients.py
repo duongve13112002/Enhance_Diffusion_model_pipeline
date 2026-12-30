@@ -41,7 +41,9 @@ from image_correction.audit_receipt import (
     STAGE_FULL_AUDIT,
     STAGE_OBSERVATIONS,
     STAGE_PLACEMENT,
+    AuditReceiptError,
     LiveGeneratedSource,
+    bind_image_transfers,
 )
 from image_correction.audit_reply_failure import (
     AuditReplyClassification,
@@ -334,6 +336,12 @@ class _CloudAuditClient:
                 )
             )
         except _RejectedError as rejected:
+            if (
+                holder.accepted
+                and call_kind == STAGE_PLACEMENT
+                and self.provider_id == PROVIDER_CLAUDE
+            ):
+                raise _error(rejected.code) from None
             raw = self._owned(
                 rejected.text,
                 kind=call_kind,
@@ -379,25 +387,32 @@ class _CloudAuditClient:
 
         with self._lock:
             self._closed = True
-            active = self._active
-        if active is not None:
-            loop, task = active
-            loop.call_soon_threadsafe(task.cancel)
+            if self._active is not None:
+                loop, task = self._active
+                loop.call_soon_threadsafe(task.cancel)
 
     # -- internals ------------------------------------------------------------------------------
 
-    async def _guarded(self, **arguments: Any) -> _Answer:
+    async def _guarded(self, *, kind: str, **arguments: Any) -> _Answer:
         task = asyncio.current_task()
         assert task is not None
         with self._lock:
             if self._closed:
                 raise _error(_CANCELLED)
             self._active = (asyncio.get_running_loop(), task)
+        rejected_placement = False
         try:
-            return await self._call(**arguments)
+            return await self._call(kind=kind, **arguments)
+        except _RejectedError:
+            rejected_placement = kind == STAGE_PLACEMENT and self.provider_id == PROVIDER_CLAUDE
+            raise
         finally:
             with self._lock:
                 self._active = None
+                # A close can win before its queued task cancellation is delivered. Check
+                # it at the release boundary so only a still-owned proof can reach review.
+                if rejected_placement and self._closed:
+                    raise _error(_CANCELLED) from None
 
     def _load_images(self, attachments: Sequence[Any]) -> tuple[_AuditImage, ...]:
         result: list[_AuditImage] = []
@@ -591,11 +606,17 @@ class ClaudeAuditClient(_CloudAuditClient):
             ClaudeNamedEditSlotReservedError,
         )
         from image_correction.claude_capabilities import ClaudePreDispatchError, ClaudeSetupError
-        from image_correction.claude_client import ClaudeImage, ClaudeStageRequest, transfer_entries
+        from image_correction.claude_client import (
+            ClaudeImage,
+            ClaudePlacementRequest,
+            ClaudeRejectedPlacementError,
+            ClaudeStageRequest,
+        )
         from image_correction.route_a_reply_capture import capturing
 
         try:
-            request = ClaudeStageRequest(
+            request_type = ClaudePlacementRequest if kind == STAGE_PLACEMENT else ClaudeStageRequest
+            request = request_type(
                 self._booked,
                 call_id,
                 _claude_revision(prompt_revision),
@@ -631,6 +652,34 @@ class ClaudeAuditClient(_CloudAuditClient):
                     error.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
                     and seen.text is not None
                 ):
+                    if isinstance(request, ClaudePlacementRequest):
+                        if (
+                            not isinstance(error, ClaudeRejectedPlacementError)
+                            or error.proof_owner is not request.proof_owner
+                        ):
+                            raise _error("response_validation_failed") from None
+                        transfers = _claude_transfers(error.image_manifests)
+                        try:
+                            digest = hashlib.sha256(seen.text.encode()).hexdigest()
+                            proven = bind_image_transfers(prompt.images, transfers)
+                        except (AuditReceiptError, UnicodeEncodeError):
+                            raise _error("response_validation_failed") from None
+                        if (
+                            digest != error.response_sha256
+                            or not proven
+                            or any(
+                                item.original_bytes != len(image.data)
+                                for item, image in zip(proven, images, strict=True)
+                            )
+                        ):
+                            raise _error("response_validation_failed") from None
+                        raise _RejectedError(
+                            "response_validation_failed",
+                            seen.text,
+                            error.call_id,
+                            transfers,
+                            error.request_sha256,
+                        ) from None
                     # A readable reply the validator refused: keep it as the call's evidence.
                     raise _RejectedError("response_validation_failed", seen.text, call_id) from None
                 reply_failure = _reply_failure_code(seen.code)
@@ -653,20 +702,25 @@ class ClaudeAuditClient(_CloudAuditClient):
         verified = completion.receipt.get("response_identity_verified") is True
         if not verified:
             raise _error("model_mismatch")
-        manifests = completion.receipt.get("images")
-        transfers: tuple[Mapping[str, Any], ...] = ()
-        if isinstance(manifests, (list, tuple)) and all(
-            isinstance(item, Mapping) for item in manifests
-        ):
-            try:
-                transfers = tuple(
-                    entry | {"label": manifest["label"]}
-                    for entry, manifest in zip(transfer_entries(manifests), manifests, strict=True)
-                )
-            except (KeyError, ValueError):
-                # No unproven image entry is emitted; comparison audits require actual records.
-                transfers = ()
+        transfers = _claude_transfers(completion.receipt.get("images"))
         return _Answer(completion.content, completion.sha256, True, call_id, transfers)
+
+
+def _claude_transfers(manifests: object) -> tuple[Mapping[str, Any], ...]:
+    from image_correction.claude_client import transfer_entries
+
+    if isinstance(manifests, (list, tuple)) and all(
+        isinstance(item, Mapping) for item in manifests
+    ):
+        try:
+            return tuple(
+                entry | {"label": manifest["label"]}
+                for entry, manifest in zip(transfer_entries(manifests), manifests, strict=True)
+            )
+        except (KeyError, ValueError):
+            # No unproven image entry is emitted; comparison audits require actual records.
+            return ()
+    return ()
 
 
 def _claude_revision(revision: str) -> str:

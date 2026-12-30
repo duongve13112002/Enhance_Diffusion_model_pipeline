@@ -146,7 +146,10 @@ def block(**changes: Any) -> dict[str, Any]:
         ({"use": "attest"}, "use attest requires the qualification report"),
         ({"qualification": bound_block()}, "use attest requires the qualification report"),
         ({"use": "verify"}, "use"),
-        ({"route": "openai"}, "route"),
+        # `openai` is a count route of its own; it can never be its own source counter.
+        ({"route": "openai",
+          "relative_count": {"method": "cross_check", "source_counter": "openai"}},
+         "source_counter"),
         ({"route": "gemini"}, "gemini block belongs exactly"),
         ({"route": "agreement"}, "agreement block belongs exactly"),
         ({"agreement": {"members": ["vlm", "sam"]}}, "agreement block belongs exactly"),
@@ -850,7 +853,7 @@ def test_a_violated_count_stays_violated_under_any_gate() -> None:
     "arguments",
     [
         {"enforcement": "off", "route": "vlm"},
-        {"enforcement": "qualified_route", "route": "openai"},
+        {"enforcement": "verifier_status", "route": "openai"},
         {"enforcement": "qualified_route", "route": "none", "qualification": "forged"},
         {"enforcement": "qualified_route", "route": "vlm", "attesting_providers": ["local"]},
         {"enforcement": "qualified_route", "route": "vlm", "attesting_providers": None},

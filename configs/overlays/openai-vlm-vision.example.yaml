@@ -37,6 +37,33 @@
 #     max_calls_per_job: 60
 # reference-block-end
 #
+# Generation identity judge (R-261). Apply this block as an opt-in overlay. Add
+# identity_judge to the reviewed generation job's roles and add this transfer:
+#   {role: identity_judge, receipts: [{runtime: candidate}, {runtime: reference}]}
+# The reference slot repeats for the ordered, consented batch. Keep or disable
+# reference screening independently. Review the variant and repin the manifest.
+# When applying both reference and identity blocks, set openai_vlm.window.max_calls_per_job to 60.
+# identity-block-begin
+# verification:
+#   attesting_providers: [local, openai]
+# vlm_role_backends:
+#   identity_judge: luna_vision
+# generation_pipeline:
+#   acceptance:
+#     max_identity_references_per_call: 1
+#     max_identity_extra_calls: 1
+#     identity_judge:
+#       provider_id: openai
+#       model_id: gpt-6-luna
+#       vlm_stage: null
+#       max_calls_per_job: 2
+#       timeout_seconds: 15
+# openai_vlm:
+#   window:
+#     role_limits: {identity_judge: 2}
+#     max_calls_per_job: 36
+# identity-block-end
+#
 # A generated picture that is then edited, audited and checked by OpenAI (decision 1175). Off
 # here: uncomment these lines in an own overlay. Listing openai lets its audited plan authorize
 # an edit. The edit grant of the job manifest then names the generation job as parent and leaves
@@ -48,13 +75,46 @@
 #      {role: audit, receipts: [{runtime: source}]},
 #      {role: edit_verifier, receipts: [{runtime: source}, {runtime: candidate}]}]}
 # The edit_verifier line is for an OpenAI edit verifier. That one also needs verification
-# provider_id and model_id, its vlm_role_backends and window.role_limits entries and a
-# count_verification that does not read the verifier's local backend. It refuses an edit with
-# reference pictures: keep another verifier and leave its grant out for such a job.
+# provider_id and model_id, its vlm_role_backends and window.role_limits entries, and an explicit
+# `openai_vlm.edit_verifier: {reference_media: source_candidate_only}` block. Set the mode to
+# `exact_user_roster` only for ordinary single-pass edits with individually consented original
+# user samples. Append their exact labelled image receipts after SOURCE and CANDIDATE in each
+# enrolled job's edit-verifier grant. The verifier, backend and vision limits must fit the roster.
 # linked-block-begin
 # verification:
 #   attesting_providers: [local, openai]
 # linked-block-end
+#
+# Independent visual COUNT on edited images. To prepare a qualification overlay, use
+# the selection below and pin a reviewed manifest with role count on edit trials.
+# Each trial grant must name exact SOURCE and CANDIDATE receipts, in that order,
+# and carry count_trial: {set_sha256, request_id, claim_sha256}. Use
+# count_qualification.openai_edit_count_trial to construct the scope and use its
+# registration_sha256 as the grant's original_sha256. Production grants instead
+# bind the actual edit prompt's SHA-256 and omit count_trial.
+# Production also accepts an owned runtime CANDIDATE. A runtime SOURCE is refused.
+# Use the registered count set's digest and a reviewed allowance. The sample's
+# inactive, all-zero set pin cannot qualify. A passing edit report is required
+# before selecting use: attest. Keep generation and independent SOURCE routes separate.
+# The synthetic combined job cap covers all five roles with one retry each.
+# Update the reviewed manifest, including the variant and profile manifest SHA-256.
+# count_verification:
+#   route: openai
+#   use: qualify_only
+#   local_vlm: null
+#   sam: null
+#   relative_count: {method: unverified, source_counter: null}
+#   qualification:
+#     set_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+#     report_path: null
+# verification:
+#   attesting_providers: [local, openai]
+# vlm_role_backends:
+#   count: luna_vision
+# openai_vlm:
+#   window:
+#     role_limits: {count: 4}
+#     max_calls_per_job: 40
 requirement_planner:
   audit_provider_id: openai
 vlm:
@@ -92,3 +152,33 @@ openai_vlm:
     max_calls_per_job: 32
     job_manifest_path: configs/overlays/openai-vlm-vision-jobs.example.json
     job_manifest_sha256: '4c13dd3fad424214dbb6758092aabca02de1d3557b71453ca40478086cb5eb50'
+#
+# Scoped generation COUNT, disabled. Enable in a separate overlay with standalone planning,
+# the approved generation_verifier budget, and a reviewed combined manifest. Use
+# docs/note/GENCOUNT-1226.md to register the exact qualification candidates. The generation
+# verifier's ordinary job grants use the actual pre-rewrite prompt digest.
+# requirement_planner:
+#   language_fields: {mode: required}
+# verification:
+#   attesting_providers: [local, openai]
+# vlm_role_backends:
+#   generation_verifier: luna_vision
+# openai_vlm:
+#   window:
+#     role_limits: {generation_verifier: 4}
+#     max_calls_per_job: 40
+# count_verification:
+#   enforcement: {generation: qualified_route}
+#   generation:
+#     route: openai
+#     use: qualify_only
+#     qualification:
+#       set_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+#       report_path: null
+#       report_sha256: null
+#       min_cases: 20
+#       max_false_attestations: 0
+#       min_attested_positive_rate: 0.8
+#       confidence: 0.95
+#       max_image_pixels: 1048576
+#       max_image_bytes: 24000
