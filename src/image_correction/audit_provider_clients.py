@@ -946,26 +946,14 @@ class OpenAIAuditClient(_CloudAuditClient):
 
         def transferred(receipts: tuple[str, ...]) -> tuple[Mapping[str, Any], ...]:
             """The pictures of the sent request, or nothing unless its record names them all."""
-            if not seen.sent or seen.image_transfers != tuple(
-                {"index": index, "receipt": receipt, "role": AUDIT_ROLE}
-                for index, receipt in enumerate(receipts)
-            ):
+            if not seen.sent or tuple(
+                (record.get("index"), record.get("receipt"), record.get("role"))
+                for record in seen.image_transfers
+            ) != tuple((index, receipt, AUDIT_ROLE) for index, receipt in enumerate(receipts)):
                 return ()
-            # The exact file bytes travel, so the transferred picture is the original one.
             return tuple(
-                {
-                    "label": item.label,
-                    "image_id": item.image_id,
-                    "original_sha256": item.sha256,
-                    "original_bytes": len(item.data),
-                    "original_width": item.width,
-                    "original_height": item.height,
-                    "transfer_sha256": item.sha256,
-                    "transfer_bytes": len(item.data),
-                    "transfer_width": item.width,
-                    "transfer_height": item.height,
-                }
-                for item in images
+                {**record, "label": item.label, "image_id": item.image_id}
+                for record, item in zip(seen.image_transfers, images, strict=True)
             )
 
         request_id = await provider.call_id(job_id, call_id)
@@ -1017,6 +1005,10 @@ class OpenAIAuditClient(_CloudAuditClient):
                         answered_id,
                         transferred(identity.source_receipts),
                         sent_sha256,
+                    ) from None
+                if error.escalation_failure_code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED:
+                    raise _error(
+                        _reply_failure_code(seen.code) or "response_validation_failed"
                     ) from None
                 raise _error("response_validation_failed") from None
             raise _error(_budget_or(error, "audit_provider_failure")) from None

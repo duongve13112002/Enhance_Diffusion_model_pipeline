@@ -9,6 +9,8 @@ requirement_planner:
     sampling_temperature: null
     response_format_mode: prompt_only
     max_output_tokens: 8192
+    # SOURCE is scaled down to these bounds before it is sent, as on the other VLM lanes.
+    image_transfer: {max_transfer_bytes: 4194304, max_edge_px: 1024, min_edge_px: 256, max_aspect_error: 0.01}
 vlm_backends:
   gemini_planner:
     provider: gemini

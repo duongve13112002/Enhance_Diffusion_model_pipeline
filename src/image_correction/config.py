@@ -5195,6 +5195,8 @@ class GeminiPlannerSettings(FrozenConfigModel):
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
     # Sent as ``max_output_tokens`` (thinking included); a cut reply is a response failure.
     max_output_tokens: StrictInt = Field(ge=1)
+    # The size SOURCE is scaled down to before it is sent, as on the other VLM lanes.
+    image_transfer: ImageTransferSettings
     # Decision 479: whether the SDK client honours HTTP(S)_PROXY, SSL_CERT_FILE and similar (see
     # ``GeminiEditorSettings.trust_env``). Required, no default.
     trust_env: StrictBool
@@ -13838,26 +13840,13 @@ class RuntimeSettings(FrozenConfigModel):
                 "openai_vlm.window.role_limits.reference_verifier cannot hold "
                 "reference_verification.max_calls_per_job plus the second look's"
             )
-        demands: list[
-            tuple[
-                str,
-                GenerationReferenceVerificationSettings | GenerationReferenceSecondLookSettings,
-                int,
-            ]
-        ] = [("reference_verification", check, check.max_references_per_call)]
+        demands = [("reference_verification", check.max_references_per_call)]
         if check.second_look.mode == "on":
-            demands.append(
-                ("second_look", check.second_look, 1 + pipeline.retrieval.total_reference_limit)
-            )
-        for name, bounds, images in demands:
+            demands.append(("second_look", 1 + pipeline.retrieval.total_reference_limit))
+        # Only the count is bounded here: ``vision.image_transfer`` fits the size of each picture.
+        for name, images in demands:
             if images > min(vision.max_images, backend.capabilities.max_images):
                 raise ValueError(f"OpenAI {name} needs room for {images} image(s) per call")
-            if (
-                bounds.max_image_bytes > vision.max_image_bytes
-                or images * bounds.max_image_bytes > vision.max_total_bytes
-                or bounds.max_image_pixels > vision.max_patches * vision.patch_edge_pixels**2
-            ):
-                raise ValueError(f"OpenAI {name} image bounds exceed the reviewed vision limits")
 
     def _identity_judge_in_use(self) -> GenerationIdentityJudgeSettings | None:
         """The identity route of a pipeline that runs acceptance, else ``None``."""

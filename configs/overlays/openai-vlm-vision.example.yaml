@@ -147,12 +147,16 @@ openai_vlm:
       patch_edge_pixels: 32
       max_patches: 1024
       max_text_bytes: 32000
+      # Every picture is scaled down to these bounds (and to max_patches) before it is sent.
+      # max_transfer_bytes is at most max_image_bytes. Scaling never goes below min_edge_px: a picture
+      # that would need a smaller long edge is refused before the call.
+      image_transfer: {max_transfer_bytes: 24000, max_edge_px: 1024, min_edge_px: 256, max_aspect_error: 0.01}
   window:
     # audit: one reading, one proposal and one placement of an added object (placement_planning).
     role_limits: {concept_select: 3, edit_planner: 6, audit: 3, prompt_enhancement: 4}
     max_calls_per_job: 32
     job_manifest_path: configs/overlays/openai-vlm-vision-jobs.example.json
-    job_manifest_sha256: '4c13dd3fad424214dbb6758092aabca02de1d3557b71453ca40478086cb5eb50'
+    job_manifest_sha256: '1ccea358f2bcd4885be801c7f0e5b3c84a2133ee5e2ed9b175e35128d24c55ef'
 #
 # Scoped generation COUNT, disabled. Enable in a separate overlay with standalone planning,
 # the approved generation_verifier budget, and a reviewed combined manifest. Use

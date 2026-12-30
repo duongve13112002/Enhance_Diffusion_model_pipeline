@@ -118,11 +118,13 @@ def resolved(
     references: tuple[Any, ...] = (),
     window: dict[str, Any] | None = None,
     max_images: int | None = None,
+    image_transfer: dict[str, Any] | None = None,
     runtime_source: bool = False,
 ) -> ResolvedRuntimeSettings:
     """``runtime_source``: the edit grant waits for its linked generation's picture as SOURCE."""
     raw = profile()
     merge_overlay(raw["openai_vlm"]["window"], window or {})
+    raw["openai_vlm"]["capability"]["vision"]["image_transfer"].update(image_transfer or {})
     if max_images is not None:
         raw["openai_vlm"]["capability"]["vision"]["max_images"] = max_images
         backend = raw["vlm_backends"][raw["vlm_role_backends"]["audit"]]

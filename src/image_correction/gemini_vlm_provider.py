@@ -77,7 +77,11 @@ from image_correction.gemini_vlm_settings import (
     GeminiVlmSettings,
 )
 from image_correction.gemini_vlm_usd import GeminiUsdCall, input_tokens_bound
-from image_correction.image_transfer import ImageTransferError, fit_encoded_image
+from image_correction.image_transfer import (
+    IMAGE_TRANSFER_TOTAL_UNFITTABLE,
+    ImageTransferError,
+    fit_encoded_set,
+)
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
@@ -92,6 +96,7 @@ from image_correction.vlm_providers import (
     ProviderReply,
     ProviderRequest,
     ProviderSetupError,
+    image_label_text,
 )
 from image_correction.wait_limits import bounded_wait
 
@@ -294,6 +299,8 @@ _JOB_BINDING: contextvars.ContextVar[tuple[str, str] | None] = contextvars.Conte
 
 @dataclass(frozen=True, slots=True)
 class _PreparedImage:
+    # The text part that names the picture, sent directly before it.
+    label_text: str
     mime_type: str
     data: bytes
     sha256: str
@@ -502,7 +509,7 @@ class GeminiVlmProvider:
         nothing is sent."""
 
         images, schema = self._checked_shape(request)
-        return self._prepared(request, schema, self._fit_images(images)).usd_call
+        return self._prepared(request, schema, self._fit_images(request, images, schema)).usd_call
 
     def batch_capacity(self, calls: Sequence[GeminiUsdCall]) -> GeminiBatchCapacity:
         """Read-only advisory of this stage's planned batch (the ledger's ``batch_capacity``)."""
@@ -777,7 +784,7 @@ class GeminiVlmProvider:
         thread."""
 
         images, schema = self._checked_shape(request)
-        fitted = await run_non_abandonable_thread(self._fit_images, images)
+        fitted = await run_non_abandonable_thread(self._fit_images, request, images, schema)
         return self._prepared(request, schema, fitted)
 
     def _checked_shape(
@@ -833,9 +840,10 @@ class GeminiVlmProvider:
         # instructions, and inline bytes) to 20MB" (Gemini API image-understanding guide). Refused
         # here, before the key, a row or the network; the API would answer 4xx and the error would
         # count toward ``max_api_errors``.
+        user_text = request.user_text + "".join(image.label_text for image in fitted)
         inline_bytes = estimated_inline_request_bytes(
             request.system_text,
-            request.user_text,
+            user_text,
             schema_bytes,
             tuple(len(image.data) for image in fitted),
         )
@@ -845,9 +853,7 @@ class GeminiVlmProvider:
                 f"images) exceeds the API's documented inline limit "
                 f"({GEMINI_INLINE_REQUEST_BYTE_LIMIT})"
             )
-        text_bytes = (
-            len(request.system_text.encode()) + len(request.user_text.encode()) + len(schema_bytes)
-        )
+        text_bytes = len(request.system_text.encode()) + len(user_text.encode()) + len(schema_bytes)
         bound = _call_bound(request, settings)
         try:
             input_upper = input_tokens_bound(settings, text_bytes=text_bytes, images=len(fitted))
@@ -870,7 +876,9 @@ class GeminiVlmProvider:
                     "model": settings.model,
                     "prompt": prompt_sha256,
                     "schema": schema_sha256,
-                    "images": [[image.mime_type, image.sha256] for image in fitted],
+                    "images": [
+                        [image.label_text, image.mime_type, image.sha256] for image in fitted
+                    ],
                     "max_output_tokens": bound,
                     "thinking_level": settings.thinking_level,
                     "temperature": settings.sampling_temperature,
@@ -879,22 +887,48 @@ class GeminiVlmProvider:
         )
         return _Prepared(schema, fitted, usd_call, request_sha256, prompt_sha256, schema_sha256)
 
-    def _fit_images(self, images: tuple[ProviderImage, ...]) -> tuple[_PreparedImage, ...]:
+    def _fit_images(
+        self,
+        request: ProviderRequest,
+        images: tuple[ProviderImage, ...],
+        schema: dict[str, Any],
+    ) -> tuple[_PreparedImage, ...]:
+        """Every picture under the profile's bound and the set under the API's inline limit."""
+
         block = self._settings.images
-        fitted: list[_PreparedImage] = []
         for index, image in enumerate(images):
             if (
                 not isinstance(image, ProviderImage)
+                or type(image.label) is not str
+                or not image.label.strip()
                 or type(image.data) is not bytes
                 or image.mime_type not in _IMAGE_MEDIA_TYPES
                 or not image.data
-                or block is None
             ):
                 raise ProviderSetupError(f"{IMAGE_UNFIT}: image {index} is not an accepted image")
-            try:
-                transferred = fit_encoded_image(image.data, image.mime_type, block.image_transfer)
-            except ImageTransferError:
-                raise ProviderSetupError(f"{IMAGE_UNFIT}: image {index} cannot be fitted") from None
+        if block is None or not images:
+            return ()
+        labels = [image_label_text(image.label) for image in images]
+        text_bytes = estimated_inline_request_bytes(
+            request.system_text, request.user_text + "".join(labels), _canonical(schema), ()
+        )
+        try:
+            sent = fit_encoded_set(
+                [(image.data, image.mime_type) for image in images],
+                block.image_transfer,
+                budget=GEMINI_INLINE_REQUEST_BYTE_LIMIT,
+                fixed_bytes=text_bytes,
+                base64_budget=True,
+            )
+        except ImageTransferError as error:
+            if error.code == IMAGE_TRANSFER_TOTAL_UNFITTABLE:
+                raise ProviderSetupError(
+                    f"{REQUEST_TOO_LARGE}: the images cannot be fitted to the API's documented "
+                    f"inline limit ({GEMINI_INLINE_REQUEST_BYTE_LIMIT})"
+                ) from None
+            raise ProviderSetupError(f"{IMAGE_UNFIT}: an image cannot be fitted") from None
+        fitted: list[_PreparedImage] = []
+        for index, (label, transferred) in enumerate(zip(labels, sent, strict=True)):
             if (
                 transferred.media_type not in _IMAGE_MEDIA_TYPES
                 or len(transferred.data) > block.image_transfer.max_transfer_bytes
@@ -902,6 +936,7 @@ class GeminiVlmProvider:
                 raise ProviderSetupError(f"{IMAGE_UNFIT}: image {index} cannot be fitted")
             fitted.append(
                 _PreparedImage(
+                    label,
                     transferred.media_type,
                     transferred.data,
                     _sha256(transferred.data),
@@ -918,8 +953,12 @@ class GeminiVlmProvider:
             parts=[
                 types.Part.from_text(text=request.user_text),
                 *(
-                    types.Part.from_bytes(data=image.data, mime_type=image.mime_type)
+                    part
                     for image in prepared.images
+                    for part in (
+                        types.Part.from_text(text=image.label_text),
+                        types.Part.from_bytes(data=image.data, mime_type=image.mime_type),
+                    )
                 ),
             ],
         )

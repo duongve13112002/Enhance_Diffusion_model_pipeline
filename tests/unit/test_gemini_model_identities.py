@@ -122,6 +122,12 @@ def test_the_adapters_refuse_a_model_of_the_wrong_kind_or_size() -> None:
         "sampling_temperature": None,
         "response_format_mode": "prompt_only",
         "max_output_tokens": 256,
+        "image_transfer": {
+            "max_transfer_bytes": 4_194_304,
+            "max_edge_px": 1024,
+            "min_edge_px": 256,
+            "max_aspect_error": 0.01,
+        },
         "trust_env": False,
     }
     GeminiFlashLitePlannerSettings.model_validate(planner)

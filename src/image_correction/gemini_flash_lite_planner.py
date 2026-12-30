@@ -35,6 +35,11 @@ from image_correction.gemini_models import (
     GeminiModelKind,
     require_reviewed_gemini_model,
 )
+from image_correction.image_transfer import (
+    ImageTransferError,
+    ImageTransferSettings,
+    fit_encoded_image,
+)
 from image_correction.planner_wire_schema import (
     project_planner_requirement_item_schema,
     project_source_selectors_schema,
@@ -43,6 +48,7 @@ from image_correction.requirement_ledger import (
     PLANNER_PAYLOAD_CONTRACT_VERSION,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
+    PlannerEscalationFailureCode,
     PlannerSourceSelector,
     RequirementPlannerPayload,
 )
@@ -55,10 +61,12 @@ from image_correction.requirement_planner import (
     PlannerProviderKind,
     RenderedPlannerPrompt,
     RequirementPlanningInvocation,
+    provider_failure_detail,
     require_prompt_source_image,
 )
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import SecretLoader
+from image_correction.vlm_providers import image_label_text
 from image_correction.wait_limits import bounded_wait
 
 # Artifact-bound: the installed ``google-genai`` SDK pin. The planner model is never pinned in
@@ -93,6 +101,7 @@ class GeminiFlashLitePlannerSettings(BaseModel):
     sampling_temperature: StrictFloat | None = Field(ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
     max_output_tokens: StrictInt = Field(ge=1)
+    image_transfer: ImageTransferSettings
     # Decision 479: the profile's ``trust_env`` (proxy and CA environment variables), no default.
     trust_env: StrictBool
 
@@ -195,6 +204,22 @@ class GeminiFlashLitePlannerProvider:
         """
 
         source = _validate_request(invocation, prompt, attempt, self._position)
+        picture: list[types.Part] = []
+        if source is not None:
+            try:
+                sent = await run_non_abandonable_thread(
+                    fit_encoded_image, source.data, source.media_type, self._settings.image_transfer
+                )
+            except ImageTransferError as error:
+                raise PlannerProviderError(
+                    PlannerAttemptOutcome.PROVIDER_FAILURE,
+                    provider_detail=provider_failure_detail(error),
+                    request_sent=False,
+                ) from None
+            picture = [
+                types.Part.from_text(text=image_label_text(source.label)),
+                types.Part.from_bytes(data=sent.data, mime_type=sent.media_type),
+            ]
         remaining = (
             self._settings.timeout_seconds
             if work_deadline is None
@@ -215,16 +240,7 @@ class GeminiFlashLitePlannerProvider:
                         role="user",
                         parts=[
                             types.Part.from_text(text=prompt.user_text),
-                            *(
-                                []
-                                if source is None
-                                else [
-                                    types.Part.from_bytes(
-                                        data=source.data,
-                                        mime_type=source.media_type,
-                                    )
-                                ]
-                            ),
+                            *picture,
                         ],
                     ),
                     config=types.GenerateContentConfig(
@@ -497,6 +513,11 @@ def _response_content(response: object, max_response_bytes: int) -> str:
     finish_reason = _enum_value(_field(candidate, "finish_reason"))
     if finish_reason in {"SAFETY", "RECITATION", "PROHIBITED_CONTENT"}:
         raise PlannerProviderError(PlannerAttemptOutcome.SAFETY_BLOCKED)
+    if finish_reason == "MAX_TOKENS":
+        raise PlannerProviderError(
+            PlannerAttemptOutcome.RESPONSE_FAILURE,
+            escalation_failure_code=PlannerEscalationFailureCode.OUTPUT_TRUNCATED,
+        )
     if finish_reason not in {None, "STOP"}:
         raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
     content = _field(candidate, "content")

@@ -1923,6 +1923,7 @@ class PromptEnhancer:
         from .openai_audit_enhancement import ENHANCEMENT_STAGE, EnhancementClient, role_provider
         from .openai_vlm_ledger import LedgerError
         from .openai_vlm_settings import Mode
+        from .requirement_ledger import PlannerEscalationFailureCode
         from .requirement_planner import PlannerProviderError
         from .resources import run_non_abandonable_thread
         from .vlm_providers import ProviderSetupError
@@ -1958,7 +1959,10 @@ class PromptEnhancer:
         except (ProviderSetupError, LedgerError):
             return None, "openai_enhancement_setup_refused"
         except PlannerProviderError as error:
-            if error.escalation_failure_code is not None:
+            if error.escalation_failure_code not in (
+                None,
+                PlannerEscalationFailureCode.OUTPUT_TRUNCATED,
+            ):
                 return None, "openai_enhancement_budget_exhausted"
             if error.outcome == PlannerAttemptOutcome.DEADLINE_EXCEEDED:
                 return None, "refused_deadline_exceeded"

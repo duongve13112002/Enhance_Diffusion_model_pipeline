@@ -57,6 +57,7 @@ from image_correction.requirement_planner import (
     RequirementPlannerService,
     RequirementPlanningInvocation,
     render_requirement_planner_prompt,
+    safety_block_stands,
 )
 from image_correction.requirement_runtime import (
     RequirementAuditRuntime,
@@ -246,6 +247,50 @@ def test_planner_overlay_manifest() -> None:
     assert grants["generate", _digest(GENERATE)].roles == ("concept_select", "edit_planner")
     assert block.window.max_window_calls == 500
     assert settings.verification.attesting_providers == ("local",)
+
+
+def test_the_safety_reask_count_is_a_required_profile_value() -> None:
+    key = "fresh_attempts_after_safety_block"
+    raw = _raw()
+    planner = raw["openai_vlm"]["planner"]
+    planner.update({"fresh_attempts": 0, key: 1})
+    settings = RuntimeSettings.model_validate(raw)
+    assert settings.openai_vlm is not None and settings.openai_vlm.planner is not None
+    assert settings.openai_vlm.planner.calls_per_leg == 3
+    # One more call per leg than the role allowance of the profile covers.
+    for invalid in (True, -1, 2):
+        planner[key] = invalid
+        with pytest.raises(ValidationError):
+            RuntimeSettings.model_validate(raw)
+    del planner[key]
+    with pytest.raises(ValidationError, match=key):
+        RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reasks", [0, 1])
+async def test_a_refused_plan_is_asked_again_only_as_often_as_the_profile_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reasks: int
+) -> None:
+    raw = _raw()
+    # A refusal never spends the count of unusable replies.
+    raw["openai_vlm"]["planner"].update(
+        repair_attempts=0, fresh_attempts=1, fresh_attempts_after_safety_block=reasks
+    )
+    resolved = _resolved(raw, tmp_path)
+    monkeypatch.setattr(SecretLoader, "load", lambda *_: LoadedSecret(DUMMY))
+    refusal = _output("unused")
+    refusal["output"][0]["content"] = [{"type": "refusal", "refusal": "offline refusal"}]
+    calls = mock_sdk(monkeypatch, [copy.deepcopy(refusal) for _ in range(3)])
+    runtime = _runtime(resolved, monkeypatch)
+    try:
+        result = await runtime.planner.plan(_invocation())
+    finally:
+        runtime.close()
+    outcomes = [attempt.outcome for attempt in result.ledger.planner_attempts]
+    assert outcomes == [PlannerAttemptOutcome.SAFETY_BLOCKED] * (1 + reasks)
+    assert len(calls) == 1 + reasks
+    assert safety_block_stands(result.ledger, trusted_plan_required=False)
 
 
 @pytest.mark.parametrize("key", ["repair_attempts", "fresh_attempts"])
@@ -613,7 +658,8 @@ async def test_linked_checkout_refuses_both_runtime_roles(
     ("fault", "transport_count", "outcome"),
     [
         ("timeout", 1, PlannerAttemptOutcome.DEADLINE_EXCEEDED),
-        ("refusal", 2, PlannerAttemptOutcome.RESPONSE_FAILURE),
+        # A refusal ends the plan after one call, as on Gemini and on Claude without a re-ask.
+        ("refusal", 1, PlannerAttemptOutcome.SAFETY_BLOCKED),
         ("missing_key", 0, PlannerAttemptOutcome.PROVIDER_FAILURE),
         ("budget", 0, PlannerAttemptOutcome.RATE_LIMITED),
     ],
@@ -675,7 +721,11 @@ async def test_openai_inventory_trust_matches_claude(
 ) -> None:
     raw = _raw()
     raw["requirement_planner"]["wire_revision"] = revision
-    raw["openai_vlm"]["planner"] = {"repair_attempts": 0, "fresh_attempts": 0}
+    raw["openai_vlm"]["planner"] = {
+        "repair_attempts": 0,
+        "fresh_attempts": 0,
+        "fresh_attempts_after_safety_block": 0,
+    }
     resolved = _resolved(raw, tmp_path)
     invocation = _invocation()
     prompt = _render(resolved.settings, invocation)

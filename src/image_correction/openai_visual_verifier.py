@@ -14,7 +14,7 @@ from .audit_receipt import LiveGeneratedSource
 from .claude_capabilities import ClaudeSetupError, refuse_noncanonical_spatial_exif
 from .correction_jobs import EditReferenceStoreBusyError
 from .editor_contracts import ImagePayload
-from .image_transfer import ImageTransferLog, ImageTransferRecord
+from .image_transfer import ImageTransferLog
 from .immutables import deep_thaw
 from .observation_audit import EVIDENCE_PATTERN
 from .observation_verify import GEN_SCOPED_REVISION
@@ -686,18 +686,7 @@ class OpenAIVisualTransport:
             ) from None
         finally:
             if seen.image_transfers:
-                transfers = tuple(
-                    {
-                        **receipt,
-                        **ImageTransferRecord.of(
-                            image.data,
-                            (image.width, image.height),
-                            image.data,
-                            (image.width, image.height),
-                        ).as_dict(),
-                    }
-                    for receipt, image in zip(seen.image_transfers, images, strict=True)
-                )
+                transfers = tuple(dict(record) for record in seen.image_transfers)
                 self._transfers.add(call.request_id, self._role, transfers)
             if provider is not None and self._role == "generation_verifier":
                 self.ledger_calls = await provider.reservations(self._job_id)

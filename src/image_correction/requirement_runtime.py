@@ -466,7 +466,12 @@ def requirement_audit_runtime_from_settings(
     primary_safety_reask_attempts = 0
     factory = provider_entry(planner_provider).planner_factory
     if factory is not None:
-        primary, primary_repair_attempts, primary_fresh_attempts = factory(source_resolved)
+        (
+            primary,
+            primary_repair_attempts,
+            primary_fresh_attempts,
+            primary_safety_reask_attempts,
+        ) = factory(source_resolved)
     elif planner_provider == PROVIDER_GEMINI:
         gemini_planner = planner_settings.gemini_planner
         if ledger is None:
@@ -487,6 +492,7 @@ def requirement_audit_runtime_from_settings(
                     sampling_temperature=gemini_planner.sampling_temperature,
                     response_format_mode=gemini_planner.response_format_mode,
                     max_output_tokens=gemini_planner.max_output_tokens,
+                    image_transfer=gemini_planner.image_transfer,
                     trust_env=gemini_planner.trust_env,
                 ),
                 secret_loader or SecretLoader(resolved.project_paths),

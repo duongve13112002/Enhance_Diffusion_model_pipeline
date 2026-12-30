@@ -108,6 +108,12 @@ def test_cross_check_is_refused_for_a_gemini_primary_planner() -> None:
         "sampling_temperature": None,
         "response_format_mode": "provider_json_schema",
         "max_output_tokens": 8192,
+        "image_transfer": {
+            "max_transfer_bytes": 4_194_304,
+            "max_edge_px": 1024,
+            "min_edge_px": 256,
+            "max_aspect_error": 0.01,
+        },
         "trust_env": False,
     }
     with pytest.raises(ValidationError, match="cannot answer the order check"):

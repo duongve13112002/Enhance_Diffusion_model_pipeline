@@ -84,6 +84,34 @@ def test_every_picture_is_sent_recorded_and_counted(
     assert audit.ledger_rows() == [("audit", "settled")] * 3
 
 
+def test_a_scaled_picture_is_sent_and_the_receipt_binds_both_versions(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The grant names the original picture. The receipt also names the copy that was sent."""
+    invoked, replies, limits = added_object_case(project_tmp, samples=1, x01="none")
+    bound = {"max_edge_px": 24, "min_edge_px": 16, "max_aspect_error": 0.05}
+    audit = openai_audit(
+        project_tmp, replies, invoked, monkeypatch, image_transfer=bound, placement=limits
+    )
+    execution = audit.service.audit(invoked)
+    receipt = execution.audit_receipt
+    assert isinstance(receipt, AuditExecutionReceiptV2)
+    originals = [item.manifest.sha256 for item in invoked.comparison_images]
+    for call, body in zip(receipt.calls, audit.sdk_calls(), strict=True):
+        sent = [data for _, data in shown(body)]
+        records = call.image_transfers or ()
+        assert [item.original_sha256 for item in records] == originals[: len(sent)]
+        assert [item.transfer_sha256 for item in records] == [
+            hashlib.sha256(data).hexdigest() for data in sent
+        ]
+        assert [max(item.transfer_width, item.transfer_height) for item in records] == [
+            min(bound["max_edge_px"], max(item.original_width, item.original_height))
+            for item in records
+        ]
+        assert records[0].transfer_sha256 != records[0].original_sha256
+    cloud.verify(audit, invoked, execution)
+
+
 @pytest.mark.parametrize("max_images", [2, 3])
 def test_the_picture_limit_of_the_profile_decides_how_many_references_travel(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch, max_images: int

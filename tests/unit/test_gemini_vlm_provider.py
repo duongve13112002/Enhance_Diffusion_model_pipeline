@@ -11,8 +11,10 @@ usage, a cancel or a crash after the dispatch, and concurrency.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
+import random
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -586,8 +588,9 @@ def test_images_go_inline_after_the_fit_and_raise_the_worst_case_by_the_profile_
 
     (sent,) = with_image.calls
     parts = sent["contents"].parts
-    assert parts[0].text == "pick one" and len(parts) == 2
-    inline = parts[1].inline_data
+    assert parts[0].text == "pick one" and len(parts) == 3
+    assert parts[1].text == "IMAGE_LABEL: source"
+    inline = parts[2].inline_data
     assert inline.mime_type == "image/png" and 0 < len(inline.data) <= 4_194_304
     assert with_image.rows()[0][1]["images"] == 1
     bound_plain = plain.rows()[0][1]["input_tokens_upper_bound"]
@@ -674,7 +677,7 @@ def inline_estimate(rig: Rig, request: ProviderRequest) -> int:
     prepared = asyncio.run(rig.provider._prepare(request))
     return estimated_inline_request_bytes(
         request.system_text,
-        request.user_text,
+        request.user_text + "".join(image.label_text for image in prepared.images),
         provider_module._canonical(prepared.schema),
         tuple(len(image.data) for image in prepared.images),
     )
@@ -686,15 +689,77 @@ def test_an_inline_request_over_the_documented_limit_is_refused_before_any_acces
     """Protocol-bound: the API counts text, system instruction and inline bytes together."""
 
     rig = make_rig(project_tmp, send_images=True, images=IMAGES)
-    request = request_for(images=(ProviderImage("source", "image/png", png(512, 512)),))
-    estimate = inline_estimate(rig, request)
-    assert estimate > 4  # the image is part of the sum
+    text = request_for()
+    estimate = inline_estimate(rig, text)
+    assert estimate > 4  # the text is part of the sum
     monkeypatch.setattr(provider_module, "GEMINI_INLINE_REQUEST_BYTE_LIMIT", estimate - 1)
 
     with pytest.raises(ProviderSetupError, match=REQUEST_TOO_LARGE) as raised:
-        call(rig, request=request)
-
+        call(rig, request=text)
     assert str(estimate) in str(raised.value) and "inline limit" in str(raised.value)
+    # No scale of the picture fits beside the text either.
+    with pytest.raises(ProviderSetupError, match=REQUEST_TOO_LARGE):
+        call(rig, request=request_for(images=(ProviderImage("source", "image/png", png()),)))
+    nothing_happened(rig)
+
+
+def noise_png(seed: int, edge: int = 300) -> bytes:
+    """A picture that PNG cannot compress, so its size follows its pixel count."""
+
+    data = random.Random(seed).randbytes(edge * edge * 3)
+    buffer = io.BytesIO()
+    Image.frombytes("RGB", (edge, edge), data).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_a_set_over_the_inline_limit_is_scaled_together_and_no_picture_is_dropped(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = make_rig(project_tmp, send_images=True, images=IMAGES)
+    pictures = (noise_png(1), noise_png(2))
+    request = request_for(
+        images=tuple(
+            ProviderImage(label, "image/png", data)
+            for label, data in zip(("SOURCE", "CANDIDATE"), pictures, strict=True)
+        )
+    )
+    limit = inline_estimate(rig, request) // 2
+    monkeypatch.setattr(provider_module, "GEMINI_INLINE_REQUEST_BYTE_LIMIT", limit)
+    seen = ReplyCapture()
+
+    call(rig, request=request, seen=seen)
+
+    assert inline_estimate(rig, request) <= limit
+    parts = rig.calls[0]["contents"].parts
+    assert [part.text for part in parts if part.text] == [
+        "pick one",
+        "IMAGE_LABEL: SOURCE",
+        "IMAGE_LABEL: CANDIDATE",
+    ]
+    sent = [part.inline_data.data for part in parts if part.inline_data]
+    assert [record["original_sha256"] for record in seen.image_transfers] == [
+        hashlib.sha256(data).hexdigest() for data in pictures
+    ]
+    assert [record["transfer_sha256"] for record in seen.image_transfers] == [
+        hashlib.sha256(data).hexdigest() for data in sent
+    ]
+    assert all(record["transfer_scaled"] for record in seen.image_transfers)
+
+
+def test_a_picture_label_is_part_of_the_request_identity_and_of_the_token_bound(
+    project_tmp: Path,
+) -> None:
+    rig = make_rig(project_tmp, send_images=True, images=IMAGES)
+
+    def prepared(label: str) -> Any:
+        request = request_for(images=(ProviderImage(label, "image/png", png()),))
+        return asyncio.run(rig.provider._prepare(request))
+
+    source, candidate = prepared("SOURCE"), prepared("CANDIDATE")
+    assert source.request_sha256 != candidate.request_sha256
+    assert candidate.usd_call.input_tokens_upper > source.usd_call.input_tokens_upper
+    with pytest.raises(ProviderSetupError, match=IMAGE_UNFIT):
+        prepared(" ")
     nothing_happened(rig)
 
 
@@ -728,7 +793,12 @@ def test_the_inline_limit_boundary_is_exactly_twenty_million_bytes(
 
     rig = make_rig(project_tmp, send_images=True, images=IMAGES)
     request = request_for(images=(ProviderImage("source", "image/png", png(512, 512)),))
-    monkeypatch.setattr(provider_module, "estimated_inline_request_bytes", lambda *_a: estimate)
+    # The text alone (no picture sizes) is what the joint fit asks for first.
+    monkeypatch.setattr(
+        provider_module,
+        "estimated_inline_request_bytes",
+        lambda _system, _user, _schema, sizes: estimate if sizes else 0,
+    )
 
     if sent:
         call(rig, request=request)

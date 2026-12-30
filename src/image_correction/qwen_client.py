@@ -47,8 +47,7 @@ from image_correction.image_transfer import (
     ImageTransferRecord,
     ImageTransferSettings,
     TransferredImage,
-    fit_encoded_image,
-    fit_total,
+    fit_encoded_set,
 )
 from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
@@ -1362,19 +1361,10 @@ def _fit_wire_set(
     images that go on the wire as stored (guarded automatic references).
     """
 
-    def refit(index: int, share: int) -> TransferredImage:
-        data, media_type = sources[index]
-        narrowed = config.image_transfer.model_copy(update={"max_transfer_bytes": share})
-        return fit_encoded_image(data, media_type, narrowed)
-
     try:
-        fitted = fit_total(
-            [
-                fit_encoded_image(data, media_type, config.image_transfer)
-                for data, media_type in sources
-            ],
-            size_of=lambda item: len(item.data),
-            refit=refit,
+        fitted = fit_encoded_set(
+            sources,
+            config.image_transfer,
             budget=config.max_total_image_bytes,
             fixed_bytes=fixed_bytes,
         )

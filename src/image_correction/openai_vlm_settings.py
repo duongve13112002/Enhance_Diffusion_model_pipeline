@@ -27,6 +27,7 @@ from pydantic import (
 
 from .call_limits import CALL_LIMIT_STORAGE_BOUND
 from .contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS
+from .image_transfer import ImageTransferSettings
 from .job_manifest import MAX_MANIFEST_BYTES, ManifestRules, parse_job_manifest
 from .openai_transport_safety import validate_openai_model_identifier
 from .openai_vlm_media import EDIT_LEAD_LABELS, EXACT_USER_ROSTER, EditReferenceMode
@@ -152,6 +153,8 @@ class StageContract:
     # codec owns its stage-specific parser as well as the caller's evidence checks.
     validate: Callable[[Mapping[str, Any]], None] | None
     followup_prompt_sha256: str | None = None
+    # Set by the transport: original and sent identity of each picture, in order.
+    transfers: tuple[Mapping[str, Any], ...] = ()
 
 
 class RoleCodec(Protocol):
@@ -357,6 +360,8 @@ class Vision(_Profile):
     patch_edge_pixels: Positive
     max_patches: Positive
     max_text_bytes: Positive
+    # The size every picture is scaled down to before it is sent, as on the other VLM lanes.
+    image_transfer: ImageTransferSettings
 
     @model_validator(mode="after")
     def check_limits(self) -> Self:
@@ -365,6 +370,11 @@ class Vision(_Profile):
             or self.max_image_bytes > self.max_total_bytes
         ):
             raise ValueError("inconsistent OpenAI image limits")
+        if self.image_transfer.max_transfer_bytes > self.max_image_bytes:
+            raise ValueError("image_transfer.max_transfer_bytes exceeds OpenAI max_image_bytes")
+        # Protocol-bound: a scaled picture is a PNG.
+        if "image/png" not in self.mime_types:
+            raise ValueError("OpenAI mime_types needs image/png, the format of a scaled picture")
         return self
 
 
@@ -657,10 +667,15 @@ def _endpoint(value: str) -> None:
 class PlannerAttempts(_Profile):
     repair_attempts: StrictInt = Field(ge=0)
     fresh_attempts: StrictInt = Field(ge=0)
+    # Decision 1083, as on Claude: further identical calls after the provider refused one, counted
+    # apart from ``fresh_attempts``. 0 = the plan stops at once with ``planner_safety_blocked``.
+    fresh_attempts_after_safety_block: StrictInt = Field(ge=0)
 
     @property
     def calls_per_leg(self) -> int:
-        return 1 + self.repair_attempts + self.fresh_attempts
+        return (
+            1 + self.repair_attempts + self.fresh_attempts + self.fresh_attempts_after_safety_block
+        )
 
 
 class EditVerifierMediaSettings(_Profile):

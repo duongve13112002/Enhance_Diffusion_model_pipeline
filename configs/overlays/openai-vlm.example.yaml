@@ -74,6 +74,7 @@ openai_vlm:
   planner:
     repair_attempts: 1
     fresh_attempts: 1
+    fresh_attempts_after_safety_block: 0  # as on Claude: 0 stops at once after a refusal
   capability:
     model_id: gpt-6-luna
     max_input_tokens: 922000
@@ -112,7 +113,7 @@ openai_vlm:
     max_calls_per_job: 18
     max_window_usd: 121.40
     job_manifest_path: configs/overlays/openai-planner-jobs.example.json
-    job_manifest_sha256: '1287b4341877d6591085552401efefb6f740e7ab2d206aef49bcca73eb0bf7f4'
+    job_manifest_sha256: 'a7c098d46c59567ce7d32088bd05ce31a3df4d7d368f60fe88a1a0e6ae8c6abd'
   ledger:
     path: runs/openai-example.sqlite3
     sqlite_driver: pysqlite3

@@ -45,6 +45,7 @@ def openai_audit(
     audit_calls: int = AUDIT_CALLS,
     chat: bool = False,
     max_images: int | None = None,
+    image_transfer: dict[str, Any] | None = None,
     granted: Sequence[LocalImageAttachment] | None = None,
     runtime_source: bool = False,
     **service_kwargs: Any,
@@ -63,6 +64,7 @@ def openai_audit(
         chat=chat,
         window={"role_limits": {"audit": audit_calls}, "max_calls_per_job": 60},
         max_images=max_images,
+        image_transfer=image_transfer,
         runtime_source=runtime_source,
     )
     block = configured.settings.openai_vlm

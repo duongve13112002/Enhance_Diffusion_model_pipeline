@@ -98,6 +98,12 @@ def raw_profile(*, edit: bool = True, generate: bool = True, chat: bool = True) 
         "patch_edge_pixels": 32,
         "max_patches": 1024,
         "max_text_bytes": 32000,
+        "image_transfer": {
+            "max_transfer_bytes": 2048,
+            "max_edge_px": 1024,
+            "min_edge_px": 16,
+            "max_aspect_error": 0.01,
+        },
     }
     block["window"]["job_manifest_path"] = "configs/picture-jobs.json"
     block["window"]["max_window_usd"] = 130.0
@@ -369,7 +375,10 @@ async def test_configured_encoded_image_limit_refuses_before_spend(
 ) -> None:
     edit, generated = requests()
     raw = raw_profile()
-    raw["openai_vlm"]["capability"]["vision"]["max_image_bytes"] = len(edit.source.data) - 1
+    vision = raw["openai_vlm"]["capability"]["vision"]
+    vision["max_image_bytes"] = len(edit.source.data) - 1
+    # The picture is over the limit and may not be scaled below the minimum edge.
+    vision["image_transfer"].update(max_transfer_bytes=vision["max_image_bytes"], min_edge_px=1024)
     resolved = resolved_profile(tmp_path, raw, edit=edit, generated=generated)
     verifier, _ = _edit_verifier(resolved, edit)
     calls = mock_sdk(monkeypatch, [], chat=True)

@@ -7,6 +7,7 @@ import io
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hypothesis import given
@@ -24,6 +25,7 @@ from image_correction.editor_contracts import (
     ImagePayload,
     ImageRole,
 )
+from image_correction.image_transfer import ImageTransferSettings
 from image_correction.openai_edit_reference_media import (
     EXACT_USER_ROSTER,
     OPENAI_EDIT_REFERENCE_BINDING,
@@ -64,6 +66,9 @@ VISION = Vision(
     patch_edge_pixels=4,
     max_patches=64,
     max_text_bytes=4_096,
+    image_transfer=ImageTransferSettings(
+        max_transfer_bytes=8_192, max_edge_px=1024, min_edge_px=2, max_aspect_error=0.5
+    ),
 )
 
 
@@ -364,31 +369,46 @@ def test_preflight_refuses_foreign_or_changed_durable_assets(changed: str) -> No
         preflight(assets)
 
 
-@pytest.mark.parametrize(
-    "limit", ["selection", "vision", "aggregate", "encoded", "patch", "mime", "exif"]
-)
+@pytest.mark.parametrize("limit", ["selection", "vision", "mime", "exif"])
 def test_preflight_uses_the_configured_limits_before_candidate_work(limit: str) -> None:
-    ref = picture(13, orientation=6) if limit == "exif" else picture(17, size=(9, 9))
+    # A JPEG with the identity orientation is refused only when the profile sends PNG alone.
+    ref = picture(13, orientation=1 if limit == "mime" else 6)
+    if limit in {"selection", "vision"}:
+        ref = picture(17, size=(9, 9))
     assets = verified_assets((ref,))
     budget = 2 if limit == "selection" else 8
-    changes = {
+    changes: dict[str, dict[str, Any]] = {
         "vision": {"max_images": 2},
-        "aggregate": {
-            "max_image_bytes": len(ref.data),
-            "max_total_bytes": len(ref.data) + len(assets.source_bytes),
-        },
-        "encoded": {"max_image_bytes": len(ref.data) - 1},
-        "patch": {"max_patches": 8},
-        "mime": {"mime_types": ("image/jpeg",)},
+        "mime": {"mime_types": ("image/png",)},
     }
     vision = Vision.model_validate(VISION.model_dump() | changes.get(limit, {}))
     code = (
         OPENAI_EDIT_REFERENCE_LIMIT
-        if limit in {"selection", "vision", "aggregate"}
+        if limit in {"selection", "vision"}
         else OPENAI_EDIT_REFERENCE_IMAGE
     )
     with pytest.raises(EditReferenceMediaError, match=code):
         preflight(assets, max_images=budget, vision=vision)
+
+
+@pytest.mark.parametrize(
+    "bound",
+    [
+        {"max_image_bytes": 60, "max_total_bytes": 90, "transfer": 60},
+        {"max_patches": 2},
+    ],
+    ids=["bytes", "patches"],
+)
+def test_preflight_admits_a_reference_that_the_transport_scales(bound: dict[str, Any]) -> None:
+    ref = picture(17, size=(90, 90))
+    assets = verified_assets((ref,))
+    changes = dict(bound)
+    transfer = changes.pop("transfer", None)
+    raw = VISION.model_dump() | changes
+    if transfer is not None:
+        raw["image_transfer"]["max_transfer_bytes"] = transfer
+    media = preflight(assets, vision=Vision.model_validate(raw))
+    assert media is not None
 
 
 @hypothesis_settings(max_examples=8)

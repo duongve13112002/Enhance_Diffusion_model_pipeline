@@ -159,6 +159,12 @@ class ProviderImage:
     data: bytes = field(repr=False)
 
 
+def image_label_text(label: str) -> str:
+    """The text part before a picture that names it as the prompts do (``prompts/README.md``)."""
+
+    return f"IMAGE_LABEL: {label}"
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderRequest:
     """One call, provider-neutral. ``images`` is empty for a text stage; a provider that sends no
@@ -570,7 +576,8 @@ class ProviderBuild:
 
 
 ProviderFactory = Callable[[Any, ProviderBuild], VlmProvider]
-PlannerFactory = Callable[["ResolvedRuntimeSettings"], tuple["PlannerProvider", int, int]]
+# The planner with its repair calls, its fresh calls and its fresh calls after a refusal.
+PlannerFactory = Callable[["ResolvedRuntimeSettings"], tuple["PlannerProvider", int, int, int]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -672,11 +679,17 @@ def _openai_factory(resolved: Any, build: ProviderBuild) -> VlmProvider:
 
 def _openai_planner_factory(
     resolved: ResolvedRuntimeSettings,
-) -> tuple[PlannerProvider, int, int]:
+) -> tuple[PlannerProvider, int, int, int]:
     from image_correction.openai_requirement_provider import OpenAIRequirementPlannerProvider
 
     planner = OpenAIRequirementPlannerProvider(resolved)
-    return planner, planner.attempts.repair_attempts, planner.attempts.fresh_attempts
+    counts = planner.attempts
+    return (
+        planner,
+        counts.repair_attempts,
+        counts.fresh_attempts,
+        counts.fresh_attempts_after_safety_block,
+    )
 
 
 # Protocol-bound registry of the families. The keys are the current ids of

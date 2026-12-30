@@ -592,6 +592,12 @@ OTHER: dict[str, Any] = {
         "patch_edge_pixels": 32,
         "max_patches": 1024,
         "max_text_bytes": 32000,
+        "image_transfer": {
+            "max_transfer_bytes": 24000,
+            "max_edge_px": 1024,
+            "min_edge_px": 16,
+            "max_aspect_error": 0.01,
+        },
     },
     "capability.model_id": "alt-model",
     "capability.max_input_tokens": 800000,

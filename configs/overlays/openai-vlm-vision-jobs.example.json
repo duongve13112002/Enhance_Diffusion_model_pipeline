@@ -2,7 +2,7 @@
   "schema": "openai-vlm-jobs-v2",
   "authorizing_decision": "1226",
   "limits": {
-    "variants": ["e6bc8a1318dc24a6af0c3fd9a9e4a89106a83ede739f5f6831b5ad6884d56c6d"],
+    "variants": ["29c46628794f067ad97429ef51226aebe8aade0adcc3a882908648249333c133"],
     "grants": [
       {
         "mode": "generate",
