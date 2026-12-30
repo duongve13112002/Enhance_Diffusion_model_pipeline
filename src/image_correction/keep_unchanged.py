@@ -1,0 +1,236 @@
+# Copyright 2026 Ideogram AI and The HuggingFace Team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Restore unchanged pixels, adapted from Diffusers' Ideogram 4.6 snapback."""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from typing import Final, Literal
+
+from PIL import Image
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat
+
+from image_correction.contracts import Sha256Digest
+from image_correction.deterministic_composite import (
+    CompositeRefusalError,
+    candidate_color_interpretation,
+    canonical_rgba8,
+    decode_support_mask,
+    encode_color_png,
+)
+from image_correction.editor_contracts import ImagePayload
+from image_correction.technical_verifier import (
+    TechnicalOutcome,
+    TechnicalVerificationReport,
+    is_editor_placed_shape,
+)
+
+# Protocol-bound constants for the snapback algorithm and lossless artifact encoding.
+_RGB_MAX = 255
+_CHAMFER_MASK_SIZE = 5
+_PNG_COMPRESSION = 1
+_SCHEMA: Final = "keep-unchanged/1"
+
+
+class KeepUnchangedSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, validate_default=True)
+
+    enabled: StrictBool
+    difference_threshold: StrictFloat = Field(gt=0, le=_RGB_MAX, allow_inf_nan=False)
+    blur_sigma: StrictFloat = Field(ge=0, allow_inf_nan=False)
+    transition_width: StrictFloat = Field(ge=0, allow_inf_nan=False)
+    color_match: StrictBool
+
+
+@dataclass(frozen=True, slots=True)
+class RestoredPixels:
+    image: Image.Image
+    restored_fraction: float
+    lost_edit: bool
+    strong_outside_mask: bool
+
+
+@dataclass(frozen=True, slots=True)
+class KeepUnchangedLimits:
+    settings: KeepUnchangedSettings
+    max_image_pixels: int
+    max_candidate_bytes: int
+
+
+def restore_pixels(
+    source: Image.Image,
+    candidate: Image.Image,
+    settings: KeepUnchangedSettings,
+    mask: Image.Image | None = None,
+) -> RestoredPixels:
+    """Blend same-canvas opaque RGB(A) pixels while preserving the candidate's mode."""
+    if source.size != candidate.size or candidate.mode not in ("RGB", "RGBA"):
+        raise ValueError("restoration requires matching RGB(A) canvases")
+    if not settings.enabled:
+        return RestoredPixels(candidate, 0.0, False, False)
+    import cv2
+    import numpy as np
+
+    source_samples = np.asarray(source.convert("RGB"))
+    ref = source_samples.astype(np.float32)
+    raw = np.asarray(candidate.convert("RGB"), dtype=np.float32)
+    difference = np.abs(raw - ref).mean(axis=-1)
+    if not difference.any():
+        return RestoredPixels(candidate, 0.0, True, False)
+    blurred = (
+        cv2.GaussianBlur(difference, (0, 0), settings.blur_sigma)
+        if settings.blur_sigma
+        else difference
+    )
+    core = blurred >= settings.difference_threshold
+    outside = None
+    if mask is not None:
+        if mask.size != source.size or mask.mode != "L":
+            raise ValueError("restoration requires a same-canvas grayscale mask")
+        inside = np.asarray(mask) == _RGB_MAX
+        outside = (~inside) & (difference >= settings.difference_threshold)
+        core |= inside | outside
+
+    output = raw
+    if not core.any():
+        result = ref.astype(np.uint8)
+    elif core.all():
+        result = raw.astype(np.uint8)
+    else:
+        width = settings.transition_width
+        if width:
+            distance = cv2.distanceTransform(
+                (~core).astype(np.uint8), cv2.DIST_L2, _CHAMFER_MASK_SIZE
+            )
+            ring = (~core) & (distance <= width)
+            if settings.color_match and ring.any():
+                candidate_lab = cv2.cvtColor(raw / _RGB_MAX, cv2.COLOR_RGB2LAB)
+                # Convert only the reference samples used to estimate the shift.
+                source_ring = (ref[ring] / _RGB_MAX)[None, :, :]
+                source_lab = cv2.cvtColor(source_ring, cv2.COLOR_RGB2LAB)[0]
+                candidate_lab += source_lab.mean(axis=0) - candidate_lab[ring].mean(axis=0)
+                output = np.rint(cv2.cvtColor(candidate_lab, cv2.COLOR_LAB2RGB) * _RGB_MAX)
+            weight = np.clip(1 - distance / width, 0, 1)
+            weight = weight * weight * (3 - 2 * weight)
+        else:
+            weight = core.astype(np.float32)
+        weight = weight[..., None]
+        result = (ref * (1 - weight) + output * weight).clip(0, _RGB_MAX).astype(np.uint8)
+    strong_outside = outside is not None and bool(outside.any())
+    if outside is not None:
+        # Decision 1200: preserve visible exterior drift for verification.
+        result[outside] = raw[outside].astype(np.uint8)
+    np.copyto(result, source_samples, where=(difference == 0)[..., None])
+    same_as_source = (result == ref).all(axis=-1)
+    restored = same_as_source & (difference != 0)
+    return RestoredPixels(
+        image=Image.fromarray(result).convert(candidate.mode),
+        restored_fraction=float(restored.mean()),
+        lost_edit=bool(same_as_source.all()),
+        strong_outside_mask=strong_outside,
+    )
+
+
+class KeepUnchangedEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["keep-unchanged/1"] = _SCHEMA
+    settings: KeepUnchangedSettings
+    source_sha256: Sha256Digest
+    raw_sha256: Sha256Digest
+    final_sha256: Sha256Digest
+    user_mask_sha256: Sha256Digest | None
+    restored_fraction: StrictFloat = Field(ge=0, le=1, allow_inf_nan=False)
+    skip_reason: str | None
+    lost_edit: StrictBool
+    strong_outside_mask: StrictBool
+    raw_technical_report: TechnicalVerificationReport
+
+    @property
+    def blocking_reasons(self) -> tuple[str, ...]:
+        if self.skip_reason is not None:
+            return ()
+        reasons = []
+        if self.lost_edit:
+            reasons.append("keep_unchanged_edit_lost")
+        if self.strong_outside_mask:
+            reasons.append("keep_unchanged_outside_user_mask")
+        raw = self.raw_technical_report
+        if raw.outcome is not TechnicalOutcome.PASSED and not is_editor_placed_shape(raw):
+            reasons.append("keep_unchanged_raw_check_unresolved")
+        return tuple(reasons)
+
+
+def restore_candidate(
+    source: ImagePayload,
+    raw: ImagePayload,
+    settings: KeepUnchangedSettings,
+    *,
+    max_image_pixels: int,
+    max_candidate_bytes: int,
+    user_mask_png: bytes | None,
+) -> tuple[bytes, RestoredPixels | None, str | None]:
+    """Apply the pure transform under the route's existing byte and pixel bounds."""
+    if source.descriptor.size != raw.descriptor.size:
+        return raw.data, None, "canvas_mismatch"
+    try:
+        src = canonical_rgba8(source.data, max_image_pixels=max_image_pixels, role="source")
+        candidate = canonical_rgba8(raw.data, max_image_pixels=max_image_pixels, role="candidate")
+        if src.size != candidate.size:
+            return raw.data, None, "canvas_mismatch"
+        if candidate_color_interpretation(src.color, candidate.color) is None:
+            return raw.data, None, "color_metadata_mismatch"
+        if settings.color_match and any(name != "sRGB" for name in src.color.chunk_names):
+            return raw.data, None, "color_match_requires_srgb"
+        mask = (
+            None
+            if user_mask_png is None
+            else decode_support_mask(user_mask_png, width=src.size[0], height=src.size[1]).image
+        )
+    except CompositeRefusalError as error:
+        return raw.data, None, error.code.value
+    decoded = candidate.rgba.convert(candidate.decoded_mode)
+    result = restore_pixels(src.rgba, decoded, settings, mask)
+    if result.image.tobytes() == decoded.tobytes():
+        return raw.data, result, None
+    final = encode_color_png(result.image, src.color, _PNG_COMPRESSION)
+    if len(final) > max_candidate_bytes:
+        return raw.data, None, "final_byte_limit"
+    return final, result, None
+
+
+def evidence_for(
+    source: ImagePayload,
+    raw: ImagePayload,
+    final: ImagePayload,
+    settings: KeepUnchangedSettings,
+    raw_technical_report: TechnicalVerificationReport,
+    user_mask_png: bytes | None,
+    pixels: RestoredPixels | None,
+    reason: str | None,
+) -> KeepUnchangedEvidence:
+    return KeepUnchangedEvidence(
+        settings=settings,
+        source_sha256=source.descriptor.sha256,
+        raw_sha256=raw.descriptor.sha256,
+        final_sha256=final.descriptor.sha256,
+        user_mask_sha256=hashlib.sha256(user_mask_png).hexdigest() if user_mask_png else None,
+        restored_fraction=0.0 if pixels is None else pixels.restored_fraction,
+        skip_reason=reason,
+        lost_edit=pixels is not None and pixels.lost_edit,
+        strong_outside_mask=pixels is not None and pixels.strong_outside_mask,
+        raw_technical_report=raw_technical_report,
+    )

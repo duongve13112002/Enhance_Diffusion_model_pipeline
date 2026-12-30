@@ -120,7 +120,16 @@ def test_non_default_feather_and_compression_reach_the_route_strategy() -> None:
     assert (other.inner_feather_px, other.png_compress_level) == (None, None)
 
 
+_KEEP_UNCHANGED = {
+    "enabled": True,
+    "difference_threshold": 15.0,
+    "blur_sigma": 8.0,
+    "transition_width": 60.0,
+    "color_match": True,
+}
+
 NATIVE_ENTRY: dict[str, object] = {
+    "keep_unchanged": _KEEP_UNCHANGED,
     "mask_dilation_px": 0,
     "mask_dilation_scope": "all",
     "max_resolution": None,
@@ -168,6 +177,7 @@ def test_restore_resample_override_reaches_only_its_route_and_native_refuses_it(
 
 
 COMPOSITE_ENTRY: dict[str, object] = {
+    "keep_unchanged": _KEEP_UNCHANGED,
     "mask_dilation_px": 0,
     "mask_dilation_scope": "all",
     "max_resolution": None,
@@ -408,6 +418,10 @@ def test_preservation_block_and_route_entries_are_mandatory() -> None:
     del _preservation(missing_route)["sdxl-images-edit"]
     with pytest.raises(ValueError, match="exactly the verified routes"):
         RuntimeSettings.model_validate(missing_route)
+    missing_restoration = copy.deepcopy(payload)
+    del _preservation(missing_restoration)["sdxl-images-edit"]["keep_unchanged"]
+    with pytest.raises(ValueError, match="keep_unchanged"):
+        RuntimeSettings.model_validate(missing_restoration)
     extra_route = copy.deepcopy(payload)
     _preservation(extra_route)["unknown-route"] = dict(
         _preservation(extra_route)["sdxl-images-edit"]

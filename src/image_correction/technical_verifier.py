@@ -230,6 +230,20 @@ def is_editor_placed_shape(report: TechnicalVerificationReport) -> bool:
     )
 
 
+def is_source_reuse_shape(report: TechnicalVerificationReport) -> bool:
+    """Recognize the safe diagnostic view of a decoded deliverable with no edit left."""
+    return (
+        report.outcome is TechnicalOutcome.NOT_COMPLETED
+        and report.pixel_metrics is not None
+        and report.pixel_metrics.changed_pixels == 0
+        and all(
+            check.status in {TechnicalCheckStatus.PASSED, TechnicalCheckStatus.NOT_APPLICABLE}
+            or check.check_id is TechnicalCheckId.SOURCE_REUSE
+            for check in report.checks
+        )
+    )
+
+
 def verify_raw_candidate(request: TechnicalVerificationRequest) -> TechnicalVerificationReport:
     """Validate raw candidate identity, decoding, canvas, and unaltered pixel diagnostics."""
 

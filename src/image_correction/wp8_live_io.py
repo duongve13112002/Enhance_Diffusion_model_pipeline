@@ -340,7 +340,9 @@ _RECEIPT_OPTIONAL_OBJECTS = frozenset(
 _CLARIFICATION_INTERPRETATIONS = frozenset({"usable", "none"})
 # Parity copies of ``CorrectionDeliverableDocument``; tests compare them with the server model.
 _DELIVERABLE_KEYS = frozenset({"kind", "sha256", "label", "reason_codes", "unmet_requirement_ids"})
-_DELIVERABLE_KINDS = frozenset({"source", "raw_candidate", "composite_candidate"})
+_DELIVERABLE_KINDS = frozenset(
+    {"source", "raw_candidate", "composite_candidate", "restored_candidate"}
+)
 
 
 def _strict_object(data: bytes, *, max_bytes: int, label: str) -> dict[str, object]:

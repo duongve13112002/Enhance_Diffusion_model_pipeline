@@ -73,6 +73,7 @@ from image_correction.technical_verifier import (
     TechnicalOutcome,
     TechnicalVerificationReport,
     is_editor_placed_shape,
+    is_source_reuse_shape,
 )
 from image_correction.user_supplied_references import is_user_supplied_binding
 from image_correction.verification_contracts import VerificationModel, VerificationReport
@@ -825,7 +826,7 @@ def build_visual_verification_request(
     ):
         raise VisualCompositionError(
             "visual_input_binding_mismatch",
-            "A composite final requires a completed raw candidate and the candidate role.",
+            "A processed final requires a completed raw candidate and the candidate role.",
         )
     candidate = result.candidate if final_candidate is None else final_candidate
     if (
@@ -840,6 +841,7 @@ def build_visual_verification_request(
         or (
             technical.outcome is not TechnicalOutcome.PASSED
             and not is_editor_placed_shape(technical)
+            and not (final_candidate is not None and is_source_reuse_shape(technical))
         )
         or technical.source_sha256 != request.source.descriptor.sha256
         or technical.candidate_sha256 != candidate.descriptor.sha256

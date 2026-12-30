@@ -374,7 +374,7 @@
     "function": "_candidate_integrity",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(self._store.read_artifact(record.result_artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "loads_bounded(report_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
@@ -712,6 +712,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary (R3-ALWAYS-IMAGE B3a)."
+  },
+  {
+    "file": "correction_jobs.py",
+    "function": "read_deliverable",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "T58 restoration reads the hash-bound stored candidate report under the stored JSON depth limit."
   },
   {
     "file": "correction_jobs.py",

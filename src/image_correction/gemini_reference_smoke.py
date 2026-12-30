@@ -328,6 +328,7 @@ IMPLEMENTATION_FILES = (
     "correction_jobs_api.py",
     "correction_licence.py",
     "correction_pipeline.py",
+    "keep_unchanged.py",
     "correction_production.py",
     "correction_review_operator.py",
     "correction_runtime.py",

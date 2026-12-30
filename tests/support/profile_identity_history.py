@@ -23,6 +23,42 @@ POST_PIN_ADDED_KEY_PATHS: tuple[tuple[str, ...], ...] = (
 )
 
 
+_T58_ROUTE_SETTINGS = {
+    "enabled": True,
+    "difference_threshold": 15.0,
+    "blur_sigma": 8.0,
+    "transition_width": 60.0,
+    "color_match": True,
+}
+
+
+def restore_pre_t58(payload: dict[str, Any]) -> None:
+    """Reconstruct identity before correction routes declared restoration settings."""
+    for route in ((payload.get("correction") or {}).get("preservation") or {}).values():
+        if "keep_unchanged" in route:
+            assert route.pop("keep_unchanged") == _T58_ROUTE_SETTINGS
+
+
+def pre_t58_base_profile_bytes(data: bytes) -> bytes:
+    """Remove the exact committed T58 blocks from a historical raw-byte pin."""
+    return data.replace(
+        b"      keep_unchanged:\n"
+        b"        enabled: true\n"
+        b"        difference_threshold: 15.0\n"
+        b"        blur_sigma: 8.0\n"
+        b"        transition_width: 60.0\n"
+        b"        color_match: true\n",
+        b"",
+    )
+
+
+def _restore_pre_t6_generation_mask(payload: dict[str, Any]) -> None:
+    """Reverse the shipped generation mask policy for older profile pins."""
+    images = (payload.get("generation_pipeline") or {}).get("request_images")
+    if isinstance(images, dict) and "outside_user_mask_change" in images:
+        assert images.pop("outside_user_mask_change") == "deliver_unverified"
+
+
 def restore_pre_936_reread_leaves(payload: dict[str, Any]) -> dict[str, Any]:
     """Remove the reader re-read counts of decision 936 (committed value 1) from a dump."""
     planner = payload.get("requirement_planner")
@@ -407,6 +443,8 @@ def restore_pre_1011_planner_backend(payload: dict[str, Any]) -> dict[str, Any]:
     former Gemini fallback of ``r1-gemini-planner-e2e`` (``local_vlm`` twice then ``gemini``, the
     fallback on). Anything else fails loudly rather than guessing.
     """
+    restore_pre_t58(payload)
+    _restore_pre_t6_generation_mask(payload)
     # Decision 1040 added one required switch after these identities were frozen.
     # Legacy authorization dumps and a second projection lack this leaf.
     pipeline = payload.get("generation_pipeline")
@@ -588,6 +626,15 @@ def pre_n7gen1_base_profile_bytes(data: bytes) -> bytes:
     """
     import yaml
 
+    data = pre_t58_base_profile_bytes(data).replace(
+        b"  request_images:\n"
+        b"    edit_source_long_side: null\n"
+        b'    reference_as_canvas: "off"\n'
+        b"    canvas_roles: []\n"
+        b"    outside_user_mask_change: deliver_unverified\n",
+        b'  request_images: {edit_source_long_side: null, reference_as_canvas: "off", '
+        b"canvas_roles: []}\n",
+    )
     lines = data.decode("utf-8").split("\n")
     out: list[str] = []
     qwen_limit: int | None = None

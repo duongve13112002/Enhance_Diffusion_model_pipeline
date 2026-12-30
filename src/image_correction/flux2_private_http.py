@@ -240,6 +240,7 @@ IMPLEMENTATION_FILES = (
     "vlm_identity.py",
     "deterministic_composite.py",
     "correction_pipeline.py",
+    "keep_unchanged.py",
     # R2 WP12-B2b: the reference projection and the correction-side reference cap.
     "flux_reference_prompt.py",
     "flux_correction_prompt.py",

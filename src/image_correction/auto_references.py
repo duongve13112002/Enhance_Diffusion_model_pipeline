@@ -1095,12 +1095,7 @@ def finalize_result(
 
 
 def _delivered_attachment(result: CorrectionPipelineResult) -> InlineImageAttachment | None:
-    editor = result.editor_result
-    image = (
-        result.composite.final
-        if result.composite is not None
-        else (None if editor is None else editor.candidate)
-    )
+    image = result.final_candidate
     if image is None:
         return None
     descriptor = image.descriptor

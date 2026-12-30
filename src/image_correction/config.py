@@ -168,6 +168,7 @@ from .image_generation import (
 )
 from .image_generation_client import GenerationClientSettings
 from .image_transfer import ImageTransferSettings
+from .keep_unchanged import KeepUnchangedSettings
 from .knowledge_text_projection import (
     LexicalColumn,
     LexicalForm,
@@ -8911,7 +8912,8 @@ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
 class CorrectionPreservationSettings(FrozenConfigModel):
     """Explicit per-route preservation strategy (R2 WP11, PX-01).
 
-    ``native_only`` uses the raw candidate as the final image. ``deterministic_composite``
+    ``native_only`` uses the candidate after optional unchanged-pixel restoration.
+    ``deterministic_composite``
     keeps the raw candidate and writes a separate lossless PNG that takes candidate
     pixels only inside the reviewed support mask. Every key is required so that a
     profile cannot omit a composite setting; they are null for ``native_only``.
@@ -8967,6 +8969,7 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     mask_dilation_px: StrictInt = Field(ge=0)
     mask_dilation_scope: Literal["all", "remove_only"] | tuple[MaskDilationOperation, ...]
     max_resolution: StrictInt | None = Field(ge=1)
+    keep_unchanged: KeepUnchangedSettings
 
     @field_validator("mask_dilation_scope")
     @classmethod

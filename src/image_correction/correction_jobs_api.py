@@ -216,7 +216,7 @@ class CorrectionDeliverableDocument(CorrectionJobsApiModel):
     ``label`` and never infers a pass from the existence of a deliverable.
     """
 
-    kind: Literal["source", "raw_candidate", "composite_candidate"]
+    kind: Literal["source", "raw_candidate", "composite_candidate", "restored_candidate"]
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     label: Literal["passed", "unverified", "not_met", "not_edited", "awaiting_review"]
     reason_codes: tuple[str, ...]

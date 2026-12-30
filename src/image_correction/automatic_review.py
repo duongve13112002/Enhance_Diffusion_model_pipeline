@@ -466,6 +466,9 @@ def _verifier_record(visual: dict[str, Any]) -> Mapping[str, object] | None:
 
 
 def _delivered_hash(summary: dict[str, Any]) -> str | None:
+    if summary.get("keep_unchanged") is not None:
+        final = _as_dict(summary["keep_unchanged"]).get("final_sha256")
+        return final if isinstance(final, str) else None
     composite = _as_dict(summary.get("composite"))
     if composite:
         digest = _as_dict(composite.get("provenance")).get("final_sha256")

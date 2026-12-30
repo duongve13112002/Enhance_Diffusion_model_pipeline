@@ -29,7 +29,7 @@ from image_correction.licence_provenance import LicenceProvenanceError, licence_
 from image_correction.reference_bundles import FrozenReferenceBundle
 
 # Protocol-bound: the deliverable roles that carry an edited image (the source role is unedited).
-_EDITED_KINDS = frozenset({"raw_candidate", "composite_candidate"})
+_EDITED_KINDS = frozenset({"raw_candidate", "composite_candidate", "restored_candidate"})
 
 
 def delivered_licence(
