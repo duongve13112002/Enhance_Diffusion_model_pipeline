@@ -40,6 +40,8 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.image_vector_cache import IMAGE_VECTOR_FAMILIES, ImageVectorSettings
+from image_correction.reference_representatives import ReferenceSelectionSettings
 from image_correction.references import ConceptKind, ReferenceRole
 from image_correction.wait_limits import SQLITE_COUNT_LIMIT_MAX
 
@@ -7515,8 +7517,8 @@ class KnowledgeImageChannelSettings(FrozenConfigModel):
 
 class KnowledgeSettings(FrozenConfigModel):
     enabled: StrictBool
-    image_vectors: object
-    reference_selection: object
+    image_vectors: ImageVectorSettings | None
+    reference_selection: ReferenceSelectionSettings | None
     store: KnowledgeStoreSettings
     import_limits: KnowledgeImportSettings
     embedding: KnowledgeEmbeddingSettings
@@ -7554,10 +7556,36 @@ class KnowledgeSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_store_extensions(self) -> Self:
-        if self.image_vectors is not None:
-            raise _PendingStoreSettingError("knowledge.image_vectors is not implemented yet")
-        if self.reference_selection is not None:
-            raise _PendingStoreSettingError("knowledge.reference_selection is not implemented yet")
+        vectors = self.image_vectors
+        if vectors is None:
+            if self.reference_selection is not None:
+                raise _PendingStoreSettingError("knowledge.reference_selection needs image_vectors")
+            return self
+        embedding = self.embedding
+        if (
+            embedding.family not in IMAGE_VECTOR_FAMILIES
+            or embedding.provider != "openai_embeddings"
+            or embedding.prompt_owner != "server"
+        ):
+            raise _PendingStoreSettingError(
+                "knowledge.image_vectors needs embed-serve with bound image preprocessing"
+            )
+        if embedding.family == MISTRAL_EMBEDDING_FAMILY:
+            if vectors.image_max_soft_tokens is not None or embedding.mistral_image is None:
+                raise ValueError(
+                    "Mistral image vectors require its image preset and null soft tokens"
+                )
+        elif vectors.image_max_soft_tokens is None:
+            raise ValueError("image vectors require a visual soft-token limit")
+        if self.image_channel is not None and (
+            self.image_channel.image_max_soft_tokens != vectors.image_max_soft_tokens
+        ):
+            raise ValueError("image vector and image channel preprocessing must agree")
+        if (
+            vectors.max_image_bytes > self.import_limits.max_asset_bytes
+            or vectors.max_image_pixels > self.import_limits.max_image_pixels
+        ):
+            raise ValueError("image vector input bounds exceed the knowledge import bounds")
         return self
 
     @model_validator(mode="after")

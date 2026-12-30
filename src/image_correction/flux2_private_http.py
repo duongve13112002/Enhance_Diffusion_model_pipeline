@@ -457,6 +457,8 @@ IMPLEMENTATION_FILES = (
     "reference_bundles.py",
     "reference_pipeline.py",
     "reference_prompt_compiler.py",
+    "image_vector_cache.py",
+    "reference_representatives.py",
     "reference_retrieval.py",
     "reply_failure_evidence.py",
     "fold_order_check.py",

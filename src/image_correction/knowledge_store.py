@@ -9,7 +9,7 @@ import re
 import stat
 import threading
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -39,6 +39,7 @@ from image_correction.knowledge_contracts import (
     KnowledgeContractError,
     KnowledgeLifecycleState,
     KnowledgeRecord,
+    KnowledgeRecordKind,
     ReviewState,
     _normalized_hierarchy_arc,
     canonical_json_bytes,
@@ -231,6 +232,40 @@ class KnowledgeSnapshot:
         if require_complete and len(rows) > validated_limit:
             raise KnowledgeStoreLimitError("knowledge snapshot exceeds the complete scan bound")
         return tuple(_verified_record(row) for row in rows)
+
+    def iter_current(
+        self, limit: int, *, kind: KnowledgeRecordKind | None = None
+    ) -> Generator[KnowledgeRecord, None, None]:
+        """Stream a complete bounded head scan, optionally through the record-kind index."""
+        validated_limit = _validate_read_limit(limit, self._max_read_records)
+        query = """
+            SELECT records.record_json, records.record_etag
+            FROM knowledge_heads AS heads
+            JOIN knowledge_records AS records ON records.version_id = heads.version_id
+        """
+        self._validate_connection()
+        cursor = self._connection.execute(
+            query
+            + (
+                " ORDER BY heads.record_id LIMIT ?"
+                if kind is None
+                else " WHERE records.record_kind = ? ORDER BY records.record_id LIMIT ?"
+            ),
+            (validated_limit + 1,) if kind is None else (kind.value, validated_limit + 1),
+        )
+        try:
+            for position, row in enumerate(cursor, start=1):
+                if position > validated_limit:
+                    raise KnowledgeStoreLimitError(
+                        "knowledge snapshot exceeds the complete scan bound"
+                    )
+                record = _verified_record(row)
+                if kind is not None and record.kind != kind:
+                    raise KnowledgeStoreError("knowledge stored record kind is inconsistent")
+                yield record
+        finally:
+            cursor.close()
+            self._validate_connection()
 
 
 def _row_digest(row: Sequence[object]) -> str:
@@ -1544,6 +1579,8 @@ class KnowledgeStore:
                         revision_number INTEGER NOT NULL,
                         FOREIGN KEY (version_id) REFERENCES knowledge_records(version_id)
                     );
+                    CREATE INDEX IF NOT EXISTS knowledge_records_by_kind
+                    ON knowledge_records(record_kind, record_id);
                     CREATE TABLE IF NOT EXISTS knowledge_blob_rasters (
                         sha256 TEXT PRIMARY KEY,
                         media_type TEXT NOT NULL,

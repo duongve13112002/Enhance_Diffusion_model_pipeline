@@ -86,7 +86,12 @@ def test_runtime_store_keys_require_null(
         load_runtime_settings(profile, ROOT, encoded=yaml.safe_dump(raw).encode())
     for value in INVALID_VALUES:
         block[key] = value
-        with pytest.raises(ConfigurationError, match=rf"{key} is not implemented yet"):
+        message = (
+            "configuration did not pass validation"
+            if model is KnowledgeSettings
+            else rf"{key} is not implemented yet"
+        )
+        with pytest.raises(ConfigurationError, match=message):
             load_runtime_settings(profile, ROOT, encoded=yaml.safe_dump(raw).encode())
 
     block[key] = None

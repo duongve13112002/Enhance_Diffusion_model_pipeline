@@ -479,6 +479,8 @@ IMPLEMENTATION_FILES = (
     "reference_downscale.py",
     "reference_pipeline.py",
     "reference_prompt_compiler.py",
+    "image_vector_cache.py",
+    "reference_representatives.py",
     "reference_retrieval.py",
     "references.py",
     "reply_failure_evidence.py",

@@ -6,9 +6,29 @@ Runtime profiles declare `knowledge.image_vectors`, `knowledge.reference_selecti
 and `generation_pipeline.part_instruction`. A configured
 `generation_pipeline.retrieval.concept_selection` or
 `correction.references.catalogue.selection` declares `batch: null`. A null
-parent needs no children. A missing key or any non-null value fails validation.
-These declarations preserve existing settings digests and behavior. See the
+parent needs no children. Missing declarations fail validation. The two knowledge
+blocks may opt into picture vectors and representatives. The other keys require null.
+Disabled declarations preserve existing settings digests. See the
 [T22b configuration note](../docs/note/T22b-store-settings.md).
+
+For an opt-in example, merge these keys into the knowledge-service profile used
+with an image-capable Qwen3-VL embedding service. Match the embedding service's
+served token budget. Use the corresponding Mistral image preset and null soft tokens
+with Mistral. These example values have no live quality qualification.
+
+```yaml
+knowledge:
+  image_vectors:
+    max_new_images_per_build: 1000
+    image_max_soft_tokens: 1280
+    max_image_bytes: 16777216
+    max_image_pixels: 16777216
+    allowed_media_types: [image/png, image/jpeg, image/webp]
+    cache_directory: .cache/knowledge-image-vectors
+  reference_selection:
+    representatives_per_concept: 8
+    near_duplicate_cosine: 0.95
+```
 
 Complete count profiles must specify `count_verification.generation`. Use `null` to leave generation counts unscoped; a generation COUNT row then never attests by the qualified route, also under `count_verification.use: attest`. The following example measures the named reader with required planner language fields and generation enforcement `qualified_route`. Substitute the registered set digest. For `use: attest` supply both the new report path under `runs/` and the digest returned by the [generation runner](../docs/note/GENCOUNT-1226.md).
 

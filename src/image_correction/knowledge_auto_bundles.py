@@ -70,7 +70,12 @@ from image_correction.knowledge_contracts import (
     canonical_json_bytes,
     knowledge_payload_sha256,
 )
-from image_correction.knowledge_index import _FACETS_BY_GATE, KnowledgeCandidateEvidence
+from image_correction.knowledge_index import (
+    _FACETS_BY_GATE,
+    KnowledgeCandidateEvidence,
+    KnowledgeIndexError,
+    concept_assertion_fields,
+)
 from image_correction.knowledge_text_projection import (
     LexicalColumn,
     LexicalForm,
@@ -1499,6 +1504,15 @@ def _evaluate_candidate(
         else frozenset({RightsAction.INDEX_TEXT})
     )
     payload = record.candidate.model_dump(mode="python")
+    if keyword.concept_id is not None:
+        try:
+            payload.update(concept_assertion_fields(record, keyword.concept_id))
+        except KnowledgeIndexError as error:
+            raise AutoBundleError(
+                409,
+                "concept_binding_stale",
+                "The picture has no trusted assertion for the concept.",
+            ) from error
     payload.update(
         requirement_id=keyword.requirement_id,
         applicability_gates=gates,

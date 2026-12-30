@@ -24,6 +24,7 @@ from image_correction.embedding_families import (
     MistralImageSettings,
     validate_reserved_embedding_model,
 )
+from image_correction.image_vector_cache import ImageVectorSettings, resolve_cache_directory
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.knowledge_import import KnowledgeImportLimits
 from image_correction.knowledge_store import KnowledgeStoreLimits
@@ -41,6 +42,7 @@ from image_correction.openai_embeddings import (
 )
 from image_correction.outbound_tls import OutboundTlsError, resolve_ca_bundle
 from image_correction.reference_bundles import ReferenceBundleSettings
+from image_correction.reference_representatives import ReferenceSelectionSettings
 from image_correction.reference_retrieval import HybridRetrievalSettings
 from image_correction.safe_artifact_io import (
     ProjectArtifactSizeError,
@@ -143,6 +145,8 @@ class KnowledgeRuntimeSettings:
     concept_pool: KnowledgeConceptPoolSettings | None = None
     # Decision 558: None keeps the text channel alone.
     image_channel: ImageChannelRuntime | None = None
+    image_vectors: ImageVectorSettings | None = None
+    reference_selection: ReferenceSelectionSettings | None = None
 
 
 def build_managed_embedding_settings(
@@ -384,6 +388,15 @@ def assemble_knowledge_runtime_settings(
             max_image_pixels=channel.max_image_pixels,
             allowed_media_types=frozenset(channel.allowed_media_types),
         )
+    if knowledge.image_vectors is not None:
+        try:
+            resolve_cache_directory(
+                resolved.project_paths.root, knowledge.image_vectors.cache_directory
+            )
+        except (ValueError, OSError) as error:
+            raise KnowledgeRuntimeConfigurationError(
+                "knowledge.image_vectors.cache_directory is not a safe project directory"
+            ) from error
     return KnowledgeRuntimeSettings(
         database_path=components["knowledge_database"],
         blob_root=components["knowledge_blob_root"],
@@ -400,6 +413,8 @@ def assemble_knowledge_runtime_settings(
         concept_catalogue_directory=components.get("knowledge_concept_catalogue"),
         concept_pool=knowledge.concept_pool,
         image_channel=image_channel,
+        image_vectors=knowledge.image_vectors,
+        reference_selection=knowledge.reference_selection,
     )
 
 

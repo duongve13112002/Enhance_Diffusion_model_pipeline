@@ -48,6 +48,7 @@ from image_correction.knowledge_text_projection import (
     semantic_text_v3,
 )
 from image_correction.model_text_contract import StoreTransferSetupError
+from image_correction.reference_representatives import ImageProjection, RepresentativePicture
 from image_correction.reference_retrieval import (
     HybridReferenceRetriever,
     HybridRetrievalError,
@@ -173,6 +174,7 @@ class ActivatedKnowledgeIndex:
     # Assets left out because their rights class does not permit ``text_index``.
     skipped_rights_class: int = 0
     transfer_reader_policy: StoreReaderPolicy | None = None
+    image_projection: ImageProjection | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,6 +202,7 @@ class PreparedKnowledgeIndex:
     # Assets left out because their rights class does not permit ``text_index``.
     skipped_rights_class: int
     transfer_reader_policy: StoreReaderPolicy | None = None
+    pictures: tuple[RepresentativePicture, ...] = ()
 
 
 _ROLE_STRENGTH: Mapping[ReferenceRole, BindingStrength] = MappingProxyType(
@@ -252,6 +255,11 @@ class KnowledgeRequirementEvaluator:
         context = self._resolver(requirement)
         gates, matched, conflicting, unknown = _evaluate_gates(evidence, record, context)
         payload = record.candidate.model_dump(mode="python")
+        if (
+            context.target_entity_id != evidence.asset_id
+            and context.target_entity_id in evidence.subject_ids
+        ):
+            payload.update(concept_assertion_fields(record, context.target_entity_id))
         payload.update(
             requirement_id=requirement.id,
             target_entity_id=context.target_entity_id,
@@ -318,6 +326,7 @@ def prepare_knowledge_index_build(
     *,
     max_records: int,
     evaluated_at: datetime,
+    include_pictures: bool = False,
 ) -> PreparedKnowledgeIndex:
     """Materialize and validate one store snapshot before asynchronous embedding."""
 
@@ -325,14 +334,20 @@ def prepare_knowledge_index_build(
         raise KnowledgeIndexError("knowledge index max_records must be a positive integer")
     if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
         raise KnowledgeIndexError("knowledge index evaluation time must include a timezone")
+    pictures: list[RepresentativePicture] | None = [] if include_pictures else None
     with store.read_snapshot() as snapshot:
-        current = snapshot.list_current(max_records)
+        current = (
+            tuple(snapshot.iter_current(max_records))
+            if include_pictures
+            else snapshot.list_current(max_records)
+        )
         projected, skipped_rights_class = _project_snapshot_counted(
             snapshot,
             current,
             evaluated_at=evaluated_at,
             projection=settings.text_projection,
             rights_class_uses=settings.rights_class_uses,
+            pictures=pictures,
         )
     if not projected:
         raise KnowledgeIndexError("knowledge snapshot has no indexable authoritative assets")
@@ -352,6 +367,7 @@ def prepare_knowledge_index_build(
         text_projection=settings.text_projection,
         rights_class_uses_sha256=rights_class_uses_sha256(settings.rights_class_uses),
         skipped_rights_class=skipped_rights_class,
+        pictures=tuple(pictures or ()),
     )
 
 
@@ -363,6 +379,7 @@ def finalize_knowledge_index_build(
     requirement_context_resolver: RequirementContextResolver | None,
     image_vectors: Mapping[str, tuple[float, ...]] | None = None,
     image_channel_sha256: str | None = None,
+    image_projection: ImageProjection | None = None,
 ) -> ActivatedKnowledgeIndex:
     """Validate ordered vectors and stage the complete immutable retrieval snapshot.
 
@@ -409,7 +426,10 @@ def finalize_knowledge_index_build(
             raise KnowledgeIndexError("projected retrieval record is invalid") from None
     try:
         retrieval_snapshot = build_retrieval_snapshot(
-            settings, tuple(records), image_channel_sha256=image_channel_sha256
+            settings,
+            tuple(records),
+            image_channel_sha256=image_channel_sha256,
+            image_projection_sha256=None if image_projection is None else image_projection.sha256(),
         )
     except HybridRetrievalError as error:
         raise KnowledgeIndexError("knowledge retrieval snapshot staging failed") from error
@@ -428,6 +448,7 @@ def finalize_knowledge_index_build(
         evidence=evidence,
         skipped_rights_class=prepared.skipped_rights_class,
         transfer_reader_policy=prepared.transfer_reader_policy,
+        image_projection=image_projection,
     )
 
 
@@ -508,6 +529,7 @@ def _project_snapshot_counted(
     evaluated_at: datetime,
     projection: TextProjection,
     rights_class_uses: RightsClassUses,
+    pictures: list[RepresentativePicture] | None = None,
 ) -> tuple[tuple[_ProjectedDocument, ...], int]:
     """Project every indexable asset; also count assets whose class denies ``text_index``."""
 
@@ -538,6 +560,35 @@ def _project_snapshot_counted(
         rights_record = _required_record(by_id, asset.rights_policy_id, RightsPolicyPayload, record)
         rights_payload = cast(RightsPolicyPayload, rights_record.payload)
         rights = rights_payload.rights_policy
+        if (
+            pictures is not None
+            and _may_index(rights, evaluated_at, RightsAction.INDEX_IMAGE)
+            and class_permits(rights, RightsClassUse.IMAGE_INDEX, rights_class_uses)
+        ):
+            depicted: set[str] = set()
+            for assertion_id in asset.assertion_ids:
+                linked = _required_record(by_id, assertion_id, AssertionPayload, record)
+                assertion = cast(AssertionPayload, linked.payload).assertion
+                if assertion.predicate != EdgeType.DEPICTS.value:
+                    continue
+                _join_assertion(
+                    snapshot,
+                    by_id,
+                    record,
+                    linked,
+                    evaluated_at=evaluated_at,
+                    rights_class_uses=rights_class_uses,
+                )
+                subject = by_id[assertion.subject_id]
+                if isinstance(subject.payload, ConceptPayload):
+                    depicted.add(assertion.subject_id)
+            pictures.append(
+                RepresentativePicture(
+                    record_id=record.record_id,
+                    picture_sha256=asset.sha256,
+                    concept_ids=tuple(sorted(depicted)),
+                )
+            )
         if not _may_index_text(rights, evaluated_at):
             continue
         if not class_permits(rights, RightsClassUse.TEXT_INDEX, rights_class_uses):
@@ -1000,13 +1051,37 @@ def text_index_permitted(
 
 
 def _may_index_text(policy: RightsPolicy, evaluated_at: datetime) -> bool:
-    if policy.decision_for(RightsAction.INDEX_TEXT) is not RightsDecision.GRANTED:
+    return _may_index(policy, evaluated_at, RightsAction.INDEX_TEXT)
+
+
+def _may_index(policy: RightsPolicy, evaluated_at: datetime, action: RightsAction) -> bool:
+    if policy.decision_for(action) is not RightsDecision.GRANTED:
         return False
     if policy.expires_at is None:
         return True
     if policy.expires_at.tzinfo is None or policy.expires_at.utcoffset() is None:
         raise KnowledgeIndexError("rights policy expiry must include a timezone")
     return evaluated_at < policy.expires_at
+
+
+def concept_assertion_fields(record: RetrievalRecord, concept_id: str) -> dict[str, str]:
+    """Bind the selected concept to one assertion and its exact source selector."""
+    try:
+        raw = loads_bounded(record.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)
+        matched = [
+            assertion
+            for entry in raw["evidence"]
+            if (assertion := ReferenceAssertion.model_validate(entry["assertion"])).subject_id
+            == concept_id
+        ]
+    except (KeyError, TypeError, ValueError) as error:
+        raise KnowledgeIndexError("snapshot concept assertions are invalid") from error
+    if not matched:
+        raise KnowledgeIndexError("snapshot picture has no assertion for the picked concept")
+    chosen = min(
+        matched, key=lambda item: (item.predicate != EdgeType.DEPICTS.value, item.assertion_id)
+    )
+    return {"source_assertion_id": chosen.assertion_id, "selector": chosen.selector}
 
 
 def _binding_id(record_id: str, version_id: str) -> str:

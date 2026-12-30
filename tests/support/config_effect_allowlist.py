@@ -1288,12 +1288,6 @@ _ROOT_MARKER_REASON = MARKER_REASON + "; the cited loader model_validates the ro
 
 EXEMPTIONS: tuple[Exemption, ...] = (
     *_gates(
-        "config.KnowledgeSettings",
-        "image_vectors reference_selection",
-        "config.py|KnowledgeSettings.validate_store_extensions",
-        _TESTS + "test_store_settings.py::test_runtime_store_keys_require_null",
-    ),
-    *_gates(
         "config.GenerationConceptSelectionSettings",
         "batch",
         "config.py|GenerationConceptSelectionSettings.validate_batch",

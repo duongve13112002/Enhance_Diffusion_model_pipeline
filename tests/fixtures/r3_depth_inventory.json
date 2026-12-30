@@ -2193,8 +2193,18 @@
     "reason": "Frozen evidence uses the existing stored-JSON depth guard before typed payload validation; receipt bytes stay outside this payload."
   },
   {
+    "file": "knowledge_index.py",
+    "function": "concept_assertion_fields",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(record.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The stored evidence depth guard precedes typed assertion and concept binding."
+  },
+  {
     "file": "knowledge_production.py",
-    "function": "_require_current_selection",
+    "function": "_check_current_selection",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(canonical_json_bytes(assertion.payload.assertion.model_dump(mode='python')), max_depth=MAX_STORED_JSON_DEPTH)",
