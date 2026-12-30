@@ -40,6 +40,8 @@ paths:
   temp_root: ./.tmp
   output_root: ./runs
 knowledge:
+  image_vectors: null
+  reference_selection: null
   enabled: true
   store:
     sqlite_driver: pysqlite3

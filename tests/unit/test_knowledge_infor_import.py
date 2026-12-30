@@ -64,6 +64,7 @@ from image_correction.rights_classes import MAX_RIGHTS_CLASSES
 from tests.knowledge_curator_support import (
     example_profile,
     import_limits,
+    import_profile_payload,
     jpeg_bytes,
     link_directory,
     make_store,
@@ -907,7 +908,7 @@ def test_canonical_projection_still_indexes_the_import_provenance(
 
 
 def _profile_payload(project_root: Path) -> dict[str, Any]:
-    return example_profile(project_root).model_dump(mode="python")
+    return import_profile_payload(example_profile(project_root))
 
 
 def test_committed_example_declares_the_user_class_without_cloud_or_commerce(
@@ -1003,7 +1004,9 @@ def _with_variants(profile: CuratorImportProfile, name: str | None = "variants.t
     rule = profile.infor_import
     assert rule is not None
     # Validated (``model_copy`` would skip the filename and distinctness checks).
-    checked = type(rule).model_validate({**rule.model_dump(), "variants_filename": name})
+    checked = type(rule).model_validate(
+        rule.model_dump() | {"declared_names": rule.declared_names, "variants_filename": name}
+    )
     return profile.model_copy(update={"infor_import": checked})
 
 

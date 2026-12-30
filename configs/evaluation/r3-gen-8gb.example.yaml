@@ -1711,6 +1711,8 @@ placement_semantic_guard:
 # (scripts/wp9_gemini_diagnostic.py profile). Never a production fallback.
 vlm_diagnostic: null  # only configs/dev.yaml carries the diagnostic block
 knowledge:
+  image_vectors: null
+  reference_selection: null
   enabled: true
   store:
     sqlite_driver: pysqlite3
@@ -1977,6 +1979,7 @@ knowledge:
 # limits, allowed_media_types). The knowledge service needs the generation_retrieval
 # principal key above.
 generation_pipeline:
+  part_instruction: null
   dispatch_original_on_planner_schema_rejection: true
   dispatch_original_on_local_planner_schema_rejection: false
   dispatch_original_on_planner_unavailable: false
@@ -2331,6 +2334,7 @@ generation_pipeline:
     # scope. The selector itself runs on the profile's Qwen 2B planner connection.
     catalogue_required: true
     concept_selection: &laptop_concept_selection
+      batch: null
       label: experimental_local_route_a
       provider_id: local
       model_id: qwen35-2b

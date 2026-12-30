@@ -83,6 +83,7 @@ from tests.support.profile_identity_history import (
     pre_c13le_concept_repair_overlay_bytes,
     pre_coldstart_overlay_bytes,
     pre_poolfix_selection_bytes,
+    pre_t22b_store_keys_profile_bytes,
     restore_pre_672_candidate_check,
     restore_pre_676_attesters,
     restore_pre_755,
@@ -489,6 +490,8 @@ PINNED_OVERLAY_SHA256 = {
 @pytest.mark.parametrize("name", PINNED_OVERLAYS)
 def test_a_pinned_overlay_file_is_byte_identical_to_the_one_the_run_used(name: str) -> None:
     data = (ROOT / f"configs/overlays/{name}.example.yaml").read_bytes()
+    if name in {"route-a-generation", "route-a-generation-context", "route-a-measurement"}:
+        data = pre_t22b_store_keys_profile_bytes(data, batch=True)
     assert b"\r" not in data
     if name == "merged-concepts":
         # Approved retirement of the pre-intent client; the archived run pin stays unchanged.

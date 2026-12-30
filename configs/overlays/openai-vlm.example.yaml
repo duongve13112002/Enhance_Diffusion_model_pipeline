@@ -30,6 +30,7 @@ vlm_role_backends:
   concept_select: luna
   edit_planner: luna
 generation_pipeline:
+  part_instruction: null
   enabled: true
   generators:
     flux2-klein:
@@ -43,6 +44,7 @@ generation_pipeline:
   retrieval:
     catalogue_required: true
     concept_selection:
+      batch: null
       provider_id: openai
       label: experimental_openai_route_a
       arm_role: concept_select

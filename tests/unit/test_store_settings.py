@@ -1,0 +1,141 @@
+"""T22b S0 requires explicit, inert declarations in the current profiles."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from pydantic import BaseModel
+
+from image_correction.config import (
+    ConfigurationError,
+    GenerationConceptSelectionSettings,
+    GenerationPipelineSettings,
+    KnowledgeSettings,
+    RuntimeSettings,
+    load_profile_yaml,
+    load_runtime_settings,
+    runtime_settings_identity_payload,
+    runtime_settings_profile_payload,
+)
+from image_correction.knowledge_contracts import canonical_json_bytes
+from image_correction.knowledge_curator_import import (
+    CuratorImportError,
+    InforImportRule,
+    load_import_profile,
+)
+from image_correction.reviewed_authorizations import runtime_config_sha256
+from tests.support.tracked_configs import tracked_configs
+
+ROOT = Path(__file__).resolve().parents[2]
+DEV = "configs/dev.yaml"
+LAPTOP = "configs/evaluation/r3-gen-8gb.example.yaml"
+CURATOR = "configs/knowledge-curator-import.example.yaml"
+RUNTIME_CASES = [
+    (DEV, "knowledge", "image_vectors", KnowledgeSettings),
+    (DEV, "knowledge", "reference_selection", KnowledgeSettings),
+    (DEV, "generation_pipeline", "part_instruction", GenerationPipelineSettings),
+    (
+        LAPTOP,
+        "generation_pipeline.retrieval.concept_selection",
+        "batch",
+        GenerationConceptSelectionSettings,
+    ),
+    (
+        LAPTOP,
+        "correction.references.catalogue.selection",
+        "batch",
+        GenerationConceptSelectionSettings,
+    ),
+]
+# Qualification settings digests measured from HEAD 02c6dc45 before the keys existed.
+HEAD_DIGESTS = {
+    DEV: "6afe341d7ef55a0d90ef06dbc6a7c21f3897a860a5c6fb2289b47721355f7b1e",
+    LAPTOP: "00c4cb50ad3ee04c23060f144f4ce5a12bcc96a13ce9ba266bbdf531b67103f0",
+    CURATOR: "af1db652470d3d25d689fbf78a2a496e1251e7a79bec4033b121c139c76a9f91",
+}
+INVALID_VALUES = [{}, {"enabled": True}, [], False, 0, "", "null"]
+
+
+def _parent(raw: Any, path: str) -> Any:
+    for key in path.split("."):
+        if not isinstance(raw, dict):
+            return None
+        raw = raw.get(key)
+    return raw
+
+
+@pytest.mark.parametrize("profile,parent,key,model", RUNTIME_CASES)
+def test_runtime_store_keys_require_null(
+    profile: str, parent: str, key: str, model: type[BaseModel]
+) -> None:
+    # Names are explicit here as well as in the cases so the effect ratchet can link each gate.
+    assert key in {"image_vectors", "reference_selection", "part_instruction", "batch"}
+    assert model in {
+        KnowledgeSettings,
+        GenerationConceptSelectionSettings,
+        GenerationPipelineSettings,
+    }
+    raw = load_profile_yaml((ROOT / profile).read_text(encoding="utf-8"))
+    block = _parent(raw, parent)
+    assert block.pop(key) is None
+    with pytest.raises(ConfigurationError, match=rf"missing required setting: {key}"):
+        load_runtime_settings(profile, ROOT, encoded=yaml.safe_dump(raw).encode())
+    for value in INVALID_VALUES:
+        block[key] = value
+        with pytest.raises(ConfigurationError, match=rf"{key} is not implemented yet"):
+            load_runtime_settings(profile, ROOT, encoded=yaml.safe_dump(raw).encode())
+
+    block[key] = None
+    resolved = load_runtime_settings(profile, ROOT, encoded=yaml.safe_dump(raw).encode())
+    settings = resolved.settings
+    parsed: object = settings
+    for name in parent.split("."):
+        parsed = getattr(parsed, name)
+    assert isinstance(parsed, model)
+    assert getattr(parsed, key) is None
+    assert key not in _parent(runtime_settings_identity_payload(settings), parent)
+    assert runtime_config_sha256(resolved) == HEAD_DIGESTS[profile]
+    assert RuntimeSettings.model_validate(settings.model_dump(mode="python")) == settings
+    for mode in ("python", "json"):
+        profile_payload = runtime_settings_profile_payload(settings, mode=mode)
+        dumped_parent = _parent(profile_payload, parent)
+        assert dumped_parent[key] is None
+        assert RuntimeSettings.model_validate(profile_payload) == settings
+
+
+def test_curator_declared_names_requires_null() -> None:
+    raw = load_profile_yaml((ROOT / CURATOR).read_text(encoding="utf-8"))
+    block = raw["knowledge_curator_import"]["infor_import"]
+    assert block.pop("declared_names") is None
+    with pytest.raises(CuratorImportError, match=r"infor_import\.declared_names: Field required"):
+        load_import_profile(CURATOR, ROOT, encoded=yaml.safe_dump(raw).encode())
+    for value in INVALID_VALUES:
+        block["declared_names"] = value
+        with pytest.raises(CuratorImportError, match=r"declared_names is not implemented yet"):
+            load_import_profile(CURATOR, ROOT, encoded=yaml.safe_dump(raw).encode())
+
+    block["declared_names"] = None
+    profile = load_import_profile(CURATOR, ROOT, encoded=yaml.safe_dump(raw).encode())
+    assert isinstance(profile.infor_import, InforImportRule)
+    assert profile.infor_import.declared_names is None
+    assert "declared_names" not in profile.infor_import.model_dump()
+    assert hashlib.sha256(canonical_json_bytes(profile)).hexdigest() == HEAD_DIGESTS[CURATOR]
+
+
+def test_tracked_profile_mappings_declare_every_store_key() -> None:
+    keys = {(parent, key) for _, parent, key, _ in RUNTIME_CASES}
+    keys.add(("knowledge_curator_import.infor_import", "declared_names"))
+    seen = set()
+    for path in tracked_configs(ROOT, "*.yaml"):
+        raw = load_profile_yaml(path.read_text(encoding="utf-8"))
+        for parent, key in keys:
+            block = _parent(raw, parent)
+            if isinstance(block, dict):
+                assert key in block, f"{path}: missing {parent}.{key}"
+                assert block[key] is None, f"{path}: {parent}.{key} must be null"
+                seen.add((parent, key))
+    assert seen == keys

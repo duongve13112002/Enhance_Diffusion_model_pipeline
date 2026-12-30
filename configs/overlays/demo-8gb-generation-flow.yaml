@@ -17,6 +17,7 @@ vlm_role_backends:
   merged_vlm: local_vlm
   prompt_enhancement: local_vlm
 generation_pipeline:
+  part_instruction: null
   enabled: true
   # Runbook section 4 flip E (tasks/R3_GPU_BATCH_RUNBOOK.md:96-103, tested by
   # tests/unit/test_r3_gpu_runbook_profiles.py) and configs/overlays/vast-generation.yaml:15-23.
@@ -65,6 +66,8 @@ editor:
 merged_vlm:
   mode: "on"
 knowledge:
+  image_vectors: null
+  reference_selection: null
   # Existing 8 GB catalogue service values from concept-pool-route-a.example.yaml.
   concept_pool:
     k: 1

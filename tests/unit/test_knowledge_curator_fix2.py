@@ -24,7 +24,7 @@ from image_correction.knowledge_store import (
     KnowledgeStoreError,
     _CuratorAuthorization,
 )
-from tests.knowledge_curator_support import png_bytes
+from tests.knowledge_curator_support import import_profile_payload, png_bytes
 from tests.unit.test_knowledge_curator_manifest import (
     CURATOR,
     RIGHTS,
@@ -46,7 +46,8 @@ def _configured_cli(
     configs.mkdir()
     curator = configs / "curator.yaml"
     curator.write_text(
-        yaml.safe_dump({PROFILE_SECTION: profile.model_dump(mode="json")}), encoding="utf-8"
+        yaml.safe_dump({PROFILE_SECTION: import_profile_payload(profile, mode="json")}),
+        encoding="utf-8",
     )
     (configs / "runtime.yaml").write_text("owned runtime profile", encoding="utf-8")
     monkeypatch.setattr(cli, "_runtime", lambda *_args, **_kw: (runtime, store))

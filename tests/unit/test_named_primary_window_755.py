@@ -55,7 +55,10 @@ from image_correction.claude_settings import (
     escalation_label_admitted,
 )
 from scripts import close_claude_window as close_window_cli
-from tests.support.profile_identity_history import restore_pre_755
+from tests.support.profile_identity_history import (
+    pre_t22b_store_keys_profile_bytes,
+    restore_pre_755,
+)
 from tests.unit.claude_fixtures import USD_CALL, paths
 from tests.unit.test_claude_window_escalation import DIGEST, NAMED_755_ZERO, expanded_raw
 
@@ -856,7 +859,7 @@ def test_old_c11_files_byte_identical() -> None:
     """
 
     data = (ROOT / "configs/overlays/c11-haiku-laptop-gen.example.yaml").read_bytes()
-    assert hashlib.sha256(data).hexdigest() == (
+    assert hashlib.sha256(pre_t22b_store_keys_profile_bytes(data)).hexdigest() == (
         "e58cedc0ab58f349465da1df0ac37db5774ad7814c2659f9dd9cc98306741627"
     )
 

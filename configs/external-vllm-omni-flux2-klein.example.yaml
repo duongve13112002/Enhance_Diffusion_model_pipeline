@@ -495,6 +495,8 @@ vlm_role_backends:
   count: local_vlm
   sam_concept: local_vlm
 knowledge:
+  image_vectors: null
+  reference_selection: null
   enabled: true
   store:
     sqlite_driver: pysqlite3

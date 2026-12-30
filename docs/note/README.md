@@ -2,6 +2,7 @@
 
 - [Knowledge text script admission](../knowledge-platform.md#script-admission-for-knowledge-text) records the Unicode rule and property provenance. Use it to trace script refusals in retrieval or curator inputs. Verification covers CPU admission and the frozen query replay.
 - [Route A for single-name catalogues](R3-route-a.md#single-name-catalogues) covers the messy-query pool and the [optional chooser for one use of a repeated word](R3-route-a.md#judging-one-use-of-a-repeated-word). CPU fixture and configuration checks only. Live measurement is pending.
+- [T22b store settings](T22b-store-settings.md) covers required null declarations, profile serialization and digest compatibility. Use it when updating older local profiles. CPU configuration checks cover the disabled settings.
 
 - [Laptop r18 observations](R3-r18-observations.md) compares X01 and X03 at matched first-observation inputs. Use it to separate delivery, dispatch, verification and model responses. Two laptop jobs, two Luna calls, Gemini setup refused, server gate unmeasured.
 

@@ -1519,6 +1519,20 @@ def pre_b1reader_base_profile_bytes(data: bytes) -> bytes:
     return _replace_overlay_bytes(data, ROLE_RESPONSE_FORMAT_MODES_LINE, b"")
 
 
+def pre_t22b_store_keys_profile_bytes(
+    data: bytes, *, knowledge: bool = False, batch: bool = False
+) -> bytes:
+    """Recover historical YAML bytes by removing only the expected T22b null lines."""
+    data = _replace_overlay_bytes(data, b"  part_instruction: null\n", b"")
+    if knowledge:
+        data = _replace_overlay_bytes(
+            data, b"  image_vectors: null\n  reference_selection: null\n", b""
+        )
+    if batch:
+        data = _replace_overlay_bytes(data, b"      batch: null\n", b"")
+    return data
+
+
 def pre_optional_budget_base_profile_bytes(data: bytes) -> bytes:
     """Reverse 5933b0f2's one added line: ``claude.max_optional_parameters_per_object`` (12).
 

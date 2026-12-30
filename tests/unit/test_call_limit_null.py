@@ -81,6 +81,7 @@ from tests.support.profile_identity_history import (
     pre_c13le_concept_repair_overlay_bytes,
     pre_coldstart_overlay_bytes,
     pre_poolfix_selection_bytes,
+    pre_t22b_store_keys_profile_bytes,
     restore_pre_672_candidate_check,
     restore_pre_676_attesters,
     restore_pre_755,
@@ -937,6 +938,7 @@ def test_the_committed_arm_overlays_and_manifests_are_byte_identical(name: str) 
         # the caller limit 90.0 -> 105.0; poolfix then added the caller's retry interval line;
         # coldstart (decision 1075) then added the catalogue wait and the deadlines that hold it.
         assert actual != PINNED_FILES[name]
+        data = pre_t22b_store_keys_profile_bytes(data, batch=True)
         historical = pre_3644d8c7_bundle_bound_overlay_bytes(
             pre_c13le_concept_repair_overlay_bytes(
                 pre_1071_caller_limit_overlay_bytes(
@@ -944,6 +946,12 @@ def test_the_committed_arm_overlays_and_manifests_are_byte_identical(name: str) 
                 )
             )
         )
+        assert hashlib.sha256(historical).hexdigest() == PINNED_FILES[name]
+    elif name in {
+        "configs/overlays/route-a-generation-context.example.yaml",
+        "configs/overlays/route-a-measurement.example.yaml",
+    }:
+        historical = pre_t22b_store_keys_profile_bytes(data, batch=True)
         assert hashlib.sha256(historical).hexdigest() == PINNED_FILES[name]
     else:
         assert actual == PINNED_FILES[name]

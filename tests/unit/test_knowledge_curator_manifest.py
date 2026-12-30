@@ -52,6 +52,7 @@ from image_correction.knowledge_runtime import (
 from image_correction.knowledge_store import KnowledgeStore, KnowledgeStoreError
 from tests.knowledge_curator_support import (
     example_profile,
+    import_profile_payload,
     link_directory,
     make_store,
     png_bytes,
@@ -503,7 +504,7 @@ def test_enabled_screen_changes_eligibility_and_cannot_skip_pin(
     capsys.readouterr()
     profile = CuratorImportProfile.model_validate(
         {
-            **profile.model_dump(mode="python"),
+            **import_profile_payload(profile),
             "vlm_prescreen_enabled": True,
             "vlm_prescreen_profile": "configs/dev.yaml",
             "vlm_prescreen_stage": "planner",
@@ -542,7 +543,7 @@ def test_screen_uses_both_configured_replicas_and_holds_on_timeout(
     source = source_at(project_tmp / "source")
     profile = CuratorImportProfile.model_validate(
         {
-            **profile.model_dump(mode="python"),
+            **import_profile_payload(profile),
             "vlm_prescreen_enabled": True,
             "vlm_prescreen_profile": "configs/dev.yaml",
             "vlm_prescreen_stage": "planner",
@@ -859,7 +860,7 @@ def test_batch_preview_race_refuses_before_any_curator_write(
     ],
 )
 def test_curator_configuration_fields_are_required(project_root: Path, field: str) -> None:
-    raw = example_profile(project_root).model_dump(mode="python")
+    raw = import_profile_payload(example_profile(project_root))
     raw.pop(field)
     with pytest.raises(ValidationError, match=field):
         CuratorImportProfile.model_validate(raw)
@@ -883,7 +884,7 @@ def test_manifest_limits_enforced(
 ) -> None:
     store, runtime, profile = scratch_store
     source = source_at(project_tmp / "source")
-    raw = profile.model_dump(mode="python")
+    raw = import_profile_payload(profile)
     with pytest.raises(ValidationError, match=field):
         CuratorImportProfile.model_validate({**raw, field: 0})
     limited = CuratorImportProfile.model_validate({**raw, field: limit})

@@ -16,6 +16,7 @@ vlm_role_backends:
   model_text_reader: local_vlm
   prompt_enhancement: local_vlm
 generation_pipeline:
+  part_instruction: null
   enabled: true
   deadlines:
     enhancement_seconds: 800
@@ -87,6 +88,8 @@ requirement_planner:
       max_calls: 1
       max_unbound_rereads: 1
 knowledge:
+  image_vectors: null
+  reference_selection: null
   index:
     transfer_reader:
       mode: judge

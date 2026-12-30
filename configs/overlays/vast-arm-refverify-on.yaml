@@ -2,6 +2,7 @@
 # of a rejected reference, the cost-and-benefit baseline. Applied after vast-generation.yaml; compared
 # with vast-arm-refverify-off.yaml (comparison group `ref-verify`). Not a runtime profile.
 generation_pipeline:
+  part_instruction: null
   retrieval:
     reference_verification:
       mode: "on"

@@ -1738,6 +1738,8 @@ vlm_diagnostic:
     audit: configured_vision
     verification: configured_vision
 knowledge:
+  image_vectors: null
+  reference_selection: null
   enabled: true
   store:
     sqlite_driver: pysqlite3
@@ -2002,6 +2004,7 @@ knowledge:
 # principal key above. Keywords are open-vocabulary (R3-VOCAB-WIDEN): max_keyword_characters
 # bounds the normalized keyword query (1..4096); the VLM supplies intent for every script.
 generation_pipeline:
+  part_instruction: null
   dispatch_original_on_planner_schema_rejection: true
   dispatch_original_on_local_planner_schema_rejection: false
   dispatch_original_on_planner_unavailable: false

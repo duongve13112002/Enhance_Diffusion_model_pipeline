@@ -131,6 +131,7 @@ vlm_role_backends:
   audit: luna_vision
   prompt_enhancement: luna_vision
 generation_pipeline:
+  part_instruction: null
   enhancement:
     mode: vlm
     max_reference_images: 2

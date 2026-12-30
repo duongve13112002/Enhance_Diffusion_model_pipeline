@@ -720,7 +720,7 @@ _PINNED_ROLE_OVERLAYS: Final[Mapping[str, tuple[str, str]]] = {
     ),
     "f5d23a6a6c9dcb0e805619f66ef089e65e458853a21f714c2d6b24e751660821": (
         "c11-haiku-laptop-gen.example.yaml",
-        "e58cedc0ab58f349465da1df0ac37db5774ad7814c2659f9dd9cc98306741627",
+        "4c1a435f7b0e558e0dd9618b4ec48222f25a2d6ac400dfcbbd8b2fa0d7c8e9da",
     ),
     "d8d71e84ac4ab1f9497e0c0b551e95e8780f71ad749334dde4b246bf2fbf76dc": (
         "c11-haiku-laptop-edit.example.yaml",
@@ -728,11 +728,11 @@ _PINNED_ROLE_OVERLAYS: Final[Mapping[str, tuple[str, str]]] = {
     ),
     "4c4bacb872e0368e51fbb39c956982c38a4b99f43f8976e7ccac47793b3df983": (
         "c11-haiku-laptop-2-gen.example.yaml",
-        "e35f9a3cfe842dbf508514ebe65e6584280fb43ebdc20a0a2e7ae917a3edfb80",
+        "797e219f4f0acc6cefc8bcadbd352604dcc6e653cb4a219b27288b1d4d7c206a",
     ),
     "02f4bead4dddcb9c697d9fb3e6bc1812d5d80dc0dbafa16842ce14af6430ec00": (
         "c11-haiku-laptop-3-gen.example.yaml",
-        "ca68a0b15c3e73a807122e943140f1f0c9e22ee48718ebd05132367473265cae",
+        "9ea4348060e11b05b375c6c7363a50bc5bbb4d7e08eeca5ca06e77fcda707f58",
     ),
 }
 
@@ -780,6 +780,15 @@ _FiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
 
 class ConfigurationError(ValueError):
     """Raised when configuration cannot be loaded without changing its meaning."""
+
+
+class _PendingStoreSettingError(ValueError):
+    """A safe diagnostic about an explicit, currently disabled store setting."""
+
+
+def _require_pending_store_keys(missing: set[str], reserved: set[str]) -> None:
+    if omitted := missing & reserved:
+        raise _PendingStoreSettingError(f"missing required setting: {', '.join(sorted(omitted))}")
 
 
 class FrozenConfigModel(BaseModel):
@@ -7506,6 +7515,8 @@ class KnowledgeImageChannelSettings(FrozenConfigModel):
 
 class KnowledgeSettings(FrozenConfigModel):
     enabled: StrictBool
+    image_vectors: object
+    reference_selection: object
     store: KnowledgeStoreSettings
     import_limits: KnowledgeImportSettings
     embedding: KnowledgeEmbeddingSettings
@@ -7536,9 +7547,18 @@ class KnowledgeSettings(FrozenConfigModel):
             return value
         optional = {"concept_retrieval", "concept_pool"}
         missing = set(cls.model_fields) - optional - set(value)
+        _require_pending_store_keys(missing, {"image_vectors", "reference_selection"})
         if missing:
-            raise ValueError("knowledge profile must declare every setting explicitly")
+            raise _undeclared_settings("knowledge profile", missing)
         return value
+
+    @model_validator(mode="after")
+    def validate_store_extensions(self) -> Self:
+        if self.image_vectors is not None:
+            raise _PendingStoreSettingError("knowledge.image_vectors is not implemented yet")
+        if self.reference_selection is not None:
+            raise _PendingStoreSettingError("knowledge.reference_selection is not implemented yet")
+        return self
 
     @model_validator(mode="after")
     def validate_cross_component_limits(self) -> KnowledgeSettings:
@@ -9848,13 +9868,21 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     # The byte cap of the redacted reply excerpt a ``reply_invalid`` row keeps (0: code and digest
     # only); a deployment choice about evidence size, never a source constant.
     reply_excerpt_bytes: StrictInt = Field(ge=0)
+    batch: object
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
-            raise ValueError("generation concept_selection must declare every setting")
+        if isinstance(value, Mapping) and (missing := set(cls.model_fields) - set(value)):
+            _require_pending_store_keys(missing, {"batch"})
+            raise _undeclared_settings("generation concept_selection", missing)
         return value
+
+    @model_validator(mode="after")
+    def validate_batch(self) -> Self:
+        if self.batch is not None:
+            raise _PendingStoreSettingError("batch is not implemented yet")
+        return self
 
     def require_stage_capacity(self, max_keywords: int) -> None:
         pool_rounds = -(-max_keywords // self.pool_concurrency)
@@ -11996,6 +12024,7 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     ``admission`` and ``roster_style`` (GEN_PIPELINE_TASK_SPLIT)."""
 
     retrieval: GenerationRetrievalSettings
+    part_instruction: object
     enhancement: GenerationEnhancementSettings
     acceptance: GenerationAcceptanceSettings
     deadlines: GenerationDeadlineSettings
@@ -12067,9 +12096,19 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             "named_claude_verification",
             "named_claude_verification_max_n",
         }
-        if set(cls.model_fields) - set(value) - optional:
+        missing = set(cls.model_fields) - set(value) - optional
+        _require_pending_store_keys(missing, {"part_instruction"})
+        if missing:
             raise ValueError("generation pipeline must declare every section explicitly")
         return value
+
+    @model_validator(mode="after")
+    def validate_part_instruction(self) -> Self:
+        if self.part_instruction is not None:
+            raise _PendingStoreSettingError(
+                "generation_pipeline.part_instruction is not implemented yet"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_model_memory_pass_candidates(self) -> Self:
@@ -18403,9 +18442,15 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
     if settings.glossary is None:
         # Decision 980: a disabled glossary keeps pre-change runtime identity digests.
         payload.pop("glossary", None)
-    if settings.knowledge is not None and settings.knowledge.api.curator_context is None:
-        # A disabled Curator context preserves the pre-AUD-005 runtime identity.
-        payload["knowledge"]["api"].pop("curator_context")
+    if settings.knowledge is not None:
+        knowledge = payload["knowledge"]
+        # Decision 1196: required disabled store settings are only omitted from identity.
+        for name in ("image_vectors", "reference_selection"):
+            if knowledge[name] is None:
+                knowledge.pop(name)
+        if settings.knowledge.api.curator_context is None:
+            # A disabled Curator context preserves the pre-AUD-005 runtime identity.
+            knowledge["api"].pop("curator_context")
     if (
         settings.knowledge is not None
         and settings.knowledge.concept_pool is not None
@@ -18487,6 +18532,8 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
             block = payload["correction"]["references"]
             if references.catalogue is None:
                 block.pop("catalogue", None)
+            elif references.catalogue.selection.batch is None:
+                block["catalogue"]["selection"].pop("batch")
             if references.negation_judgement.mode == "ledger":
                 block.pop("negation_judgement", None)
             # Decision 683: explicitly refusing preserves the original reuse behavior.
@@ -18526,6 +18573,12 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
             if preservation_payload.get("mask_dilation_scope") == "all":
                 preservation_payload.pop("mask_dilation_scope", None)
     if settings.generation_pipeline is not None:
+        generation = payload["generation_pipeline"]
+        if settings.generation_pipeline.part_instruction is None:
+            generation.pop("part_instruction")
+        concept_selection = generation["retrieval"].get("concept_selection")
+        if concept_selection is not None and concept_selection["batch"] is None:
+            concept_selection.pop("batch")
         # Legacy sends the pre-selector grammar and retains its qualification identity.
         if settings.generation_pipeline.acceptance.predicate_negatives == "legacy":
             payload["generation_pipeline"]["acceptance"].pop("predicate_negatives")
@@ -19717,7 +19770,7 @@ def load_runtime_settings(
         if isinstance(error, ValidationError):
             for issue in error.errors(include_input=False):
                 detail = issue.get("ctx", {}).get("error")
-                if isinstance(detail, _OcrThreadCountError):
+                if isinstance(detail, (_OcrThreadCountError, _PendingStoreSettingError)):
                     raise ConfigurationError(str(detail)) from error
         raise ConfigurationError("configuration did not pass validation") from error
     if settings.correction is not None:

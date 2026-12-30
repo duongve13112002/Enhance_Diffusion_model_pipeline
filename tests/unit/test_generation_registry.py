@@ -940,7 +940,9 @@ def test_partial_overlays_are_exempt_from_the_full_pipeline_flag_check() -> None
     assert set(laptop_3["generation_pipeline"]) == {
         "named_claude_verification",
         "named_claude_verification_max_n",
+        "part_instruction",
     }
+    assert laptop_3["generation_pipeline"]["part_instruction"] is None
     for other in (
         "configs/overlays/route-a-generation.example.yaml",
         "configs/overlays/vast-notes.txt",

@@ -9,7 +9,7 @@ import subprocess
 import zipfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from PIL import Image
@@ -48,6 +48,16 @@ def animated_png_bytes() -> bytes:
 def example_profile(project_root: Path, **overrides: Any) -> CuratorImportProfile:
     profile = load_import_profile(EXAMPLE_PROFILE, project_root)
     return profile.model_copy(update=overrides) if overrides else profile
+
+
+def import_profile_payload(
+    profile: CuratorImportProfile, *, mode: Literal["python", "json"] = "python"
+) -> dict[str, Any]:
+    """Rebuild an editable profile while keeping the record-identity dump unchanged."""
+    payload = profile.model_dump(mode=mode)
+    if profile.infor_import is not None:
+        payload["infor_import"]["declared_names"] = profile.infor_import.declared_names
+    return payload
 
 
 def import_limits(**overrides: int) -> KnowledgeImportLimits:

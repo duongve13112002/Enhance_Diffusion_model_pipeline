@@ -203,6 +203,7 @@ knowledge_curator_import:
   # Bounds of `import-infor`: one folder per keyword holding infor_filename (first line keyword,
   # the rest the verbatim description) and its images. null disables the command.
   infor_import:
+    declared_names: null
     infor_filename: infor.txt
     max_infor_bytes: 16384
     # At most 8192 (the concept contract bound); the 16 requirement-experiment files hold 550-931.

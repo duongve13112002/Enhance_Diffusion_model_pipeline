@@ -267,6 +267,7 @@ class InforImportRule(_ProfileModel):
     """Bounds of the ``import-infor`` path: one folder per keyword, ``infor.txt`` plus images."""
 
     infor_filename: str = Field(min_length=1, max_length=255)
+    declared_names: object = Field(exclude_if=lambda value: value is None)
     max_infor_bytes: StrictInt = Field(gt=0)
     max_description_characters: StrictInt = Field(gt=0)
     max_folders: StrictInt = Field(gt=0)
@@ -287,6 +288,12 @@ class InforImportRule(_ProfileModel):
     def validate_distinct_names(self) -> InforImportRule:
         if self.variants_filename == self.infor_filename:
             raise ValueError("variants_filename must differ from infor_filename")
+        return self
+
+    @model_validator(mode="after")
+    def validate_declared_names(self) -> InforImportRule:
+        if self.declared_names is not None:
+            raise ValueError("infor_import.declared_names is not implemented yet")
         return self
 
     @field_validator("max_description_characters")

@@ -744,6 +744,7 @@ count_verification:
 # splits a larger n into calls, queued per generators.<id>.batch (decisions 281a, 282a). Committed profiles keep the
 # pipeline and every generator off until a live qualification.
 generation_pipeline:
+  part_instruction: null
   dispatch_original_on_planner_schema_rejection: true
   dispatch_original_on_local_planner_schema_rejection: false
   dispatch_original_on_planner_unavailable: false

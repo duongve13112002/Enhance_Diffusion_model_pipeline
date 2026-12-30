@@ -55,6 +55,7 @@ claude:
     budget:
       max_calls_per_job: 8
 generation_pipeline:
+  part_instruction: null
   deadlines:
     job_seconds: 8900
   retrieval:
@@ -80,6 +81,7 @@ generation_pipeline:
       max_total_blob_bytes: 33554432
       allowed_media_types: [image/png, image/jpeg, image/webp]
     concept_selection:
+      batch: null
       label: experimental_claude_route_a
       provider_id: claude-api
       model_id: claude-haiku-5-5

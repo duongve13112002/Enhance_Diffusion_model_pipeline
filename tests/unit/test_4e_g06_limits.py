@@ -28,7 +28,7 @@ from image_correction.knowledge_concept_labels import ConceptLabelError, load_la
 from image_correction.knowledge_contracts import canonical_json_bytes
 from image_correction.knowledge_curator_import import ConceptLabelRule, CuratorImportProfile
 from image_correction.paths import ProjectPathError, resolve_project_path
-from tests.knowledge_curator_support import example_profile
+from tests.knowledge_curator_support import example_profile, import_profile_payload
 from tests.unit.auto_reference_doubles import threshold_set
 
 # Historical digests computed on d7ff4128. Removing the widths did not change these bytes.
@@ -148,7 +148,7 @@ def test_identity_key_is_required_and_invalid_values_are_refused(name: str) -> N
 
 
 def _profile_payload(project_root: Path) -> dict[str, Any]:
-    return example_profile(project_root).model_dump(mode="json")
+    return import_profile_payload(example_profile(project_root), mode="json")
 
 
 def _with(payload: dict[str, Any], **changes: Any) -> dict[str, Any]:

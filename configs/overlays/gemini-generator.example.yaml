@@ -28,6 +28,7 @@
 policy:
   allow_cloud: true
 generation_pipeline:
+  part_instruction: null
   # Unchanged from the committed profiles (the pipeline stays off, R-233). To drive this entry
   # from the job pipeline set enabled: true and default_generator: gemini; the pipeline then
   # needs the rest of its block (planner, retrieval, enhancement prompt ids, store).

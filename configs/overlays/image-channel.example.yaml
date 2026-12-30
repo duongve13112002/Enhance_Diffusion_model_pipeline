@@ -16,6 +16,8 @@
 # decide every candidate. The numbers below are unmeasured proposals; the T-VL-EMBED evaluation
 # reports the values it fitted and nothing here is a verdict.
 knowledge:
+  image_vectors: null
+  reference_selection: null
   embedding:
     family: qwen3_vl_embedding
     model: Qwen/Qwen3-VL-Embedding-2B
