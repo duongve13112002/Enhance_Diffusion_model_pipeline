@@ -26,10 +26,12 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from image_correction import concept_pool_service
 from image_correction.concept_pool_client import KnowledgeConceptPoolClient
 from image_correction.concept_pool_contracts import (
     ConceptPoolRequest,
     ConceptPoolResponse,
+    PoolSettingsWire,
     canonical_pool_response_bytes,
     failed_pool_response,
 )
@@ -401,16 +403,44 @@ async def active_catalogue_job(project_tmp: Path) -> dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize(
+    ("names_its_scoring", "ok_sha256", "records_sha256"),
+    [
+        (
+            False,
+            "2f85e458c2153b1e645615a049d684a48d00af660135222e66f2a8060511c0ea",
+            "a0fa6f6ab7c36bac3cd70d5a7bc479444b50f0e803a6bcd70301e68f333e9642",
+        ),
+        (
+            True,
+            "70d12b1c60322b89f8789b0273b9fce9aef0709238d735abea61b44bba8a1cb4",
+            "c05cb7653bba68a9ed54fc514997ae311f357ceab790808a613876f20b651324",
+        ),
+    ],
+)
 async def test_an_active_catalogue_leaves_bytes_calls_and_job_record_as_they_were(
     project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    names_its_scoring: bool,
+    ok_sha256: str,
+    records_sha256: str,
 ) -> None:
+    if not names_its_scoring:
+        # Labelled double of the producer before ``settings.restored_prompt_scoring`` existed.
+        def earlier_settings(**values: Any) -> PoolSettingsWire:
+            assert values.pop("restored_prompt_scoring") is not None
+            return PoolSettingsWire(**values)
+
+        monkeypatch.setattr(concept_pool_service, "PoolSettingsWire", earlier_settings)
     job = await active_catalogue_job(project_tmp)
 
-    # Every value is what the same job gave on the sources of 37ea3c36, before the catalogue wait.
+    # Every value is what the same job gave on the sources of 37ea3c36, before the catalogue wait;
+    # only the scored answer and the record that binds it have a second digest, because the answer
+    # now names its scoring rule.
     ok, failed = job["answers"]
-    assert ok == "2f85e458c2153b1e645615a049d684a48d00af660135222e66f2a8060511c0ea"
+    assert ok == ok_sha256
     assert failed == "f7d6220c0ffd2525e8357361b63b765fbc6fdd7a04043670b3a5f2354a69e966"
-    assert job["records"] == "a0fa6f6ab7c36bac3cd70d5a7bc479444b50f0e803a6bcd70301e68f333e9642"
+    assert job["records"] == records_sha256
     assert job["outcomes"] == [PICKED, POOL_FAILED]
     assert (job["pool_requests"], job["selector_calls"]) == (2, 1)
     assert job["embedder_batches"] == (4, 2)
