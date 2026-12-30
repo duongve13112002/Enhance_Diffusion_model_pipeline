@@ -316,6 +316,11 @@ class ReferenceAsset(ReferenceModel):
     # stamped by an import whose profile asks for it. Left out of the serialized form when absent,
     # so every asset stored before this field existed keeps its payload digest.
     concept_kind: ConceptKind | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Curator-confirmed item-only composition of this exact asset. A singleton
+    # description or assertion does not supply this fact.
+    item_alone_concept_id: RegistryId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("variant_tag")
     @classmethod

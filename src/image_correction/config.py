@@ -9769,7 +9769,11 @@ class GenerationReferenceVerificationSettings(FrozenConfigModel):
     max_calls_per_job: CallLimit
     # Artifact-bound ids of the code-owned templates (a test pins them to the registry in
     # ``generation_reference_verification``, which this module never imports).
-    template_id: Literal["generation_reference_verify_v01", "generation_reference_verify_v02"]
+    template_id: Literal[
+        "generation_reference_verify_v01",
+        "generation_reference_verify_v02",
+        "generation_reference_verify_v03",
+    ]
     timeout_seconds: StrictInt = Field(ge=1)
     # Bounded by ``total_reference_limit``'s own ceiling.
     max_references_per_call: StrictInt = Field(ge=1)
@@ -12066,6 +12070,22 @@ class GenerationVariantSelectionSettings(FrozenConfigModel):
         return value
 
 
+class ReferencePartInstructionSettings(FrozenConfigModel):
+    template_id: str
+    template_sha256: Sha256Digest
+    delivery: Literal["picture_and_description", "description_only", "prefer_item_alone"]
+
+    @model_validator(mode="after")
+    def validate_template(self) -> Self:
+        from image_correction.generation_references import PART_TEMPLATE_ID, PART_TEMPLATE_SHA256
+
+        if (self.template_id, self.template_sha256) != (PART_TEMPLATE_ID, PART_TEMPLATE_SHA256):
+            raise ValueError(
+                "part_instruction template identity does not match the registered template"
+            )
+        return self
+
+
 class GenerationPipelineSettings(GeneratorRegistrySettings):
     """The ``generation_pipeline`` block: GEN-CONFIG owns the generator registry and
     product ``n``; GEN-RETRIEVAL owns ``retrieval``; ENHANCE-WIRING owns ``enhancement``;
@@ -12073,7 +12093,7 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     ``admission`` and ``roster_style`` (GEN_PIPELINE_TASK_SPLIT)."""
 
     retrieval: GenerationRetrievalSettings
-    part_instruction: object
+    part_instruction: ReferencePartInstructionSettings | None
     enhancement: GenerationEnhancementSettings
     acceptance: GenerationAcceptanceSettings
     deadlines: GenerationDeadlineSettings
@@ -12153,10 +12173,15 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
 
     @model_validator(mode="after")
     def validate_part_instruction(self) -> Self:
+        verification = self.retrieval.reference_verification
+        v03 = verification.template_id == "generation_reference_verify_v03"
+        if v03 and self.part_instruction is None:
+            raise ValueError("reference verification v03 requires part_instruction")
         if self.part_instruction is not None:
-            raise _PendingStoreSettingError(
-                "generation_pipeline.part_instruction is not implemented yet"
-            )
+            if self.retrieval.mode != "auto" or self.retrieval.concept_selection is None:
+                raise ValueError("part_instruction requires automatic catalogue selection")
+            if verification.mode == "on" and not v03:
+                raise ValueError("part_instruction requires v03 when reference verification is on")
         return self
 
     @model_validator(mode="after")

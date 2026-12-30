@@ -87,12 +87,7 @@ def test_runtime_store_keys_require_null(
         load_runtime_settings(profile, ROOT, encoded=yaml.safe_dump(raw).encode())
     for value in INVALID_VALUES:
         block[key] = value
-        message = (
-            "configuration did not pass validation"
-            if model in (KnowledgeSettings, GenerationConceptSelectionSettings)
-            else rf"{key} is not implemented yet"
-        )
-        with pytest.raises(ConfigurationError, match=message):
+        with pytest.raises(ConfigurationError, match="configuration did not pass validation"):
             load_runtime_settings(profile, ROOT, encoded=yaml.safe_dump(raw).encode())
 
     block[key] = None

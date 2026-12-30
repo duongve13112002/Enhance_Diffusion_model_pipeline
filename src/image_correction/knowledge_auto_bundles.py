@@ -94,6 +94,7 @@ from image_correction.reference_representatives import (
 from image_correction.reference_retrieval import RetrievalRecord, ScoredRetrievalRecord
 from image_correction.references import (
     EDITOR_INPUT_ROLES,
+    MAX_CONCEPT_DESCRIPTION_CHARACTERS,
     MAX_CONCEPT_LABEL_CHARACTERS,
     MAX_VARIANT_TAG_CHARACTERS,
     ApplicabilityGate,
@@ -296,6 +297,7 @@ class AutoBundleRequest(_AutoModel):
     total_reference_limit: StrictInt | None = Field(
         default=None, ge=1, exclude_if=lambda value: value is None
     )
+    prefer_item_alone: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     keywords: tuple[AutoBundleKeyword, ...] = Field(min_length=1, max_length=_MAX_REQUEST_KEYWORDS)
 
     @model_validator(mode="after")
@@ -311,6 +313,8 @@ class AutoBundleRequest(_AutoModel):
             or not any(keyword.concept_id is not None for keyword in self.keywords)
         ):
             raise ValueError("total_reference_limit needs a bound concept request")
+        if self.prefer_item_alone and self.total_reference_limit is None:
+            raise ValueError("an item-only preference needs a bound picture limit")
         return self
 
 
@@ -526,6 +530,16 @@ class PictureConceptMatch(_AutoModel):
     matched: ShownConcept
     assertion_id: RegistryId
     other_shown: tuple[ShownConcept, ...]
+    assertion_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    description: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS,
+        exclude_if=lambda value: value is None,
+    )
+    item_alone: StrictBool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class AutoBundleEntry(_AutoModel):
@@ -875,6 +889,7 @@ def auto_bundle_request_sha256(
                     if request.total_reference_limit is not None
                     else {}
                 ),
+                **({"prefer_item_alone": True} if request.prefer_item_alone else {}),
                 "keywords": items,
             }
         )
@@ -1114,7 +1129,7 @@ def picture_concept_matches(record: RetrievalRecord) -> dict[str, PictureConcept
     try:
         document = loads_bounded(record.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)
         asset = ReferenceAsset.model_validate(document["asset"])
-        by_concept: dict[str, tuple[ShownConcept, str]] = {}
+        by_concept: dict[str, tuple[ShownConcept, ReferenceAssertion, str | None]] = {}
         for joined in document["evidence"]:
             assertion = ReferenceAssertion.model_validate(joined["assertion"])
             subject_data = joined["subject"]
@@ -1129,22 +1144,29 @@ def picture_concept_matches(record: RetrievalRecord) -> dict[str, PictureConcept
                 raise ValueError("depicts assertion is not bound to its picture and concept")
             shown = ShownConcept(concept_id=subject.concept_id, name=subject.preferred_label)
             previous = by_concept.get(shown.concept_id)
-            if previous is None or assertion.assertion_id < previous[1]:
-                by_concept[shown.concept_id] = (shown, assertion.assertion_id)
+            if previous is None or assertion.assertion_id < previous[1].assertion_id:
+                by_concept[shown.concept_id] = (shown, assertion, subject.description)
         return {
             key: PictureConceptMatch(
                 matched=shown,
-                assertion_id=assertion_id,
+                assertion_id=assertion.assertion_id,
+                assertion_sha256=picture_assertion_sha256(assertion),
                 other_shown=tuple(
-                    other for other_id, (other, _) in sorted(by_concept.items()) if other_id != key
+                    row[0] for other_id, row in sorted(by_concept.items()) if other_id != key
                 ),
+                description=description,
+                item_alone=asset.item_alone_concept_id == key and len(by_concept) == 1,
             )
-            for key, (shown, assertion_id) in by_concept.items()
+            for key, (shown, assertion, description) in by_concept.items()
         }
     except (KeyError, TypeError, ValueError) as error:
         raise AutoBundleError(
             409, "concept_binding_stale", "The picture has invalid depicted-concept evidence."
         ) from error
+
+
+def picture_assertion_sha256(assertion: ReferenceAssertion) -> str:
+    return hashlib.sha256(canonical_json_bytes(assertion.model_dump(mode="python"))).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1165,6 +1187,7 @@ class ScoredRepresentative:
             ),
             keyword_score=self.scored.fusion_score,
             representative_rank=self.rank,
+            item_alone=self.match.item_alone,
         )
 
 
@@ -1180,6 +1203,7 @@ def resolve_representative_keywords(
     evaluated_at: datetime,
     verifier: BlobVerifier,
     reserve_verifier: BlobVerifier,
+    prefer_item_alone: bool = False,
 ) -> tuple[list[AutoKeywordResolution], FrozenPictureSelection]:
     """Gate bounded candidates, choose physical pictures and retain each keyword's evidence."""
     wanted = frozenset(keyword.concept_id for keyword in keywords if keyword.concept_id is not None)
@@ -1193,7 +1217,12 @@ def resolve_representative_keywords(
         requirement_id = keyword.requirement_id
         candidates = sorted(
             scored.get(requirement_id, ()),
-            key=lambda item: picture_order_key(item.choice(keyword), wanted, settings.order_policy),
+            key=lambda item: picture_order_key(
+                item.choice(keyword),
+                wanted,
+                settings.order_policy,
+                prefer_item_alone=prefer_item_alone,
+            ),
         )[: policy.candidate_window]
         evaluated[requirement_id] = len(candidates)
         for rank, item in enumerate(candidates, start=1):
@@ -1255,6 +1284,7 @@ def resolve_representative_keywords(
         per_keyword_limit=policy.per_keyword_max_references,
         total_limit=total_limit,
         admit=admit,
+        prefer_item_alone=prefer_item_alone,
     )
     resolutions = []
     for keyword in keywords:
@@ -1986,6 +2016,7 @@ def _validate_picture_selection(bundle: AutoReferenceBundle) -> None:
                 or match.matched.concept_id != concept_id
                 or match.matched.name != keyword.concept_name
                 or match.assertion_id != entry.candidate.source_assertion_id
+                or (match.item_alone and match.other_shown)
                 or entry.identity_key != (concept_id,)
                 or assertions.setdefault(match.assertion_id, concept_id) != concept_id
             ):

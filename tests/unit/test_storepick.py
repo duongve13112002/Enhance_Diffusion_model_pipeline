@@ -77,6 +77,8 @@ async def _environment(
     settings: ReferenceSelectionSettings | None,
     solos: tuple[str, ...] = (ROBE, HAT),
     confirmed_hat: bool = True,
+    descriptions: dict[str, str] | None = None,
+    item_alone: tuple[str, ...] = (),
 ) -> AsyncIterator[Any]:
     async with service._service(
         root, temp, embedding=vectors._VisualEmbedding(), activate=False
@@ -95,7 +97,11 @@ async def _environment(
             concept = env.store.get_current(concept_id)
             payload = ConceptPayload(
                 concept=concept.payload.concept.model_copy(
-                    update={"preferred_label": name, "version_id": f"{concept_id}-named"}
+                    update={
+                        "preferred_label": name,
+                        "version_id": f"{concept_id}-named",
+                        "description": (descriptions or {}).get(concept_id),
+                    }
                 )
             )
             renamed = vectors._revise(concept, payload)
@@ -144,6 +150,17 @@ async def _environment(
         colors = {ROBE: (250, 251, 100), HAT: (33, 114, 255), THIRD: (7, 22, 30)}
         for concept_id in solos:
             vectors._add_solo(env, SOLOS[concept_id], int(concept_id[-1]), colors[concept_id])
+            if concept_id in item_alone:
+                head = env.store.get_current(SOLOS[concept_id])
+                asset = head.payload.asset.model_copy(
+                    update={
+                        "item_alone_concept_id": concept_id,
+                        "version_id": f"{concept_id}-item-only",
+                    }
+                )
+                vectors._write(
+                    env, vectors._revise(head, head.payload.model_copy(update={"asset": asset}))
+                )
         # The selection fixture starts from an existing cache directory. Concurrent
         # first creation by S2 workers can race Windows path resolution.
         cache_dir = temp / "storepick-vectors"
@@ -305,7 +322,7 @@ async def test_freeze_checks_exactly_the_selected_pictures(
         request = _request(env, {HAT: (SHARED, "solo-2")})
         currentness = env.service._require_current_selection
 
-        async def change_head(selections: Any, **kwargs: Any) -> None:
+        async def change_head(selections: Any, **kwargs: Any) -> dict[str, str | None]:
             assert {item.asset.asset_id for item in selections} == {"solo-2"}
             if change == "revoked":
                 rights = env.store.get_current("rights-1")
@@ -342,7 +359,7 @@ async def test_freeze_checks_exactly_the_selected_pictures(
                         for item in records
                     ),
                 )
-            await currentness(selections, **kwargs)
+            return await currentness(selections, **kwargs)
 
         monkeypatch.setattr(env.service, "_require_current_selection", change_head)
         if change == "unselected_withdrawal":
@@ -563,7 +580,8 @@ async def test_three_concepts_only_read_representatives_and_selected_heads(
         bundle = await env.service.freeze_auto_bundle(request, principal_id=route.PRINCIPAL)
         assert _assets(bundle) == {HAT: (SHARED,), ROBE: (SHARED,), THIRD: ("solo-3",)}
         assert len(picture_records) == 7  # Four scoring reads and three selected evidence lookups.
-        assert len(current_records) == 8  # Two assets, three assertions, two transfers, one right.
+        # Two assets, three assertions, three depicted concepts, two transfers, one right.
+        assert len(current_records) == 11
         print(
             f"{size:,} pictures: {len(picture_records)} index records, {len(current_records)} heads"
         )

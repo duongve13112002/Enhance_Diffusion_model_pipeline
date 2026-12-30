@@ -980,8 +980,8 @@ def test_the_v01_template_bytes_stay_pinned_for_replays_and_pinned_runs() -> Non
         reference_verify_template(TEMPLATE_V01_ID).sha256
         == "9e45e2be62e407afd5bf2001728a484ba195cfb852680b8966606fd7fb052daa"
     )
-    assert reference_verify_template(TEMPLATE_V02_ID).sha256 != (
-        reference_verify_template(TEMPLATE_V01_ID).sha256
+    assert reference_verify_template(TEMPLATE_V02_ID).sha256 == (
+        "1e94ac6c3f603a1c5a077163beb4d8d0e81176ac7b5cd21e21e658debdea26b8"
     )
 
 
@@ -1023,7 +1023,7 @@ def test_the_profile_value_selects_the_system_text_and_the_recorded_digest(
 @pytest.mark.parametrize(
     "updates",
     [
-        {"template_id": "generation_reference_verify_v03"},
+        {"template_id": "generation_reference_verify_v04"},
         {"template_id": ""},
         {"template_id": None},
         {"template_id": 2},

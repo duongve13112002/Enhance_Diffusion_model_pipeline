@@ -9,7 +9,8 @@ and `generation_pipeline.part_instruction`. A configured
 parent needs no children. A missing key fails validation. The committed null
 values preserve existing settings digests and behavior. The two knowledge blocks
 may opt into picture vectors and representatives. The batch block is available
-for CPU-verified opt-in. `part_instruction` requires null. The curator setting accepts the following block under
+for CPU-verified opt-in, and `part_instruction` for shared-picture binding. The
+curator setting accepts the following block under
 `knowledge_curator_import.infor_import`.
 
 ```yaml
@@ -50,6 +51,25 @@ knowledge:
 The selector accepts an ordered, nonempty subset of those criteria and
 `representative_rank`. The per-concept cap must fit within the representative
 count. Keep `knowledge.concept_retrieval` null with this block enabled.
+
+An automatic catalogue generation profile can opt in with the following overlay.
+The knowledge service needs the representative index above. Committed runtime
+profiles keep `part_instruction: null` pending quality measurement.
+
+```yaml
+generation_pipeline:
+  part_instruction:
+    template_id: generation_reference_part_v01
+    template_sha256: 78847c079cdb51c968edd3e46b1047a04d0bbd847ecfc732401b34ae0c2d0fe8
+    delivery: picture_and_description
+  retrieval:
+    reference_verification:
+      template_id: generation_reference_verify_v03
+```
+
+`description_only` withholds shared pictures from the generator and uses their
+stored descriptions. `prefer_item_alone` prioritizes explicitly approved item-only
+pictures from the pool and otherwise uses `picture_and_description`.
 
 Complete count profiles must specify `count_verification.generation`. Use `null` to leave generation counts unscoped; a generation COUNT row then never attests by the qualified route, also under `count_verification.use: attest`. The following example measures the named reader with required planner language fields and generation enforcement `qualified_route`. Substitute the registered set digest. For `use: attest` supply both the new report path under `runs/` and the digest returned by the [generation runner](../docs/note/GENCOUNT-1226.md).
 

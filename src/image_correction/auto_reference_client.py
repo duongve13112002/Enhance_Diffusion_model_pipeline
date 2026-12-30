@@ -65,12 +65,14 @@ from image_correction.json_depth import (
 )
 from image_correction.knowledge_auto_bundles import (
     AUTO_BUNDLE_CONTRACT_VERSION,
+    AUTO_BUNDLE_REPRESENTATIVE_VERSION,
     BUNDLE_EXCEEDS_CLIENT_BOUND,
     SERVICE_PRINCIPAL_ID,
     AutoBundleBlob,
     AutoBundleError,
     AutoBundleRequest,
     AutoReferenceBundle,
+    AutoReferenceBundleV5,
     auto_bundle_request_sha256,
     normalize_auto_bundle_request,
 )
@@ -678,6 +680,8 @@ def _parse_bundle(data: bytes, *, max_depth: int = MAX_REQUEST_JSON_DEPTH) -> Au
         # A bundle of another schema version is named, not reported as malformed: the peer
         # is at another build and the operator must align the services (F5).
         version = payload.get("contract_version") if isinstance(payload, dict) else None
+        if version == AUTO_BUNDLE_REPRESENTATIVE_VERSION:
+            return AutoReferenceBundleV5.from_wire(payload)
         if isinstance(version, str) and version != AUTO_BUNDLE_CONTRACT_VERSION:
             raise AutoReferenceClientError(BUNDLE_CONTRACT_VERSION_UNSUPPORTED)
         return AutoReferenceBundle.from_wire(payload)
@@ -709,6 +713,11 @@ def _verify_binding(
         raise AutoReferenceClientError("bundle_binding_mismatch")
     if bundle.request_sha256 != expected_request_sha256:
         raise AutoReferenceClientError("bundle_request_mismatch")
+    frozen_limit = (
+        None if bundle.picture_selection is None else bundle.picture_selection.total_reference_limit
+    )
+    if frozen_limit != request.total_reference_limit:
+        raise AutoReferenceClientError(BUNDLE_CONTRACT_VERSION_UNSUPPORTED)
     # T2: each keyword's query and stated facets must be exactly those requested.
     resolved = {
         item.requirement_id: (

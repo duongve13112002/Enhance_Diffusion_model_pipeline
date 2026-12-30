@@ -59,6 +59,7 @@ class PictureChoice:
     shown: frozenset[str]
     keyword_score: float
     representative_rank: int
+    item_alone: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +70,11 @@ class PictureChoices:
 
 
 def picture_order_key(
-    choice: PictureChoice, wanted: frozenset[str], policy: Sequence[PictureOrder]
+    choice: PictureChoice,
+    wanted: frozenset[str],
+    policy: Sequence[PictureOrder],
+    *,
+    prefer_item_alone: bool = False,
 ) -> tuple[int | float | str, ...]:
     criteria = {
         "fewest_unrequested": len(choice.shown - wanted),
@@ -77,7 +82,11 @@ def picture_order_key(
         "keyword_score": -choice.keyword_score,
         "representative_rank": choice.representative_rank,
     }
-    return (*(criteria[item] for item in policy), choice.record_id)
+    return (
+        int(prefer_item_alone and not choice.item_alone),
+        *(criteria[item] for item in policy),
+        choice.record_id,
+    )
 
 
 def choose_request_pictures(
@@ -88,11 +97,14 @@ def choose_request_pictures(
     per_keyword_limit: int,
     total_limit: int,
     admit: Callable[[tuple[PictureChoice, ...]], bool],
+    prefer_item_alone: bool = False,
 ) -> PictureChoices:
     """Give uncovered requirements first access to slots, then choose extras."""
 
     def order(item: PictureChoice) -> tuple[int | float | str, ...]:
-        return picture_order_key(item, wanted, settings.order_policy)
+        return picture_order_key(
+            item, wanted, settings.order_policy, prefer_item_alone=prefer_item_alone
+        )
 
     by_picture: dict[str, list[PictureChoice]] = defaultdict(list)
     keyword_counts: dict[str, int] = defaultdict(int)

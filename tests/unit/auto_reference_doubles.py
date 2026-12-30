@@ -57,10 +57,13 @@ from image_correction.qwen_client import (
 from image_correction.reference_retrieval import RetrievalRecord, ScoredRetrievalRecord
 from image_correction.references import (
     ApplicabilityGate,
+    AssertionStatus,
     BindingStrength,
     ConceptKind,
+    EdgeType,
     GateName,
     GateState,
+    ReferenceAssertion,
     ReferenceAsset,
     ReferenceBindingCandidate,
     ReferenceRole,
@@ -151,7 +154,9 @@ def _concept_evidence(ref: Ref) -> list[dict[str, object]]:
     return [{"subject": concept}]
 
 
-def _record(ref: Ref) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidence]:
+def _record(
+    ref: Ref, concept_id: str | None = None
+) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidence]:
     seed = ref.seed
     if seed is None:
         seed = int(hashlib.sha256(ref.record_id.encode()).hexdigest()[:6], 16)
@@ -202,6 +207,24 @@ def _record(ref: Ref) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidenc
         subject_id=asset.asset_id,
         transfer_policy=TransferPolicy(allowed_properties=ref.transfers),
     )
+    evidence_rows = _concept_evidence(ref)
+    if concept_id is not None:
+        assertion = ReferenceAssertion(
+            assertion_id=candidate.source_assertion_id,
+            subject_id=concept_id,
+            predicate=EdgeType.DEPICTS,
+            object_or_value=asset.asset_id,
+            source_document_id=f"document-{ref.record_id}",
+            selector="whole image",
+            publisher_id="fixture-publisher",
+            authority_tier="test",
+            extraction_activity_id="fixture-import",
+            asserted_by="fixture-curator",
+            status=AssertionStatus.EXPERT_CURATED,
+            version_id=f"assertion-{ref.record_id}-v1",
+            sha256=sha,
+        )
+        evidence_rows.append({"assertion": assertion.model_dump(mode="json")})
     document = {
         "asset": asset.model_dump(mode="json"),
         "rights": json.loads(
@@ -210,7 +233,7 @@ def _record(ref: Ref) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidenc
             )
         ),
         "transfer": json.loads(canonical_json_bytes(transfer.model_dump(mode="python"))),
-        "evidence": _concept_evidence(ref),
+        "evidence": evidence_rows,
     }
     record = RetrievalRecord(
         record_id=ref.record_id,
@@ -370,8 +393,8 @@ def build_bundle(
     blobs: dict[str, bytes] = {}
     resolutions = []
     for requirement_id, query, refs in keywords:
-        built = [_record(ref) for ref in refs]
         concept, pool = (concepts or {}).get(requirement_id, (None, None))
+        built = [_record(ref, concept) for ref in refs]
         data_by_record = {record.record_id: data for record, data, _ in built}
         sizes_by_record = {ref.record_id: (ref.width, ref.height) for ref in refs}
 

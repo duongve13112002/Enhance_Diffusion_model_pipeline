@@ -875,6 +875,7 @@ def test_every_cap_reason_is_an_allowlisted_protocol_name() -> None:
         "reference_binding_conflict",
         "reference_transfer_unsafe",
         "reference_subject_unresolved",
+        "reference_description_unavailable",
         "reference_rights_expiring",
         "bundle_ttl_insufficient",
         "cloud_references_forbidden",

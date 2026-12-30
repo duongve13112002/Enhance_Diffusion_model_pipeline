@@ -96,3 +96,21 @@ Null keeps the v2 reader and manifest format for previous approvals.
 CPU tests use synthetic pictures and scratch stores for parsing, merge and
 approval evidence. The real store import, live retrieval and generation
 qualification remain `not_run`.
+## Shared pictures in generation
+
+S6 uses the representative freeze's ordered image slots and keeps the assertion,
+transfer permission and outcome for each requested keyword. Image verification v03
+gets the approved concept names and the other names declared in the store. One
+verdict may drop a keyword while another keyword keeps the same image slot.
+The generation roster then names its surviving subjects. A description-only
+roster supplies stored concept descriptions without attaching those pictures to
+the generator. The reference verifier still receives the bound picture.
+
+Import stores the description at `ConceptPayload.concept.description`. To attest
+that a picture shows an item alone, import must populate
+`AssetPayload.asset.item_alone_concept_id` on that exact picture. A missing value
+is unknown. Only an active, approved picture bound to that concept and without
+other depicted concepts can benefit from the explicit preference. Use the
+preference mode in the profile for person-scene measurements. The runtime has
+no person classification or filename heuristic. The S9 correction path owns its
+own catalogue roster. GPU quality is unmeasured for S6.

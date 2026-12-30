@@ -110,6 +110,7 @@ from image_correction.knowledge_auto_bundles import (
     editor_class_permits,
     may_send_to_cloud,
     normalize_auto_bundle_request,
+    picture_assertion_sha256,
     picture_concept_matches,
     resolve_keyword,
     resolve_representative_keywords,
@@ -216,8 +217,10 @@ from image_correction.reference_retrieval import (
 )
 from image_correction.references import (
     BindingDecision,
+    EdgeType,
     ReferenceAsset,
     ReferenceBindingCandidate,
+    ReferenceConcept,
     ReferenceRole,
     RightsAction,
     StoreReaderPolicy,
@@ -1705,7 +1708,7 @@ class ConcreteKnowledgeProductionService:
         selections: Sequence[_SnapshotSelection],
         *,
         rights_horizon: datetime,
-    ) -> None:
+    ) -> dict[str, str | None]:
         """Fail closed when selected snapshot evidence is no longer the current store head.
 
         Shared by the curator freeze and the automatic route: an open DRAFT conflict on
@@ -1716,15 +1719,18 @@ class ConcreteKnowledgeProductionService:
         rechecked: a revision there is tolerated by design (CON-01, residual T1-r).
         """
 
-        if selections:
-            await _run_owned_thread(self._check_current_selection, selections, rights_horizon)
+        if not selections:
+            return {}
+        return await _run_owned_thread(self._check_current_selection, selections, rights_horizon)
 
     def _check_current_selection(
         self, selections: Sequence[_SnapshotSelection], rights_horizon: datetime
-    ) -> None:
+    ) -> dict[str, str | None]:
         touched_ids = {selection.asset.asset_id for selection in selections}
+        descriptions: dict[str, str | None] = {}
         for selection in selections:
             touched_ids.update(selection.asset.assertion_ids)
+            touched_ids.update(item.concept_id for item in selection.depicted)
             touched_ids.add(selection.authorization.rights_policy_id)
             touched_ids.add(selection.authorization.transfer_policy_id)
         for selection in selections:
@@ -1765,6 +1771,19 @@ class ConcreteKnowledgeProductionService:
                 raise KnowledgeApiError(
                     409, "evidence_not_current", "Selected evidence is not current."
                 )
+            for shown in selection.depicted:
+                head = by_id.get(shown.concept_id)
+                if (
+                    head is None
+                    or not isinstance(head.payload, ConceptPayload)
+                    or head.lifecycle_state is not KnowledgeLifecycleState.ACTIVE
+                    or head.review.state is not ReviewState.APPROVED
+                    or head.payload.concept.model_copy(update={"description": None}) != shown
+                ):
+                    raise KnowledgeApiError(
+                        409, "evidence_not_current", "Selected depicted concept is not current."
+                    )
+                descriptions[shown.concept_id] = head.payload.concept.description
             for assertion_id in asset.assertion_ids:
                 assertion = by_id.get(assertion_id)
                 if (
@@ -1783,6 +1802,7 @@ class ConcreteKnowledgeProductionService:
                     raise KnowledgeApiError(
                         409, "evidence_not_current", "Selected evidence is not current."
                     )
+        return descriptions
 
     async def freeze_auto_bundle(
         self,
@@ -1970,6 +1990,53 @@ class ConcreteKnowledgeProductionService:
                         snapshot.get_current(entry.transfer.policy_id),
                     )
 
+            def check_picture_bindings() -> None:
+                with self._store.read_snapshot() as snapshot:
+                    for keyword in bundle.keywords:
+                        for bound in keyword.entries:
+                            if bound.blob.blob_id != blob_id:
+                                continue
+                            head = snapshot.get_current(bound.binding.reference_asset_id)
+                            self._require_entry_authorization_current(
+                                bundle,
+                                bound,
+                                head,
+                                snapshot.get_current(bound.rights.policy_id),
+                                snapshot.get_current(bound.transfer.policy_id),
+                            )
+                            match = bound.concept_match
+                            assert match is not None
+                            assertion = snapshot.get_current(match.assertion_id)
+                            concept = snapshot.get_current(match.matched.concept_id)
+                            if (
+                                head is None
+                                or not isinstance(head.payload, AssetPayload)
+                                or match.assertion_id not in head.payload.asset.assertion_ids
+                                or (
+                                    match.item_alone
+                                    and head.payload.asset.item_alone_concept_id
+                                    != match.matched.concept_id
+                                )
+                                or assertion is None
+                                or not isinstance(assertion.payload, AssertionPayload)
+                                or assertion.lifecycle_state is not KnowledgeLifecycleState.ACTIVE
+                                or assertion.review.state is not ReviewState.APPROVED
+                                or assertion.payload.assertion.withdrawn
+                                or assertion.payload.assertion.subject_id
+                                != match.matched.concept_id
+                                or picture_assertion_sha256(assertion.payload.assertion)
+                                != match.assertion_sha256
+                                or concept is None
+                                or not isinstance(concept.payload, ConceptPayload)
+                                or concept.lifecycle_state is not KnowledgeLifecycleState.ACTIVE
+                                or concept.review.state is not ReviewState.APPROVED
+                                or concept.payload.concept.description != match.description
+                                or concept.payload.concept.preferred_label != match.matched.name
+                            ):
+                                raise KnowledgeApiError(
+                                    409, "evidence_not_current", "Picture evidence is not current."
+                                )
+
             def read_and_decode() -> tuple[bytes, int, int, str]:
                 data = self._store.read_blob(blob_id, max_bytes=settings.blobs.max_blob_bytes)
                 if time.monotonic() >= deadline:
@@ -1979,10 +2046,13 @@ class ConcreteKnowledgeProductionService:
 
             try:
                 async with _timeout_at_monotonic(deadline):
-                    asset_head, rights_head, transfer_head = await _run_owned_thread(read_heads)
-                    self._require_entry_authorization_current(
-                        bundle, entry, asset_head, rights_head, transfer_head
-                    )
+                    if bundle.picture_selection is not None:
+                        await _run_owned_thread(check_picture_bindings)
+                    else:
+                        asset_head, rights_head, transfer_head = await _run_owned_thread(read_heads)
+                        self._require_entry_authorization_current(
+                            bundle, entry, asset_head, rights_head, transfer_head
+                        )
                     data, width, height, media_type = await _run_owned_thread(read_and_decode)
             except TimeoutError:
                 raise KnowledgeApiError(
@@ -2234,6 +2304,7 @@ class ConcreteKnowledgeProductionService:
                         settings=reference_selection,
                         total_limit=request.total_reference_limit
                         or len(keywords) * policy.per_keyword_max_references,
+                        prefer_item_alone=request.prefer_item_alone,
                         evaluated_at=evaluated_at,
                         verifier=verifier,
                         reserve_verifier=reserve_verifier,
@@ -2249,14 +2320,44 @@ class ConcreteKnowledgeProductionService:
                                     "applicability_gates": document.candidate.applicability_gates
                                 }
                             )
-                        selections.append(_snapshot_selection(document, candidate))
+                        selections.append(
+                            _snapshot_selection(
+                                document,
+                                candidate,
+                                check_depicted=entry.concept_match is not None,
+                            )
+                        )
                 if selections:
                     # Current rights must outlive the same horizon the selection used.
-                    await self._require_current_selection(
+                    descriptions = await self._require_current_selection(
                         selections,
                         rights_horizon=evaluated_at
                         + timedelta(seconds=bounded_offset(settings.min_rights_validity_seconds)),
                     )
+                    if picture_selection is not None:
+                        resolutions = [
+                            word.model_copy(
+                                update={
+                                    "entries": tuple(
+                                        entry.model_copy(
+                                            update={
+                                                "concept_match": entry.concept_match.model_copy(
+                                                    update={
+                                                        "description": descriptions[
+                                                            entry.concept_match.matched.concept_id
+                                                        ]
+                                                    },
+                                                )
+                                            }
+                                        )
+                                        if entry.concept_match is not None
+                                        else entry
+                                        for entry in word.entries
+                                    )
+                                }
+                            )
+                            for word in resolutions
+                        ]
         except TimeoutError:
             raise KnowledgeApiError(
                 504, "retrieval_timeout", "Knowledge retrieval reached its deadline."
@@ -4172,11 +4273,14 @@ class _SnapshotSelection:
     assertions: Mapping[str, object]
     candidate: ReferenceBindingCandidate
     authorization: SnapshotAuthorization
+    depicted: tuple[ReferenceConcept, ...] = ()
 
 
 def _snapshot_selection(
     document: RetrievalRecord | None,
     candidate: ReferenceBindingCandidate | None,
+    *,
+    check_depicted: bool = False,
 ) -> _SnapshotSelection:
     if document is None or candidate is None:
         raise KnowledgeApiError(409, "evidence_not_current", "Selected evidence is not current.")
@@ -4191,6 +4295,13 @@ def _snapshot_selection(
             entry["assertion"]["assertion_id"]: entry["assertion"]
             for entry in snapshot_document["evidence"]
         }
+        depicted = tuple(
+            ReferenceConcept.model_validate(entry["subject"])
+            for entry in snapshot_document["evidence"]
+            if check_depicted
+            and entry["assertion"]["predicate"] == EdgeType.DEPICTS.value
+            and "asset_id" not in entry["subject"]
+        )
     except (JsonDepthError, JsonEncodingError):
         raise KnowledgeApiError(
             422, "evidence_not_current", "Selected evidence is not current."
@@ -4225,6 +4336,7 @@ def _snapshot_selection(
         assertions=MappingProxyType(assertions),
         candidate=candidate,
         authorization=authorization,
+        depicted=depicted,
     )
 
 

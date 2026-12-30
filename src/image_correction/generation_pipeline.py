@@ -1124,6 +1124,7 @@ class StageContext:
     stopped: Callable[[], bool] | None = None
     # Acceptance alone supplies proof that this job generated its candidates.
     candidates_generated_here: bool = False
+    reference_descriptions: tuple[GenerationReferenceRecord, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -4824,6 +4825,8 @@ class GenerationPipelineService:
                     continue
                 if type(previous_payload.get(key)) is int:
                     run.record["reference_payload"][key] = previous_payload[key]
+        descriptions = tuple(item for item in kb_references if item.description_only)
+        kb_references = tuple(item for item in kb_references if not item.description_only)
         references = kb_references
         # Batch E1: an input image, or a reference used as the canvas (decision 352), is edited
         # instead of generating; the generator is not called and nothing is sent to it.
@@ -4838,7 +4841,7 @@ class GenerationPipelineService:
         if edit_source is None and submission.user_references:
             user_records, user_images = self._user_references(run, kb_references)
             send_images = {**images, **user_images}
-            references = user_records + kb_references
+            references = user_records + references
         elif submission.user_references:
             edit_user_records, user_images = self._user_references(run, kb_references)
             send_images = {**images, **user_images}
@@ -4883,7 +4886,9 @@ class GenerationPipelineService:
             run.media_authority = run.media_authority.with_candidate_input(
                 edit_source.canvas_sha256, edit_source.sha256, user_source=False
             )
-        context = run.context()
+        context = replace(
+            run.context(), reference_descriptions=descriptions if edit_source is None else ()
+        )
 
         resumed_prompt = resume is not None and resume.prompt is not None
         prompt: PromptOutcome
@@ -4999,6 +5004,8 @@ class GenerationPipelineService:
                 dropped.update(item["reason"] for item in reference_plan.dropped)
             if not send and edit_source is None:
                 dropped["prompt_omits_references"] += len(references)
+            if descriptions:
+                dropped["description_only"] += len(descriptions)
             if edit_source is not None:
                 dropped["edit_flow"] += len(kb_references)
             payload["dropped"] = {reason: count for reason, count in dropped.items() if count}
@@ -6358,7 +6365,7 @@ class GenerationPipelineService:
         """The prompt of an untrusted ledger without a rewrite: the original text."""
 
         stages = self._stages
-        if references and _retrieved_untrusted(run, plan):
+        if (references or context.reference_descriptions) and _retrieved_untrusted(run, plan):
             # Decision 531: an untrusted ledger skips the enhancer but still sends the approved
             # references it retrieved, with the code-owned roster and the same budget check. No
             # enhancement ran, so no enhancement cap is added.
@@ -8249,7 +8256,11 @@ class GenerationPipelineService:
         """
 
         verification_on = self._settings.retrieval.reference_verification.mode != "off"
-        if bundle.reference_verification is None and not verification_on:
+        if (
+            bundle.reference_verification is None
+            and not verification_on
+            and not any(row.part is not None for row in bundle.allocations)
+        ):
             return None
         try:
             service = parse_stored_bundle(service_bytes)

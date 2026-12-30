@@ -1837,6 +1837,7 @@ def read_verified_bundle(store: GenerationJobStore, job_id: str) -> GenerationRe
     )
     from image_correction.generation_references import (
         GenerationReferenceBundle,
+        frozen_picture_evidence_matches,
         generation_bundle_sha256,
         reference_trim_of,
     )
@@ -1869,6 +1870,7 @@ def read_verified_bundle(store: GenerationJobStore, job_id: str) -> GenerationRe
             service.bundle_sha256 != bundle.service_bundle_sha256
             or service.bundle_id != bundle.service_bundle_id
             or service.job_id != bundle.job_id
+            or not frozen_picture_evidence_matches(bundle, service)
         ):
             raise GenerationArtifactError("service_bundle_integrity_failed")
     for reference in bundle.references:

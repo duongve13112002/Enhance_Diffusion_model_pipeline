@@ -1289,10 +1289,10 @@ _ROOT_MARKER_REASON = MARKER_REASON + "; the cited loader model_validates the ro
 
 EXEMPTIONS: tuple[Exemption, ...] = (
     *_gates(
-        "config.GenerationPipelineSettings",
-        "part_instruction",
-        "config.py|GenerationPipelineSettings.validate_part_instruction",
-        _TESTS + "test_store_settings.py::test_runtime_store_keys_require_null",
+        "config.ReferencePartInstructionSettings",
+        "template_id template_sha256",
+        "config.py|ReferencePartInstructionSettings.validate_template",
+        _TESTS + "test_storebind.py::test_part_profile_refuses_wrong_template_and_modes",
     ),
     Exemption(
         "gemini_reference_smoke.GeminiReferenceOptions.experiment",
