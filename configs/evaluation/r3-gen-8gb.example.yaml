@@ -2804,6 +2804,12 @@ correction:
   preservation:
     flux2-klein-images-edit:
       strategy: native_only
+      keep_unchanged:
+        enabled: true
+        difference_threshold: 15.0
+        blur_sigma: 8.0
+        transition_width: 60.0
+        color_match: true
       inner_feather_px: null
       png_compress_level: null
       max_feather_pixel_passes: null
@@ -2817,6 +2823,12 @@ correction:
       max_resolution: null
     flux2-klein-global-images-edit:
       strategy: native_only
+      keep_unchanged:
+        enabled: true
+        difference_threshold: 15.0
+        blur_sigma: 8.0
+        transition_width: 60.0
+        color_match: true
       inner_feather_px: null
       png_compress_level: null
       max_feather_pixel_passes: null
@@ -2830,6 +2842,12 @@ correction:
       max_resolution: null
     sdxl-images-edit:
       strategy: deterministic_composite
+      keep_unchanged:
+        enabled: true
+        difference_threshold: 15.0
+        blur_sigma: 8.0
+        transition_width: 60.0
+        color_match: true
       inner_feather_px: 0
       png_compress_level: 6
       max_feather_pixel_passes: 1073741824
@@ -2847,6 +2865,12 @@ correction:
       max_resolution: null
     qwen-image-images-edit:
       strategy: native_only
+      keep_unchanged:
+        enabled: true
+        difference_threshold: 15.0
+        blur_sigma: 8.0
+        transition_width: 60.0
+        color_match: true
       inner_feather_px: null
       png_compress_level: null
       max_feather_pixel_passes: null

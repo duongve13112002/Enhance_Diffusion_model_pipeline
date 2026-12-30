@@ -147,6 +147,7 @@ from image_correction.technical_verifier import (
     TechnicalCheckStatus,
     TechnicalOutcome,
     is_editor_placed_shape,
+    is_source_reuse_shape,
 )
 from image_correction.user_mask import (
     OUT_OF_REGION_DROPPED,
@@ -3159,18 +3160,28 @@ class CandidateCoordinator:
         )
 
     def _candidate_integrity(self, record: CandidateAttemptRecord) -> bool:
-        """A composite candidate is returnable only with its durable evidence intact."""
+        """A transformed candidate requires intact durable evidence."""
         try:
-            report = loads_bounded(
-                self._store.read_artifact(record.result_artifact_id),
-                max_depth=MAX_STORED_JSON_DEPTH,
-            )
+            report_bytes = self._store.read_artifact(record.result_artifact_id)
+            report = loads_bounded(report_bytes, max_depth=MAX_STORED_JSON_DEPTH)
             if not isinstance(report, dict):
                 return False
             composite = report.get("composite")
             strategy = report.get("preservation_strategy")
             if composite is None and strategy != PreservationStrategyName.DETERMINISTIC_COMPOSITE:
-                return True
+                replay = report.get("replay_key")
+                if report.get("keep_unchanged") is None:
+                    return not isinstance(replay, dict) or replay.get("keep_unchanged") is None
+                if hashlib.sha256(report_bytes).hexdigest() != record.result_sha256:
+                    return False
+                artifacts = {
+                    item.artifact_id: item for item in self._store.artifacts_for_job(record.job_id)
+                }
+                raw = artifacts.get(record.raw_candidate_artifact_id or "")
+                return (
+                    raw is not None
+                    and self._store._bound_restoration(report, raw, artifacts) is not None
+                )
             return self._has_durable_composite_integrity(record)
         except (CandidateCoordinatorError, CorrectionJobStoreError, ValueError, TypeError, OSError):
             return False
@@ -3319,6 +3330,10 @@ class CandidateCoordinator:
 
         return (
             bool(result.dropped_edit_ids)
+            or any(
+                attempt.keep_unchanged is not None and attempt.keep_unchanged.blocking_reasons
+                for attempt in _result_attempts(result)
+            )
             or (
                 route.soft_mask
                 and route.production_eligible
@@ -3930,6 +3945,14 @@ class CandidateCoordinator:
                 candidate.data,
             )
             raw_artifact_id = raw_artifact.artifact_id
+        if result.restored_candidate is not None:
+            restored = result.restored_candidate
+            self._store.add_artifact(
+                result.job_id,
+                CorrectionArtifactKind.RESTORED_CANDIDATE,
+                restored.descriptor.media_type.value,
+                restored.data,
+            )
         for pass_result in (*result.multipass, *result.edit_rounds):
             pass_candidate = pass_result.final_candidate
             raw = None if pass_result.editor_result is None else pass_result.editor_result.candidate
@@ -3952,6 +3975,14 @@ class CandidateCoordinator:
                     CorrectionArtifactKind.SUPPORT_MASK,
                     "image/png",
                     pass_result.composite.support_mask_png,
+                )
+            elif pass_result.restored_candidate is not None:
+                restored = pass_result.restored_candidate
+                self._store.add_artifact(
+                    result.job_id,
+                    CorrectionArtifactKind.RESTORED_CANDIDATE,
+                    restored.descriptor.media_type.value,
+                    restored.data,
                 )
         composite_artifact_id: str | None = None
         support_mask_artifact_id: str | None = None
@@ -4100,7 +4131,9 @@ class CandidateCoordinator:
             visual = result.visual_report
             decision = result.final_decision
             assert result.editor_result is not None and result.editor_result.candidate is not None
-            candidate = result.editor_result.candidate
+            raw_candidate = result.editor_result.candidate
+            candidate = result.final_candidate
+            assert candidate is not None
             if (
                 technical.outcome is not TechnicalOutcome.PASSED
                 or technical.source_sha256 != support.reviewed_plan.provenance.source_sha256
@@ -4206,7 +4239,14 @@ class CandidateCoordinator:
                 allow_nan=False,
             ).encode("utf-8")
             return (
-                raw == candidate.data
+                raw == raw_candidate.data
+                and (
+                    result.restored_candidate is None
+                    or (candidate.descriptor.sha256, candidate.data)
+                    in self._artifact_bytes(
+                        result.job_id, CorrectionArtifactKind.RESTORED_CANDIDATE
+                    )
+                )
                 and report == expected
                 and hashlib.sha256(report).hexdigest() == record.result_sha256
                 and record.service_id == route.service_id
@@ -4966,7 +5006,15 @@ def _is_reviewable(result: CorrectionPipelineResult) -> bool:
         and technical is not None
         # Decision 291a: an editor-placed candidate is clean except for its exterior, which
         # no mask can prove; its result gate already decided how that limit ends.
-        and (technical.outcome is TechnicalOutcome.PASSED or is_editor_placed_shape(technical))
+        and (
+            technical.outcome is TechnicalOutcome.PASSED
+            or is_editor_placed_shape(technical)
+            or (
+                result.keep_unchanged is not None
+                and result.keep_unchanged.lost_edit
+                and is_source_reuse_shape(technical)
+            )
+        )
         and (result.status is not PipelineStatus.NOT_COMPLETED or _has_bound_raw_candidate(result))
     )
 
@@ -4987,10 +5035,10 @@ def _has_bound_raw_candidate(result: CorrectionPipelineResult) -> bool:
     if candidate is None:
         return False
     composite = result.composite
-    # The delivered image is the composite final when one exists, else the raw candidate.
-    delivered_sha256 = (
-        candidate.descriptor.sha256 if composite is None else composite.provenance.final_sha256
-    )
+    final = result.final_candidate
+    if final is None:
+        return False
+    delivered_sha256 = final.descriptor.sha256
     # Decision 301d: a chained pass composites onto the previous candidate, its compiled
     # source; the chain validator binds that candidate back to the original source.
     composite_source = (
@@ -5144,6 +5192,10 @@ def _stored_pass_source(entry: Mapping[str, object]) -> str | None:
 def _stored_pass_final(entry: Mapping[str, object]) -> str | None:
     """The stored delivered digest of one pass: its composite final, else its candidate."""
 
+    restoration = entry.get("keep_unchanged")
+    if isinstance(restoration, dict):
+        final = restoration.get("final_sha256")
+        return final if isinstance(final, str) else None
     composite = entry.get("composite")
     if composite is not None:
         stored = composite.get("provenance") if isinstance(composite, dict) else None
@@ -5440,6 +5492,8 @@ def _result_summary(
         # QA P3-6: present only for a downscaling route, on success and failure alike,
         # so earlier summaries keep their shape.
         summary["sent_resize"] = asdict(result.sent_resize)
+    if result.keep_unchanged is not None:
+        summary["keep_unchanged"] = result.keep_unchanged.model_dump(mode="json")
     if result.text_scope is not None:
         summary["text_scope"] = result.text_scope.model_dump(mode="json")
     if result.sent_references:

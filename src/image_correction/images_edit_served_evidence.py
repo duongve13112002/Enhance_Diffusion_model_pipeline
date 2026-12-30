@@ -242,6 +242,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "csv_glossary.py",
     "correction_composition.py",
     "correction_pipeline.py",
+    "keep_unchanged.py",
     "correction_production.py",
     "editor_artifacts.py",
     "editor_client.py",

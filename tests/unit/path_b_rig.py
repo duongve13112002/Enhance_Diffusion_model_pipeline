@@ -96,6 +96,7 @@ class EditorDouble:
 
     def __init__(self, box: tuple[int, int, int, int] = (4, 4, 28, 40)) -> None:
         self.box = box
+        self.background_drift = 0
         self.calls: list[tuple[EditRequest, Any]] = []
         self.status = EditorResultStatus.COMPLETED
         self.during: Callable[[], None] | None = None
@@ -116,6 +117,8 @@ class EditorDouble:
             )
         with Image.open(io.BytesIO(sent.source.data)) as opened:
             image = opened.convert("RGB")
+        if self.background_drift:
+            image = image.point(lambda value: min(255, value + self.background_drift))
         image.paste(PAINT, self.box)
         data = png(image)
         digest = hashlib.sha256(data).hexdigest()

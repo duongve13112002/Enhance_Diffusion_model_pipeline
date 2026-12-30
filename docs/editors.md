@@ -1,5 +1,8 @@
 # Gemini and Local Editor Adapters
 
+The correction pipeline applies a configured restoration step to raw editor candidates
+before judging the image it delivers. [Unchanged-pixel settings and evidence](note/T58-keep-unchanged.md)
+
 The model roles supporting an edit use the profile's independent VLM/LLM backend bindings (decision 1011). A selected `edit_verifier` may use a different backend from the generation verifier or planner, subject to the provider's window, listing and independence policy. The image editor route retains its separate capability and pixel-preservation checks. [VLM role configuration](note/R3-vlm-role-backends.md).
 
 FLUX.2 generation and unmasked semantic/reference editing now share its listener, scheduler and transient model owner with native-mask editing. The new operations are explicitly disabled in committed profiles pending separate GPU qualification. See [operation setup and evidence limits](note/flux2-image-operations.md) and the [CPU handoff](../tasks/R3_FLUX2_GEN_TASK.md).

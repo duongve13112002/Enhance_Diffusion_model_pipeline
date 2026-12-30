@@ -781,6 +781,14 @@ def _persist_pass(
             editor.candidate.descriptor.media_type.value,
             editor.candidate.data,
         )
+    if result.restored_candidate is not None:
+        restored = result.restored_candidate
+        registry.store.add_artifact(
+            result.job_id,
+            CorrectionArtifactKind.RESTORED_CANDIDATE,
+            restored.descriptor.media_type.value,
+            restored.data,
+        )
     composite_id = None
     mask_id = None
     if result.composite is not None:

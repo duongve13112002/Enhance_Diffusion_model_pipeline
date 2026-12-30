@@ -205,6 +205,10 @@ _RECORD = (
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
+        "keep_unchanged.KeepUnchangedEvidence",
+        "Durable candidate evidence. The nested settings are already scanned through each route.",
+    ),
+    (
         "observation_audit._AnchorObservationWire",
         "Strict SOURCE audit reply. The role enum and 0 to 1000 grid are protocol values. "
         "No field is loaded from a profile.",

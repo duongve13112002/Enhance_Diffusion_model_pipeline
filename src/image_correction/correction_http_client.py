@@ -791,7 +791,8 @@ def _deliverable_document(value: object) -> dict[str, Any]:
     if (
         not isinstance(value, dict)
         or set(value) != _DELIVERABLE_KEYS
-        or value["kind"] not in {"source", "raw_candidate", "composite_candidate"}
+        or value["kind"]
+        not in {"source", "raw_candidate", "composite_candidate", "restored_candidate"}
         or not isinstance(value["sha256"], str)
         or SHA256_HEX.fullmatch(value["sha256"]) is None
         or not isinstance(value["label"], str)

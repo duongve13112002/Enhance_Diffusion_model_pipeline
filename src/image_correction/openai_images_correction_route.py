@@ -1101,6 +1101,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                 visual_verifier=_no_visual_report,
                 preservation=preservation,
                 capability_preflight=route_capability_preflight(self._source_geometry),
+                keep_unchanged=self._technical_profile.keep_unchanged,
                 cancel_requested=attempt.cancelled,
                 size_multiple=route_size_multiple(self._source_geometry),
                 reference_cap=self._reference_cap,

@@ -183,7 +183,7 @@ def _delivered_attempt(
 def _candidate_image(
     store: CorrectionJobStore, attempt: CandidateAttemptRecord
 ) -> PageImage | None:
-    """The delivered image: the hash-bound composite when the report names one, else raw."""
+    """Read the candidate named by its hash-bound report."""
 
     wanted_id = attempt.raw_candidate_artifact_id
     label = "Raw candidate (unverified)"
@@ -201,11 +201,27 @@ def _candidate_image(
         item.artifact_id: item
         for item in store.artifacts_for_job(attempt.job_id)
         if item.kind
-        in {CorrectionArtifactKind.RAW_CANDIDATE, CorrectionArtifactKind.COMPOSITE_CANDIDATE}
+        in {
+            CorrectionArtifactKind.RAW_CANDIDATE,
+            CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+            CorrectionArtifactKind.RESTORED_CANDIDATE,
+            CorrectionArtifactKind.SOURCE_IMAGE,
+            CorrectionArtifactKind.USER_MASK,
+        }
     }
     record = records.get(wanted_id)
-    if record is None:
+    if record is None or record.kind not in {
+        CorrectionArtifactKind.RAW_CANDIDATE,
+        CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+    }:
         raise ReviewPageError("delivered candidate artifact is missing")
+    if isinstance(report, dict) and report.get("keep_unchanged") is not None and composite is None:
+        bound = store._bound_restoration(report, record, records)
+        if bound is None:
+            raise ReviewPageError("restored candidate evidence is unbound")
+        record = bound[0]
+        if record.kind is CorrectionArtifactKind.RESTORED_CANDIDATE:
+            label = "Restored candidate (unverified)"
     data = store.read_artifact(record.artifact_id)
     return PageImage(label, record.media_type, data, record.sha256)
 

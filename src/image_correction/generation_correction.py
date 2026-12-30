@@ -47,6 +47,7 @@ from image_correction.correction_gate import REVIEW_BUNDLE_INVALID, PriorGenerat
 from image_correction.correction_jobs import (
     DELIVERABLE_KIND_COMPOSITE,
     DELIVERABLE_KIND_RAW,
+    DELIVERABLE_KIND_RESTORED,
     CorrectionArtifactKind,
     CorrectionJobDriverError,
     CorrectionJobState,
@@ -140,11 +141,20 @@ COUNT_REPAIR_FACTS_SHA256: Final = "count_repair_facts_sha256"
 _MediaType = Literal["image/png", "image/jpeg", "image/webp"]
 # Protocol-bound: the artifact kinds that hold a correction job's corrected image.
 _RESULT_KINDS: Final = frozenset(
-    {CorrectionArtifactKind.COMPOSITE_CANDIDATE, CorrectionArtifactKind.RAW_CANDIDATE}
+    {
+        CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+        CorrectionArtifactKind.RAW_CANDIDATE,
+        CorrectionArtifactKind.RESTORED_CANDIDATE,
+    }
 )
-# Protocol-bound: the ``DurableDeliverable.kind`` values that name one of those artifacts (the
-# two image roles of the correction store's own deliverable vocabulary, not copies of them).
-_RESULT_DELIVERABLE_KINDS: Final = frozenset({DELIVERABLE_KIND_RAW, DELIVERABLE_KIND_COMPOSITE})
+# Protocol-bound: correction store deliverable kinds for corrected images.
+_RESULT_DELIVERABLE_KINDS: Final = frozenset(
+    {
+        DELIVERABLE_KIND_RAW,
+        DELIVERABLE_KIND_COMPOSITE,
+        DELIVERABLE_KIND_RESTORED,
+    }
+)
 # Protocol-bound: the only artifact kinds a job holds when it ended before its reference stage
 # (the submitted inputs and what planning itself records). Any other kind is a later step.
 _BEFORE_REFERENCE_STAGE_KINDS: Final = frozenset(
@@ -288,6 +298,11 @@ class InProcessGenerationCorrector:
         def read() -> tuple[bytes, str]:
             for item in reversed(self._store.artifacts_for_job(correction_job)):
                 if item.sha256 == sha256 and item.kind in _RESULT_KINDS:
+                    if item.kind is CorrectionArtifactKind.RESTORED_CANDIDATE:
+                        bound = self._store.read_deliverable(correction_job)
+                        if bound is None or bound[0].artifact_id != item.artifact_id:
+                            raise GenerationCorrectionError("correction_result_missing")
+                        return bound[1], item.media_type
                     return self._store.read_artifact(item.artifact_id), item.media_type
             raise GenerationCorrectionError("correction_result_missing")
 
@@ -645,12 +660,7 @@ class InProcessGenerationCorrector:
         bundles = [
             item for item in artifacts if item.kind is CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE
         ]
-        finals = [
-            item
-            for item in artifacts
-            if item.kind
-            in {CorrectionArtifactKind.COMPOSITE_CANDIDATE, CorrectionArtifactKind.RAW_CANDIDATE}
-        ]
+        finals = [item for item in artifacts if item.kind in _RESULT_KINDS]
         bundle_id: str | None = None
         bundle_sha: str | None = None
         ledger_sha = prior.ledger.sha256
@@ -798,6 +808,16 @@ def verified_automatic_pass(
         return None, "delivered_digest_missing"
     if digest not in {item.sha256 for item in finals}:
         return None, "delivered_digest_not_stored"
+    if any(
+        item.sha256 == digest and item.kind is CorrectionArtifactKind.RESTORED_CANDIDATE
+        for item in finals
+    ):
+        try:
+            restored = store.read_deliverable(job_id)
+        except (CorrectionJobStoreError, ValueError, OSError):
+            return None, "disposition_unreadable"
+        if restored is None or restored[0].sha256 != digest or not restored[0].label.is_pass:
+            return None, "not_an_automatic_pass"
     return digest, None
 
 

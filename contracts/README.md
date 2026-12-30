@@ -1,5 +1,9 @@
 # Application Contracts
 
+A correction deliverable may have kind `restored_candidate`. Its candidate
+report includes `keep-unchanged/1` with source, raw and final identities plus raw
+technical verification. [Restoration evidence](../docs/note/T58-keep-unchanged.md)
+
 **Request images (1038, R-242, R-260).** The generation API keeps its existing multipart order. An `input_image` binds a typed edit to the prepared source. Each required reference can grant `allow_cloud_comparison` (strict boolean, absent means no grant) only with explicit job consent. A true value is forbidden on the source or optional generation illustrations. The stored ordered user-image hashes bind the grant. Historical requests receive no new rights. Comparison receipts identify the actual image transfers by stage. See [the edit contract](../docs/generation-pipeline.md#editing-a-supplied-canvas-with-samples-1038).
 
 Decision 1011 records the configured sharing groups on admission. Generation exposes

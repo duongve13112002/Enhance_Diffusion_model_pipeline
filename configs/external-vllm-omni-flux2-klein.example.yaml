@@ -996,6 +996,12 @@ correction:
   preservation:
     vllm-omni-flux2-klein:
       strategy: native_only
+      keep_unchanged:
+        enabled: true
+        difference_threshold: 15.0
+        blur_sigma: 8.0
+        transition_width: 60.0
+        color_match: true
       inner_feather_px: null
       png_compress_level: null
       max_feather_pixel_passes: null

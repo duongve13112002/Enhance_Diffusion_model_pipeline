@@ -1,5 +1,12 @@
 # Configuration Specification
 
+Every correction route declares `correction.preservation.<route>.keep_unchanged` with
+`enabled`, `difference_threshold` (mean RGB difference on the 8-bit sample scale),
+`blur_sigma` and `transition_width` (pixels), and `color_match`. Editing profiles enable
+the step. Set `enabled: false` on a route to keep its previous output bytes. A global
+edit below the threshold can be erased and is recorded as an unverified edit. See
+[restoration evidence](../docs/note/T58-keep-unchanged.md).
+
 T22b profiles require explicit keys in each configured parent. The curator
 profile declares `knowledge_curator_import.infor_import.declared_names`.
 Runtime profiles declare `knowledge.image_vectors`, `knowledge.reference_selection`,

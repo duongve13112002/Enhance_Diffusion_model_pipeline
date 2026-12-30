@@ -1,5 +1,10 @@
 # Implementation Notes
 
+## Unchanged pixels (T58, decisions 1202–1204)
+
+Use one shared CPU transform and retain raw verification with the final bytes. The existing
+canonical decoder and route limits govern input admission. [Algorithm and evidence](docs/note/T58-keep-unchanged.md)
+
 ## Generation mask delivery (T6, decision 1200)
 
 The generation gate checks exterior pixels independently of correction's verdict. Supplied-image resume stays refused. [Mask research and threshold selection](docs/note/T6-generation-mask.md)

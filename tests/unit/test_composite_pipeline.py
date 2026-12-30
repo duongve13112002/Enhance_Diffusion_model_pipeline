@@ -308,19 +308,22 @@ def _compose(
     route = CorrectionEditorRoute(
         capabilities=capability,
         editor=adapt_contract_editor(active_editor),
-        technical_profile=profile or _profile(strategy)
-        if strategy.is_composite
-        else TechnicalVerificationProfile(
-            preservation_metric=None,
-            fixed_canvas_width=None,
-            fixed_canvas_height=None,
-            max_outside_support_change_ratio=0.0,
-            max_protected_change_ratio=0.0,
-            pixel_change_threshold=0,
-            outside_support_mode="gate",
-            max_candidate_bytes=BYTE_BOUND,
-            max_image_pixels=PIXEL_BOUND,
-            preservation=strategy,
+        technical_profile=profile
+        or (
+            _profile(strategy)
+            if strategy.is_composite
+            else TechnicalVerificationProfile(
+                preservation_metric=None,
+                fixed_canvas_width=None,
+                fixed_canvas_height=None,
+                max_outside_support_change_ratio=0.0,
+                max_protected_change_ratio=0.0,
+                pixel_change_threshold=0,
+                outside_support_mode="gate",
+                max_candidate_bytes=BYTE_BOUND,
+                max_image_pixels=PIXEL_BOUND,
+                preservation=strategy,
+            )
         ),
         visual_verifier=visual,
         cancel_and_cleanup=lambda: None,

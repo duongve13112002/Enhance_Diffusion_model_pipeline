@@ -248,6 +248,7 @@ class CorrectionArtifactKind(StrEnum):
     REVIEWED_PLAN = "reviewed_plan"
     REVIEWED_AUTHORIZATION = "reviewed_authorization"
     RAW_CANDIDATE = "raw_candidate"
+    RESTORED_CANDIDATE = "restored_candidate"
     # A deterministic composite final kept beside, never instead of, its raw candidate.
     COMPOSITE_CANDIDATE = "composite_candidate"
     # The exact reviewed support mask a composite final was built through.
@@ -303,9 +304,15 @@ DELIVERABLE_MEDIA_TYPE: Final = "application/vnd.image-correction.deliverable+js
 _DELIVERABLE_SCHEMA: Final = "image-correction-deliverable-v1"
 DELIVERABLE_KIND_SOURCE: Final = "source"
 DELIVERABLE_KIND_RAW: Final = "raw_candidate"
+DELIVERABLE_KIND_RESTORED: Final = "restored_candidate"
 DELIVERABLE_KIND_COMPOSITE: Final = "composite_candidate"
 _DELIVERABLE_KINDS: Final = frozenset(
-    {DELIVERABLE_KIND_SOURCE, DELIVERABLE_KIND_RAW, DELIVERABLE_KIND_COMPOSITE}
+    {
+        DELIVERABLE_KIND_SOURCE,
+        DELIVERABLE_KIND_RAW,
+        DELIVERABLE_KIND_COMPOSITE,
+        DELIVERABLE_KIND_RESTORED,
+    }
 )
 # Protocol-bound bound of one DELIVERABLE record, read back before it is trusted.
 _DELIVERABLE_MAX_BYTES: Final = 65_536
@@ -374,6 +381,7 @@ _AUTO_REFERENCE_DERIVED_KINDS = frozenset(
     {
         CorrectionArtifactKind.RAW_CANDIDATE,
         CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+        CorrectionArtifactKind.RESTORED_CANDIDATE,
         CorrectionArtifactKind.SUPPORT_MASK,
         CorrectionArtifactKind.TECHNICAL_REPORT,
         CorrectionArtifactKind.VISUAL_REPORT,
@@ -797,6 +805,7 @@ _SOURCE_DELIVERABLE_FROM = frozenset(
 _DELIVERABLE_IMAGE_KINDS: Final = {
     DELIVERABLE_KIND_SOURCE: CorrectionArtifactKind.SOURCE_IMAGE,
     DELIVERABLE_KIND_RAW: CorrectionArtifactKind.RAW_CANDIDATE,
+    DELIVERABLE_KIND_RESTORED: CorrectionArtifactKind.RESTORED_CANDIDATE,
     DELIVERABLE_KIND_COMPOSITE: CorrectionArtifactKind.COMPOSITE_CANDIDATE,
 }
 _REQUEST_INPUT_KINDS = (
@@ -2190,6 +2199,15 @@ class CorrectionJobStore:
         if not isinstance(summary, dict) or summary.get("job_id") != current.job_id:
             return None
         artifacts = {item.artifact_id: item for item in self.artifacts_for_job(current.job_id)}
+        restoration_defects: tuple[str, ...] = ()
+        replay = summary.get("replay_key")
+        if (
+            isinstance(replay, dict)
+            and replay.get("keep_unchanged") is not None
+            and summary.get("keep_unchanged") is None
+            and not uncertified_composite
+        ):
+            return None
         # The composite final is delivered only when the stored report proves zero outside
         # mismatch; otherwise the raw editor candidate is, never the composite.
         composite = (
@@ -2213,11 +2231,18 @@ class CorrectionJobStore:
             )
             if raw is None or raw.kind is not CorrectionArtifactKind.RAW_CANDIDATE:
                 return None
-            if raw_unreviewed and not _raw_candidate_structurally_verified(
-                summary, raw, _stored_source_sha256(artifacts.values())
-            ):
-                return None
-            kind, artifact = DELIVERABLE_KIND_RAW, raw
+            if summary.get("keep_unchanged") is not None and summary.get("composite") is None:
+                bound = self._bound_restoration(summary, raw, artifacts)
+                if bound is None:
+                    return None
+                artifact, restoration_defects = bound
+                kind = DELIVERABLE_KIND_RAW if artifact is raw else DELIVERABLE_KIND_RESTORED
+            else:
+                if raw_unreviewed and not _raw_candidate_structurally_verified(
+                    summary, raw, _stored_source_sha256(artifacts.values())
+                ):
+                    return None
+                kind, artifact = DELIVERABLE_KIND_RAW, raw
         violated: tuple[str, ...] = ()
         defects: tuple[str, ...] = ()
         ranked = False
@@ -2259,12 +2284,12 @@ class CorrectionJobStore:
         label = edit_label_for(
             _LABEL_STATES[to_state],
             reason_code=reason_code,
-            defect_reasons=defects,
+            defect_reasons=tuple(dict.fromkeys((*defects, *restoration_defects))),
             violated_requirement_ids=violated,
             unmet_list_available=unmet_available,
             composite_certified=certified,
-            report_readable=ranked
-            or not (to_state is CorrectionJobState.COMPLETED and ranking_expected),
+            report_readable=not restoration_defects
+            and (ranked or not (to_state is CorrectionJobState.COMPLETED and ranking_expected)),
             # Decisions 384, 397: provenance recorded with the candidate when it was stored,
             # so no terminal path (automatic, review accept, legacy mode) can turn a soft
             # guide into a pass.
@@ -2367,6 +2392,78 @@ class CorrectionJobStore:
             raise CorrectionJobIntegrityError("deliverable record is ambiguous")
         return found[0] if found else None
 
+    def _bound_restoration(
+        self,
+        summary: dict[str, Any],
+        raw: CorrectionArtifactRecord,
+        artifacts: dict[str, CorrectionArtifactRecord],
+    ) -> tuple[CorrectionArtifactRecord, tuple[str, ...]] | None:
+        from image_correction.keep_unchanged import KeepUnchangedEvidence
+
+        try:
+            evidence = KeepUnchangedEvidence.model_validate(summary["keep_unchanged"])
+            key = summary["replay_key"]
+            technical = summary["technical_report"]
+            if (
+                raw.kind is not CorrectionArtifactKind.RAW_CANDIDATE
+                or summary.get("job_id") != raw.job_id
+                or evidence.settings.model_dump(mode="json") != key.get("keep_unchanged")
+                or evidence.raw_sha256 != raw.sha256
+                or evidence.raw_technical_report.candidate_sha256 != raw.sha256
+                or evidence.raw_technical_report.outcome.value == "failed"
+                or summary["candidate"]["sha256"] != raw.sha256
+                or technical["candidate_sha256"] != evidence.final_sha256
+                or technical["source_sha256"] != _stored_source_sha256(artifacts.values())
+                or evidence.raw_technical_report.source_sha256
+                not in {evidence.source_sha256, technical["source_sha256"]}
+                or technical["outcome"] not in {"passed", "needs_review", "not_completed"}
+            ):
+                return None
+            source = next(
+                item
+                for item in artifacts.values()
+                if item.sha256 == evidence.source_sha256
+                and item.kind
+                in {
+                    CorrectionArtifactKind.SOURCE_IMAGE,
+                    CorrectionArtifactKind.RAW_CANDIDATE,
+                    CorrectionArtifactKind.RESTORED_CANDIDATE,
+                }
+            )
+            masks = tuple(
+                item for item in artifacts.values() if item.kind is CorrectionArtifactKind.USER_MASK
+            )
+            if tuple(item.sha256 for item in masks) != (
+                () if evidence.user_mask_sha256 is None else (evidence.user_mask_sha256,)
+            ):
+                return None
+            if masks:
+                self.read_artifact(masks[0].artifact_id)
+            self.read_artifact(source.artifact_id)
+            self.read_artifact(raw.artifact_id)
+            if evidence.final_sha256 == raw.sha256:
+                return raw, evidence.blocking_reasons
+            if evidence.skip_reason is not None:
+                return None
+            final = next(
+                item
+                for item in artifacts.values()
+                if item.kind is CorrectionArtifactKind.RESTORED_CANDIDATE
+                and item.sha256 == evidence.final_sha256
+            )
+            self.read_artifact(final.artifact_id)
+            return final, evidence.blocking_reasons
+        except (
+            CorrectionJobStoreError,
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            StopIteration,
+        ):
+            return None
+
     def read_deliverable(self, job_id: str) -> tuple[DurableDeliverable, bytes] | None:
         """The current deliverable with its bytes, re-hashed against the recorded sha256."""
 
@@ -2376,6 +2473,31 @@ class CorrectionJobStore:
         data = self.read_artifact(deliverable.artifact_id)
         if hashlib.sha256(data).hexdigest() != deliverable.sha256:
             raise CorrectionJobIntegrityError("deliverable bytes do not match the recorded sha256")
+        if deliverable.kind in {DELIVERABLE_KIND_RAW, DELIVERABLE_KIND_RESTORED}:
+            record = next(
+                (
+                    item
+                    for item in self.candidates_for_job(job_id)
+                    if item.ordinal == deliverable.candidate_index
+                ),
+                None,
+            )
+            if record is None:
+                raise CorrectionJobIntegrityError("deliverable lacks its candidate record")
+            report = self.read_artifact(record.result_artifact_id)
+            if hashlib.sha256(report).hexdigest() != record.result_sha256:
+                raise CorrectionJobIntegrityError("deliverable report digest differs")
+            summary = loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)
+            if not isinstance(summary, dict) or summary.get("job_id") != job_id:
+                raise CorrectionJobIntegrityError("deliverable report job differs")
+            if deliverable.kind == DELIVERABLE_KIND_RESTORED or (
+                summary.get("keep_unchanged") is not None and summary.get("composite") is None
+            ):
+                artifacts = {item.artifact_id: item for item in self.artifacts_for_job(job_id)}
+                raw = artifacts.get(record.raw_candidate_artifact_id or "")
+                bound = None if raw is None else self._bound_restoration(summary, raw, artifacts)
+                if bound is None or bound[0].artifact_id != deliverable.artifact_id:
+                    raise CorrectionJobIntegrityError("restored deliverable evidence differs")
         return deliverable, data
 
     def request_cancel(

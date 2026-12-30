@@ -70,6 +70,9 @@ All note prose is English. Exact original-language inputs or quotations may rema
 
 ## Active note register
 
+T58 records the shared restoration settings, the deliverable evidence and the upstream
+algorithm verified by source inspection. [Unchanged pixels](T58-keep-unchanged.md)
+
 - [CI run 46948563306](CI-cifix11.md) records runtime deadline and fetch diagnostics contracts and the corresponding CPU verification scope.
 
 - [R3 curator scale](R3-curator-scale.md) covers legacy profiling, A/B approval, manifest and attachment binding, and the PM's labelled VLM experiment. Use it with the curator CLI. Live VLM quality is pending.

@@ -15,6 +15,8 @@ MarkupSafe==3.0.3
 # R3-PRES-REPORT: the exterior-preservation metric (preservation_metric.py) imports numpy lazily
 # on the correction path; the version is the tested .venv version already pinned for DINO.
 numpy==2.5.3
+# T58 uses the upstream CPU Gaussian, distance-transform and LAB kernels on correction routes.
+opencv-python-headless==4.11.0.86
 openai==3.13.0
 Pillow==12.3.0
 pydantic==2.13.5
