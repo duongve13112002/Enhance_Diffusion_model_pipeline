@@ -615,6 +615,7 @@ class ConceptSelectionStage:
         if not admits(record.calls_dispatched + 1, record.max_calls_per_job):
             row.outcome = JOB_CAP
             return None
+        sentence: KeywordContext | None = None
         context_text: str | None = None
         if settings.context_mode != CONTEXT_NONE:
             cut = self._context(keyword, sources, segments)
@@ -657,8 +658,9 @@ class ConceptSelectionStage:
             keyword.query,
             pool.restored_text,
             [(wire, item.name, item.description) for wire, item in wire_to_concept.items()],
-            context_text,
             glossary_hints=glossary_hints,
+            context_cut=sentence,
+            mark_occurrence=self._prompt.marks_occurrence,
         )
         row.context["user_text_sha256"] = hashlib.sha256(user_text.encode("utf-8")).hexdigest()
         # What a reply must not echo back into the evidence: the instructions and the payload.

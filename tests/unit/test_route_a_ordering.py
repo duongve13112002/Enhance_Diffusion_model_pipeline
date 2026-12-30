@@ -28,12 +28,14 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from image_correction.concept_selection_prompts import CONTEXT_REGISTRY, JUDGED_USE_PROMPT_ID
 from image_correction.concept_selection_schema import (
     CONTEXT_UNAVAILABLE,
     CONTEXT_UNAVAILABLE_KEYWORD_ONLY,
     CURRENT_RECORD_VERSION,
     JOB_CAP,
     PICKED,
+    PICKED_NONE,
     POOL_EMPTY,
     PROVIDER_CLAUDE,
     PROVIDER_LOCAL,
@@ -46,6 +48,7 @@ from image_correction.generation_concept_selection import (
     KeywordSelectionRecord,
     PromptSources,
 )
+from image_correction.generation_retrieval import freeze_reference_request
 from image_correction.route_a_context import ContextFailure, recompute_context, segments_of
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.route_a_doubles import PoolDouble, concept, keyword, same, stage_for
@@ -64,6 +67,8 @@ CONTEXT = {
     "order_policy": "score_desc",
     "context_mode": "keyword_sentence",
 }
+USE_PROMPT = CONTEXT_REGISTRY[JUDGED_USE_PROMPT_ID]
+USE_CONTEXT = {**CONTEXT, "prompt_id": USE_PROMPT.prompt_id, "prompt_sha256": USE_PROMPT.sha256}
 VI = (
     "Một người đàn ông mặc áo dài đội khăn đóng đứng trước đình làng. "
     "Cạnh ông là cô gái cầm nón lá."
@@ -286,6 +291,125 @@ async def test_the_call_carries_the_keywords_sentence_and_the_record_binds_the_e
     parsed = parse_record(record.as_record())
     assert isinstance(parsed, ConceptSelectionRecord) and parsed.record_version == "3"
     assert parsed.record_version == CURRENT_RECORD_VERSION
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw", "surface", "query"),
+    [
+        ("Une fille nommée rose tient une rose rouge.", "rose", "rose"),
+        ("Une boutique appelée thé vend du thé.", "thé", "thé"),
+        ("Una tienda llamada cafe vende cafe.", "cafe", "cafe"),
+        ("Une boutique appelée the\u0301 vend du the\u0301.", "the\u0301", "thé"),
+        ("店铺叫松\uff0c店外有一棵松。", "松", "松"),
+    ],
+)
+async def test_same_query_has_two_requests_and_only_its_own_pick_travels(
+    project_tmp: Path, raw: str, surface: str, query: str
+) -> None:
+    offsets = [raw.index(surface), raw.rindex(surface)]
+    keywords = [
+        replace(keyword(i, query), source_span=(offset, offset + len(surface)))
+        for i, offset in enumerate(offsets, start=1)
+    ]
+    sources = PromptSources({"original": raw}, {"original": sha(raw)})
+    stage, _, double, pool = stage_for(
+        project_tmp, same(of=1), same("C1", of=1), selection=USE_CONTEXT
+    )
+
+    selection, record = await run(stage, keywords, sources=sources)
+
+    first, second = payloads(double.calls)
+    assert first["query"] == second["query"] == query
+    assert first["candidates"] == second["candidates"]
+    for payload, row, offset in zip((first, second), record.keywords, offsets, strict=True):
+        assert payload["judged_use"] == {
+            "before": raw[row.context["start"] : offset],
+            "text": surface,
+            "after": raw[offset + len(surface) : row.context["end"]],
+            "source_start": offset,
+        }
+        assert "context" not in payload
+    assert len(pool.requests) == record.calls_dispatched == 2
+    assert first != second
+    assert [row.outcome for row in record.keywords] == [PICKED_NONE, PICKED]
+    assert [row.context["user_text_sha256"] for row in record.keywords] == [
+        sha(sent_text(call)) for call in double.calls
+    ]
+    (pick,) = selection.route_a_picks()
+    assert (pick.requirement_id, pick.asset_ids) == ("R2", ("asset-1a",))
+    request = freeze_reference_request(
+        keywords,
+        job_id="sensefix",
+        ledger_sha256=sha(raw),
+        destination="local",
+        max_bundle_bytes=1024,
+        per_keyword_max_references=1,
+        picks={pick.requirement_id: pick},
+        catalogue_only=True,
+    )
+    assert [(row.requirement_id, row.concept_id) for row in request.keywords] == [
+        ("R2", pick.concept_id)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["missing", "moved", "changed_source", "context_off", "skip"])
+async def test_unknown_occurrence_is_explicit_when_the_profile_allows_a_call(
+    project_tmp: Path, case: str
+) -> None:
+    original = "A girl called rose holds a rose."
+    raw = (
+        "A young girl called rose holds a rose."
+        if case in {"moved", "changed_source"}
+        else original
+    )
+    offset = original.rindex("rose")
+    bound_digest = sha(original) if case == "changed_source" else sha(raw)
+    sources = PromptSources({"original": raw}, {"original": bound_digest})
+    span = None if case in {"missing", "skip"} else (offset, offset + len("rose"))
+    selection = {
+        **USE_CONTEXT,
+        "missing_context": "skip" if case == "skip" else "keyword_only",
+        "context_mode": "none" if case == "context_off" else "keyword_sentence",
+    }
+    stage, _, double, _ = stage_for(project_tmp, same(of=1), selection=selection)
+
+    _, record = await run(stage, [replace(keyword(1, "rose"), source_span=span)], sources=sources)
+
+    if case == "skip":
+        assert not double.calls and record.keywords[0].outcome == CONTEXT_UNAVAILABLE
+        return
+    (payload,) = payloads(double.calls)
+    assert payload["judged_use"] is None
+    assert payload.get("context") == (raw if case == "moved" else None)
+
+
+@pytest.mark.asyncio
+async def test_restoration_does_not_move_the_original_span(project_tmp: Path) -> None:
+    raw = "A cafe named cafee now sells cafee."
+    corrected = "A café named café now sells café."
+    query, restored = "cafee", "café"
+    offset = raw.rindex(query)
+    moved_offset = corrected.rindex(restored)
+    assert moved_offset != offset
+    sources = PromptSources({"original": raw}, {"original": sha(raw)})
+    keywords = [
+        replace(keyword(i, query), source_span=(start, start + len(query)))
+        for i, start in enumerate((offset, moved_offset), start=1)
+    ]
+    pool = PoolDouble(default=[concept(1)], restored=restored)
+    stage, _, double, _ = stage_for(
+        project_tmp, same("C1", of=1), same(of=1), pool=pool, selection=USE_CONTEXT
+    )
+
+    await run(stage, keywords, sources=sources)
+
+    valid, stale = payloads(double.calls)
+    assert valid["restored_query"] == stale["restored_query"] == restored
+    assert valid["judged_use"]["source_start"] == offset
+    assert valid["judged_use"]["text"] == query
+    assert stale["judged_use"] is None
 
 
 @pytest.mark.asyncio

@@ -18,6 +18,16 @@ For one keyword the knowledge service returns a small pool of catalogue concepts
 | Off by default | Both blocks are absent in every committed profile; with route A off every committed profile digest is unchanged. |
 | Unproven | No live pool, Claude, GPU or H200 round has run. The deadlines, admission and binding numbers in the overlays are unmeasured proposals. The loss of correct picks to a merged-call `unclear` verdict on the same concept is unmeasured (the job record carries `dropped_concept_unclear` counts to measure it in the first GPU round). |
 
+## Single-name catalogues
+
+The S5a opt-in [selection prompt](../../prompts/README.md) applies to a store with one concept per name (decision 1080). The R-258/R-261 T6 preregistration scores named clean, unaccented, misspelled, bilingual and translated queries alongside negatives. The offline kit reproduces pool admission, restoration and max-cosine k/t scoring. Match catalogue bytes and embedding identity to the runtime for deployment claims. Pool recall and the rate of negative queries producing candidates describe this component. The R-261 image-job gate still requires its own run.
+
+## Judging one use of a repeated word
+
+Decision 1197 adds optional `concept_select_guard_pc_r5` for R-206, R-258 and R-261. Use the existing prompt keys and `context_mode: keyword_sentence`. Route A marks a use when the planner's bound span matches the original query. It splits the bounded context into `judged_use.before`, `text` and `after`, with `source_start` indexing the original prompt in Unicode code points. JSON string escaping keeps user text inside these fields. A missing, mismatched or disabled span gives `judged_use: null` on a call without a bound occurrence. The configured `skip` still skips when no context cut is available. [Route-A prompt keys](../../prompts/README.md#versioning-and-evaluation)
+
+The chooser states the meaning of the marked use before judging candidates. A matching name supplies no evidence for the stored thing. When the name is also an ordinary term for things of another origin, other words in the sentence must support a `same` or `narrower` relation. Separate planner requirements keep separate choices through catalogue allocation. CPU payload and binding checks use labelled doubles. Live pool, chooser accuracy and image quality are unmeasured.
+
 ## Context-aware route A (decisions 445 A, 446 A; task [R3-ROUTEA-CONTEXT](../../tasks/R3_ROUTEA_CONTEXT_TASK.md))
 
 Run 439 spent its cap of 3 in planner order and sent the keyword alone, so some jobs sent no reference. After run 439 the stage fetches every keyword's pool first (retrieval only, free), ranks the keywords by their pool's top retrieval score and spends the cap from the top, and each call carries the keyword's own sentence.
