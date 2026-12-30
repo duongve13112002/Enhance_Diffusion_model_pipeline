@@ -2114,6 +2114,16 @@
   },
   {
     "file": "knowledge_auto_bundles.py",
+    "function": "picture_concept_matches",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(record.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Reads bounded snapshot evidence before validating depicted subjects and assertions."
+  },
+  {
+    "file": "knowledge_auto_bundles.py",
     "function": "snapshot_asset",
     "parser": "loads_bounded",
     "ordinal": 1,
@@ -2221,6 +2231,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_production.py",
+    "function": "_load_auto_bundle",
+    "parser": "validate_json_bounded",
+    "ordinal": 2,
+    "call": "validate_json_bounded(AutoReferenceBundleV5, encoded, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Reads v5 with the same stored byte and digest bounds as v4."
   },
   {
     "file": "knowledge_production.py",

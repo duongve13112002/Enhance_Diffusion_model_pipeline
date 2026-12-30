@@ -43,7 +43,13 @@ knowledge:
   reference_selection:
     representatives_per_concept: 8
     near_duplicate_cosine: 0.95
+    max_pictures_per_concept: 8
+    order_policy: [fewest_unrequested, most_requested, keyword_score]
 ```
+
+The selector accepts an ordered, nonempty subset of those criteria and
+`representative_rank`. The per-concept cap must fit within the representative
+count. Keep `knowledge.concept_retrieval` null with this block enabled.
 
 Complete count profiles must specify `count_verification.generation`. Use `null` to leave generation counts unscoped; a generation COUNT row then never attests by the qualified route, also under `count_verification.use: attest`. The following example measures the named reader with required planner language fields and generation enforcement `qualified_route`. Substitute the registered set digest. For `use: attest` supply both the new report path under `runs/` and the digest returned by the [generation runner](../docs/note/GENCOUNT-1226.md).
 

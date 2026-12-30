@@ -70,7 +70,10 @@ def _vector_settings(**overrides: object) -> ImageVectorSettings:
 
 def _selection(count: int = 2, threshold: float = 0.95) -> ReferenceSelectionSettings:
     return ReferenceSelectionSettings(
-        representatives_per_concept=count, near_duplicate_cosine=threshold
+        representatives_per_concept=count,
+        near_duplicate_cosine=threshold,
+        max_pictures_per_concept=count,
+        order_policy=("fewest_unrequested", "most_requested", "keyword_score"),
     )
 
 
@@ -169,6 +172,12 @@ def test_vector_settings_require_and_validate_each_key(key: str, bad: object) ->
     [
         ("representatives_per_concept", 0),
         ("near_duplicate_cosine", float("nan")),
+        ("max_pictures_per_concept", 0),
+        ("max_pictures_per_concept", 3),
+        ("max_pictures_per_concept", True),
+        ("order_policy", []),
+        ("order_policy", ["most_requested", "most_requested"]),
+        ("order_policy", ["unknown"]),
     ],
 )
 def test_selection_settings_require_and_validate_each_key(key: str, bad: object) -> None:

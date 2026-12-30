@@ -39,6 +39,24 @@ configured client's request builder for fresh v2 requests. Stored v1 replies
 remain readable. With `reference_selection: null`, the v1 wire and digest
 formats are unchanged.
 
+## Request-wide picture choice
+
+The automatic freeze intersects the caller's snapshot-bound pool with the
+picked concepts' representatives. It gives each wanted concept a picture
+before adding extras. A shared picture uses one slot while each keyword keeps
+its own assertion. The v5 reply records the picture order, matched names,
+co-depicted names and any concept left without a picture. Its keyword score
+uses cosine against the representative's indexed text vector, with the image
+channel fusion when configured. The order can
+favor clean pictures or choose pictures that cover more wanted concepts.
+The optional `total_reference_limit` on a concept request binds the consumer's
+image capacity to the frozen choice.
+
+| Question | Source at S4 base `0c4e5eed` | Finding |
+|---|---|---|
+| Where do picture IDs, names and assertions come from? | [Index build](../../src/image_correction/knowledge_index.py) | Representatives use asset IDs. Per-role retrieval records retain joined subjects and assertions. |
+| Which evidence survives resume? | [Automatic freeze](../../src/image_correction/knowledge_production.py) and [bundle contract](../../src/image_correction/knowledge_auto_bundles.py) | The service validates stored v4 or v5 bundles with their respective readers. Currentness checks the selected pictures at fresh freeze. |
+
 | Question | Source | Finding |
 |---|---|---|
 | How much distance state is needed? | NumPy 2.5.3 `_core/einsumfunc.py`, pinned in `requirements.txt` | Binary64 row contractions without a matrix product compute one distance per eligible picture and use linear workspace. |

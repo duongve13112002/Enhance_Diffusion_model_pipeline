@@ -76,7 +76,11 @@ from image_correction.knowledge_service_identity import (
     KnowledgeServiceIdentityMiddleware,
     required_service_scope,
 )
-from image_correction.knowledge_store import KnowledgeBlobUnavailableError, KnowledgeStore
+from image_correction.knowledge_store import (
+    KnowledgeBlobUnavailableError,
+    KnowledgeSnapshot,
+    KnowledgeStore,
+)
 from image_correction.openai_embeddings import EmbeddingBatchResult
 from image_correction.references import (
     BindingDecision,
@@ -1614,14 +1618,15 @@ async def test_freeze_deadline_covers_the_currentness_recheck_t7(
     project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with _service(project_root, project_tmp) as env:
-        service, runtime, store = env.service, env.runtime, env.store
-        list_current = store.list_current
+        service, runtime = env.service, env.runtime
+        get_current = KnowledgeSnapshot.get_current
 
-        def slow_list_current(*args: Any, **kwargs: Any) -> Any:
-            time.sleep(1.5)
-            return list_current(*args, **kwargs)
+        def slow_get_current(snapshot: KnowledgeSnapshot, record_id: str) -> Any:
+            if record_id == "asset-1":
+                time.sleep(1.5)
+            return get_current(snapshot, record_id)
 
-        monkeypatch.setattr(store, "list_current", slow_list_current)
+        monkeypatch.setattr(KnowledgeSnapshot, "get_current", slow_get_current)
         service._runtime = replace(
             runtime, api=runtime.api.model_copy(update={"public_request_timeout_ms": 500})
         )

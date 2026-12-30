@@ -78,6 +78,7 @@ from image_correction.knowledge_api import (
 from image_correction.knowledge_auto_bundles import (
     AUTO_BUNDLE_CONTRACT_VERSION,
     AUTO_BUNDLE_ID_PATTERN,
+    AUTO_BUNDLE_REPRESENTATIVE_VERSION,
     AUTO_THRESHOLD_SET_VERSION,
     BLOB_ID_PATTERN,
     BUNDLE_EXCEEDS_CLIENT_BOUND,
@@ -92,11 +93,15 @@ from image_correction.knowledge_auto_bundles import (
     AutoBundleRequest,
     AutoKeywordResolution,
     AutoReferenceBundle,
+    AutoReferenceBundleV5,
     AutoSelectionPolicy,
     AutoThresholdSet,
     BlobVerdict,
     BlobVerifier,
+    FrozenPictureSelection,
     NormalizedKeyword,
+    PictureConceptMatch,
+    ScoredRepresentative,
     SnapshotAuthorization,
     auto_bundle_request_sha256,
     build_auto_reference_bundle,
@@ -105,13 +110,16 @@ from image_correction.knowledge_auto_bundles import (
     editor_class_permits,
     may_send_to_cloud,
     normalize_auto_bundle_request,
+    picture_concept_matches,
     resolve_keyword,
+    resolve_representative_keywords,
     rights_valid_after,
     snapshot_authorization,
 )
 from image_correction.knowledge_contracts import (
     AssertionPayload,
     AssetPayload,
+    ConceptPayload,
     ConflictPayload,
     FacetValue,
     KnowledgeDomain,
@@ -202,12 +210,15 @@ from image_correction.reference_retrieval import (
     RetrievalRecord,
     RetrievalSnapshot,
     RetrievalSnapshotDescriptor,
+    ScoredRetrievalRecord,
+    _raw_cosine,
     rights_class_uses_sha256,
 )
 from image_correction.references import (
     BindingDecision,
     ReferenceAsset,
     ReferenceBindingCandidate,
+    ReferenceRole,
     RightsAction,
     StoreReaderPolicy,
     StoreTransferBatch,
@@ -2116,6 +2127,20 @@ class ConcreteKnowledgeProductionService:
             principal_id=principal_id,
             snapshot_id=active.snapshot.descriptor.snapshot_id,
         )
+        reference_selection = self._runtime.reference_selection
+        if reference_selection is None and request.total_reference_limit is not None:
+            raise KnowledgeApiError(
+                422,
+                "representative_selection_disabled",
+                "The request's total picture limit requires representative selection.",
+            )
+        if reference_selection is not None and (
+            active.image_projection is None
+            or active.image_projection.selection_sha256 != reference_selection.sha256()
+        ):
+            raise KnowledgeApiError(
+                409, "concept_binding_stale", "The active index has no matching representatives."
+            )
         evaluated_at = self._now()
         texts = tuple(keyword.query_text for keyword in keywords)
         try:
@@ -2163,7 +2188,11 @@ class ConcreteKnowledgeProductionService:
             min_dense_cosine=settings.min_dense_cosine,
             per_keyword_max_references=request.per_keyword_max_references,
             reserve_per_keyword=request.reserve_per_keyword,
-            candidate_window=retrieval.candidate_limit,
+            candidate_window=(
+                retrieval.candidate_limit
+                if reference_selection is None
+                else reference_selection.representatives_per_concept
+            ),
             min_rights_validity_seconds=settings.min_rights_validity_seconds,
             destination=request.destination,
             require_cloud_retention=self._runtime.bundle.require_cloud_retention_permission,
@@ -2171,22 +2200,49 @@ class ConcreteKnowledgeProductionService:
             rights_class_uses=retrieval.rights_class_uses,
         )
         verifier = self._auto_blob_verifier(deadline)
+        reserve_verifier = self._auto_reserve_verifier(verifier)
+        picture_selection: FrozenPictureSelection | None = None
         try:
             # The request deadline covers scoring, gating, blob reading and decoding and
             # the store currentness recheck, not only the embedding call (R3-A2 T7).
             async with _timeout_at_monotonic(deadline):
-                resolutions = await self._resolve_auto_keywords(
-                    keywords,
-                    embedding.vectors,
-                    active,
-                    policy=policy,
-                    evaluated_at=evaluated_at,
-                    verifier=verifier,
-                    reserve_verifier=self._auto_reserve_verifier(verifier),
-                    deadline=deadline,
-                    bound_assets=bound_assets,
-                    image_thresholds=image_thresholds,
-                )
+                if reference_selection is None:
+                    resolutions = await self._resolve_auto_keywords(
+                        keywords,
+                        embedding.vectors,
+                        active,
+                        policy=policy,
+                        evaluated_at=evaluated_at,
+                        verifier=verifier,
+                        reserve_verifier=reserve_verifier,
+                        deadline=deadline,
+                        bound_assets=bound_assets,
+                        image_thresholds=image_thresholds,
+                    )
+                else:
+                    scored, names = await _run_owned_thread(
+                        self._score_representatives,
+                        keywords,
+                        embedding.vectors,
+                        active,
+                        bound_assets,
+                        image_thresholds=image_thresholds,
+                        deadline=deadline,
+                    )
+                    resolutions, picture_selection = await _run_owned_thread(
+                        resolve_representative_keywords,
+                        keywords,
+                        scored,
+                        concept_names=names,
+                        evidence=active.evidence,
+                        policy=policy,
+                        settings=reference_selection,
+                        total_limit=request.total_reference_limit
+                        or len(keywords) * policy.per_keyword_max_references,
+                        evaluated_at=evaluated_at,
+                        verifier=verifier,
+                        reserve_verifier=reserve_verifier,
+                    )
                 selections: list[_SnapshotSelection] = []
                 for resolution in resolutions:
                     for entry in resolution.entries:
@@ -2210,12 +2266,18 @@ class ConcreteKnowledgeProductionService:
             raise KnowledgeApiError(
                 504, "retrieval_timeout", "Knowledge retrieval reached its deadline."
             ) from None
+        except AutoBundleError as error:
+            raise _auto_api_error(error) from None
+        except (HybridRetrievalError, ValueError):
+            raise KnowledgeApiError(
+                500, "retrieval_failed", "Knowledge retrieval failed."
+            ) from None
         threshold_set = AutoThresholdSet(
             version=AUTO_THRESHOLD_SET_VERSION,
             min_dense_cosine=settings.min_dense_cosine,
             per_keyword_max_references=request.per_keyword_max_references,
             reserve_per_keyword=request.reserve_per_keyword,
-            candidate_window=retrieval.candidate_limit,
+            candidate_window=policy.candidate_window,
             min_rights_validity_seconds=settings.min_rights_validity_seconds,
             max_blob_bytes=settings.blobs.max_blob_bytes,
             allowed_media_types=tuple(sorted(set(settings.blobs.allowed_media_types))),
@@ -2253,6 +2315,7 @@ class ConcreteKnowledgeProductionService:
                 max_age_seconds=settings.max_age_seconds,
                 keywords=resolutions,
                 transfer_reader_policy=active.transfer_reader_policy,
+                picture_selection=picture_selection,
             )
         except (ValueError, ValidationError):
             raise KnowledgeApiError(
@@ -2290,6 +2353,97 @@ class ConcreteKnowledgeProductionService:
                 "Automatic bundle exceeds its configured storage or response bound.",
             )
         return bundle
+
+    def _score_representatives(
+        self,
+        keywords: Sequence[NormalizedKeyword],
+        vectors: Sequence[tuple[float, ...]],
+        active: ActivatedKnowledgeIndex,
+        bound_assets: Mapping[str, frozenset[str]],
+        *,
+        image_thresholds: ImageChannelThresholds | None,
+        deadline: float,
+    ) -> tuple[dict[str, list[ScoredRepresentative]], dict[str, str]]:
+        projection = active.image_projection
+        assert projection is not None
+        records: dict[str, RetrievalRecord | None] = {}
+        matches: dict[str, dict[str, PictureConceptMatch]] = {}
+        names: dict[str, str] = {}
+        scored: dict[str, list[ScoredRepresentative]] = {}
+        for keyword, vector in zip(keywords, vectors, strict=True):
+            concept = keyword.concept_id
+            if concept is None:
+                continue
+            options: list[ScoredRepresentative] = []
+            allowed = bound_assets[keyword.requirement_id]
+            for rank, asset_id in enumerate(projection.representatives.get(concept, ()), start=1):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                if asset_id not in allowed:
+                    continue
+                if asset_id not in records:
+                    records[asset_id] = next(
+                        (
+                            record
+                            for role in sorted(ReferenceRole)
+                            if (record := active.retriever.record_by_id(f"{asset_id}:{role.value}"))
+                            is not None
+                        ),
+                        None,
+                    )
+                record = records[asset_id]
+                if record is None:
+                    # Image indexing and text indexing have independent rights.
+                    continue
+                if asset_id not in matches:
+                    matches[asset_id] = picture_concept_matches(record)
+                match = matches[asset_id].get(concept)
+                if match is None:
+                    raise AutoBundleError(
+                        409,
+                        "concept_binding_stale",
+                        "A representative does not depict its concept.",
+                    )
+                names[concept] = match.matched.name
+                cosine = _raw_cosine(vector, record.vector)
+                dense = (cosine + 1.0) / 2.0
+                # Representative scoring uses bounded query-to-text cosine with no lexical pass.
+                options.append(
+                    ScoredRepresentative(
+                        ScoredRetrievalRecord(record, 0.0, cosine, dense, dense), match, rank
+                    )
+                )
+            if image_thresholds is not None:
+                image_scored = apply_image_channel(
+                    tuple(option.scored for option in options), vector, image_thresholds
+                )
+                options = [
+                    replace(option, scored=item)
+                    for option, item in zip(options, image_scored, strict=True)
+                ]
+            scored[keyword.requirement_id] = options
+        missing_names = {
+            keyword.concept_id
+            for keyword in keywords
+            if keyword.concept_id is not None and keyword.concept_id not in names
+        }
+        if missing_names:
+            with self._store.read_snapshot() as snapshot:
+                for concept in sorted(missing_names):
+                    head = snapshot.get_current(concept)
+                    if (
+                        head is None
+                        or not isinstance(head.payload, ConceptPayload)
+                        or head.lifecycle_state is not KnowledgeLifecycleState.ACTIVE
+                        or head.review.state is not ReviewState.APPROVED
+                    ):
+                        raise AutoBundleError(
+                            409,
+                            "concept_binding_stale",
+                            "A selected concept is no longer approved.",
+                        )
+                    names[concept] = head.payload.concept.preferred_label
+        return scored, names
 
     async def _resolve_auto_keywords(
         self,
@@ -2621,13 +2775,20 @@ class ConcreteKnowledgeProductionService:
                 bundle = validate_json_bounded(
                     AutoReferenceBundle, encoded, max_depth=MAX_STORED_JSON_DEPTH
                 )
+            elif version == AUTO_BUNDLE_REPRESENTATIVE_VERSION:
+                bundle = validate_json_bounded(
+                    AutoReferenceBundleV5, encoded, max_depth=MAX_STORED_JSON_DEPTH
+                )
         except (OSError, ValueError, KnowledgeStoredJsonError, JsonDepthError, JsonEncodingError):
             # ValueError covers ValidationError, a size or digest mismatch and a changed
             # directory identity; none of them may serve the stored bytes.
             raise KnowledgeApiError(
                 500, "auto_bundle_invalid", "Stored automatic bundle failed validation."
             ) from None
-        if version is not None and version != AUTO_BUNDLE_CONTRACT_VERSION:
+        if version is not None and version not in {
+            AUTO_BUNDLE_CONTRACT_VERSION,
+            AUTO_BUNDLE_REPRESENTATIVE_VERSION,
+        }:
             # An operation frozen under another contract is never parsed, served or re-frozen
             # under the same key; the files stay as evidence (decision 740).
             raise KnowledgeApiError(

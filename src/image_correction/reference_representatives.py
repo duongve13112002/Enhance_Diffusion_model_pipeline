@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import hashlib
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
-from typing import Annotated
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
 from image_correction.concept_retrieval_contracts import MAX_WIRE_ASSET_IDS
 from image_correction.knowledge_contracts import canonical_json_bytes
 
 _DIGEST = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 _REPRESENTATIVE_ALGORITHM = "depicted-groups-cosine-v1"
+PictureOrder = Literal[
+    "fewest_unrequested", "most_requested", "keyword_score", "representative_rank"
+]
 
 
 class ReferenceSelectionSettings(BaseModel):
@@ -21,6 +25,16 @@ class ReferenceSelectionSettings(BaseModel):
 
     representatives_per_concept: StrictInt = Field(ge=1, le=MAX_WIRE_ASSET_IDS)
     near_duplicate_cosine: StrictFloat = Field(gt=-1, le=1, allow_inf_nan=False)
+    max_pictures_per_concept: StrictInt = Field(ge=1)
+    order_policy: tuple[PictureOrder, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_request_selection(self) -> Self:
+        if self.max_pictures_per_concept > self.representatives_per_concept:
+            raise ValueError("max_pictures_per_concept exceeds representatives_per_concept")
+        if len(set(self.order_policy)) != len(self.order_policy):
+            raise ValueError("order_policy criteria must be unique")
+        return self
 
     def sha256(self) -> str:
         return hashlib.sha256(
@@ -34,6 +48,119 @@ class RepresentativePicture(BaseModel):
     record_id: str
     picture_sha256: _DIGEST
     concept_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PictureChoice:
+    requirement_id: str
+    concept_id: str
+    asset_id: str
+    record_id: str
+    shown: frozenset[str]
+    keyword_score: float
+    representative_rank: int
+
+
+@dataclass(frozen=True, slots=True)
+class PictureChoices:
+    pictures: tuple[str, ...]
+    bindings: tuple[PictureChoice, ...]
+    capped_requirements: frozenset[str]
+
+
+def picture_order_key(
+    choice: PictureChoice, wanted: frozenset[str], policy: Sequence[PictureOrder]
+) -> tuple[int | float | str, ...]:
+    criteria = {
+        "fewest_unrequested": len(choice.shown - wanted),
+        "most_requested": -len(choice.shown & wanted),
+        "keyword_score": -choice.keyword_score,
+        "representative_rank": choice.representative_rank,
+    }
+    return (*(criteria[item] for item in policy), choice.record_id)
+
+
+def choose_request_pictures(
+    candidates: Sequence[PictureChoice],
+    *,
+    wanted: frozenset[str],
+    settings: ReferenceSelectionSettings,
+    per_keyword_limit: int,
+    total_limit: int,
+    admit: Callable[[tuple[PictureChoice, ...]], bool],
+) -> PictureChoices:
+    """Give uncovered requirements first access to slots, then choose extras."""
+
+    def order(item: PictureChoice) -> tuple[int | float | str, ...]:
+        return picture_order_key(item, wanted, settings.order_policy)
+
+    by_picture: dict[str, list[PictureChoice]] = defaultdict(list)
+    keyword_counts: dict[str, int] = defaultdict(int)
+    concept_pictures: dict[str, set[str]] = defaultdict(set)
+    chosen: dict[str, None] = {}
+    bindings: list[PictureChoice] = []
+    rejected: set[str] = set()
+    for candidate in sorted(candidates, key=lambda item: (order(item), item.requirement_id)):
+        by_picture[candidate.asset_id].append(candidate)
+
+    def available(candidate: PictureChoice) -> bool:
+        pictures = concept_pictures[candidate.concept_id]
+        return keyword_counts[candidate.requirement_id] < per_keyword_limit and (
+            candidate.asset_id in pictures or len(pictures) < settings.max_pictures_per_concept
+        )
+
+    processed: set[tuple[str, str]] = set()
+    for first_picture in (True, False):
+        while True:
+            groups = [
+                tuple(
+                    candidate
+                    for candidate in group
+                    if (candidate.requirement_id, asset_id) not in processed
+                    and available(candidate)
+                )
+                for asset_id, group in by_picture.items()
+                if asset_id not in rejected and (asset_id in chosen or len(chosen) < total_limit)
+            ]
+            eligible = [
+                group
+                for group in groups
+                if group
+                and (
+                    not first_picture
+                    or any(not keyword_counts[row.requirement_id] for row in group)
+                )
+            ]
+            if not eligible:
+                break
+            group = min(
+                eligible,
+                key=lambda rows: min(
+                    order(row)
+                    for row in rows
+                    if not first_picture or not keyword_counts[row.requirement_id]
+                ),
+            )
+            if first_picture:
+                group = tuple(row for row in group if not keyword_counts[row.requirement_id])
+            asset_id = group[0].asset_id
+            if not admit(group):
+                rejected.add(asset_id)
+                continue
+            chosen[asset_id] = None
+            for row in group:
+                bindings.append(row)
+                processed.add((row.requirement_id, asset_id))
+                keyword_counts[row.requirement_id] += 1
+                concept_pictures[row.concept_id].add(asset_id)
+    capped = frozenset(
+        row.requirement_id
+        for row in candidates
+        if not keyword_counts[row.requirement_id]
+        and row.asset_id not in rejected
+        and (not available(row) or len(chosen) >= total_limit)
+    )
+    return PictureChoices(tuple(chosen), tuple(bindings), capped)
 
 
 class ImageProjection(BaseModel):

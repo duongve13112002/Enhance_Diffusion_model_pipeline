@@ -155,6 +155,7 @@ _RECORD_CLASSES = (
     "image_generation.GenerationRequest",
     "knowledge_api.IndexStatus",
     "knowledge_auto_bundles.AutoReferenceBundle",
+    "knowledge_auto_bundles.AutoReferenceBundleV5",
     "knowledge_auto_bundles.AutoBundleEntry",
     "knowledge_auto_bundles.AutoThresholdSet",
     "knowledge_contracts.ConflictPayload",
