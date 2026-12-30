@@ -194,6 +194,23 @@ def test_reference_selection_requires_image_vectors(project_root: Path) -> None:
     assert resolved.settings.knowledge.reference_selection == _selection()
 
 
+def test_reference_selection_refuses_the_v3_concept_retrieval_route(project_root: Path) -> None:
+    path = "configs/services/knowledge.example.yaml"
+    profile = load_profile_yaml((project_root / path).read_text(encoding="utf-8"))
+    overlay = load_profile_yaml(
+        (project_root / "configs/overlays/concept-retrieval.example.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    profile["knowledge"].update(
+        reference_selection=_selection().model_dump(mode="json"),
+        image_vectors=_vector_settings().model_dump(mode="json"),
+        concept_retrieval=overlay["knowledge"]["concept_retrieval"],
+    )
+    with pytest.raises(ConfigurationError, match=r"incompatible with knowledge\.concept_retrieval"):
+        load_runtime_settings(path, project_root, encoded=yaml.safe_dump(profile).encode())
+
+
 def test_cache_refuses_foreign_replayed_and_damaged_frames(project_tmp: Path) -> None:
     directory = resolve_cache_directory(project_tmp, "another-cache")
     assert directory == project_tmp / "another-cache"

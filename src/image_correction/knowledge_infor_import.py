@@ -206,6 +206,7 @@ class InforFolder:
     # sidecar's own digest, kept in the provenance of the records it tags.
     variants: Mapping[str, str] = field(default_factory=dict)
     variants_sha256: str | None = None
+    skipped_duplicates: tuple[tuple[ImageInfo, ImageInfo], ...] = ()
 
 
 def parse_variants(
@@ -418,6 +419,17 @@ def _add_declared_review(
         for folder in folders
         for image in folder.images
     ]
+    duplicates = [
+        {
+            "path": f"{folder.name}/{skipped.path.name}",
+            "retained_path": f"{folder.name}/{retained.path.name}",
+            "sha256": skipped.sha256,
+        }
+        for folder in folders
+        for skipped, retained in folder.skipped_duplicates
+    ]
+    if duplicates:
+        origin["skipped_duplicates"] = duplicates
 
 
 def _draft_summary(
@@ -604,6 +616,15 @@ def _scan_folder(
             issues.append(_issue(error.code, error.message, folder))
     if len(issues) != before:
         return None
+    skipped: list[tuple[ImageInfo, ImageInfo]] = []
+    if rule.declared_names is not None:
+        # All files and the sidecar have been validated. The scan is in filename order.
+        retained: dict[str, ImageInfo] = {}
+        for image in images:
+            first = retained.setdefault(image.sha256, image)
+            if first is not image:
+                skipped.append((image, first))
+        images = list(retained.values())
     return InforFolder(
         name=folder.name,
         infor_sha256=hashlib.sha256(data).hexdigest(),
@@ -611,6 +632,7 @@ def _scan_folder(
         images=tuple(sorted(images, key=lambda image: image.sha256)),
         variants=variants,
         variants_sha256=variants_sha256,
+        skipped_duplicates=tuple(skipped),
     )
 
 
@@ -626,11 +648,11 @@ def _read_infor_file(
 def _duplicate_issues(
     folders: Sequence[InforFolder], concept_id_of: Callable[[str], str], *, declared: bool
 ) -> list[ImportIssue]:
-    """Two folders with one keyword, or one image twice, would merge or split evidence."""
+    """Refuse ambiguous concepts and any repeated image still present after the folder scan."""
 
     issues: list[ImportIssue] = []
     keywords: dict[str, str] = {}
-    images: dict[str, str] = {}
+    images: dict[str, Path] = {}
     for folder in folders:
         if declared:
             concept_ids = {concept_id_of(name) for name in folder.text.declared_names}
@@ -654,15 +676,26 @@ def _duplicate_issues(
                 )
             keywords.setdefault(concept_id, folder.name)
         for image in folder.images:
-            if image.sha256 in images:
+            previous = images.get(image.sha256)
+            if previous is not None:
+                if declared:
+                    previous_name = f"{previous.parent.name}/{previous.name}"
+                    current_name = f"{folder.name}/{image.path.name}"
+                    message = (
+                        f"identical image bytes appear in {previous_name!r} and {current_name!r}"
+                    )
+                else:
+                    message = (
+                        f"identical image bytes already appear in folder {previous.parent.name!r}"
+                    )
                 issues.append(
                     ImportIssue(
                         "duplicate_image_bytes",
-                        f"identical image bytes already appear in folder {images[image.sha256]!r}",
+                        message,
                         file=folder.name,
                     )
                 )
-            images.setdefault(image.sha256, folder.name)
+            images.setdefault(image.sha256, image.path)
     return issues
 
 

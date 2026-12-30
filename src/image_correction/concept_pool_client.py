@@ -1,4 +1,4 @@
-"""Async client of the knowledge service's ``concept-pool-v1`` route (R3-ROUTE-A-W2).
+"""Async client of the knowledge service's versioned concept-pool route (R3-ROUTE-A-W2).
 
 The generation host asks the pool of one keyword text and later freezes the pick on the
 auto-bundle request, so the client authenticates as the same ``generation_retrieval`` principal as
@@ -26,8 +26,13 @@ from pydantic import ValidationError
 
 from image_correction.concept_pool_contracts import (
     CONCEPT_POOL_CONTRACT_VERSION,
+    CONTRACT_VERSION_UNSUPPORTED,
+    POOL_CONTRACT_VERSIONS,
     ConceptPoolRequest,
     ConceptPoolResponse,
+    PoolContractMismatchError,
+    PoolContractVersion,
+    configured_pool_version,
 )
 from image_correction.config import (
     CorrectionReferenceKnowledgeSettings,
@@ -43,17 +48,15 @@ from image_correction.wait_limits import bounded_wait
 _ERROR_CODE: Final = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # Safety-bound: an error body is read only to this size; its code is all that is kept.
 _MAX_ERROR_BYTES: Final = 16_384
-# Protocol-bound: the failure code of a reply of another contract version.
-CONTRACT_VERSION_UNSUPPORTED: Final = "contract_version_unsupported"
 
 
 class ConceptPoolClientError(RuntimeError):
     """A pool failure with a fixed, non-sensitive code."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, mismatch: PoolContractMismatchError | None = None) -> None:
         if _ERROR_CODE.fullmatch(code) is None:
             code = "knowledge_error"
-        super().__init__(code)
+        super().__init__(code if mismatch is None else str(mismatch))
         self.code = code
 
 
@@ -70,6 +73,7 @@ class KnowledgeConceptPoolClient:
         pool_seconds: float,
         max_response_bytes: int,
         transport: httpx.AsyncBaseTransport | None = None,
+        contract_version: PoolContractVersion = CONCEPT_POOL_CONTRACT_VERSION,
     ) -> None:
         if type(authorization) is not bytes or not authorization.startswith(b"Bearer "):
             raise ValueError("concept pool client authorization must be a Bearer value")
@@ -80,6 +84,7 @@ class KnowledgeConceptPoolClient:
             or not connect_timeout_seconds > 0
             or type(max_response_bytes) is not int
             or max_response_bytes < 1
+            or contract_version not in POOL_CONTRACT_VERSIONS
         ):
             raise ValueError("concept pool client settings are invalid")
         self._base_url = base_url
@@ -89,15 +94,26 @@ class KnowledgeConceptPoolClient:
         self._pool_seconds = pool_seconds
         self._max_response_bytes = max_response_bytes
         self._transport = transport
+        self._contract_version = contract_version
 
     def __repr__(self) -> str:
         return "KnowledgeConceptPoolClient(base_url=<configured>, authorization=<redacted>)"
+
+    def make_request(self, *, job_id: str, text: str) -> ConceptPoolRequest:
+        return ConceptPoolRequest(contract_version=self._contract_version, job_id=job_id, text=text)
 
     async def pool(self, request: ConceptPoolRequest) -> ConceptPoolResponse:
         """The verified response of one pool request, or a ``ConceptPoolClientError``."""
 
         if not isinstance(request, ConceptPoolRequest):
             raise ConceptPoolClientError("request_invalid")
+        if request.contract_version != self._contract_version:
+            raise ConceptPoolClientError(
+                CONTRACT_VERSION_UNSUPPORTED,
+                mismatch=PoolContractMismatchError(
+                    self._contract_version, request.contract_version
+                ),
+            )
         kwargs: dict[str, Any] = {
             "base_url": self._base_url,
             "follow_redirects": False,
@@ -134,14 +150,14 @@ class KnowledgeConceptPoolClient:
             raise ConceptPoolClientError("knowledge_timeout") from None
         except (httpx.TransportError, httpx.StreamError):
             raise ConceptPoolClientError("knowledge_transport_failed") from None
-        return _verified(_parse(data), request)
+        return _verified(_parse(data, self._contract_version), request)
 
     async def _read(self, response: httpx.Response) -> bytes:
         status = response.status_code
         if 300 <= status < 400:
             raise ConceptPoolClientError("redirect_refused")
         if status != 200:
-            raise ConceptPoolClientError(await _error_code(response, status))
+            raise await _response_error(response, self._contract_version)
         media = response.headers.get("content-type", "").split(";", 1)[0].strip().casefold()
         if media != "application/json":
             raise ConceptPoolClientError("response_media_type_mismatch")
@@ -182,6 +198,11 @@ def configured_concept_pool_client(
     )
     from image_correction.outbound_tls import resolve_ca_bundle
 
+    service = resolved.settings.knowledge
+    version = configured_pool_version(
+        has_reference_selection=service is not None and service.reference_selection is not None
+    )
+
     def create() -> KnowledgeConceptPoolClient:
         secret = project_service_secret_loader(resolved).load(knowledge.api_key_file)
         return KnowledgeConceptPoolClient(
@@ -195,25 +216,38 @@ def configured_concept_pool_client(
             connect_timeout_seconds=knowledge.connect_timeout_seconds,
             pool_seconds=selection.pool_timeout_seconds,
             max_response_bytes=selection.max_pool_response_bytes,
+            contract_version=version,
         )
 
     return create
 
 
-async def _error_code(response: httpx.Response, status: int) -> str:
+async def _response_error(
+    response: httpx.Response, request_version: PoolContractVersion
+) -> ConceptPoolClientError:
+    status = response.status_code
+    fallback = f"knowledge_http_{status}" if 400 <= status < 600 else "knowledge_error"
     try:
         payload = loads_bounded(
             await _read_bounded(response, _MAX_ERROR_BYTES), max_depth=MAX_REQUEST_JSON_DEPTH
         )
-        code = payload["error"]["code"]
+        error = payload["error"]
+        code = error["code"]
     except (ConceptPoolClientError, ValueError, KeyError, TypeError):
-        return f"knowledge_http_{status}" if 400 <= status < 600 else "knowledge_error"
+        return ConceptPoolClientError(fallback)
+    if code == CONTRACT_VERSION_UNSUPPORTED:
+        for expected in POOL_CONTRACT_VERSIONS:
+            mismatch = PoolContractMismatchError(expected, request_version)
+            if expected != request_version and error.get("message") == str(mismatch):
+                return ConceptPoolClientError(code, mismatch=mismatch)
     if isinstance(code, str) and _ERROR_CODE.fullmatch(code):
-        return code
-    return f"knowledge_http_{status}"
+        return ConceptPoolClientError(code)
+    return ConceptPoolClientError(fallback)
 
 
-def _parse(data: bytes) -> ConceptPoolResponse:
+def _parse(
+    data: bytes, expected_version: PoolContractVersion = CONCEPT_POOL_CONTRACT_VERSION
+) -> ConceptPoolResponse:
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         value: dict[str, Any] = {}
         for key, item in pairs:
@@ -232,10 +266,14 @@ def _parse(data: bytes) -> ConceptPoolResponse:
             object_pairs_hook=unique,
             parse_constant=reject_constant,
         )
-        # A reply of another version is named, not reported as malformed: the peer is at
-        # another build and the operator must align the services.
         version = payload.get("contract_version") if isinstance(payload, dict) else None
-        if isinstance(version, str) and version != CONCEPT_POOL_CONTRACT_VERSION:
+        if isinstance(version, str) and version != expected_version:
+            for received in POOL_CONTRACT_VERSIONS:
+                if version == received:
+                    raise ConceptPoolClientError(
+                        CONTRACT_VERSION_UNSUPPORTED,
+                        mismatch=PoolContractMismatchError(expected_version, received),
+                    )
             raise ConceptPoolClientError(CONTRACT_VERSION_UNSUPPORTED)
         return ConceptPoolResponse.model_validate(payload)
     except ConceptPoolClientError:

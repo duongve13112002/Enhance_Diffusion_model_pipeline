@@ -1,6 +1,6 @@
 """The knowledge service's concept-pool service (R3-ROUTE-A W1): admission, deadline, catalogue.
 
-``ConceptPoolService.pool`` answers one ``concept-pool-v1`` request with the measured route-A pool
+``ConceptPoolService.pool`` answers one versioned request with the measured route-A pool
 (decisions 434, 435, 440): the keyword is normalized as an auto-bundle keyword is and may be
 restored (kept only when the restorer reports ``restored``). The query embedder takes
 the original and, with max scoring, a distinct restored form together. Each catalogue concept
@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, Protocol
 
-from image_correction.concept_catalog import CatalogueKey, ConceptCatalogue
+from image_correction.concept_catalog import CatalogueKey, ConceptCatalogue, ConceptCatalogueError
 from image_correction.concept_model_pool import ConceptModelPool
 from image_correction.concept_pool_binding import PoolBinding, PoolBindingRegistry
 from image_correction.concept_pool_contracts import (
@@ -50,6 +50,8 @@ from image_correction.concept_pool_contracts import (
     CATALOGUE_EMPTY,
     CATALOGUE_FAILED,
     CATALOGUE_NOT_BUILT,
+    CONCEPT_POOL_CONTRACT_V2,
+    CONCEPT_POOL_CONTRACT_VERSION,
     RESTORATION_NOT_ELIGIBLE,
     RESTORATION_OFF,
     RESTORATION_RESTORED,
@@ -58,6 +60,9 @@ from image_correction.concept_pool_contracts import (
     ConceptPoolRequest,
     ConceptPoolResponse,
     PoolConceptWire,
+    PoolConceptWireV2,
+    PoolContractMismatchError,
+    PoolContractVersion,
     PoolSettingsWire,
     failed_pool_response,
     ok_pool_response,
@@ -222,6 +227,7 @@ class ConceptPoolService:
         monotonic: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        contract_version: PoolContractVersion = CONCEPT_POOL_CONTRACT_VERSION,
     ) -> None:
         """``now`` is the wall clock the catalogue's rights gate reads (UTC now when omitted);
         ``close_models`` is true only when this service owns the lender it was given; ``sleep``
@@ -232,6 +238,7 @@ class ConceptPoolService:
         if settings.restoration != (digests.restorer_identity_sha256 is not None):
             raise ValueError("a restoring pool needs a restorer identity digest")
         self._now = now or (lambda: datetime.now(UTC))
+        self._contract_version = contract_version
         self._settings = settings
         self._catalogue_key = catalogue_key
         self._load_catalogue = load_catalogue
@@ -298,6 +305,8 @@ class ConceptPoolService:
             self._kick(key)
 
     async def pool(self, request: ConceptPoolRequest, principal_id: str) -> ConceptPoolResponse:
+        if request.contract_version != self._contract_version:
+            raise PoolContractMismatchError(self._contract_version, request.contract_version)
         started = self._monotonic()
         before = self._active
         held = self._failed
@@ -401,17 +410,35 @@ class ConceptPoolService:
                 return failed("catalogue_unusable", self._state(key))
             chosen = pool_of(ranked, self._settings.k, self._settings.t)
             by_id = active.catalogue.by_id()
-            pool = tuple(
-                PoolConceptWire(
-                    concept_id=concept_id,
-                    name=by_id[concept_id].name,
-                    description=active.shorts[concept_id],
-                    rank=rank,
-                    score=score,
-                    asset_ids=by_id[concept_id].asset_ids,
-                )
-                for rank, (concept_id, score) in enumerate(chosen, start=1)
-            )
+            pool: list[PoolConceptWire | PoolConceptWireV2] = []
+            for rank, (concept_id, score) in enumerate(chosen, start=1):
+                entry = by_id[concept_id]
+                description = active.shorts[concept_id]
+                if self._contract_version == CONCEPT_POOL_CONTRACT_V2:
+                    if entry.representative_asset_ids is None:
+                        raise ConceptCatalogueError("a v2 catalogue entry needs representatives")
+                    pool.append(
+                        PoolConceptWireV2(
+                            concept_id=concept_id,
+                            name=entry.name,
+                            description=description,
+                            rank=rank,
+                            score=score,
+                            representative_asset_ids=entry.representative_asset_ids,
+                            asset_count=len(entry.asset_ids),
+                        )
+                    )
+                else:
+                    pool.append(
+                        PoolConceptWire(
+                            concept_id=concept_id,
+                            name=entry.name,
+                            description=description,
+                            rank=rank,
+                            score=score,
+                            asset_ids=entry.asset_ids,
+                        )
+                    )
             response = ok_pool_response(
                 request,
                 query=query,
@@ -431,7 +458,7 @@ class ConceptPoolService:
                 ),
                 restoration=restoration,
                 restored_text=restored,
-                pool=pool,
+                pool=tuple(pool),
                 seconds=self._monotonic() - started,
             )
             if pool and response.pool_sha256 is not None:
@@ -444,6 +471,11 @@ class ConceptPoolService:
                         snapshot_id=active.key[0],
                         catalogue_sha256=active.catalogue.sha256,
                         concepts={item.concept_id: item.asset_ids for item in pool},
+                        catalogue_asset_ids=(
+                            {item.concept_id: by_id[item.concept_id].asset_ids for item in pool}
+                            if self._contract_version == CONCEPT_POOL_CONTRACT_V2
+                            else None
+                        ),
                     ),
                 )
             return response
@@ -639,6 +671,11 @@ class ConceptPoolService:
     async def _embed_catalogue(self, key: CatalogueKey) -> None:
         with _build_step(LOAD_FAILED):
             catalogue = await self._load_catalogue(key)
+            expected_snapshot = (
+                key[0] if self._contract_version == CONCEPT_POOL_CONTRACT_V2 else None
+            )
+            if catalogue.representative_snapshot_id != expected_snapshot:
+                raise ConceptCatalogueError("the catalogue has another representative snapshot")
         if not catalogue.concepts:
             self._empty_key = key
             self._active = None

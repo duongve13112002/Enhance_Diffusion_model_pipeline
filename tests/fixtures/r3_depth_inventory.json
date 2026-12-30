@@ -595,7 +595,7 @@
   },
   {
     "file": "concept_pool_client.py",
-    "function": "_error_code",
+    "function": "_response_error",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(await _read_bounded(response, _MAX_ERROR_BYTES), max_depth=MAX_REQUEST_JSON_DEPTH)",

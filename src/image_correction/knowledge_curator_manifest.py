@@ -354,7 +354,9 @@ def prepare_folder_manifest(
         if planned.issues or (not declared and not planned.records):
             if declared:
                 refused = ", ".join(
-                    f"{issue.file or '.'}: {issue.code}" for issue in planned.issues
+                    f"{issue.file or '.'}: {issue.code}"
+                    + (f" ({issue.message})" if issue.code == "duplicate_image_bytes" else "")
+                    for issue in planned.issues
                 )
                 scope = declared_source_scope(source_dir.relative_to(root))
                 prior_paths = set(_source_record_paths(heads, scope, profile).values())
@@ -366,11 +368,10 @@ def prepare_folder_manifest(
             raise CuratorImportError(f"folder manifest input was refused ({codes or 'empty_plan'})")
         if read_paths != fingerprints.keys():
             raise CuratorImportError("folder manifest snapshot inventory changed before planning")
-        by_sha = {
-            digest: path
-            for path, (_, digest) in fingerprints.items()
-            if path.name not in metadata_names
-        }
+        by_sha: dict[str, Path] = {}
+        for path, (_, digest) in fingerprints.items():
+            if path.name not in metadata_names:
+                by_sha.setdefault(digest, path)
 
         def asset_reader(path: Path) -> Callable[[], bytes]:
             return lambda: contents[path]
@@ -462,6 +463,8 @@ def prepare_folder_manifest(
                     for key in ("visibility_mode", "description_source", "concepts", "pictures")
                 }
             )
+            if "skipped_duplicates" in planned.origin:
+                content["skipped_duplicates"] = planned.origin["skipped_duplicates"]
         manifest_id, encoded = canonical_folder_manifest(content)
         if len(encoded) > profile.manifest_max_bytes:
             raise CuratorImportError("folder manifest exceeds its configured document byte bound")

@@ -536,6 +536,62 @@ def test_identical_image_bytes_in_two_folders_are_refused(
     assert _codes(_plan(profile, project_root, source)) == ["duplicate_image_bytes"]
 
 
+def test_exact_repeat_remains_refused_with_null_declared_names(
+    profile: CuratorImportProfile, project_root: Path, source: Path
+) -> None:
+    shutil.copyfile(source / "banh_bot_loc" / "a.png", source / "banh_bot_loc" / "copy.png")
+    plan = _plan(profile, project_root, source)
+    assert _codes(plan) == ["duplicate_image_bytes"]
+    assert not plan.records and "skipped_duplicates" not in plan.origin
+
+
+def test_exact_repeat_accounting_is_independent_of_file_and_folder_order(
+    profile: CuratorImportProfile, project_root: Path, project_tmp: Path
+) -> None:
+    first = write_declared_folder(project_tmp, "a", "Áo dài", "Clothing.", (1, 2))
+    second = write_declared_folder(project_tmp, "b", "Nón quai thao", "Headwear.", (3, 4))
+    for folder, original in ((first, "1.png"), (second, "3.png")):
+        for copy in ("0.png", "extra.png"):
+            shutil.copyfile(folder / original, folder / copy)
+    input_paths = {
+        item.relative_to(project_tmp).as_posix()
+        for folder in (first, second)
+        for item in folder.glob("*.png")
+    }
+    enabled = declared_profile(profile)
+    expected = _plan(enabled, project_root, project_tmp)
+    original_iterdir = Path.iterdir
+
+    @given(
+        st.permutations(tuple(project_tmp.iterdir())),
+        st.permutations(tuple(first.iterdir())),
+        st.permutations(tuple(second.iterdir())),
+    )
+    def check(folders: list[Path], files_a: list[Path], files_b: list[Path]) -> None:
+        enumeration = {project_tmp: folders, first: files_a, second: files_b}
+
+        def shuffled(path: Path):
+            if path in enumeration:
+                return iter(enumeration[path])
+            return original_iterdir(path)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Path, "iterdir", shuffled)
+            plan = _plan(enabled, project_root, project_tmp)
+        assert not plan.issues
+        assert plan.origin == expected.origin and plan.records == expected.records
+        pictures = {row["path"]: row["sha256"] for row in plan.origin["pictures"]}
+        skipped = plan.origin["skipped_duplicates"]
+        assert len(pictures) == len(plan.sources) == 4 and len(skipped) == 4
+        assert set(pictures).isdisjoint(row["path"] for row in skipped)
+        assert set(pictures) | {row["path"] for row in skipped} == input_paths
+        for row in skipped:
+            assert row["retained_path"] == row["path"].split("/")[0] + "/0.png"
+            assert pictures[row["retained_path"]] == row["sha256"]
+
+    check()
+
+
 def test_folder_and_image_count_bounds_are_profile_values(
     profile: CuratorImportProfile, project_root: Path, source: Path
 ) -> None:

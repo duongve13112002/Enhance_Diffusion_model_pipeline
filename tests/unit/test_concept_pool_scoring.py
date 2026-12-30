@@ -350,6 +350,7 @@ def ok_response(pool: tuple[PoolConceptWire, ...] | None = None, **settings: Any
 
 def test_pool_wire_bounds() -> None:
     ConceptPoolRequest.model_validate(request())
+    ConceptPoolRequest.model_validate(request(contract_version="concept-pool-v2"))
     ConceptPoolRequest.model_validate(request(text="x" * MAX_WIRE_TEXT_CHARACTERS))
     for bad in (
         request(text=""),
@@ -357,7 +358,7 @@ def test_pool_wire_bounds() -> None:
         request(job_id=""),
         request(job_id="a b"),
         request(job_id="j" * 129),
-        request(contract_version="concept-pool-v2"),
+        request(contract_version="concept-pool-v3"),
         request(extra=1),
         {key: value for key, value in request().items() if key != "text"},
     ):

@@ -7,6 +7,7 @@ import sqlite3
 from base64 import b64decode
 from contextlib import closing, contextmanager
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from threading import Barrier, Lock
 from types import SimpleNamespace
@@ -68,6 +69,107 @@ from tests.unit.test_knowledge_infor_import import declared_profile, write_decla
 
 CURATOR = "local-curator"
 RIGHTS = "rnd_noncommercial"
+
+
+def test_exact_repeat_is_listed_in_the_review_and_bound_to_the_pin(
+    declared_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store, _, legacy = declared_store
+    profile = declared_profile(legacy)
+    source = project_tmp / "source"
+    folder = write_declared_folder(source, "a", "Áo dài", "Clothing.", (1,))
+    image = (folder / "1.png").read_bytes()
+    duplicate = folder / "0.png"
+    duplicate.write_bytes(image)
+    args = ("--source", str(source), "--rights-class", RIGHTS)
+    console = ConsoleDouble()
+    assert cli_run(project_root, profile, console, "plan-folder-manifest", *args) == cli.EXIT_OK
+    preview = json.loads(capsys.readouterr().out)
+    manifest = preview["manifest"]
+    assert manifest["skipped_duplicates"] == [
+        {"path": "a/1.png", "retained_path": "a/0.png", "sha256": sha256(image).hexdigest()}
+    ]
+    assert [picture["path"] for picture in manifest["pictures"]] == ["a/0.png"]
+    assert {item["path"] for item in manifest["files"]} == {"a/0.png", "a/1.png", "a/infor.txt"}
+    assert canonical_folder_manifest(manifest)[0] == preview["manifest_id"]
+    assert (
+        canonical_folder_manifest({**manifest, "skipped_duplicates": []})[0]
+        != preview["manifest_id"]
+    )
+    (folder / "1.png").rename(folder / "2.png")
+    with pytest.raises(CuratorPreviewError, match="reviewed manifest id"):
+        cli_run(
+            project_root,
+            profile,
+            console,
+            "approve-folder-manifest",
+            *args,
+            "--curator",
+            CURATOR,
+            "--expect-manifest-id",
+            preview["manifest_id"],
+        )
+    assert not store.list_current(100) and not console.prompts
+    (folder / "2.png").rename(folder / "1.png")
+    assert (
+        cli_run(
+            project_root,
+            profile,
+            console,
+            "approve-folder-manifest",
+            *args,
+            "--curator",
+            CURATOR,
+            "--expect-manifest-id",
+            preview["manifest_id"],
+        )
+        == cli.EXIT_OK
+    )
+    approved = json.loads(capsys.readouterr().out)
+    assert approved["manifest"]["skipped_duplicates"] == manifest["skipped_duplicates"]
+    assert (
+        cli_run(
+            project_root,
+            profile,
+            console,
+            "import-approved-folder",
+            *args,
+            "--manifest-id",
+            preview["manifest_id"],
+        )
+        == cli.EXIT_OK
+    )
+    assert json.loads(capsys.readouterr().out)["status"] == "imported"
+    assets = [
+        row.payload for row in store.list_current(100) if isinstance(row.payload, AssetPayload)
+    ]
+    assert [asset.asset.sha256 for asset in assets] == [sha256(image).hexdigest()]
+
+
+def test_declared_repeat_across_folders_names_both_files_in_manifest_refusal(
+    declared_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    _, _, legacy = declared_store
+    source = project_tmp / "source"
+    write_declared_folder(source, "a", "Áo dài", "Clothing.", (1,))
+    right = write_declared_folder(source, "b", "Nón quai thao", "Headwear.", (1,))
+    (right / "1.png").rename(right / "copy.png")
+    with pytest.raises(CuratorImportError, match=r"duplicate_image_bytes.*a/1\.png.*b/copy\.png"):
+        cli_run(
+            project_root,
+            declared_profile(legacy),
+            ConsoleDouble(),
+            "plan-folder-manifest",
+            "--source",
+            str(source),
+            "--rights-class",
+            RIGHTS,
+        )
 
 
 @pytest.fixture

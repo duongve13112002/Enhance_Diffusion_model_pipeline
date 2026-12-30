@@ -7557,6 +7557,10 @@ class KnowledgeSettings(FrozenConfigModel):
     @model_validator(mode="after")
     def validate_store_extensions(self) -> Self:
         vectors = self.image_vectors
+        if self.reference_selection is not None and self.concept_retrieval is not None:
+            raise _PendingStoreSettingError(
+                "knowledge.reference_selection is incompatible with knowledge.concept_retrieval"
+            )
         if vectors is None:
             if self.reference_selection is not None:
                 raise _PendingStoreSettingError("knowledge.reference_selection needs image_vectors")

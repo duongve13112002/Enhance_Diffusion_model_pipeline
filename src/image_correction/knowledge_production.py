@@ -1156,6 +1156,17 @@ class ConcreteKnowledgeProductionService:
     def _project_live_catalogue(
         self, active: ActivatedKnowledgeIndex, generation: int
     ) -> ConceptCatalogue:
+        selection = self._runtime.reference_selection
+        projection = active.image_projection if selection is not None else None
+        descriptor = active.snapshot.descriptor
+        if selection is not None and (
+            projection is None
+            or projection.selection_sha256 != selection.sha256()
+            or projection.sha256() != descriptor.image_projection_sha256
+        ):
+            raise ConceptCatalogueError(
+                "the active index does not bind the configured representatives"
+            )
         with self._store.read_snapshot() as snapshot:
             if snapshot.commit_generation() != generation:
                 raise ConceptCatalogueError("the knowledge store advanced during catalogue build")
@@ -1173,6 +1184,8 @@ class ConcreteKnowledgeProductionService:
             evaluated_at=self._now(),
             rights_class_uses=self._runtime.retrieval.rights_class_uses,
             indexed_assets=membership,
+            representative_projection=projection,
+            representative_snapshot_id=descriptor.snapshot_id if projection is not None else None,
         )
 
     async def catalogue_coverage(self, *, build: bool = False) -> CatalogueCoverage | None:

@@ -22,6 +22,10 @@ declared_names:
 
 See the [T22b configuration and import note](../docs/note/T22b-store-settings.md).
 
+Non-null `knowledge.reference_selection` enables `concept-pool-v2` on Route A
+and requires `knowledge.concept_retrieval: null`. The caller and service must
+select the same pool version. Null keeps `concept-pool-v1`.
+
 For an opt-in example, merge these keys into the knowledge-service profile used
 with an image-capable Qwen3-VL embedding service. Match the embedding service's
 served token budget. Use the corresponding Mistral image preset and null soft tokens

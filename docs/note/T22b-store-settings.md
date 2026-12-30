@@ -27,6 +27,18 @@ configured cosine threshold to any prior pick is ineligible. The snapshot seals
 the picture membership, vector identity, selection policy and ordered representatives.
 Concept-bound freezes carry the selected concept's assertion ID and selector.
 
+With `knowledge.reference_selection` configured, Route A publishes
+`concept-pool-v2` with ordered `representative_asset_ids` and the full
+`asset_count`. The catalogue digest covers order, count and full membership.
+The pool echoes the activated index ID. Freeze admission uses the published
+representative allowlist, and full membership stays in the service. A concept
+without representatives is excluded from the representative catalogue. Foreign
+or stale representative evidence prevents publication. Align both deployment
+profiles before opting in. The generation-side selection stage needs the
+configured client's request builder for fresh v2 requests. Stored v1 replies
+remain readable. With `reference_selection: null`, the v1 wire and digest
+formats are unchanged.
+
 | Question | Source | Finding |
 |---|---|---|
 | How much distance state is needed? | NumPy 2.5.3 `_core/einsumfunc.py`, pinned in `requirements.txt` | Binary64 row contractions without a matrix product compute one distance per eligible picture and use linear workspace. |
@@ -42,7 +54,10 @@ The separator is one visible, normalized punctuation or symbol reserved in the
 first line. For example, `Áo giao lĩnh | Nón quai thao` declares two concepts.
 Each whole picture in the folder gets both links with `qualifiers.visibility:
 declared`. Duplicate normalized names, aliases resolving to the same concept
-within one folder, and identical picture bytes appearing twice refuse the import.
+within one folder, and identical picture bytes across folders refuse the import.
+An exact repeat within one folder keeps the first filename in sort order. The
+review report and PIN-bound manifest list each skipped path, its retained twin
+and their hash. The file limits still count every input, including repeats.
 Approved aliases in different folders resolve to their common concept ID.
 
 Shared paragraphs are deduplicated exactly and joined with blank lines.

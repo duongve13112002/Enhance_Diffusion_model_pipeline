@@ -10,12 +10,16 @@ import json
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from image_correction.concept_pool_client import ConceptPoolClientError, KnowledgeConceptPoolClient
 from image_correction.concept_pool_contracts import (
     ConceptPoolRequest,
     ConceptPoolResponse,
+    PoolContractMismatchError,
+    PoolContractVersion,
     canonical_pool_response_bytes,
     failed_pool_response,
 )
@@ -41,14 +45,17 @@ BODY = {"contract_version": "concept-pool-v1", "job_id": "job-1", "text": "a bow
 class RecordingPool:
     """Labelled double of the pool service: records lifecycle, requests and principals."""
 
-    def __init__(self, events: list[str]) -> None:
+    def __init__(self, events: list[str], version: PoolContractVersion = "concept-pool-v1") -> None:
         self.events = events
+        self.version = version
         self.calls: list[tuple[ConceptPoolRequest, str]] = []
 
     async def start(self) -> None:
         self.events.append("pool:start")
 
     async def pool(self, request: ConceptPoolRequest, principal_id: str) -> ConceptPoolResponse:
+        if request.contract_version != self.version:
+            raise PoolContractMismatchError(self.version, request.contract_version)
         self.calls.append((request, principal_id))
         return failed_pool_response(request, "catalogue_unusable", seconds=0.25)
 
@@ -69,9 +76,10 @@ def build(
     *,
     scopes: tuple[str, ...] = (SCOPE_CONCEPTS_POOL,),
     with_pool: bool = True,
+    version: PoolContractVersion = "concept-pool-v1",
 ) -> tuple[Any, Any, RecordingPool, list[str]]:
     events: list[str] = []
-    pool = RecordingPool(events)
+    pool = RecordingPool(events, version)
     app = create_knowledge_app(
         store=api_fixture._store(project_tmp, project_tmp),
         import_limits=api_fixture._import_limits(),
@@ -96,6 +104,50 @@ def build(
         scopes=scopes,
     )
     return app, wrapped, pool, events
+
+
+@pytest.mark.parametrize(
+    ("served", "requested"),
+    [("concept-pool-v1", "concept-pool-v2"), ("concept-pool-v2", "concept-pool-v1")],
+)
+async def test_http_version_mismatch_names_both_versions_at_both_ends(
+    project_tmp: Path, served: PoolContractVersion, requested: PoolContractVersion
+) -> None:
+    _, wrapped, pool, _ = build(project_tmp, version=served)
+    transport = httpx.ASGITransport(app=wrapped)
+    client = KnowledgeConceptPoolClient(
+        base_url="http://127.0.0.1",
+        authorization=HEADERS["Authorization"].encode(),
+        ca_bundle=None,
+        connect_timeout_seconds=2.0,
+        pool_seconds=3.0,
+        max_response_bytes=4096,
+        transport=transport,
+        contract_version=requested,
+    )
+    request = client.make_request(job_id="job-1", text="a bowl of pho")
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as http:
+        response = await http.post(CONCEPT_POOL_ROUTE, headers=HEADERS, json=request.model_dump())
+    assert response.status_code == 409
+    assert response.json()["error"] == {
+        "code": "contract_version_unsupported",
+        "message": f"Concept pool expects {served}, received {requested}.",
+    }
+    with pytest.raises(ConceptPoolClientError, match=f"{served}.*{requested}"):
+        await client.pool(request)
+    assert not pool.calls
+
+
+def test_pool_request_refuses_conflicting_version_keys(project_tmp: Path) -> None:
+    _, wrapped, pool, _ = build(project_tmp)
+    content = (
+        b'{"contract_version":"concept-pool-v2","contract_version":"concept-pool-v1",'
+        b'"job_id":"job-1","text":"a bowl of pho"}'
+    )
+    with TestClient(wrapped, raise_server_exceptions=False) as client:
+        response = client.post(CONCEPT_POOL_ROUTE, content=content, headers=HEADERS)
+    assert response.status_code == 422
+    assert not pool.calls
 
 
 def test_the_scoped_service_key_gets_the_canonical_closed_answer(project_tmp: Path) -> None:
@@ -166,7 +218,7 @@ def test_the_route_itself_requires_a_marked_known_principal_holding_the_scope(
 @pytest.mark.parametrize(
     "body",
     [
-        {**BODY, "contract_version": "concept-pool-v2"},
+        {**BODY, "contract_version": "concept-pool-v3"},
         {**BODY, "text": ""},
         {**BODY, "job_id": "a b"},
         {**BODY, "unexpected": 1},
