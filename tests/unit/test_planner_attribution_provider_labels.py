@@ -25,6 +25,7 @@ from image_correction import planner_attribution as module
 from image_correction.planner_attribution import (
     LEDGER_CAUSE_TABLE,
     PLANNER_PROVIDER_LABELS,
+    EditProviderFailure,
     attempt_reason_code,
     attempt_scope,
     attribute_ledger,
@@ -128,6 +129,27 @@ def test_the_gemini_merged_primary_route_keeps_the_escalation_scope_and_names_ge
     assert record["deciding_scope"] == "escalation"
     assert record["deciding_provider"] == PROVIDER_GEMINI
     assert record["planner_provider"] == ("gemini" if outcome is OUTCOMES.SUCCEEDED else "none")
+
+
+@pytest.mark.parametrize("provider", [PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI])
+@pytest.mark.parametrize("code", list(PlannerEscalationFailureCode))
+def test_only_a_budget_refusal_is_logged_as_a_ledger_reservation(
+    provider: str, code: PlannerEscalationFailureCode
+) -> None:
+    """A cut reply was reserved, sent and answered: the provider phase, never the ledger's."""
+    cut = code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED
+    failure = EditProviderFailure.from_attempt(
+        PlannerAttemptEvidence(
+            provider_id=provider,
+            model_id="m",
+            attempt=PlannerAttemptKind.NORMAL,
+            outcome=OUTCOMES.RESPONSE_FAILURE if cut else OUTCOMES.RATE_LIMITED,
+            escalation_failure_code=code,
+        )
+    )
+    assert failure is not None
+    assert failure.reason == code.value
+    assert failure.phase == ("provider" if cut else "ledger_reservation")
 
 
 def test_claude_and_local_keep_their_labels() -> None:

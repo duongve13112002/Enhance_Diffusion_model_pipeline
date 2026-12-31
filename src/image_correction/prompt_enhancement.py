@@ -996,11 +996,14 @@ class ClaudePrimaryRewriteRoute:
 REWRITE_OUTPUT_TRUNCATED: Final = "rewrite_output_truncated"
 
 
-def _rewrite_cut_record(error: Exception, bound: int | None) -> dict[str, Any] | None:
+def _rewrite_cut_record(
+    error: Exception, bound: int | None, *, openai_wire_api: str | None = None
+) -> dict[str, Any] | None:
     """The record of a rewrite reply cut at its profile bound, or ``None`` for another failure.
 
     Local: the client's closed ``truncated_response`` (finish ``length``) with the usage of the
-    reply when one arrived; Gemini: the provider's ``OUTPUT_TRUNCATED`` (finish ``MAX_TOKENS``).
+    reply when one arrived; Gemini: the provider's ``OUTPUT_TRUNCATED`` (finish ``MAX_TOKENS``);
+    OpenAI, named by ``openai_wire_api``: the same code with the stop word of that wire API.
     Only a bounded rewrite call maps here; any other cut keeps its own failure code.
     """
 
@@ -1024,9 +1027,15 @@ def _rewrite_cut_record(error: Exception, bound: int | None) -> dict[str, Any] |
         isinstance(error, PlannerProviderError)
         and error.escalation_failure_code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED
     ):
+        provider_id, finish_reason = PROVIDER_GEMINI, "MAX_TOKENS"
+        if openai_wire_api is not None:
+            provider_id = PROVIDER_OPENAI
+            finish_reason = (
+                "length" if openai_wire_api == "chat_completions" else "max_output_tokens"
+            )
         return {
-            "provider_id": PROVIDER_GEMINI,
-            "finish_reason": "MAX_TOKENS",
+            "provider_id": provider_id,
+            "finish_reason": finish_reason,
             "max_output_tokens": bound,
             "completion_tokens": None,
             "prompt_tokens": None,
@@ -1959,10 +1968,10 @@ class PromptEnhancer:
         except (ProviderSetupError, LedgerError):
             return None, "openai_enhancement_setup_refused"
         except PlannerProviderError as error:
-            if error.escalation_failure_code not in (
-                None,
-                PlannerEscalationFailureCode.OUTPUT_TRUNCATED,
-            ):
+            if error.escalation_failure_code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED:
+                # ``_calls`` names a cut rewrite. Here the check of the rewrite was cut.
+                return None, "openai_enhancement_" + error.escalation_failure_code.value
+            if error.escalation_failure_code is not None:
                 return None, "openai_enhancement_budget_exhausted"
             if error.outcome == PlannerAttemptOutcome.DEADLINE_EXCEEDED:
                 return None, "refused_deadline_exceeded"
@@ -2411,7 +2420,13 @@ class PromptEnhancer:
                     ),
                 )
             except Exception as error:
-                cut = _rewrite_cut_record(error, rewrite_max_output_tokens)
+                route = self._openai_route
+                block = None if route is None else route.settings.openai_vlm
+                cut = _rewrite_cut_record(
+                    error,
+                    rewrite_max_output_tokens,
+                    openai_wire_api=None if block is None else block.wire_api,
+                )
                 if cut is None:
                     raise
                 # Decision 755 (D4): a reply cut at the bound is refused even when its prefix

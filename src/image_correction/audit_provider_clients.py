@@ -51,7 +51,8 @@ from image_correction.audit_reply_failure import (
 )
 from image_correction.concept_selection_schema import REPLY_PROVIDER_CODES
 from image_correction.gemini_vlm_settings import GEMINI_AUDIT_STAGE, GEMINI_READER_STAGE
-from image_correction.image_transfer import MAX_SOURCE_READ_BYTES
+from image_correction.image_headers import read_image_orientation
+from image_correction.image_transfer import MAX_SOURCE_READ_BYTES, oriented_size
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import (
@@ -427,16 +428,18 @@ class _CloudAuditClient:
                     raise ValueError("audit image exceeds its bound")
                 with Image.open(io.BytesIO(data)) as opened:
                     media_type = _MEDIA_TYPES.get(opened.format or "")
-                    size = opened.size
+                    # The manifest declares the displayed size, and the fit sends that frame.
+                    displayed = (
+                        oriented_size(opened.size, read_image_orientation(data, opened))
+                        if self.provider_id == PROVIDER_OPENAI
+                        else None
+                    )
                 if media_type is None:
                     raise ValueError("audit image media type is unsupported")
                 manifest = attachment.manifest
                 if hashlib.sha256(data).hexdigest() != manifest.sha256:
                     raise ValueError("audit image does not match its manifest")
-                if self.provider_id == PROVIDER_OPENAI and size != (
-                    manifest.width,
-                    manifest.height,
-                ):
+                if displayed not in (None, (manifest.width, manifest.height)):
                     raise ValueError("audit image dimensions do not match its manifest")
             except (OSError, ValueError):
                 raise _error("audit_image_unreadable") from None

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import sqlite3
 from collections.abc import Callable, Iterator
@@ -18,12 +19,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from PIL import Image
 
 from image_correction import openai_vlm_ledger
 from image_correction.audit_plan import Recommendation, RegionKind
 from image_correction.audit_receipt import AUDIT_UNSUPPORTED, AuditExecutionReceiptV2
-from image_correction.audit_service import AuditExecutionError
+from image_correction.audit_service import AuditExecutionError, AuditInvocation
 from image_correction.config import RuntimeSettings
+from image_correction.contracts import ImageSize
 from image_correction.observation_audit import PlacementCode
 from image_correction.openai_audit_enhancement import AuditCodec
 from image_correction.openai_vlm_provider import OpenAIVlmProvider
@@ -32,11 +35,17 @@ from tests.support.count_model_context import explicit_count_models  # noqa: F40
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit import test_cloud_audit_features as cloud
 from tests.unit import test_missing_object_placement as placement
-from tests.unit.audit_provider_rig import audit_ledger_row_count
+from tests.unit.audit_provider_rig import (
+    audit_ledger_row_count,
+    cloud_invocation,
+    gemini_audit,
+)
 from tests.unit.openai_audit_rig import openai_audit
 from tests.unit.test_cloud_audit_lifecycle import before_call
+from tests.unit.test_cloud_audit_service import ALL_MET
 from tests.unit.test_free_region_votes import added_object_case
-from tests.unit.test_observation_audit import ScriptedTransport
+from tests.unit.test_observation_audit import ScriptedTransport, observations
+from tests.unit.test_observation_audit import ledger as trusted_ledger
 from tests.unit.test_openai_audit_enhancement import user_parts
 
 pytestmark = [
@@ -110,6 +119,71 @@ def test_a_scaled_picture_is_sent_and_the_receipt_binds_both_versions(
         ]
         assert records[0].transfer_sha256 != records[0].original_sha256
     cloud.verify(audit, invoked, execution)
+
+
+def _tagged_source(root: Path, orientation: int, declared: tuple[int, int]) -> AuditInvocation:
+    """An audit of a 64x32 file with an EXIF tag whose manifest declares ``declared``."""
+    invoked = replace(
+        cloud_invocation(root), trusted_requirement_ledger=trusted_ledger(tagged=True)
+    )
+    exif = Image.Exif()
+    exif[274] = orientation
+    with Image.new("RGB", (64, 32), "red") as picture, io.BytesIO() as output:
+        picture.save(output, format="PNG", exif=exif)
+        data = output.getvalue()
+    Path(invoked.source_image.path).write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    width, height = declared
+    manifest = replace(invoked.source_image.manifest, sha256=digest, width=width, height=height)
+    return replace(
+        invoked,
+        source_image=replace(invoked.source_image, manifest=manifest),
+        request=invoked.request.model_copy(
+            update={"source_sha256": digest, "source_size": ImageSize(width=width, height=height)}
+        ),
+    )
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_a_rotated_source_is_audited_upright(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, provider: str, orientation: int
+) -> None:
+    """The manifest declares the displayed size, which an EXIF tag of 5 to 8 swaps."""
+    displayed = (32, 64) if orientation in {5, 6, 7, 8} else (64, 32)
+    invoked = _tagged_source(project_tmp, orientation, displayed)
+    replies = [json.dumps(observations(*ALL_MET))]
+    if provider == "gemini":
+        audit = gemini_audit(project_tmp, replies, invoked=invoked)
+    else:
+        audit = openai_audit(project_tmp, replies, invoked, monkeypatch)
+    execution = audit.service.audit(invoked)
+    receipt = execution.audit_receipt
+    assert isinstance(receipt, AuditExecutionReceiptV2)
+    if provider == "openai":
+        ((record,),) = [call.image_transfers or () for call in receipt.calls]
+        assert record.original_sha256 == invoked.source_image.manifest.sha256
+        assert (record.original_width, record.original_height) == displayed
+        assert (record.transfer_width, record.transfer_height) == displayed
+        ((_, sent),) = shown(audit.sdk_calls()[0])
+        with Image.open(io.BytesIO(sent)) as opened:
+            assert opened.size == displayed and opened.getexif().get(274, 1) == 1
+    cloud.verify(audit, invoked, execution)
+
+
+@pytest.mark.parametrize(("orientation", "declared"), [(6, (64, 32)), (1, (32, 64)), (3, (32, 64))])
+def test_a_source_whose_manifest_is_not_its_displayed_size_is_never_sent(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    orientation: int,
+    declared: tuple[int, int],
+) -> None:
+    invoked = _tagged_source(project_tmp, orientation, declared)
+    audit = openai_audit(project_tmp, [], invoked, monkeypatch)
+    with pytest.raises(AuditExecutionError) as refused:
+        audit.service.audit(invoked)
+    assert refused.value.code == "audit_image_unreadable"
+    assert audit.sdk_calls() == [] and audit.ledger_rows() == []
 
 
 @pytest.mark.parametrize("max_images", [2, 3])
