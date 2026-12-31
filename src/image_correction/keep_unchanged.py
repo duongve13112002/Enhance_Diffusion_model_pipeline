@@ -21,8 +21,9 @@ strong exterior edits visible, and record restoration and verification evidence.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Final, Literal, Self
+from typing import Final, Literal, NamedTuple, Self
 
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, model_validator
@@ -65,6 +66,44 @@ class KeepUnchangedOverrideError(ValueError):
     def __init__(self, code: str = RESTORE_OVERRIDE_REFUSED) -> None:
         super().__init__(code)
         self.code = code
+
+
+class EditDelivery(NamedTuple):
+    """What one edit may deliver: its own composite or not, and the refusal of the choice."""
+
+    composited: bool
+    refusal: str | None
+
+
+def edit_delivery(
+    *,
+    composite_route: bool,
+    has_user_mask: bool,
+    whole_picture: bool | None,
+    requested: bool | None,
+    override_refused: bool = False,
+) -> EditDelivery:
+    """The one decision on whether an edit is composited and whether Off can be honoured.
+
+    Admission, the route and pass preflights, the result record and the job store all call it.
+    ``whole_picture`` is the scope of the reviewed plan (some region is the whole picture);
+    ``None`` means no plan exists yet. A composite route composites every edit without such a
+    region. Off is refused there for every bounded edit: the composite, or for a masked
+    whole-picture plan the restoration, is what keeps the picture outside the bounds.
+    """
+
+    refusal = None
+    if requested is not None and override_refused:
+        refusal = RESTORE_OVERRIDE_REFUSED
+    elif requested is False and composite_route and (has_user_mask or whole_picture is False):
+        refusal = RESTORE_OFF_REFUSED
+    return EditDelivery(composite_route and whole_picture is False, refusal)
+
+
+def off_refused(reason_codes: Collection[str]) -> bool:
+    """Whether a recorded result carries the Off refusal of ``edit_delivery``."""
+
+    return RESTORE_OFF_REFUSED in reason_codes
 
 
 class LegacyKeepUnchangedSettings(BaseModel):

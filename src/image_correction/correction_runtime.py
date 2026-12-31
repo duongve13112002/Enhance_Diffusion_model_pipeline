@@ -94,11 +94,7 @@ from image_correction.json_depth import (
     require_json_depth,
     validate_json_bounded,
 )
-from image_correction.keep_unchanged import (
-    RESTORE_OFF_REFUSED,
-    RESTORE_OVERRIDE_REFUSED,
-    KeepUnchangedOverrideError,
-)
+from image_correction.keep_unchanged import KeepUnchangedOverrideError, edit_delivery
 from image_correction.named_edit_verification import (
     EditSourceBinding,
     admit_edit_source,
@@ -974,18 +970,19 @@ class DurableCorrectionRuntime:
     def _require_restore_override(
         self, request: CorrectionRequest | CorrectionRequestV06, *, has_user_mask: bool
     ) -> None:
-        # Admission precedes route selection. Any configured fallback could receive the job.
-        choice = request.policy.keep_unchanged
-        if choice is not None and self._settings.keep_unchanged_refusing_routes:
-            raise KeepUnchangedOverrideError(RESTORE_OVERRIDE_REFUSED)
-        # Without a mask, only the plan says whether the edit is local, so a request that may
-        # still be a whole-picture edit is left to the pipeline's own refusal.
-        if (
-            choice is False
-            and self._settings.composites_every_local_edit
-            and (has_user_mask or not request.policy.allow_global_edit)
-        ):
-            raise KeepUnchangedOverrideError(RESTORE_OFF_REFUSED)
+        # Admission precedes route selection. Any configured fallback could receive the job, so
+        # Off is refused here only when every route of the chain would refuse it.
+        refusal = edit_delivery(
+            composite_route=self._settings.composites_every_local_edit,
+            has_user_mask=has_user_mask,
+            # Only the plan says whether a permitted whole-picture edit is one; the route then
+            # decides with the same function.
+            whole_picture=None if request.policy.allow_global_edit else False,
+            requested=request.policy.keep_unchanged,
+            override_refused=bool(self._settings.keep_unchanged_refusing_routes),
+        ).refusal
+        if refusal is not None:
+            raise KeepUnchangedOverrideError(refusal)
 
     def _require_prompt_budget(self, request: CorrectionRequest | CorrectionRequestV06) -> None:
         """Refuse a prompt above the profile's ``max_prompt_characters`` (decision 731)."""

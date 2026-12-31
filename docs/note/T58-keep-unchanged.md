@@ -61,28 +61,37 @@ the canvas can be lost. Raw technical failures and unsupported canvases keep the
 safeguards.
 
 What an accepted request delivers follows from the edit itself, never from the route's
-name. A `deterministic_composite` route composites only an edit without a global region:
+name. One function, `edit_delivery` in `keep_unchanged.py`, decides it for admission, the
+route and pass preflights, the result record and the job store. A `deterministic_composite`
+route composites only an edit without a global region:
 
 | Edit | No choice | `true` | `false` |
 |---|---|---|---|
-| Whole picture, any route | `global_edit_policy` decides | Restored, limit applies | Raw picture, `requested_off` |
-| Local or masked, `native_only` route | Restored | Restored | Raw picture, `requested_off` |
-| Local or masked, `deterministic_composite` route | Composite, skip `deterministic_composite` | The same | Refused |
+| Whole picture without a mask, any route | `global_edit_policy` decides | Restored, limit applies | Raw picture, `requested_off` |
+| Whole picture with a user mask, `native_only` route | Restored outside the mask | The same, limit applies | Raw picture, `requested_off` |
+| Whole picture with a user mask, `deterministic_composite` route | Restored outside the mask | The same, limit applies | Refused |
+| Local, with or without a mask, `native_only` route | Restored | Restored | Raw picture, `requested_off` |
+| Local, with or without a mask, `deterministic_composite` route | Composite, skip `deterministic_composite` | The same | Refused |
 
-- **Off on a composited edit** is refused with `keep_unchanged_off_refused_by_composite`,
-  before the editor is called. The submission gets HTTP 422 when every route of the chain
-  composites and the edit is bounded by a user mask or may not change the whole picture.
-  Otherwise only the plan tells the scope, so the job is accepted and the route refuses
-  with the same code; a later route that does not composite may still take the job.
+- **Off on a bounded edit of a composite route** is refused with
+  `keep_unchanged_off_refused_by_composite`, before the editor is called. The submission
+  gets HTTP 422 when every route of the chain composites and the edit has a user mask or
+  may not change the whole picture. Otherwise only the plan tells the scope, so the job is
+  accepted and the route refuses with the same code; a later route that does not composite
+  may still take the job. When no route sent an edit, the failed job and its disposition
+  (gate G34) carry this code; each attempt keeps its own route's reason.
 - **A pass chain** with a composited pass is refused as a whole. A repair round that would
   be composited is not run; the earlier picture stays, with the reason
   `edit_round_keep_unchanged_off_refused`.
 - **A profile with `request_override: refuse`** refuses either choice with
   `keep_unchanged_override_refused`, also inside the pipeline.
 - **JSON `null`** is refused on both entries; omit the key for "no choice".
-- A stored report that names a composite it does not have, or a composite for a request
-  that said Off, is not delivered. Reports without an `effective` field keep their old
-  reading.
+- **The store** binds the stored request choice, the replay key, the restore record, the
+  delivered kind and the final digest, when it writes a deliverable and again when it serves
+  one; the details response reads through the same binding. Parts that disagree are not
+  delivered: a composite beside a record that says Off or names another result, a record
+  that names a composite it does not have, or an Off picture of a bounded edit on a
+  composite route. Reports without an `effective` field keep their old reading.
 
 The candidate report stores the requested value when supplied, the effective
 enablement before candidate-specific skips, the restored fraction and the skip

@@ -77,10 +77,7 @@ from image_correction.json_depth import (
     loads_bounded,
     require_json_depth,
 )
-from image_correction.keep_unchanged import (
-    KeepUnchangedEvidence,
-    KeepUnchangedOverrideError,
-)
+from image_correction.keep_unchanged import KeepUnchangedOverrideError
 from image_correction.licence_provenance import LicenceEntry, LicenceProvenanceError
 from image_correction.planner_attribution import (
     MAX_EDIT_PROVIDER_FAILURES,
@@ -2452,10 +2449,8 @@ def _stored_provider_failures(document: Mapping[str, Any]) -> list[EditProviderF
     return [EditProviderFailure.model_validate(item) for item in raw]
 
 
-def _delivered_summary(
-    store: CorrectionJobStore, job_id: str
-) -> tuple[str, str, dict[str, Any]] | None:
-    """The delivered candidate's route, picture digest and hash-checked report, if readable."""
+def _delivered_summary(store: CorrectionJobStore, job_id: str) -> tuple[str, dict[str, Any]] | None:
+    """The delivered candidate's route and hash-checked report, if readable."""
 
     try:
         deliverable = store.current_deliverable(job_id)
@@ -2476,17 +2471,19 @@ def _delivered_summary(
         return None
     if not isinstance(summary, dict) or summary.get("job_id") != job_id:
         return None
-    return records[0].service_id, deliverable.sha256, summary
+    return records[0].service_id, summary
 
 
-def _restoration_view(summary: Mapping[str, Any], delivered_sha256: str) -> dict[str, Any] | None:
-    """The restore step's choice and result for exactly the delivered bytes, else ``None``."""
+def applied_restoration(store: CorrectionJobStore, job_id: str) -> dict[str, Any] | None:
+    """What the restore step did to the job's delivered picture (decision 1211).
+
+    The store answers through the binding that serves the picture; ``None`` without one."""
 
     try:
-        evidence = KeepUnchangedEvidence.model_validate(summary.get("keep_unchanged"))
-    except ValueError:
+        evidence = store.delivered_restoration(job_id)
+    except (CorrectionJobStoreError, OSError, ValueError, TypeError):
         return None
-    if evidence.effective is None or evidence.final_sha256 != delivered_sha256:
+    if evidence is None or evidence.effective is None:
         return None
     return {
         "requested": evidence.requested,
@@ -2494,13 +2491,6 @@ def _restoration_view(summary: Mapping[str, Any], delivered_sha256: str) -> dict
         "restored_fraction": evidence.restored_fraction,
         "skip_reason": evidence.skip_reason,
     }
-
-
-def applied_restoration(store: CorrectionJobStore, job_id: str) -> dict[str, Any] | None:
-    """What the restore step did to the job's delivered picture (decision 1211)."""
-
-    delivered = _delivered_summary(store, job_id)
-    return None if delivered is None else _restoration_view(delivered[2], delivered[1])
 
 
 def _job_details(
@@ -2531,10 +2521,10 @@ def _job_details(
     delivered = _delivered_summary(store, job.job_id)
     if delivered is None:
         return document
-    service_id, delivered_sha256, summary = delivered
+    service_id, summary = delivered
     document["stage_timings"] = _details_timings(summary.get("stage_timings"))
     if include_restoration:
-        restoration = _restoration_view(summary, delivered_sha256)
+        restoration = applied_restoration(store, job.job_id)
         if restoration is not None:
             document["keep_unchanged"] = restoration
     checks, preservation = _details_checks(summary)

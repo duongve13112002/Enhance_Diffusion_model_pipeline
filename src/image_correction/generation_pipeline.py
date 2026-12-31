@@ -331,7 +331,7 @@ from image_correction.json_depth import (
     loads_bounded,
     validate_json_bounded,
 )
-from image_correction.keep_unchanged import RESTORE_OFF_REFUSED, RESTORE_OVERRIDE_REFUSED
+from image_correction.keep_unchanged import edit_delivery
 from image_correction.licence_provenance import (
     LicenceProvenanceError,
     LicenceUse,
@@ -2777,11 +2777,9 @@ class GenerationPipelineService:
             self._capabilities -= {"keep_unchanged"}
         self._restore_override_refused = restore_override_refused
         self._composites_every_local_edit = composites_every_local_edit
-        # Without the whole-picture grant every edit is local.
-        self._restore_off_refused = (
-            composites_every_local_edit
-            and correction is not None
-            and not correction.permissions.global_edit
+        # Without the whole-picture grant every edit is local; with it, only the plan tells.
+        self._edit_whole_picture = (
+            None if correction is not None and correction.permissions.global_edit else False
         )
         if text_checker is not None and text_checker.can_attest:
             self._capabilities |= {"text_check", "expected_text"}
@@ -3186,14 +3184,16 @@ class GenerationPipelineService:
                 raise GenerationPipelineError("keep_unchanged_invalid")
             if input_image is None:
                 raise GenerationPipelineError("keep_unchanged_requires_input_image")
-            if self._restore_override_refused:
-                # The correction service's own refusal, made before any stage has run.
-                raise GenerationPipelineError(RESTORE_OVERRIDE_REFUSED, 422)
-            if submission.keep_unchanged is False and (
-                self._restore_off_refused
-                or (self._composites_every_local_edit and submission.user_mask is not None)
-            ):
-                raise GenerationPipelineError(RESTORE_OFF_REFUSED, 422)
+            # The correction service's own refusals, made before any stage has run.
+            restore_refusal = edit_delivery(
+                composite_route=self._composites_every_local_edit,
+                has_user_mask=submission.user_mask is not None,
+                whole_picture=self._edit_whole_picture,
+                requested=submission.keep_unchanged,
+                override_refused=self._restore_override_refused,
+            ).refusal
+            if restore_refusal is not None:
+                raise GenerationPipelineError(restore_refusal, 422)
         try:
             generator_id, generator = pipeline.select_generator(submission.generator_id)
             aspect_ratio, size = _resolve_geometry(generator, submission)

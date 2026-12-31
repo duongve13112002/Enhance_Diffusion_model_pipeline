@@ -725,7 +725,7 @@
   },
   {
     "file": "correction_jobs.py",
-    "function": "_bound_restoration",
+    "function": "_stored_restore_choice",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(self.read_artifact(request.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
@@ -735,7 +735,7 @@
   },
   {
     "file": "correction_jobs.py",
-    "function": "read_deliverable",
+    "function": "_served_restoration",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)",

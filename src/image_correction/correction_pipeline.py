@@ -109,8 +109,6 @@ from image_correction.global_structure_metrics import (
     measure_global_structure,
 )
 from image_correction.keep_unchanged import (
-    RESTORE_OFF_REFUSED,
-    RESTORE_OVERRIDE_REFUSED,
     SKIP_COMPOSITE,
     SKIP_GLOBAL_EDIT,
     SKIP_REQUESTED_OFF,
@@ -118,6 +116,7 @@ from image_correction.keep_unchanged import (
     KeepUnchangedLimits,
     KeepUnchangedSettings,
     StoredKeepUnchangedSettings,
+    edit_delivery,
     evidence_for,
     require_opencv,
     restoration_enabled,
@@ -803,6 +802,14 @@ class CorrectionPipelineResult(PipelineModel):
                     # The record names the composite exactly when one was delivered.
                     (restoration.skip_reason == SKIP_COMPOSITE) != (self.composite is not None)
                 )
+                or edit_delivery(
+                    composite_route=self.preservation_strategy
+                    is PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+                    has_user_mask=restoration.user_mask_sha256 is not None,
+                    whole_picture=self.composite is None,
+                    requested=restoration.requested,
+                ).refusal
+                is not None
                 or (
                     restoration.blocking_reasons
                     and self.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
@@ -1571,19 +1578,14 @@ class CorrectionPipeline:
             return _result(work, status, PipelineStage.PREFLIGHT, (reason,), base_key, disposition)
         # A global edit changes the whole canvas, so it keeps the raw candidate and its
         # semantic preservation even on a composite route (user decision, WP11).
-        composite_route = self._preservation.is_composite and not _is_global_edit(request)
-        choice_refusal: str | None = None
-        if (
-            work.keep_unchanged_requested is not None
-            and self._keep_unchanged is not None
-            and self._keep_unchanged.settings.request_override != "allow"
-        ):
-            choice_refusal = RESTORE_OVERRIDE_REFUSED
-        elif composite_route and work.keep_unchanged_requested is False:
-            # The composite is this route's preservation contract for a local edit, so the
-            # picture as the editor painted it is never delivered: refuse instead of recording
-            # a choice that was not honoured.
-            choice_refusal = RESTORE_OFF_REFUSED
+        composite_route, choice_refusal = edit_delivery(
+            composite_route=self._preservation.is_composite,
+            has_user_mask=work.user_mask_png is not None,
+            whole_picture=_is_global_edit(request),
+            requested=work.keep_unchanged_requested,
+            override_refused=self._keep_unchanged is not None
+            and self._keep_unchanged.settings.request_override != "allow",
+        )
         if choice_refusal is not None:
             return _result(
                 work,

@@ -5,6 +5,13 @@
 Use one shared CPU transform and retain raw verification with the final bytes. The existing
 canonical decoder and route limits govern input admission. [Algorithm and evidence](docs/note/T58-keep-unchanged.md)
 
+The per-request choice (1211, 1212; R-261, R-267) has one owner, `edit_delivery`. Agent
+decisions: a masked whole-picture edit on a composite route has no composite, so Off is
+refused there and any other choice restores outside the mask; a chain in which no route sent
+an edit and one refused Off ends by that code; the store refuses an older raw picture that
+says Off for a masked edit of a composite route.
+[Semantics](docs/note/T58-keep-unchanged.md#per-request-choice)
+
 ## Generation mask delivery (T6, decision 1200)
 
 The generation gate checks exterior pixels independently of correction's verdict. Supplied-image resume stays refused. [Mask research and threshold selection](docs/note/T6-generation-mask.md)

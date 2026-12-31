@@ -133,6 +133,9 @@ class FakeStore:
     def current_deliverable(self, job_id: str) -> Any:
         return self.deliverables.get(job_id)
 
+    def delivered_restoration(self, job_id: str) -> None:
+        """The stored report of this double carries no restore record."""
+
     def get_job(self, job_id: str) -> Job | None:
         return self.jobs.get(job_id)
 

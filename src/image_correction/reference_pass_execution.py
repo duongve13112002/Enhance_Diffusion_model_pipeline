@@ -38,7 +38,7 @@ from image_correction.edit_round_reasons import (
     ROUND_SCOPE_UNSUPPORTED,
 )
 from image_correction.editor_contracts import EditorReferenceBinding, ReferenceSupport
-from image_correction.keep_unchanged import RESTORE_OFF_REFUSED
+from image_correction.keep_unchanged import edit_delivery, off_refused
 from image_correction.reference_multipass import (
     ReferencePass,
     ReferencePassExecution,
@@ -335,14 +335,18 @@ def _run_reference_passes(
                 available=available,
             )
             return refusal(EDIT_BATCH_DEADLINE_EXCEEDED)
-    if (
-        support.policy.keep_unchanged is False
-        and correction is not None
-        and correction.preservation[service_id].strategy == "deterministic_composite"
-        and any(_is_local_pass(plan, item.edit_ids) for item in passes)
-    ):
-        # A local pass is composited, so refuse the whole chain before its first editor call.
-        return refusal(RESTORE_OFF_REFUSED)
+    if correction is not None:
+        composite_route = correction.preservation[service_id].strategy == "deterministic_composite"
+        for item in passes:
+            choice_refusal = edit_delivery(
+                composite_route=composite_route,
+                has_user_mask=support.user_mask is not None,
+                whole_picture=not _is_local_pass(plan, item.edit_ids),
+                requested=support.policy.keep_unchanged,
+            ).refusal
+            if choice_refusal is not None:
+                # One refused pass refuses the whole chain before its first editor call.
+                return refusal(choice_refusal)
     if user_ids:
         passes = tuple(_with_user_references(item, user_ids) for item in passes)
     # Bind the job store once, preserving spent extras across candidates and processes.
@@ -756,7 +760,7 @@ def _is_local_pass(plan: AuditPlan, edit_ids: Collection[str]) -> bool:
 def keep_unchanged_off_refused(result: CorrectionPipelineResult) -> bool:
     """Whether the pipeline refused this edit before the editor: Off on a composited edit."""
 
-    return result.editor_result is None and result.reason_codes == (RESTORE_OFF_REFUSED,)
+    return result.editor_result is None and off_refused(result.reason_codes)
 
 
 def _with_reason(result: CorrectionPipelineResult, code: str) -> CorrectionPipelineResult:

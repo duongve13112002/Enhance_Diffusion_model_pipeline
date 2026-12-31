@@ -92,6 +92,7 @@ from image_correction.json_depth import (
     loads_bounded,
     validate_json_bounded,
 )
+from image_correction.keep_unchanged import RESTORE_OFF_REFUSED, off_refused
 from image_correction.masking import MaskValidationError, combine_masks
 from image_correction.placement_verification import PLACEMENT_INDEPENDENTLY_VERIFIED
 from image_correction.planning_dispatch import (
@@ -1026,6 +1027,9 @@ class CandidateCoordinator:
                     raise CandidateCoordinatorError("candidate job disappeared")
                 next_index = ordinal + 1
                 if next_index >= len(routes):
+                    refused = self._off_refused_exit(current, ordinal, automatic_exits)
+                    if refused is not None:
+                        return refused
                     if automatic_exits:
                         return self._automatic_exit(
                             job_id, "G12", "candidate_routes_exhausted", expected_etag=current.etag
@@ -1798,6 +1802,9 @@ class CandidateCoordinator:
                 return self._dispatch_exit(job_id, current, result, automatic_exits)
             next_index = ordinal + 1
             if next_index >= len(routes):
+                refused = self._off_refused_exit(current, ordinal, automatic_exits)
+                if refused is not None:
+                    return refused
                 unsupported = _is_eligibility_refusal(result) and self._only_unsupported_records(
                     job_id
                 )
@@ -3027,6 +3034,35 @@ class CandidateCoordinator:
         except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
             return None, None, None
 
+    def _off_refused_exit(
+        self, job: DurableCorrectionJob, ordinal: int, automatic_exits: bool
+    ) -> DurableCorrectionJob | None:
+        """End a chain whose routes refused the request's Off by that name; None otherwise.
+
+        The route recorded the answer of ``edit_delivery``; this reads it back. It applies when
+        no route sent an edit and at least one refused Off: every other route refused before its
+        editor too, so the choice is what the caller can change.
+        """
+
+        records = self._store.candidates_for_job(job.job_id)
+        if not any(off_refused(item.reason_codes) for item in records) or any(
+            item.pipeline_status != PipelineStatus.UNSUPPORTED.value
+            or item.raw_candidate_artifact_id is not None
+            for item in records
+        ):
+            return None
+        if automatic_exits:
+            return self._automatic_exit(
+                job.job_id, "G34", RESTORE_OFF_REFUSED, expected_etag=job.etag
+            )
+        return self._store.transition(
+            job.job_id,
+            CorrectionJobState.FAILED,
+            expected_etag=job.etag,
+            reason_code=RESTORE_OFF_REFUSED,
+            candidate_index=ordinal if self._is_placement_job(job.job_id) else ordinal + 1,
+        )
+
     def _only_unsupported_records(self, job_id: str) -> bool:
         """True when every stored candidate is a zero-call unsupported skip or refusal."""
 
@@ -3064,6 +3100,9 @@ class CandidateCoordinator:
             raise CandidateCoordinatorError("candidate job disappeared")
         next_index = ordinal + 1
         if next_index >= len(routes):
+            refused = self._off_refused_exit(current, ordinal, automatic_exits)
+            if refused is not None:
+                return refused
             unsupported = self._only_unsupported_records(job_id)
             if automatic_exits:
                 # An automatic job settles, never rests: earlier real attempts give the best
@@ -3194,7 +3233,7 @@ class CandidateCoordinator:
                 raw = artifacts.get(record.raw_candidate_artifact_id or "")
                 return (
                     raw is not None
-                    and self._store._bound_restoration(report, raw, artifacts) is not None
+                    and self._store._bound_delivery(report, raw, artifacts, None) is not None
                 )
             return self._has_durable_composite_integrity(record)
         except (CandidateCoordinatorError, CorrectionJobStoreError, ValueError, TypeError, OSError):
@@ -4402,6 +4441,17 @@ class CandidateCoordinator:
             mask_id = stored.get("support_mask_artifact_id")
             reviewed_id = stored.get("reviewed_support_mask_artifact_id")
             clip_id = stored.get("dilation_clip_artifact_id")
+            # The composite, its restore record, the replay and the request must agree.
+            if (
+                self._store._bound_delivery(
+                    summary,
+                    artifacts.get(record.raw_candidate_artifact_id or ""),
+                    artifacts,
+                    artifacts.get(final_id) if isinstance(final_id, str) else None,
+                )
+                is None
+            ):
+                return False
             # The stored bytes, not a parsed copy: a summary holds tuples (``asdict``) that
             # only the canonical JSON encoding makes comparable with the stored report.
             if expected_result is not None and report != _summary_bytes(

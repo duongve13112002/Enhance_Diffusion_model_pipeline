@@ -216,7 +216,7 @@ def _candidate_image(
     }:
         raise ReviewPageError("delivered candidate artifact is missing")
     if isinstance(report, dict) and report.get("keep_unchanged") is not None and composite is None:
-        bound = store._bound_restoration(report, record, records)
+        bound = store._bound_delivery(report, record, records, None)
         if bound is None:
             raise ReviewPageError("restored candidate evidence is unbound")
         record = bound[0]

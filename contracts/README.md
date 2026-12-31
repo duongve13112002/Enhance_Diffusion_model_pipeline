@@ -15,8 +15,9 @@ Decision 1211 (R-261, R-267) adds optional `request.policy.keep_unchanged` to
 `POST /v1/correction/edit-jobs`. Send a JSON boolean or omit the key to use
 profile policy. Invalid types and `null` return 422 `correction_submission_invalid`.
 A profile refusal returns 422 `keep_unchanged_override_refused`. `false` returns 422
-`keep_unchanged_off_refused_by_composite` when every route composites the edit; where
-only the plan tells that, the job ends with the same reason code and no editor call. Existing
+`keep_unchanged_off_refused_by_composite` when every route composites and the edit has a
+user mask or may not change the whole picture; where only the plan tells that, the job and
+its disposition end with the same reason code and no editor call. Existing
 request and route versions apply. Request `/details?restoration=1` to read
 `keep_unchanged` for a delivered candidate with restoration evidence. The
 image response uses the skip token `requested_off`. `generation-jobs/2` takes the
