@@ -4,6 +4,10 @@
 
 The language-table, literal-table, numeric-bound and byte-cap inventories identify a row by file, scope and symbol (plus the ids of a literal table). Frozen statement, owner and source digests are gone, so a moved symbol or an unrelated edit fails no gate. A changed value under the same symbol and ids is no longer re-reviewed; an added, renamed or re-keyed table still is. [Task record](tasks/R3_PROCESS_T65_T68_TASK.md)
 
+## Short brief form (T66, decision 1230 D3)
+
+`Kind: short` with a goal, a finish line, a scope and the footer is a complete brief for a small task with no runtime effect. The lint refuses any scope path outside a fixed list of non-runtime areas, so a runtime change always takes the full form. [Contract](tools/agent-workflow/README.md#brief-contract)
+
 ## Batch 2 CI repair (R-055, R-219, R-261)
 
 The [VLM role inventory](docs/note/R3-vlm-role-backends.md#active-role-inventory) records the store-description lanes. The v4 freeze test pins the original PNG inputs and keeps the existing record digest across PNG compressors.

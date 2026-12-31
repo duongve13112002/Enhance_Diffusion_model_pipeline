@@ -29,7 +29,7 @@ The one rule file (1229); CLAUDE.md only points here. Apply parent-workspace ins
 
 - Before changing, read relevant code, callers, tests, configuration, manifests and docs. Never invent modules or claim to have read missing files; in documentation-only repositories, name the missing implementation.
 - Plan in [tasks/IMPLEMENTATION_PLAN.md](tasks/IMPLEMENTATION_PLAN.md); keep [tasks/STATUS.md](tasks/STATUS.md) current.
-- **Research gate** (2026-10-06): every brief has `Research required before code` (questions answered from primary sources); every handoff has a `Research evidence` table per [tasks/AGENT_TASK_TEMPLATE.md](tasks/AGENT_TASK_TEMPLATE.md); reuse existing notes. A missing table fails the handoff.
+- **Research gate** (2026-10-06): every brief but the short form (1230) has `Research required before code` (answered from primary sources) and its handoff a `Research evidence` table per [template](tasks/AGENT_TASK_TEMPLATE.md); reuse existing notes. A missing table fails the handoff.
 - Verify every external function or class in the selected version (existence, arguments, return types, device, dtype, lifecycle); record evidence and version; never invent parameters, copy incompatible examples or label an untested configuration tested.
 
 ## 4. Python environment and platforms

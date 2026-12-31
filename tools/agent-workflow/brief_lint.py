@@ -18,7 +18,12 @@ from typing import NamedTuple
 
 # Protocol-bound: versioned field/value vocabulary, not model/deployment selections.
 FOOTER_HEADING = "# Agent brief footer"
-KINDS = ("feature", "code", "review", "docs", "scout", "run", "trivial")
+SHORT_KIND = "short"
+KINDS = ("feature", "code", "review", "docs", "scout", "run", "trivial", SHORT_KIND)
+SHORT_FIELDS = ("Goal", "Finish line", "Scope")
+# Safety-bound: a short brief may change only these areas (decision 1230, D3); any other path,
+# runtime code, profiles, prompts and contracts included, needs the full form.
+SHORT_SCOPE_AREAS = ("docs", "tasks", "tests", "tools/agent-workflow")
 SETS_KINDS = ("feature", "code", "review")
 APPROACH_KINDS = ("feature", "code")
 TEST_SET_IDS = frozenset(
@@ -46,6 +51,7 @@ FIELDS = (
     "Run preconditions",
 )
 _HEADER = re.compile(r"^(" + "|".join(map(re.escape, FIELDS)) + r"): (.*)$")
+_SHORT_HEADER = re.compile(r"^(" + "|".join(map(re.escape, SHORT_FIELDS)) + r"): (.*)$")
 _RID = re.compile(r"R-[0-9]+[a-z]?")
 
 
@@ -69,13 +75,13 @@ def _has_footer(text: str, footer: str | None) -> bool:
     return bool(canonical) and canonical in _clean(text[len(_strip_footer(text)) :])
 
 
-def _rows(text: str) -> dict[str, list[tuple[int, str]]]:
+def _rows(text: str, header: re.Pattern[str] = _HEADER) -> dict[str, list[tuple[int, str]]]:
     found: dict[str, list[tuple[int, str]]] = {}
     fenced = False
     for number, line in enumerate(_strip_footer(text).replace("\r\n", "\n").split("\n"), 1):
         if line.lstrip().startswith("```"):
             fenced = not fenced
-        match = None if fenced else _HEADER.fullmatch(line)
+        match = None if fenced else header.fullmatch(line)
         if match:
             found.setdefault(match[1].lower(), []).append((number, match[2]))
     return found
@@ -178,6 +184,35 @@ def _id_set(value: str) -> set[str] | None:
     return set(values)
 
 
+def _short_scope_path(path: str) -> bool:
+    """One repository-relative path inside a non-runtime area, or a Markdown file at the root."""
+    parts = path.removesuffix("/").split("/")
+    if re.search(r"[\\:]", path) or any(part.strip() in ("", ".", "..") for part in parts):
+        return False
+    if len(parts) == 1 and path.endswith(".md"):
+        return True
+    return any(f"{path}/".startswith(f"{area}/") for area in SHORT_SCOPE_AREAS)
+
+
+def _short_findings(text: str) -> list[Finding]:
+    """The short form: goal, finish line and a scope with no runtime path (decision 1230, D3)."""
+    rows = _rows(text, _SHORT_HEADER)
+    findings = []
+    for name in SHORT_FIELDS:
+        found = rows.get(name.lower(), [])
+        if len(found) != 1 or not found[0][1].strip():
+            line = found[0][0] if found else 1
+            message = f"a short brief needs exactly one {name}"
+            findings.append(Finding(name.lower().replace(" ", "-"), line, message))
+    scope = rows.get("scope", [])
+    if len(scope) == 1 and scope[0][1].strip():
+        refused = [p for p in scope[0][1].split(",") if not _short_scope_path(p.strip())]
+        if refused:
+            message = "not a non-runtime path, use the full form: " + ", ".join(refused)
+            findings.append(Finding("scope", scope[0][0], message))
+    return findings
+
+
 def _json_object(value: str) -> dict[str, object]:
     def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
         out: dict[str, object] = {}
@@ -211,20 +246,30 @@ def lint_message(
         if not valid:
             findings.append(Finding(key.replace(" ", "-"), header.get(key, (1, ""))[0], message))
 
-    require("git", value("git") == "forbidden", "exactly one Git: forbidden is required")
+    # The footer and the launcher already forbid Git writes and unset the variable for every
+    # worker, so a short brief leaves both lines out; a line it does carry is still checked.
+    short = full and value("kind") == SHORT_KIND
+    require(
+        "git",
+        value("git") == "forbidden" or (short and "git" not in rows),
+        "exactly one Git: forbidden is required",
+    )
     try:
         environment = _json_object(value("environment"))
     except (ValueError, TypeError, RecursionError):
         environment = {}
     require(
         "environment",
-        environment == {"ANTHROPIC_BASE_URL": "unset"},
+        environment == {"ANTHROPIC_BASE_URL": "unset"} or (short and "environment" not in rows),
         'Environment must be {"ANTHROPIC_BASE_URL":"unset"}',
     )
     if not full:
         return findings
     kind = value("kind")
     require("kind", kind in KINDS, "Kind must be a canonical kind")
+    if short:
+        require("footer", _has_footer(text, footer), "canonical footer is required")
+        return findings + _short_findings(text)
     require("change", value("change") in {"fix", "other"}, "Change must be fix or other")
     require("footer", _has_footer(text, footer), "canonical footer is required")
     if kind == "feature":
