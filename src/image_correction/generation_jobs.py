@@ -887,21 +887,18 @@ class GenerationJobStore:
         request = _digest(request_sha256, "request_sha256")
         key_sha256 = hashlib.sha256(f"{actor}\0{key}".encode()).hexdigest()
         with self._connection() as connection:
+            lifetime = self._idempotency_lifetime()
             prior = self._legacy_idempotency(connection, key_sha256)
-            if prior is None:
+            # An expired pre-queue row must not hide a live queued job that reused its key.
+            if prior is None or now - _parse(str(prior[2])) >= lifetime:
                 prior = connection.execute(
                     "SELECT q.request_hash, q.job_id, q.accepted FROM job_queue_entries AS q "
                     "JOIN generation_jobs AS j ON j.job_id=q.job_id "
                     "WHERE q.actor=? AND q.key_hash=?",
                     (actor, hashlib.sha256(key.encode()).hexdigest()),
                 ).fetchone()
-                if prior is None:
+                if prior is None or now - datetime.fromisoformat(str(prior[2])) >= lifetime:
                     return None
-                accepted = datetime.fromisoformat(str(prior[2]))
-            else:
-                accepted = _parse(str(prior[2]))
-            if now - accepted >= self._idempotency_lifetime():
-                return None
             if str(prior[0]) != request:
                 raise GenerationJobConflictError("idempotency_key_reused")
             return self._load(connection, str(prior[1]))

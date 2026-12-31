@@ -117,6 +117,7 @@ class _Entry(NamedTuple):
     spool_hash: str
     spool_size: int
     retired: int
+    read_expires: str | None
 
     @property
     def waiting(self) -> bool:
@@ -166,6 +167,7 @@ _SCHEMA = (
         spool_hash TEXT NOT NULL,
         spool_size INTEGER NOT NULL CHECK(spool_size > 0),
         retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0, 1)),
+        read_expires TEXT,
         UNIQUE (actor, key_hash)
     )""",
     """CREATE INDEX IF NOT EXISTS job_queue_waiting_actor ON job_queue_entries (actor, seq)
@@ -192,6 +194,10 @@ _SCHEMA = (
     ) WITHOUT ROWID""",
 )
 
+_READ_EXPIRY_INDEX = """CREATE INDEX IF NOT EXISTS job_queue_read_expiry
+    ON job_queue_entries (read_expires, seq)
+    WHERE started IS NULL AND finished IS NULL AND read_expires IS NOT NULL"""
+
 _ENTRY = ", ".join(_Entry._fields)
 _WAITING = "started IS NULL AND finished IS NULL"
 
@@ -200,6 +206,11 @@ def initialize_queue(connection: SqliteConnection) -> None:
     """Run additive DDL inside the owning store's schema transaction."""
     for statement in _SCHEMA:
         connection.execute(statement)
+    # A store opened by an earlier build has the table without the read deadline.
+    columns = connection.execute("PRAGMA table_info(job_queue_entries)").fetchall()
+    if not any(column[1] == "read_expires" for column in columns):
+        connection.execute("ALTER TABLE job_queue_entries ADD COLUMN read_expires TEXT")
+    connection.execute(_READ_EXPIRY_INDEX)
 
 
 def _stamp(value: datetime) -> str:
@@ -654,7 +665,7 @@ class DurableJobQueue:
         return _receipt(self._require_entry(connection, row.job_id))
 
     def _expire(self, connection: SqliteConnection, row: _Entry, now: str) -> QueueReceipt:
-        if row.expiry_reason in ("queue_paid_permission_expired", _INPUT_READ_EXPIRED):
+        if row.expiry_reason == "queue_paid_permission_expired":
             state = self._states.failed
         elif row.expiry_reason == "queue_wait_expired":
             state = self._states.timed_out
@@ -663,19 +674,44 @@ class DurableJobQueue:
         return self._settle_waiting(connection, row, state, row.expiry_reason, now)
 
     def expire_next(self) -> QueueReceipt | None:
-        """Settle one indexed due job so a maintenance pass is naturally bounded."""
-        with self._write() as connection:
-            now = _stamp(self._clock())
-            row = connection.execute(
-                f"SELECT {_ENTRY} FROM job_queue_entries WHERE {_WAITING} AND expires<=? "
-                "ORDER BY expires,seq LIMIT 1",
-                (now,),
-            ).fetchone()
-            if row is None:
-                return None
-            receipt = self._expire(connection, _Entry(*row), now)
-        self._try_reap(receipt.job_id)
-        return receipt
+        """Settle one indexed due job, or return None once no due job is left.
+
+        A job whose read deadline passed is read again first. A readable one returns to normal
+        waiting, which removes it from the due set, so the loop ends.
+        """
+        while True:
+            with self._write() as connection:
+                now = _stamp(self._clock())
+                row = self._first_due(connection, "expires", now)
+                if row is not None:
+                    receipt = self._expire(connection, row, now)
+                else:
+                    row = self._first_due(connection, "read_expires", now)
+                    if row is None:
+                        return None
+                    outcome = self._read_waiting(connection, row, now)
+                    if not isinstance(outcome, QueueReceipt):
+                        connection.execute(
+                            "UPDATE job_queue_entries SET reason=NULL,read_expires=NULL "
+                            "WHERE seq=?",
+                            (row.seq,),
+                        )
+                        connection.execute(
+                            "UPDATE job_queue_meta SET snapshot=snapshot+1 WHERE id=1"
+                        )
+                        continue
+                    receipt = outcome
+            self._try_reap(receipt.job_id)
+            return receipt
+
+    @staticmethod
+    def _first_due(connection: SqliteConnection, column: str, now: str) -> _Entry | None:
+        row = connection.execute(
+            f"SELECT {_ENTRY} FROM job_queue_entries WHERE {_WAITING} AND {column}<=? "
+            f"ORDER BY {column},seq LIMIT 1",
+            (now,),
+        ).fetchone()
+        return None if row is None else _Entry(*row)
 
     def cancel_waiting(self, job_id: str, *, actor_id: str) -> QueueReceipt | None:
         """Cancel only while waiting. A claim winner remains the runner's responsibility."""
@@ -718,7 +754,7 @@ class DurableJobQueue:
                 if row.expires is not None and row.expires <= now:
                     result = self._expire(connection, row, now)
                     break
-                result = self._start(connection, row, duration)
+                result = self._start(connection, row, duration, now)
                 if result is not None:
                     break
             else:
@@ -728,16 +764,11 @@ class DurableJobQueue:
         return result
 
     def _start(
-        self, connection: SqliteConnection, row: _Entry, duration: timedelta
+        self, connection: SqliteConnection, row: _Entry, duration: timedelta, read_at: str
     ) -> QueueClaim | QueueReceipt | None:
-        try:
-            parts = self._read_parts(row)
-        except (FileNotFoundError, ValueError):
-            return self._settle_waiting(
-                connection, row, self._states.failed, "queue_input_invalid", _stamp(self._clock())
-            )
-        except OSError:
-            return self._defer_unreadable(connection, row)
+        parts = self._read_waiting(connection, row, read_at)
+        if not isinstance(parts, tuple):
+            return parts
         now = self._clock()
         stamp = _stamp(now)
         if row.expires is not None and row.expires <= stamp:
@@ -746,27 +777,48 @@ class DurableJobQueue:
         token = uuid4().hex
         _remove_turn(connection, row.actor, row.seq, claimed=True)
         connection.execute(
-            "UPDATE job_queue_entries SET state=?, started=?, deadline=?, token=?, reason=NULL "
-            "WHERE seq=?",
+            "UPDATE job_queue_entries SET state=?, started=?, deadline=?, token=?, reason=NULL, "
+            "read_expires=NULL WHERE seq=?",
             (self._states.started.value, stamp, deadline, token, row.seq),
         )
         return QueueClaim(_receipt(self._require_entry(connection, row.job_id)), token, parts)
 
-    def _defer_unreadable(self, connection: SqliteConnection, row: _Entry) -> QueueReceipt | None:
+    def _read_waiting(
+        self, connection: SqliteConnection, row: _Entry, read_at: str
+    ) -> tuple[bytes, ...] | QueueReceipt | None:
+        """Return the input, settle the job, or return None to retry the read later."""
+        try:
+            return self._read_parts(row)
+        except (FileNotFoundError, ValueError):
+            return self._settle_waiting(
+                connection, row, self._states.failed, "queue_input_invalid", _stamp(self._clock())
+            )
+        except OSError:
+            return self._defer_unreadable(connection, row, read_at)
+
+    def _defer_unreadable(
+        self, connection: SqliteConnection, row: _Entry, read_at: str
+    ) -> QueueReceipt | None:
         now = self._clock()
         stamp = _stamp(now)
         if row.expires is not None and row.expires <= stamp:
             return self._expire(connection, row, stamp)
-        if row.reason != _INPUT_UNREADABLE:
-            expires, expiry_reason = row.expires, row.expiry_reason
-            read_expiry = _wait_until(now, self._settings.input_read_retry_seconds)
-            if expires is None or read_expiry < expires:
-                expires, expiry_reason = read_expiry, _INPUT_READ_EXPIRED
+        if row.read_expires is None:
+            # Kept apart from the wait and paid expiry, which still apply after a good read.
             connection.execute(
-                "UPDATE job_queue_entries SET reason=?,expires=?,expiry_reason=? WHERE seq=?",
-                (_INPUT_UNREADABLE, expires, expiry_reason, row.seq),
+                "UPDATE job_queue_entries SET reason=?,read_expires=? WHERE seq=?",
+                (
+                    _INPUT_UNREADABLE,
+                    _wait_until(now, self._settings.input_read_retry_seconds),
+                    row.seq,
+                ),
             )
             connection.execute("UPDATE job_queue_meta SET snapshot=snapshot+1 WHERE id=1")
+        elif row.read_expires <= read_at:
+            # Only a read begun at or after the deadline proves the input is still unreadable.
+            return self._settle_waiting(
+                connection, row, self._states.failed, _INPUT_READ_EXPIRED, stamp
+            )
         return None
 
     def _owned_claim(self, connection: SqliteConnection, job_id: str, token: str) -> _Entry:

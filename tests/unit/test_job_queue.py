@@ -216,9 +216,10 @@ def test_generation_queue_key_expires_at_the_store_ttl(project_tmp: Path, state:
     assert previous is not None and previous.receipt == original
 
 
+@pytest.mark.parametrize("by_claim", [False, True])
 @pytest.mark.parametrize("kind", ["generation", "correction"])
 def test_permanent_input_error_expires_at_the_first_retry_deadline(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, kind: str, by_claim: bool
 ) -> None:
     clock = ClockDouble()
     store = open_store(project_tmp, clock, kind)
@@ -229,18 +230,246 @@ def test_permanent_input_error_expires_at_the_first_retry_deadline(
     def unreadable(_row):
         raise OSError(errno.EIO, "device read failed")
 
-    monkeypatch.setattr(queue, "_read_parts", unreadable)
+    # The class keeps the fault active in the reopened queue.
+    monkeypatch.setattr(DurableJobQueue, "_read_parts", lambda _self, row: unreadable(row))
     assert queue.claim_next(execution_seconds=12) is None
     assert queue.expire_next() is None
     clock.advance(1)
     assert queue.claim_next(execution_seconds=12) is None
     queue = open_queue(open_store(project_tmp, clock, kind), clock, input_read_retry_seconds=2.0)
-    clock.advance(1)
-    terminal = queue.expire_next()
-    assert terminal is not None and terminal.state == "failed"
+    clock.advance(0.999999)
+    assert queue.expire_next() is None
+    assert queue.claim_next(execution_seconds=12) is None
+    clock.advance(0.000001)
+    terminal = queue.claim_next(execution_seconds=12) if by_claim else queue.expire_next()
+    assert isinstance(terminal, QueueReceipt) and terminal.state == "failed"
     assert terminal.reason == "queue_input_read_expired" and terminal.finished_at == clock()
     assert terminal.started_at is None
     check_bytes(queue, 0)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("kind", ["generation", "correction"])
+def test_released_input_runs_after_the_worker_was_busy_past_the_read_deadline(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, kind: str, restart: bool
+) -> None:
+    clock = ClockDouble()
+    queue = open_queue(open_store(project_tmp, clock, kind), clock)
+    submit(queue, 1)
+    submit(queue, 2, tenant="second")
+    original = queue._read_parts
+
+    def read(row):
+        if row.job_id == job(1):
+            raise PermissionError(errno.EACCES, "sharing violation")
+        return original(row)
+
+    with monkeypatch.context() as faults:
+        faults.setattr(queue, "_read_parts", read)
+        busy = claim_one(queue, seconds=60)
+        assert busy.receipt.job_id == job(2)
+    clock.advance(40)
+    if restart:
+        queue = open_queue(open_store(project_tmp, clock, kind), clock)
+        assert queue.recover() == job_queue.QueueRecovery(0, 0, 0)
+    else:
+        failed = GenerationJobState.FAILED if kind == "generation" else CorrectionJobState.FAILED
+        queue.finish(busy, state=failed, reason="test_finished")
+    claim = claim_one(queue)
+    assert claim.receipt.job_id == job(1) and claim.parts == PARTS
+    assert claim.receipt.reason is None
+
+
+@pytest.mark.parametrize("paid", [False, True])
+@pytest.mark.parametrize("kind", ["generation", "correction"])
+def test_expiry_pass_rereads_and_restores_the_original_expiry(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, kind: str, paid: bool
+) -> None:
+    clock = ClockDouble()
+    queue = open_queue(
+        open_store(project_tmp, clock, kind),
+        clock,
+        input_read_retry_seconds=2.0,
+        max_wait_seconds=None if paid else 9.0,
+    )
+    expires = clock() + timedelta(seconds=9)
+    # Two readable due jobs, then a permanently unreadable one behind them.
+    for index in (1, 2, 3):
+        submit(queue, index, tenant=f"tenant-{index}", paid_until=expires if paid else None)
+    original = queue._read_parts
+    locked = {job(1), job(2), job(3)}
+
+    def read(row):
+        if row.job_id in locked:
+            raise PermissionError(errno.EACCES, "sharing violation")
+        return original(row)
+
+    monkeypatch.setattr(queue, "_read_parts", read)
+    assert queue.claim_next(execution_seconds=12) is None
+    locked = {job(3)}
+    clock.advance(5)
+    terminal = queue.expire_next()
+    assert terminal is not None and terminal.job_id == job(3)
+    assert terminal.reason == "queue_input_read_expired"
+    assert queue.expire_next() is None
+    for index in (1, 2):
+        waiting = queue.position(job(index), actor_id=f"tenant-{index}")
+        assert waiting is not None and waiting.position == index
+        assert waiting.receipt.reason is None and waiting.receipt.expires_at == expires
+    # A later fault starts a new retry period instead of reusing the cleared deadline.
+    locked = {job(1), job(2)}
+    assert queue.claim_next(execution_seconds=12) is None
+    locked = set()
+    assert claim_one(queue).receipt.job_id == job(1)
+    clock.advance(4)
+    terminal = queue.expire_next()
+    assert terminal is not None and terminal.job_id == job(2)
+    assert terminal.reason == ("queue_paid_permission_expired" if paid else "queue_wait_expired")
+
+
+def test_fault_after_a_good_read_gets_its_own_deadline(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ClockDouble()
+    queue = open_queue(
+        open_store(project_tmp, clock, "generation"), clock, input_read_retry_seconds=2.0
+    )
+    submit(queue, 1)
+
+    def unreadable(_row):
+        raise PermissionError(errno.EACCES, "sharing violation")
+
+    with monkeypatch.context() as faults:
+        faults.setattr(queue, "_read_parts", unreadable)
+        assert queue.claim_next(execution_seconds=12) is None
+    clock.advance(5)
+    assert queue.expire_next() is None  # This pass reads the input successfully.
+    monkeypatch.setattr(queue, "_read_parts", unreadable)
+    assert queue.claim_next(execution_seconds=12) is None
+    clock.advance(1.999999)
+    assert queue.claim_next(execution_seconds=12) is None
+    clock.advance(0.000001)
+    terminal = queue.expire_next()
+    assert terminal is not None and terminal.reason == "queue_input_read_expired"
+
+
+def test_read_that_began_before_the_deadline_does_not_settle_the_job(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ClockDouble()
+    queue = open_queue(
+        open_store(project_tmp, clock, "generation"), clock, input_read_retry_seconds=2.0
+    )
+    submit(queue, 1)
+
+    def slow_failure(_row):
+        clock.advance(1.5)
+        raise OSError(errno.EIO, "device read failed")
+
+    with monkeypatch.context() as faults:
+        faults.setattr(queue, "_read_parts", slow_failure)
+        for _ in range(3):  # Fails at 1.5 s (deadline 3.5 s), 3.0 s and 4.5 s.
+            assert queue.claim_next(execution_seconds=12) is None
+    assert claim_one(queue).receipt.job_id == job(1)
+
+
+def test_expiry_pass_fails_a_due_input_that_went_missing(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ClockDouble()
+    queue = open_queue(open_store(project_tmp, clock, "generation"), clock)
+    submit(queue, 1)
+
+    def unreadable(_row):
+        raise PermissionError(errno.EACCES, "sharing violation")
+
+    with monkeypatch.context() as faults:
+        faults.setattr(queue, "_read_parts", unreadable)
+        assert queue.claim_next(execution_seconds=12) is None
+    next(queue.spool_path.iterdir()).unlink()
+    clock.advance(30)
+    terminal = queue.expire_next()
+    assert terminal is not None and terminal.reason == "queue_input_invalid"
+    check_bytes(queue, 0)
+
+
+@pytest.mark.parametrize("kind", ["generation", "correction"])
+def test_store_without_the_read_deadline_column_is_extended(project_tmp: Path, kind: str) -> None:
+    clock = ClockDouble()
+    store = open_store(project_tmp, clock, kind)
+    receipt, _ = submit(open_queue(store, clock), 1)
+    with closing(sqlite3.connect(store.database_path)) as db, db:
+        db.execute("DROP INDEX job_queue_read_expiry")
+        db.execute("ALTER TABLE job_queue_entries DROP COLUMN read_expires")
+    queue = open_queue(open_store(project_tmp, clock, kind), clock)
+    assert queue.expire_next() is None
+    claim = claim_one(queue)
+    assert claim.receipt.job_id == receipt.job_id and claim.parts == PARTS
+
+
+def test_recovery_keeps_a_job_whose_file_metadata_is_unreadable(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ClockDouble()
+    queue = open_queue(open_store(project_tmp, clock, "generation"), clock)
+    submit(queue, 1)
+
+    def unreadable(_spool_id, *, must_exist):
+        raise PermissionError(errno.EACCES, "metadata read denied")
+
+    with monkeypatch.context() as faults:
+        faults.setattr(queue, "_path", unreadable)
+        assert queue.recover() == job_queue.QueueRecovery(0, 0, 0)
+    check_bytes(queue, SPOOL_BYTES)
+    assert claim_one(queue).receipt.job_id == job(1)
+
+
+@settings(max_examples=60)
+@given(
+    steps=st.lists(
+        st.tuples(st.sampled_from(["claim", "expire"]), st.booleans(), st.integers(0, 3)),
+        max_size=12,
+    )
+)
+def test_read_deadline_needs_a_failed_read_at_or_after_it(
+    tmp_path_factory, steps: list[tuple[str, bool, int]]
+) -> None:
+    clock = ClockDouble()
+    queue = open_queue(
+        open_store(tmp_path_factory.mktemp("read-deadline"), clock, "generation"),
+        clock,
+        input_read_retry_seconds=2.0,
+    )
+    submit(queue, 1)
+    original = queue._read_parts
+    locked = False
+
+    def read(row):
+        if locked:
+            raise PermissionError(errno.EACCES, "sharing violation")
+        return original(row)
+
+    queue._read_parts = read
+    due: datetime | None = None
+    for action, locked, seconds in steps:
+        clock.advance(seconds)
+        overdue = due is not None and clock() >= due
+        if action == "claim":
+            outcome = queue.claim_next(execution_seconds=12)
+            if not locked:
+                assert isinstance(outcome, QueueClaim)
+                return
+            if due is None:
+                due = clock() + timedelta(seconds=2)
+        else:
+            outcome = queue.expire_next()
+            if overdue and not locked:
+                due = None
+        if overdue and locked:
+            assert isinstance(outcome, QueueReceipt)
+            assert outcome.reason == "queue_input_read_expired"
+            return
+        assert outcome is None
 
 
 @pytest.mark.parametrize("paid", [False, True])
@@ -382,6 +611,22 @@ def test_generation_legacy_replay_and_queued_key_share_the_expiry_boundary(
         submit(queue, 3, idempotency_key="key-1")
     clock.advance(3)
     assert submit(queue, 3, idempotency_key="key-1")[1]
+    # The expired pre-queue row of job 2 must not hide the queued job that reused its key.
+    third = claim_one(queue)
+    store.create_job(
+        actor_id="first",
+        idempotency_key="key-1",
+        request_sha256=REQUEST,
+        config_sha256=REQUEST,
+        deadline_at=third.receipt.deadline_at,
+        now=clock(),
+        job_id=job(3),
+        queue_claim=(queue, third),
+    )
+    replay = store.lookup_replay(
+        actor_id="first", idempotency_key="key-1", request_sha256=REQUEST, now=clock()
+    )
+    assert replay is not None and replay.job_id == job(3)
 
 
 def check_bytes(queue: DurableJobQueue, expected: int) -> None:
@@ -898,6 +1143,10 @@ def test_queue_queries_use_bounded_index_ranges(project_tmp: Path) -> None:
             "job_queue_expiry": (
                 "SELECT seq FROM job_queue_entries WHERE started IS NULL AND finished IS NULL "
                 "AND expires<='2026' ORDER BY expires,seq LIMIT 1"
+            ),
+            "job_queue_read_expiry": (
+                "SELECT seq FROM job_queue_entries WHERE started IS NULL AND finished IS NULL "
+                "AND read_expires<='2026' ORDER BY read_expires,seq LIMIT 1"
             ),
             "job_queue_turn": "SELECT actor FROM job_queue_tenants ORDER BY head,ticket",
             "PRIMARY KEY": (
