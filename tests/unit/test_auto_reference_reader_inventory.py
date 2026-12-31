@@ -176,6 +176,9 @@ PRODUCER_EXPECTED = Counter(
         ("generation_pipeline.py", "submit", "_resolve"): 1,
         ("generation_pipeline.py", "validate_submission", "_resolve"): 1,
         ("generation_pipeline.py", "_restore_submission", "_resolve"): 1,
+        # Queue replay resolves its stored submission under the current generation profile.
+        # This is the same request resolver and does not read automatic-reference image bytes.
+        ("generation_pipeline.py", "_queued_request", "_resolve"): 1,
         # Name collision, not a reader: the method comparison's own ``_resolve``
         # (project-path containment -> Path); the module imports no reference access.
         ("method_comparison.py", "read_spec", "_resolve"): 1,

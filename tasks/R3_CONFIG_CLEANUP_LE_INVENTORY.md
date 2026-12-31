@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1110** in 133 files. Classes: protocol-bound 822, artifact-bound 139, safety-bound 149.
+Total caps: **1114** in 135 files. Classes: protocol-bound 824, artifact-bound 140, safety-bound 150.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1129,6 +1129,10 @@ Total caps: **1110** in 133 files. Classes: protocol-bound 822, artifact-bound 1
 | 1108 | `openai_image_settings.py` | `OpenAIImageSettings.read_qualification` | `data` | `max_bytes=MAX_MANIFEST_BYTES` | - | safety-bound | keep | R596 |
 | 1109 | `editor_contracts.py` | `SoftMaskBinding` | `region_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R597 |
 | 1110 | `editor_contracts.py` | `SoftMaskBinding` | `edit_ids` | `max_length=MAX_BINDINGS` | - | protocol-bound | keep | R597 |
+| 1111 | `config.py` | `QueueSettings` | `disk_budget_bytes` | `SQLITE_COUNT_LIMIT_MAX` | `gt=0` | artifact-bound | keep | R598 |
+| 1112 | `job_queue.py` | `DurableJobQueue._read_parts` | `-` | `max_bytes=row.spool_size` | - | safety-bound | keep | R599 |
+| 1113 | `keep_unchanged.py` | `KeepUnchangedSettings` | `difference_threshold` | `_RGB_MAX` | `gt=0` | protocol-bound | keep | R600 |
+| 1114 | `keep_unchanged.py` | `KeepUnchangedEvidence` | `restored_fraction` | `1` | `ge=0` | protocol-bound | keep | R601 |
 
 ## Reasons
 
@@ -1731,6 +1735,10 @@ Total caps: **1110** in 133 files. Classes: protocol-bound 822, artifact-bound 1
 | R595 | protocol-bound | 1 | output_compression is a percentage of the Images API request: 0 to 100 (documented parameter range) |
 | R596 | safety-bound | 1 | Bounded read of the pinned live qualification record before its digest check: a longer file is refused, never cut, so a pinned prefix cannot vouch for the rest (MAX_MANIFEST_BYTES, the manifest parser's input envelope). |
 | R597 | protocol-bound | 2 | Count of the region or edit ids that one soft mask of an editor request names, MAX_BINDINGS (512): the same bound as the lists of that request which the ids come from. |
+| R598 | artifact-bound | 1 | The queue spool counter uses SQLite INTEGER. The shared bound leaves headroom for arithmetic on recorded byte counts. |
+| R599 | safety-bound | 1 | The claimed spool is read up to its recorded exact byte length. The same read checks its length and SHA-256 before any parts are used. |
+| R600 | protocol-bound | 1 | A mean absolute difference of canonical 8-bit RGB samples has a maximum of 255. The setting chooses a threshold within that measurement range. |
+| R601 | protocol-bound | 1 | The evidence field is a fraction of restored pixels over the full canvas. A value above one cannot represent that measurement. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

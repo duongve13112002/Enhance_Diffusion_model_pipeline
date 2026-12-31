@@ -123,7 +123,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.service_demand import PROCESS_DEMAND
-from image_correction.service_drain import DrainHooks
+from image_correction.service_drain import DrainController, DrainHooks
 from image_correction.service_signal_front import (
     SignalContext,
     SignalCounters,
@@ -680,14 +680,24 @@ class DurableCorrectionDispatcher:
             return CorrectionJobConflictError(refusal.code)
         return CorrectionQueueRefusedError(refusal)
 
-    def view(self, job_id: str, actor_id: str) -> CorrectionJobView | None:
+    def view(
+        self, job_id: str, actor_id: str, *, hide_foreign: bool = False
+    ) -> CorrectionJobView | None:
         """The owner's job: its store row once it started, else its place in the queue."""
 
         # The queue is read first: a job claimed in between then has its row below.
         place = self.place(job_id, actor_id)
-        job = _owned_job(self._runtime, job_id, actor_id)
-        if job is not None or place is not None:
-            return job if job is not None or place is None else WaitingCorrectionJob(place)
+        job = self._runtime.store.get_job(job_id)
+        if job is not None:
+            if job.actor_id == actor_id:
+                return job
+            if hide_foreign:
+                return None
+            raise CorrectionAuthenticationError(403, "correction_job_forbidden")
+        if place is not None:
+            return WaitingCorrectionJob(place)
+        if hide_foreign:
+            return None
         try:
             receipt = self._queue.receipt(job_id)
         except ValueError:
@@ -724,11 +734,7 @@ class DurableCorrectionDispatcher:
     def not_started(self, job_id: str, actor_id: str) -> bool:
         """Whether this actor's job has no store row yet, or ended without ever having one."""
 
-        # The queue is read first: a job registered in between then has its row below.
-        return (
-            self.place(job_id, actor_id) is not None
-            and _owned_job_or_none(self._runtime, job_id, actor_id) is None
-        )
+        return isinstance(self.view(job_id, actor_id, hide_foreign=True), WaitingCorrectionJob)
 
     async def submit_in_process(
         self,
@@ -979,9 +985,15 @@ class DurableCorrectionDispatcher:
     # --- queue -----------------------------------------------------------------------
 
     def hold_dispatch_while(self, held: Callable[[], bool]) -> None:
-        """Start no waiting job once ``held()``: the listener's drain, which never ends."""
+        """Hold dispatch while the supplied condition is true."""
 
         self._pump.held = held
+
+    def bind_dispatch_drain(self, drain: DrainController) -> None:
+        self._pump.drain = drain
+
+    def stop_dispatch(self) -> None:
+        self._pump.stop()
 
     def _own_pass(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         task = asyncio.create_task(work, name="correction-queue-pass")
@@ -1007,6 +1019,7 @@ class DurableCorrectionDispatcher:
                     self._queue.claim_next,
                     execution_seconds=self._runtime.job_seconds,
                     may_start=self._pump.may_start,
+                    start_fence=self._pump.start_fence,
                 )
             )
             if result is None:
@@ -1116,7 +1129,9 @@ class DurableCorrectionDispatcher:
                 deadline_at=receipt.deadline_at,
                 queue_claim=(self._queue, claim),
             )
-            if not self._queue.release_inputs(claim, may_start=self._pump.may_start):
+            if not self._queue.release_inputs(
+                claim, may_start=self._pump.may_start, start_fence=self._pump.start_fence
+            ):
                 return None
         except QueueError as error:
             late = error.code == "deadline_exceeded"
@@ -1390,7 +1405,7 @@ class DurableCorrectionDispatcher:
     async def close(self) -> None:
         if self._close_task is None:
             self._closing = True
-            self._pump.stop()
+            self.stop_dispatch()
             self._close_task = asyncio.create_task(
                 self._close_owned(),
                 name="correction-dispatcher-close",
@@ -1737,7 +1752,7 @@ def create_correction_jobs_app(
     )
     if signals is not None and signals.drain is not None:
         drain = signals.drain
-        dispatcher.hold_dispatch_while(lambda: drain.requested)
+        dispatcher.bind_dispatch_drain(drain)
     operations = _OwnedRequestOperations(shutdown_timeout_seconds=limits.shutdown_timeout_seconds)
     # Bodies held in memory at once. Status and cancel routes never pass through this lane.
     uploads = UploadLane(limits.queue.max_concurrent_uploads)
@@ -1746,6 +1761,7 @@ def create_correction_jobs_app(
     retention_task: asyncio.Task[None] | None = None
 
     async def close() -> None:
+        dispatcher.stop_dispatch()
         # The retention sweep, then the request operations, then the dispatcher, whose job
         # tasks still running are cancelled and left for ``recover_interrupted``.
         if stop_retention is not None:
@@ -1887,14 +1903,10 @@ def create_correction_jobs_app(
         )
         return _error(409, "correction_job_not_started", limits) if waits else None
 
-    async def _without_row(job_id: str, actor_id: str, deadline: float) -> Response:
+    def _without_row(job: WaitingCorrectionJob | None) -> Response:
         """Why a route that reads stored results has none: still in line, or no such job."""
 
-        waiting = await operations.run(
-            run_non_abandonable_thread(dispatcher.view, job_id, actor_id),
-            deadline_monotonic=deadline,
-        )
-        if waiting is None:
+        if job is None:
             return _error(404, "correction_job_not_found", limits)
         return _error(409, "correction_job_not_started", limits)
 
@@ -2041,11 +2053,11 @@ def create_correction_jobs_app(
                 deadline_monotonic=deadline,
             )
             job = await operations.run(
-                run_non_abandonable_thread(_owned_job, runtime, job_id, actor_id),
+                run_non_abandonable_thread(dispatcher.view, job_id, actor_id),
                 deadline_monotonic=deadline,
             )
-            if job is None:
-                return await _without_row(job_id, actor_id, deadline)
+            if not isinstance(job, DurableCorrectionJob):
+                return _without_row(job)
             document = await operations.run(
                 run_non_abandonable_thread(
                     _job_details,
@@ -2093,23 +2105,15 @@ def create_correction_jobs_app(
                 run_non_abandonable_thread(_authorize, authorize_request, request),
                 deadline_monotonic=deadline,
             )
-            owned = await operations.run(
-                run_non_abandonable_thread(_owned_job_or_none, runtime, job_id, actor_id),
-                deadline_monotonic=deadline,
-            )
-            if owned is None:
-                # Another actor's job looks like a missing one here, also while it waits.
-                waiting = await _not_started(job_id, actor_id, deadline)
-                return waiting or _error(404, "correction_job_not_found", limits)
+
+            def read_owned_image() -> Response:
+                job = dispatcher.view(job_id, actor_id, hide_foreign=True)
+                if not isinstance(job, DurableCorrectionJob):
+                    return _without_row(job)
+                return _deliverable_image_response(runtime, job, review_ordinal=review_ordinal)
+
             return await operations.run(
-                run_non_abandonable_thread(
-                    functools.partial(
-                        _deliverable_image_response,
-                        runtime,
-                        job_id,
-                        review_ordinal=review_ordinal,
-                    )
-                ),
+                run_non_abandonable_thread(read_owned_image),
                 deadline_monotonic=deadline,
             )
         except CorrectionAuthenticationError as error:
@@ -2226,11 +2230,11 @@ def create_correction_jobs_app(
                 deadline_monotonic=deadline,
             )
             job = await operations.run(
-                run_non_abandonable_thread(_owned_job, runtime, job_id, actor_id),
+                run_non_abandonable_thread(dispatcher.view, job_id, actor_id),
                 deadline_monotonic=deadline,
             )
-            if job is None:
-                return await _without_row(job_id, actor_id, deadline)
+            if not isinstance(job, DurableCorrectionJob):
+                return _without_row(job)
             payload, bundle_etag = await operations.run(
                 run_non_abandonable_thread(_read_plan_review_bundle, runtime, job_id),
                 deadline_monotonic=deadline,
@@ -2267,11 +2271,11 @@ def create_correction_jobs_app(
                 deadline_monotonic=deadline,
             )
             job = await operations.run(
-                run_non_abandonable_thread(_owned_job, runtime, job_id, actor_id),
+                run_non_abandonable_thread(dispatcher.view, job_id, actor_id),
                 deadline_monotonic=deadline,
             )
-            if job is None:
-                return await _without_row(job_id, actor_id, deadline)
+            if not isinstance(job, DurableCorrectionJob):
+                return _without_row(job)
             content_type = request.headers.get("content-type", "").strip().casefold()
             if content_type not in {
                 "application/vnd.image-correction.reviewed-authorization+json;version=1",
@@ -3185,17 +3189,8 @@ def _licence_entries(
     return tuple(LicenceEntry.model_validate(item) for item in entries), False
 
 
-def _owned_job_or_none(
-    runtime: DurableCorrectionRuntime, job_id: str, actor_id: str
-) -> DurableCorrectionJob | None:
-    """The job when this actor owns it; a missing job and another actor's job look alike."""
-
-    job = runtime.store.get_job(job_id)
-    return job if job is not None and job.actor_id == actor_id else None
-
-
 def _deliverable_image_response(
-    runtime: DurableCorrectionRuntime, job_id: str, *, review_ordinal: int | None
+    runtime: DurableCorrectionRuntime, job: DurableCorrectionJob, *, review_ordinal: int | None
 ) -> Response:
     """Serve the current deliverable bytes with the ``X-Image-*`` headers of its record.
 
@@ -3203,13 +3198,6 @@ def _deliverable_image_response(
     is parked on. Bytes are re-hashed against the recorded digest; a mismatch is refused.
     """
 
-    job = runtime.store.get_job(job_id)
-    if job is None:
-        return Response(
-            json.dumps({"error": "correction_job_not_found"}).encode(),
-            status_code=404,
-            media_type="application/json",
-        )
     if review_ordinal is not None and job.state is not CorrectionJobState.AWAITING_CANDIDATE_REVIEW:
         return Response(
             json.dumps({"error": "job_not_awaiting_review"}).encode(),
@@ -3217,7 +3205,7 @@ def _deliverable_image_response(
             media_type="application/json",
         )
     try:
-        found = runtime.store.read_deliverable(job_id)
+        found = runtime.store.read_deliverable(job.job_id)
     except AutoReferenceRevokedError:
         return Response(
             json.dumps({"error": "deliverable_revoked"}).encode(),

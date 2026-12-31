@@ -41,6 +41,7 @@ from pydantic import (
     model_validator,
 )
 
+import image_correction.wait_limits as wait_limits
 from image_correction.references import ConceptKind, ReferenceRole
 from image_correction.wait_limits import SQLITE_COUNT_LIMIT_MAX
 
@@ -7947,14 +7948,12 @@ class QueueSettings(FrozenConfigModel):
     @classmethod
     def wait_fits_clock(cls, value: float | None) -> float | None:
         if value is not None:
+            now = datetime.now(UTC)
             try:
-                rounded = timedelta(seconds=value)
+                deadline = wait_limits.utc_deadline(now, value)
             except OverflowError as error:
                 raise ValueError("queue duration exceeds timestamp representation") from error
-            # Protocol-bound: a UTC receipt cannot serialize a deadline after datetime.max.
-            if rounded > datetime.max.replace(tzinfo=UTC) - datetime.now(UTC):
-                raise ValueError("queue duration exceeds timestamp representation")
-            if rounded <= timedelta(0):
+            if deadline <= now:
                 raise ValueError("queue duration is below timestamp resolution")
         return value
 

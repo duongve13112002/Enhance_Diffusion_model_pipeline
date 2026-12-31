@@ -13,7 +13,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -205,11 +205,19 @@ class _OwnedOperations:
     def __init__(self, shutdown_timeout_seconds: float) -> None:
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._closing = False
 
     async def run[T](
-        self, awaitable: Awaitable[T], *, timeout_seconds: float, turn: UploadTurn | None = None
+        self,
+        awaitable: Coroutine[Any, Any, T],
+        *,
+        timeout_seconds: float,
+        turn: UploadTurn | None = None,
     ) -> T:
-        task: asyncio.Task[T] = asyncio.ensure_future(awaitable)
+        if self._closing:
+            awaitable.close()
+            raise GenerationPipelineError("service_closing", 503)
+        task = asyncio.create_task(awaitable)
         self._tasks.add(task)
         task.add_done_callback(self._done)
         if turn is not None:
@@ -229,6 +237,7 @@ class _OwnedOperations:
         return any(not task.done() for task in self._tasks)
 
     async def close(self) -> None:
+        self._closing = True
         pending = tuple(self._tasks)
         if not pending:
             return
@@ -565,6 +574,7 @@ def create_generation_jobs_router(
                     idempotency_key=key,
                     submission=submission,
                     images=images,
+                    turn=turn,
                 ),
                 timeout_seconds=timeout,
                 turn=turn,
@@ -697,6 +707,7 @@ def mount_generation_routes(
     close_task: asyncio.Task[None] | None = None
 
     async def close() -> None:
+        service.stop_dispatch()
         try:
             await operations.close()
         finally:
@@ -729,7 +740,7 @@ def mount_generation_routes(
             )
         )
         # Waiting jobs stay on disk for the next start; a drain only finishes started ones.
-        service.hold_dispatch_while(lambda: drain.requested)
+        service.bind_dispatch_drain(drain)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:

@@ -1,5 +1,10 @@
 # Implementation Notes
 
+## Queue hand-over (decision 1228, R-055, R-219)
+
+Drain and close share the final dispatch commit fence. Upload permits follow body holders.
+Generation keeps the fresh claim clock in process. [Ordering and recovery](docs/note/T59-queue-core.md)
+
 ## Unchanged pixels (T58, decisions 1202–1204)
 
 Use one shared CPU transform and retain raw verification with the final bytes. The existing

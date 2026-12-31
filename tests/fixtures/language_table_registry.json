@@ -1038,7 +1038,7 @@
    "file": "src/image_correction/candidate_coordinator.py",
    "name": "__all__",
    "class": "protocol-bound",
-   "entries": 12,
+   "entries": 11,
    "reason": "Export list or display label; no user-language matching."
   },
   {
@@ -2859,8 +2859,8 @@
    "file": "src/image_correction/generation_http_client.py",
    "name": "_RECEIPT_KEYS",
    "class": "protocol-bound",
-   "entries": 3,
-   "reason": "wire-vocabulary"
+   "entries": 4,
+   "reason": "Generation job receipt fields include the queue state object of job-queue/1."
   },
   {
    "file": "src/image_correction/generation_http_client.py",
@@ -6413,8 +6413,8 @@
    "file": "src/image_correction/wp8_live_io.py",
    "name": "_RECEIPT_OPTIONAL_OBJECTS",
    "class": "protocol-bound",
-   "entries": 3,
-   "reason": "wire-vocabulary"
+   "entries": 4,
+   "reason": "Optional job receipt objects include the job-queue/1 state consumed by WP8."
   },
   {
    "file": "src/image_correction/wp8_live_io.py",
@@ -7488,7 +7488,7 @@
   {"file": "tests/unit/auto_reference_doubles.py", "name": "Ref.transfers", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:79."},
   {"file": "tests/unit/auto_reference_doubles.py", "name": "ScriptedJudge.default_consistency", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:80."},
   {"file": "tests/unit/ceiling_free_int_fields.py", "name": "CAPPED_INT_FIELDS", "class": "test-only", "entries": 30, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:81."},
-  {"file": "tests/unit/ceiling_free_int_fields.py", "name": "CEILING_FREE_INT_FIELDS", "class": "test-only", "entries": 632, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
+  {"file": "tests/unit/ceiling_free_int_fields.py", "name": "CEILING_FREE_INT_FIELDS", "class": "test-only", "entries": 628, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/count_qualification_doubles.py", "name": "ENGLISH_SIGNATURES", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:83."},
   {"file": "tests/unit/count_qualification_doubles.py", "name": "LOCAL_COUNT_VLM", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:85."},
   {"file": "tests/unit/count_qualification_doubles.py", "name": "REPORT_SHA256", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-02.md:86."},
@@ -9557,7 +9557,7 @@
   {"file": "src/image_correction/gemini_vlm_settings.py", "name": "GEMINI_READER_STAGE", "class": "protocol-bound", "entries": 1,"reason": "Closed Gemini stage workflow discriminators. Configured stage admission chooses whether the reader runs."},
   {"file": "src/image_correction/generation_correction.py", "name": "_OUTPUT_LEAF", "class": "protocol-bound", "entries": 1,"reason": "Reviewed R3_T93_RATCHET_EVIDENCE_4C-runtime-04.md:43 for the full expression and consumer."},
   {"file": "src/image_correction/generation_http_client.py", "name": "GenerationHttpClientSettings._label", "class": "protocol-bound", "entries": 1,"reason": "Reviewed R3_T93_RATCHET_EVIDENCE_4C-runtime-04.md:44 for the full expression and consumer."},
-  {"file": "src/image_correction/generation_jobs_api.py", "name": "_REQUEST_PART_NAMES", "class": "protocol-bound", "entries": 1,"reason": "Reviewed R3_T93_RATCHET_EVIDENCE_4C-runtime-04.md:56 for the full expression and consumer."},
+  {"file": "src/image_correction/generation_jobs_api.py", "name": "_REQUEST_PART_NAMES", "class": "protocol-bound", "entries": 2, "reason": "Generation multipart wire names include the declared mask in addition to metadata and image parts."},
   {"file": "src/image_correction/generation_keyword_evidence.py", "name": "_CODES", "class": "protocol-bound", "entries": 8,"reason": "Closed machine-readable reason codes carried by keyword evidence records."},
   {"file": "src/image_correction/generation_pipeline_runtime.py", "name": "FAMILY_GEMINI", "class": "protocol-bound", "entries": 1,"reason": "Reviewed R3_T93_RATCHET_EVIDENCE_4C-runtime-04.md:58 for the full expression and consumer."},
   {"file": "src/image_correction/generation_prompt_composition.py", "name": "ROSTER_LINEAGE_KEY", "class": "protocol-bound", "entries": 1,"reason": "Reviewed R3_T93_RATCHET_EVIDENCE_4C-runtime-04.md:59 for the full expression and consumer."},
@@ -10126,7 +10126,23 @@
   {"file": "tests/unit/test_planning_dispatch_generation_leg.py", "name": "GROUPS", "class": "test-only", "entries": 2, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_planning_dispatch_generation_rules.py", "name": "REFERENCE_ROWS", "class": "test-only", "entries": 3, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
   {"file": "tests/unit/test_planning_dispatch_generation_rules.py", "name": "SHA", "class": "test-only", "entries": 1, "reason": "Test-owned fixture or assertion vocabulary, outside the runtime package."},
-  {"file": "tests/unit/test_editor_text_global_evidence.py", "name": "DIRECT", "class": "test-only", "entries": 2, "reason": "The correction.editor_text values of the direct form used by the global-evidence tests."}
+  {"file": "tests/unit/test_editor_text_global_evidence.py", "name": "DIRECT", "class": "test-only", "entries": 2, "reason": "The correction.editor_text values of the direct form used by the global-evidence tests."},
+  {"file": "src/image_correction/job_queue.py", "name": "_WAITING", "class": "protocol-bound", "entries":1, "reason":  "SQLite predicate for a receipt without start and finish timestamps."},
+  {"file": "src/image_correction/keep_unchanged.py", "name": "KeepUnchangedSettings.model_config", "class": "protocol-bound", "entries":1, "reason":  "T58 profile schema options for extra fields, immutability and default validation."},
+  {"file": "src/image_correction/keep_unchanged.py", "name": "KeepUnchangedEvidence.model_config", "class": "protocol-bound", "entries":1, "reason":  "T58 stored evidence schema options for extra fields and immutability."},
+  {"file": "tests/support/profile_identity_history.py", "name": "_T58_ROUTE_SETTINGS", "class": "test-only", "entries":1, "reason":  "Test fixture for replaying the pre-restoration profile identity."},
+  {"file": "tests/support/profile_identity_history.py", "name": "_T59_QUEUE_SETTINGS", "class": "test-only", "entries":1, "reason":  "Test fixture for comparing profile identities across the queue migration."},
+  {"file": "tests/unit/queue_service_rig.py", "name": "sys.path[:0]", "class": "test-only", "entries":3, "reason":  "Test child import roots for its worktree, package and test helpers."},
+  {"file": "tests/unit/queue_service_rig.py", "name": "_DEV", "class": "test-only", "entries":1, "reason":  "Test child profile location used to initialize its scripted prompt fixtures."},
+  {"file": "tests/unit/queue_service_rig.py", "name": "KINDS", "class": "test-only", "entries":2, "reason":  "The two real service types exercised with scripted model stages in the queue rig."},
+  {"file": "tests/unit/queue_service_rig.py", "name": "PATHS", "class": "test-only", "entries":2, "reason":  "HTTP entry points the queue rig calls in its loopback-only tests."},
+  {"file": "tests/unit/test_config_preservation.py", "name": "_KEEP_UNCHANGED", "class": "test-only", "entries":1, "reason":  "T58 restoration profile fixture for preservation validation tests."},
+  {"file": "tests/unit/test_job_queue.py", "name": "QUEUE_PROFILE", "class": "test-only", "entries":1, "reason":  "Synthetic queue-profile values for direct SQLite queue tests."},
+  {"file": "tests/unit/test_job_queue.py", "name": "CONFIG", "class": "test-only", "entries":1, "reason":  "Synthetic profile digest for direct SQLite queue tests."},
+  {"file": "tests/unit/test_queue_handover.py", "name": "both", "class": "test-only", "entries":1, "reason":  "Pytest parametrization over the two scripted service fixtures."},
+  {"file": "tests/unit/test_queue_handover.py", "name": "READERS", "class": "test-only", "entries":3, "reason":  "Table of client receipt readers exercised by synthetic queue hand-over fixtures."},
+  {"file": "tests/unit/test_queue_services.py", "name": "both", "class": "test-only", "entries":1, "reason":  "Pytest parametrization over the two scripted service fixtures."},
+  {"file": "tests/unit/test_queue_services.py", "name": "BLOCKS", "class": "test-only", "entries":2, "reason":  "Profile paths used by the storage refusal assertions for both test services."}
  ],
  "data_files": [],
  "reasons": {

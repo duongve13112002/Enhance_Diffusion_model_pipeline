@@ -322,11 +322,13 @@ from image_correction.image_headers import (
 )
 from image_correction.images_edit_endpoint import build_image_payload
 from image_correction.job_queue import (
+    DispatchDrain,
     QueueClaim,
     QueueError,
     QueuePosition,
     QueuePump,
     QueueReceipt,
+    UploadTurn,
     can_finish,
     forget_abandoned,
     place_of_row,
@@ -410,7 +412,7 @@ from image_correction.user_mask import (
 )
 from image_correction.user_supplied_references import UserReferenceError, UserSuppliedReference
 from image_correction.variant_selection import decisions_document
-from image_correction.wait_limits import bounded_offset, bounded_wait
+from image_correction.wait_limits import bounded_offset, bounded_wait, utc_deadline
 
 logger = logging.getLogger(__name__)
 
@@ -3077,7 +3079,7 @@ class GenerationPipelineService:
 
         if self._close_task is None:
             self._closing = True
-            self._pump.stop()
+            self.stop_dispatch()
             self._close_task = asyncio.create_task(self._close())
         await asyncio.shield(self._close_task)
 
@@ -3152,9 +3154,15 @@ class GenerationPipelineService:
     # --- queue dispatch ----------------------------------------------------------------
 
     def hold_dispatch_while(self, held: Callable[[], bool]) -> None:
-        """Start no waiting job once ``held()``: the listener's drain, which never ends."""
+        """Hold dispatch while the supplied condition is true."""
 
         self._pump.held = held
+
+    def bind_dispatch_drain(self, drain: DispatchDrain) -> None:
+        self._pump.drain = drain
+
+    def stop_dispatch(self) -> None:
+        self._pump.stop()
 
     @property
     def max_concurrent_uploads(self) -> int:
@@ -3190,6 +3198,8 @@ class GenerationPipelineService:
                 self._queue.claim_next,
                 execution_seconds=self._settings.deadlines.job_seconds,
                 may_start=self._pump.may_start,
+                start_fence=self._pump.start_fence,
+                monotonic=self._monotonic,
             )
             if isinstance(result, QueueClaim):
                 await self._start_claim(result)
@@ -3202,7 +3212,18 @@ class GenerationPipelineService:
             held = self._unstarted.get(job_id)
             if held is None or not self._pump.may_start():
                 return
-            claim = await self._db(self._queue.restore_claim, job_id, token=held.token)
+            deadline = held.deadline_monotonic
+
+            def expired() -> bool:
+                assert deadline is not None
+                return self._monotonic() >= deadline
+
+            claim = await self._db(
+                self._queue.restore_claim,
+                job_id,
+                token=held.token,
+                deadline_expired=None if deadline is None else expired,
+            )
             if claim is None:
                 return  # The input is unreadable for now; the next scan reads it again.
             if isinstance(claim, QueueReceipt):
@@ -3215,7 +3236,7 @@ class GenerationPipelineService:
                         job, GenerationJobState(claim.state), claim.reason or claim.state
                     )
                 return
-            await self._start_claim(claim)
+            await self._start_claim(replace(claim, deadline_monotonic=deadline))
 
     async def _start_claim(self, claim: QueueClaim) -> None:
         """Register the job, take its inputs over and start its runner, in this order.
@@ -3227,18 +3248,25 @@ class GenerationPipelineService:
         """
 
         job_id = claim.receipt.job_id
-        self._claims[job_id] = self._unstarted[job_id] = claim
-        if not self._pump.may_start():
-            return
         self._unpublished.add(job_id)
         try:
-            # The budget runs from the claim: the durable deadline, on the monotonic clock. A
-            # wall clock that was set back in between never adds working time.
-            left = (_claim_deadline(claim) - self._clock()).total_seconds()
-            left = min(left, self._settings.deadlines.job_seconds)
-            run = await self._register_claim(claim, self._monotonic() + left)
+            deadline = claim.deadline_monotonic
+            if deadline is None:
+                # Restoring from disk is the only conversion from the durable UTC deadline.
+                left = (_claim_deadline(claim) - self._clock()).total_seconds()
+                deadline = self._monotonic() + min(left, self._settings.deadlines.job_seconds)
+                claim = replace(claim, deadline_monotonic=deadline)
+            self._claims[job_id] = self._unstarted[job_id] = claim
+            if not self._pump.may_start():
+                return
+            if deadline <= self._monotonic():
+                raise QueueError("deadline_exceeded")
+            run = await self._register_claim(claim, deadline)
             if not await self._db(
-                self._queue.release_inputs, claim, may_start=self._pump.may_start
+                self._queue.release_inputs,
+                claim,
+                may_start=self._pump.may_start,
+                start_fence=self._pump.start_fence,
             ):
                 return
             del self._unstarted[job_id]
@@ -3678,6 +3706,7 @@ class GenerationPipelineService:
         idempotency_key: str,
         submission: GenerationSubmission,
         images: Sequence[bytes] = (),
+        turn: UploadTurn | None = None,
     ) -> tuple[GenerationJob, bool]:
         """Admit a job (``(job, created)``); a refusal creates no job and calls no stage.
 
@@ -3693,9 +3722,12 @@ class GenerationPipelineService:
         request_parts = bind_request_images(resolved, images)
         if submission.user_mask is not None:
             await run_non_abandonable_thread(self._validate_request_mask, resolved, request_parts)
-        return await asyncio.shield(
-            self._own_operation(self._submit(actor_id, idempotency_key, resolved, request_parts))
+        admission = self._own_operation(
+            self._submit(actor_id, idempotency_key, resolved, request_parts)
         )
+        if turn is not None:
+            turn.carry(admission)
+        return await asyncio.shield(admission)
 
     def _validate_request_mask(
         self, resolved: ResolvedSubmission, parts: tuple[bytes, ...]
@@ -3757,7 +3789,7 @@ class GenerationPipelineService:
             if prior is not None:
                 return prior, False
             try:
-                self._clock() + timedelta(seconds=self._settings.deadlines.job_seconds)
+                utc_deadline(self._clock(), self._settings.deadlines.job_seconds)
             except OverflowError:
                 raise GenerationPipelineError("job_deadline_unrepresentable") from None
             # New-job admission only: a replay of an existing job never meets the budget.
@@ -8824,7 +8856,11 @@ class GenerationPipelineService:
             return part
         part.pop("delivered", None)
         if self._settings.request_images.outside_user_mask_change == "deliver_unverified":
-            label = DeliverableLabel(LABEL_UNVERIFIED, (USER_MASK_OUTSIDE_CHANGE,))
+            label = generation_label_for(
+                "completed_unverified",
+                gate_passed=False,
+                defect_reasons=(USER_MASK_OUTSIDE_CHANGE,),
+            )
             part["delivered"] = {"sha256": digest, **label.record()}
             return {**part, "status": "not_corrected", "reason": USER_MASK_OUTSIDE_CHANGE}
         return {**part, "status": "refused", "reason": USER_MASK_OUTSIDE_CHANGE}

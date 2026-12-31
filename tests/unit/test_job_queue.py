@@ -935,12 +935,26 @@ def test_execution_budget_refusal_leaves_job_waiting(project_tmp: Path) -> None:
     clock = ClockDouble()
     queue = open_queue(open_store(project_tmp, clock, "generation"), clock)
     submit(queue, 1)
-    for invalid in (0, -1, True, float("inf"), float("nan"), 1e-9):
+    for invalid in (0, -1, True, float("inf"), float("nan"), 1e-9, 0.5e-6):
         with pytest.raises(ValueError, match="queue execution budget"):
             queue.claim_next(execution_seconds=invalid)
     check_bytes(queue, SPOOL_BYTES)
     receipt = claim_one(queue, seconds=27).receipt
     assert receipt.deadline_at == clock() + timedelta(seconds=27)
+
+
+@pytest.mark.parametrize("seconds", [10**20, 1e300])
+def test_queue_clock_saturates_at_the_utc_representation_limit(
+    project_tmp: Path, seconds: float
+) -> None:
+    clock = ClockDouble()
+    queue = open_queue(open_store(project_tmp, clock, "generation"), clock)
+    submit(queue, 1)
+    claim = queue.claim_next(execution_seconds=seconds, monotonic=lambda: 123.0)
+    assert isinstance(claim, QueueClaim)
+    deadline = datetime.max.replace(tzinfo=UTC)
+    assert claim.receipt.deadline_at == deadline
+    assert claim.deadline_monotonic == 123.0 + (deadline - clock()).total_seconds()
 
 
 @pytest.mark.parametrize("kind", ["generation", "correction"])

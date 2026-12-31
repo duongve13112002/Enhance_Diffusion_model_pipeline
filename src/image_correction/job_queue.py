@@ -14,9 +14,11 @@ import stat
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator
 from contextlib import (
     AbstractContextManager,
+    ExitStack,
     asynccontextmanager,
     closing,
     contextmanager,
+    nullcontext,
     suppress,
 )
 from dataclasses import dataclass, field, replace
@@ -24,7 +26,8 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from struct import Struct
-from typing import TYPE_CHECKING, Any, NamedTuple
+from threading import Lock
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 from uuid import uuid4
 
 from image_correction.safe_artifact_io import (
@@ -32,6 +35,7 @@ from image_correction.safe_artifact_io import (
     require_safe_project_artifact_path,
 )
 from image_correction.sqlite_driver import SqliteConnection
+from image_correction.wait_limits import utc_deadline
 
 if TYPE_CHECKING:
     from image_correction.config import QueueSettings
@@ -225,6 +229,8 @@ class QueueClaim:
     token: str = field(repr=False)
     # The first part is opaque request metadata. The rest are ordered request images.
     parts: tuple[bytes, ...] = field(repr=False)
+    # A deadline on the owning process's clock, never persisted or reused across a restart.
+    deadline_monotonic: float | None = None
 
 
 @dataclass(frozen=True)
@@ -283,7 +289,6 @@ _SQLITE_PRIMARY_MASK = 0xFF
 _SQLITE_LOCK_ERRORS = frozenset((sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
 _INPUT_UNREADABLE = "queue_input_unreadable"
 _INPUT_READ_EXPIRED = "queue_input_read_expired"
-_LAST_UTC_TIMESTAMP = datetime.max.replace(tzinfo=UTC)
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS job_queue_meta (
@@ -371,9 +376,7 @@ def _time(value: object) -> datetime | None:
 
 
 def _wait_until(now: datetime, seconds: float) -> str:
-    # At the timestamp representation boundary there is no later representable receipt.
-    utc = now.astimezone(UTC)
-    return _stamp(utc + min(timedelta(seconds=seconds), _LAST_UTC_TIMESTAMP - utc))
+    return _stamp(utc_deadline(now, seconds, saturate=True))
 
 
 def _fsync_directory(path: Path) -> None:
@@ -586,11 +589,11 @@ class UploadTurn:
     def carry(self, work: asyncio.Future[Any]) -> None:
         """``work`` holds the body too and may outlive its request (timeout, client abort).
 
-        Only a closing service cancels its own work. A thread behind it may then still hold the
-        body, so that turn is not given to another upload.
+        Carry the actual owner. A task joins its non-abandonable threads before it ends, and
+        any shielded task that can outlive it carries the turn separately.
         """
         self._holders += 1
-        work.add_done_callback(lambda done: None if done.cancelled() else self.leave())
+        work.add_done_callback(lambda _: self.leave())
 
     def leave(self) -> None:
         self._holders -= 1
@@ -612,6 +615,13 @@ class UploadLane:
             yield turn
         finally:
             turn.leave()
+
+
+class DispatchDrain(Protocol):
+    @property
+    def requested(self) -> bool: ...
+
+    def dispatch_fence(self) -> AbstractContextManager[None]: ...
 
 
 class QueuePump:
@@ -642,11 +652,23 @@ class QueuePump:
         self._pass: asyncio.Task[None] | None = None
         self._timer: asyncio.Task[None] | None = None
         self._stopped = False
+        self._stop_lock = Lock()
+        self.drain: DispatchDrain | None = None
         self.held: Callable[[], bool] = lambda: False
 
     def may_start(self) -> bool:
-        """False from the moment a drain or a close began. Safe to read on any thread."""
-        return not self._stopped and not self.held()
+        """Read the current dispatch gate. Writes must also hold the fence through commit."""
+        return (
+            not self._stopped
+            and (self.drain is None or not self.drain.requested)
+            and not self.held()
+        )
+
+    @contextmanager
+    def start_fence(self) -> Iterator[None]:
+        """Serialize a worker's final queue write with close and listener drain."""
+        with self._stop_lock, self.drain.dispatch_fence() if self.drain else nullcontext():
+            yield
 
     def kick(self) -> None:
         if self._stopped:
@@ -659,14 +681,15 @@ class QueuePump:
 
     def stop(self) -> None:
         """Begin no further pass. The caller waits for the running one through ``own``."""
-        self._stopped = True
+        with self._stop_lock:
+            self._stopped = True
         if self._timer is not None and can_finish(self._timer):
             self._timer.cancel()
 
     async def _scan(self) -> None:
         while True:
             await asyncio.sleep(self._interval)
-            if not self.held():
+            if self.may_start():
                 self._scan_due = True
                 self.kick()
 
@@ -1046,20 +1069,24 @@ class DurableJobQueue:
         return receipt
 
     def claim_next(
-        self, *, execution_seconds: float, may_start: Callable[[], bool] = lambda: True
+        self,
+        *,
+        execution_seconds: float,
+        may_start: Callable[[], bool] = lambda: True,
+        start_fence: Callable[[], AbstractContextManager[None]] = nullcontext,
+        monotonic: Callable[[], float] | None = None,
     ) -> QueueClaim | QueueReceipt | None:
         """Start one eligible job, settle a refused head, or return None if no head can run.
 
-        ``may_start`` is read inside the write transaction, last after the input was read. Once
-        it is false every job stays in line.
+        Read inputs before taking the fence. The final gate, write and commit share that fence.
         """
         if type(execution_seconds) not in (int, float) or not 0 < execution_seconds < float("inf"):
             raise ValueError("queue execution budget must be finite and positive")
-        duration = timedelta(seconds=execution_seconds)
-        if duration <= timedelta(0):
+        if execution_seconds <= timedelta.resolution.total_seconds() / 2:
             raise ValueError("queue execution budget is below clock resolution")
         result: QueueClaim | QueueReceipt | None
         with (
+            ExitStack() as fence,
             self._write() as connection,
             closing(
                 connection.execute("SELECT actor FROM job_queue_tenants ORDER BY head,ticket")
@@ -1080,8 +1107,15 @@ class DurableJobQueue:
                 if row.expires is not None and row.expires <= now:
                     result = self._expire(connection, row, now)
                     break
-                result = self._start(connection, row, duration, now, may_start)
-                if result is not None:
+                parts = self._read_waiting(connection, row, now)
+                if isinstance(parts, QueueReceipt):
+                    result = parts
+                    break
+                if parts is not None:
+                    fence.enter_context(start_fence())
+                    if not may_start():
+                        return None
+                    result = self._start(connection, row, parts, execution_seconds, monotonic)
                     break
             else:
                 return None
@@ -1093,28 +1127,29 @@ class DurableJobQueue:
         self,
         connection: SqliteConnection,
         row: _Entry,
-        duration: timedelta,
-        read_at: str,
-        may_start: Callable[[], bool],
-    ) -> QueueClaim | QueueReceipt | None:
-        parts = self._read_waiting(connection, row, read_at)
-        if not isinstance(parts, tuple):
-            return parts
+        parts: tuple[bytes, ...],
+        execution_seconds: float,
+        monotonic: Callable[[], float] | None,
+    ) -> QueueClaim | QueueReceipt:
+        claimed_at = monotonic() if monotonic is not None else None
         now = self._clock()
         stamp = _stamp(now)
         if row.expires is not None and row.expires <= stamp:
             return self._expire(connection, row, stamp)
-        if not may_start():
-            return None
-        deadline = _stamp(now + duration)
+        deadline = utc_deadline(now, execution_seconds, saturate=True)
+        local_deadline = (
+            None if claimed_at is None else claimed_at + (deadline - now).total_seconds()
+        )
         token = uuid4().hex
         _remove_turn(connection, row.actor, row.seq, claimed=True)
         connection.execute(
             "UPDATE job_queue_entries SET state=?, started=?, deadline=?, token=?, reason=NULL, "
             "read_expires=NULL WHERE seq=?",
-            (self._states.started.value, stamp, deadline, token, row.seq),
+            (self._states.started.value, stamp, _stamp(deadline), token, row.seq),
         )
-        return QueueClaim(_receipt(self._require_entry(connection, row.job_id)), token, parts)
+        return QueueClaim(
+            _receipt(self._require_entry(connection, row.job_id)), token, parts, local_deadline
+        )
 
     def _read_waiting(
         self, connection: SqliteConnection, row: _Entry, read_at: str
@@ -1162,14 +1197,29 @@ class DurableJobQueue:
             raise QueueError("queue_clock_invalid")
         return row
 
-    def restore_claim(self, job_id: str, *, token: str) -> QueueClaim | QueueReceipt | None:
+    def restore_claim(
+        self,
+        job_id: str,
+        *,
+        token: str,
+        deadline_expired: Callable[[], bool] | None = None,
+    ) -> QueueClaim | QueueReceipt | None:
         """Rotate a stopped owner's claim, or defer an unreadable input until its deadline."""
         with self._write() as connection:
             row = self._owned_claim(connection, job_id, token)
             if row.retired:
                 # The existing job store owns resumed execution once its inputs are durable.
                 return self._rotate_claim(connection, row, ())
-            if row.deadline is None or row.deadline <= _stamp(self._clock()):
+            deadline = row.deadline
+
+            def expired() -> bool:
+                if deadline is None:
+                    return True
+                if deadline_expired is not None:
+                    return deadline_expired()
+                return deadline <= _stamp(self._clock())
+
+            if expired():
                 result = self._finish(connection, row, self._states.timed_out, "deadline_exceeded")
             else:
                 try:
@@ -1179,7 +1229,7 @@ class DurableJobQueue:
                         connection, row, self._states.failed, "queue_input_invalid"
                     )
                 except OSError:
-                    if row.deadline > _stamp(self._clock()):
+                    if not expired():
                         connection.execute(
                             "UPDATE job_queue_entries SET reason=? WHERE seq=?",
                             (_INPUT_UNREADABLE, row.seq),
@@ -1189,7 +1239,7 @@ class DurableJobQueue:
                         connection, row, self._states.timed_out, "deadline_exceeded"
                     )
                 else:
-                    if row.deadline > _stamp(self._clock()):
+                    if not expired():
                         return self._rotate_claim(connection, row, parts)
                     result = self._finish(
                         connection, row, self._states.timed_out, "deadline_exceeded"
@@ -1262,17 +1312,22 @@ class DurableJobQueue:
             yield connection
 
     def release_inputs(
-        self, claim: QueueClaim, *, may_start: Callable[[], bool] = lambda: True
+        self,
+        claim: QueueClaim,
+        *,
+        may_start: Callable[[], bool] = lambda: True,
+        start_fence: Callable[[], AbstractContextManager[None]] = nullcontext,
     ) -> bool:
         """Retire the spool after the caller has durably registered all execution inputs.
 
         This commit is the start of the job's work. With ``may_start`` false at that point the
         queue keeps the inputs, the reply is False and the next start of the service runs the job.
         """
-        with self._write() as connection:
+        with ExitStack() as fence, self._write() as connection:
             row = self._owned_claim(connection, claim.receipt.job_id, claim.token)
             if not self._job_registered(connection, row.job_id):
                 raise QueueError("queue_inputs_unregistered")
+            fence.enter_context(start_fence())
             if not may_start():
                 return False
             connection.execute("UPDATE job_queue_entries SET retired=1 WHERE seq=?", (row.seq,))

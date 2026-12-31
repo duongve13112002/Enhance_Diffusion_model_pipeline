@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, Literal
 
 from image_correction.audit_receipt import (
@@ -138,7 +138,7 @@ from image_correction.user_supplied_references import (
     UserSuppliedReference,
     read_user_references,
 )
-from image_correction.wait_limits import bounded_offset
+from image_correction.wait_limits import bounded_offset, utc_deadline
 
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
@@ -707,7 +707,7 @@ class DurableCorrectionRuntime:
             prepared,
             actor_id=actor_id,
             idempotency_key=idempotency_key,
-            deadline_at=datetime.now(UTC) + timedelta(seconds=self.job_seconds),
+            deadline_at=utc_deadline(datetime.now(UTC), self.job_seconds, saturate=True),
             reviewed_parent=reviewed_parent,
         )
         return CorrectionSubmission(
