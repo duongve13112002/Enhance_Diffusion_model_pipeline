@@ -225,7 +225,7 @@ def test_pre_mortem_11_a_text_tag_on_another_kind_is_invalid(kind: str) -> None:
 def test_pre_mortem_6_a_quote_inside_a_longer_word_is_the_models_exact_quote() -> None:
     prompt = "A store with a REOPENED banner"
     value = trusted_ledger(prompt, [written("OPEN")])
-    # tasks/archive/closed-20261231/R3_AUDIT_FIX_A2_TASK.md:48,165-167, decision 631: a unique exact
+    # tasks/archive/closed-20261231/R3_AUDIT_FIX_A2_TASK.md:48,167-169, decision 631: a unique exact
     # model quote can cut a word.
     result = plan_text_expectations(ledger=value, prompt=prompt, **LIMITS)
     assert result.status == "expectations" and result.problems == ()
@@ -312,7 +312,7 @@ def test_the_first_problem_is_stable_and_all_are_listed_sorted() -> None:
 def test_pre_mortem_13_the_new_text_may_contain_the_old_one(
     prompt: str, old: str, new: str
 ) -> None:
-    # tasks/archive/closed-20261231/R3_AUDIT_FIX_A2_TASK.md:171,187, decision 631: repeated exact
+    # tasks/archive/closed-20261231/R3_AUDIT_FIX_A2_TASK.md:171,189, decision 631: repeated exact
     # quotes need unique evidence.
     refused = plan(prompt, [removal(old), written(new)])
     assert refused.status == "planner_unavailable" and refused.planner == "untrusted"
@@ -326,7 +326,7 @@ def test_pre_mortem_13_the_new_text_may_contain_the_old_one(
 
 
 def test_pre_mortem_13_the_old_text_may_contain_the_new_one_too() -> None:
-    # tasks/archive/closed-20261231/R3_AUDIT_FIX_A2_TASK.md:171,187, decision 631: the shorter quote
+    # tasks/archive/closed-20261231/R3_AUDIT_FIX_A2_TASK.md:171,189, decision 631: the shorter quote
     # has two exact locations.
     prompt = 'Change the sign from "OPEN NOW" to "OPEN"'
     refused = plan(prompt, [removal("OPEN NOW"), written("OPEN")])

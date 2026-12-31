@@ -5,7 +5,7 @@ Status: active. Author/owner: sonnet-researcher-medium (delegated by the PM). Cr
 ## Question and purpose
 
 WP12 (`tasks/archive/closed-20261231/R2_WP12_INDEPENDENT_SERVICES_TASK.md`, plan section in
-`tasks/archive/closed-20261231/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md` lines 239-301) needs every project service
+`tasks/archive/closed-20261231/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md` lines 241-303) needs every project service
 (correction, VLM/Qwen llama.cpp, SAM 3, each local editor via `editor-serve`, knowledge,
 embedding) to become independently deployable with inbound authentication, TLS, configurable
 GPU sharing and measured concurrent multi-request handling. Before any runtime edit, step 1 of

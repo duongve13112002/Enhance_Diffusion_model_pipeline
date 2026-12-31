@@ -3559,7 +3559,7 @@ Decisions 278, 282a, 282g (R-221, R-216, R-219, R-225, R-226, R-239, R-050):
   - RR-1 to RR-5 and R-F2 are listed in STATUS.
   - The stale evidence (capacity-one, flux-http, served, gemini-reference, embedding and Gemini smoke) is requalified in the FLUX-only GPU round.
   - The Qwen scopes are requalified off the dev machine (280).
-- **Links:** [task](tasks/archive/closed-20261231/R3_FIX282_GEN_TASK.md); [note](docs/note/N083-generation-n-batching-negation-scripts.md); reviews `tasks/R3_FIX282_GEN_{REVIEW,REREVIEW}_{CLAUDE,GEMINI}.md`.
+- **Links:** [task](tasks/archive/closed-20261231/R3_FIX282_GEN_TASK.md); [note](docs/note/N083-generation-n-batching-negation-scripts.md); reviews `tasks/archive/closed-20261231/R3_FIX282_GEN_{REVIEW,REREVIEW}_{CLAUDE,GEMINI}.md`.
 ## 2026-10-12 R3-REF-VERIFY accepted (a2)
 
 Decisions 284, 285c and 286 (R-250, R-222, R-225, R-229, R-232, R-249).
@@ -3578,7 +3578,7 @@ Decisions 284, 285c and 286 (R-250, R-222, R-225, R-229, R-232, R-249).
 - **Residuals:**
   - The two `_frozen_withheld` branches are untested; a probe shows they fail closed.
   - Live Qwen3.5-2B verdict quality is unmeasured; the GPU round measures it.
-- **Links:** [task](tasks/archive/closed-20261231/R3_REF_VERIFY_TASK.md); [note](docs/note/N085-generation-reference-verification.md); reviews `tasks/R3_REF_VERIFY_*`.
+- **Links:** [task](tasks/archive/closed-20261231/R3_REF_VERIFY_TASK.md); [note](docs/note/N085-generation-reference-verification.md); reviews `tasks/archive/closed-20261231/R3_REF_VERIFY_*`.
 
 ## 2026-10-12 R3-FIX-282-A accepted (editing; a3)
 
@@ -3591,7 +3591,7 @@ Decisions 281, 282, 283a and 287a ([A task](tasks/archive/closed-20261231/R3_FIX
 - **Multi-kind ADD:** `one_pass` (default) or `sequential`. A missing kind is retried alone in the next round, and the present kinds are kept. Chunk conflicts refuse (`CONFLICTS_WITH_NEGATION`, `COUNT_INCONSISTENT`).
 - **Audit items D4-D8:** for D5, the plural candidate cap is 128.
 - **H200:** SDXL uses `deterministic_composite` (203a).
-- **Review history:** a Gemini pre-mortem came first. Opus and Gemini returned attempt 1, which had a P1 count cross-check bypass. Opus returned the attempt-2 delta (RR1 and RR2, both P2, silent skips) and accepted the attempt-3 delta in the last round. The reviews are in `tasks/R3_FIX282_EDIT_{REVIEW,REREVIEW,REREVIEW3}_*.md`.
+- **Review history:** a Gemini pre-mortem came first. Opus and Gemini returned attempt 1, which had a P1 count cross-check bypass. Opus returned the attempt-2 delta (RR1 and RR2, both P2, silent skips) and accepted the attempt-3 delta in the last round. The reviews are in `tasks/archive/closed-20261231/R3_FIX282_EDIT_{REVIEW,REREVIEW,REREVIEW3}_*.md`.
 - **Residuals:**
   - RR3 fails closed.
   - RR4 is open and not deterministically fail-closed: a swapped two-kind numeral reading, or a context numeral, passes the cross-check, and only the VLM visual check stands behind it.
@@ -3606,7 +3606,7 @@ Decisions 281, 282, 283a and 287a ([A task](tasks/archive/closed-20261231/R3_FIX
 
 ## 2026-10-13 R3-ADD-OPTIONS accepted (a1)
 
-Decisions 287a, 290, 291, 297a (R-193..R-195, R-235, R-050, R-248). Settings: [R3-auto-add.md](docs/note/R3-auto-add.md). [Task](tasks/archive/closed-20261231/R3_ADD_OPTIONS_TASK.md); reviews `tasks/R3_ADD_OPTIONS_REVIEW_{CLAUDE,GEMINI}.md` (both ACCEPT, no P0-P2).
+Decisions 287a, 290, 291, 297a (R-193..R-195, R-235, R-050, R-248). Settings: [R3-auto-add.md](docs/note/R3-auto-add.md). [Task](tasks/archive/closed-20261231/R3_ADD_OPTIONS_TASK.md); reviews `tasks/archive/closed-20261231/R3_ADD_OPTIONS_REVIEW_{CLAUDE,GEMINI}.md` (both ACCEPT, no P0-P2).
 - **Decisions (a)-(m) kept** (task and Claude review table): (a) mint only the cursor route; (b) a re-plan or k>=1 mint refusal ends G25; (c) route-0 consumers read route-0 kinds; (d) cursor k>=1 without a route-k record raises; (e) route-agnostic placement prompt; (f) base re-plan calls not charged to `max_extra_vlm_calls`; (g) raw responses in `vlm/replan-<k>/`; (h) `eligible[0] != cursor` gives G34; (i) bundle chosen by `audit_plan_sha256`; (j) repairs counted from file names (conservative); (k) one `placement_editor_seed`; (l) a resumed re-plan reuses stored evidence; (m) a reviewable route-0 candidate ends G17. Also kept: no `vlm_stage` key, option 4 not charged to the extra-call budget, ledger negative scope first, `REPLAN_*` artifact kinds, failure code `vlm_reply_invalid`.
 - **Option 2** deferred to its own task, R3-ADD-EDITOR-PLACED (297a).
 - **Residual P3:**
