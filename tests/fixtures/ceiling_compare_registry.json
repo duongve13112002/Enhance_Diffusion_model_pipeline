@@ -747,6 +747,9 @@
         "image_correction/auto_reference_safety.py": [
           "MAX_REFERENCE_SUBJECT=256"
         ],
+        "image_correction/auto_references.py": [
+          "MAX_REFERENCE_SUBJECT=256"
+        ],
         "image_correction/concept_cards.py": [
           "MAX_PROJECTION_CHARACTERS=8192"
         ],
@@ -1586,7 +1589,7 @@
           "max(0, run.attempted_calls - 1)"
         ],
         "image_correction/auto_references.py": [
-          "max(0, min(policy.reference_budget(route_max), total_reference_limit) - reserved_slots)"
+          "max(0, min(budget, total_reference_limit) - reserved_slots)"
         ],
         "image_correction/automatic_placement.py": [
           "max(len(xs) - 1, 1)",

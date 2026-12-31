@@ -565,6 +565,7 @@ class InProcessGenerationCorrector:
             if blob_id in member_ids
         }
         route_bindings = {row.requirement_id: row for row in bundle.route_a}
+        kept_requirements = {item[0] for item in kept or ()}
 
         def _catalogue_bound() -> bool:
             if not service.keywords or not all(
@@ -592,6 +593,15 @@ class InProcessGenerationCorrector:
                 if not row.entries:
                     continue
                 binding = route_bindings.get(row.requirement_id)
+                if (
+                    binding is None
+                    and kept is not None
+                    and row.requirement_id not in kept_requirements
+                    and any(not entry.reserve for entry in row.entries)
+                ):
+                    # Generation sent no picture of this item, so it has no Route A row. The
+                    # stage refuses its entries by name; the other items keep their own proof.
+                    continue
                 if (
                     binding is None
                     or row.concept_id != binding.concept_id

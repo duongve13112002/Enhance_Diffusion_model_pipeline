@@ -17,8 +17,12 @@ import image_correction.support_assembly as assembly_module
 from image_correction.audit_plan import AuditPlan, EditOperationKind
 from image_correction.auto_reference_synthesis import edit_instruction
 from image_correction.correction_jobs import AutoReferenceRevokedError
+from image_correction.correction_pipeline import CorrectionPipeline
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
-from image_correction.edit_compiler import compile_edit_instruction
+from image_correction.edit_compiler import (
+    compile_edit_instruction,
+    compile_flux_correction_edit_instruction,
+)
 from image_correction.editor_contracts import MaskTransport, ReferenceSupport
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.flux_correction_prompt import compile_flux_correction_instruction
@@ -226,11 +230,41 @@ def test_items_delivered_as_text_reach_the_prompt_and_forms_without_them_refuse(
     text = compile_edit_instruction(request).text
     assert "Use these descriptions for the requested concepts." in text
     assert all(f"description of {key}" in text for key in NAMES)
-    with pytest.raises(ValueError, match="stored item description"):
-        compile_flux_correction_instruction(request)
-    with pytest.raises(ReferencePromptError) as refused:
-        compile_sdxl_clip_instruction(request)
-    assert refused.value.code == "prompt_item_parts_unsupported"
+    for compact in (compile_flux_correction_instruction, compile_sdxl_clip_instruction):
+        with pytest.raises(ReferencePromptError) as refused:
+            compact(request)
+        assert refused.value.code == "prompt_item_parts_unsupported"
+
+
+@pytest.mark.parametrize(
+    "compiler", [compile_flux_correction_edit_instruction, compile_sdxl_clip_instruction]
+)
+def test_a_job_whose_prompt_form_has_no_item_text_names_that_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compiler: Any
+) -> None:
+    executor = SamExecutor((_mask((1, 1, 5, 6)),))
+    support = two_item_support(executor, route_max=4)
+    stored = two_item_store(tmp_path, support, monkeypatch, delivery="description_only")
+    routed, _ = execution._prepare(stored, support, execution._resolved())
+    work = assemble_correction_pipeline_input(
+        routed,
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+        host_contact_base_fraction=1.0,
+    )
+
+    def never(*_args: object, **_kwargs: object) -> Any:
+        pytest.fail("the refusal comes before the editor and the verifiers")
+
+    result = CorrectionPipeline(
+        editor=never,
+        technical_verifier=never,
+        visual_verifier=never,
+        compiler=compiler,
+        preservation=NATIVE_ONLY_PRESERVATION,
+        auto_reference_store=stored.store,
+    ).run(work)
+    assert result.reason_codes == ("instruction_compile_failed", "prompt_item_parts_unsupported")
 
 
 # Item 5: the attempt's editor takes fewer pictures than the freeze assumed.

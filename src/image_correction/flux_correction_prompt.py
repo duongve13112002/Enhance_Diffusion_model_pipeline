@@ -187,7 +187,13 @@ def compile_flux_correction_instruction(
     if request_user_sentence(request) is not None:
         raise ValueError("the FLUX correction projection has no direct form for a user sentence")
     if request_item_parts(request):
-        raise ValueError("the FLUX correction projection has no form for a stored item description")
+        # A local import: the indexed compiler imports this module through the edit compiler.
+        from image_correction.reference_prompt_compiler import ReferencePromptError
+
+        raise ReferencePromptError(
+            "prompt_item_parts_unsupported",
+            "the FLUX correction projection has no form for a stored item description",
+        )
     regions = {
         region.region_id: (
             f"{region.support_kind.value}: {render_glossary_text(region.description, glossary)}"

@@ -864,7 +864,7 @@ def allocate_references(
             outcome.requirement_id,
         )
 
-    phrase_drops: dict[str, tuple[StoreTransferPhraseDrop, ...]] = {}
+    phrase_drops: dict[tuple[str, str], tuple[StoreTransferPhraseDrop, ...]] = {}
     parts: dict[tuple[str, str], AutoReferencePart] = {}
     described: dict[tuple[str, str], AutoItemPart] = {}
 
@@ -877,7 +877,7 @@ def allocate_references(
             blob_id=entry.blob.blob_id,
             rank=entry.rank,
             outcome=result,  # type: ignore[arg-type]
-            transfer_phrase_drops=phrase_drops.get(entry.record_id, ()),
+            transfer_phrase_drops=phrase_drops.get((outcome.keyword_id, entry.record_id), ()),
             part=parts.get((outcome.keyword_id, entry.record_id)),
         )
 
@@ -901,7 +901,7 @@ def allocate_references(
         )
         if certified is None:
             return "dropped_unsafe_transfer_text"
-        phrase_drops[entry.record_id] = tuple(
+        phrase_drops[(outcome.keyword_id, entry.record_id)] = tuple(
             StoreTransferPhraseDrop(
                 phrase_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 transfer_role="allowed",

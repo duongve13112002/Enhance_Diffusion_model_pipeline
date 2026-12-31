@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1119** in 136 files. Classes: protocol-bound 830, artifact-bound 140, safety-bound 149.
+Total caps: **1120** in 136 files. Classes: protocol-bound 831, artifact-bound 140, safety-bound 149.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1138,6 +1138,7 @@ Total caps: **1119** in 136 files. Classes: protocol-bound 830, artifact-bound 1
 | 1117 | `knowledge_auto_bundles.py` | `ShownConcept` | `name` | `max_length=MAX_CONCEPT_LABEL_CHARACTERS` | - | protocol-bound | keep | R520 |
 | 1118 | `knowledge_auto_bundles.py` | `PictureConceptMatch` | `description` | `max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS` | - | protocol-bound | keep | R520 |
 | 1119 | `knowledge_auto_bundles.py` | `AutoKeywordResolution` | `concept_name` | `max_length=MAX_CONCEPT_LABEL_CHARACTERS` | - | protocol-bound | keep | R520 |
+| 1120 | `editor_contracts.py` | `EditorItemPart` | `subject` | `max_length=MAX_REFERENCE_SUBJECT` | - | protocol-bound | keep | R601 |
 
 ## Reasons
 
@@ -1743,6 +1744,7 @@ Total caps: **1119** in 136 files. Classes: protocol-bound 830, artifact-bound 1
 | R598 | protocol-bound | 1 | The concept-pool-v2 wire carries at most MAX_WIRE_ASSET_IDS representative ids per concept (PoolAssetIds); the profile follows the wire, because a longer list would make every reply with that concept fail. |
 | R599 | artifact-bound | 1 | The exact frame length of one cached vector (key, checksum and the packed values of the configured dimensions); the read also requires that length and verifies both digests. |
 | R600 | protocol-bound | 1 | The keyword subject copied into the stored per-part record, with the width of GenerationReferenceRecord.subject, which carries the same text in the same bundle. |
+| R601 | protocol-bound | 1 | Item name in the editor request, MAX_REFERENCE_SUBJECT (256): the same wire bound as EditorReferenceBinding.subject, whose name of the same item it repeats. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

@@ -15,6 +15,11 @@
   {"file": "tests/unit/test_store_settings.py", "name": "INVALID_VALUES", "class": "test-only", "entries": 2, "reason": "Invalid values offered to the required null store keys."},
   {"file": "tests/unit/test_store_settings.py", "name": "DECLARED_BLOCK", "class": "test-only", "entries": 1, "reason": "Declared-names setting keys and values of the import profile test."},
   {"file": "tests/unit/test_storebind.py", "name": "DESCRIPTIONS", "class": "test-only", "entries": 2, "reason": "Synthetic concept descriptions of the picture part fixtures."},
+  {"file": "tests/unit/test_storeedit.py", "name": "(ROBE_NAME, HAT_NAME)", "class": "test-only", "entries": 2, "reason": "Synthetic Vietnamese item names of the shared picture fixtures."},
+  {"file": "tests/unit/test_storeedit.py", "name": "BOTH", "class": "test-only", "entries": 1, "reason": "Synthetic record name of the picture that shows both items."},
+  {"file": "tests/unit/test_storewire_dropped.py", "name": "PAIR", "class": "test-only", "entries": 2, "reason": "Synthetic item names of the dropped item fixtures."},
+  {"file": "tests/unit/test_storewire_dropped.py", "name": "TRIO", "class": "test-only", "entries": 3, "reason": "Synthetic item names of the dropped item fixtures."},
+  {"file": "tests/unit/test_storewire_dropped.py", "name": "DEFECTS", "class": "test-only", "entries": 6, "reason": "Recorded drop outcomes and the synthetic defects that cause them."},
   {"file": "tests/unit/test_storepick.py", "name": "HAT_NAME", "class": "test-only", "entries": 1, "reason": "Synthetic Vietnamese concept name of the picture choice fixtures."},
   {"file": "tests/unit/test_storepick.py", "name": "ROBE_NAME", "class": "test-only", "entries": 1, "reason": "Synthetic Vietnamese concept name of the picture choice fixtures."},
   {"file": "tests/unit/test_storepool.py", "name": "FIELDS", "class": "test-only", "entries": 5, "reason": "Synthetic concept pool wire row of the pool contract tests."},
@@ -874,7 +879,7 @@
    "entries": 3,
    "reason": "wire-vocabulary"
   },
-  {"file": "src/image_correction/auto_reference_evidence.py", "name": "__all__", "class": "protocol-bound", "entries": 18, "reason": "Export list or display label; no user-language matching."},
+  {"file": "src/image_correction/auto_reference_evidence.py", "name": "__all__", "class": "protocol-bound", "entries": 20, "reason": "Export list or display label; no user-language matching."},
   {
    "file": "src/image_correction/auto_reference_judge_receipt.py",
    "name": "JudgeOutcome",
@@ -956,7 +961,7 @@
    "file": "src/image_correction/auto_references.py",
    "name": "__all__",
    "class": "protocol-bound",
-   "entries": 4,
+   "entries": 5,
    "reason": "exports"
   },
   {"file": "src/image_correction/automatic_review.py", "name": "AUTOMATIC_GATES", "class": "protocol-bound", "entries": 32, "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."},

@@ -1260,7 +1260,8 @@ def record_binding(
             row.outcome, row.detail = BINDING_REFUSED, refusal
             _clear_assets(row)
         return
-    outcomes = {item.record_id: item.outcome for item in bundle.allocations}
+    # One stored picture can serve several keywords, each with its own outcome.
+    outcomes = {(item.keyword_id, item.record_id): item.outcome for item in bundle.allocations}
     governed: set[str] = set()
     for route_row in bundle.route_a:
         keyword = record.keyword(route_row.requirement_id)
@@ -1269,7 +1270,8 @@ def record_binding(
         governed.add(route_row.requirement_id)
         keyword.bound_records = list(route_row.bound)
         keyword.reference_outcomes = {
-            record_id: outcomes.get(record_id, "unknown") for record_id in route_row.bound
+            record_id: outcomes.get((route_row.keyword_id, record_id), "unknown")
+            for record_id in route_row.bound
         }
     for row in picked:
         row.bound_assets = sorted(
