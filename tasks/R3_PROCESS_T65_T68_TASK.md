@@ -60,7 +60,7 @@ Finish line: every closed record that nothing reads as a live document is in `ta
 
 Finish line: each of the 16 rows is `applied: <paths>` where a tracked file shows it, else unchanged; the index stays in budget; the marker lint reads every row.
 
-- 14 rows updated; `decisions_archive.py close` then moved them verbatim to `archive/DECISIONS_INDEX-closed-20261231b.md`, because the longer markers would exceed the 65,000-character budget.
-- 1209 and 1213 stay `pending`: no tracked code or document shows the downscaled import pictures or the chat-deletion script.
-- 1206, 1219 and 1226 cite `tasks/STATUS.md` (the import row), because their profile and result files are local.
+- 10 rows updated; `decisions_archive.py close` then moved them verbatim to `archive/DECISIONS_INDEX-closed-20261231b.md`, because the longer markers would exceed the 65,000-character budget.
+- Six stay `pending`, because no tracked file shows them: 1209 (downscaled import pictures), 1213 (chat-deletion script), 1219, 1220, 1226 and 1228 (credit, cloud consent and paid calls of the store import; the profile and the results are on the laptop).
+- 1206 cites `tasks/STATUS.md` (the import row).
 - Three rows of the older shard `DECISIONS_INDEX-closed-20261221a.md` cite records that T68 moved; their paths and the shard manifest were updated. Four older unresolved rows (654, 721, 754, 971) existed before this branch and are unchanged.

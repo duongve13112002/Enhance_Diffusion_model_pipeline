@@ -91,7 +91,7 @@ Verified on 2026-12-31 in git or code, not taken from documents. "Branch" = `r3-
 | 187 A (T31) | January credit rows in the round profiles | only the import profile has `2027-01` |
 | 1217 | Cannot tell: downscaling exists on one OpenAI route, coverage of every cloud editor unverified | to check |
 
-Markers: 14 of the 16 stale `applied: pending` markers are updated and their rows archived (2026-12-31). 1209 (downscaled import pictures) and 1213 (deletion of worker chats) stay `pending`: only local, untracked files show them.
+Markers: 10 of the 16 stale `applied: pending` markers are updated and their rows archived (2026-12-31). Six stay `pending`, because only local, untracked files can show them: 1209 (downscaled import pictures), 1213 (deletion of worker chats), 1219, 1220, 1226 and 1228 (credit, cloud consent and paid calls of the store import).
 
 ## 4. Open problems, heaviest first
 
@@ -127,7 +127,7 @@ State: open / fixing / done. P = pipeline off course, C = code against the rules
 | R3 | `docs/README.md:11`, `README.md:31` | Release 0.14 and 0.15, the rule file says 0.34 | Refresh with P8 | open |
 | R4 | `.agents/log.md`, `.agents/registry.json` | Dead state files still tracked and named by an Antigravity profile | Remove with D1 | open |
 | R6 | `tools/agent-workflow/tests/test_standing_rules.py:218` | Red before the audit: the test wants "Haiku 5.5 high" in rule S22, the rule text no longer has it (tools tests are outside the CI shards) | Align the test with S22 | open |
-| R5 | `tasks/DECISIONS_INDEX.md` | 2 of 16 stale `applied: pending` markers left (section 3) and about 500 older ones | 14 of the 16 updated on the cloud branch; 1209 and 1213 have no tracked evidence; the older ones wait | fixing |
+| R5 | `tasks/DECISIONS_INDEX.md` | 6 of 16 stale `applied: pending` markers left (section 3) and about 500 older ones | 10 of the 16 updated on the cloud branch; the other six have no tracked evidence (the PM can add it from the laptop); the older ones wait | fixing |
 
 Checked and clean in source: no stub or TODO in required paths, no write outside the project root, no keyword or per-language list deciding an outcome, no pasted reference pixels outside the two named exceptions, no inventory entry classed `defect`. Not covered by this audit: provider fallback logic end to end, the stop path of every subprocess, the `keep_unchanged` implementation, smoke and qualification modules, the Vast and H200 profiles, and decisions older than 1195.
 
