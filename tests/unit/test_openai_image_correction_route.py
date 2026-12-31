@@ -486,6 +486,7 @@ def test_every_edit_request_field_is_sent_refused_or_checked() -> None:
     # Compiled into the instruction text, whose equality the adapter checks.
     compiled = {
         "edits",
+        "item_parts",
         "preservation",
         "regions",
         "requirements",

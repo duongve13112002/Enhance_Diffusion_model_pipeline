@@ -31,7 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
@@ -1227,17 +1227,13 @@ def frozen_bundle_withheld(
         # R3-MERGED-VLM: no concept verdict exists, so no member of the service bundle is kept.
         return MERGED_VLM_UNAVAILABLE
     if any(item.part is not None for item in bundle.allocations):
-        kept_parts = {
-            (requirement_id, part.record_id, item.reference_asset_id, item.blob_id)
-            for item in bundle.references
-            if item.parts and not item.description_only
-            for requirement_id, part in zip(item.requirement_ids, item.parts, strict=True)
-        }
         if record is not None and record.status != "verified":
             return REFERENCE_VERIFICATION_UNAVAILABLE
         if record is None and verification_on:
             return FROZEN_MEMBER_UNVERIFIED
-        return None if members <= kept_parts else FROZEN_MEMBER_UNVERIFIED
+        # Withheld per item: ``frozen_kept_bindings`` names what correction may take.
+        kept_parts = frozen_kept_bindings(bundle, members)
+        return FROZEN_MEMBER_UNVERIFIED if kept_parts is not None and not kept_parts else None
     if record is None and merged is None and not verification_on:
         return None
     if record is not None and record.status != "verified":
@@ -1252,6 +1248,27 @@ def frozen_bundle_withheld(
         else set()
     )
     return None if members <= kept else FROZEN_MEMBER_UNVERIFIED
+
+
+def frozen_kept_bindings(
+    bundle: GenerationReferenceBundle, members: frozenset[tuple[str, str, str, str]]
+) -> frozenset[tuple[str, str, str, str]] | None:
+    """The members generation kept, one identity per item; None when none is held back.
+
+    One stored picture can show a kept item and a refused one, so the answer is per item and
+    never per picture. An item delivered as text only was kept too. Only a bundle with picture
+    parts is split; any other one stays under the whole-bundle rule of ``frozen_bundle_withheld``.
+    """
+
+    if not any(item.part is not None for item in bundle.allocations):
+        return None
+    kept = members & {
+        (requirement_id, part.record_id, item.reference_asset_id, item.blob_id)
+        for item in bundle.references
+        if item.parts
+        for requirement_id, part in zip(item.requirement_ids, item.parts, strict=True)
+    }
+    return None if kept == members else kept
 
 
 def frozen_member_bindings(service: AutoReferenceBundle) -> frozenset[tuple[str, str, str, str]]:
@@ -1940,13 +1957,13 @@ def compile_generation_roster(
                 if style == "caption"
                 else _tag(style, item.roster_index)
             )
-            wanted = {part.match.matched.concept_id for part in item.parts}
-            if any(
-                shown.concept_id not in wanted
-                for part in item.parts
-                for shown in part.match.other_shown
-            ) or (item.part_delivery == "prefer_item_alone" and not item.parts[0].match.item_alone):
-                lines.append(_PART_TEXT.format(label=label, concepts=_part_prompt_data(item.parts)))
+            if picture_needs_part_text(
+                {part.match.matched.concept_id for part in item.parts},
+                {shown.concept_id for part in item.parts for shown in part.match.other_shown},
+                alone_unproven=item.part_delivery == "prefer_item_alone"
+                and not item.parts[0].match.item_alone,
+            ):
+                lines.append(picture_part_text(label, _part_rows(item.parts)))
             else:
                 names = ", ".join(dict.fromkeys(part.subject for part in item.parts))
                 lines.append(_PART_REFERENCE_TEXT.format(label=label, concepts=names))
@@ -1963,14 +1980,38 @@ def compile_generation_roster(
     return GenerationRoster(text=text, indexes=indexes)
 
 
-def _part_prompt_data(parts: Sequence[GenerationReferencePart]) -> str:
+# One item as the prompt states it: requested name, stored concept name, stored description.
+PartRow = tuple[str, str, str | None]
+
+
+def picture_needs_part_text(
+    wanted: Collection[str], shown: Collection[str], *, alone_unproven: bool
+) -> bool:
+    """Whether a picture's items need their part wording: it shows more than was asked for.
+
+    Generation and correction share this rule and the two texts below, so one stored picture is
+    described the same way to both models.
+    """
+
+    return alone_unproven or any(concept_id not in wanted for concept_id in shown)
+
+
+def picture_part_text(label: str, rows: Sequence[PartRow]) -> str:
+    return _PART_TEXT.format(label=label, concepts=_part_prompt_data(rows))
+
+
+def item_description_text(rows: Sequence[PartRow]) -> str:
+    return _DESCRIPTION_TEXT.format(concepts=_part_prompt_data(rows))
+
+
+def _part_rows(parts: Sequence[GenerationReferencePart]) -> tuple[PartRow, ...]:
+    return tuple((part.subject, part.match.matched.name, part.match.description) for part in parts)
+
+
+def _part_prompt_data(rows: Sequence[PartRow]) -> str:
     descriptions = [
-        {
-            "requested": part.subject,
-            "concept": part.match.matched.name,
-            "description": part.match.description,
-        }
-        for part in parts
+        {"requested": requested, "concept": concept, "description": description}
+        for requested, concept, description in rows
     ]
     return json.dumps(descriptions, ensure_ascii=False, separators=(",", ":"))
 
@@ -1985,7 +2026,7 @@ def compile_reference_descriptions(references: Sequence[GenerationReferenceRecor
     parts = tuple(part for item in references for part in item.parts)
     if any(part.match.description is None for part in parts):
         raise GenerationReferenceError("reference description is unavailable")
-    return _DESCRIPTION_TEXT.format(concepts=_part_prompt_data(parts))
+    return item_description_text(_part_rows(parts))
 
 
 def _roster_indexes(text: str) -> tuple[int, ...]:
@@ -2047,6 +2088,7 @@ __all__ = [
     "build_generation_bundle",
     "compile_generation_roster",
     "frozen_bundle_withheld",
+    "frozen_kept_bindings",
     "generation_bundle_sha256",
     "prompt_conflicts_with_roster",
     "reference_drop_code",

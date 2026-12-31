@@ -59,6 +59,7 @@ _TRANSPORT_FIELDS = (
     "rewritten_intent",
     "user_sentence",
     "soft_mask",
+    "item_parts",
 )
 
 # Artifact-bound template text of the additive rewrite section (hashed into the compiled prompt's
@@ -752,6 +753,31 @@ def request_user_sentence(request: EditRequest) -> str | None:
     return getattr(request, "user_sentence", None)
 
 
+def request_item_parts(request: EditRequest) -> tuple[EditorItemPart, ...]:
+    """The stored items the prompt must state; a text-only request view may lack the field."""
+
+    return getattr(request, "item_parts", None) or ()
+
+
+class EditorItemPart(EditorContractModel):
+    """One requested item the prompt describes from its stored evidence (T22b S9).
+
+    With ``reference_id`` it says which part of that sent picture belongs to the item; without
+    one no picture was sent and the stored description stands in for it.
+    """
+
+    reference_id: RegistryId | None
+    subject: str = Field(min_length=1, max_length=MAX_REFERENCE_SUBJECT)
+    concept: str = Field(min_length=1)
+    description: str | None = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_delivery(self) -> Self:
+        if self.reference_id is None and self.description is None:
+            raise ValueError("an item without a picture needs its description")
+        return self
+
+
 class EditRequest(EditorContractModel):
     """One validated, capability-bound edit request with ordered image roles."""
 
@@ -797,6 +823,8 @@ class EditRequest(EditorContractModel):
     user_sentence: str | None = Field(default=None, min_length=1, max_length=MAX_TRANSPORT_PROMPT)
     # Set only with ``SOFT_ALPHA_MASK``; ``None`` leaves every digest as before.
     soft_mask: SoftMaskBinding | None = None
+    # T22b S9: set only when a stored picture or description needs its item wording.
+    item_parts: tuple[EditorItemPart, ...] | None = Field(default=None, min_length=1)
 
     @field_validator("transport_prompt", "user_sentence")
     @classmethod
@@ -862,6 +890,11 @@ class EditRequest(EditorContractModel):
         region_ids = {item.region_id for item in self.regions}
         edit_ids = {item.edit_id for item in self.edits}
         reference_ids = {item.reference_id for item in self.references}
+        if any(
+            item.reference_id is not None and item.reference_id not in reference_ids
+            for item in self.item_parts or ()
+        ):
+            raise ValueError("an item part names a picture that is not sent")
 
         repair_ids = {
             item.requirement_id

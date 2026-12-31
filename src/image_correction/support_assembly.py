@@ -32,7 +32,7 @@ from .audit_plan import (
     RequirementStatus,
 )
 from .auto_reference_access import AutomaticReferenceEvidence
-from .auto_reference_evidence import AutoReferenceOverlay
+from .auto_reference_evidence import AutoItemPart, AutoReferenceOverlay
 from .automatic_review import AUTOMATIC_REVIEWER_ID
 from .candidate_text import Box, TextMarkShadow
 from .config import ObjectFitSettings, SupportPreviewSettings
@@ -56,6 +56,7 @@ from .editor_contracts import (
     CanvasRequest,
     EditBinding,
     EditorCapabilities,
+    EditorItemPart,
     EditorReferenceBinding,
     EditRequest,
     ImageDescriptor,
@@ -2273,7 +2274,7 @@ def _reference_bindings(
                 # refuses the reference at compilation rather than invent a noun. C11 round 2:
                 # a sub-span reference carries its own proven subject (the parent is mixed).
                 subject=(
-                    image_evidence.subject
+                    _kept_picture_subject(request, plan, asset_id) or image_evidence.subject
                     if isinstance(image_evidence, AutomaticReferenceEvidence)
                     and image_evidence.subject is not None
                     else plan_reference_subject(
@@ -2288,6 +2289,66 @@ def _reference_bindings(
             )
         )
     return tuple(result)
+
+
+def _kept_item_parts(request: SupportAssemblyRequest, plan: AuditPlan) -> tuple[AutoItemPart, ...]:
+    """The stored-picture items of the edits still in ``plan`` (a user mask can drop some)."""
+
+    if request.auto_references is None:
+        return ()
+    edits = {edit.id for edit in plan.edits}
+    return tuple(
+        item for item in request.auto_references.item_parts if edits.intersection(item.edit_ids)
+    )
+
+
+def _kept_picture_subject(
+    request: SupportAssemblyRequest, plan: AuditPlan, asset_id: str
+) -> str | None:
+    """The names of a picture's items that are still edited, as the S6 roster joins them."""
+
+    names = dict.fromkeys(
+        item.subject
+        for item in _kept_item_parts(request, plan)
+        if item.reference_asset_id == asset_id
+    )
+    return ", ".join(names) or None
+
+
+def _editor_item_parts(
+    request: SupportAssemblyRequest,
+    plan: AuditPlan,
+    references: tuple[EditorReferenceBinding, ...],
+) -> tuple[EditorItemPart, ...] | None:
+    """The items whose wording the prompt must state, by the rule generation uses."""
+
+    kept = _kept_item_parts(request, plan)
+    if not kept:
+        return None
+    from image_correction.generation_references import picture_needs_part_text
+
+    stated: list[AutoItemPart] = []
+    for reference in references:
+        items = [item for item in kept if item.reference_asset_id == reference.reference_id]
+        if items and picture_needs_part_text(
+            {item.concept_id for item in items},
+            {concept_id for item in items for concept_id in item.other_concept_ids},
+            alone_unproven=items[0].alone_unproven,
+        ):
+            stated.extend(items)
+    stated.extend(item for item in kept if item.reference_asset_id is None)
+    return (
+        tuple(
+            EditorItemPart(
+                reference_id=item.reference_asset_id,
+                subject=item.subject,
+                concept=item.concept_name,
+                description=item.description,
+            )
+            for item in stated
+        )
+        or None
+    )
 
 
 def _user_reference_binding(
@@ -2503,6 +2564,7 @@ def _edit_request(
         # The user's own words replace the model-written rewrite; both would say the edit twice.
         rewritten_intent=request.rewritten_intent if sentence is None else None,
         user_sentence=sentence,
+        item_parts=_editor_item_parts(request, plan, references),
     )
 
 
@@ -2618,6 +2680,27 @@ def _clip_to_user_mask(request: SupportAssemblyRequest, support: ValidatedMask) 
 _DROP_NARROWABLE_REGION_KINDS = frozenset({RegionKind.EXISTING, RegionKind.HOST_SUBREGION})
 
 
+def _references_narrow_to(request: SupportAssemblyRequest, plan: AuditPlan) -> bool:
+    """Whether the automatic pictures of this attempt can follow the edits left in ``plan``.
+
+    Only a representative freeze says which item each picture serves. Every allocated picture
+    must still serve a kept edit: the use authority admits exactly the allocated set, so a
+    picture of the dropped edit alone can be neither sent nor silently left out.
+    """
+
+    overlay = request.auto_references
+    if overlay is None:
+        return True
+    if not isinstance(overlay, AutoReferenceOverlay) or not overlay.item_parts:
+        return False
+    allocated = {asset for row in overlay.assignments for asset in row.reference_asset_ids}
+    return allocated == {
+        item.reference_asset_id
+        for item in _kept_item_parts(request, plan)
+        if item.reference_asset_id is not None
+    }
+
+
 def _out_of_region_scope(
     request: SupportAssemblyRequest,
     source: ImagePayload,
@@ -2631,7 +2714,8 @@ def _out_of_region_scope(
     never widened to fit. The geometry decides: a declared scope (``dropped_edit_ids``) must
     equal the computed one over the edits in scope, or the attempt is refused. Narrowing is
     refused by name beside evidence it cannot narrow safely (relation envelopes, automatic
-    references, placement or editor-placed regions) and when no edit is left.
+    references that do not state their items, placement or editor-placed regions) and when no
+    edit is left.
     """
 
     plan = request.reviewed_plan.plan
@@ -2672,7 +2756,7 @@ def _out_of_region_scope(
     if len(computed) == len(in_scope):
         # Nothing left to edit in scope: the existing, named refusal (the source is answered).
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, USER_MASK_EXCLUDES_PLAN)
-    if request.auto_references is not None or any(
+    if not _references_narrow_to(request, narrowed_plan(plan, dropped)) or any(
         region.kind not in _DROP_NARROWABLE_REGION_KINDS for region in plan.regions
     ):
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, OUT_OF_REGION_UNSUPPORTED)

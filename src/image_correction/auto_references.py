@@ -54,6 +54,7 @@ from image_correction.auto_reference_evidence import (
     AutoEditAssignment,
     AutoIdentityJudgement,
     AutoIdentityTarget,
+    AutoItemPart,
     AutoKeywordOutcome,
     AutoReferenceAllocation,
     AutoReferenceEvidence,
@@ -138,6 +139,15 @@ class AutoReferenceMaterial:
     evidence: AutoReferenceEvidence
     bundle: AutoReferenceBundle | None
     blobs: Mapping[str, AutoReferenceBlob] = field(default_factory=lambda: MappingProxyType({}))
+    # The correction job whose store holds the bundle and its images. It differs from the
+    # bundle's own job id only for the freeze a generation handed to its correction.
+    owner_job_id: str | None = None
+
+    @property
+    def storage_job_id(self) -> str | None:
+        if self.owner_job_id is not None:
+            return self.owner_job_id
+        return None if self.bundle is None else self.bundle.job_id
 
     def __post_init__(self) -> None:
         bundle = self.bundle
@@ -646,6 +656,61 @@ def _join_refusal(parts: Sequence[GenerationReferencePart]) -> str | None:
     return None
 
 
+def _item_part(
+    outcome: AutoKeywordOutcome,
+    part: GenerationReferencePart,
+    asset_id: str | None,
+    delivery: str | None,
+) -> AutoItemPart:
+    match = part.match
+    return AutoItemPart(
+        keyword_id=outcome.keyword_id,
+        edit_ids=outcome.edit_ids,
+        reference_asset_id=asset_id,
+        subject=part.subject,
+        concept_id=match.matched.concept_id,
+        concept_name=match.matched.name,
+        description=match.description,
+        other_concept_ids=tuple(item.concept_id for item in match.other_shown),
+        alone_unproven=delivery == "prefer_item_alone" and not match.item_alone,
+    )
+
+
+def _covering_pictures(
+    entries_by_keyword: Mapping[str, Sequence[tuple[AutoBundleEntry, AutoProjectionEntry]]],
+    picture_order: Mapping[str, int],
+    *,
+    cap: int,
+    as_text: bool,
+) -> frozenset[str]:
+    """The pictures that cover the most items within ``cap``; empty when every picture fits.
+
+    Repeatedly takes the picture that shows the most items still without one, ties by the frozen
+    order. ``as_text``: an item of a picture that shows more is described and needs no slot.
+    """
+
+    shows: dict[str, set[str]] = {}
+    for keyword_id, entries in entries_by_keyword.items():
+        for entry, _ in entries:
+            match = entry.concept_match
+            if not (as_text and match is not None and match.other_shown):
+                shows.setdefault(entry.binding.reference_asset_id, set()).add(keyword_id)
+    if len(shows) <= cap:
+        return frozenset()
+    chosen: set[str] = set()
+    covered: set[str] = set()
+    while len(chosen) < cap:
+        best = min(
+            shows.keys() - chosen,
+            key=lambda asset: (-len(shows[asset] - covered), picture_order.get(asset, 0), asset),
+        )
+        if shows[best] <= covered:
+            break
+        chosen.add(best)
+        covered |= shows[best]
+    return frozenset(chosen)
+
+
 def _slot_bindings(item: _Sent) -> tuple[ReferenceBinding, ...]:
     """The slot's bindings; shared ones carry what every item allows and what any prohibits."""
 
@@ -767,9 +832,31 @@ def allocate_references(
                 )
             )
 
+    covering: frozenset[str] = frozenset()
+    if selection is not None:
+        covering = _covering_pictures(
+            entries_by_keyword,
+            picture_order,
+            cap=cap,
+            as_text=evidence.part_delivery == "description_only",
+        )
+        if covering:
+            # The freeze assumed more slots than this editor has: a picture that covers the
+            # items leads each keyword, and every picture left out is recorded below.
+            entries_by_keyword = {
+                keyword_id: tuple(
+                    sorted(
+                        entries,
+                        key=lambda pair: pair[0].binding.reference_asset_id not in covering,
+                    )
+                )
+                for keyword_id, entries in entries_by_keyword.items()
+            }
+
     def order(item: tuple[AutoKeywordOutcome, AutoBundleEntry]) -> tuple[object, ...]:
         outcome, entry = item
         return (
+            bool(covering) and entry.binding.reference_asset_id not in covering,
             picture_order.get(entry.binding.reference_asset_id, 0),
             -entry.scores.fusion,
             -entry.scores.raw_cosine,
@@ -779,6 +866,7 @@ def allocate_references(
 
     phrase_drops: dict[str, tuple[StoreTransferPhraseDrop, ...]] = {}
     parts: dict[tuple[str, str], AutoReferencePart] = {}
+    described: dict[tuple[str, str], AutoItemPart] = {}
 
     def record(outcome: AutoKeywordOutcome, entry: AutoBundleEntry, result: str) -> None:
         allocations[(outcome.keyword_id, entry.record_id)] = AutoReferenceAllocation(
@@ -844,11 +932,13 @@ def allocate_references(
                 prohibited_transfers=part.prohibited_transfers,
             )
             if evidence.part_delivery == "description_only" and part.match.other_shown:
-                return (
-                    "dropped_description_unavailable"
-                    if part.match.description is None
-                    else "description_only"
+                if part.match.description is None:
+                    return "dropped_description_unavailable"
+                described.setdefault(
+                    (outcome.keyword_id, part.match.assertion_id),
+                    _item_part(outcome, part, None, evidence.part_delivery),
                 )
+                return "description_only"
             own.append(part)
         if outcome.ledger_requirement_id is not None:
             # The knowledge service keyed the binding by the keyword key; the editor binds it to
@@ -943,6 +1033,7 @@ def allocate_references(
         record(outcome, entry, result)
 
     order_of_assets = list(sent)
+    by_keyword = {item.keyword_id: item for item in edited}
     assignment_assets: dict[str, list[str]] = {}
     for outcome in edited:
         assets = keyword_assets[outcome.keyword_id]
@@ -973,6 +1064,14 @@ def allocate_references(
         assignments=assignments,
         allocations=tuple(allocations.values()),
         identity_targets=tuple(identity_targets),
+        item_parts=(
+            *(
+                _item_part(by_keyword[part.keyword_id], part, asset_id, evidence.part_delivery)
+                for asset_id, slot in sent.items()
+                for part in slot.parts
+            ),
+            *described.values(),
+        ),
     )
     bindings = tuple(binding for item in sent.values() for binding in _slot_bindings(item))
     images = MappingProxyType(

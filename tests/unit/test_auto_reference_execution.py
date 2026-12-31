@@ -216,7 +216,10 @@ class Stored:
         store_artifacts: bool = True,
         forge: Callable[[AutoReferenceEvidence], AutoReferenceEvidence] | None = None,
         authorization_expires_at: datetime | None = None,
+        # The generation whose picture this job corrects: it froze the bundle under its own id.
+        correction_of: str | None = None,
     ) -> None:
+        job_id = "job-1" if correction_of is None else f"{correction_of}-correction"
         plan = support.reviewed_plan
         addition = plan.plan.edits[0].operation is EditOperationKind.ADD
         context = review_context().model_copy(
@@ -227,18 +230,28 @@ class Stored:
                 else review_context().original_prompt,
             }
         )
-        request, source = request_artifacts(plan, context, support.source_bytes)
+        request, source = request_artifacts(plan, context, support.source_bytes, request_id=job_id)
         if addition:
             request = addition_fixture()[0].proposal.child_request
-        review = review_bundle(plan, context)
+        review = review_bundle(plan, context).model_copy(update={"request_id": job_id})
         if addition:
             review = review.model_copy(update={"source_image_id": support.source_image_id})
         self.built: BuiltBundle = build_bundle(
             [("q1", "hat", list(refs))],
-            job_id="job-1",
+            job_id=job_id if correction_of is None else correction_of,
             ledger_sha256=review.ledger.sha256,
             per_keyword=per_keyword,
         )
+        if correction_of is not None:
+            request = request.model_copy(
+                update={
+                    "upstream_metadata": {
+                        "generation_job_id": correction_of,
+                        "bundle_id": self.built.bundle.bundle_id,
+                        "bundle_sha256": self.built.bundle.bundle_sha256,
+                    }
+                }
+            )
         outcomes = (
             AutoKeywordOutcome(
                 keyword_id="K1",
@@ -317,32 +330,32 @@ class Stored:
         request_bytes = request.model_dump_json().encode()
         if placement_store is None:
             self.store.create_job(
-                "job-1",
+                job_id,
                 actor_id="reviewer",
                 idempotency_key="submit",
                 request_sha256=request_digest(request_bytes, source),
                 deadline_at=datetime.now(UTC) + timedelta(minutes=5),
             )
         add = self.store.add_artifact
-        add("job-1", CorrectionArtifactKind.REQUEST, "application/json", request_bytes)
-        add("job-1", CorrectionArtifactKind.SOURCE_IMAGE, "image/png", source)
+        add(job_id, CorrectionArtifactKind.REQUEST, "application/json", request_bytes)
+        add(job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", source)
         if store_artifacts:
-            store_replies(self.store, "job-1", (self.reply,))
+            store_replies(self.store, job_id, (self.reply,))
             add(
-                "job-1",
+                job_id,
                 CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE,
                 "application/json",
                 self.built.bundle_bytes,
             )
             for blob_id in sorted(self.built.blobs):
                 add(
-                    "job-1",
+                    job_id,
                     CorrectionArtifactKind.AUTO_REFERENCE_IMAGE,
                     "image/png",
                     self.built.blobs[blob_id],
                 )
         record, _ = add(
-            "job-1",
+            job_id,
             CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
             "application/json",
             review.model_dump_json().encode(),
@@ -354,12 +367,12 @@ class Stored:
             reference_settings=_references() if placement_resolved is None else None,
             resolved=placement_resolved,
         )
-        self.placement_authority = self.registry.resolve_placement("job-1", actor_id="reviewer")
+        self.placement_authority = self.registry.resolve_placement(job_id, actor_id="reviewer")
         # Test-owned durable setup uses the store registration API so negative fixtures
         # can contain deliberately invalid evidence. Every use still resolves and
         # validates that evidence through the real registry, without a resolver double.
         authority = RegistryResolvedReview(
-            job_id="job-1",
+            job_id=job_id,
             actor_id="reviewer",
             config_sha256=plan.provenance.config_sha256,
             review_bundle_sha256=record.sha256,
@@ -370,7 +383,7 @@ class Stored:
         self.authorization = ReviewedExecutionAuthorization(
             authorization_id="authorization-1",
             actor_id="reviewer",
-            job_id="job-1",
+            job_id=job_id,
             request_sha256=request_digest(request_bytes, source),
             review_bundle_sha256=record.sha256,
             config_sha256=plan.provenance.config_sha256,
@@ -390,7 +403,7 @@ class Stored:
             self.authorization, placement_authority=self.placement_authority
         )
         artifact, _ = add(
-            "job-1", CorrectionArtifactKind.REVIEWED_AUTHORIZATION, "application/json", payload
+            job_id, CorrectionArtifactKind.REVIEWED_AUTHORIZATION, "application/json", payload
         )
         self.store.register_authorization(
             _authorization_index(self.authorization, payload, artifact.artifact_id),

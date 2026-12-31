@@ -20,6 +20,7 @@ from image_correction.config import (
     ReferencePartInstructionSettings,
     load_profile_yaml,
 )
+from image_correction.generation_correction import InProcessGenerationCorrector
 from image_correction.generation_jobs import new_job_id, read_verified_bundle
 from image_correction.generation_prompt_composition import recompute_roster, roster_basis
 from image_correction.generation_reference_verification import (
@@ -38,6 +39,7 @@ from image_correction.generation_references import (
     compile_generation_roster,
     compile_reference_descriptions,
     frozen_bundle_withheld,
+    frozen_kept_bindings,
     frozen_member_bindings,
     frozen_picture_evidence_matches,
 )
@@ -60,6 +62,7 @@ from image_correction.knowledge_contracts import AssertionPayload
 from image_correction.merged_vlm_references import ConceptBinding, apply_concepts_to_bundle
 from image_correction.route_a_evidence import RouteAPick
 from tests.unit import test_auto_bundle_v3_service as route
+from tests.unit import test_generation_correction_binding as binding_fixture
 from tests.unit import test_generation_pipeline_runtime as runtime_fixture
 from tests.unit import test_generation_reference_verification as verifier_fixture
 from tests.unit import test_generation_retrieval as retrieval
@@ -310,9 +313,21 @@ async def test_shared_picture_serves_both_keywords_in_each_roster(
         GenerationReferenceBundle.model_validate_json(result.bundle.model_dump_json())
         == result.bundle
     )
-    assert frozen_bundle_withheld(
-        result.bundle, frozen_member_bindings(service), verification_on=True
+    # The correction gets the kept item of the picture and never the refused one.
+    members = frozen_member_bindings(service)
+    assert frozen_bundle_withheld(result.bundle, members, verification_on=True) is None
+    handed_over = frozen_kept_bindings(result.bundle, members)
+    assert handed_over is not None and handed_over < members
+    assert {row[0] for row in handed_over} == set(kept.requirement_ids)
+    handoff = replace(
+        binding_fixture._handoff(
+            ledger, result.bundle, outcome.service_bundle_bytes, dict(outcome.images)
+        ),
+        job_id=service.job_id,
     )
+    frozen = InProcessGenerationCorrector._frozen(handoff)
+    assert frozen.kept_bindings == handed_over and frozen.catalogue_bound
+    assert frozen.retrieved is not None and list(frozen.retrieved.blobs) == [reference.blob_id]
 
 
 @pytest.mark.parametrize(

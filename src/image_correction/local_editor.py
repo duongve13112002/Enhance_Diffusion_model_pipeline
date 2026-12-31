@@ -40,6 +40,7 @@ from .editor_contracts import (
     RawCandidateProvenance,
     ReferenceSupport,
     TorchExecutionPrecision,
+    request_item_parts,
     request_user_sentence,
     requirement_is_positive_repair,
 )
@@ -823,6 +824,10 @@ def compile_sdxl_clip_instruction(
     if request.references or request.region_guide is not None:
         raise ReferencePromptError(
             "prompt_reference_form_unavailable", "the SDXL CLIP projection has no reference form"
+        )
+    if request_item_parts(request):
+        raise ReferencePromptError(
+            "prompt_item_parts_unsupported", "the SDXL CLIP projection has no item description form"
         )
     if request.rewritten_intent is not None:
         # The 77-token CLIP string omits preservation text; a rewrite section cannot be added.

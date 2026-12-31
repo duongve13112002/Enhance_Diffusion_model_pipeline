@@ -575,18 +575,33 @@ def two_item_support(executor: SamExecutor, *, route_max: int) -> Any:
     )
 
 
-def two_item_store(root: Path, support: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+def two_item_store(
+    root: Path,
+    support: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    pictures: Mapping[str, Sequence[str]] | None = None,
+    delivery: str = "picture_and_description",
+    descriptions: Mapping[str, str | None] | None = None,
+    correction_of: str | None = None,
+) -> Any:
     """The durable edit job of the execution tests, holding the shared-picture freeze."""
 
     def freeze(_keywords: Any, *, job_id: str, ledger_sha256: str, per_keyword: int) -> BuiltBundle:
-        return representative(SHARED, job_id=job_id, ledger_sha256=ledger_sha256)
+        return representative(
+            SHARED if pictures is None else pictures,
+            descriptions=descriptions,
+            job_id=job_id,
+            ledger_sha256=ledger_sha256,
+            principal_id=None if correction_of is None else "generation_retrieval",
+        )
 
     def two_items(evidence: AutoReferenceEvidence) -> AutoReferenceEvidence:
         (only,) = evidence.keywords
         return AutoReferenceEvidence.model_validate(
             {
                 **{name: getattr(evidence, name) for name in type(evidence).model_fields},
-                "part_delivery": "picture_and_description",
+                "part_delivery": delivery,
                 "keywords": tuple(
                     only.model_copy(
                         update={
@@ -606,7 +621,9 @@ def two_item_store(root: Path, support: Any, monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(execution, "build_bundle", freeze)
     monkeypatch.setattr(execution, "fixture_plan_reading", reading)
-    return execution.Stored(root, support, verdict="mismatch", forge=two_items)
+    return execution.Stored(
+        root, support, verdict="mismatch", forge=two_items, correction_of=correction_of
+    )
 
 
 @pytest.mark.parametrize("route_max", [1, 4])

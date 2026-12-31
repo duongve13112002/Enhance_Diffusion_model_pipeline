@@ -1245,6 +1245,32 @@ class AutoIdentityTarget(AutoEvidenceModel):
     media_type: Literal["image/jpeg", "image/png", "image/webp"]
 
 
+class AutoItemPart(AutoEvidenceModel):
+    """What the editor is told about one item of a frozen picture (T22b S9).
+
+    ``reference_asset_id`` is the sent picture, or None for an item delivered as its stored
+    description. ``other_concept_ids`` lets the prompt decide, once the edits of the request are
+    final, whether the picture still shows something nobody asked for.
+    """
+
+    keyword_id: str = Field(pattern=_KEYWORD_ID.pattern)
+    edit_ids: tuple[RegistryId, ...] = Field(min_length=1)
+    reference_asset_id: RegistryId | None
+    subject: str = Field(min_length=1)
+    concept_id: RegistryId
+    concept_name: str = Field(min_length=1)
+    description: str | None
+    other_concept_ids: tuple[RegistryId, ...]
+    # The profile prefers a picture of the item alone and this one is not proven to be.
+    alone_unproven: StrictBool
+
+    @model_validator(mode="after")
+    def validate_delivery(self) -> AutoItemPart:
+        if self.reference_asset_id is None and self.description is None:
+            raise ValueError("an item without a picture needs its description")
+        return self
+
+
 class AutoReferenceOverlay(AutoEvidenceModel):
     """Per-route allocation of one frozen bundle (decision D2, computed at execution)."""
 
@@ -1261,6 +1287,9 @@ class AutoReferenceOverlay(AutoEvidenceModel):
     # ``per_keyword_max_references``, both limited first by ``cap`` and the route budget.
     allocations: tuple[AutoReferenceAllocation, ...]
     identity_targets: tuple[AutoIdentityTarget, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
+    # Carried to the prompt of this attempt and never written: the record names each item's
+    # assertion in ``allocations`` and the description stays in the digest-bound bundle.
+    item_parts: tuple[AutoItemPart, ...] = Field(default=(), exclude=True, repr=False)
 
     @model_validator(mode="after")
     def validate_overlay(self) -> AutoReferenceOverlay:
@@ -1287,6 +1316,20 @@ class AutoReferenceOverlay(AutoEvidenceModel):
             item.outcome == "description_only" and item.part is None for item in self.allocations
         ):
             raise ValueError("a description-only item names its own evidence")
+        delivered = {
+            (
+                item.keyword_id,
+                item.reference_asset_id if item.outcome == "sent" else None,
+                item.part.concept_id,
+            )
+            for item in parts
+            if item.part is not None and item.outcome in {"sent", "description_only"}
+        }
+        if any(
+            (item.keyword_id, item.reference_asset_id, item.concept_id) not in delivered
+            for item in self.item_parts
+        ):
+            raise ValueError("an item part names an item this route does not deliver")
         return self
 
 

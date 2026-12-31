@@ -8538,7 +8538,8 @@ class GenerationPipelineService:
         """Why the correction may not reuse the frozen service bundle, or None (R3-REF-VERIFY).
 
         The stored service reply is digest-bound, so it cannot be trimmed to the kept
-        references: a bundle with any member the verification did not keep is withheld whole.
+        references: a bundle with any member the verification did not keep is withheld whole,
+        unless its pictures carry item parts (``frozen_kept_bindings`` then splits it per item).
         A reply that does not re-parse to the bundle the record names is withheld as well.
         """
 

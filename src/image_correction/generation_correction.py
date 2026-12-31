@@ -70,7 +70,11 @@ from image_correction.generation_pipeline import (
     StageFailureError,
 )
 from image_correction.generation_planning import is_trusted_generation_ledger
-from image_correction.generation_references import frozen_bundle_withheld, frozen_member_bindings
+from image_correction.generation_references import (
+    frozen_bundle_withheld,
+    frozen_kept_bindings,
+    frozen_member_bindings,
+)
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
 from image_correction.licence_provenance import LicenceProvenanceError
@@ -553,7 +557,8 @@ class InProcessGenerationCorrector:
             is not None
         ):
             raise GenerationCorrectionError("frozen_bundle_unverified")
-        member_ids = {item[3] for item in members}
+        kept = frozen_kept_bindings(bundle, members)
+        member_ids = {item[3] for item in (members if kept is None else kept)}
         blobs = {
             blob_id: data
             for blob_id, data in handoff.reference_blobs.items()
@@ -600,7 +605,18 @@ class InProcessGenerationCorrector:
                         return False
                     # Allocation only records non-reserve sent entries in Route A `bound`;
                     # unused reserve slots stay constrained by `binding.asset_ids` above.
-                    if not entry.reserve and entry.record_id not in binding.bound:
+                    # An item generation refused is held back by ``kept_bindings`` instead.
+                    identity = (
+                        row.requirement_id,
+                        entry.record_id,
+                        entry.binding.reference_asset_id,
+                        entry.blob.blob_id,
+                    )
+                    if (
+                        not entry.reserve
+                        and entry.record_id not in binding.bound
+                        and (kept is None or identity in kept)
+                    ):
                         return False
             return True
 
@@ -613,6 +629,7 @@ class InProcessGenerationCorrector:
             job_id=handoff.job_id,
             request_sha256=bundle.request_sha256,
             catalogue_bound=catalogue_bound,
+            kept_bindings=kept,
         )
 
     # --- waiting and reading back ----------------------------------------------------

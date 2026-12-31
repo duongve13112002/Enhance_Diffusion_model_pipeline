@@ -75,6 +75,16 @@
     "reason": "A3 union: request/knowledge wire 32; stored evidence 64; hooks and refusal mapping retained."
   },
   {
+    "file": "auto_reference_artifacts.py",
+    "function": "bundle_belongs_to_job",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(store.read_artifact(records[0].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The correction's own stored request is read for the generation and bundle it names; any refusal, wrong shape or depth means the bundle belongs to another job (fail closed)."
+  },
+  {
     "file": "auto_reference_audit.py",
     "function": "_parse",
     "parser": "loads_bounded",
