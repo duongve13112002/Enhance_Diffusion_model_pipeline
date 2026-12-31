@@ -53,13 +53,13 @@ Verified on 2026-12-31 in git or code, not taken from documents. "Branch" = `r3-
 | Item | Where | Waits for |
 |---|---|---|
 | T59 waiting queue, slices A and B (1205) | worktree `add1230`, head a25c72fc; third review PASS 19:30 | The 41 conflicts are resolved and tested (594 queue, mask and restore tests; 17,651 profile and inventory tests with 12 that passed only on rerun; lint and mypy clean): merge commit 560f5974 in worktree `placement1230`, parents dc56da88 and a25c72fc. Left: merge 560f5974 into the branch (the branch moved on by the witness refresh and the audit archive), rerun the registry tests, push, CI |
-| T55b.3 blind extra COUNT reading | worktree `oaicount2`, commit b35cd3a2 (review FAIL, repair running) | Repair, delta review, rebase onto the branch, merge after the queue (D5) |
+| T55b.3 blind extra COUNT reading | worktree `oaicount2`, commits b35cd3a2 + e866da5f (reviewed PASS) | Rebase onto the branch and merge after the queue (D5) |
 
 ### Group 3: in progress
 
 | Item | State |
 |---|---|
-| T55b.3 repair | Review FAIL 21:50 with three fail-closed settings defects (cap above 1 ignored, missing `projection` key silently off, inline qualification cannot load for OpenAI); correctness and spend passed. Codex repair started 21:51 in `oaicount2`; then one delta review. |
+| T55b.3 merge | Review FAIL 21:50 (three fail-closed settings defects), Codex repair e866da5f, Claude delta review PASS 22:17. Left: rebase onto the branch after the queue merge, add the four registry rows that are missing at its base, merge. |
 | This audit | Sections 2 and 4 wait for the user. |
 
 ### Group 4: not started
@@ -134,11 +134,12 @@ Checked and clean in source: no stub or TODO in required paths, no write outside
 ## 5. Next three tasks
 
 1. Push the audit commits with one CI run, then merge the queue commit 560f5974 (worktree `placement1230`) into the branch, run the registry and role-table tests before the push, then batch 3 CI.
-2. T55b.3: commit the repair, one delta review, rebase and merge (D5).
+2. T55b.3: rebase e866da5f onto the branch after the queue, fix the four registry rows, merge (D5).
 3. T64 with the rotated-photo and OpenAI-reference work (P2, P3, P4); T65 to T68 (lighter process and archive rest) run beside them.
 
 ## 6. Log
 
+- 2026-12-31. T55b.3 repaired (e866da5f) and delta review PASS 22:17; not yet in the branch.
 - 2026-12-31. Queue merge resolved as commit 560f5974 in worktree `placement1230` (22:10); not yet in the branch.
 - 2026-12-31. Batch 2 green on CI at 21:54 after three runs; main promoted to cd9e6bbd.
 - 2026-12-31. User answered D1-D9 (decision 1230); four merged worktrees deleted.
