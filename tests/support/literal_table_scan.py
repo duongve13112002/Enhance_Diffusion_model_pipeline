@@ -97,6 +97,29 @@ def _strings(nodes: Iterable[ast.expr | None]) -> list[str]:
     return [n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
 
+def _id(node: ast.expr) -> str:
+    """One table entry for a key: a string by value, a call by its name, the rest by its source."""
+
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Call):
+        return f"{ast.unparse(node.func)}(...)"
+    return ast.unparse(node)
+
+
+def _ids(nodes: Iterable[ast.expr]) -> str:
+    return ",".join(_id(node) for node in nodes)
+
+
+def _dict_ids(node: ast.Dict) -> str:
+    """The keys of a dict; an unpacked mapping counts as an entry with its own name."""
+
+    return ",".join(
+        f"**{ast.unparse(value)}" if key is None else _id(key)
+        for key, value in zip(node.keys, node.values, strict=True)
+    )
+
+
 def _symbol(statement: ast.stmt | None) -> str:
     """The name an assignment binds, or an empty string for any other statement."""
 
@@ -119,7 +142,7 @@ class _Collector:
 
     def add(self, scope: str, kind: str, keys: str, node: ast.AST) -> None:
         named = ".".join(part for part in (scope, _symbol(self.statement)) if part)
-        # A gate key lists every id: an entry added to a reviewed table must change its key.
+        # A gate key lists every entry: one added to a reviewed table must change its key.
         listed = keys if kind in GATE_KINDS else keys[:KEY_PREVIEW]
         self.rows.append((named, kind, listed, getattr(node, "lineno", 1)))
 
@@ -190,16 +213,16 @@ class _Collector:
             ids = _strings(source.elts)
             if any(self.decision_key.fullmatch(value) for value in ids):
                 self.claimed.add(id(source))
-                self.add(".".join(scopes), KIND_DECISION_SET, ",".join(ids), source)
+                self.add(".".join(scopes), KIND_DECISION_SET, _ids(source.elts), source)
 
     def _dict(self, node: ast.Dict, scopes: tuple[str, ...], in_function: bool) -> None:
         keys = _strings(node.keys)
         scope = ".".join(scopes)
         if any(self.decision_key.fullmatch(key) for key in keys):
-            self.add(scope, KIND_DECISION_TABLE, ",".join(keys), node)
+            self.add(scope, KIND_DECISION_TABLE, _dict_ids(node), node)
             return
         if any(self.name_key.fullmatch(key) for key in keys) and not in_function:
-            self.add(scope, KIND_NAME_TABLE, ",".join(keys), node)
+            self.add(scope, KIND_NAME_TABLE, _dict_ids(node), node)
         elif keys and (
             not in_function
             or all(
@@ -215,20 +238,19 @@ class _Collector:
         scope = ".".join(scopes)
         values = _strings(node.elts)
         if any(self.decision_key.fullmatch(value) for value in values):
-            self.add(scope, KIND_DECISION_SET, ",".join(values), node)
+            self.add(scope, KIND_DECISION_SET, _ids(node.elts), node)
         elif any(self.name_key.fullmatch(value) for value in values):
-            self.add(scope, KIND_NAME_SET, ",".join(values), node)
+            self.add(scope, KIND_NAME_SET, _ids(node.elts), node)
         elif values:
             self.add(scope, KIND_STRING_SET, ",".join(values), node)
         # A table written as pairs, ``(("412", grants), ("429", grants))``, feeds ``dict(...)``.
-        pairs = [
-            first
+        firsts = [
+            pair.elts[0] if isinstance(pair, ast.Tuple | ast.List) and pair.elts else pair
             for pair in node.elts
-            if isinstance(pair, ast.Tuple | ast.List) and pair.elts
-            for first in _strings(pair.elts[:1])
         ]
-        if any(self.decision_key.fullmatch(first) for first in pairs):
-            self.add(scope, KIND_DECISION_PAIRS, ",".join(pairs), node)
+        in_pairs = [first for first, pair in zip(firsts, node.elts, strict=True) if first != pair]
+        if any(self.decision_key.fullmatch(first) for first in _strings(in_pairs)):
+            self.add(scope, KIND_DECISION_PAIRS, _ids(firsts), node)
 
 
 def scan_modules(

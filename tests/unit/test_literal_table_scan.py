@@ -212,6 +212,26 @@ def test_an_entry_past_the_key_preview_still_changes_a_gate_key() -> None:
     assert short.endswith(",claude-018") and long.endswith(",claude-018,claude-019")
 
 
+@pytest.mark.parametrize(
+    ("source", "changed"),
+    [
+        ('X = {"claude": 1}', 'X = {"claude": 1, NEW: 3}'),
+        ('X = {"claude": 1}', 'X = {"claude": 1, 601: 3}'),
+        ('X = {"claude": 1}', 'X = {"claude": 1, **EXTRA}'),
+        ('X = {"claude"}', 'X = {"claude", *EXTRA}'),
+        ('X = Literal[A, "openai"]', 'X = Literal[A, B, "openai"]'),
+        ('X = {"601": 1}', 'X = {"601": 1, 602: 1}'),
+        ('X = {"601"}', 'X = {"601", NEW}'),
+        ('X = (("601", 1),)', 'X = (("601", 1), (NEW, 1))'),
+        ('X = (("601", 1),)', 'X = (("601", 1), *EXTRA)'),
+        ('X = {k: 1 for k in ("601",)}', 'X = {k: 1 for k in ("601", *EXTRA)}'),
+    ],
+)
+def test_an_entry_that_is_not_a_string_changes_the_gate_key(source: str, changed: str) -> None:
+    before, after = set(keys(source + "\n")), set(keys(changed + "\n"))
+    assert before - after and after - before
+
+
 def test_a_new_table_beside_reviewed_ones_is_unclassified_after_a_line_shift(
     tmp_path: Path,
 ) -> None:

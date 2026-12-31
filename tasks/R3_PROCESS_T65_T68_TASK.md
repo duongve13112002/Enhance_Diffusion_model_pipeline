@@ -9,13 +9,13 @@ Finish line: a new unregistered table or literal is still refused (tracked tests
 | Inventory | Key now | What went |
 |---|---|---|
 | `tests/fixtures/language_table_registry.json` | file + symbol; `occurrences` for a name assigned more than once | frozen statement and owner digests (`R3_T93_RATCHET_SLICES.json`, now in the archive folder) |
-| `tests/support/literal_table_inventory.json` | file + scope and symbol + kind + every id (95 rows migrated) | `source_sha256` |
+| `tests/support/literal_table_inventory.json` | file + scope and symbol + kind + every entry (95 rows migrated; an entry that is not a string is listed by its source, a call by its name) | `source_sha256` |
 | `tests/fixtures/bound_scope_review.json` | unchanged (scope and field) | `call_sha256` (352 rows) |
 | `tests/support/le_cap_inventory.json` | unchanged (file, scope, field, value) | the witness of the owner of the call |
 
 - `tests/support/ratchet_witnesses.py` is removed. `tests/support/ast_bindings.py` stays, because `tests/unit/test_client_failure_codes.py` uses it; its own cases moved to `tests/unit/test_ast_bindings.py`.
-- Accepted limit: a changed VALUE under the same symbol and the same ids no longer asks for a new review. An added, removed or renamed id, symbol or table does. That is the meaning of "keyed by symbol name".
-- Refusal tests: `test_a_new_table_in_a_registered_file_is_refused`, `test_a_removed_or_grown_table_is_refused` (`test_language_table_ratchet.py`); `test_a_renamed_or_extended_table_needs_a_new_review`, `test_a_planted_window_table_in_the_real_claude_settings_is_unreviewed` (`test_literal_table_scan.py`).
+- Accepted limit: a changed VALUE under the same symbol and the same entries no longer asks for a new review, nor does a language table whose words change while its entry count stays the same. An added, removed or renamed gate entry, symbol or table does, and so does any other entry count of a language table. That is the meaning of "keyed by symbol name".
+- Refusal tests: `test_a_new_table_in_a_registered_file_is_refused`, `test_a_removed_or_resized_table_is_refused` (`test_language_table_ratchet.py`); `test_a_renamed_or_extended_table_needs_a_new_review`, `test_a_planted_window_table_in_the_real_claude_settings_is_unreviewed` (`test_literal_table_scan.py`).
 
 ## T66: short brief form
 
@@ -50,7 +50,7 @@ Finish line: every closed record that nothing reads as a live document is in `ta
 - **Moved: 497 of 501** (382 at the top of `tasks/`, 115 under `reports/`), by `git mv`; each `.md` got the banner line and an empty line, its body is unchanged.
 - **Kept in `tasks/` (4), because they are not closed:** `R3_CONFIG_CLEANUP_BOUND_SCOPE.md` and `R3_CONFIG_CLEANUP_LE_INVENTORY.md` (generated; two ratchet tests require byte equality with the inventories), `R3_GPU_BATCH_RUNBOOK.md` (README names it as the gate procedure in use; a test loads its profile flips) and `R3_L40S_READINESS.md` (the open preparation list of the L40S run).
 - **References rewritten** in 215 live files: links by relative path, `tasks/NAME` and bare names by the archive path. A cited line of a moved `.md` is raised by the two banner lines.
-- **Evidence names in two registries** (2,685 reasons in `language_table_registry.json` and `le_cap_inventory.json` that name `R3_T93_RATCHET_EVIDENCE_*.md`) carry no path. The location is stated once in each registry, so the open queue branch does not conflict on every row.
+- **Evidence names in two registries** (2,685 reasons in `language_table_registry.json` and `le_cap_inventory.json` that name `R3_T93_RATCHET_EVIDENCE_*.md`) carry no path. The location is stated once (the registry description and the docstring of `le_cap_inventory.py`), so the open queue branch does not conflict on every row.
 - **Left with the old path (3), because other files pin their bytes:** `evaluation-data/r3-a0/kb-keyword-map-v1.json`, `evaluation-data/r3-a0/rubric-v1.json`, `tests/fixtures/merged_concepts_overlay_pre_eba0ce82.yaml`.
 - **Readers updated:** `test_wp13_runbook.py`, `test_wp13_phase_c_runbook.py`; `test_planner_contract_v3.py` and `test_planner_binding_invariants.py` now search the archive folder too, so the check that no worked example is a registered probe keeps its reach.
 - `src/` changes are comments and docstrings only (three files). Like any source edit they change the whole-package digest of `reviewed_placement`.

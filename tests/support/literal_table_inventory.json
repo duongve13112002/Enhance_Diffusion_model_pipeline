@@ -169,7 +169,7 @@
       "reason": "CountCounterKind, the Literal of single-reader counters (vlm, claude, sam, gemini) that an agreement member or a method-B source counter may name; a profile names the counter and the Literal only closes the vocabulary."
     },
     {
-      "key": "image_correction/config.py::CandidateCountKind::name-set::openai",
+      "key": "image_correction/config.py::CandidateCountKind::name-set::CountCounterKind,openai",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
@@ -323,21 +323,21 @@
       "reason": "ORIGINS: closed vocabulary of the source-approval record for where an approved source image came from (flux2-laptop or user-photo); a record-format value that selects no model."
     },
     {
-      "key": "image_correction/editor_model_packages.py::schema_only_editor_model_packages.identities::name-set::flux2-klein-4b-distilled-generation-components",
+      "key": "image_correction/editor_model_packages.py::schema_only_editor_model_packages.identities::name-set::flux2-klein-4b-distilled-generation-components,ModelPackageIdentity(...)",
       "class": "artifact-bound",
       "action": "keep",
       "owner": "",
       "reason": "Pairs of package ids and ModelPackageIdentity for FLUX.2 and Qwen-Image packages whose runtime adapters do not exist yet; immutable approved artifact identities, and the profile selects a package."
     },
     {
-      "key": "image_correction/editor_service.py::_REFERENCE_CAPABILITY_PREFIXES::name-set::flux2-references-",
+      "key": "image_correction/editor_service.py::_REFERENCE_CAPABILITY_PREFIXES::name-set::flux2-references-,FLUX2_KLEIN_MAX_REFERENCE_IMAGES",
       "class": "artifact-bound",
       "action": "keep",
       "owner": "",
       "reason": "FLUX2_BACKEND_ID entry of _REFERENCE_CAPABILITY_PREFIXES: the reference capability prefix and the reference image ceiling of the FLUX.2 Klein backend; the backend in use is a profile value."
     },
     {
-      "key": "image_correction/editor_service.py::_REFERENCE_CAPABILITY_PREFIXES::name-set::qwen21-references-",
+      "key": "image_correction/editor_service.py::_REFERENCE_CAPABILITY_PREFIXES::name-set::qwen21-references-,QWEN21_MAX_REFERENCE_IMAGES",
       "class": "artifact-bound",
       "action": "keep",
       "owner": "",
@@ -372,14 +372,14 @@
       "reason": "request_id literal of the HttpRawCandidate evidence record, tying a stored candidate to the harness request it answered; the two ids are the evidence schema's, not a configurable value."
     },
     {
-      "key": "image_correction/flux2_private_http.py::run_flux_http_qualification::name-set::flux-http-a,batch_a",
+      "key": "image_correction/flux2_private_http.py::run_flux_http_qualification::name-set::flux-http-a,batch_a,seed_a",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
       "reason": "First (request id, mask name, seed) tuple of run_flux_http_qualification: the harness request flux-http-a with its batch_a mask; the seed is a parameter and the id is the evidence schema's."
     },
     {
-      "key": "image_correction/flux2_private_http.py::run_flux_http_qualification::name-set::flux-http-b,batch_b",
+      "key": "image_correction/flux2_private_http.py::run_flux_http_qualification::name-set::flux-http-b,batch_b,seed_b",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
@@ -498,14 +498,14 @@
       "reason": "request_id literal of Qwen21HttpCandidate: the three request ids an HTTP qualification candidate may carry (a, b and the reference request); evidence-schema ids, not a deployment value."
     },
     {
-      "key": "image_correction/qwen21_qualification.py::_run_http_qualification.requests::name-set::qwen-http-a",
+      "key": "image_correction/qwen21_qualification.py::_run_http_qualification.requests::name-set::qwen-http-a,seed_a",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
       "reason": "First (request id, seed) pair of the HTTP qualification request dict: qwen-http-a with seed_a; the id is the harness evidence id and the seed is a function parameter."
     },
     {
-      "key": "image_correction/qwen21_qualification.py::_run_http_qualification.requests::name-set::qwen-http-b",
+      "key": "image_correction/qwen21_qualification.py::_run_http_qualification.requests::name-set::qwen-http-b,seed_b",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
@@ -547,21 +547,21 @@
       "reason": "AttachedKind literal: the two attached OpenAI-compatible server kinds the VLM backend supports; the profile selects the kind and the endpoint, and an unlisted kind is refused."
     },
     {
-      "key": "image_correction/vlm_diagnostic.py::_ARM_EXTRACTION::name-set::gemini-vlm-diagnostic",
+      "key": "image_correction/vlm_diagnostic.py::_ARM_EXTRACTION::name-set::ExtractionMethod.GEMINI,gemini-vlm-diagnostic",
       "class": "adapter-wiring",
       "action": "keep",
       "owner": "",
       "reason": "The gemini_diagnostic entry of _ARM_EXTRACTION: its diagnostic arm uses the Gemini extraction method with the fixed stage label gemini-vlm-diagnostic; the arm exists only for that comparison."
     },
     {
-      "key": "image_correction/vlm_diagnostic.py::_ARM_EXTRACTION::name-set::qwen-diagnostic-thinking-off",
+      "key": "image_correction/vlm_diagnostic.py::_ARM_EXTRACTION::name-set::ExtractionMethod.LOCAL,qwen-diagnostic-thinking-off",
       "class": "adapter-wiring",
       "action": "keep",
       "owner": "",
       "reason": "The qwen_thinking_off entry of _ARM_EXTRACTION: its diagnostic arm uses the local extraction method with the fixed stage label qwen-diagnostic-thinking-off; the arms are the diagnostic's own."
     },
     {
-      "key": "image_correction/vlm_diagnostic.py::_ARM_EXTRACTION::name-set::qwen-diagnostic-thinking-on",
+      "key": "image_correction/vlm_diagnostic.py::_ARM_EXTRACTION::name-set::ExtractionMethod.LOCAL,qwen-diagnostic-thinking-on",
       "class": "adapter-wiring",
       "action": "keep",
       "owner": "",
@@ -589,7 +589,7 @@
       "reason": "VLM_RUNTIMES tuple: the runtime copy of the VlmRuntime literal used to iterate or validate the supported kinds; it selects no runtime for a deployment."
     },
     {
-      "key": "image_correction/vlm_selection.py::VlmProviderDescriptor.require_supported.qualified::name-set::vision_chat,gguf,llama_cpp",
+      "key": "image_correction/vlm_selection.py::VlmProviderDescriptor.require_supported.qualified::name-set::item.family,item.variant,vision_chat,gguf,item.quantization,llama_cpp",
       "class": "artifact-bound",
       "action": "keep",
       "owner": "",

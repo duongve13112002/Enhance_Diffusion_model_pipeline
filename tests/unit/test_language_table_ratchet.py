@@ -2,8 +2,8 @@
 
 Every detected alphabetic table must be in the registry with a class. A row is keyed by file and
 symbol name (decision 1230, D2): no line and no source digest, so an edit elsewhere in the file
-never fails here, while a new symbol, a second table under a registered name or a table that grew
-does.
+never fails here, while a new symbol, a second table under a registered name or a table
+whose entry count changed does.
 Only the ``residual-*`` rows and the ``configs/languages`` data files are language lists; their
 count (and their entry count) may only go down. A list moved into JSON stays counted, so deleting a
 table from source without removing its registry row, or adding a new list anywhere, fails here.
@@ -62,9 +62,10 @@ def found_tables() -> list[FoundTable]:
 def table_failures(
     found: Iterable[FoundTable], rows: Iterable[dict[str, Any]]
 ) -> tuple[list[str], list[str], list[str]]:
-    """Unregistered tables, stale rows and tables larger than their row, keyed by symbol name.
+    """Unregistered tables, stale rows and tables of another size than their row, by symbol name.
 
     ``occurrences`` (default 1) is how often a file assigns the same name in the same scope.
+    The size is exact: a row that states more entries than its table has would hide a later growth.
     """
 
     registered: Counter[tuple[str, str]] = Counter()
@@ -79,9 +80,9 @@ def table_failures(
         sorted("::".join(key) for key in actual - registered),
         sorted("::".join(key) for key in registered - actual),
         sorted(
-            f"{table.file}::{table.name} {table.entries} > {entries[table.file, table.name]}"
+            f"{table.file}::{table.name} {table.entries} != {entries[table.file, table.name]}"
             for table in tables
-            if table.entries > entries.get((table.file, table.name), table.entries)
+            if table.entries != entries.get((table.file, table.name), table.entries)
         ),
     )
 
@@ -103,10 +104,10 @@ def test_short_alternations_and_long_phrases_are_checked(literal: str, entries: 
 def test_every_table_in_source_is_registered_and_every_row_is_real(
     found_tables: list[FoundTable],
 ) -> None:
-    unregistered, stale, grown = table_failures(found_tables, registry()["tables"])
+    unregistered, stale, resized = table_failures(found_tables, registry()["tables"])
     assert not unregistered, f"unregistered language table: add a row or delete it: {unregistered}"
     assert not stale, f"stale registry row: delete it and lower the ceiling: {stale}"
-    assert not grown, f"a table grew beyond its registered entry count: {grown}"
+    assert not resized, f"a table has another entry count than its reviewed row: {resized}"
 
 
 def test_row_names_are_unique_and_only_repeated_names_count_occurrences() -> None:
@@ -149,20 +150,23 @@ def test_moved_lines_and_unrelated_edits_of_a_registered_file_never_fail() -> No
     ],
 )
 def test_a_new_table_in_a_registered_file_is_refused(planted: str, expected: str) -> None:
-    assert _real_module_failures(lambda text: f"{text}\n{planted}\n") == (
-        [f"{TABLE_FILE}::{expected}"],
-        [],
-        [],
-    )
+    unregistered, stale, _ = _real_module_failures(lambda text: f"{text}\n{planted}\n")
+    assert (unregistered, stale) == ([f"{TABLE_FILE}::{expected}"], [])
 
 
-def test_a_removed_or_grown_table_is_refused() -> None:
+def test_a_removed_or_resized_table_is_refused() -> None:
     row = {"file": "m.py", "name": "WORDS", "entries": 1}
     assert table_failures(scan_module("OTHER = 1\n", "m.py"), [row]) == ([], ["m.py::WORDS"], [])
     assert table_failures(scan_module('WORDS = {"red", "blue"}\n', "m.py"), [row]) == (
         [],
         [],
-        ["m.py::WORDS 2 > 1"],
+        ["m.py::WORDS 2 != 1"],
+    )
+    # A row with slack is refused too: it would hide a later addition.
+    assert table_failures(scan_module('WORDS = {"red"}\n', "m.py"), [{**row, "entries": 2}]) == (
+        [],
+        [],
+        ["m.py::WORDS 1 != 2"],
     )
 
 
