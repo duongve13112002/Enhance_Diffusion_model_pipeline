@@ -1,6 +1,6 @@
 # Language-model-first completion settings
 
-Purpose: migrate R-261/R-255 artifact setup, verification and qualification choices out of source defaults. Use this note when updating an existing profile or renewing qualification evidence. Implementation and bounded CPU results are tracked in [G9c](../../tasks/R3_LANG_MODEL_FIRST_TASK.md); no live model qualification is claimed.
+Purpose: migrate R-261/R-255 artifact setup, verification and qualification choices out of source defaults. Use this note when updating an existing profile or renewing qualification evidence. Implementation and bounded CPU results are tracked in [G9c](../../tasks/archive/closed-20261231/R3_LANG_MODEL_FIRST_TASK.md); no live model qualification is claimed.
 
 | Profile home | Required values when the section is present | Validation and use |
 |---|---|---|

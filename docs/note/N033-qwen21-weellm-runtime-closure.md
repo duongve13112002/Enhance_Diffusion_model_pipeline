@@ -14,7 +14,7 @@ Can the pinned WeeLLM `df785ea5` / Diffusers `e0118ade` pair run Qwen-Image-2.1 
   - transformer `qwen-image-2.1-Q4_K_M.gguf`, 4,604,557,984 bytes, community revision `9413f0d8…`;
   - text encoder int8 ConvRot Qwen3-VL-8B safetensors, 9,350,798,360 bytes, same community revision;
   - official F32 VAE `vae/diffusion_pytorch_model.safetensors`, 1,350,989,512 bytes (chosen over the community BF16 VAE, which shares no tensor names with the official class; N020).
-- Live experiments on this machine: closure proof (8.7 s), ConvRot numerical check (`.tmp/wp4/convrot_check.json`), five scratch diagnostics d1-d5 (`.tmp/wp4/diag/`), then the bound qualifications listed in `tasks/R2_WP4_QWEN_IMAGE_21_BACKEND_TASK.md`.
+- Live experiments on this machine: closure proof (8.7 s), ConvRot numerical check (`.tmp/wp4/convrot_check.json`), five scratch diagnostics d1-d5 (`.tmp/wp4/diag/`), then the bound qualifications listed in `tasks/archive/closed-20261231/R2_WP4_QWEN_IMAGE_21_BACKEND_TASK.md`.
 
 ## Findings
 

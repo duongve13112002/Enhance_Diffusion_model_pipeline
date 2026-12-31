@@ -158,7 +158,8 @@ def test_column_weights_reach_the_ranking(project_tmp: Path) -> None:
     # Rows of equal length: "x" repeats the folded word, only "y" holds it exactly. A heavier
     # folded weight favours the repetition, a heavier exact weight the exact spelling. FTS5
     # weights the frequency inside bm25's saturation, so very large weights saturate both rows;
-    # the filler rows keep the idf positive. Probe evidence: tasks/R3_KB_IMPORT_TASK.md.
+    # the filler rows keep the idf positive. Probe evidence:
+    # tasks/archive/closed-20261231/R3_KB_IMPORT_TASK.md.
     texts = {"x": "bò " * 6, "y": "bo" + " cơm" * 5} | {f"z{index}": "cơm" for index in range(4)}
     folded_heavy = _settings(project_tmp, lexical_column_weights={"exact": 0.01, "folded": 1.0})
     assert _hits(_retriever(folded_heavy, texts), "bo") == ["x", "y"]

@@ -2,7 +2,7 @@
 
 - **ID:** N059. **Owner:** delegated researcher (Claude Sonnet 5.5), R3 auto-retrieval branch `r3-auto-retrieval-20261006`. **Created:** 2026-10-06 (every source accessed that day).
 - **Status:** research complete, documentation only. No model was loaded or called, nothing was downloaded into the project, no paid API, no `.secrets/` access, no code change. Every claim about our own services' score behaviour is `not_run` (a prediction to be tested in A4). The calibration numbers in section 8 are proposals, not results.
-- **Feeds:** work package A4 of [R3_AUTO_RETRIEVAL_DESIGN.md](../../tasks/R3_AUTO_RETRIEVAL_DESIGN.md) (sections 3.2, 3.4, 3.7, 5, 8), and the A2 knowledge-side threshold. Companion: [N058](N058-editor-reference-prompting.md) (editor prompting).
+- **Feeds:** work package A4 of [R3_AUTO_RETRIEVAL_DESIGN.md](../../tasks/archive/closed-20261231/R3_AUTO_RETRIEVAL_DESIGN.md) (sections 3.2, 3.4, 3.7, 5, 8), and the A2 knowledge-side threshold. Companion: [N058](N058-editor-reference-prompting.md) (editor prompting).
 - **Evidence classes:**
   - `documented`: official card, docs or paper read raw (a `.md` or HTML source fetched to a file and searched, or a local pinned artifact file read);
   - `source-verified`: this repository's code or a pinned artifact file, read at the stated path;
@@ -266,7 +266,7 @@ Evidence class: `computed` (frozen run `runs/retrieval-eval/vl-embed/20261105-vl
 
 The user (decision 566, option A) chose `auto_bundle.min_dense_cosine` = **0.42** for the VL-2B text channel at 1024 dimensions, in the 13 committed profiles that carry that engine (the image channel stays off). At 0.42 on the same run: fit false accepts 1/32, confirm false accepts 11/64 (upper bound 0.268, unchanged), no-match 4/49, near-miss 7/15, correct positives kept 497/712 = 0.698 (0.695 at 0.4242). The value lives only in the profiles (a required key; no source default or constant); the gate is bound to the embedding identity by the threshold digest.
 
-**Recorded shortfall:** the false-accept upper bound 0.268 is above the 0.10 target at the gate, so this gate is **not** a passing result and must never be presented as one. It is a user-chosen working value; the GPU round remeasures it on the pre-registered set (R-261). A different number is a profile edit plus the digest re-pin listed in `tasks/R3_VL_EMBED_TASK.md`.
+**Recorded shortfall:** the false-accept upper bound 0.268 is above the 0.10 target at the gate, so this gate is **not** a passing result and must never be presented as one. It is a user-chosen working value; the GPU round remeasures it on the pre-registered set (R-261). A different number is a profile edit plus the digest re-pin listed in `tasks/archive/closed-20261231/R3_VL_EMBED_TASK.md`.
 
 ## 9. Synthetic evaluation set specification (proposal)
 

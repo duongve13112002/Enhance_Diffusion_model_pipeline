@@ -5,7 +5,7 @@ frozen case x route x variant matrix and its linked strata, derives the generati
 sheet and keeps the create-only generation ledger arithmetic. It never starts a model,
 opens a network connection, reads image bytes or loads a credential.
 
-Decision bindings (user decisions; see ``tasks/R2_P7_WP8_PLAN.md``):
+Decision bindings (user decisions; see ``tasks/archive/closed-20261231/R2_P7_WP8_PLAN.md``):
 
 - 125: ``qwen_mode: defer_stale`` keeps every Qwen-Image-2.1 editor row ``not_run``
   with ``stale_evidence_decision_121`` and zero calls. It stays the fail-closed default.

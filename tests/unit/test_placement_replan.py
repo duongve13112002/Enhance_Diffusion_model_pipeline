@@ -1,7 +1,8 @@
 """R3-ADD-OPTIONS option 1 (decision 287a): placement re-plan on a fallback route.
 
 Requirements: R-193 (automatic ADD placement), R-218 (route-bound evidence), R-075 (no false
-pass). Pre-mortem rows (tasks/R3_ADD_OPTIONS_PREMORTEM_GEMINI.md) are named per test.
+pass). Pre-mortem rows (tasks/archive/closed-20261231/R3_ADD_OPTIONS_PREMORTEM_GEMINI.md) are named
+per test.
 
 The planning replies are the labelled CPU fixture of a stopped Qwen placement plan; the job
 store, registry, acceptors and coordinator are the real implementations.

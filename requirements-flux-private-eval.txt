@@ -1,6 +1,6 @@
 # WeeLLM editor runtime for the FLUX.2 Klein and Qwen-Image-2.1 local routes.
 # License: R2 user decision 2 (2026-09-24, confirmed in chat; recorded in
-# tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md and tasks/STATUS.md):
+# tasks/archive/closed-20261231/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md and tasks/STATUS.md):
 # "WeeLLM is accepted as MIT (its `pyproject.toml` declares MIT; the
 # repository has no LICENSE text file). Dev uses WeeLLM because of limited
 # VRAM; the server will use vLLM or SGLang behind an OpenAI-compatible images

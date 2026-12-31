@@ -81,7 +81,7 @@ The new module is in FLUX/Qwen HTTP, served and affected worker-service/base has
 scopes. Old reports and dependent authorizations become stale; retain their bytes
 and acquire fresh evidence after review. Do not rebind an old report to these
 source bytes. See the exact configuration audit and test results in
-`tasks/R2_D5_LINUX_CONTAINMENT_TASK.md`.
+`tasks/archive/closed-20261231/R2_D5_LINUX_CONTAINMENT_TASK.md`.
 
 
 ## Attempt 2 failure ownership and limits

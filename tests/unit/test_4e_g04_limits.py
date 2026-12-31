@@ -1,7 +1,7 @@
 """T93 4E group G04: source ceilings that left their owners, and the widths that follow a bound.
 
 Each test states the old value so a restored ceiling fails it. Rows that stay open are listed
-in ``tasks/R3_T93_RATCHET_TASK.md`` under ``## Chunk 4E group G04 build``.
+in ``tasks/archive/closed-20261231/R3_T93_RATCHET_TASK.md`` under ``## Chunk 4E group G04 build``.
 """
 
 from __future__ import annotations

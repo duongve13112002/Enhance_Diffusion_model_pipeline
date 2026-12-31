@@ -1,7 +1,8 @@
 """R3-QUAL-SIGNALS: the editor ``service-info`` ``signals`` block and the served-capacity digest.
 
 The qualifiers must accept the real served listener and refuse anything it serves outside a
-closed schema (the attack classes are catalogued in ``tasks/R3_QUAL_SIGNALS_TASK.md``).
+closed schema (the attack classes are catalogued in
+``tasks/archive/closed-20261231/R3_QUAL_SIGNALS_TASK.md``).
 """
 
 from __future__ import annotations

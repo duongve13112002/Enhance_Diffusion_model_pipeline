@@ -42,3 +42,16 @@ Finish line: the scan below exists; the nine modules go only if no gate evidence
 | Registries | `config_effect_allowlist.py`, `le_cap_forwarding.json`, `le_cap_inventory.json`, `bound_scope_*.json`, `ceiling_compare_*.json`, `language_table_registry.json`, `literal_table_inventory.json`, `r3_depth_inventory.json`, `stale_evidence_638.json` |
 
 Apart from the strict YAML loader, everything above serves only the WP8 comparison itself. Question for the owner: may the WP8 editor-comparison capability go (its three profiles, the run kind, the script, the R-254 wording and its tests)? The old sealed runs are no reason to keep it. If yes, first move `load_strict_yaml` and `load_strict_json` to a neutral module.
+
+## T68: closed records to the archive
+
+Finish line: every closed record that nothing reads as a live document is in `tasks/archive/closed-20261231/` with the banner line; no live link that worked before is broken; every reader by path opens the new path.
+
+- **Moved: 497 of 501** (382 at the top of `tasks/`, 115 under `reports/`), by `git mv`; each `.md` got the banner line and an empty line, its body is unchanged.
+- **Kept in `tasks/` (4), because they are not closed:** `R3_CONFIG_CLEANUP_BOUND_SCOPE.md` and `R3_CONFIG_CLEANUP_LE_INVENTORY.md` (generated; two ratchet tests require byte equality with the inventories), `R3_GPU_BATCH_RUNBOOK.md` (README names it as the gate procedure in use; a test loads its profile flips) and `R3_L40S_READINESS.md` (the open preparation list of the L40S run).
+- **References rewritten** in 215 live files: links by relative path, `tasks/NAME` and bare names by the archive path. A cited line of a moved `.md` is raised by the two banner lines.
+- **Evidence names in two registries** (2,685 reasons in `language_table_registry.json` and `le_cap_inventory.json` that name `R3_T93_RATCHET_EVIDENCE_*.md`) carry no path. The location is stated once in each registry, so the open queue branch does not conflict on every row.
+- **Left with the old path (3), because other files pin their bytes:** `evaluation-data/r3-a0/kb-keyword-map-v1.json`, `evaluation-data/r3-a0/rubric-v1.json`, `tests/fixtures/merged_concepts_overlay_pre_eba0ce82.yaml`.
+- **Readers updated:** `test_wp13_runbook.py`, `test_wp13_phase_c_runbook.py`; `test_planner_contract_v3.py` and `test_planner_binding_invariants.py` now search the archive folder too, so the check that no worked example is a registered probe keeps its reach.
+- `src/` changes are comments and docstrings only (three files). Like any source edit they change the whole-package digest of `reviewed_placement`.
+- `MANIFEST.json`: moved rows follow their file; a row that matched its file before still matches; the 265 rows that were stale before stay as they were.

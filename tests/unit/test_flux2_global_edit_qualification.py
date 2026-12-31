@@ -2,8 +2,8 @@
 
 Requirements: R-193, R-194, R-195, R-235. Every endpoint, process and client here is a
 labelled test double: no GPU, model, ``editor-serve`` process or network is used, so none of
-this is live inference evidence. The GPU steps are listed in ``tasks/R3_MASKFREE_ROUTES_TASK.md``
-and stay ``not_run``.
+this is live inference evidence. The GPU steps are listed in
+``tasks/archive/closed-20261231/R3_MASKFREE_ROUTES_TASK.md`` and stay ``not_run``.
 """
 
 from __future__ import annotations

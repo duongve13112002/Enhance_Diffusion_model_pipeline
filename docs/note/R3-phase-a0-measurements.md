@@ -1,6 +1,6 @@
 # R3-PHASE-A0 measurements (measure first)
 
-Purpose: baseline numbers for Phase A (decisions 340-352; R-261, R-262), taken before any behaviour change. Used when planning the Phase A judge, text-reader, planner, 8 GB capacity and embedding work. Task record (commands, mutants, audit): [tasks/R3_PHASE_A0_TASK.md](../../tasks/R3_PHASE_A0_TASK.md). Run evidence lives under ignored `runs/r3-phase-a0/`; scripts are `scripts/r3_a0/` (tests: `tests/unit/test_r3_a0_scripts.py`).
+Purpose: baseline numbers for Phase A (decisions 340-352; R-261, R-262), taken before any behaviour change. Used when planning the Phase A judge, text-reader, planner, 8 GB capacity and embedding work. Task record (commands, mutants, audit): [tasks/archive/closed-20261231/R3_PHASE_A0_TASK.md](../../tasks/archive/closed-20261231/R3_PHASE_A0_TASK.md). Run evidence lives under ignored `runs/r3-phase-a0/`; scripts are `scripts/r3_a0/` (tests: `tests/unit/test_r3_a0_scripts.py`).
 
 Status words: `verified` = measured here with the stated inputs; `not_run` = not measured, with the reason. A judge or reader result is never user judgement.
 

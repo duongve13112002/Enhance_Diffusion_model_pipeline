@@ -24,7 +24,9 @@ def test_preparation_hash_gate_stops_before_git(project_tmp: Path, changed: str 
     shell = shutil.which("pwsh") or shutil.which("powershell")
     if shell is None:
         pytest.skip("PowerShell unavailable; runbook execution requires PowerShell")
-    runbook = (ROOT / "tasks/R2_WP13_PHASE_B_RUNBOOK.md").read_text(encoding="utf-8-sig")
+    runbook = (ROOT / "tasks/archive/closed-20261231/R2_WP13_PHASE_B_RUNBOOK.md").read_text(
+        encoding="utf-8-sig"
+    )
     preparation = re.findall(r"```powershell\n(.*?)```", runbook, re.DOTALL)[0]
     start = preparation.index("function Assert-FrozenHashes")
     end = preparation.index("Invoke-ProjectPython -m pytest")

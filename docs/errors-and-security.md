@@ -22,7 +22,7 @@ Runtime credentials use ignored files under `<project_root>/.secrets/`, not comm
 
 Only stop processes owned by the application. Do not shell-evaluate generated text. Honor permissions for model download, provider usage and Git publishing separately. Timeout is not proof that a remote job stopped. Keep finite retries, circuit behavior and duplicate-output checks tied to actual backend capabilities.
 
-The commit-attribution rule does not permit falsifying authorship or removing required notices. Follow [delivery requirements](../tasks/DELIVERY_CHECKLIST.md).
+The commit-attribution rule does not permit falsifying authorship or removing required notices. Follow [delivery requirements](../tasks/archive/closed-20261231/DELIVERY_CHECKLIST.md).
 
 ## Generation job errors (R3)
 

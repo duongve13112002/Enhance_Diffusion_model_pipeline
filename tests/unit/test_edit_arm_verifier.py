@@ -577,7 +577,7 @@ BASE_LEDGER_STACK: Final = {
     # qualification run counts the calls its smoke already booked); 4193f6b5... is the sha before
     # it. No ledger table, row check or reservation rule changed.
     # Pin at 50e3a48c after decisions 658, 664/669 and 672. Byte history and row preservation:
-    # tasks/R3_CI_PINS_WITNESS_TASK.md.
+    # tasks/archive/closed-20261231/R3_CI_PINS_WITNESS_TASK.md.
     # Re-pin at 9fed3f2f after decision 687 (318fd60b, the only commit on this file since 50e3a48c;
     # da3f37c9... is the sha before it): the append-only ceiling-raise chain. Witness, `git diff
     # 50e3a48c 9fed3f2f`: no existing table DDL, INSERT or UPDATE changed; the one new table

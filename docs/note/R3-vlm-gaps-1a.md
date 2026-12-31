@@ -1,6 +1,6 @@
 # Remaining VLM stages selectable by provider (T-VLM-GAPS-1A, decision 555 part 1A)
 
-Task: [R3_VLM_GAPS_1A_TASK.md](../../tasks/R3_VLM_GAPS_1A_TASK.md); pre-mortem: [R3_VLM_GAPS_1A_PREMORTEM.md](../../tasks/R3_VLM_GAPS_1A_PREMORTEM.md). Requirements R-261, R-236, R-262; decisions 309, 315, 457, 537, 555. Status: built and tested with labelled doubles; no live call, no key read, no GPU, no network. Every committed profile keeps today's behaviour (`local`).
+Task: [R3_VLM_GAPS_1A_TASK.md](../../tasks/archive/closed-20261231/R3_VLM_GAPS_1A_TASK.md); pre-mortem: [R3_VLM_GAPS_1A_PREMORTEM.md](../../tasks/archive/closed-20261231/R3_VLM_GAPS_1A_PREMORTEM.md). Requirements R-261, R-236, R-262; decisions 309, 315, 457, 537, 555. Status: built and tested with labelled doubles; no live call, no key read, no GPU, no network. Every committed profile keeps today's behaviour (`local`).
 
 ## What changed
 

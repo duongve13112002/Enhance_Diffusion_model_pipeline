@@ -2,7 +2,8 @@
 
 Plans are application-assembled from labelled ledger and verdict fixtures; SAM responses,
 VLM selections and count readings are labelled doubles; no model, GPU or provider runs.
-Class ids cite the pre-mortem catalogue (tasks/R3_COUNT_SAME_TARGET_PREMORTEM_GEMINI.md).
+Class ids cite the pre-mortem catalogue
+(tasks/archive/closed-20261231/R3_COUNT_SAME_TARGET_PREMORTEM_GEMINI.md).
 """
 
 from __future__ import annotations

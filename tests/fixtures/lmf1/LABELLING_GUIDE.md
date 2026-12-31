@@ -53,4 +53,4 @@ Construction remains byte-identical and has no noun-field migration in this task
 pending user review). The regenerated historical baseline reflects the four widened excerpts
 and removes four duplicate construction results in its previous artifact; all480 unique
 construction results remain identical. Its output and profile pin therefore change, although
-the construction input does not. See [application report](../../../tasks/R3_LABELS_637_TASK.md).
+the construction input does not. See [application report](../../../tasks/archive/closed-20261231/R3_LABELS_637_TASK.md).

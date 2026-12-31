@@ -110,7 +110,11 @@ def test_prompt_illustrations_state_their_own_indexes() -> None:
 
 def test_illustration_sentences_are_not_registered_probe_prompts() -> None:
 
-    for path in (ROOT / "tasks").glob("*.md"):
+    # Closed task records moved to the archive; the prompts are registered there.
+    archive = ROOT / "tasks" / "archive" / "closed-20261231"
+    registered = [*(ROOT / "tasks").glob("*.md"), *archive.glob("*.md")]
+    assert any(path.parent == archive for path in registered)
+    for path in registered:
         if path.name.startswith("R3_PLANNER_CONTRACT"):
             continue
         body = path.read_text(encoding="utf-8")

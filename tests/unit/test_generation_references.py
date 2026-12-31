@@ -7,7 +7,7 @@ image-name-free transfer text, its keyword has a safe single subject (PM answer 
 route is local and the bundle outlives the job horizon (PM answer Q3), and it fits the
 cap of distinct assets with tops first. Every other image gets exactly one recorded
 outcome. Pre-mortem map (``gen-w2-premortem-gemini-20261010.md``, section 1; the
-dispositions are in ``tasks/R3_GEN_RETRIEVAL_TASK.md``):
+dispositions are in ``tasks/archive/closed-20261231/R3_GEN_RETRIEVAL_TASK.md``):
 
 - ATK-RET-NEG-03: test_over_the_cap_the_lowest_keywords_are_dropped_not_the_last_image
 - ATK-RET-ID-01 (bundle level): test_a_bundle_of_another_principal_is_refused_both_ways

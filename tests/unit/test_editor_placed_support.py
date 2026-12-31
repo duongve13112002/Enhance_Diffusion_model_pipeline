@@ -1,8 +1,8 @@
 """R3-ADD-EDITOR-PLACED (decision 289a): support assembly of an editor-placed ADD plan.
 
 Requirements: R-193, R-235, R-218 (route-bound evidence), R-050 (no false pass). Pre-mortem
-rows (tasks/R3_ADD_EDITOR_PLACED_PREMORTEM_GEMINI.md) are named per test. SAM is a labelled
-double that must stay unused: an editor-placed plan has no host to segment.
+rows (tasks/archive/closed-20261231/R3_ADD_EDITOR_PLACED_PREMORTEM_GEMINI.md) are named per test.
+SAM is a labelled double that must stay unused: an editor-placed plan has no host to segment.
 """
 
 from __future__ import annotations

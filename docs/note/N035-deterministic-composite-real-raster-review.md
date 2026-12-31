@@ -60,7 +60,7 @@ The PM needs these answers to choose the dev `inner_feather_px` value (`tasks/ST
 - The evidence supports keeping `inner_feather_px: 0` in dev for recolor-type local edits. The PM chose 0 after viewing the sheets (see "PM visual review").
 - No capability is advertised from this note alone. The user's own naturalness review is still pending.
 - The SDXL failure on tags-mug is editor capability (N026), not a composite defect.
-- See the WP11 entry in `implementation-notes.md` and `tasks/PIXEL_EXACT_TASK.md`.
+- See the WP11 entry in `implementation-notes.md` and `tasks/archive/closed-20261231/PIXEL_EXACT_TASK.md`.
 
 ## PM visual review (2026-09-25, agent review under user delegation)
 

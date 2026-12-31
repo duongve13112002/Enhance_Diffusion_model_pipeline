@@ -1,6 +1,6 @@
 # N029 VLM multilingual weakness and runtime settings coverage
 
-Status: code inspection and analysis of recorded N026 evidence (2026-09-24). No runtime code changed and no new live run. Owner: Claude (user-delegated). Follow-up work is R2 WP9 and WP10 in [R2 task](../../tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md).
+Status: code inspection and analysis of recorded N026 evidence (2026-09-24). No runtime code changed and no new live run. Owner: Claude (user-delegated). Follow-up work is R2 WP9 and WP10 in [R2 task](../../tasks/archive/closed-20261231/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md).
 
 ## Question and purpose
 

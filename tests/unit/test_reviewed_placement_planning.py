@@ -110,7 +110,8 @@ def test_proposal_group_entrypoint_does_not_relax_executable_grouping() -> None:
 def test_placement_uses_the_model_label_and_checks_the_reported_conflict(
     project_tmp: Path, conflict: str, reason: PlacementCode
 ) -> None:
-    # R3_AUDIT_FIX_A2_TASK.md:161-162,185, decision 630: the model supplies label and conflict.
+    # tasks/archive/closed-20261231/R3_AUDIT_FIX_A2_TASK.md:163-164,185, decision 630: the model
+    # supplies label and conflict.
     transport = ScriptedTransport(
         [
             *fixture._scripted_cat_calls(target="dog"),
@@ -331,7 +332,8 @@ def test_placement_with_intact_negative_context_uses_the_model_report(
     conflict: str,
     code: PlacementCode | None,
 ) -> None:
-    # R3_AUDIT_FIX_A2_TASK.md:161-162,185, decision 630: check the model's typed conflict.
+    # tasks/archive/closed-20261231/R3_AUDIT_FIX_A2_TASK.md:163-164,185, decision 630: check the
+    # model's typed conflict.
     ledger, group, prompt = placement_negative_context
     assert group.forbidden_indices == (3, 4)
     reply = parse_placement_reply(

@@ -26,7 +26,7 @@ node scripts/pnpm-local.mjs run e2e
 Remove-Item Env:PLAYWRIGHT_EXECUTABLE_PATH
 ```
 
-The `chromium-1161` path above documents the bounded Windows 2026-09-23 run; use only the verified browser version installed for the pinned Playwright package on another host. Linux uses its own project-local executable path and the same containment rule. The six Playwright workflows use mocked API routes and do not qualify live Python or image-model behavior. The PM D7b rerun passed **6/6**, including the complete curation workflow, using `frontend/.tmp/d7b-playwright.config.ts`; its report is `.tmp/d7b/pm-e2e-rerun.md`. Attempt 2 also passed the six workflows once. See [the attempt report](../tasks/R2_D7_KNOWLEDGE_MUTATIONS_TASK.md#attempt-2-d7b).
+The `chromium-1161` path above documents the bounded Windows 2026-09-23 run; use only the verified browser version installed for the pinned Playwright package on another host. Linux uses its own project-local executable path and the same containment rule. The six Playwright workflows use mocked API routes and do not qualify live Python or image-model behavior. The PM D7b rerun passed **6/6**, including the complete curation workflow, using `frontend/.tmp/d7b-playwright.config.ts`; its report is `.tmp/d7b/pm-e2e-rerun.md`. Attempt 2 also passed the six workflows once. See [the attempt report](../tasks/archive/closed-20261231/R2_D7_KNOWLEDGE_MUTATIONS_TASK.md#attempt-2-d7b).
 
 ## Runtime integration
 

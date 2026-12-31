@@ -568,7 +568,8 @@ def test_observation_protocol_requires_a_trusted_ledger_and_known_protocol(
 
 def test_an_item_the_model_does_not_declare_atomic_is_refused_by_the_schema() -> None:
     prompt = "a fox jumping"
-    # R3_AUDIT_FIX_A2_TASK.md:163-167, decision 630: the model declares atomicity.
+    # tasks/archive/closed-20261231/R3_AUDIT_FIX_A2_TASK.md:165-169, decision 630: the model
+    # declares atomicity.
     items = [
         model_item(prompt, "a fox", "entity"),
         model_item(prompt, "fox jumping", "event", depends_on=[0]),

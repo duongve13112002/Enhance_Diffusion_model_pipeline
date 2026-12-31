@@ -154,7 +154,7 @@ def _served(project_root: Path, listener: LocalEditorSettings) -> dict[str, Any]
 
     Built with the functions ``managed_service_server.serve_editor_service`` calls; their
     agreement with real served reports is checked against the bound WP12-B2d live reports
-    (task record R2_WP12_B2E_TASK.md), not here.
+    (task record tasks/archive/closed-20261231/R2_WP12_B2E_TASK.md), not here.
     """
 
     capabilities = _served_capabilities(listener)

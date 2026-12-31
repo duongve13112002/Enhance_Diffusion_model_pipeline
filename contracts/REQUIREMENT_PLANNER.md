@@ -381,7 +381,7 @@ WP13 normalized records carry the version and item evidence. Every v3 row gets g
 
 ## Word-edge matching and repeated words (decision 533; V19)
 
-Diagnosis: [R3_PLANNER_WORKFLOW_DIAG_TASK](../tasks/R3_PLANNER_WORKFLOW_DIAG_TASK.md). Task and audit: [R3_PLANNER_WF_FIX_TASK](../tasks/R3_PLANNER_WF_FIX_TASK.md).
+Diagnosis: [R3_PLANNER_WORKFLOW_DIAG_TASK](../tasks/archive/closed-20261231/R3_PLANNER_WORKFLOW_DIAG_TASK.md). Task and audit: [R3_PLANNER_WF_FIX_TASK](../tasks/archive/closed-20261231/R3_PLANNER_WF_FIX_TASK.md).
 
 - **A place is an exact NFC substring (decision 631).** `excerpt_occurrences` (`prompt_segments.py`), which `locate_excerpt` and `excerpt_is_ambiguous` use, returns every place in the segment whose raw text equals the quote under NFC. There is no word-edge rule and no case, accent or separator folding, and every script is matched alike: `in` is a place inside `raincoat`, `D` inside `3D`; `Red` and `red` are different quotes, so `red` in `Red car, red tree` has one place, at the tree. The `prefer_exact` and `any_case` parameters have no effect.
 - **Context.** With `left_context` and `right_context` (wire v16, above), the focal quote must resolve to exactly one place, and that place neither starts nor ends on a combining mark.
@@ -392,7 +392,7 @@ Diagnosis: [R3_PLANNER_WORKFLOW_DIAG_TASK](../tasks/R3_PLANNER_WORKFLOW_DIAG_TAS
 
 ## Quoted identity text and the recorded schema codes (decision 547; V20)
 
-Cause: [R3_V20_ENH_TASK](../tasks/R3_V20_ENH_TASK.md). e2e-027 (`the single word 'BAKERY'`) had the Haiku medium reply bind a `count` to the `identity` item holding the quoted text; the validator refuses a `depends_on` target that is not an `entity` (`planner_binding_target_kind`, code `binding_target_kind`).
+Cause: [R3_V20_ENH_TASK](../tasks/archive/closed-20261231/R3_V20_ENH_TASK.md). e2e-027 (`the single word 'BAKERY'`) had the Haiku medium reply bind a `count` to the `identity` item holding the quoted text; the validator refuses a `depends_on` target that is not an `entity` (`planner_binding_target_kind`, code `binding_target_kind`).
 
 - **Prompt.** One sentence (85 bytes): a count, event or relation about quoted identity text has no entity, so it omits `depends_on`. The validator is unchanged. Seven other sentences were condensed to pay for it (system text 3705 to 3726 bytes, headroom 25 to 4 on each of the 15 committed profiles); the rule each still states is pinned by `test_planner_wf_fix.py`.
 - **Codes on every provider.** A Claude planner reply that the payload model refuses keeps its fixed labels (`schema_error_category`, `schema_error_locations`, `schema_error_codes`; never text or values) through `PlannerProviderError.schema_classification`, as the local path does. Its outcome stays `response_failure`, so routing, repair and the paid-call count do not change; `validate_schema_error_evidence` allows the labels on a `response_failure` that carries `response_sha256`. The merged route's `plan_invalid` (a `schema_failure`) records them the same way (`MergedReplyError.schema_classification`).
@@ -441,7 +441,7 @@ Cause: demo 2 edit8 (`edit-vn-02`, "Thay bát mì trên bàn bằng một bát p
 - **T-PLANNER-OBS parity.** Every attempt that parsed a payload takes its detail from `analyse_planner_reply` alone, on the planner route and the merged route; a skip or an unverified text adds issues of the closed code set (offsets, enums and counts, never text). An attempt that parsed nothing owes a closed `no_detail_reason`; a path that forgot either fails `planner_evidence_incomplete` at the write and at the job record. The resolver has one core (`_resolve_planner_reply`) behind `resolve_planner_payload`, `resolve_planner_payload_traced` and `resolve_planner_credit`.
 - **Limits.** A text piece that repeats verbatim inside the prompt stays ambiguous (absent: `needs_review`; present: that text unverified). `expected_text` in a request is refused as `expected_text_unsupported` by the production service until E2e adds it to the supported fields; with a capability set that names it, each entry must pass `extract_prompt_excerpt` against the original prompt (`expected_text_invalid`). `text_verification.max_expected_texts` and `max_expected_text_characters` are required profile values, never cut. Live planner effect of the V18 sentence is `not_run`.
 
-See [the task and audit](../tasks/R2_PLANNER_BINDING_TASK.md), [prompt guidance](../prompts/vlm/requirement-planner.md) and [N044](../docs/note/N044-wp13-phase-c-atomic-decomposition.md). CPU tests establish the contract; live quality and tokenizer/grammar qualification remain separate.
+See [the task and audit](../tasks/archive/closed-20261231/R2_PLANNER_BINDING_TASK.md), [prompt guidance](../prompts/vlm/requirement-planner.md) and [N044](../docs/note/N044-wp13-phase-c-atomic-decomposition.md). CPU tests establish the contract; live quality and tokenizer/grammar qualification remain separate.
 
 ## Language fields (wire-v10, T-LANG-MODEL-FIRST, decisions 576/577)
 

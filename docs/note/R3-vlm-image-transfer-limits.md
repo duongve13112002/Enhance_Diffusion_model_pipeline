@@ -1,6 +1,6 @@
 # VLM image transfer limits and the transfer fit (run 439, `req-gen-02` verifier failure)
 
-Task: [R3_GEN_RERUN_439_TASK.md](../../tasks/R3_GEN_RERUN_439_TASK.md) section 8a. Requirements R-261, R-225; decisions 315, 439, 442, 450, 454.
+Task: [R3_GEN_RERUN_439_TASK.md](../../tasks/archive/closed-20261231/R3_GEN_RERUN_439_TASK.md) section 8a. Requirements R-261, R-225; decisions 315, 439, 442, 450, 454.
 
 ## Why
 

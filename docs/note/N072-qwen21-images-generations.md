@@ -1,6 +1,6 @@
 # N072: Qwen-Image-2.1 Images Generations beside Images Edit
 
-2026-10-08. Purpose: source-grounded generation protocol, shared service ownership and qualification boundaries. Used by `image_generation.py`, `image_generation_client.py`, the managed Qwen listener and `qwen21_generation_smoke.py`. CPU/source evidence only; GPU, external runtime, Linux, H200, quality and performance remain not_run. Full checks/audit: [GEN-QI21 task](../../tasks/R3_GEN_QI21_TASK.md).
+2026-10-08. Purpose: source-grounded generation protocol, shared service ownership and qualification boundaries. Used by `image_generation.py`, `image_generation_client.py`, the managed Qwen listener and `qwen21_generation_smoke.py`. CPU/source evidence only; GPU, external runtime, Linux, H200, quality and performance remain not_run. Full checks/audit: [GEN-QI21 task](../../tasks/archive/closed-20261231/R3_GEN_QI21_TASK.md).
 
 ## Source evidence
 

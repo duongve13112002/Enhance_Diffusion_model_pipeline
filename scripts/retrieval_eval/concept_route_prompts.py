@@ -176,7 +176,8 @@ class SelectionPrompt:
 
 V01 = SelectionPrompt(route.SELECTION_PROMPT_ID, route._SELECTION_SYSTEM, "picks")
 # Guard candidates tried on the tuning set with the local model; the table of what each one
-# scored is in tasks/R3_ROUTE_A_GUARD_TASK.md. Only the prompt a pre-registration names is used.
+# scored is in tasks/archive/closed-20261231/R3_ROUTE_A_GUARD_TASK.md. Only the prompt a
+# pre-registration names is used.
 _CANDIDATES = (
     SelectionPrompt("concept_select_guard_pa_r1", _PA, "picks"),
     SelectionPrompt("concept_select_guard_pb_r1", _PB, "relations"),

@@ -4,7 +4,7 @@ Invariant under test (fail closed): a missing, late or failed load never reaches
 usable backend, and no path leaves a task, reservation, lease or model behind after ``aclose``.
 The loaders and the host-lease view are labelled test doubles; nothing here loads a model.
 Pre-mortem catalogue ids (A1-A15, B1-B3) refer to the Gemini review recorded in
-``tasks/R3_CONCEPT_BUDGET_TASK.md``.
+``tasks/archive/closed-20261231/R3_CONCEPT_BUDGET_TASK.md``.
 """
 
 from __future__ import annotations

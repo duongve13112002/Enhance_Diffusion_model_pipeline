@@ -2,7 +2,7 @@
 
 Created/accessed: 2026-10-05. Owner: Plan R3 semantic-residuals lane, branch `r3-semantic-20261005`. Source base: `3ca4dd933fb153496899b13bf1536d167c04fdd2`.
 
-Status: user decision 148 settled the product questions below (English first, human SOURCE count and final count for every addition, physical instances only, veto-only table, holdout reports the review rate). The runtime implementation is R3 implementation attempt 2 (candidate for acceptance, pending its independent review); see [Implementation status](#implementation-status-r3-implementation-attempt-2). The design sections below keep their original design wording and line citations as historical evidence. Assignment: [R3 brief](../../tasks/R3_SEMANTIC_RESIDUALS_DESIGN_TASK.md), decision 146. The source base above is the inspected runtime base; design attempt 2 started from documentation HEAD `2e3ef04a0dfa77aeab043be6e3b1bd86fadc13ec`.
+Status: user decision 148 settled the product questions below (English first, human SOURCE count and final count for every addition, physical instances only, veto-only table, holdout reports the review rate). The runtime implementation is R3 implementation attempt 2 (candidate for acceptance, pending its independent review); see [Implementation status](#implementation-status-r3-implementation-attempt-2). The design sections below keep their original design wording and line citations as historical evidence. Assignment: [R3 brief](../../tasks/archive/closed-20261231/R3_SEMANTIC_RESIDUALS_DESIGN_TASK.md), decision 146. The source base above is the inspected runtime base; design attempt 2 started from documentation HEAD `2e3ef04a0dfa77aeab043be6e3b1bd86fadc13ec`.
 
 ## Question and purpose
 
@@ -35,7 +35,7 @@ Labels distinguish **code inspection**, **recorded evidence**, **documented beha
 | Source/version, accessed 2026-10-05 | Evidence and limit |
 |---|---|
 | Worktree source at the full commit above: [audit](../../src/image_correction/observation_audit.py), [reviewed ledger](../../src/image_correction/reviewed_ledger.py), [placement](../../src/image_correction/reviewed_placement.py), [registry](../../src/image_correction/reviewed_authorizations.py), [verification](../../src/image_correction/observation_verify.py), [result gate](../../src/image_correction/result_gate.py) | Actual gates/callers/configuration/hash inventories inspected. No runtime repair or reproduction claim. |
-| [C2R residuals](../../tasks/R2_C2R_RESIDUALS_TASK.md):488,655,797,1239,1456; [F4 task](../../tasks/R2_F4_REVIEWED_PLACEMENT_TASK.md):63,153-154,190-192 | Historical residuals; internal consistency is explicitly distinct from visual truth. |
+| [C2R residuals](../../tasks/archive/closed-20261231/R2_C2R_RESIDUALS_TASK.md):488,655,797,1239,1456; [F4 task](../../tasks/archive/closed-20261231/R2_F4_REVIEWED_PLACEMENT_TASK.md):63,153-154,190-192 | Historical residuals; internal consistency is explicitly distinct from visual truth. |
 | `MAIN/.tmp/pm-archive/f4/F4_PREMORTEM_GEMINI38.md`:44-45, ATK-NEG-01/02; `F4_FINAL_REVIEW_OPUS55.md`:19-30 | Historical archived F4 review, read-only. The catalogue's proposed zero-count closure is weaker than visual truth and is superseded by F4's residual wording. Final review retains hypernym negation and records automatic candidate completion as a profile option. These F4 reviews were not rerun in this revision. |
 | `MAIN/.tmp/pm-archive/review-r3-designs-opus.md`, Opus 5.5, 2026-10-05 | Fresh cross-family review of attempt 1: N056-G1 (P2) and G2-G4 (P3). Findings and recommended answers inform this revision; recommendations are not user decisions. Attempt 2 has no fresh independent delta review yet. |
 | `MAIN/runs/r2-editor-comparison/wp8-final-d/plan/plan--sprint4-c01-c14--C05.evidence.json` | Read-only JSON; SHA-256 `5168a2e5d4d7dd4d99869f95bd835d53b6dc5adeb286a36fb5618645dc42e553`. Records `needs_review`, `planner_incomplete`, one entity excerpt `Exactly three children are playing together in the yard.`, ledger/coverage `needs_review`, no placement proposal. A stopped count case, not an observed count false acceptance. No image pixel review. |
@@ -213,7 +213,7 @@ Implemented, CPU-tested and pending independent review; nothing here is live, qu
 - **Without a guard** the audit spends no placement call (`placement_not_configured`).
 - **Holdout.** The WP13 holdout test is an autonomous-stop regression only: every synthesized addition stops for review without a call. It does not qualify semantic or count truth.
 
-Details, tests, configuration audit and residuals: [R3 brief](../../tasks/R3_SEMANTIC_RESIDUALS_DESIGN_TASK.md).
+Details, tests, configuration audit and residuals: [R3 brief](../../tasks/archive/closed-20261231/R3_SEMANTIC_RESIDUALS_DESIGN_TASK.md).
 
 ## Validation status and continuation
 

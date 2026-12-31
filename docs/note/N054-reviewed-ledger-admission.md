@@ -71,4 +71,4 @@ The allowlists over-refuse or over-restrict legitimate prompts; each of these is
 
 ## Validation still required
 
-Attempt 6 delta re-review (Opus 5.5 and a fresh Sol 6.1) and PM integration, phase A requalification for affected dev evidence scopes, CI/Linux, and separately authorized GPU/provider/quality/performance evaluation. Existing freezes and qualification reports must not be rebound. See [the task handoff](../../tasks/R2_LEDGER_SIMULATION_TASK.md#attempt-1--completion-report) and [operator procedure](../upstream-integration.md#reviewed-ledger-replacement-decision-142).
+Attempt 6 delta re-review (Opus 5.5 and a fresh Sol 6.1) and PM integration, phase A requalification for affected dev evidence scopes, CI/Linux, and separately authorized GPU/provider/quality/performance evaluation. Existing freezes and qualification reports must not be rebound. See [the task handoff](../../tasks/archive/closed-20261231/R2_LEDGER_SIMULATION_TASK.md#attempt-1--completion-report) and [operator procedure](../upstream-integration.md#reviewed-ledger-replacement-decision-142).

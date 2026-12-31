@@ -1,6 +1,6 @@
 # N079 Vast.ai Linux GPU host: inventory, dependency profile, run plan
 
-- ID: N079 (task R3-VAST-READY a1, updated by a2, 2026-10-09). The brief suggested the next free number; N076-N078 are taken on other branches. Where a1 text and a2 text differ, a2 wins; the a2 evidence table is in `tasks/R3_VAST_READY_TASK.md`.
+- ID: N079 (task R3-VAST-READY a1, updated by a2, 2026-10-09). The brief suggested the next free number; N076-N078 are taken on other branches. Where a1 text and a2 text differ, a2 wins; the a2 evidence table is in `tasks/archive/closed-20261231/R3_VAST_READY_TASK.md`.
 - Question: what must a fresh Linux Vast.ai host download, build and run to execute the R3 dev pipeline in a 6 hour rental (decision 221), and what can fail only on the host?
 - Primary host: one NVIDIA L40S (Ada, sm_89, 46068 MiB reported) with a hard 45 GB VRAM cap (user decision 218). Secondary, documented only: RTX 5090 (Blackwell, sm_120, about 32607 MiB).
 - Evidence labels: `source` = primary document or code read; `hub` = Hugging Face Hub API metadata (no artifact download); `cpu_test` = tests in `tests/unit/test_vast_host.py` and `test_vast_kit.py`; `host_only` = cannot be checked on the PM machine. Nothing here is GPU, Linux or network-install evidence.
@@ -128,7 +128,7 @@ MTP draft model (`MTP/mtp-Qwen3.8-27B-Q4_0.gguf`): `not_run`. The pinned launche
 | SGLang 0.5.21 Diffusion | served and probed (`serve_sglang.sh run --probe`) | contract derived from source (below); live qualification `not_run` | not served | transformer GGUF via `--component-weights-paths.transformer`; documented for native-name Q4_0 exports only, so the dev Q4_K_M export is `unverified`; fallback `--weights-format bf16` |
 | vLLM 0.29.0 + vLLM-Omni PR 7759 head | served and probed (bf16, text-encoder FP8, VAE tiling); unreleased, dev-only | not qualified | served and probed with a GGUF transformer (plugin adapter) | Qwen-Image-2.1 `unsupported` (no adapter); FLUX.2 Klein supported |
 
-The full runtime x model x format x fit table is in `tasks/R3_VAST_READY_TASK.md` (a2). The probe is a smoke (one 1024x1024 Images Generations request and one multipart Images Edit request, decodable image recorded with sha256). It is not a capability qualification; the endpoint is not advertised by any profile.
+The full runtime x model x format x fit table is in `tasks/archive/closed-20261231/R3_VAST_READY_TASK.md` (a2). The probe is a smoke (one 1024x1024 Images Generations request and one multipart Images Edit request, decodable image recorded with sha256). It is not a capability qualification; the endpoint is not advertised by any profile.
 
 ### SGLang Qwen-Image-2.1 prompt contract (derived from source)
 
@@ -214,4 +214,4 @@ For the L40S profile each batch is bounded by 200 files and 256 MiB in total, wi
 
 ## Status
 
-Written 2026-10-09 (a1) and updated (a2) with CPU tests, `bash -n` and dry runs only. Nothing was installed, downloaded or run on a GPU or on Linux. Open items are in `tasks/R3_VAST_READY_TASK.md`.
+Written 2026-10-09 (a1) and updated (a2) with CPU tests, `bash -n` and dry runs only. Nothing was installed, downloaded or run on a GPU or on Linux. Open items are in `tasks/archive/closed-20261231/R3_VAST_READY_TASK.md`.

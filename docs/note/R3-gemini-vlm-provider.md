@@ -1,6 +1,6 @@
 # Gemini as a VLM provider of the registry (R3-VLMN-R3)
 
-Task: [R3_VLMN_R3_TASK.md](../../tasks/R3_VLMN_R3_TASK.md). Requirements R-261, R-265; decisions 130, 365, 450, 454, 456, 457, 458, 475. Status: built and tested with labelled doubles; no live call, no key read, no GPU. Not merged before run 439.
+Task: [R3_VLMN_R3_TASK.md](../../tasks/archive/closed-20261231/R3_VLMN_R3_TASK.md). Requirements R-261, R-265; decisions 130, 365, 450, 454, 456, 457, 458, 475. Status: built and tested with labelled doubles; no live call, no key read, no GPU. Not merged before run 439.
 
 ## What it is
 

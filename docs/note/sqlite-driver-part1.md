@@ -1,8 +1,8 @@
 # SQLite driver selection, part 1
 
 Purpose: explicit DB-API selection and truthful live engine provenance (decisions 176b/177).
-Usage: configure each owning store/ledger policy; see [task evidence](../../tasks/R3_SQLITE_DRIVER_TASK.md).
-Verification: Attempt 2 passed the requested scoped Windows CPU/native/mock tests, static checks and six targeted mutants; archived ee4aa4a fails the new regressions. Attempt 2 received a Claude PASS and Sol FAIL; the PM triaged F1 under decision 176a. Sonnet reviewed and passed only the P3 follow-up delta `17ba566..46dba32`, not the entire attempt 2; see [that review](../../tasks/R3_SQLITE_DRIVER_A2_P3_REVIEW_SONNET.md) and the task for counts and residuals. Both approved wheel hashes and the installed Windows native binary were verified. Linux/CI execution and correction-job part 2 remain unqualified.
+Usage: configure each owning store/ledger policy; see [task evidence](../../tasks/archive/closed-20261231/R3_SQLITE_DRIVER_TASK.md).
+Verification: Attempt 2 passed the requested scoped Windows CPU/native/mock tests, static checks and six targeted mutants; archived ee4aa4a fails the new regressions. Attempt 2 received a Claude PASS and Sol FAIL; the PM triaged F1 under decision 176a. Sonnet reviewed and passed only the P3 follow-up delta `17ba566..46dba32`, not the entire attempt 2; see [that review](../../tasks/archive/closed-20261231/R3_SQLITE_DRIVER_A2_P3_REVIEW_SONNET.md) and the task for counts and residuals. Both approved wheel hashes and the installed Windows native binary were verified. Linux/CI execution and correction-job part 2 remain unqualified.
 
 ## Policy and deployment
 
@@ -18,7 +18,7 @@ Verification: Attempt 2 passed the requested scoped Windows CPU/native/mock test
 
 ## Primary evidence and experiment limits
 
-Reuse the [task research evidence](../../tasks/R3_SQLITE_DRIVER_TASK.md#research-evidence). It records the exact `git show r3-a3-20261007:docs/note/N061-sqlite-wal-reset-runtime.md` source: N061 lives on r3-a3 and arrives with the A3 merge; this branch does not copy it. Its artifact uncertainty was superseded by the user's verified wheel decision and the installed 0.6.1 Windows experiment. Its upstream WAL fix findings remain the research basis.
+Reuse the [task research evidence](../../tasks/archive/closed-20261231/R3_SQLITE_DRIVER_TASK.md#research-evidence). It records the exact `git show r3-a3-20261007:docs/note/N061-sqlite-wal-reset-runtime.md` source: N061 lives on r3-a3 and arrives with the A3 merge; this branch does not copy it. Its artifact uncertainty was superseded by the user's verified wheel decision and the installed 0.6.1 Windows experiment. Its upstream WAL fix findings remain the research basis.
 
 Canonical read-only CPython 3.12.10 on Windows loads stdlib SQLite 3.49.1 and pysqlite3 SQLite 3.53.4. Importing stdlib first does not change either live source/version; both engines set in_transaction after explicit BEGIN IMMEDIATE with isolation_level=None and clear it after rollback. Those pre-mortem hypotheses are rejected for this Windows build, with Linux import-order qualification pending.
 

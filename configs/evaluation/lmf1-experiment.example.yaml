@@ -2,7 +2,7 @@
 # scripts/lmf1_experiment.py. Labelled arm: Claude Haiku 5.5 as the requirement planner with
 # language_fields.mode "required" (prompt V23). It says nothing about a 2B or 27B planner (decision 344).
 #
-# Every number below is pre-registered in tasks/R3_LANG_MODEL_FIRST_TASK.md (Experiment, section 8)
+# Every number below is pre-registered in tasks/archive/closed-20261231/R3_LANG_MODEL_FIRST_TASK.md (Experiment, section 8)
 # and is a profile value, not a source constant. Every input is read through its pinned sha256 and
 # the frozen LMF-1 manifest (status "frozen"); any mismatch is refused. A paid run needs the user's
 # per-run go (decision 365) and --live --max-calls on the command line.

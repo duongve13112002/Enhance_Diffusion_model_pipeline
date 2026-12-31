@@ -1512,7 +1512,7 @@ correction:
     # flux2-klein-4b-images-edit, qwen-image-2.1-images-edit, sdxl-images-edit. Empty here
     # until FLUX.2 and Qwen-Image-2.1 qualify live on H200: both are evaluation-only, and
     # automatic review refuses non-production routes (the chain also needs a job budget
-    # covering three candidate stages). Blocked, not dropped (R3_FIX282_EDIT_TASK.md, Q8).
+    # covering three candidate stages). Blocked, not dropped (tasks/archive/closed-20261231/R3_FIX282_EDIT_TASK.md, Q8).
     fallback_service_ids: []
   technical_verification:
     sdxl-images-edit:

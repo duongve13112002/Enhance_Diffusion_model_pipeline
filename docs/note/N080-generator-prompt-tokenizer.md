@@ -1,6 +1,6 @@
 # N080 Generator prompt tokenizer (R-245, decision 247)
 
-2026-10-10. Question: which real tokenizer and token rule must the generation pipeline's `GeneratorPromptBudget` use per generator route, replacing `Utf8UpperBoundBudget`? Research only: the tokenizer files were parsed with the Rust `tokenizers` library (no weights, no network, no transformers import). Task: [tasks/R3_GEN_TOKENIZER_TASK.md](../../tasks/R3_GEN_TOKENIZER_TASK.md).
+2026-10-10. Question: which real tokenizer and token rule must the generation pipeline's `GeneratorPromptBudget` use per generator route, replacing `Utf8UpperBoundBudget`? Research only: the tokenizer files were parsed with the Rust `tokenizers` library (no weights, no network, no transformers import). Task: [tasks/archive/closed-20261231/R3_GEN_TOKENIZER_TASK.md](../../tasks/archive/closed-20261231/R3_GEN_TOKENIZER_TASK.md).
 
 Versions: diffusers 0.41.0.dev0, transformers 5.17.0, tokenizers 0.23.2 (project `.venv`).
 

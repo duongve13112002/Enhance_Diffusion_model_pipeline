@@ -4,7 +4,7 @@
 # 8 GB correction profile, then configs/overlays/demo-8gb-store-reader.yaml (the 649 reader), then
 # this file, into one profile file; not a runtime profile and never loaded alone. Every value below
 # is copied from the committed source named next to it; a value no committed source settles is NOT
-# set here (tasks/R3_LMF_TRANSFER_STAMP_TASK.md, "Demo part 2").
+# set here (tasks/archive/closed-20261231/R3_LMF_TRANSFER_STAMP_TASK.md, "Demo part 2").
 # Models stay the 8 GB profile's own (FLUX.2 Klein images-edit, SAM 3, managed Qwen3.5-2B GGUF with
 # projector; no Qwen-Image, decisions 280, 313). No new paid role: the only Haiku call is the 649
 # reader. A local VLM failure is a failed or unverified job, never a cloud fallback.

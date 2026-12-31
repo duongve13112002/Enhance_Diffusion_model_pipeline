@@ -1,6 +1,6 @@
 # WP12-B2f definitions-only hash exclusions: superseded and retired
 
-Date: 2026-09-27. Status: **SUPERSEDED AND RETIRED** by [Attempt 4 (Astra 2)](../../tasks/R2_WP12_B2F_TASK.md). The Attempt 3 policy below is historical, not an active safety gate. No live qualification.
+Date: 2026-09-27. Status: **SUPERSEDED AND RETIRED** by [Attempt 4 (Astra 2)](../../tasks/archive/closed-20261231/R2_WP12_B2F_TASK.md). The Attempt 3 policy below is historical, not an active safety gate. No live qualification.
 
 ## Retirement decision
 

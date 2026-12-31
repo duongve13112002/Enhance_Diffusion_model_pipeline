@@ -347,7 +347,8 @@ def test_a_rewrite_whose_reply_states_an_image_number_is_refused_in_any_wording(
 
 
 def test_a_tag_block_reply_never_becomes_a_prompt_at_all(tmp_path: Path) -> None:
-    # R3_AUDIT_FIX_A2_TASK.md:163-164, decision 630: unavailable model coverage requires review.
+    # tasks/archive/closed-20261231/R3_AUDIT_FIX_A2_TASK.md:165-166, decision 630: unavailable model
+    # coverage requires review.
     outcome = run_gate(tmp_path, "entity:cat\U000e0041")
 
     assert outcome.status is PreEditorStatus.NEEDS_REVIEW

@@ -1,6 +1,6 @@
 # N048: B3 loopback-test credential boundary
 
-Status: source-inspected design, 2026-09-28. User selected an explicit loopback-only test mode with independent security QA. No new service, TLS, GPU or cloud evidence is claimed. Used by `tasks/R2_B3_LOOPBACK_SECURITY_TASK.md`; the broader inventory is `tasks/R2_B3_WP8_PREREQUISITES.md`.
+Status: source-inspected design, 2026-09-28. User selected an explicit loopback-only test mode with independent security QA. No new service, TLS, GPU or cloud evidence is claimed. Used by `tasks/archive/closed-20261231/R2_B3_LOOPBACK_SECURITY_TASK.md`; the broader inventory is `tasks/archive/closed-20261231/R2_B3_WP8_PREREQUISITES.md`.
 
 ## Evidence and decision
 

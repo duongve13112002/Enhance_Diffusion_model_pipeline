@@ -1,6 +1,6 @@
 # N030 OpenAI-compatible runtime protocol facts for llama.cpp, vLLM, SGLang, vLLM-Omni and SGLang Diffusion
 
-Status: research complete (source inspection plus official docs) on 2026-09-25. No runtime code, test, profile or `.venv` changed. Owner: Claude (user-delegated researcher, R2 WP7/WP10 preparation task in [tasks/R2_WP7_WP10_RUNTIME_RESEARCH_TASK.md](../../tasks/R2_WP7_WP10_RUNTIME_RESEARCH_TASK.md)).
+Status: research complete (source inspection plus official docs) on 2026-09-25. No runtime code, test, profile or `.venv` changed. Owner: Claude (user-delegated researcher, R2 WP7/WP10 preparation task in [tasks/archive/closed-20261231/R2_WP7_WP10_RUNTIME_RESEARCH_TASK.md](../../tasks/archive/closed-20261231/R2_WP7_WP10_RUNTIME_RESEARCH_TASK.md)).
 
 ## Question and purpose
 

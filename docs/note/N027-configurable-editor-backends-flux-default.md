@@ -1,6 +1,6 @@
 # N027 Configurable editor backends with FLUX.2 Klein as default
 
-Status: research complete; plan approved by the user on 2026-09-24 and detailed in [R2 task](../../tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md). Plan item 2 was implemented in R2 WP3 on 2026-09-25 (see below); the other items are tracked in their own work packages. Owner: Claude (user-delegated).
+Status: research complete; plan approved by the user on 2026-09-24 and detailed in [R2 task](../../tasks/archive/closed-20261231/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md). Plan item 2 was implemented in R2 WP3 on 2026-09-25 (see below); the other items are tracked in their own work packages. Owner: Claude (user-delegated).
 
 ## Question and purpose
 
@@ -37,7 +37,7 @@ Approved on 2026-09-24. The user accepted the Qwen-Image-2.1 download and the Qw
 4. Keep server deployment on the existing `openai_images_edit` external route for vLLM-Omni/SGLang, with per-endpoint qualification for FLUX.2 Klein and Qwen-Image-2.1.
 5. Document one backend capability table and one switching recipe; keep each switch a config edit plus restart.
 
-WP3 outcome for item 2 ([task](../../tasks/R2_WP3_FLUX_DEFAULT_ROUTE_TASK.md)):
+WP3 outcome for item 2 ([task](../../tasks/archive/closed-20261231/R2_WP3_FLUX_DEFAULT_ROUTE_TASK.md)):
 
 - The license-ambiguity and private-evaluation selectors were removed, and the MIT decision is recorded. The loader still requires the installed WeeLLM metadata to declare MIT.
 - `production_eligible`/`evaluation_only` are explicit profile decisions.

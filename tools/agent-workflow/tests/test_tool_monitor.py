@@ -1,6 +1,6 @@
 """tool_monitor.py / tool_health.py: the harness-error streak (P-01), `[ps-error-hidden]` (P-07), `[eol-warning]` (P-04).
 
-Pre-mortem IDs (tasks/R3_GUARD_HOOKS_PREMORTEM.md) name the rows; `X-` rows are added cases. State goes to a
+Pre-mortem IDs (tasks/archive/closed-20261231/R3_GUARD_HOOKS_PREMORTEM.md) name the rows; `X-` rows are added cases. State goes to a
 test-owned root (`tmp_path`), never the project's `.tmp/pm-state`.
 """
 

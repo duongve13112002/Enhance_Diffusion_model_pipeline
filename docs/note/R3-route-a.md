@@ -1,6 +1,6 @@
 # Route A: model pick over a concept pool (decisions 434-442)
 
-Tasks: [guard result](../../tasks/R3_ROUTE_A_GUARD_TASK.md), [W1 knowledge route](../../tasks/R3_ROUTE_A_W1_TASK.md), [W2 generation stage](../../tasks/R3_ROUTE_A_W2_TASK.md), [run gate](../../tasks/R3_PREFLIGHT_WIRE_TASK.md), [batch QA](../../tasks/R3_BATCH3_QA.md). Requirements R-261, R-225; decisions 365, 423, 434, 435, 439-442.
+Tasks: [guard result](../../tasks/archive/closed-20261231/R3_ROUTE_A_GUARD_TASK.md), [W1 knowledge route](../../tasks/archive/closed-20261231/R3_ROUTE_A_W1_TASK.md), [W2 generation stage](../../tasks/archive/closed-20261231/R3_ROUTE_A_W2_TASK.md), [run gate](../../tasks/archive/closed-20261231/R3_PREFLIGHT_WIRE_TASK.md), [batch QA](../../tasks/archive/closed-20261231/R3_BATCH3_QA.md). Requirements R-261, R-225; decisions 365, 423, 434, 435, 439-442.
 
 ## What it is
 
@@ -28,7 +28,7 @@ Decision 1197 adds optional `concept_select_guard_pc_r5` for R-206, R-258 and R-
 
 The chooser states the meaning of the marked use before judging candidates. A matching name supplies no evidence for the stored thing. When the name is also an ordinary term for things of another origin, other words in the sentence must support a `same` or `narrower` relation. Separate planner requirements keep separate choices through catalogue allocation. CPU payload and binding checks use labelled doubles. Live pool, chooser accuracy and image quality are unmeasured.
 
-## Context-aware route A (decisions 445 A, 446 A; task [R3-ROUTEA-CONTEXT](../../tasks/R3_ROUTEA_CONTEXT_TASK.md))
+## Context-aware route A (decisions 445 A, 446 A; task [R3-ROUTEA-CONTEXT](../../tasks/archive/closed-20261231/R3_ROUTEA_CONTEXT_TASK.md))
 
 Run 439 spent its cap of 3 in planner order and sent the keyword alone, so some jobs sent no reference. After run 439 the stage fetches every keyword's pool first (retrieval only, free), ranks the keywords by their pool's top retrieval score and spends the cap from the top, and each call carries the keyword's own sentence.
 
@@ -54,12 +54,12 @@ Run 439 spent its cap of 3 in planner order and sent the keyword alone, so some 
 | Window 451 | `AUTHORIZED_ARM_WINDOWS` gains 451 (ceiling 1000, fixed by the first profile that opens it); `ARM_ROLE_WINDOWS`: route A `{439, 451}`, merged and verification `{412, 429, 439, 451}`. Decision 453 (user) sets the measurement overlay's day caps to 40 (host and key), so `pc_r1` and `pc_r2` may run on one day; every other profile keeps decision 423's 30/30 (run 439 included). The count is the ledger's shared rolling 24 h: the measurement needs a 24 h window with no other escalation call, and run 439 is refused until the 40 calls age out. |
 | Measurement | `scripts/r3_e2e/pcr2_measure.py` ([harness](../../scripts/r3_e2e/README.md#pc_r2-measurement-harness-pcr2_measurepy)): 20 frozen items (15 gated positives, 1 optional, 4 negatives; 8 context-dependent, 17 distinct prompts) judged by `pc_r1` and `pc_r2`. **Gold is PM-confirmed `kb-keyword-map-v1.json`, not user-labelled**; items and spans are hand-frozen from the user's cases, not planner output. The frozen file carries its sha256; `judge` reads only that file and rebuilds a validated, job-bound pool per item. |
 | Excerpt | `reply_excerpt_bytes: 16384` (decision 452) only in the rerun and measurement overlays; the run-439 overlay keeps 512 (pinned by a test). |
-| Not provider-neutral yet | The merged VLM call, the verifier and the count route (rows F1-F3 in [the task](../../tasks/R3_ROUTEA_CONTEXT_TASK.md), each with its exact change). |
+| Not provider-neutral yet | The merged VLM call, the verifier and the count route (rows F1-F3 in [the task](../../tasks/archive/closed-20261231/R3_ROUTEA_CONTEXT_TASK.md), each with its exact change). |
 | Unproven | No paid, GPU or live step has run: `build-items`, `smoke` and `judge` are `not_run`; the accuracy of `pc_r2` against `pc_r1` is unmeasured. |
 
 ## Verification status
 
-Source and CPU tests with labelled doubles (no live call, no key read, no network). Contract cross-checks done in the batch merge: the generation request v3 uses the service's field names and normalizer, the stage's refusal set equals the six codes the service can refuse a v5 keyword with, and a real record from the stage writer passes the run gate's `route_a` check ([batch QA](../../tasks/R3_BATCH3_QA.md)).
+Source and CPU tests with labelled doubles (no live call, no key read, no network). Contract cross-checks done in the batch merge: the generation request v3 uses the service's field names and normalizer, the stage's refusal set equals the six codes the service can refuse a v5 keyword with, and a real record from the stage writer passes the run gate's `route_a` check ([batch QA](../../tasks/archive/closed-20261231/R3_BATCH3_QA.md)).
 ## Batching Route A selection
 
 Decisions 1196 and 1201, R-206, R-258 and R-267. An opted-in selector fills each

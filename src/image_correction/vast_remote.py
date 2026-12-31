@@ -8,10 +8,11 @@ remote-service profile (``configs/vast/l40s-remote.json``), the host-key fingerp
 remote command builder, the endpoint identity checks and the SHA-256 ledger. The session runner
 that starts processes is ``vast_remote_session``.
 
-The fail-closed invariant (``OPTION-B-FAIL-CLOSED-ALLOWLIST`` in ``tasks/R3_VAST_B_TASK.md``):
-every ``ssh`` argument vector is audited against an allowlist before it is launched, the tunnel
-forwards only ``127.0.0.1:<local>`` to ``127.0.0.1:<remote proxy port>`` of a profile service,
-and a service is usable only after its identity matched the profile.
+The fail-closed invariant (``OPTION-B-FAIL-CLOSED-ALLOWLIST`` in
+``tasks/archive/closed-20261231/R3_VAST_B_TASK.md``): every ``ssh`` argument vector is audited
+against an allowlist before it is launched, the tunnel forwards only ``127.0.0.1:<local>`` to
+``127.0.0.1:<remote proxy port>`` of a profile service, and a service is usable only after its
+identity matched the profile.
 """
 
 from __future__ import annotations

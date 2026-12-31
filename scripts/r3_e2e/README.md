@@ -172,7 +172,7 @@ are never usable references. Approved cache entries are verified on collector re
 stays immutable: new concept query hits go into the collection report with
 requires_concept_review=true and do not expand an earlier review's scope.
 
-Yield features (R-203, R-204, R-207, R-208, R-209; [task](../../tasks/R3_COLLECTOR_YIELD_TASK.md)):
+Yield features (R-203, R-204, R-207, R-208, R-209; [task](../../tasks/archive/closed-20261231/R3_COLLECTOR_YIELD_TASK.md)):
 
 - Renditions: an original longer than `collector.rendition_long_side` is fetched only as the
   source API thumbnail, bound by URL width, derived height and the
@@ -193,7 +193,7 @@ Yield features (R-203, R-204, R-207, R-208, R-209; [task](../../tasks/R3_COLLECT
 
 Review/promotion and generation commands are documented below. External API shapes
 remain unverified in this offline implementation; see the [research note](../../docs/note/r3-e2e-acquisition-and-generation.md)
-and [task audit/evidence](../../tasks/R3_E2E_COLLECTOR_TASK.md).
+and [task audit/evidence](../../tasks/archive/closed-20261231/R3_E2E_COLLECTOR_TASK.md).
 
 ### Review and manual inspection
 
@@ -670,7 +670,7 @@ CPU-only, offline, no provider call. It writes one static page into a run folder
 - **Profile** supplies the thresholds, minimum job count, gate hardware and latency limits (`r3-judging-report-profile-v1`, every key required). Use `l40s` for the single pre-registered Vast gate run under decisions 505 and 508. Pass the actual hardware key for each run. H200 and 8 GB are report-only in the supplied profile. Keep development cases separate from the gate's pre-registered case set.
 - Set `report_locale` to `vi` (the supplied selection) or `en`. When migrating, copy both `report_locale` and the complete `locale_labels` mapping from the example into your report profile. Every included locale must provide all 96 display strings with the specified placeholders, including inactive tables. Unknown selections, incomplete tables and invalid substitutions are refused. To compare languages use a different output name for each page. Original prompts, evidence, scores and verdict files keep their identities.
 - **Output:** create-only (`xb`), a name matching `[A-Za-z0-9._-]{1,128}\.html`; the last stdout line is one JSON object (`written` with the digest, or `refused` with a closed reason, exit 2). All text is escaped, the page has exactly two script elements (a JSON data block and one fixed script), no `on*` attributes and a CSP that denies network access. Images are linked by relative path (the page must stay inside the run folder), not embedded.
-- **Limits:** the page script is not executed by the CPU tests (no JavaScript runtime in the venv); the export round trip is tested through the Python export and the form state of the HTML. A separate [browser check](../../tasks/R3_LABELS_1008D.md) verified cross-language JSON import and export using synthetic cases. The driver does not yet write the canvas label into `terminal.json`; until it does, the label comes from the cases file.
+- **Limits:** the page script is not executed by the CPU tests (no JavaScript runtime in the venv); the export round trip is tested through the Python export and the form state of the HTML. A separate [browser check](../../tasks/archive/closed-20261231/R3_LABELS_1008D.md) verified cross-language JSON import and export using synthetic cases. The driver does not yet write the canvas label into `terminal.json`; until it does, the label comes from the cases file.
 
 ## Zero-reference job list (`list_zero_reference_jobs.py`)
 

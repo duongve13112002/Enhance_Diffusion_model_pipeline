@@ -1,6 +1,6 @@
 # R3 job-set proposals for the Vast / H200 round (unfrozen drafts)
 
-Written 2026-10-23 (Batch C of [R3_VAST_PREP_TASK](../../tasks/R3_VAST_PREP_TASK.md)). Requirements: R-258, R-261. Decisions: 340, 459, 460, 483. Nothing here was run, frozen, registered or approved by the user.
+Written 2026-10-23 (Batch C of [R3_VAST_PREP_TASK](../../tasks/archive/closed-20261231/R3_VAST_PREP_TASK.md)). Requirements: R-258, R-261. Decisions: 340, 459, 460, 483. Nothing here was run, frozen, registered or approved by the user.
 
 ## What was drafted
 

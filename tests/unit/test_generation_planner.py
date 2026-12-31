@@ -8,8 +8,9 @@ image the rendered prompt does not include, and the generation facade makes one 
 and returns a ledger bound to the exact original prompt.
 
 Pre-mortem attack to test map (``gen-w1-premortem-gemini-20261009.md``, GEN-PLANNER; the
-dispositions and the rejected items are in ``tasks/R3_GEN_PLANNER_TASK.md``). Every
-provider below is a labelled CPU double; none of these tests is live inference.
+dispositions and the rejected items are in
+``tasks/archive/closed-20261231/R3_GEN_PLANNER_TASK.md``). Every provider below is a labelled CPU
+double; none of these tests is live inference.
 
 - UNI-01: test_exact_slice_replies_complete_for_nfc_and_nfd
 - UNI-02: test_inexact_excerpts_never_become_trusted and the two excerpt properties

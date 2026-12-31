@@ -6,7 +6,7 @@
 
 The [laptop outcomes](#laptop-outcomes-at-ee10dc31-dec-20-2026) remain the last live measurement. G02, G03, X01 generation and X09 generation stopped before FLUX. The planner response failed schema validation. Its selected provider, model and response digest matched the historical evidence, but those records cannot retroactively issue the new call-specific proof. No extra successes are counted.
 
-R05 and R07 motivated separating preserved participants from absent objects. X02, X07 and X10 motivated separating the user's target text from the segmentation query. X04 demonstrated an actual transfer but also included a contradictory keep instruction for the requested change. CPU fixtures exercise new objects, two planner revisions, changed participants, contradictory proposals, a different valid box and swapped roles. [Evidence and limits](../../tasks/R3_DISPATCH_PLAN.md) cover only the tested paths. The effect on real segmentation, planner interpretation, image quality and latency is unknown. Requalify changed model-facing scopes before any separately authorized live evaluation.
+R05 and R07 motivated separating preserved participants from absent objects. X02, X07 and X10 motivated separating the user's target text from the segmentation query. X04 demonstrated an actual transfer but also included a contradictory keep instruction for the requested change. CPU fixtures exercise new objects, two planner revisions, changed participants, contradictory proposals, a different valid box and swapped roles. [Evidence and limits](../../tasks/archive/closed-20261231/R3_DISPATCH_PLAN.md) cover only the tested paths. The effect on real segmentation, planner interpretation, image quality and latency is unknown. Requalify changed model-facing scopes before any separately authorized live evaluation.
 
 ## Comparing edits across the same requests (1038)
 
@@ -14,7 +14,7 @@ The original laptop study at `a75d4cb6` produced 18 generation images with 18 ma
 
 [The new path](../generation-pipeline.md#editing-a-supplied-canvas-with-samples-1038) separates operation selection, reference visibility and edit authority. The 2×2 CPU control exercises independent input factors. Six paired synthetic requests in five languages change sample bytes while holding the prompt and source fixed. Separate controls change labels with fixed bytes, veto cloud comparison, corrupt evidence and simulate editor timeouts. These tests exercise real composition with provider doubles. They do not measure model quality.
 
-For the [approved repeat](../../tasks/R3_REFERENCE_ROOT_CAUSES_1037.md), the ordinary generation endpoint uses the registered generation verifier stage even on an input edit. Its planner receives edit intent. Merged planning is off and does not inherit edit authorization. The older 1035 window remains closed.
+For the [approved repeat](../../tasks/archive/closed-20261231/R3_REFERENCE_ROOT_CAUSES_1037.md), the ordinary generation endpoint uses the registered generation verifier stage even on an input edit. Its planner receives edit intent. Merged planning is off and does not inherit edit authorization. The older 1035 window remains closed.
 
 ### Laptop outcomes at ee10dc31 (Dec 20, 2026)
 

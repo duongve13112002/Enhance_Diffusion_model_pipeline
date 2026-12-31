@@ -1,6 +1,6 @@
 # R3 OCR readers: the `ocr-v1` service
 
-Purpose: one place for what the OCR service is, how to run it, what is verified. Batches O1-O5 of `tasks/R3_OCR_READERS_TASK.md` (decisions 363-366, 371; R-254, R-255). Verification: CPU unit tests verified; 8 GB GPU round (O4) verified live on Windows; Linux and H200 `not_run`.
+Purpose: one place for what the OCR service is, how to run it, what is verified. Batches O1-O5 of `tasks/archive/closed-20261231/R3_OCR_READERS_TASK.md` (decisions 363-366, 371; R-254, R-255). Verification: CPU unit tests verified; 8 GB GPU round (O4) verified live on Windows; Linux and H200 `not_run`.
 
 ## What it is
 
@@ -29,7 +29,7 @@ Purpose: one place for what the OCR service is, how to run it, what is verified.
 | Claim | Status |
 |---|---|
 | Wire, bounds, signals, admission, lifecycle, failure paths | verified, CPU tests with labelled doubles (`tests/unit/test_ocr_*.py`) |
-| Native thread count at profile load and worker init (681) | CPU tests cover invalid and missing values, exact endpoints and the per-worker override with a Torch double ([implementation evidence](../../tasks/R3_NEG_FOLD_OCR_TASK.md#configuration-audit)). O4 predates this change. |
+| Native thread count at profile load and worker init (681) | CPU tests cover invalid and missing values, exact endpoints and the per-worker override with a Torch double ([implementation evidence](../../tasks/archive/closed-20261231/R3_NEG_FOLD_OCR_TASK.md#configuration-audit)). O4 predates this change. |
 | Real listener keeps the signal routes JSON under idle connections and held requests | verified (`test_ocr_server.py`, real uvicorn on loopback) |
 | Hard-killed front leaves no busy worker | verified on Windows (Job object); Linux `prctl` logic unit-tested with a libc double, real call `not_run` |
 | Surya, PaddleOCR-VL and VLM accuracy and 8 GB latency, peak VRAM, release | verified live in O4 (task file, canonical `runs/r3-ocr-readers/`), before the O5 fixes |

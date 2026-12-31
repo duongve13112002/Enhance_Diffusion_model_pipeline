@@ -2,7 +2,7 @@
 
 ## Identification
 
-- ID N083 (number chosen in a worktree; the PM checks for a collision with R3-FIX-282-A). Task `tasks/R3_FIX282_GEN_TASK.md`, branch `r3-fix282-gen-20261012` from `88ce3fad`, 2026-10-12.
+- ID N083 (number chosen in a worktree; the PM checks for a collision with R3-FIX-282-A). Task `tasks/archive/closed-20261231/R3_FIX282_GEN_TASK.md`, branch `r3-fix282-gen-20261012` from `88ce3fad`, 2026-10-12.
 - Requirements R-221, R-216, R-219, R-225, R-226, R-239, R-050; decisions 278, 281a, 282a, 282g.
 - Evidence classes: `documented`, `code inspection`, `experiment` (tokenizer files only), `CPU test` (labelled doubles). Nothing ran on a GPU, a model or the network.
 

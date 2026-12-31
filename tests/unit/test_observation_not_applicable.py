@@ -291,7 +291,8 @@ def test_a5_real_rows_keep_their_answers_and_produce_the_one_edit() -> None:
 
 
 def test_a_replay_ledger_with_a_non_atomic_item_is_refused_by_the_observation_schema() -> None:
-    # R3_AUDIT_FIX_A2_TASK.md:163-167, decision 630: the model declares atomicity.
+    # tasks/archive/closed-20261231/R3_AUDIT_FIX_A2_TASK.md:165-169, decision 630: the model
+    # declares atomicity.
     job = _replays()["a5"]
     prompt = job["prompt"]
     refused = model_ledger(

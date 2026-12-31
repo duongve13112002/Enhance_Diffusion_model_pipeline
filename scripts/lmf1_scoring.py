@@ -6,7 +6,8 @@ recorded replies into the T1-T8 numbers. The structure checks are the production
 gold item is matched to the model's items by character overlap on the prompt, and the labels come
 from the frozen set (``tests/fixtures/lmf1``).
 
-Definitions (pre-registered in tasks/R3_LANG_MODEL_FIRST_TASK.md, "Experiment"):
+Definitions (pre-registered in tasks/archive/closed-20261231/R3_LANG_MODEL_FIRST_TASK.md,
+"Experiment"):
 
 * ``false_authority``: a gold negation (negated or removal item) sits in a segment whose checked
   shape is AFFIRMATIVE, i.e. the structure alone would let a non-removal edit pass (T1, T3).

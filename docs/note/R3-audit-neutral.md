@@ -1,6 +1,6 @@
 # Provider-neutral audit stage (decision 555)
 
-Task: [R3_AUDIT_NEUTRAL_TASK.md](../../tasks/R3_AUDIT_NEUTRAL_TASK.md); pre-mortem: [R3_AUDIT_NEUTRAL_PREMORTEM.md](../../tasks/R3_AUDIT_NEUTRAL_PREMORTEM.md). Requirements R-261, R-236, R-262; decisions 502, 537, 551, 555. Code: `audit_service.py` (`QwenAuditService`, the one service for every provider), `audit_provider_clients.py` (Claude and Gemini adapters), `audit_receipt.py` (the neutral receipt and its one verifier), `audit_reply_failure.py` (classifier and capture). Verification: CPU tests with labelled doubles; no live call, no key read, no GPU.
+Task: [R3_AUDIT_NEUTRAL_TASK.md](../../tasks/archive/closed-20261231/R3_AUDIT_NEUTRAL_TASK.md); pre-mortem: [R3_AUDIT_NEUTRAL_PREMORTEM.md](../../tasks/archive/closed-20261231/R3_AUDIT_NEUTRAL_PREMORTEM.md). Requirements R-261, R-236, R-262; decisions 502, 537, 551, 555. Code: `audit_service.py` (`QwenAuditService`, the one service for every provider), `audit_provider_clients.py` (Claude and Gemini adapters), `audit_receipt.py` (the neutral receipt and its one verifier), `audit_reply_failure.py` (classifier and capture). Verification: CPU tests with labelled doubles; no live call, no key read, no GPU.
 
 ## What changed
 

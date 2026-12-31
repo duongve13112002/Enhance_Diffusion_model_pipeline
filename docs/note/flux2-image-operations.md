@@ -1,6 +1,6 @@
 # FLUX.2 shared image operations
 
-Implementation candidate: [R3-FLUX2-GEN handoff](../../tasks/R3_FLUX2_GEN_TASK.md). Research: [N073](N073-flux2-generation-and-global-edit.md), [N074](N074-flux2-qwen21-capability-parity.md), [N072](N072-qwen21-images-generations.md). CPU contract evidence only; GPU qualification, quality and performance are `not_run`.
+Implementation candidate: [R3-FLUX2-GEN handoff](../../tasks/archive/closed-20261231/R3_FLUX2_GEN_TASK.md). Research: [N073](N073-flux2-generation-and-global-edit.md), [N074](N074-flux2-qwen21-capability-parity.md), [N072](N072-qwen21-images-generations.md). CPU contract evidence only; GPU qualification, quality and performance are `not_run`.
 
 ## Contract and use
 

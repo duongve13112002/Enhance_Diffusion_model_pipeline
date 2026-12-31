@@ -7,11 +7,12 @@ then capped ``cloud_references_forbidden``), the candidate identity matched the 
 generator and no cap is open. Every other path ends ``failed``, ``needs_review`` or a cap,
 never a fallback to a local generator.
 
-Test IDs name the Gemini pre-mortem rows (``tasks/R3_GEN_GEMINI_WIRING_PREMORTEM_GEMINI.md``).
-Labelled doubles only: ``FakeInteractions`` stands in for the Gemini transport (reused from
-``test_gemini_generator``), ``HybridStages`` runs the real ``ProductionGenerationStages`` for
-the generation-side stages over a scripted planner and acceptance, and the knowledge service
-is the JSON double of the GEN-RETRIEVAL tests. Nothing here is live inference; no key is read.
+Test IDs name the Gemini pre-mortem rows
+(``tasks/archive/closed-20261231/R3_GEN_GEMINI_WIRING_PREMORTEM_GEMINI.md``). Labelled doubles only:
+``FakeInteractions`` stands in for the Gemini transport (reused from ``test_gemini_generator``),
+``HybridStages`` runs the real ``ProductionGenerationStages`` for the generation-side stages over a
+scripted planner and acceptance, and the knowledge service is the JSON double of the GEN-RETRIEVAL
+tests. Nothing here is live inference; no key is read.
 """
 
 from __future__ import annotations

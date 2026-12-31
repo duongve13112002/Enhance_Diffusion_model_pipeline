@@ -1,6 +1,6 @@
 # Haiku 5.5 as the primary VLM of the merged step (decision 412)
 
-Task: [R3_HAIKU_ARM_TASK.md](../../tasks/R3_HAIKU_ARM_TASK.md); window widened by [R3_HAIKU_60_TASK.md](../../tasks/R3_HAIKU_60_TASK.md). Requirements R-258, R-261; decisions 236, 309, 315, 316, 321(2), 365, 382, 407, 412, 423.
+Task: [R3_HAIKU_ARM_TASK.md](../../tasks/archive/closed-20261231/R3_HAIKU_ARM_TASK.md); window widened by [R3_HAIKU_60_TASK.md](../../tasks/archive/closed-20261231/R3_HAIKU_60_TASK.md). Requirements R-258, R-261; decisions 236, 309, 315, 316, 321(2), 365, 382, 407, 412, 423.
 
 ## What it is
 

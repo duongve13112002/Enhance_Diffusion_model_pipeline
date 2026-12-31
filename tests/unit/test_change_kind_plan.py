@@ -205,7 +205,8 @@ def test_an_excerpt_in_another_unicode_form_binds_the_same_span() -> None:
 
 @pytest.mark.parametrize("spelling", ["ĐỔI NỀN", "đổi  nền", "doi nen"])
 def test_an_excerpt_that_is_not_the_same_nfc_text_binds_no_tag(spelling: str) -> None:
-    # R3_AUDIT_FIX_A2_TASK.md:165, decision 631: check the exact NFC quote before atomicity.
+    # tasks/archive/closed-20261231/R3_AUDIT_FIX_A2_TASK.md:167, decision 631: check the exact NFC
+    # quote before atomicity.
     raw = "đổi nền"
     wire = model_payload(
         raw, [model_item(raw, raw, "global", atomic=True, change_kind="background")]

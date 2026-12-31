@@ -1,5 +1,5 @@
 {
- "description": "Application and operator-script AST tables, including single characters, small collections, nested scopes and inline maketrans. Every row is classified; no linguistic residual is admitted.",
+ "description": "Application and operator-script AST tables, including single characters, small collections, nested scopes and inline maketrans. Every row is classified; no linguistic residual is admitted. A record named in a reason (R3_T93_RATCHET_EVIDENCE_*.md and others) is in tasks/archive/closed-20261231/, and its cited line does not count the two banner lines at the top of the file.",
  "tables": [
   {"file": "src/image_correction/generation_prompt_composition.py", "name": "_PART_KEYS", "class": "protocol-bound", "entries": 1, "reason": "wire-vocabulary"},
   {"file": "src/image_correction/image_vector_cache.py", "name": "ImageVectorSettings.model_config", "class": "protocol-bound", "entries": 1, "reason": "Pydantic schema controls define object parsing and serialization behavior."},

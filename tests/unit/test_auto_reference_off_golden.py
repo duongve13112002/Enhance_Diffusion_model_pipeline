@@ -7,54 +7,54 @@ recorded runs are rewritten. The three gate-fixture digests retain their origina
 
 GEN-QI21 explicitly adds disabled generation client/listener policies.
 Parent exports, frozen candidate identity and field attribution are recorded
-in tasks/R3_INTEGRATION_TASK.md, Merge round 2. All profile pins bind both
+in tasks/archive/closed-20261231/R3_INTEGRATION_TASK.md, Merge round 2. All profile pins bind both
 accepted changes; gate fixture pins remain at their original baseline.
 SQLite-P2 adds explicit selected-driver policies. All nine combined pins are
 computed and attributed against both archived parents in the same task section.
 Semantic-default and integration pins are recomputed from the merged settings;
-field-level attribution and unchanged gate BASE values: tasks/R3_STAGE_MERGE.md.
-R3-AUTO-MODE sets correction.review.mode: automatic (with the two explicit
-automatic_* keys) in five profiles; their pins change and the other four are
-unchanged (attribution: tasks/R3_AUTO_MODE_TASK.md). Attempt 2 (decision 215, R-192)
-changes the declared protected-evidence value in the same five profiles, so those five
+field-level attribution and unchanged gate BASE values:
+tasks/archive/closed-20261231/R3_STAGE_MERGE.md. R3-AUTO-MODE sets correction.review.mode: automatic
+(with the two explicit automatic_* keys) in five profiles; their pins change and the other four are
+unchanged (attribution: tasks/archive/closed-20261231/R3_AUTO_MODE_TASK.md). Attempt 2 (decision
+215, R-192) changes the declared protected-evidence value in the same five profiles, so those five
 pins change again; the attribution is in the same task file.
 R3-VLM-SELECT a2 recomputes all nine pins with this test's own procedure after
 the role-based VLM selection keys (vlm.providers/roles/connections/enhancement,
 canonical model id qwen35-2b) and the removal of vlm.roles.verifier; attribution
-is in tasks/R3_VLM_SELECT_TASK.md (a2). Gate fixture pins are unchanged.
+is in tasks/archive/closed-20261231/R3_VLM_SELECT_TASK.md (a2). Gate fixture pins are unchanged.
 The merge of R3-AUTO-MODE into the integration branch recomputes the five automatic
 profile pins from both changes with this test's own procedure (attribution:
-tasks/R3_AUTO_MODE_TASK.md, integration merge).
+tasks/archive/closed-20261231/R3_AUTO_MODE_TASK.md, integration merge).
 The merge of R3-NATIVE-ONLY (R1 FLUX routes outside_support_mode: report) into the
 integration branch recomputes all nine pins from the merged settings with this procedure
-(attribution: tasks/R3_NATIVE_ONLY_TASK.md, integration merge).
+(attribution: tasks/archive/closed-20261231/R3_NATIVE_ONLY_TASK.md, integration merge).
 R3-PLANNER-CONTRACT (ledger contract version 3 and claude.roles.planner_primary.repair_attempts)
 changes the dev and h200 profile pins and the edit-bundle, edit-outcome and no-op-outcome
 gate pins, which embed the ledger contract version; the other seven profile pins are
-unchanged (attribution: tasks/R3_PLANNER_CONTRACT_TASK.md). Recomputed with this test's own
-procedure; no recorded run or qualification report is rewritten.
+unchanged (attribution: tasks/archive/closed-20261231/R3_PLANNER_CONTRACT_TASK.md). Recomputed with
+this test's own procedure; no recorded run or qualification report is rewritten.
 R3-GEN-WIRE (decision 227c) adds a disabled ``reference_generation`` listener block to every
 FLUX/Qwen managed listener and a disabled client block to the profiles that carry a managed
 or external ``generation`` client; only dev, linux-h200, r1-c06 and r1-private carry them, so
-only those four pins change (attribution: tasks/R3_GEN_WIRE_TASK.md).
+only those four pins change (attribution: tasks/archive/closed-20261231/R3_GEN_WIRE_TASK.md).
 GEN-WIRE a2 (decision 229) adds the required ``max_total_pixels`` key to those same blocks;
-the four pins change again and nothing else does (attribution: tasks/R3_GEN_WIRE_TASK.md, a2).
-R3-KNOWLEDGE-EMBED-TEXT adds the required ``knowledge.index.text_projection`` key
-(value ``canonical_json_v1``) to the 16 profiles with a knowledge index; the eight pinned
-profiles that carry a knowledge block change their pins, recomputed with this test's own
-procedure (attribution: tasks/R3_KNOWLEDGE_EMBED_TEXT_TASK.md); correction.example is unchanged.
-R3-GEN-RETRIEVAL (merged after GEN-WIRE) replaces knowledge.auto_bundle.service_principal
-with the explicit principals map in the eight pinned profiles that carry a knowledge block
-(every one declares correction_retrieval; only dev.yaml and linux-h200.yaml also add a disabled
-generation_retrieval entry); those eight pins change and
-configs/services/correction.example.yaml is unchanged (attribution:
-tasks/R3_GEN_RETRIEVAL_TASK.md).
+the four pins change again and nothing else does (attribution:
+tasks/archive/closed-20261231/R3_GEN_WIRE_TASK.md, a2). R3-KNOWLEDGE-EMBED-TEXT adds the required
+``knowledge.index.text_projection`` key (value ``canonical_json_v1``) to the 16 profiles with a
+knowledge index; the eight pinned profiles that carry a knowledge block change their pins,
+recomputed with this test's own procedure (attribution:
+tasks/archive/closed-20261231/R3_KNOWLEDGE_EMBED_TEXT_TASK.md); correction.example is unchanged.
+R3-GEN-RETRIEVAL (merged after GEN-WIRE) replaces knowledge.auto_bundle.service_principal with the
+explicit principals map in the eight pinned profiles that carry a knowledge block (every one
+declares correction_retrieval; only dev.yaml and linux-h200.yaml also add a disabled
+generation_retrieval entry); those eight pins change and configs/services/correction.example.yaml is
+unchanged (attribution: tasks/archive/closed-20261231/R3_GEN_RETRIEVAL_TASK.md).
 The integration merge of GEN-RETRIEVAL after GEN-WIRE recomputes the four pins both changed
 (dev, linux-h200, r1-c06, r1-private) from the merged settings (attribution: integration merge).
 R3-GEN-CONFIG replaces the root ``generation`` block with ``generation_pipeline`` (generator
 registry, default generator, product ``n``) in dev and linux-h200 only: those two pins change
 and the other seven are unchanged because the field is omitted from dumps while absent
-(attribution: tasks/R3_GEN_CONFIG_TASK.md).
+(attribution: tasks/archive/closed-20261231/R3_GEN_CONFIG_TASK.md).
 The integration merge of GEN-CONFIG after GEN-RETRIEVAL and ENHANCE-WIRING unifies the
 ``generation_pipeline`` block (registry plus retrieval and enhancement sections); the block
 is in the digest whenever declared, so dev and linux-h200 are recomputed from the merged
@@ -62,47 +62,47 @@ settings (attribution: integration merge).
 R3-GEN-SELECT-ACCEPT adds the explicit ``generation_pipeline.acceptance`` section (identity
 metric report, automatic selection, 3600 s manual wait, no DINO client); the block is always
 in the digest, so only the two profiles that declare it, dev and linux-h200, change and the
-other seven are unchanged (attribution: tasks/R3_GEN_SELECT_ACCEPT_TASK.md, merge).
-R3-GEN-PIPELINE adds the explicit ``generation_pipeline.admission.max_concurrent_heavy_stages``
-and ``acceptance.max_identity_references_per_call`` / ``max_identity_extra_calls`` keys, and PM-1
-adds the licence and attribution duty fields to the frozen reference bundle records (hash scope
-of the generation bundle, not of any profile); only dev and linux-h200 declare the block, so only
-those two pins change (attribution: tasks/R3_GEN_PIPELINE_TASK.md).
-R3-GEN-PIPELINE attempt 2 adds ``generation_pipeline.store.interruption_policy`` (decision
-245) and ``admission.max_prompt_characters`` (F2); only dev and linux-h200 declare the block, so
-only those two pins change again (old/new: tasks/R3_GEN_PIPELINE_TASK.md, attempt 2).
-The integration merge of KNOWLEDGE-EMBED-TEXT after SELECT-ACCEPT recomputes dev and
-linux-h200 from the merged settings: both carry the INT keys and the new
-``knowledge.index.text_projection`` block, which is in the digest; the other seven pins are
-unchanged (attribution: integration merge).
+other seven are unchanged (attribution: tasks/archive/closed-20261231/R3_GEN_SELECT_ACCEPT_TASK.md,
+merge). R3-GEN-PIPELINE adds the explicit
+``generation_pipeline.admission.max_concurrent_heavy_stages`` and
+``acceptance.max_identity_references_per_call`` / ``max_identity_extra_calls`` keys, and PM-1 adds
+the licence and attribution duty fields to the frozen reference bundle records (hash scope of the
+generation bundle, not of any profile); only dev and linux-h200 declare the block, so only those two
+pins change (attribution: tasks/archive/closed-20261231/R3_GEN_PIPELINE_TASK.md). R3-GEN-PIPELINE
+attempt 2 adds ``generation_pipeline.store.interruption_policy`` (decision 245) and
+``admission.max_prompt_characters`` (F2); only dev and linux-h200 declare the block, so only those
+two pins change again (old/new: tasks/archive/closed-20261231/R3_GEN_PIPELINE_TASK.md, attempt 2).
+The integration merge of KNOWLEDGE-EMBED-TEXT after SELECT-ACCEPT recomputes dev and linux-h200 from
+the merged settings: both carry the INT keys and the new ``knowledge.index.text_projection`` block,
+which is in the digest; the other seven pins are unchanged (attribution: integration merge).
 R3-GEN-CORRECT adds the explicit ``generation_pipeline.correction`` block (mode off) to the dev
 profile only; the field is omitted from dumps while absent, so linux-h200 and the other seven pins
-are unchanged (old 421dfb64..., new 885595b8...: tasks/R3_GEN_CORRECT_TASK.md).
-R3-CLAUDE-ESCALATION (decision 236) adds the required, disabled ``claude.escalation`` block;
-only dev and linux-h200 carry a ``claude`` block, so only those two pins change (old/new:
-tasks/R3_CLAUDE_ESCALATION_TASK.md). Its attempt 2 (decisions 241, 242) sets the daily share
-to 10 and adds ``claude.escalation.disagreement_directory`` in the same two profiles; those
-two pins change again (old/new: the same task file, a2).
-The integration merge of CLAUDE-ESCALATION into INT recomputes dev and linux-h200 from the
-merged settings (both sides' keys); the other seven pins are unchanged (attribution:
-integration merge).
+are unchanged (old 421dfb64..., new 885595b8...:
+tasks/archive/closed-20261231/R3_GEN_CORRECT_TASK.md). R3-CLAUDE-ESCALATION (decision 236) adds the
+required, disabled ``claude.escalation`` block; only dev and linux-h200 carry a ``claude`` block, so
+only those two pins change (old/new: tasks/archive/closed-20261231/R3_CLAUDE_ESCALATION_TASK.md).
+Its attempt 2 (decisions 241, 242) sets the daily share to 10 and adds
+``claude.escalation.disagreement_directory`` in the same two profiles; those two pins change again
+(old/new: the same task file, a2). The integration merge of CLAUDE-ESCALATION into INT recomputes
+dev and linux-h200 from the merged settings (both sides' keys); the other seven pins are unchanged
+(attribution: integration merge).
 R3-GEN-ENHANCE-DEADLINE (decision 250b) replaces vlm.enhancement.timeout_seconds 60 with the
 static budget 300, declares vlm.enhancement.deadline_margin_seconds 30 and raises the
 linux-h200 generation enhancement stage deadline to 360; only dev and linux-h200 are pinned
 and carry these keys, so only those two pins change (old/new:
-tasks/R3_GEN_ENHANCE_DEADLINE_TASK.md).
+tasks/archive/closed-20261231/R3_GEN_ENHANCE_DEADLINE_TASK.md).
 R3-GEN-RESUME (decision 246) adds the explicit ``generation_pipeline.store.max_resumes_per_job``
 key (2); only dev and linux-h200 declare the generation block, so only those two pins change
-(old/new: tasks/R3_GEN_RESUME_TASK.md).
+(old/new: tasks/archive/closed-20261231/R3_GEN_RESUME_TASK.md).
 R3-FIX-282-A re-pins all nine profiles and the edit-bundle and edit-outcome gate pins; the
-one-line reason of each is beside its pin (old/new: tasks/R3_FIX282_EDIT_TASK.md, attempt 2).
-R3-COUNT-SAME-TARGET adds the required ``correction.support_preview.same_instance_min_overlap``
-(0.5) to every correction profile, so the nine pins are recomputed with this test's own
-function (tasks/R3_COUNT_SAME_TARGET_TASK.md).
-R3-KB-IMPORT adds the required ``knowledge.index.lexical_form`` (``unicode61_v1``),
-``lexical_column_weights`` ({exact: 1.0}) and ``rights_class_uses`` ({}) keys; the eight pinned
-profiles with a knowledge block change and correction.example is unchanged (old/new:
-tasks/R3_KB_IMPORT_TASK.md).
+one-line reason of each is beside its pin (old/new:
+tasks/archive/closed-20261231/R3_FIX282_EDIT_TASK.md, attempt 2). R3-COUNT-SAME-TARGET adds the
+required ``correction.support_preview.same_instance_min_overlap`` (0.5) to every correction profile,
+so the nine pins are recomputed with this test's own function
+(tasks/archive/closed-20261231/R3_COUNT_SAME_TARGET_TASK.md). R3-KB-IMPORT adds the required
+``knowledge.index.lexical_form`` (``unicode61_v1``), ``lexical_column_weights`` ({exact: 1.0}) and
+``rights_class_uses`` ({}) keys; the eight pinned profiles with a knowledge block change and
+correction.example is unchanged (old/new: tasks/archive/closed-20261231/R3_KB_IMPORT_TASK.md).
 """
 
 from __future__ import annotations
@@ -211,8 +211,9 @@ ROOT = Path(__file__).resolve().parents[2]
 # (D1+D2) and ``correction.global_structure`` (B1). Deleting both reproduces the common-base pin
 # (the previous digests named in these comments), deleting only ``global_structure`` the D1+D2
 # pin and deleting only ``clarification`` the B1 pin; checked for all 24 pinned keys of this suite,
-# test_call_limit_null and test_vlm_provider_neutral (tasks/R3_AUTO_GAPS_TASK.md).
-# T-LMF-QUEUE: fixture-plan-only delta proved by test_qualification_profile_migration.
+# test_call_limit_null and test_vlm_provider_neutral
+# (tasks/archive/closed-20261231/R3_AUTO_GAPS_TASK.md). T-LMF-QUEUE: fixture-plan-only delta proved
+# by test_qualification_profile_migration.
 _PRE_TRANSFER_PROFILE_DIGESTS = {
     # Decision 566 (T-VL-EMBED): the user's dense gate ``knowledge.auto_bundle.min_dense_cosine``
     # 0.75 -> 0.42 moved the eight profiles with the VL-2B knowledge engine alone (dev was
@@ -348,7 +349,7 @@ _PRE_TRANSFER_PROFILE_DIGESTS = {
     # the VLM-NEUTRAL pin (5f6568c4... dev, 5edea809... linux-h200). Reverse check: restoring
     # verification.provider_id "qwen" and dropping attesting_providers gives the A1 pin
     # (cfd6097c... dev, 3cd558d2... linux-h200). Both checked with this test's procedure
-    # (MERGE-VLMN, tasks/R3_CONFIG_CLEANUP_TASK.md).
+    # (MERGE-VLMN, tasks/archive/closed-20261231/R3_CONFIG_CLEANUP_TASK.md).
     # R3-VLM-IMAGE-TRANSFER (run 439): the required vision.image_transfer block in all nine
     # profiles and claude.image_transfer in dev and linux-h200; every pin changed by these keys
     # alone (pre-change dev 2db55301..., linux-h200 8cd87711..., klein-9b f0fc37bf..., klein
@@ -410,7 +411,7 @@ _PRE_TRANSFER_PROFILE_DIGESTS = {
     # MERGE-E1-SYNC: the pin carries the E2f block and all root blocks (change-kind ceilings,
     # ``clarification``, ``global_structure``). Deleting all of them reproduces 023de00a...; only
     # the root blocks, the E2f pin 7d16c9cc...; only ``model_memory_pass``, the root pin
-    # b694449e... (tasks/R3_FEATURES_E_TASK.md, Integration merge E1-SYNC).
+    # b694449e... (tasks/archive/closed-20261231/R3_FEATURES_E_TASK.md, Integration merge E1-SYNC).
     # T-RETRIEVAL-UNTRUSTED (decisions 531, 532): the required ``generation_pipeline.retrieval.
     # untrusted_ledger`` block (mode on) is a change of its own; 10eed5ea... is the previous
     # digest (UNTRUSTED_BLOCK_PREVIOUS below; deleting the key reproduces it, checked).
@@ -438,7 +439,7 @@ _PRE_TRANSFER_PROFILE_DIGESTS = {
     # example has no engine and keeps its pin). Dropping ``image_channel``, the engine binding and
     # the 0.42 gate reproduces the batch pin (dev ea5c6f3e...); dropping the 1A and 1B leaves
     # reproduces the vl-embed pin (dev 99728286...); the older tables below drop both groups
-    # (proof: tasks/R3_VL_EMBED_TASK.md, "Integration into the batch").
+    # (proof: tasks/archive/closed-20261231/R3_VL_EMBED_TASK.md, "Integration into the batch").
     # Decision 567 (R-267): the three required ``generation_pipeline.admission.prompt_text_hold_*``
     # keys moved the two profiles with a generation pipeline alone (dev was c6a8cefd..., linux-
     # h200 117d33e4...; PROMPT_TEXT_HOLD_PREVIOUS below, proved by deleting the three keys).
@@ -447,7 +448,7 @@ _PRE_TRANSFER_PROFILE_DIGESTS = {
     # it. Integration T-INTEG-1106: fold-risks and test-ui each pinned their own tree, so the
     # combined values are recomputed with this test's own procedure (0051bbf9... dev is the
     # pre-fold combined pin, f307d16f... the fold-risks-only pin; digest table in
-    # tasks/R3_INTEG_1106_TASK.md).
+    # tasks/archive/closed-20261231/R3_INTEG_1106_TASK.md).
     "configs/dev.yaml": "1b4b0dcd490bfaed4e3ad8b39d56f66971de9d60fe44ddaeed42975c1de15173",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2

@@ -2,7 +2,7 @@
 
 Date: 2026-10-09. Source-only/Windows CPU contracts; pending independent review.
 Decisions 187, 195, 196, 198b; spec PM corrections and PM scope answer apply.
-Evidence and commands: [task](../../tasks/R3_SEMANTIC_DEFAULT_TASK.md).
+Evidence and commands: [task](../../tasks/archive/closed-20261231/R3_SEMANTIC_DEFAULT_TASK.md).
 
 ## Configuration and behavior
 - Every runtime correction policy explicitly declares preservation_mode and allow_global_edit; omission refuses at YAML load and PolicySettings validation. Semantic is the request/source default. Dev/H200 enable global permission; other examples retain explicit false.

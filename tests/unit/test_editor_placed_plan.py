@@ -1,8 +1,8 @@
 """R3-ADD-EDITOR-PLACED (decisions 289a, 291a): configuration, schema 0.6 plan and I1 authority.
 
 Requirements: R-193..R-195 (automatic ADD), R-235, R-050 (no false pass), R-218 (route-bound
-evidence). Pre-mortem rows (tasks/R3_ADD_EDITOR_PLACED_PREMORTEM_GEMINI.md) are named per
-test. Every model reply here is a labelled CPU fixture; no provider is called.
+evidence). Pre-mortem rows (tasks/archive/closed-20261231/R3_ADD_EDITOR_PLACED_PREMORTEM_GEMINI.md)
+are named per test. Every model reply here is a labelled CPU fixture; no provider is called.
 """
 
 from __future__ import annotations

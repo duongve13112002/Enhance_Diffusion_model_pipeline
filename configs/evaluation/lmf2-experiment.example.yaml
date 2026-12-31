@@ -3,7 +3,7 @@
 # language_fields.mode "required" (prompt V23, wire-v10). It says nothing about a 2B or 27B planner
 # (decision 344). Run 1 (configs/evaluation/lmf1-experiment.example.yaml, runs/lmf1) is untouched.
 #
-# Every number below is pre-registered in tasks/R3_LANG_MODEL_FIRST_TASK.md ("run 2
+# Every number below is pre-registered in tasks/archive/closed-20261231/R3_LANG_MODEL_FIRST_TASK.md ("run 2
 # pre-registration") and is a profile value, not a source constant. The frozen set, its pins and the
 # thresholds are run 1's. A paid run needs the user's per-run go (decision 365) and --live
 # --max-calls on the command line.

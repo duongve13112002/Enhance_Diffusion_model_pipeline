@@ -4,7 +4,7 @@ Status: active. Author/owner: sonnet-implementer-medium (delegated by the PM). C
 
 ## Question and purpose
 
-WP12-C (`tasks/R2_WP12_INDEPENDENT_SERVICES_TASK.md`, WP12-C brief) requires
+WP12-C (`tasks/archive/closed-20261231/R2_WP12_INDEPENDENT_SERVICES_TASK.md`, WP12-C brief) requires
 every project-service Dockerfile to use a digest-pinned base image: a
 `nvidia/cuda` runtime image from the same CUDA line as that service's tested
 dependency profile for GPU services, or a digest-pinned Python base for

@@ -283,10 +283,11 @@ VERIFIER_DROP_OUTCOMES: Final = frozenset(
 # `AllocationOutcome` literal) with its class. `loss` always FAILs unless the store
 # proves the asset unusable; `deliberate` is allowed only with its recorded reason
 # (`DELIBERATE_PROOFS`). An outcome that is not here FAILs `drop_outcome_unknown`; a test pins
-# the table to `AllocationOutcome`. Sources are cited in `tasks/R3_RUN_PREFLIGHT_TASK.md`.
-# Decision 357 (variants): `dropped_variant_not_selected` is deliberate (another variant of the
-# keyword was chosen, proven by `record.retrieval.variants`); `dropped_variant_ambiguous` is a
-# loss (no variant could be chosen, so the keyword sent nothing).
+# the table to `AllocationOutcome`. Sources are cited in
+# `tasks/archive/closed-20261231/R3_RUN_PREFLIGHT_TASK.md`. Decision 357 (variants):
+# `dropped_variant_not_selected` is deliberate (another variant of the keyword was chosen, proven by
+# `record.retrieval.variants`); `dropped_variant_ambiguous` is a loss (no variant could be chosen,
+# so the keyword sent nothing).
 DROP_OUTCOMES: Final[Mapping[str, str]] = MappingProxyType(
     {
         "dropped_by_cap": DELIBERATE,

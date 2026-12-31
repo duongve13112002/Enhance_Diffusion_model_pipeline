@@ -45,7 +45,7 @@ The first Sprint 6 Actions run `35456012659` is not accepted as the final gate d
 
 ## Configuration audit
 
-The row-by-row operational-value audit is [Sprint 6 Configuration Audit](../tasks/SPRINT6_CONFIGURATION_AUDIT.md). It covers paths, import/store limits, provider and model identity, topology, RAM/VRAM, batching/concurrency, timeouts/lifecycle, retrieval fusion and budgets, bundle limits, API/gateway policy, public SPA projection and retained-literal classification. Non-default propagation or failure evidence exists for every implemented operational value.
+The row-by-row operational-value audit is [Sprint 6 Configuration Audit](../tasks/archive/closed-20261231/SPRINT6_CONFIGURATION_AUDIT.md). It covers paths, import/store limits, provider and model identity, topology, RAM/VRAM, batching/concurrency, timeouts/lifecycle, retrieval fusion and budgets, bundle limits, API/gateway policy, public SPA projection and retained-literal classification. Non-default propagation or failure evidence exists for every implemented operational value.
 
 ## Sprint 5 closure carried into this report
 

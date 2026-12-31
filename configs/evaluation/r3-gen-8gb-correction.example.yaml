@@ -11,7 +11,7 @@
 # The ignored local copy flips exactly what r3-gen-8gb flips (flux2-klein images_generations.mode,
 # generation_pipeline.enabled, the flux2-klein client request.mode) and nothing else.
 # Residency on 8 GB (unverified assumptions, never run end to end; see
-# tasks/R3_CORRECT_HTTP_TASK.md): one heavy model at a time, every GPU user takes the host lease
+# tasks/archive/closed-20261231/R3_CORRECT_HTTP_TASK.md): one heavy model at a time, every GPU user takes the host lease
 # (./.tmp/gpu-leases) and unloads when idle (resource_residency unload_when_idle, no warm
 # pool, max_concurrent_heavy_stages 1): enhancement VLM -> unload -> FLUX.2 generation -> unload ->
 # SAM 3 + VLM (correction planning and support) -> unload -> FLUX.2 images-edit -> unload ->
@@ -1034,7 +1034,7 @@ editor:
           trusted_proxy_addresses: []
         server_header_enabled: false
         capability_evidence_path: ./runs/r3-ready-8gb/flux-base/flux2-qualification.json
-        capability_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'  # Set after flux2-live-qualification (R3_READY_8GB_TASK.md).
+        capability_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'  # Set after flux2-live-qualification (tasks/archive/closed-20261231/R3_READY_8GB_TASK.md).
         concurrency_evidence_path: ./runs/r3-ready-8gb/flux-service/flux2-service-concurrency.json
         concurrency_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'  # Set after flux2-service-qualification.
     qwen-image:

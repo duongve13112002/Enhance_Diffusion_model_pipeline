@@ -1,8 +1,8 @@
 """R3 GEN-WIRE: reference-conditioned generation on the Images Edit wire (``canvas=none``).
 
-Tracked pre-mortem table: ``tasks/R3_GEN_WIRE_TASK.md`` maps every attack of the Gemini
-catalogue (``.tmp/pm-state/gen-w1-premortem-gemini-20261009.md``, GEN-WIRE part) to a test
-below. Fail-closed invariant under test (allowlist): a request is reference generation if
+Tracked pre-mortem table: ``tasks/archive/closed-20261231/R3_GEN_WIRE_TASK.md`` maps every attack of
+the Gemini catalogue (``.tmp/pm-state/gen-w1-premortem-gemini-20261009.md``, GEN-WIRE part) to a
+test below. Fail-closed invariant under test (allowlist): a request is reference generation if
 and only if the form declares exactly ``canvas=none``, carries no mask or ``strength``,
 names ``size`` explicitly and holds 1..limit images under one field name; the images reach
 the pipeline ``image=`` list index for index with no SOURCE role; one request never shares

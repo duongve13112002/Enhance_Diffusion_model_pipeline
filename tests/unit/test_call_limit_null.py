@@ -1648,7 +1648,7 @@ def restore_pinned_stack_payload(
 # Integration merge 2026-10-23 (decision 488): the merged tree carries the refverify leaves, the
 # two cap keys and R3-OBJECT-FIT's ``correction.object_fit`` block (this dump, unlike the
 # identity payload, keeps the disabled block); the pins are recomputed with this test's own
-# procedure and the key-level proof is in tasks/R3_CONFIG_CLEANUP_TASK.md.
+# procedure and the key-level proof is in tasks/archive/closed-20261231/R3_CONFIG_CLEANUP_TASK.md.
 # R3-VLMN-R3 A4 (decision 479): every stack moved by exactly the required ``trust_env: false`` key
 # of the editor.gemini, requirement_planner.gemini_fallback and (dev-based stacks)
 # vlm_diagnostic blocks, and the dev-based stacks also by vlm_diagnostic.max_total_image_bytes
@@ -1713,25 +1713,25 @@ def restore_pinned_stack_payload(
 # (D1+D2) and ``correction.global_structure`` (B1). Deleting both reproduces the common-base pin
 # (the previous digests named in these comments), deleting only ``global_structure`` the D1+D2
 # pin and deleting only ``clarification`` the B1 pin; checked for all 24 pinned keys of this suite,
-# test_call_limit_null and test_vlm_provider_neutral (tasks/R3_AUTO_GAPS_TASK.md).
-# MERGE-E1-SYNC: every merged pin carries the E2f ``generation_pipeline.model_memory_pass`` block
-# and all root blocks (``policy.change_kind_ceiling``, the dev and linux-h200 handoff
+# test_call_limit_null and test_vlm_provider_neutral
+# (tasks/archive/closed-20261231/R3_AUTO_GAPS_TASK.md). MERGE-E1-SYNC: every merged pin carries the
+# E2f ``generation_pipeline.model_memory_pass`` block and all root blocks
+# (``policy.change_kind_ceiling``, the dev and linux-h200 handoff
 # ``permissions.change_kind_ceiling``, ``correction.clarification``, ``correction.
-# global_structure``). Excluding all of them reproduces the common-base pins (the previous
-# digests named above), excluding only the root blocks the E2f pins and excluding only
-# ``model_memory_pass`` the root pins (tasks/R3_FEATURES_E_TASK.md, Integration merge E1-SYNC).
+# global_structure``). Excluding all of them reproduces the common-base pins (the previous digests
+# named above), excluding only the root blocks the E2f pins and excluding only ``model_memory_pass``
+# the root pins (tasks/archive/closed-20261231/R3_FEATURES_E_TASK.md, Integration merge E1-SYNC).
 # T-RETRIEVAL-UNTRUSTED (decisions 531, 532): every stack moved by exactly the required
 # ``generation_pipeline.retrieval.untrusted_ledger`` block. Proof: excluding that path reproduces
-# the previous pins for all seven stacks (PRE_UNTRUSTED_STACK_SHA256 below; checked).
-# Merge of T-GEMINI-EDIT (decision 537) on top: the claude-escalation, 439-attest and 451-attest
-# pins carry both the untrusted ledger and the attest leaf; excluding the ledger reproduces the
-# T-GEMINI-EDIT branch pins (6dacb044, 4c6d1795, 59d7562b), which the test below checks.
-# Decision 540 (T-PLANNER-EFFORT) moved EVERY pin below, and the PRE_UNTRUSTED pins after them,
-# by the same three changes and nothing else: ``claude.max_output_tokens`` 8192 -> 16384 (not in the
-# four arm stacks 412/429/439/451, whose byte-pinned overlay kept 8192 until decision 543), the
-# four global ``claude.thinking_mode/thinking_budget_tokens/thinking_display/effort`` keys
-# replaced by ``claude.role_inference`` (12 rows, today's values) and the new
-# ``claude.thinking_evidence``.
+# the previous pins for all seven stacks (PRE_UNTRUSTED_STACK_SHA256 below; checked). Merge of
+# T-GEMINI-EDIT (decision 537) on top: the claude-escalation, 439-attest and 451-attest pins carry
+# both the untrusted ledger and the attest leaf; excluding the ledger reproduces the T-GEMINI-EDIT
+# branch pins (6dacb044, 4c6d1795, 59d7562b), which the test below checks. Decision 540
+# (T-PLANNER-EFFORT) moved EVERY pin below, and the PRE_UNTRUSTED pins after them, by the same three
+# changes and nothing else: ``claude.max_output_tokens`` 8192 -> 16384 (not in the four arm stacks
+# 412/429/439/451, whose byte-pinned overlay kept 8192 until decision 543), the four global
+# ``claude.thinking_mode/thinking_budget_tokens/thinking_display/effort`` keys replaced by
+# ``claude.role_inference`` (12 rows, today's values) and the new ``claude.thinking_evidence``.
 # Proof: in each new dump, replacing ``role_inference`` by the four old keys
 # (adaptive/null/omitted/null) at the same position, deleting ``thinking_evidence`` and setting
 # ``max_output_tokens`` back to 8192 reproduces the previous pin of all nine stacks and of the

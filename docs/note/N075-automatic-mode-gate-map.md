@@ -4,7 +4,7 @@
 
 - Owner: R3-AUTO-MODE
 - Created: 2026-10-09; corrected 2026-10-09 (R3-AUTO-MODE a1: citations re-verified, omitted gates added, open questions closed)
-- Status: source inspection (pre-change line numbers, worktree at R3-AUTO-MODE start) plus the disposition implemented in `src/image_correction/automatic_review.py`. Verification status of the implementation: see [tasks/R3_AUTO_MODE_TASK.md](../../tasks/R3_AUTO_MODE_TASK.md).
+- Status: source inspection (pre-change line numbers, worktree at R3-AUTO-MODE start) plus the disposition implemented in `src/image_correction/automatic_review.py`. Verification status of the implementation: see [tasks/archive/closed-20261231/R3_AUTO_MODE_TASK.md](../../tasks/archive/closed-20261231/R3_AUTO_MODE_TASK.md).
 - Question: which production correction-job gates wait for a human or settle as review, and what automatic disposition applies?
 
 ## Purpose and sources

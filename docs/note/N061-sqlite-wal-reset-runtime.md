@@ -4,7 +4,7 @@ Status: research complete; runtime and cross-platform qualification pending. Cre
 
 ## Question and purpose
 
-Determine whether SQLite's WAL-reset corruption bug applies to the SQLite authority-arbitration design in `tasks/R3_A3_A8_DESIGN_RESEARCH_ASTRA.md` (E21), identify the project's journal mode and known Python/CI SQLite versions, and compare safe ways to obtain a fixed runtime. The decision affects the A3/A8 implementation's approved SQLite runtime and Windows/Ubuntu qualification.
+Determine whether SQLite's WAL-reset corruption bug applies to the SQLite authority-arbitration design in `tasks/archive/closed-20261231/R3_A3_A8_DESIGN_RESEARCH_ASTRA.md` (E21), identify the project's journal mode and known Python/CI SQLite versions, and compare safe ways to obtain a fixed runtime. The decision affects the A3/A8 implementation's approved SQLite runtime and Windows/Ubuntu qualification.
 
 Evidence labels: **documented** means primary documentation/release metadata; **inspected** means project source/workflow inspection or an attempted local command; **assumption** marks an inference.
 
@@ -65,7 +65,7 @@ The SQLite release-note wording is “Fix the WAL-reset database corruption bug.
 | SQLite 3.51.3 release notes | Release contains WAL-reset fix | Documented |
 | CPython 3.12 sqlite3 docs and PCbuild notes | Runtime SQLite is an underlying build dependency; stdlib exposes version | Documented |
 | `src/image_correction/correction_jobs.py` lines 439, 526-531, 2965-2967 | Correction store enables and checks WAL | Inspected |
-| `tasks/R3_A3_A8_DESIGN_RESEARCH_ASTRA.md` E21 and proposed store changes | A3 requires fixed runtime qualification and reuses SQLite transaction reservation | Inspected |
+| `tasks/archive/closed-20261231/R3_A3_A8_DESIGN_RESEARCH_ASTRA.md` E21 and proposed store changes | A3 requires fixed runtime qualification and reuses SQLite transaction reservation | Inspected |
 | `.github/workflows/cpu-ci.yml` | Python minor 3.12; Ubuntu automatic and Windows+Ubuntu manual; patch/runtime SQLite not pinned | Inspected |
 | Canonical project `.venv` Python 3.12.10 | SQLite 3.49.1, source ID recorded above | Experiment |
 | PyPI `pysqlite3` 0.6.1; `pysqlite3-binary` 0.5.4.post2 | Wheel artifact download blocked; published platform metadata is documented, embedded SQLite version not established | Documented / experiment blocked |

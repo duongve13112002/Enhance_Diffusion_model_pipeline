@@ -14,7 +14,8 @@ deadline, and (7) the references-present, auto-reference and fit withdrawals did
 Everything else leaves the compiled instruction byte-identical and costs no job.
 
 Pre-mortem checklist items (``.tmp/agy-work/m3c-pm/REVIEW.md`` section 5) are named in the test
-names or in the docstrings; the map is in ``tasks/R3_MERGED_VLM_TASK.md`` (M3c report).
+names or in the docstrings; the map is in ``tasks/archive/closed-20261231/R3_MERGED_VLM_TASK.md``
+(M3c report).
 """
 
 from __future__ import annotations

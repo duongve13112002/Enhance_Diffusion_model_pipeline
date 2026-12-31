@@ -4,7 +4,7 @@ Requirements: R-070, R-074, PM rule 2 (D-A1: same validated record and store pat
 human grant, actor recorded as automatic, only the configured ordered production-eligible
 routes, expiry no later than the job deadline, bound to job, plan, source and config) and
 rule 3 (D-A2: refusals before any candidate are terminal). Premortem rows A1, A5, A6, A7
-and A8 are mapped in tasks/R3_AUTO_MODE_TASK.md.
+and A8 are mapped in tasks/archive/closed-20261231/R3_AUTO_MODE_TASK.md.
 """
 
 from __future__ import annotations

@@ -1,5 +1,5 @@
 {
- "_label": "Pre-registered pass/fail bar of GPU check G4 (tasks/R3_QUALITY_FIXES_TASK.md, section 'P3 batch 2026-10-23'). Written before G4 runs. A word fragment is a planner row whose excerpt names no visible thing, quality, number or action; a numeric fragment is a lone number word (not a user requirement; the verdict sentence excludes numbers from not-applicable); every other row of a job is a real row. Rows are identified by ledger index AND excerpt; a ledger that does not match this table makes the job unregistered, never silently reclassified.",
+ "_label": "Pre-registered pass/fail bar of GPU check G4 (tasks/archive/closed-20261231/R3_QUALITY_FIXES_TASK.md, section 'P3 batch 2026-10-23'). Written before G4 runs. A word fragment is a planner row whose excerpt names no visible thing, quality, number or action; a numeric fragment is a lone number word (not a user requirement; the verdict sentence excludes numbers from not-applicable); every other row of a job is a real row. Rows are identified by ledger index AND excerpt; a ledger that does not match this table makes the job unregistered, never silently reclassified.",
  "bar": {
   "max_not_applicable_on_real_rows_per_job": 1,
   "fragment_row_passing_verdicts": ["not_applicable"],

@@ -159,8 +159,8 @@
     },
     {
       "path": "SOURCE_MAP.json",
-      "bytes": 29813,
-      "sha256": "c79c62453a9d04a7079a3816c6c3e881e89e1f027dee315ba1da2e497cc14eed"
+      "bytes": 29837,
+      "sha256": "b3b411e971472ba72ad430a19f5f9c1553744afa842d28ff7626d0c6bb0e44db"
     },
     {
       "path": "configs/README.md",
@@ -1253,9 +1253,9 @@
       "sha256": "6dac16e56ae439704e30a946274eca9c5046cfb9c2801aaa8ed67bfb39e800a6"
     },
     {
-      "path": "tasks/DELIVERY_CHECKLIST.md",
-      "bytes": 3365,
-      "sha256": "a7e3b95cc8c7a45ae9c81526c64cce0e6624643026beb3ae829ca2fe7f712c39"
+      "path": "tasks/archive/closed-20261231/DELIVERY_CHECKLIST.md",
+      "bytes": 3529,
+      "sha256": "c16e8bb65bc81e21b98d738c44bf5d8efb73da1e7cb92fa9363d267f9f7bd4e0"
     },
     {
       "path": "tasks/IMPLEMENTATION_PLAN.md",
@@ -1268,77 +1268,77 @@
       "sha256": "067db5583c1a82d0f366665007c26aa39618b72efe5a11b76c7b38e4c2785c8f"
     },
     {
-      "path": "tasks/S5_13_RESOURCE_ENVELOPE_TASK.md",
-      "bytes": 12327,
-      "sha256": "d922332ef50e3361246650bbcf3d8362952b406601ce2743a33ba84ebde647d5"
+      "path": "tasks/archive/closed-20261231/S5_13_RESOURCE_ENVELOPE_TASK.md",
+      "bytes": 12491,
+      "sha256": "7bdf587b07e919cdec28dbcb7c278d99808674d6e8e07500589747d02f461763"
     },
     {
-      "path": "tasks/S5_14_OPENAI_PROTOCOLS_TASK.md",
-      "bytes": 16563,
-      "sha256": "fd819cd529daf399ba673675a59a855f5d400cedbc08a490ccf8c318424c1175"
+      "path": "tasks/archive/closed-20261231/S5_14_OPENAI_PROTOCOLS_TASK.md",
+      "bytes": 16727,
+      "sha256": "ce9c5fdfc3b784e028a83935f1c165c6b63b8935623f457f89bdeed9b416016d"
     },
     {
-      "path": "tasks/S5_15_ADVERSARIAL_QA_TASK.md",
-      "bytes": 6875,
-      "sha256": "e84d5a917fd43b9c4a5880c06b6508f4e4e526e01aa425da0ecc112172453def"
+      "path": "tasks/archive/closed-20261231/S5_15_ADVERSARIAL_QA_TASK.md",
+      "bytes": 7039,
+      "sha256": "e831970d1af097edb65d754ae011f1cc0d45e8e59d90c90d5627d9289f658a9c"
     },
     {
-      "path": "tasks/S5_C06_CLOSURE_TASK.md",
-      "bytes": 5925,
-      "sha256": "0a28a51f5de373fe1bf4a50ccf8c96e1be1518621b7c5fdf4d466cbdc0e9dd45"
+      "path": "tasks/archive/closed-20261231/S5_C06_CLOSURE_TASK.md",
+      "bytes": 6089,
+      "sha256": "23cf9f4081bb1d6550d06c0327bbfd4d5580602ce76c4859234e9699dfe174ed"
     },
     {
-      "path": "tasks/S6_01_KNOWLEDGE_BACKEND_TASK.md",
-      "bytes": 13039,
-      "sha256": "984f8f241788c9106fd19e3a1be31c0b1bd0b58558a41eefd166fcd737e6874f"
+      "path": "tasks/archive/closed-20261231/S6_01_KNOWLEDGE_BACKEND_TASK.md",
+      "bytes": 13203,
+      "sha256": "f191f7bd0798a4ae305b95a0a4657f10d547b0d0de7b451a1e8b579badbd6de4"
     },
     {
-      "path": "tasks/S6_02_EMBEDDING_RETRIEVAL_TASK.md",
-      "bytes": 13549,
-      "sha256": "d5debcca64a6f648e47d6279f574aca4e328e3c5e19ec292a502864044c99bf6"
+      "path": "tasks/archive/closed-20261231/S6_02_EMBEDDING_RETRIEVAL_TASK.md",
+      "bytes": 13713,
+      "sha256": "057816195190c737e509625294283aa85b4b684690bee6900d6da4f297942341"
     },
     {
-      "path": "tasks/S6_02_MANAGED_EMBEDDING_HTTP_TASK.md",
-      "bytes": 10581,
-      "sha256": "2716460dbab80d08792bfc0bf04497efc5ab8eb17481297aa777db9776b383c5"
+      "path": "tasks/archive/closed-20261231/S6_02_MANAGED_EMBEDDING_HTTP_TASK.md",
+      "bytes": 10745,
+      "sha256": "204c9eb8477437554d3c3ed6fd7ff9d0bd3c06e24bb0ebb2246f28977bc24bd6"
     },
     {
-      "path": "tasks/S6_02_MANAGED_QWEN_BACKEND_TASK.md",
-      "bytes": 12542,
-      "sha256": "3736f016232be7d31d7c856238ff44b891c97f2f7b0cc9e85e974f1b4d3b28d9"
+      "path": "tasks/archive/closed-20261231/S6_02_MANAGED_QWEN_BACKEND_TASK.md",
+      "bytes": 12706,
+      "sha256": "28b202a556f63255bca343dd65e272ec636170ce7e321e9ceccbe47972065816"
     },
     {
-      "path": "tasks/S6_03_CURATOR_SPA_TASK.md",
-      "bytes": 11140,
-      "sha256": "459492321c2cca1c1217498cb94eee5f6fe86e5718750a759b2c19f474ccbec5"
+      "path": "tasks/archive/closed-20261231/S6_03_CURATOR_SPA_TASK.md",
+      "bytes": 11304,
+      "sha256": "3f537278b39c2f8273ed1aaf5955703f72b57c1a5d6644c4ba323585ab6e7680"
     },
     {
-      "path": "tasks/S6_04_KNOWLEDGE_API_TASK.md",
-      "bytes": 16196,
-      "sha256": "ed3a2a68bd0fd686545de28eb2a6c5f4fb9f5434ffa0cbefc375d9c7a4f1c414"
+      "path": "tasks/archive/closed-20261231/S6_04_KNOWLEDGE_API_TASK.md",
+      "bytes": 16360,
+      "sha256": "7c220e3743f069497b6e8debefce25e0df52d9e9bda79544c2d5c11e2284798a"
     },
     {
-      "path": "tasks/S6_06_STORE_INDEX_TASK.md",
-      "bytes": 12154,
-      "sha256": "047cf30b80bdfb026cfa9495ca4d32899345c3fa9b048aa4e8b2539883d5aad5"
+      "path": "tasks/archive/closed-20261231/S6_06_STORE_INDEX_TASK.md",
+      "bytes": 12318,
+      "sha256": "dd1adb4f887fb2cc54f25dcc424a715e1d8c881824d49c0d13a141cd29ee69f4"
     },
     {
-      "path": "tasks/S6_07_INTEGRATION_DELIVERY_TASK.md",
+      "path": "tasks/archive/closed-20261231/S6_07_INTEGRATION_DELIVERY_TASK.md",
       "bytes": 8380,
       "sha256": "41d7b30fd514d4506d59ff7ff958388cd7a62bdbcb62fd4a542a493e24b54218"
     },
     {
-      "path": "tasks/S6_QA_FIXES_TASK.md",
-      "bytes": 4960,
-      "sha256": "ddcdc9466bf170a23f81b866db428e8a33e5ec8554bbaeeb5a6322a01e87a806"
+      "path": "tasks/archive/closed-20261231/S6_QA_FIXES_TASK.md",
+      "bytes": 5124,
+      "sha256": "65f7e49c9e790841569caae080f9f1efbe985a21c9d79df92c625b81122838a4"
     },
     {
-      "path": "tasks/SPRINT5_CONFIGURATION_AUDIT.md",
-      "bytes": 24282,
-      "sha256": "966f81fb591105f76425b46daed2824922e9d30727a194f54eddd9302ac87c7d"
+      "path": "tasks/archive/closed-20261231/SPRINT5_CONFIGURATION_AUDIT.md",
+      "bytes": 24446,
+      "sha256": "8103c3358f3ff7ea3eb41cb20da97e1dca5acd2ba7bd71a8b95a2af15160e2df"
     },
     {
-      "path": "tasks/SPRINT6_CONFIGURATION_AUDIT.md",
+      "path": "tasks/archive/closed-20261231/SPRINT6_CONFIGURATION_AUDIT.md",
       "bytes": 13264,
       "sha256": "07bd3111e2c3a98c248f14d2006ba3fbc7dfcdd9834c072465e576916ade0f9a"
     },
@@ -1348,9 +1348,9 @@
       "sha256": "6065873946d5061699953996b275a217b770dded89983668ac3d4b56100ccea8"
     },
     {
-      "path": "tasks/USER_RULES_TRACEABILITY.md",
-      "bytes": 6545,
-      "sha256": "2b947a79d7df573b1975579840f91d94bcad806fcfd380271b12ec2a07d1e0e7"
+      "path": "tasks/archive/closed-20261231/USER_RULES_TRACEABILITY.md",
+      "bytes": 6709,
+      "sha256": "a4bc5fa3233d347b3d7fe0ef7db4bc55ce1fbe7d09afd1cb7252b90813dacfca"
     },
     {
       "path": "tests/ACCEPTANCE.md",

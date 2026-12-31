@@ -24,7 +24,7 @@ Notation: `B` = `r3-batch-20261011`. Conflict estimate = conflict-marker hunks f
 
 ### 1. `d62-flaky-tests` (ahead 1, base `e9ff47f9`, behind B by 1542)
 
-- **Purpose:** decision 62, deterministic timing tests. `tasks/R2_D62_FLAKY_TESTS_TASK.md` is the Codex pilot brief. The tip commit `93f5fdf4` is titled "WIP decision-62 test determinism (Codex draft)".
+- **Purpose:** decision 62, deterministic timing tests. `tasks/archive/closed-20261231/R2_D62_FLAKY_TESTS_TASK.md` is the Codex pilot brief. The tip commit `93f5fdf4` is titled "WIP decision-62 test determinism (Codex draft)".
 - **Unique content:** 6 files, 207 insertions: the task file and 5 test files (`test_editor_process`, `test_gemini_smoke`, `test_knowledge_index`, `test_managed_embeddings`, `test_qwen_requirement_provider`). All 6 exist in B in a different version.
 - **Superseded by:** B contains `c757b985` (2026-09-27) "Make timing-sensitive tests deterministic". That is the finished version of the same task: 7 files, a 111-line task file, "each changed test passed 20 consecutive runs, and 22 copied-source mutants fail". `c757b985` is not an ancestor of the branch, so the branch is the earlier WIP draft.
 - **Why it stalled:** the draft's own handoff is `BLOCKED`. The worktree had no `.venv`, so the editor and SAM child-process tests had 0/20 runs and no mutation proofs (task file, "Problems, risks and remaining work"). The STATUS archive says the branch "is kept" as unmerged (`tasks/archive/STATUS_THROUGH_R2.md:2956`) and that the Codex patch still needed its editor and SAM tests run from the main checkout (`PROJECT_CONTEXT_THROUGH_R2.md:314`). The completed version then landed under `c757b985`.
@@ -52,8 +52,8 @@ Notation: `B` = `r3-batch-20261011`. Conflict estimate = conflict-marker hunks f
 
 ### 3. `r3-a3-multipass-20261009` (ahead 1, base `5001544c`, behind B by 882)
 
-- **Purpose:** R3-A3-MULTIPASS (multipass orchestration). The one commit `bd146a54` adds `tasks/R3_A3_MULTIPASS_A2_REVIEW_GEMINI.md` (a2 Gemini delta re-review, PASS, 55 lines).
-- **Unique content:** that one file. B lacks it. B has the Sol a2 review (`tasks/R3_A3_MULTIPASS_A2_REVIEW_SOL.md`).
+- **Purpose:** R3-A3-MULTIPASS (multipass orchestration). The one commit `bd146a54` adds `tasks/archive/closed-20261231/R3_A3_MULTIPASS_A2_REVIEW_GEMINI.md` (a2 Gemini delta re-review, PASS, 55 lines).
+- **Unique content:** that one file. B lacks it. B has the Sol a2 review (`tasks/archive/closed-20261231/R3_A3_MULTIPASS_A2_REVIEW_SOL.md`).
 - **Superseded:** the feature was merged via staging: `587beacf` "Merge branch 'r3-a3-multipass-20261009' into r3-stage-20261009", then `50979e34` "Merge staging r3-stage-20261009 (semantic, multipass, FLUX2-GEN, fix round; Opus+Gemini PASS)".
 - **Why it stalled:** the review record was committed to the branch after the staging merge. Nobody cherry-picked it.
 - **Recommendation:** **archive the single file** (cherry-pick `bd146a54` into B if you want the review record complete; otherwise drop). Conflict risk is none (new file).
@@ -69,7 +69,7 @@ Notation: `B` = `r3-batch-20261011`. Conflict estimate = conflict-marker hunks f
   - decision 169b superseded N3 with N4; decision 170a chose an archive-only CPU pilot (option b);
   - the N4 runs came out `diagnostics_only`: 36 rows, "qualifying fit `insufficient_sample`, nothing selected or promoted" (`STATUS_R3_2026-10-08.md:81`);
   - decision 184 redirected the work to R3-PRES-REPORT: per-route `off`/`report`/`gate` with the alignment-normalised tiled residual, and a new label round of about 30 bad rows per route. That became `preservation_metric.py` in B.
-  - `R2_FINAL_REPORT_DRAFT.md:326` lists the branch as "blocked on the user's labels"; "no profile selects `bounded_drift`".
+  - `tasks/archive/closed-20261231/R2_FINAL_REPORT_DRAFT.md:328` lists the branch as "blocked on the user's labels"; "no profile selects `bounded_drift`".
 - **Recommendation:** **archive** as `archive/r3-bounded-drift-20261006`; do not merge code. The notes (N057, N062, N063, N065-n4) and the failed-calibration record could be copied into `docs/note/` if you want that evidence kept in the main line.
 - **Conflict risk:** **very high** (51 hunks; `technical_verifier` 12, `result_gate` 9, `correction_pipeline` 6, `correction_composition` 6, `config` 4, plus STATUS and plan docs). Merging would also re-introduce a rejected metric into the gate path.
 - **Loss if dropped (without archiving):** the only record of why N3 failed and the N4 DINOv2 pilot data. Nothing in production depends on it.
@@ -88,12 +88,12 @@ Notation: `B` = `r3-batch-20261011`. Conflict estimate = conflict-marker hunks f
   - So: a good template and a tested package writer, not an import path as is.
 - **Recommendation:** **merge** (it is the only branch with substantial, accepted, unmerged product tooling). Take all 35 commits.
   - Conflict risk is **low**: 2 hunks, in `scripts/r3_e2e/README.md` and `tasks/LESSONS_LEARNED.md`. Overlap is 5 files, all documentation (`README.md`, `docs/note/README.md`, `implementation-notes.md`, the two above). Everything else is new files.
-  - **Runtime risk is unverified.** The scripts import 12 `image_correction` modules. 7 of them differ between the branch and B (`config`, `image_generation`, `image_generation_client`, `claude_client`, `claude_call_ledger`, `claude_capabilities`, `auto_reference_safety`); 5 are byte-identical. `R3_READY_8GB_TASK.md` B3 recorded an earlier `AttributeError: 'RuntimeSettings' object has no attribute 'generation'` for an older version of `generate_images.py`; a7/a8 ported it to the generator registry (STATUS line 130), but I have not checked it against B's `config.py`. After the merge, run the collector's tests on B (CPU only) and expect some fix-up in `generate_images.py` and `tool_config.py`.
+  - **Runtime risk is unverified.** The scripts import 12 `image_correction` modules. 7 of them differ between the branch and B (`config`, `image_generation`, `image_generation_client`, `claude_client`, `claude_call_ledger`, `claude_capabilities`, `auto_reference_safety`); 5 are byte-identical. `tasks/archive/closed-20261231/R3_READY_8GB_TASK.md` B3 recorded an earlier `AttributeError: 'RuntimeSettings' object has no attribute 'generation'` for an older version of `generate_images.py`; a7/a8 ported it to the generator registry (STATUS line 130), but I have not checked it against B's `config.py`. After the merge, run the collector's tests on B (CPU only) and expect some fix-up in `generate_images.py` and `tool_config.py`.
 - **Loss if dropped:** the licence-aware collector (about 15000 lines of reviewed code and tests), the reviewed approval flow that produced the 39 approved references, and the only exporter to `knowledge-v1`.
 
 ### 6. `r3-flux2-gen-20261009` (ahead 1, base `6ea80910`, behind B by 880)
 
-- **Purpose:** R3-FLUX2-GEN (FLUX.2 generation and global edit). The one commit `d82793b8` adds `tasks/R3_FLUX2_GEN_A2_REVIEW_CLAUDE.md` (Opus a2 delta review, PASS, P3 R-1 and R-2; 93 lines).
+- **Purpose:** R3-FLUX2-GEN (FLUX.2 generation and global edit). The one commit `d82793b8` adds `tasks/archive/closed-20261231/R3_FLUX2_GEN_A2_REVIEW_CLAUDE.md` (Opus a2 delta review, PASS, P3 R-1 and R-2; 93 lines).
 - **Superseded:** the feature is in B through staging (`50979e34`). B has the Sol a2 review but lacks the Claude one.
 - **Why it stalled:** same as branch 3: the review record came after the merge.
 - **Recommendation:** **archive the file or drop.** No conflict risk. Loss: one PASS review record (it lists two P3 findings).
@@ -109,21 +109,21 @@ Notation: `B` = `r3-batch-20261011`. Conflict estimate = conflict-marker hunks f
 
 - **Purpose:** R3-GEN-TOKENIZER research (R-245). Commit `b4f3114e` adds N080 (46 lines) and the task file (64 lines).
 - **Superseded:** B has later versions of both (N080 is 47 lines, the task file 174 lines) plus the implementation (`flux_prompt_tokens.py`, `qwen_prompt_tokens.py`) merged as `ef6a189e` "Merge R3-GEN-TOKENIZER (R-245; a2 Opus delta PASS)".
-- **Why it stalled:** this branch is the research-only first commit; the work continued on a different worktree/branch (`r3-gen-tokenizer2`, per `R3_GEN_TOKENIZER_A1_REVIEW_CLAUDE.md:4`).
+- **Why it stalled:** this branch is the research-only first commit; the work continued on a different worktree/branch (`r3-gen-tokenizer2`, per `tasks/archive/closed-20261231/R3_GEN_TOKENIZER_A1_REVIEW_CLAUDE.md:6`).
 - **Recommendation:** **drop.** Loss: nothing.
 
 ### 9. `r3-h200-profile-20261009` (ahead 2, base `6a246acc`, behind B by 862)
 
 - **Purpose:** R3-H200-PROFILE research. Commits `4e948f1d` (N076 H200 profile gap inventory and plan) and `52d2c085` (N078 H200 primary-source facts).
-- **Correction to the PM probe:** B does have the N078 content, renumbered. `docs/note/N081-h200-primary-sources.md` says "Copied verbatim from the unmerged `r3-h200-profile` branch (originally numbered N078 there...)". The diff against the branch note is only the title and that one sentence. The other notes' "N076" and "N078" citations are to **different notes**: B's `N076-knowledge-embedding-text` and `N078-generation-pipeline-design` (for example `configs/linux-h200.yaml:1239` cites "N078 3.4" for the generator registry). That is a number collision, not a missing note. `tasks/R3_H200_PROFILE_TASK.md:87` already records that "PM check for a collision at integration".
+- **Correction to the PM probe:** B does have the N078 content, renumbered. `docs/note/N081-h200-primary-sources.md` says "Copied verbatim from the unmerged `r3-h200-profile` branch (originally numbered N078 there...)". The diff against the branch note is only the title and that one sentence. The other notes' "N076" and "N078" citations are to **different notes**: B's `N076-knowledge-embedding-text` and `N078-generation-pipeline-design` (for example `configs/linux-h200.yaml:1239` cites "N078 3.4" for the generator registry). That is a number collision, not a missing note. `tasks/archive/closed-20261231/R3_H200_PROFILE_TASK.md:89` already records that "PM check for a collision at integration".
 - **Genuinely absent from B:** only `N076-h200-profile-plan.md` (56 lines: the H200 requirement-by-requirement gap inventory and the ordered task list). The H200 profile work itself merged as `c868781e` (R3-H200-PROFILE a2).
-- **Why it stalled:** the notes were committed on a research branch; N078 was copied by hand later, and N076-plan was not needed once the implementation task (`R3_H200_PROFILE_TASK.md`) replaced it.
+- **Why it stalled:** the notes were committed on a research branch; N078 was copied by hand later, and N076-plan was not needed once the implementation task (`tasks/archive/closed-20261231/R3_H200_PROFILE_TASK.md`) replaced it.
 - **Recommendation:** **drop**, or copy `N076-h200-profile-plan.md` as `N0xx-h200-profile-plan.md` with a free number if you want the gap inventory kept. It is a plan whose open items (27B BF16, 9B, 10-reference cap) are now handled in the profile, so the value is historical.
 - **Conflict risk:** the note numbers collide (N076, N078). Loss if dropped: one historical planning note.
 
 ### 10. `r3-semantic-default-20261009` (ahead 1, base `6c41b184`, behind B by 880)
 
-- **Purpose:** R3-SEMANTIC-DEFAULT. The one commit `cdd37e48` adds `tasks/R3_SEMANTIC_DEFAULT_A2_REVIEW_GEMINI.md` (Gemini a2 delta re-review, PASS, 44 lines).
+- **Purpose:** R3-SEMANTIC-DEFAULT. The one commit `cdd37e48` adds `tasks/archive/closed-20261231/R3_SEMANTIC_DEFAULT_A2_REVIEW_GEMINI.md` (Gemini a2 delta re-review, PASS, 44 lines).
 - **Superseded:** the feature merged as `5b69fbe9` (staging) and then `50979e34`. B has the Sol a2 review but not the Gemini one.
 - **Why it stalled:** same as branches 3 and 6.
 - **Recommendation:** **archive the file or drop.** No conflict. Loss: one PASS review record.

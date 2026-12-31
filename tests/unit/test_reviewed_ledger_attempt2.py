@@ -75,10 +75,10 @@ from tests.unit.test_reviewed_ledger_simulation import (
 )
 
 # T-LANG-MODEL-FIRST: the cue-word cases pinned the deleted denial lexicon (named in
-# tasks/R3_LANG_MODEL_FIRST_TASK.md, ### S4d). Their intents now run on the model's checked fields
-# in several languages and one mixed sentence: the typing (polarity, quote) is written by hand,
-# the judge is the labelled ``affirmed`` flag of ``ReviewedAuthority``, nothing is live evidence.
-# (subject, denial marker, negation quote, denied content)
+# tasks/archive/closed-20261231/R3_LANG_MODEL_FIRST_TASK.md, ### S4d). Their intents now run on the
+# model's checked fields in several languages and one mixed sentence: the typing (polarity, quote)
+# is written by hand, the judge is the labelled ``affirmed`` flag of ``ReviewedAuthority``, nothing
+# is live evidence. (subject, denial marker, negation quote, denied content)
 SPLIT_CASES = [
     ("The cat", "has no", "no", "hat"),
     ("Con mèo", "không có", "không", "mũ"),

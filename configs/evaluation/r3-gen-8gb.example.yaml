@@ -5,7 +5,7 @@
 #     carry the same values); 1024x1024, 4 steps, bfloat16 stay as in dev.yaml.
 #   - FLUX evidence paths point at runs/r3-ready-8gb/ with all-zero digests: R3-FLUX2-GEN changed
 #     flux2_editor.py, so the R2 reports are stale and editor-serve refuses until the
-#     two qualifications are re-run and their digests set (tasks/R3_READY_8GB_TASK.md).
+#     two qualifications are re-run and their digests set (tasks/archive/closed-20261231/R3_READY_8GB_TASK.md).
 # The ignored local copy flips exactly: flux2-klein images_generations.mode,
 # generation_pipeline.enabled and the flux2-klein client request.mode (qualification).
 schema_version: "0.5"
@@ -1026,7 +1026,7 @@ editor:
           trusted_proxy_addresses: []
         server_header_enabled: false
         capability_evidence_path: ./runs/r3-ready-8gb/flux-base/flux2-qualification.json
-        capability_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'  # Set after flux2-live-qualification (R3_READY_8GB_TASK.md).
+        capability_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'  # Set after flux2-live-qualification (tasks/archive/closed-20261231/R3_READY_8GB_TASK.md).
         concurrency_evidence_path: ./runs/r3-ready-8gb/flux-service/flux2-service-concurrency.json
         concurrency_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'  # Set after flux2-service-qualification.
     qwen-image:

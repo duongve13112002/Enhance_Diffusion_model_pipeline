@@ -1,8 +1,8 @@
 """GEN-PIPELINE orchestrator: state machine, caps, deadlines, cancel, concurrency.
 
-Pre-mortem map (``tasks/R3_GEN_PIPELINE_PREMORTEM.md`` and the Gemini supplement; the
-catalogue ID is in each test name or docstring). Everything here runs on labelled doubles
-(``generation_pipeline_doubles``); nothing is live inference.
+Pre-mortem map (``tasks/archive/closed-20261231/R3_GEN_PIPELINE_PREMORTEM.md`` and the Gemini
+supplement; the catalogue ID is in each test name or docstring). Everything here runs on labelled
+doubles (``generation_pipeline_doubles``); nothing is live inference.
 
 Fail-closed invariant under test: ``completed`` is written by exactly one function and only
 for a verified pass with an empty cap set; every other path ends in an allowlisted non-pass.

@@ -1,6 +1,6 @@
 # R3-CEILING-SWEEP: source ceilings become profile values (decision 315 / N088)
 
-Evidence for the sweep that removed `le`/`lt` ceilings from user and deployment choices (CLAUDE.md section 5). Task file with the inventory, counts and audit rows: [tasks/R3_CEILING_SWEEP_TASK.md](../../tasks/R3_CEILING_SWEEP_TASK.md). Three commits: C-A floats and wait sinks, C-B integers and readers, C-C wire constants, pins, docs.
+Evidence for the sweep that removed `le`/`lt` ceilings from user and deployment choices (CLAUDE.md section 5). Task file with the inventory, counts and audit rows: [tasks/archive/closed-20261231/R3_CEILING_SWEEP_TASK.md](../../tasks/archive/closed-20261231/R3_CEILING_SWEEP_TASK.md). Three commits: C-A floats and wait sinks, C-B integers and readers, C-C wire constants, pins, docs.
 
 ## Rule applied
 
@@ -60,4 +60,4 @@ The required correction client `url` follows the canonical origin validator and 
 
 The stopped-evidence reader has a separate required service setting. CPU replay verifies refusal at the historical setting and admission of the same 1.5 MiB record with a 2 MiB override. The proposal budget remains 1 MiB in both cases. [Replay test](../../tests/unit/test_decision889_placement_limit.py)
 
-SDXL qualification config hashes omit the historical negative-prompt limit and bind any override. Qualification still checks implementation identity separately. The gateway float-table census retires its `temperature` entry after the request validator takes the bound from the selected vision profile. [SDXL digest test](../../tests/unit/test_r3a1_prompt_settings.py) · [Previous gateway table witness](../../tasks/R3_T93_RATCHET_EVIDENCE_4C-existing-09.md#L121)
+SDXL qualification config hashes omit the historical negative-prompt limit and bind any override. Qualification still checks implementation identity separately. The gateway float-table census retires its `temperature` entry after the request validator takes the bound from the selected vision profile. [SDXL digest test](../../tests/unit/test_r3a1_prompt_settings.py) · [Previous gateway table witness](../../tasks/archive/closed-20261231/R3_T93_RATCHET_EVIDENCE_4C-existing-09.md#L121)

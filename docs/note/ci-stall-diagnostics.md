@@ -14,4 +14,4 @@ Purpose: why the Ubuntu shard 4 stall could not be named from run 38840579565, a
 
 What the CI now prints on Ubuntu: every test id (`-v`), one `[heartbeat]` line per process every 120 s with the running test, its age, process RSS, available memory, free swap and load (`tests/support/ci_heartbeat.py`), a stack dump of every thread and process exit at 600 s inside one test, and a step limit (105 min) below the job limit (120 min). The last id and the last heartbeat of each worker name the stall; a silent heartbeat means the process or the runner froze.
 
-Not proven: the cause of the stall and the two `F` results of run 38840579565 (the `-q` log has no test names). Used by: `.github/workflows/cpu-ci.yml`, [R3_CI_FIX7_TASK](../../tasks/R3_CI_FIX7_TASK.md).
+Not proven: the cause of the stall and the two `F` results of run 38840579565 (the `-q` log has no test names). Used by: `.github/workflows/cpu-ci.yml`, [R3_CI_FIX7_TASK](../../tasks/archive/closed-20261231/R3_CI_FIX7_TASK.md).

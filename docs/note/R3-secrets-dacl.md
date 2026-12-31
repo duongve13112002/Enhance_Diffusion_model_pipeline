@@ -1,6 +1,6 @@
 # Native Win32 ACL read and write for the secret files (R3-SECRETS-DACL, R3-SECRETS-DACL-WRITERS)
 
-Purpose: which Win32 contracts the in-process ACL read and the current-user DACL write rely on, what was measured on this host, and what is not proven. Used by `src/image_correction/windows_acl_adapter.py` (`read_file_sddl`, `read_current_identity`, `restrict_file_to_current_user`), `src/image_correction/secrets.py`, `b3_cluster_smoke.py` and `knowledge_curator_pin.py`. Full audit, fixtures and mutants: [R3_SECRETS_DACL_TASK](../../tasks/R3_SECRETS_DACL_TASK.md) (read) and [R3_SECRETS_DACL_WRITERS_TASK](../../tasks/R3_SECRETS_DACL_WRITERS_TASK.md) (write).
+Purpose: which Win32 contracts the in-process ACL read and the current-user DACL write rely on, what was measured on this host, and what is not proven. Used by `src/image_correction/windows_acl_adapter.py` (`read_file_sddl`, `read_current_identity`, `restrict_file_to_current_user`), `src/image_correction/secrets.py`, `b3_cluster_smoke.py` and `knowledge_curator_pin.py`. Full audit, fixtures and mutants: [R3_SECRETS_DACL_TASK](../../tasks/archive/closed-20261231/R3_SECRETS_DACL_TASK.md) (read) and [R3_SECRETS_DACL_WRITERS_TASK](../../tasks/archive/closed-20261231/R3_SECRETS_DACL_WRITERS_TASK.md) (write).
 
 Pages read through the fetch tool's summarizer on 2026-10-17 (learn.microsoft.com, read-only); the experiments ran on Windows 11 10.0.26200 with Python 3.12.10 x64 in the project `.venv`.
 
