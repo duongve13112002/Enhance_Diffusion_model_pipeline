@@ -19,12 +19,12 @@ Nothing open. D1 to D9 were answered on 2026-12-31 (decision 1230):
 | # | Answer | Follow-up task |
 |---|---|---|
 | D1 | The Antigravity worker stack stays ("có thể xài") | none; O2 closed |
-| D2 | Inventories keyed by symbol name; line and digest witnesses go | T65, not started |
-| D3 | Short brief for small non-runtime tasks | T66 (template, footer, brief lint), not started |
-| D4 | Retire `wp8_*` once no gate evidence depends on it | T67, not started |
+| D2 | Inventories keyed by symbol name; line and digest witnesses go | T65, cloud branch |
+| D3 | Short brief for small non-runtime tasks | T66 (template, footer, brief lint), cloud branch |
+| D4 | Retire `wp8_*` once no gate evidence depends on it | T67, cloud branch |
 | D5 | Finish T55b.3 | review of commit b35cd3a2, then rebase and merge after the queue |
 | D6 | Merged worktrees deleted (`mcmessy`, `oaiident`, `refedit1230`, `allow1230`); `unplanned1230` stays | done; T64 plan copied to `.tmp/pm-state/plans/T64-PLAN.md` |
-| D7 | Rewrite references so the 501 remaining closed task files can move | T68, not started |
+| D7 | Rewrite references so the 501 remaining closed task files can move | T68, cloud branch |
 | D8 | `with_references: enhance` is the default; the typed prompt is used when no enhanced prompt exists | none: `configs/dev.yaml:2410` already says so |
 | D9 | Latency stays measured-only until the L40S run | none |
 
@@ -139,6 +139,8 @@ Checked and clean in source: no stub or TODO in required paths, no write outside
 
 ## 6. Log
 
+- 2026-12-31. Decision 1231: T65 to T68 and the 16 stale markers go to ONE cloud session on branch `cloud/process-t65-t68` (cut from `r3-batch-20261011`), which reviews with in-app QA agents, commits as `duongve` with no AI attribution, pushes only its branch and opens a draft pull request; the local PM runs CI and merges. The user starts it; not started when this line was written.
+- 2026-12-31. Audit commits pushed to the branch 22:46 (head 34669d9c), no CI run on them yet.
 - 2026-12-31. T55b.3 repaired (e866da5f) and delta review PASS 22:17; not yet in the branch.
 - 2026-12-31. Queue merge resolved as commit 560f5974 in worktree `placement1230` (22:10); not yet in the branch.
 - 2026-12-31. Batch 2 green on CI at 21:54 after three runs; main promoted to cd9e6bbd.
