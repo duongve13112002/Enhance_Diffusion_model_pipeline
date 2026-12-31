@@ -27,18 +27,18 @@ Finish line: a brief of `Kind: short`, `Goal`, `Finish line`, `Scope` and the fo
 
 ## T67: dependency scan of `wp8_*`
 
-Finish line: the scan below exists; the nine modules go only if no gate evidence, stored report, hash scope or committed profile depends on them. **Result: not removed.** Something of every kind except the shared evidence hash scopes depends on them.
+Finish line: the scan below exists; the nine modules go only if no gate evidence, stored report, hash scope or committed profile depends on them. **Result: not removed.** Committed profiles, a runtime importer, a run gate and two whole-package hash scopes depend on them.
 
 | Kind | What depends on `src/image_correction/wp8_*.py` (9 modules, 14,923 lines) |
 |---|---|
 | Committed profiles | `configs/evaluation/wp8.example.yaml` and `configs/evaluation/wp8-rubric.yaml` (strict models `WP8Settings`, `WP8Rubric`; the rubric is bound by `scoring.rubric_sha256`); `configs/preflight/wp8_editor_comparison.example.yaml` |
 | Hash scope of its own | `wp8_evaluation.implementation_closure` hashes every `image_correction` module, `scripts/wp8_editor_comparison.py` and the prompts into each run's freeze record; later phases, `seal_run` and the report validate it |
-| Stored reports | `runs/r2-editor-comparison/wp8-final-{d,e,q}/freeze.json` and the served reports under `runs/r2-final/20261006-031449/*-images-edit/` ([N031](../docs/note/N031-r2-editor-runtime-pins.md)); `runs/` is not in Git, so their content was not read here. Only these modules can validate or render them |
-| Shared evidence hash scopes | none: `flux2_private_http.py`, `qwen21_qualification.py`, `images_edit_served_evidence.py` and `tests/unit/test_evidence_hash_scopes.py` name no `wp8_*` module |
+| Stored reports | `runs/r2-editor-comparison/wp8-final-{d,e,q}` ([N031](../docs/note/N031-r2-editor-runtime-pins.md)). They are historical: `load_frozen_run` refuses a freeze whose closure differs from the current code, and the package changed after them (`wp8_residency.py`, decision 636), so only a checkout of their own commit can validate them. The served reports under `runs/r2-final/20261006-031449/*-images-edit/` are read by `images_edit_served_evidence.py`, not by WP8. `runs/` is not in Git, so no content was read here |
+| Shared evidence hash scopes | `reviewed_placement.placement_implementation_sha256` hashes every module of the package, so a removal, like any source edit, makes stored placement proposals stale. The named lists in `flux2_private_http.py`, `qwen21_qualification.py`, `images_edit_served_evidence.py` and `tests/unit/test_evidence_hash_scopes.py` hold no `wp8_*` module |
 | Runtime importer | `src/image_correction/knowledge_curator_import.py:104` (`WP8ContractError`, `load_strict_yaml`) |
 | Run gate | `src/image_correction/gpu_preflight.py:130` (`wp8_editor_comparison` run kind) and `scripts/wp8_editor_comparison.py` |
 | Requirement and procedures | R-254 names the WP8 generation deadline and slowdown factor as required profile fields; `docs/architecture.md`, `docs/gpu-execution.md`, `docs/editors.md`, `tests/CPU_GPU_TEST_PLAN.md`, `configs/README.md` and `scripts/README.md` describe the run |
-| Tests | 13 WP8 test files, plus 18 other test files that import a `wp8_*` module, and `tests/support/residency.py` |
+| Tests | 13 WP8 test files, 18 other test files that import a WP8 module or test helper, `tests/support/residency.py`, and files that only name WP8 (for example `test_gpu_preflight.py`, `test_float_ceilings.py`, `tests/unit/ceiling_free_int_fields.py`, `scripts/ci_shard_weights.json`) |
 | Registries | `config_effect_allowlist.py`, `le_cap_forwarding.json`, `le_cap_inventory.json`, `bound_scope_*.json`, `ceiling_compare_*.json`, `language_table_registry.json`, `literal_table_inventory.json`, `r3_depth_inventory.json`, `stale_evidence_638.json` |
 
-Question for the owner: retiring the package needs a decision that the sealed WP8 run records may lose their only reader and that the WP8 comparison profile and run kind go. If yes, first move `load_strict_yaml` and `load_strict_json` to a neutral module.
+Apart from the strict YAML loader, everything above serves only the WP8 comparison itself. Question for the owner: may the WP8 editor-comparison capability go (its three profiles, the run kind, the script, the R-254 wording and its tests)? The old sealed runs are no reason to keep it. If yes, first move `load_strict_yaml` and `load_strict_json` to a neutral module.
