@@ -52,6 +52,60 @@ def pre_t58_base_profile_bytes(data: bytes) -> bytes:
     )
 
 
+_T59_QUEUE_SETTINGS = {
+    "disk_budget_bytes": 4294967296,
+    "min_free_bytes": 2147483648,
+    "max_wait_seconds": None,
+    "input_read_retry_seconds": 30.0,
+    "scan_interval_seconds": 5.0,
+    "max_concurrent_uploads": 4,
+    "fairness": "tenant_fifo",
+}
+
+
+def restore_pre_t59(payload: dict[str, Any]) -> None:
+    """Reconstruct identity before the durable queue replaced the count of waiting jobs.
+
+    Every committed profile allowed four waiting jobs per running generation job and eight per
+    running correction job. The runtime identity leaves ``queue`` out and a full dump carries it,
+    so the missing retired key marks a current payload. A historical one still has that key.
+    """
+    admission = (payload.get("generation_pipeline") or {}).get("admission")
+    service = (payload.get("correction") or {}).get("service")
+    for block, per_running_job in ((admission, 4), (service, 8)):
+        if not isinstance(block, dict) or "max_queue_jobs" in block:
+            continue
+        assert block.pop("queue", _T59_QUEUE_SETTINGS) == _T59_QUEUE_SETTINGS
+        if "max_concurrent_jobs" in block:
+            # At its old position: some pins hash an ordered dump.
+            retired = ("max_queue_jobs", per_running_job * block["max_concurrent_jobs"])
+            _insert_keys(block, None, "max_concurrent_jobs", [retired])
+
+
+def _pre_t59_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse the same edit in a historical raw-byte pin."""
+    text = data.decode("utf-8").replace(
+        "    queue:\n"
+        "      disk_budget_bytes: 4294967296\n"
+        "      min_free_bytes: 2147483648\n"
+        "      max_wait_seconds: null\n"
+        "      input_read_retry_seconds: 30.0\n"
+        "      scan_interval_seconds: 5.0\n"
+        "      max_concurrent_uploads: 4\n"
+        "      fairness: tenant_fifo\n",
+        "",
+    )
+    for following, per_running_job in (
+        ("max_concurrent_heavy_stages", 4),
+        ("job_timeout_seconds", 8),
+    ):
+        for running in (2, 4, 16):
+            kept = f"    max_concurrent_jobs: {running}\n"
+            retired = f"    max_queue_jobs: {per_running_job * running}\n"
+            text = text.replace(f"{kept}    {following}:", f"{kept}{retired}    {following}:")
+    return text.encode("utf-8")
+
+
 def _restore_pre_t6_generation_mask(payload: dict[str, Any]) -> None:
     """Reverse the shipped generation mask policy for older profile pins."""
     images = (payload.get("generation_pipeline") or {}).get("request_images")
@@ -443,6 +497,7 @@ def restore_pre_1011_planner_backend(payload: dict[str, Any]) -> dict[str, Any]:
     former Gemini fallback of ``r1-gemini-planner-e2e`` (``local_vlm`` twice then ``gemini``, the
     fallback on). Anything else fails loudly rather than guessing.
     """
+    restore_pre_t59(payload)
     restore_pre_t58(payload)
     _restore_pre_t6_generation_mask(payload)
     # Decision 1040 added one required switch after these identities were frozen.
@@ -626,7 +681,7 @@ def pre_n7gen1_base_profile_bytes(data: bytes) -> bytes:
     """
     import yaml
 
-    data = pre_t58_base_profile_bytes(data).replace(
+    data = pre_t58_base_profile_bytes(_pre_t59_base_profile_bytes(data)).replace(
         b"  request_images:\n"
         b"    edit_source_long_side: null\n"
         b'    reference_as_canvas: "off"\n'

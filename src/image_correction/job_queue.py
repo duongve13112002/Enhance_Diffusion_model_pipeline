@@ -2,21 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import hashlib
+import logging
 import os
 import re
 import shutil
 import sqlite3
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from contextlib import AbstractContextManager, closing, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from struct import Struct
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import uuid4
 
 from image_correction.safe_artifact_io import (
@@ -24,6 +26,7 @@ from image_correction.safe_artifact_io import (
     require_safe_project_artifact_path,
 )
 from image_correction.sqlite_driver import SqliteConnection
+from image_correction.wait_limits import bounded_wait
 
 if TYPE_CHECKING:
     from image_correction.config import QueueSettings
@@ -60,6 +63,8 @@ class QueueReceipt:
     deadline_at: datetime | None
     finished_at: datetime | None
     reason: str | None
+    # The runtime profile the request was admitted under. None only for an earlier build's row.
+    config_sha256: str | None
 
     def waiting_seconds(self, now: datetime) -> float:
         return ((self.started_at or self.finished_at or now) - self.accepted_at).total_seconds()
@@ -75,6 +80,104 @@ class QueuePosition:
     receipt: QueueReceipt
     position: int | None
     snapshot_version: int
+
+
+@dataclass(frozen=True)
+class QueueRefusal:
+    """The HTTP reply of a refused admission. ``fields`` names the setting behind it."""
+
+    status: int
+    code: str
+    detail: str
+    fields: dict[str, str | int | None]
+
+
+def queue_document(place: QueuePosition, now: datetime) -> dict[str, str | int | float | None]:
+    """The receipt block both services publish. ``expires_at`` is the wait or paid expiry only.
+
+    While an input is unreadable ``reason`` says so and ``expires_at`` still shows that expiry:
+    the earlier read deadline is an internal retry bound, not a promise about the job.
+    """
+    receipt = place.receipt
+    started, finished = receipt.started_at, receipt.finished_at
+    phase = "waiting" if started is None else "working"
+    if finished is not None:
+        phase = "finished"
+
+    def text(value: datetime | None) -> str | None:
+        return None if value is None else value.isoformat()
+
+    return {
+        "contract": QUEUE_CONTRACT,
+        "phase": phase,
+        "position": place.position,
+        "snapshot_version": place.snapshot_version,
+        "accepted_at": text(receipt.accepted_at),
+        "expires_at": text(receipt.expires_at),
+        "started_at": text(started),
+        "finished_at": text(finished),
+        "waiting_seconds": max(0.0, receipt.waiting_seconds(now)),
+        "working_seconds": max(0.0, receipt.working_seconds(now)),
+        "reason": receipt.reason,
+    }
+
+
+def is_store_busy(error: BaseException) -> bool:
+    """Whether SQLite refused only because another writer held the store."""
+    code = getattr(error, "sqlite_errorcode", None)
+    return type(code) is int and code & _SQLITE_PRIMARY_MASK in _SQLITE_LOCK_ERRORS
+
+
+def queue_refusal(
+    error: BaseException,
+    *,
+    queue_block: str,
+    busy_setting: str,
+    busy_timeout_ms: int,
+    waited_ms: int,
+) -> QueueRefusal | None:
+    """Name the setting, its limit and the measured usage, or None for an unrelated error."""
+    if is_store_busy(error):
+        return QueueRefusal(
+            503,
+            "queue_store_busy",
+            f"The job store stayed locked for {waited_ms} ms; {busy_setting} allows "
+            f"{busy_timeout_ms} ms. No job was accepted. Send the request again.",
+            {"setting": busy_setting, "limit": busy_timeout_ms, "usage": waited_ms},
+        )
+    if not isinstance(error, QueueError):
+        return None
+    limit, usage = error.details.get("limit"), error.details.get("usage")
+    requested = error.details.get("requested")
+    setting = f"{queue_block}.{error.details.get('setting')}"
+    fields = {"setting": setting, "limit": limit, "usage": usage, "requested": requested}
+    if error.code == "queue_storage_budget":
+        if isinstance(limit, int) and isinstance(requested, int) and requested > limit:
+            return QueueRefusal(
+                413,
+                "queue_request_exceeds_budget",
+                f"This request needs {requested} bytes and {setting} allows {limit} bytes for all "
+                "waiting jobs, so it can never be accepted. Send smaller images or raise the "
+                "setting.",
+                fields,
+            )
+        return QueueRefusal(
+            429,
+            error.code,
+            f"Waiting jobs use {usage} of the {limit} bytes {setting} allows and this request "
+            f"needs {requested} bytes. Retry after waiting jobs have started, or raise the "
+            "setting.",
+            fields,
+        )
+    if error.code == "queue_disk_reserve":
+        return QueueRefusal(
+            507,
+            error.code,
+            f"The disk has {usage} bytes free, {setting} keeps {limit} bytes free and this "
+            f"request needs {requested} bytes. Free disk space, then retry.",
+            fields,
+        )
+    return QueueRefusal(409, error.code, "", {})
 
 
 @dataclass(frozen=True)
@@ -118,12 +221,15 @@ class _Entry(NamedTuple):
     spool_size: int
     retired: int
     read_expires: str | None
+    config_hash: str | None
 
     @property
     def waiting(self) -> bool:
         return self.started is None and self.finished is None
 
 
+# Protocol-bound: the versioned queue block of a job receipt.
+QUEUE_CONTRACT = "job-queue/1"
 # Protocol-bound: unsigned 64-bit length per frame and integer keys derived from SQLite row IDs.
 _WORD = Struct(">Q")
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
@@ -168,6 +274,7 @@ _SCHEMA = (
         spool_size INTEGER NOT NULL CHECK(spool_size > 0),
         retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0, 1)),
         read_expires TEXT,
+        config_hash TEXT,
         UNIQUE (actor, key_hash)
     )""",
     """CREATE INDEX IF NOT EXISTS job_queue_waiting_actor ON job_queue_entries (actor, seq)
@@ -206,10 +313,11 @@ def initialize_queue(connection: SqliteConnection) -> None:
     """Run additive DDL inside the owning store's schema transaction."""
     for statement in _SCHEMA:
         connection.execute(statement)
-    # A store opened by an earlier build has the table without the read deadline.
-    columns = connection.execute("PRAGMA table_info(job_queue_entries)").fetchall()
-    if not any(column[1] == "read_expires" for column in columns):
-        connection.execute("ALTER TABLE job_queue_entries ADD COLUMN read_expires TEXT")
+    # A store opened by an earlier build has the table without these columns.
+    columns = {column[1] for column in connection.execute("PRAGMA table_info(job_queue_entries)")}
+    for name in ("read_expires", "config_hash"):
+        if name not in columns:
+            connection.execute(f"ALTER TABLE job_queue_entries ADD COLUMN {name} TEXT")
     connection.execute(_READ_EXPIRY_INDEX)
 
 
@@ -249,6 +357,7 @@ def _receipt(row: _Entry) -> QueueReceipt:
         _time(row.deadline),
         _time(row.finished),
         row.reason,
+        row.config_hash,
     )
 
 
@@ -404,6 +513,85 @@ def _remove_turn(connection: SqliteConnection, actor: str, seq: int, *, claimed:
     connection.execute("UPDATE job_queue_meta SET snapshot=snapshot+1 WHERE id=1")
 
 
+@contextmanager
+def _snapshot(connection: SqliteConnection) -> Iterator[None]:
+    """One read snapshot, ended before the store's closing check of this connection.
+
+    That check compares the newest commit this process saw with what the connection reads. A
+    snapshot still open when another thread commits would look like a rolled-back database.
+    """
+    connection.execute("BEGIN")
+    try:
+        yield
+    finally:
+        connection.execute("ROLLBACK")
+
+
+class QueuePump:
+    """Start waiting jobs as soon as something changed; a timer only settles leftovers.
+
+    A kick runs one pass and never blocks its caller. A kick during a pass makes that pass look
+    once more, so no wake-up is lost. ``own`` starts the pass as an operation its service waits
+    for before it closes. The timer pass first runs ``settle_due`` (expiry, failed writes).
+    """
+
+    def __init__(
+        self,
+        *,
+        start_next: Callable[[], Awaitable[bool]],
+        settle_due: Callable[[], Awaitable[None]],
+        own: Callable[[Coroutine[Any, Any, None]], asyncio.Task[None]],
+        scan_interval_seconds: float,
+        logger: logging.Logger,
+    ) -> None:
+        self._start_next = start_next
+        self._settle_due = settle_due
+        self._own = own
+        self._interval = bounded_wait(scan_interval_seconds)
+        self._logger = logger
+        self._again = False
+        self._scan_due = False
+        self._pass: asyncio.Task[None] | None = None
+        self._timer: asyncio.Task[None] | None = None
+        self._stopped = False
+        self.held: Callable[[], bool] = lambda: False
+
+    def kick(self) -> None:
+        if self._stopped:
+            return
+        self._again = True
+        if self._pass is None or self._pass.done():
+            self._pass = self._own(self._run())
+        if self._timer is None:
+            self._timer = asyncio.create_task(self._scan(), name="job-queue-scan")
+
+    def stop(self) -> None:
+        """Begin no further pass. The caller waits for the running one through ``own``."""
+        self._stopped = True
+        if self._timer is not None:
+            self._timer.cancel()
+
+    async def _scan(self) -> None:
+        while True:
+            await asyncio.sleep(self._interval)
+            if not self.held():
+                self._scan_due = True
+                self.kick()
+
+    async def _run(self) -> None:
+        while self._again and not self._stopped:
+            self._again = False
+            scan, self._scan_due = self._scan_due, False
+            try:
+                if scan and not self.held():
+                    await self._settle_due()
+                while not self._stopped and not self.held() and await self._start_next():
+                    pass
+            except Exception as error:
+                # The jobs stay in the queue; the next kick or scan looks again.
+                self._logger.error("job queue pass failed: %s", type(error).__name__)
+
+
 class DurableJobQueue:
     """A store-owned intake queue. Call blocking methods on a worker thread from async code."""
 
@@ -521,6 +709,7 @@ class DurableJobQueue:
         actor_id: str,
         idempotency_key: str,
         request_sha256: str,
+        config_sha256: str,
         parts: tuple[bytes, ...],
         paid_until: datetime | None = None,
     ) -> tuple[QueueReceipt, bool]:
@@ -530,6 +719,8 @@ class DurableJobQueue:
         key_hash = _key_hash(idempotency_key)
         if _DIGEST.fullmatch(request_sha256) is None:
             raise ValueError("invalid queue request digest")
+        if _DIGEST.fullmatch(config_sha256) is None:
+            raise ValueError("invalid queue profile digest")
         size = _measure(parts)
         spool_id: str | None = None
         free: int | None = None
@@ -568,22 +759,28 @@ class DurableJobQueue:
                 if size > budget - used:
                     raise QueueError(
                         "queue_storage_budget",
-                        details={"setting": "disk_budget_bytes", "limit": budget, "usage": used},
+                        details={
+                            "setting": "disk_budget_bytes",
+                            "limit": budget,
+                            "usage": used,
+                            "requested": size,
+                        },
                     )
                 free = shutil.disk_usage(self._safe_spool()).free
                 if size > free - self._settings.min_free_bytes:
-                    raise self._disk_reserve_error(free)
+                    raise self._disk_reserve_error(free, size)
                 spool_id = uuid4().hex
                 digest_hex = self._store_parts(spool_id, parts)
                 free = shutil.disk_usage(self._safe_spool()).free
                 if free < self._settings.min_free_bytes:
-                    raise self._disk_reserve_error(free)
+                    raise self._disk_reserve_error(free, size)
                 now = self._clock()
                 expires, reason = self._expiry(now, paid_until)
                 (seq,) = connection.execute(
                     "INSERT INTO job_queue_entries "
                     "(job_id,actor,key_hash,request_hash,state,accepted,expires,expiry_reason,"
-                    "spool_id,spool_hash,spool_size) VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING seq",
+                    "spool_id,spool_hash,spool_size,config_hash) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING seq",
                     (
                         job_id,
                         actor_id,
@@ -596,6 +793,7 @@ class DurableJobQueue:
                         spool_id,
                         digest_hex,
                         size,
+                        config_sha256,
                     ),
                 ).fetchone()
                 _append_turn(connection, actor_id, seq)
@@ -614,16 +812,17 @@ class DurableJobQueue:
             if (isinstance(error, OSError) and error.errno in _DISK_FULL) or (
                 type(sqlite_code) is int and sqlite_code & _SQLITE_PRIMARY_MASK == _SQLITE_FULL
             ):
-                raise self._disk_reserve_error(free) from error
+                raise self._disk_reserve_error(free, size) from error
             raise
 
-    def _disk_reserve_error(self, free: int | None) -> QueueError:
+    def _disk_reserve_error(self, free: int | None, requested: int) -> QueueError:
         return QueueError(
             "queue_disk_reserve",
             details={
                 "setting": "min_free_bytes",
                 "limit": self._settings.min_free_bytes,
                 "usage": free,
+                "requested": requested,
             },
         )
 
@@ -635,10 +834,37 @@ class DurableJobQueue:
             ).fetchone()
             return int(used)
 
+    def waiting_count(self) -> int:
+        """Jobs still in line. A reading for operators, never an admission limit."""
+        with self._connect() as connection:
+            (count,) = connection.execute(
+                "SELECT COALESCE(SUM(count),0) FROM job_queue_tenants"
+            ).fetchone()
+            return int(count)
+
+    def receipt(self, job_id: str) -> QueueReceipt | None:
+        """The receipt whoever owns it. The caller checks the actor before showing it."""
+        with self._connect() as connection:
+            row = self._entry(connection, _ident(job_id))
+            return None if row is None else _receipt(row)
+
+    def find(self, *, actor_id: str, idempotency_key: str) -> QueueReceipt | None:
+        """The receipt this actor's live key names, read before any new-admission check."""
+        with self._connect() as connection:
+            row = connection.execute(
+                f"SELECT {_ENTRY} FROM job_queue_entries WHERE actor=? AND key_hash=?",
+                (_ident(actor_id), _key_hash(idempotency_key)),
+            ).fetchone()
+        if row is None:
+            return None
+        receipt = _receipt(_Entry(*row))
+        lifetime = self._key_lifetime
+        expired = lifetime is not None and self._clock() - receipt.accepted_at >= lifetime
+        return None if expired else receipt
+
     def position(self, job_id: str, *, actor_id: str) -> QueuePosition | None:
         """One owner-scoped WAL snapshot, indexed rank and receipt as seen together."""
-        with self._connect() as connection:
-            connection.execute("BEGIN")
+        with self._connect() as connection, _snapshot(connection):
             row = self._entry(connection, _ident(job_id))
             if row is None or row.actor != _ident(actor_id):
                 return None
@@ -864,6 +1090,24 @@ class DurableJobQueue:
         self._try_reap(job_id)
         return result
 
+    def adopt_claim(self, job_id: str, *, token: str) -> QueueClaim:
+        """Take over a stopped owner's claim on a job its store already registered.
+
+        The store is the authority on such a job, so neither the inputs nor the deadline are
+        judged here: a job that ended in time is not recorded as timed out because the restart
+        came later.
+        """
+        with self._write() as connection:
+            row = self._owned_claim(connection, job_id, token)
+            if not self._job_registered(connection, row.job_id):
+                raise QueueError("queue_inputs_unregistered")
+            return self._rotate_claim(connection, row, ())
+
+    def inputs_released(self, job_id: str) -> bool:
+        """Whether the store took the inputs over. Until then no work of the job has begun."""
+        with self._connect() as connection:
+            return bool(self._require_entry(connection, _ident(job_id)).retired)
+
     @staticmethod
     def _rotate_claim(
         connection: SqliteConnection, row: _Entry, parts: tuple[bytes, ...]
@@ -961,8 +1205,7 @@ class DurableJobQueue:
         except (OSError, ValueError):
             return False
         except Exception as error:
-            code = getattr(error, "sqlite_errorcode", None)
-            if type(code) is int and code & _SQLITE_PRIMARY_MASK in _SQLITE_LOCK_ERRORS:
+            if is_store_busy(error):
                 return False
             raise
 

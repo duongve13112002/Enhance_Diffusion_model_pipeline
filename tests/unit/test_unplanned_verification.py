@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Callable
@@ -68,6 +69,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.requirement_planner import PlannerServiceDecision, RequirementPlanningResult
 from image_correction.user_mask import USER_MASK_ROLE
+from tests.config_factories import queue_settings
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit.test_generation_correction_adapter import ACTOR, GEN_JOB
 
@@ -258,7 +260,7 @@ async def _direct_edit(
             rig.runtime, submitted, source
         ),
         max_concurrent_jobs=1,
-        max_queue_jobs=1,
+        queue=queue_settings(),
         shutdown_timeout_seconds=5.0,
     )
     base = request(SOURCE)
@@ -309,6 +311,16 @@ async def _direct_edit(
     )
     try:
         await dispatcher.submit(envelope, SOURCE, "actor-1", mask, edit_entry=True)
+        async with asyncio.timeout(20):
+            # A waiting job is idle too, so its start comes first.
+            while True:
+                row = rig.store.get_job(MASK_JOB)
+                if row is not None and row.state not in {
+                    CorrectionJobState.SUBMITTED,
+                    CorrectionJobState.QUEUED,
+                }:
+                    break
+                await asyncio.sleep(0.01)
         assert await dispatcher.wait_job_idle(MASK_JOB)
         return rig.store.get_job(MASK_JOB)
     finally:

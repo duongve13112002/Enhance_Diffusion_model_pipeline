@@ -46,10 +46,14 @@ from image_correction.correction_runtime import (
     CorrectionRuntimeError,
 )
 from image_correction.deterministic_composite import PreservationStrategyName
-from tests.config_factories import make_correction_api_limits, make_correction_app
+from tests.config_factories import (
+    make_correction_api_limits,
+    make_correction_app,
+    queue_settings,
+)
 
 
-def api_limits(*, concurrent: int = 2, queued: int = 2) -> CorrectionJobsApiLimits:
+def api_limits(*, concurrent: int = 2, **queue: object) -> CorrectionJobsApiLimits:
     return CorrectionJobsApiLimits(
         multipart=make_correction_api_limits(
             max_metadata_bytes=100_000,
@@ -62,7 +66,7 @@ def api_limits(*, concurrent: int = 2, queued: int = 2) -> CorrectionJobsApiLimi
         ),
         max_response_bytes=10_000,
         max_concurrent_jobs=concurrent,
-        max_queue_jobs=queued,
+        queue=queue_settings(**queue),
         request_timeout_seconds=2.0,
         shutdown_timeout_seconds=1.0,
         allowed_origins=("http://127.0.0.1:5173",),
@@ -77,7 +81,7 @@ def api_limits(*, concurrent: int = 2, queued: int = 2) -> CorrectionJobsApiLimi
         ({"multipart": None}, "multipart limits"),
         ({"max_response_bytes": 0}, "max_response_bytes"),
         ({"max_concurrent_jobs": 1}, "permit overlap"),
-        ({"max_queue_jobs": -1}, "queue capacity"),
+        ({"queue": None}, "queue settings"),
         ({"request_timeout_seconds": 0}, "must be positive"),
         ({"shutdown_timeout_seconds": True}, "must be positive"),
         ({"allowed_origins": ["http://localhost"]}, "allowed origins"),
@@ -291,7 +295,7 @@ def reviewed_dispatcher(runtime, project_tmp: Path) -> DurableCorrectionDispatch
             project_tmp, submission.planning_request, source_bytes
         ),
         max_concurrent_jobs=2,
-        max_queue_jobs=1,
+        queue=queue_settings(),
         shutdown_timeout_seconds=0.5,
     )
 
@@ -321,8 +325,8 @@ def reviewable_runtime(project_tmp: Path, calls: list[str]):
 
 
 @pytest.mark.asyncio
-async def test_owned_request_capacity_and_deadline_retain_physical_work_until_close() -> None:
-    operations = _OwnedRequestOperations(capacity=1, shutdown_timeout_seconds=0.01)
+async def test_owned_requests_overlap_without_a_count_limit_and_are_retained_until_close() -> None:
+    operations = _OwnedRequestOperations(shutdown_timeout_seconds=0.01)
     started = asyncio.Event()
     release = asyncio.Event()
     rejected_started = False
@@ -339,9 +343,16 @@ async def test_owned_request_capacity_and_deadline_retain_physical_work_until_cl
     loop = asyncio.get_running_loop()
     first = asyncio.create_task(operations.run(held(), deadline_monotonic=loop.time() + 2.0))
     await asyncio.wait_for(started.wait(), timeout=1.0)
-    with pytest.raises(CorrectionRuntimeAdmissionError, match="operation limit"):
-        await operations.run(must_not_start(), deadline_monotonic=loop.time() + 1.0)
-    assert rejected_started is False
+
+    async def answered(value: int) -> int:
+        return value
+
+    # Fifty more finish while the first is still held: none waits for it and none is refused.
+    replies = [
+        await operations.run(answered(value), deadline_monotonic=loop.time() + 1.0)
+        for value in range(50)
+    ]
+    assert replies == list(range(50)) and not first.done()
     release.set()
     assert await asyncio.wait_for(first, timeout=1.0) == "complete"
     await operations.close()
@@ -352,7 +363,7 @@ async def test_owned_request_capacity_and_deadline_retain_physical_work_until_cl
 
 @pytest.mark.asyncio
 async def test_owned_request_expired_deadline_does_not_start_operation() -> None:
-    operations = _OwnedRequestOperations(capacity=2, shutdown_timeout_seconds=0.01)
+    operations = _OwnedRequestOperations(shutdown_timeout_seconds=0.01)
     started = asyncio.Event()
 
     async def must_not_start() -> None:
@@ -365,6 +376,14 @@ async def test_owned_request_expired_deadline_does_not_start_operation() -> None
         )
     await operations.close()
     assert not started.is_set()
+
+
+def without_clock(receipt: dict[str, object]) -> dict[str, object]:
+    """A receipt without its running clock, so two reads of an unchanged job are equal."""
+
+    queue = receipt["queue"]
+    assert isinstance(queue, dict)
+    return receipt | {"queue": {k: v for k, v in queue.items() if k != "working_seconds"}}
 
 
 async def wait_for_state(
@@ -662,7 +681,7 @@ async def test_api_other_actor_cannot_read_or_mutate_existing_job(project_tmp: P
         assert imported == []
         still_planned = await client.get(url, headers=owner)
         assert still_planned.status_code == 200
-        assert still_planned.json() == planned
+        assert without_clock(still_planned.json()) == without_clock(planned)
 
 
 @pytest.mark.asyncio
@@ -719,7 +738,7 @@ async def test_api_stale_etags_do_not_advance_plan_candidate_or_cancel(
             {"error": "plan_review_conflict"},
         )
         unchanged = await client.get(url, headers=headers)
-        assert unchanged.json() == planned
+        assert without_clock(unchanged.json()) == without_clock(planned)
         assert calls == []
 
         authorized = await client.post(
@@ -740,7 +759,7 @@ async def test_api_stale_etags_do_not_advance_plan_candidate_or_cancel(
             {"error": "candidate_review_conflict"},
         )
         still_candidate = await client.get(url, headers=headers)
-        assert still_candidate.json() == candidate
+        assert without_clock(still_candidate.json()) == without_clock(candidate)
 
         accepted = await client.post(
             f"{url}/candidate-review",
@@ -1184,7 +1203,7 @@ async def test_api_background_failure_is_durable_not_orphaned(project_tmp: Path)
 
 
 @pytest.mark.asyncio
-async def test_api_admission_is_reserved_before_202(project_tmp: Path) -> None:
+async def test_api_accepts_past_its_slots_and_keeps_the_rest_in_line(project_tmp: Path) -> None:
     runtime = composed_runtime(project_tmp)
     source = png_bytes()
     release = asyncio.Event()
@@ -1196,7 +1215,7 @@ async def test_api_admission_is_reserved_before_202(project_tmp: Path) -> None:
     runtime._requirements.coordinator.run = block  # type: ignore[method-assign]
     app = create_correction_jobs_app(
         runtime=runtime,
-        limits=api_limits(concurrent=2, queued=0),
+        limits=api_limits(concurrent=2),
         planning_factory=lambda submission, source_bytes: gate_invocation(
             project_tmp,
             submission.planning_request,
@@ -1222,9 +1241,12 @@ async def test_api_admission_is_reserved_before_202(project_tmp: Path) -> None:
                     headers={"x-actor": "actor-1"},
                 )
             )
-        assert [item.status_code for item in responses] == [202, 202, 429]
+        assert [item.status_code for item in responses] == [202, 202, 202]
+        third = responses[-1].json()
+        assert third["state"] == "queued" and third["queue"]["phase"] == "waiting"
         assert runtime.store.get_job("capacity-3") is None
         release.set()
+        await wait_for_state(client, "capacity-3", {"needs_review"})
 
 
 @pytest.mark.asyncio
@@ -1245,7 +1267,7 @@ async def test_api_runs_only_configured_active_jobs_and_drains_durable_queue(
     runtime._requirements.coordinator.run = block  # type: ignore[method-assign]
     app = create_correction_jobs_app(
         runtime=runtime,
-        limits=api_limits(concurrent=2, queued=1),
+        limits=api_limits(concurrent=2),
         planning_factory=lambda submission, source_bytes: gate_invocation(
             project_tmp,
             submission.planning_request,
@@ -1276,8 +1298,10 @@ async def test_api_runs_only_configured_active_jobs_and_drains_durable_queue(
                 break
             await asyncio.sleep(0.005)
         assert started == ["slot-1", "slot-2"]
-        queued = runtime.store.get_job("slot-3")
-        assert queued is not None and queued.state is CorrectionJobState.QUEUED
+        # It waits in the queue: no store row, no image in memory, a place in line.
+        assert runtime.store.get_job("slot-3") is None
+        waiting = await client.get("/v1/correction/jobs/slot-3", headers={"x-actor": "actor-1"})
+        assert waiting.json()["state"] == "queued" and waiting.json()["queue"]["position"] == 1
 
         releases["slot-1"].set()
         for _ in range(100):
@@ -1465,14 +1489,14 @@ async def test_dispatcher_shutdown_drains_timed_out_blocking_submission(
     source = png_bytes()
     started = threading.Event()
     release = threading.Event()
-    original_submit = runtime.submit
+    original_prepare = runtime.prepare
 
-    def slow_submit(*args, **kwargs):  # type: ignore[no-untyped-def]
+    def slow_prepare(*args, **kwargs):  # type: ignore[no-untyped-def]
         started.set()
         assert release.wait(timeout=2.0)
-        return original_submit(*args, **kwargs)
+        return original_prepare(*args, **kwargs)
 
-    monkeypatch.setattr(runtime, "submit", slow_submit)
+    monkeypatch.setattr(runtime, "prepare", slow_prepare)
     app = create_correction_jobs_app(
         runtime=runtime,
         limits=replace(

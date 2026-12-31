@@ -60,6 +60,7 @@ from image_correction.store_interfaces import (
     JobStore,
     KnowledgeStore,
 )
+from tests.config_factories import EmptyQueue, queue_settings
 from tests.support.bounded_io import bounded_readline
 from tests.support.tracked_configs import tracked_configs
 from tests.unit.auto_reference_doubles import NOW
@@ -297,6 +298,9 @@ class _RecordingStore:
         self.recoveries += 1
         raise _RecoveryReachedError
 
+    def waiting_queue(self, _settings: object) -> EmptyQueue:
+        return EmptyQueue()
+
 
 class _RecoveryReachedError(Exception):
     """Stops ``recover`` right after the store's recovery ran (test-only)."""
@@ -316,7 +320,7 @@ async def test_correction_recovery_is_refused_while_another_process_serves_the_s
         runtime=cast(Any, runtime),
         planning_factory=cast(Any, None),
         max_concurrent_jobs=1,
-        max_queue_jobs=1,
+        queue=queue_settings(),
         shutdown_timeout_seconds=5.0,
     )
     with _holder(store.database_path) as child:
@@ -338,7 +342,7 @@ def _dispatcher(store: _RecordingStore) -> DurableCorrectionDispatcher:
         runtime=cast(Any, runtime),
         planning_factory=cast(Any, None),
         max_concurrent_jobs=1,
-        max_queue_jobs=1,
+        queue=queue_settings(),
         shutdown_timeout_seconds=5.0,
     )
 
@@ -451,6 +455,9 @@ class _RestartingStore:
         self.recoveries += 1
         return ()
 
+    def waiting_queue(self, _settings: object) -> EmptyQueue:
+        return EmptyQueue()
+
     def auto_reference_purge_targets(self, **_: object) -> tuple[str, ...]:
         return ()
 
@@ -513,7 +520,7 @@ def _restarting_dispatcher(tmp_path: Path) -> tuple[DurableCorrectionDispatcher,
         runtime=cast(Any, runtime),
         planning_factory=cast(Any, None),
         max_concurrent_jobs=1,
-        max_queue_jobs=1,
+        queue=queue_settings(),
         shutdown_timeout_seconds=5.0,
     )
     return dispatcher, runtime

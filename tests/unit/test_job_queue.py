@@ -24,7 +24,6 @@ from pydantic import ValidationError
 
 from image_correction import job_queue
 from image_correction.config import (
-    CorrectionServiceSettings,
     GenerationAdmissionSettings,
     QueueSettings,
 )
@@ -49,8 +48,11 @@ QUEUE_PROFILE = {
     "min_free_bytes": 1,
     "max_wait_seconds": None,
     "input_read_retry_seconds": 30.0,
+    "scan_interval_seconds": 5.0,
+    "max_concurrent_uploads": 2,
     "fairness": "tenant_fifo",
 }
+CONFIG = "c" * 64
 THREAD_LIMIT = 30
 
 
@@ -106,7 +108,7 @@ def open_queue(
     config = profile(**overrides)
     if isinstance(store, GenerationJobStore):
         return store.waiting_queue(GenerationAdmissionSettings.model_construct(queue=config))
-    return store.waiting_queue(CorrectionServiceSettings.model_construct(queue=config), clock=clock)
+    return store.waiting_queue(config, clock=clock)
 
 
 def job(index: int) -> str:
@@ -119,6 +121,7 @@ def submit(queue: DurableJobQueue, index: int, *, tenant: str = "first", **overr
         "actor_id": tenant,
         "idempotency_key": f"key-{index}",
         "request_sha256": REQUEST,
+        "config_sha256": CONFIG,
         "parts": PARTS,
     }
     return queue.accept(**(arguments | overrides))
@@ -780,6 +783,15 @@ def test_required_queue_settings(field: str) -> None:
         ("input_read_retry_seconds", float("nan")),
         ("input_read_retry_seconds", 1e-9),
         ("input_read_retry_seconds", 1e12),
+        ("scan_interval_seconds", None),
+        ("scan_interval_seconds", 0.0),
+        ("scan_interval_seconds", True),
+        ("scan_interval_seconds", float("inf")),
+        ("scan_interval_seconds", float("nan")),
+        ("max_concurrent_uploads", None),
+        ("max_concurrent_uploads", 1),
+        ("max_concurrent_uploads", True),
+        ("max_concurrent_uploads", 2.0),
         ("fairness", "shortest_first"),
     ],
 )
@@ -798,7 +810,12 @@ def test_exact_disk_budget_and_free_reserve(
     monkeypatch.setattr(job_queue.shutil, "disk_usage", lambda path: SimpleNamespace(free=free))
     with pytest.raises(QueueError, match="queue_disk_reserve") as low_space:
         submit(queue, 1)
-    assert low_space.value.details == {"setting": "min_free_bytes", "limit": 10, "usage": free}
+    assert low_space.value.details == {
+        "setting": "min_free_bytes",
+        "limit": 10,
+        "usage": free,
+        "requested": SPOOL_BYTES,
+    }
     check_bytes(queue, 0)
     free += 1
     assert submit(queue, 1)[1]
@@ -809,6 +826,7 @@ def test_exact_disk_budget_and_free_reserve(
         "setting": "disk_budget_bytes",
         "limit": SPOOL_BYTES,
         "usage": SPOOL_BYTES,
+        "requested": 9,
     }
     check_bytes(queue, SPOOL_BYTES)
     queue.cancel_waiting(job(1), actor_id="first")
@@ -841,7 +859,12 @@ def test_disk_reserve_refusal_reports_post_write_free_bytes(
     )
     with pytest.raises(QueueError, match="queue_disk_reserve") as below_reserve:
         submit(queue, 1)
-    assert below_reserve.value.details == {"setting": "min_free_bytes", "limit": 10, "usage": 9}
+    assert below_reserve.value.details == {
+        "setting": "min_free_bytes",
+        "limit": 10,
+        "usage": 9,
+        "requested": SPOOL_BYTES,
+    }
     check_bytes(queue, 0)
 
 
@@ -928,6 +951,30 @@ def test_expiry_equality_and_paid_reason(
     assert isinstance(waited, QueueReceipt) and waited.reason == "queue_wait_expired"
     assert waited.state == "timed_out" and waited.started_at is None
     check_bytes(queue, 0)
+
+
+@pytest.mark.parametrize("kind", ["generation", "correction"])
+def test_a_commit_during_a_position_read_is_not_a_rollback(
+    project_tmp: Path, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store's closing check must not read through the finished position snapshot."""
+
+    clock = ClockDouble()
+    queue = open_queue(open_store(project_tmp, clock, kind), clock)
+    submit(queue, 1)
+    before = queue.position(job(1), actor_id="first")
+    rank, others = job_queue._rank_before, iter((2,))
+
+    def commit_first(*args: Any) -> int:
+        for index in others:
+            submit(queue, index)
+        return rank(*args)
+
+    monkeypatch.setattr(job_queue, "_rank_before", commit_first)
+    during = queue.position(job(1), actor_id="first")
+    assert before is not None and during == before
+    after = queue.position(job(2), actor_id="first")
+    assert after is not None and after.snapshot_version > before.snapshot_version
 
 
 @pytest.mark.parametrize("due", [False, True])

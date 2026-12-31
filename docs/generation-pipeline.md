@@ -39,7 +39,7 @@ The generator, editor, requirement planner and diagnostic can retry an explicit 
 - Only forward edges or an edge to a terminal are legal; a terminal row is immutable in SQLite (trigger).
 - `completed` is named by one function (`_terminal_for_verdict`). It needs a full generation pass (verdict bound to job, candidate bytes, ledger, original prompt and references digests, caps equal to the job caps) or a bound correction pass.
 - The manual-selection wait is outside the job deadline (`acceptance.selection_deadline_seconds`) and holds no GPU lease.
-- `generation_pipeline.deadlines.job_seconds` includes admission and the wait for a job slot. A queued job that expires settles without starting a stage.
+- `generation_pipeline.deadlines.job_seconds` starts when a slot claims the job. The wait before it is bounded only by `admission.queue.max_wait_seconds` (null for no limit). A waiting job that expires settles without starting a stage.
 - Every prompt, tag-style included, goes through the VLM planner (R-244).
 
 ## Terminals
@@ -283,7 +283,7 @@ A pass claim on the unedited source cannot finish an edit with required samples.
 
 ## Concurrency
 
-Jobs overlap up to `admission.max_concurrent_jobs`; local GPU stages share `admission.max_concurrent_heavy_stages` (1 on dev and the 8 GB example, 4 elsewhere) behind the host GPU lease; the hosted generation stage uses its own limit. See [gpu-execution.md](gpu-execution.md).
+Jobs overlap up to `admission.max_concurrent_jobs` and further jobs wait in [the queue](../contracts/README.md#waiting-queue-job-queue1) without a count limit; local GPU stages share `admission.max_concurrent_heavy_stages` (1 on dev and the 8 GB example, 4 elsewhere) behind the host GPU lease; the hosted generation stage uses its own limit. See [gpu-execution.md](gpu-execution.md).
 
 **Generation details (R-267, decisions 567, 574 and 575).** The service holds the generator prompt, enhanced prompt and ordered planner items in memory for a generation job once the prompt is ready. The three required `generation_pipeline.admission` keys bound retention of finished jobs. `prompt_text_hold_entries` and `prompt_text_hold_seconds` allow zero to disable the hold. `prompt_text_hold_bytes` charges UTF-8 bytes of both prompts and every item ID, kind and text, plus one byte per folded-carrier flag. The committed values are 32, 4,194,304 and 3,600 seconds. Eviction is oldest first. Expiry, restart or an oversize entry can make the details unavailable.
 

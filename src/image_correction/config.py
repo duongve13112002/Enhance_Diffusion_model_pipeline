@@ -7935,6 +7935,12 @@ class QueueSettings(FrozenConfigModel):
     min_free_bytes: StrictInt = Field(gt=0)
     max_wait_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
     input_read_retry_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    # How often an idle dispatcher settles expired jobs and retries an unreadable input. A new
+    # job or a freed job slot starts a dispatch at once and never waits for this interval.
+    scan_interval_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    # Request bodies held in memory at once. A further upload waits for its turn before its
+    # request timeout starts; it is never refused. At least two, so uploads overlap.
+    max_concurrent_uploads: StrictInt = Field(ge=2)
     fairness: QueueFairness
 
     @field_validator("max_wait_seconds", "input_read_retry_seconds")
@@ -7951,6 +7957,16 @@ class QueueSettings(FrozenConfigModel):
             if rounded <= timedelta(0):
                 raise ValueError("queue duration is below timestamp resolution")
         return value
+
+
+def _refuse_waiting_job_limit(value: object, owner: str) -> object:
+    """Name the retired key instead of ignoring it: a profile must not appear to cap the line."""
+    if isinstance(value, Mapping) and "max_queue_jobs" in value:
+        raise ValueError(
+            f"{owner}.max_queue_jobs is retired: waiting jobs have no count limit (decision 1205); "
+            f"{owner}.queue bounds their disk space and waiting time"
+        )
+    return value
 
 
 class CorrectionServiceSettings(FrozenConfigModel):
@@ -7995,7 +8011,6 @@ class CorrectionServiceSettings(FrozenConfigModel):
     max_parts: StrictInt = Field(ge=1)
     request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_concurrent_jobs: StrictInt = Field(ge=2)
-    max_queue_jobs: StrictInt = Field(ge=0)
     job_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     planning_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     reference_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
@@ -8004,6 +8019,11 @@ class CorrectionServiceSettings(FrozenConfigModel):
     sam_max_candidates: StrictInt = Field(ge=1, le=SAM_QUERY_MAX_CANDIDATES)
     candidate_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_waiting_job_limit(cls, value: object) -> object:
+        return _refuse_waiting_job_limit(value, "correction.service")
 
     @field_validator("service_id")
     @classmethod
@@ -11334,8 +11354,8 @@ class GenerationAdmissionSettings(FrozenConfigModel):
     """Concurrent admission of generation jobs and the busy-generator retry bound.
 
     Jobs overlap up to ``max_concurrent_jobs`` (at least two, so independent work is not
-    serialized by policy); GPU stages still serialize behind the host lease. Above
-    ``max_concurrent_jobs + max_queue_jobs`` a new job is refused with a 429.
+    serialized by policy); GPU stages still serialize behind the host lease. Every further job
+    waits on disk in ``queue``, without a count limit (decision 1205).
     ``max_concurrent_heavy_stages`` bounds how many jobs run a model stage (planner, enhancer,
     generator, verifier) at once: 1 keeps one heavy model resident on the 8 GB profile. A generator
     that answers ``overloaded`` is retried ``generator_busy_retries`` times inside the
@@ -11346,7 +11366,6 @@ class GenerationAdmissionSettings(FrozenConfigModel):
 
     queue: QueueSettings
     max_concurrent_jobs: StrictInt = Field(ge=2)
-    max_queue_jobs: StrictInt = Field(ge=0)
     max_concurrent_heavy_stages: StrictInt = Field(ge=1)
     generator_busy_retries: StrictInt = Field(ge=0)
     generator_busy_backoff_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
@@ -11382,6 +11401,7 @@ class GenerationAdmissionSettings(FrozenConfigModel):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
+        value = _refuse_waiting_job_limit(value, "generation_pipeline.admission")
         if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
             raise ValueError("generation admission must declare every setting explicitly")
         return value

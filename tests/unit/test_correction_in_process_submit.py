@@ -31,6 +31,7 @@ from image_correction.user_supplied_references import (
     UserSuppliedReference,
     declare_user_references,
 )
+from tests.config_factories import EmptyQueue, queue_settings
 from tests.unit.test_correction_gate import _gate_invocation, _request
 from tests.unit.test_correction_gate_prior import NO_BUNDLE, generation_ledger
 
@@ -41,7 +42,9 @@ class StubRuntime:
     """Records submissions, planning invocations and background failures."""
 
     def __init__(self) -> None:
-        self.store = SimpleNamespace(get_job=lambda _job_id: None)
+        self.store = SimpleNamespace(
+            get_job=lambda _job_id: None, waiting_queue=lambda _settings: EmptyQueue()
+        )
         self.submitted: list[str] = []
         self.planned: list[CorrectionGateInvocation] = []
         self.failures: list[str] = []
@@ -79,7 +82,7 @@ def make(tmp_path: Path) -> tuple[DurableCorrectionDispatcher, StubRuntime, list
         runtime=runtime,  # type: ignore[arg-type]
         planning_factory=factory,
         max_concurrent_jobs=2,
-        max_queue_jobs=2,
+        queue=queue_settings(),
         shutdown_timeout_seconds=5.0,
     )
     return dispatcher, runtime, factory_calls
@@ -175,7 +178,8 @@ async def test_in_process_edit_marker_mismatch_refuses_before_storage(
 async def test_a_standalone_job_plans_without_a_prior(tmp_path: Path) -> None:
     dispatcher, runtime, _ = make(tmp_path)
     dispatcher._planning_factory = lambda _submission, _source: _gate_invocation(tmp_path)
-    await dispatcher.submit(envelope("plain-job"), b"12345678", "actor-1")
+    # The direct path; test_queue_services covers a standalone job that comes through the queue.
+    await dispatcher._submit(envelope("plain-job"), b"12345678", "actor-1", None)
     await settle(dispatcher)
     assert runtime.planned and runtime.planned[0].prior is None
 
@@ -376,7 +380,7 @@ async def test_a_failing_planning_factory_releases_the_in_memory_prior(tmp_path:
         runtime=runtime,  # type: ignore[arg-type]
         planning_factory=broken,
         max_concurrent_jobs=2,
-        max_queue_jobs=2,
+        queue=queue_settings(),
         shutdown_timeout_seconds=5.0,
     )
     with pytest.raises(RuntimeError, match="factory failure"):

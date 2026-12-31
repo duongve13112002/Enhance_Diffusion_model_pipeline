@@ -7,9 +7,15 @@ Full generation and correction profiles require a `queue` block under
 explicit `null` for unlimited wait. Set `input_read_retry_seconds` to a positive
 duration after the first failed read. See the [queue note](../docs/note/T59-queue-core.md)
 for expiry and recovery behavior. The committed profiles declare a 4 GiB
-spool budget and a 2 GiB free-space reserve per queue. Slice A provides the
-storage and claim interface. The existing HTTP and runner paths use their
-current admission settings until slice B connects the queue.
+spool budget and a 2 GiB free-space reserve per queue.
+
+Set `scan_interval_seconds` to a positive duration: the service looks for expired
+jobs and unread inputs that often, while a new or freed place starts the next job
+at once. Set `max_concurrent_uploads` to at least 2: that many request bodies are
+in memory at a time and later uploads wait for a turn. The committed 5 seconds and
+4 uploads are provisional. `max_concurrent_jobs` limits running jobs. Remove
+`max_queue_jobs` from both blocks: waiting jobs have no count limit (decision 1205)
+and a profile that still has the key is refused by name.
 
 Every correction route declares `correction.preservation.<route>.keep_unchanged` with
 `enabled`, `difference_threshold` (mean RGB difference on the 8-bit sample scale),

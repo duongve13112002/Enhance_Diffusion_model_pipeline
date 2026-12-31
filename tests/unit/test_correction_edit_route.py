@@ -92,13 +92,14 @@ async def test_edit_route_admits_a_marked_request_and_types_the_stored_job(proje
         )
         # The same idempotency key answers the same job, as the generic route does.
         assert again.status_code == 200
+        # The request artifact is stored when the queued job is started.
+        await wait_for_state(client, "edit-job-1", {"awaiting_plan_review"})
         stored = next(
             item
             for item in runtime.store.artifacts_for_job("edit-job-1")
             if item.kind is CorrectionArtifactKind.REQUEST
         )
         assert json.loads(runtime.store.read_artifact(stored.artifact_id))["edit_job"] == "edit-v1"
-        await wait_for_state(client, "edit-job-1", {"awaiting_plan_review"})
 
 
 @pytest.mark.asyncio

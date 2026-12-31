@@ -41,7 +41,6 @@ from image_correction.correction_jobs import (
     CorrectionJobState,
     CorrectionJobStore,
     CorrectionJobStoreError,
-    DurableCorrectionJob,
 )
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
@@ -50,6 +49,7 @@ if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
     from image_correction.correction_jobs_api import (
         CorrectionJobSubmissionEnvelope,
+        CorrectionJobView,
         DurableCorrectionDispatcher,
     )
 
@@ -137,7 +137,7 @@ class EditJob:
         )
 
     @classmethod
-    def from_durable(cls, job: DurableCorrectionJob) -> EditJob:
+    def from_durable(cls, job: CorrectionJobView) -> EditJob:
         return cls(
             job_id=job.job_id,
             actor_id=job.actor_id,
@@ -327,7 +327,7 @@ class CorrectionEditService:
         """A refusal is proven only when no job of the key is left running."""
 
         try:
-            job = await asyncio.to_thread(self._store.get_job, job_id)
+            job = await asyncio.to_thread(self._dispatcher.stored_view, job_id)
         except CorrectionJobStoreError:
             raise EditServiceError("edit_submission_ambiguous") from None
         if job is not None and not (
@@ -336,9 +336,9 @@ class CorrectionEditService:
         ):
             raise EditServiceError("edit_submission_ambiguous")
 
-    def _owned_job(self, actor_id: str, job_id: str) -> DurableCorrectionJob:
+    def _owned_job(self, actor_id: str, job_id: str) -> CorrectionJobView:
         try:
-            job = self._store.get_job(job_id)
+            job = self._dispatcher.stored_view(job_id)
         except CorrectionJobStoreError:
             raise EditServiceError("edit_job_unreadable") from None
         if job is None or job.actor_id != actor_id:
@@ -346,13 +346,24 @@ class CorrectionEditService:
         return job
 
     def _read_outputs(self, actor_id: str, job_id: str, *, diagnostics: bool) -> EditOutputs:
-        from image_correction.correction_jobs_api import planning_details
+        from image_correction.correction_jobs_api import WaitingCorrectionJob, planning_details
         from image_correction.generation_correction import (
             automatic_cap_reasons,
             verified_automatic_pass,
         )
 
         job = self._owned_job(actor_id, job_id)
+        if isinstance(job, WaitingCorrectionJob):
+            # It never started, so it stored nothing.
+            return EditOutputs(
+                passed=False,
+                unverified_reason=job.reason_code,
+                cap_reasons=(),
+                delivered_sha256=None,
+                images=(),
+                final_reports=(),
+                error=None,
+            )
         try:
             artifacts = self._store.artifacts_for_job(job_id)
         except CorrectionJobStoreError:

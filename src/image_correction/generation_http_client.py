@@ -78,6 +78,7 @@ from image_correction.generation_pipeline import (
     GenerationPipelineError,
     GenerationSubmission,
 )
+from image_correction.job_queue import QUEUE_CONTRACT
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.outbound_tls import (
     client_verify,
@@ -119,6 +120,7 @@ _RECEIPT_KEYS: Final = frozenset(
         "updated_at",
         "deadline_at",
         "terminal_at",
+        "queue",
         "record",
     }
 )
@@ -339,7 +341,8 @@ class RemoteGenerationJob:
     config_sha256: str
     created_at: datetime
     updated_at: datetime
-    deadline_at: datetime
+    # None until the job leaves the waiting queue, and for one that ended without starting.
+    deadline_at: datetime | None
     terminal_at: datetime | None
     cancel_requested: bool
     reason_code: str | None
@@ -532,11 +535,24 @@ def _timestamp(value: object) -> datetime:
     return parsed
 
 
+def _never_started(queue: object) -> bool:
+    """Whether the receipt's queue block says the job has no working time, so no deadline."""
+
+    if queue is None:
+        return False
+    if not isinstance(queue, dict) or queue.get("contract") != QUEUE_CONTRACT:
+        raise _malformed()
+    return queue.get("started_at") is None
+
+
 def parse_receipt(data: bytes, *, expected_job_id: str | None) -> RemoteGenerationJob:
     """Parse one job receipt; anything but the exact documented shape is refused."""
 
     payload = _json_object(data)
-    if set(payload) != _RECEIPT_KEYS:
+    # A server without the waiting queue sends no ``queue`` key.
+    if set(payload) | {"queue"} != _RECEIPT_KEYS:
+        raise _malformed()
+    if payload["deadline_at"] is None and not _never_started(payload.get("queue")):
         raise _malformed()
     job_id, state_text = payload["job_id"], payload["state"]
     if not isinstance(job_id, str) or _JOB_ID.fullmatch(job_id) is None:
@@ -570,7 +586,9 @@ def parse_receipt(data: bytes, *, expected_job_id: str | None) -> RemoteGenerati
         config_sha256=payload["config_sha256"],
         created_at=_timestamp(payload["created_at"]),
         updated_at=_timestamp(payload["updated_at"]),
-        deadline_at=_timestamp(payload["deadline_at"]),
+        deadline_at=(
+            None if payload["deadline_at"] is None else _timestamp(payload["deadline_at"])
+        ),
         terminal_at=terminal_at,
         cancel_requested=cancel_requested,
         reason_code=reason_code,

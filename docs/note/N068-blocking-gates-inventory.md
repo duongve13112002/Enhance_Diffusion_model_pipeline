@@ -32,7 +32,7 @@ Prompt classes: MO missing object, CT count, AT attribute, SP spatial relation, 
 |---|---|---|---|---|---|
 | A1 | Request policy exceeds deployment policy (rounds, VLM calls, cloud/pose/layout/global, placement scope, same-size) | request asks more than deployment | policy (deployment `PS.allow_*`, all default false) | GL, EV, RF need allow flags: request and deployment must both be true | correction_runtime.py:1452-1478 |
 | A2 | `cloud_editor_disallowed`, `legacy_reference_bundle_disallowed`, reference rights/expiry `InputRefusalCode`s | cloud editor without `allow_cloud`; bad bundle | switch (`PS.allow_cloud` false) and invariant (rights) | RF if rights unclear | correction_runtime.py:790-807; reference_pipeline.py:18-36 |
-| A3 | `planning admission is full` (HTTP 429 `correction_admission_full`), 408 timeout, 413, 422, 409, 401/403 | queue full or invalid | threshold (planner queue and admission limits, N067 r7) | none per edit class | correction_runtime.py; correction_jobs_api.py |
+| A3 | queue storage refusals ([`job-queue/1`](../../contracts/README.md#waiting-queue-job-queue1)), 408 timeout, 413, 422, 409, 401/403 | queue storage full or invalid | threshold (planner queue and queue storage limits, N067 r7) | none per edit class | correction_runtime.py; correction_jobs_api.py |
 | A4 | `reference_binding_deadline_exceeded` | slow reference binding | threshold (N067 r7) | RF | correction_runtime.py |
 
 ### 1.3 Planning and coverage (outcome: needs_review unless noted)

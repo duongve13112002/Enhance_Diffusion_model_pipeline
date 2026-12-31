@@ -227,6 +227,7 @@ def single_route(
     # harness freezes a 0-px, 0-feather deterministic-composite baseline, so the
     # test-owned single-route profile selects that strategy explicitly.
     correction["preservation"][route_id] = {
+        "keep_unchanged": correction["preservation"][route_id]["keep_unchanged"],
         "strategy": "deterministic_composite",
         "inner_feather_px": 0,
         "png_compress_level": 6,

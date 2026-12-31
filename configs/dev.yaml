@@ -2039,13 +2039,14 @@ generation_pipeline:
     max_resumes_per_job: 2
   admission:
     max_concurrent_jobs: 2
-    max_queue_jobs: 8
     max_concurrent_heavy_stages: 1
     queue:
       disk_budget_bytes: 4294967296
       min_free_bytes: 2147483648
       max_wait_seconds: null
       input_read_retry_seconds: 30.0
+      scan_interval_seconds: 5.0
+      max_concurrent_uploads: 4
       fairness: tenant_fifo
     generator_busy_retries: 2
     generator_busy_backoff_seconds: 5.0
@@ -2656,7 +2657,6 @@ correction:
     max_parts: 68
     request_timeout_seconds: 120.0
     max_concurrent_jobs: 2
-    max_queue_jobs: 16
     job_timeout_seconds: 4500.0
     # Decision 282b: 720 s holds four placement calls of (call + repair) x 90 s;
     # a later call that would not fit is refused as placement_deadline_exceeded.
@@ -2669,6 +2669,8 @@ correction:
       min_free_bytes: 2147483648
       max_wait_seconds: null
       input_read_retry_seconds: 30.0
+      scan_interval_seconds: 5.0
+      max_concurrent_uploads: 4
       fairness: tenant_fifo
     sam_max_candidates: 32
     candidate_timeout_seconds: 1400.0

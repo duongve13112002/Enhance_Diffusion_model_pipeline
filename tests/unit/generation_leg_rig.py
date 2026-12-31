@@ -33,6 +33,7 @@ from image_correction.generation_pipeline import CorrectionHandoff, CorrectionOu
 from image_correction.reference_dispatch import EditReferencePlan, PlannedEditReference
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.user_supplied_references import UserSuppliedReference
+from tests.config_factories import queue_settings
 from tests.unit.test_generation_correction_adapter import GEN_JOB, handoff, settings
 from tests.unit.test_observation_audit import ScriptedTransport, _service
 from tests.unit.test_user_reference_audit import _comparison_invocation
@@ -136,7 +137,7 @@ class LegRig(Rig):
             runtime=self.runtime,
             planning_factory=planning,
             max_concurrent_jobs=2,
-            max_queue_jobs=2,
+            queue=queue_settings(),
             shutdown_timeout_seconds=5.0,
         )
         self.corrector = InProcessGenerationCorrector(

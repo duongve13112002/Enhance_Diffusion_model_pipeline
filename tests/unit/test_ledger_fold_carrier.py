@@ -824,15 +824,29 @@ def test_a_plan_with_a_satisfied_negative_still_exempts_only_its_target() -> Non
 
 
 class _Probe:
-    async def _submit(self, *arguments: Any) -> str:
+    """A dispatcher past its admission checks: the queue takes whatever reaches it."""
+
+    _closing = False
+    _close_task = None
+
+    def __init__(self) -> None:
+        from types import SimpleNamespace
+
+        self._pump = SimpleNamespace(kick=lambda: None)
+
+    def _accept(self, *arguments: Any) -> str:
         return "submitted"
+
+    async def _count_waiting(self) -> None:
+        return None
 
 
 def _envelope(edit_job: str | None) -> Any:
     from types import SimpleNamespace
 
     return SimpleNamespace(
-        request=SimpleNamespace(edit_job=edit_job, request_id="job-1", upstream_metadata={})
+        request=SimpleNamespace(edit_job=edit_job, request_id="job-1", upstream_metadata={}),
+        user_mask=None,
     )
 
 
@@ -893,6 +907,7 @@ def test_only_the_images_edit_entry_passes_edit_entry_true() -> None:
     # R-267 (decision 542) added the second, HTTP edit entry `POST /v1/correction/edit-jobs`: the
     # route passes a literal True to `_submit_job`, which forwards it to `dispatcher.submit` only
     # in its edit branch. The generic route passes a literal False. Any other caller still fails.
+    # `_submit_job` waits for an upload turn and hands its own value on to `_read_and_accept`.
     callers = []
     for path in sorted(SRC.glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -905,6 +920,7 @@ def test_only_the_images_edit_entry_passes_edit_entry_true() -> None:
     assert callers == [
         ("correction_jobs_api.py", "_submit_job", "False"),
         ("correction_jobs_api.py", "_submit_job", "True"),
+        ("correction_jobs_api.py", "_read_and_accept", "edit_entry"),
         ("correction_jobs_api.py", "submit", "True"),
         ("edit_e2e_service.py", "submit", "True"),
     ]

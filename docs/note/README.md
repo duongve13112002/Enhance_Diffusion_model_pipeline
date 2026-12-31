@@ -1,6 +1,6 @@
 # Research Note Index and Manager
 
-- [Durable job waiting](T59-queue-core.md) documents queue settings, SQLite ordering and recovery, and the slice B interface. Verification covers Windows CPU and synthetic inputs.
+- [Durable job waiting](T59-queue-core.md) documents SQLite ordering and recovery, how the generation and correction services dispatch from the queue, and measured lock contention. Verification covers Windows CPU and synthetic inputs.
 
 - [Generation mask uploads](T6-generation-mask.md) describes source orientation, mask polarity and outside-pixel evidence for R-200, R-242 and R-261. CPU contract scope. Hosted masks remain unverified.
 

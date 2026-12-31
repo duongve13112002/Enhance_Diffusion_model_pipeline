@@ -80,7 +80,7 @@ from image_correction.wait_limits import (
 
 if TYPE_CHECKING:
     from image_correction.audit_receipt import GeneratedSourceDispatch
-    from image_correction.config import CorrectionServiceSettings
+    from image_correction.config import QueueSettings
     from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
 
 # Construction is necessary but insufficient: the live issuer must also register identity.
@@ -324,6 +324,12 @@ _DELIVERABLE_KINDS: Final = frozenset(
 )
 # Protocol-bound bound of one DELIVERABLE record, read back before it is trusted.
 _DELIVERABLE_MAX_BYTES: Final = 65_536
+
+
+def _queued_key_sha256(actor_id: str, idempotency_key: str) -> str:
+    """The stored key of a queued job: the column is globally unique, queue keys are per actor."""
+
+    return hashlib.sha256(f"queue\0{actor_id}\0{idempotency_key}".encode()).hexdigest()
 
 
 def correction_request_digest(
@@ -933,6 +939,10 @@ class CorrectionJobStore:
         return self._database_path
 
     @property
+    def busy_timeout_ms(self) -> int:
+        return self._limits.busy_timeout_ms
+
+    @property
     def artifact_root(self) -> Path:
         return self._artifact_root
 
@@ -992,9 +1002,7 @@ class CorrectionJobStore:
                 idempotency_key=idempotency_key,
                 request_sha256=request_sha256,
             )
-            # The legacy column is globally unique. Queue admission scopes keys to the actor.
-            scoped_key = f"queue\0{actor_id}\0{idempotency_key}".encode()
-            key_sha256 = hashlib.sha256(scoped_key).hexdigest()
+            key_sha256 = _queued_key_sha256(actor_id, idempotency_key)
             now = claim.receipt.started_at
             accepted = claim.receipt.accepted_at
         with transaction as connection:
@@ -1130,7 +1138,7 @@ class CorrectionJobStore:
 
     def waiting_queue(
         self,
-        settings: CorrectionServiceSettings,
+        settings: QueueSettings,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> DurableJobQueue:
@@ -1147,7 +1155,7 @@ class CorrectionJobStore:
                 CorrectionJobState.FAILED,
                 frozenset(state for state in CorrectionJobState if state.is_terminal),
             ),
-            settings=settings.queue,
+            settings=settings,
             clock=clock,
             legacy_conflict=self._queue_legacy_conflict,
             job_registered=self._queue_job_registered,
@@ -1871,9 +1879,11 @@ class CorrectionJobStore:
             raise
 
     def finalize_submission(
-        self, submitted: DurableCorrectionJob, *, idempotency_key: str
+        self, submitted: DurableCorrectionJob, *, idempotency_key: str, from_queue: bool = False
     ) -> DurableCorrectionJob:
-        """Queue a fully stored submission or return the same job after another caller queued it."""
+        """Queue a fully stored submission or return the same job after another caller queued it.
+
+        ``from_queue``: the job was created with a queue claim, so its key is actor-scoped."""
 
         _validate_identifier(submitted.job_id, "job_id")
         _validate_sha256(submitted.etag, "expected_etag")
@@ -1881,11 +1891,16 @@ class CorrectionJobStore:
         if submitted.state is not CorrectionJobState.SUBMITTED:
             raise CorrectionJobConflictError("submission was not pending")
         self._require_transaction_capacity(2)
+        key_sha256 = (
+            _queued_key_sha256(submitted.actor_id, idempotency_key)
+            if from_queue
+            else hashlib.sha256(idempotency_key.encode()).hexdigest()
+        )
         return self._transition_locked(
             submitted.job_id,
             CorrectionJobState.QUEUED,
             expected_etag=submitted.etag,
-            submission=(submitted, hashlib.sha256(idempotency_key.encode()).hexdigest()),
+            submission=(submitted, key_sha256),
         )
 
     def _transition_locked(
@@ -4143,8 +4158,12 @@ class CorrectionJobStore:
         self,
         *,
         automatic_settler: Callable[[DurableCorrectionJob], DurableCorrectionJob] | None = None,
+        not_begun: frozenset[str] = frozenset(),
     ) -> tuple[DurableCorrectionJob, ...]:
         """Fail closed after restart when provider dispatch may have occurred.
+
+        ``not_begun`` names jobs whose inputs the waiting queue still holds: no work of theirs
+        ran, the queue starts them again, so they are not touched here.
 
         An automatic job never rests in ``needs_review``: ``automatic_settler`` (the
         runtime's ranking exit) returns it as ``completed_unverified`` with its best
@@ -4180,7 +4199,7 @@ class CorrectionJobStore:
             raise CorrectionJobLimitError("interrupted correction recovery exceeds its bound")
         for row in rows:
             job = self.get_job(str(row[0]))
-            if job is None:
+            if job is None or job.job_id in not_begun:
                 continue
             try:
                 if self.placement_for_child(job.job_id) is not None:

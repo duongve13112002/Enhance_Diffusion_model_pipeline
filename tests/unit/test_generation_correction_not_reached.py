@@ -56,6 +56,7 @@ from image_correction.generation_pipeline import (
     GenerationPipelineService,
 )
 from image_correction.reference_pipeline import InputRefusalCode
+from tests.config_factories import queue_settings
 from tests.unit.auto_reference_doubles import Ref, build_bundle
 from tests.unit.test_auto_reference_stage import SOURCE_PNG
 from tests.unit.test_correction_gate import ScriptedAuditor
@@ -500,7 +501,7 @@ class RealStop:
             runtime=self.runtime,
             planning_factory=partial(invocation_for, root),
             max_concurrent_jobs=2,
-            max_queue_jobs=2,
+            queue=queue_settings(),
             shutdown_timeout_seconds=5.0,
         )
         self.corrector = InProcessGenerationCorrector(

@@ -49,6 +49,7 @@ from image_correction.image_generation import CANDIDATE_INDEX_DIGITS, MAX_CANDID
 from image_correction.job_queue import (
     DurableJobQueue,
     QueueClaim,
+    QueuePosition,
     QueueStates,
     initialize_queue,
     require_legacy_submission_available,
@@ -289,11 +290,22 @@ class GenerationJob:
     config_sha256: str
     created_at: datetime
     updated_at: datetime
-    deadline_at: datetime
+    # None only for the view of a job that still waits in the queue: its working time, and so its
+    # deadline, starts at the claim. Every stored row has one.
+    deadline_at: datetime | None
     terminal_at: datetime | None
     cancel_requested: bool
     reason_code: str | None
     record: Mapping[str, Any]
+    # The job's place in the waiting queue as read with it. None for a job of an earlier build.
+    queue: QueuePosition | None = None
+
+    @property
+    def stored_deadline(self) -> datetime:
+        """The deadline of a stored row; the view of a waiting job has none to compare with."""
+        if self.deadline_at is None:
+            raise GenerationJobStoreError("job_not_started")
+        return self.deadline_at
 
     @property
     def terminal(self) -> bool:
@@ -643,7 +655,12 @@ class GenerationJobStore:
     def limits(self) -> GenerationStoreLimits:
         return self._limits
 
-    def waiting_queue(self, settings: GenerationAdmissionSettings) -> DurableJobQueue:
+    def waiting_queue(
+        self,
+        settings: GenerationAdmissionSettings,
+        *,
+        clock: Callable[[], datetime] | None = None,
+    ) -> DurableJobQueue:
         return DurableJobQueue(
             project_root=self._project_root,
             database=self._database_path,
@@ -658,7 +675,7 @@ class GenerationJobStore:
                 frozenset(TERMINAL_STATES),
             ),
             settings=settings.queue,
-            clock=self._clock,
+            clock=self._clock if clock is None else clock,
             legacy_conflict=self._queue_legacy_conflict,
             job_registered=self._queue_job_registered,
             key_lifetime=self._idempotency_lifetime(),
@@ -1057,7 +1074,7 @@ class GenerationJobStore:
             return self._load(connection, job_id)
 
     def recover_interrupted(
-        self, *, now: datetime, config_sha256: str
+        self, *, now: datetime, config_sha256: str, not_begun: frozenset[str] = frozenset()
     ) -> tuple[tuple[str, GenerationJobState, str], ...]:
         """Apply ``interruption_policy`` to every job a previous process left running.
 
@@ -1071,13 +1088,16 @@ class GenerationJobStore:
         ``awaiting_selection`` has no running work, so it is left open: the service restores
         its wait (see :meth:`waiting_selection_jobs`). Bounded pages; the backlog is never
         refused as a whole, and one unwritable record never stops the others.
+
+        ``not_begun`` names registered jobs whose inputs the queue still holds: no stage of
+        them ever ran, so nothing was interrupted and the service starts them from the queue.
         """
 
         _digest(config_sha256, "config_sha256")
         terminal = ",".join(f"'{state.value}'" for state in sorted(TERMINAL_STATES))
         waiting = f"'{GenerationJobState.AWAITING_SELECTION.value}'"
         recovered: list[tuple[str, GenerationJobState, str]] = []
-        skipped: set[str] = set()
+        skipped: set[str] = set(not_begun)
         while True:
             with self._connection() as connection:
                 rows = connection.execute(
@@ -1126,7 +1146,7 @@ class GenerationJobStore:
                             update["result"] = {**result, "passed": False}
                     elif job.cancel_requested:
                         state, reason = GenerationJobState.CANCELLED, CANCELLED_BY_CALLER
-                    elif job.deadline_at <= now:
+                    elif job.stored_deadline <= now:
                         state, reason = GenerationJobState.TIMED_OUT, "deadline_exceeded"
                     elif job.config_sha256 != config_sha256:
                         state, reason = GenerationJobState.FAILED, "config_changed"
@@ -1210,7 +1230,7 @@ class GenerationJobStore:
                     refusal: tuple[GenerationJobState, str] | None
                     if job.cancel_requested:
                         refusal = GenerationJobState.CANCELLED, CANCELLED_BY_CALLER
-                    elif job.deadline_at <= now:
+                    elif job.stored_deadline <= now:
                         refusal = GenerationJobState.TIMED_OUT, "deadline_exceeded"
                     elif job.config_sha256 != config_sha256:
                         refusal = GenerationJobState.FAILED, "config_changed"

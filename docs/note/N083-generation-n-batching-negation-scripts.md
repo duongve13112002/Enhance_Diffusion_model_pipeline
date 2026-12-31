@@ -39,7 +39,7 @@
 - The only count refusals:
   - `n_exceeds_request_parser_bound`: n > 10,000 (`MAX_CANDIDATES_PER_JOB`), the job request parser bound; every n up to it is served all-or-nothing with deterministic seeds;
   - `generation_deadline_infeasible`: from a measured `seconds_per_call` only, as `ceil(calls / parallel_calls) * seconds_per_call > deadlines.generation_seconds`;
-  - `generation_queue_full`: 429.
+  - queue storage refusals: `job-queue/1` in [contracts](../../contracts/README.md#waiting-queue-job-queue1). `generation_queue_full` is retired (decision 1205).
 - **Service routes.** The Images Generations route and `canvas=none` Images Edit parse n up to 999,999 (`ROUTE_N_PARSER_BOUND`). n above the backend's per-call `max_n` is split by `normalize_generation_calls` into consecutive-seed calls that run in order through the loop shared with Images Edit (`_run_items_in_order`). The loop is deadline-bounded and all-or-nothing: a remaining deadline below the longest finished call returns 504 `generation_deadline_infeasible`, and `generation_calls_response` refuses a seed gap.
 - Fewer delivered images than requested always caps `n_incomplete`.
 - Profiles: dev `parallel_calls: 1` (one 8 GB GPU), H200 2, both provisional.

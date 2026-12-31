@@ -185,7 +185,6 @@ def candidate_settings() -> CandidateCoordinatorSettings:
         ordered_service_ids=("sdxl",),
         review_mode=CandidateReviewMode.ALWAYS_REVIEW,
         max_concurrent_jobs=2,
-        max_queue_jobs=2,
         support_timeout_seconds=1.0,
         candidate_timeout_seconds=5.0,
         shutdown_timeout_seconds=0.5,
@@ -204,7 +203,6 @@ def candidate_settings() -> CandidateCoordinatorSettings:
 def runtime_settings() -> CorrectionRuntimeSettings:
     return CorrectionRuntimeSettings(
         max_concurrent_jobs=2,
-        max_queue_jobs=2,
         job_timeout_seconds=10.0,
         planning_timeout_seconds=5.0,
         reference_timeout_seconds=4.0,
@@ -1115,7 +1113,15 @@ def test_configuration_factories_consume_non_default_operational_values(
     payload["correction"]["store"]["database_path"] = f"./{relative}/configured.sqlite3"
     payload["correction"]["store"]["artifact_root"] = f"./{relative}/configured-artifacts"
     payload["correction"]["store"]["busy_timeout_ms"] = 777
-    payload["correction"]["service"]["max_queue_jobs"] = 3
+    payload["correction"]["service"]["queue"] = {
+        "disk_budget_bytes": 123_456,
+        "min_free_bytes": 7,
+        "max_wait_seconds": 61.0,
+        "input_read_retry_seconds": 3.0,
+        "scan_interval_seconds": 2.5,
+        "max_concurrent_uploads": 9,
+        "fairness": "tenant_fifo",
+    }
     payload["correction"]["service"]["support_timeout_seconds"] = 320.0
     # The candidate stage must still cover support + the slowest editor route + cleanup.
     payload["correction"]["service"]["candidate_timeout_seconds"] = 1440.0
@@ -1154,8 +1160,8 @@ def test_configuration_factories_consume_non_default_operational_values(
     routes = candidate_routes_from_runtime(resolved, callbacks)
 
     assert job_store.database_path == tmp_path / relative / "configured.sqlite3"
-    assert runtime.max_queue_jobs == 3
-    assert candidate.max_queue_jobs == 3
+    assert api.queue.model_dump() == payload["correction"]["service"]["queue"]
+    assert job_store.busy_timeout_ms == 777
     assert candidate.support_timeout_seconds == 320.0
     assert candidate.candidate_timeout_seconds == 1440.0
     assert runtime.job_timeout_seconds == 4600.0
@@ -1178,7 +1184,6 @@ def test_configuration_factories_consume_non_default_operational_values(
     ("override", "message"),
     [
         ({"max_concurrent_jobs": 1}, "independent overlap"),
-        ({"max_queue_jobs": -1}, "queue capacity"),
         ({"job_timeout_seconds": float("inf")}, "finite and positive"),
         ({"planning_timeout_seconds": 0}, "finite and positive"),
         ({"reference_timeout_seconds": -1}, "finite and positive"),
@@ -1705,7 +1710,6 @@ async def test_persistence_programming_error_reaches_generic_runtime_recovery(
         assert store.get_job(job.job_id) == settled
         assert store.candidates_for_job(job.job_id) == ()
         assert cleaned == [job.job_id]
-        assert coordinator._admitted == 0
         assert coordinator._active_routes == {}
         assert coordinator._domain_gates[selected.resource_domain]._leases == 0
         records = [

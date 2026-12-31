@@ -9,6 +9,8 @@ import json
 import logging
 import math
 import re
+import sqlite3
+import time
 from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -38,6 +40,7 @@ from image_correction.candidate_coordinator import (
     RelationCandidateAttestation,
     read_unplanned_record,
 )
+from image_correction.config import QueueSettings
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, RegistryId
 from image_correction.correction_api import CorrectionApiLimits, _read_multipart
 from image_correction.correction_gate import (
@@ -69,8 +72,19 @@ from image_correction.correction_runtime import (
     CorrectionRuntimeError,
     CorrectionSubmission,
     DurableCorrectionRuntime,
+    PreparedCorrection,
 )
 from image_correction.deliverable_label import MAX_REASON_CODES, REASON_REQUEST_AMBIGUOUS
+from image_correction.job_queue import (
+    QUEUE_CONTRACT,
+    QueueClaim,
+    QueueError,
+    QueuePosition,
+    QueuePump,
+    QueueRefusal,
+    queue_document,
+    queue_refusal,
+)
 from image_correction.json_depth import (
     MAX_REQUEST_JSON_DEPTH,
     MAX_STORED_JSON_DEPTH,
@@ -255,6 +269,11 @@ class CorrectionJobReceipt(CorrectionJobsApiModel):
     # ``licence_unreadable`` (never an empty list) when the stored report could not be read.
     licence: tuple[LicenceEntry, ...] = Field(default=(), exclude_if=lambda value: not value)
     licence_unreadable: bool = Field(default=False, exclude_if=lambda value: not value)
+    # ``job-queue/1`` (:func:`~image_correction.job_queue.queue_document`); absent for a job that
+    # never waited in the queue (a generation's own correction child, or an older job).
+    queue: dict[str, str | int | float | None] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class CorrectionAuthorizationReceipt(CorrectionJobsApiModel):
@@ -269,7 +288,7 @@ class CorrectionJobsApiLimits:
     multipart: CorrectionApiLimits
     max_response_bytes: int
     max_concurrent_jobs: int
-    max_queue_jobs: int
+    queue: QueueSettings
     request_timeout_seconds: float
     shutdown_timeout_seconds: float
     allowed_origins: tuple[str, ...]
@@ -283,8 +302,8 @@ class CorrectionJobsApiLimits:
             raise ValueError("max_response_bytes must be a positive integer")
         if type(self.max_concurrent_jobs) is not int or self.max_concurrent_jobs < 2:
             raise ValueError("correction API concurrency must permit overlap")
-        if type(self.max_queue_jobs) is not int or self.max_queue_jobs < 0:
-            raise ValueError("correction API queue capacity is invalid")
+        if not isinstance(self.queue, QueueSettings):
+            raise TypeError("correction API queue settings are invalid")
         for label, value in (
             ("request_timeout_seconds", self.request_timeout_seconds),
             ("shutdown_timeout_seconds", self.shutdown_timeout_seconds),
@@ -358,8 +377,7 @@ class CorrectionAuthenticationError(RuntimeError):
 class _OwnedRequestOperations:
     """Retain timed-out request work so mutations remain observed and drainable."""
 
-    def __init__(self, *, capacity: int, shutdown_timeout_seconds: float) -> None:
-        self._capacity = capacity
+    def __init__(self, *, shutdown_timeout_seconds: float) -> None:
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
         self._tasks: set[asyncio.Task[object]] = set()
         self._closing = False
@@ -374,9 +392,6 @@ class _OwnedRequestOperations:
         if self._closing:
             awaitable.close()
             raise CorrectionRuntimeAdmissionError("correction request operations are closing")
-        if len(self._tasks) >= self._capacity:
-            awaitable.close()
-            raise CorrectionRuntimeAdmissionError("correction request operation limit reached")
         remaining = deadline_monotonic - asyncio.get_running_loop().time()
         if remaining <= 0:
             awaitable.close()
@@ -423,8 +438,92 @@ class _OwnedRequestOperations:
         return close is not None and close.done() and not close.cancelled() and not self._tasks
 
 
+@dataclass(frozen=True, slots=True)
+class WaitingCorrectionJob:
+    """A job the queue holds without a store row: in line, or ended before it started.
+
+    ``deadline_at`` is ``None``: the working time starts when the job leaves the line. The ETag
+    is derived from the state, so it is stable while the job waits and a cancel keeps its guard.
+    """
+
+    place: QueuePosition
+    candidate_index: int = 0
+    cancel_requested: bool = False
+    version: int = 0
+    deadline_at: None = None
+    effective_preservation_mode: None = None
+    preservation_mode_source: None = None
+    candidate_review_mode: None = None
+    vlm_backend_sharing: None = None
+
+    @property
+    def job_id(self) -> str:
+        return self.place.receipt.job_id
+
+    @property
+    def actor_id(self) -> str:
+        return self.place.receipt.actor_id
+
+    @property
+    def request_sha256(self) -> str:
+        return self.place.receipt.request_sha256
+
+    @property
+    def state(self) -> CorrectionJobState:
+        # A claimed job is registered next; until then it has not left the line for its owner.
+        receipt = self.place.receipt
+        if receipt.finished_at is None:
+            return CorrectionJobState.QUEUED
+        return CorrectionJobState(receipt.state)
+
+    @property
+    def reason_code(self) -> str | None:
+        return self.place.receipt.reason
+
+    @property
+    def created_at(self) -> datetime:
+        return self.place.receipt.accepted_at
+
+    @property
+    def updated_at(self) -> datetime:
+        return self.place.receipt.finished_at or self.place.receipt.accepted_at
+
+    @property
+    def etag(self) -> str:
+        bound = (QUEUE_CONTRACT, self.job_id, self.request_sha256, self.state.value)
+        return hashlib.sha256("\0".join(bound).encode()).hexdigest()
+
+
+CorrectionJobView = DurableCorrectionJob | WaitingCorrectionJob
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionAdmission:
+    """What a public submission answers: the job as it is now and whether this call made it."""
+
+    job: CorrectionJobView
+    created: bool
+
+
+class _ClaimRefusedError(RuntimeError):
+    """A claimed job cannot start; it ends in ``state`` before any work."""
+
+    def __init__(self, state: CorrectionJobState, reason: str) -> None:
+        super().__init__(reason)
+        self.state = state
+        self.reason = reason
+
+
+class CorrectionQueueRefusedError(CorrectionRuntimeError):
+    """The queue could not store the request; ``refusal`` names the setting and the usage."""
+
+    def __init__(self, refusal: QueueRefusal) -> None:
+        super().__init__(refusal.code)
+        self.refusal = refusal
+
+
 class DurableCorrectionDispatcher:
-    """Own every accepted queued job until it pauses or reaches a terminal state."""
+    """Accept every request into the durable queue and own each job once it has started."""
 
     def __init__(
         self,
@@ -432,15 +531,26 @@ class DurableCorrectionDispatcher:
         runtime: DurableCorrectionRuntime,
         planning_factory: PlanningInvocationFactory,
         max_concurrent_jobs: int,
-        max_queue_jobs: int,
+        queue: QueueSettings,
         shutdown_timeout_seconds: float,
     ) -> None:
         self._runtime = runtime
         self._planning_factory = planning_factory
         self._execution_slots = asyncio.Semaphore(max_concurrent_jobs)
         self._max_concurrent_jobs = max_concurrent_jobs
-        self._max_queue_jobs = max_queue_jobs
-        self._capacity = max_concurrent_jobs + max_queue_jobs
+        self._queue = runtime.store.waiting_queue(queue)
+        self._pump = QueuePump(
+            start_next=self._claim_one,
+            settle_due=self._settle_due,
+            own=self._own_pass,
+            scan_interval_seconds=queue.scan_interval_seconds,
+            logger=_LOGGER,
+        )
+        self._passes: set[asyncio.Task[None]] = set()
+        # Claims this process holds; ``_unstarted`` are those whose inputs the queue still keeps.
+        self._claims: dict[str, QueueClaim] = {}
+        self._unstarted: set[str] = set()
+        self._waiting = 0
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
         self._lock = asyncio.Lock()
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -462,7 +572,7 @@ class DurableCorrectionDispatcher:
         user_mask: bytes | None = None,
         *,
         edit_entry: bool = False,
-    ) -> CorrectionSubmission:
+    ) -> CorrectionAdmission:
         # Decision 562: the edit-job marker switches the ledger fold on, so only the Images
         # Edit entry (``edit_entry=True``) may submit it and it always does; the generic
         # route (default False) refuses a marked request, and an unmarked Images Edit one.
@@ -476,7 +586,117 @@ class DurableCorrectionDispatcher:
             raise ValueError("a generation edit scope is supplied by in-process submissions")
         if GENERATION_SOURCE_ORIGIN_KEY in (envelope.request.upstream_metadata or {}):
             raise ValueError("a generated source is declared by in-process submissions")
-        return await self._submit(envelope, source, actor_id, None, user_mask)
+        if (envelope.user_mask is None) != (user_mask is None):
+            raise UserMaskError(MASK_METADATA_MISMATCH)
+        if self._closing or self._close_task is not None:
+            raise CorrectionRuntimeAdmissionError("correction dispatcher is closing")
+        # No lock: the store serializes the write, so uploads and polls never wait for a claim.
+        admission = await run_non_abandonable_thread(
+            self._accept, envelope, source, actor_id, user_mask
+        )
+        if admission is None:
+            # A job older than the queue keeps its replay path, which starts it if it must.
+            legacy = await self._submit(envelope, source, actor_id, None, user_mask)
+            return CorrectionAdmission(legacy.job, legacy.created)
+        await self._count_waiting()
+        self._pump.kick()
+        return admission
+
+    def _accept(
+        self,
+        envelope: CorrectionJobSubmissionEnvelope,
+        source: bytes,
+        actor_id: str,
+        user_mask: bytes | None,
+    ) -> CorrectionAdmission | None:
+        """Refuse, replay or store one request; None for a job that never was in the queue."""
+
+        job_id = envelope.request.request_id
+        owner = self._queue.receipt(job_id)
+        job = self._runtime.store.get_job(job_id)
+        held = owner.actor_id if owner is not None else None if job is None else job.actor_id
+        if held is not None and held != actor_id:
+            raise CorrectionAuthenticationError(403, "correction_job_forbidden")
+        prepared, _references, _planning = self._runtime.prepare(
+            envelope.request,
+            source_bytes=source,
+            source_media_type=envelope.source_media_type,
+            reference_bundle=envelope.reference_bundle,
+            evaluated_at=_utc_now(),
+            user_mask=user_mask,
+        )
+        key = envelope.idempotency_key
+        receipt = self._queue.find(actor_id=actor_id, idempotency_key=key)
+        created = False
+        if receipt is None:
+            if job is not None and owner is None:
+                return None
+            began = time.monotonic()
+            try:
+                receipt, created = self._queue.accept(
+                    job_id=job_id,
+                    actor_id=actor_id,
+                    idempotency_key=key,
+                    request_sha256=prepared.request_sha256,
+                    config_sha256=self._runtime.config_sha256,
+                    parts=prepared.queue_parts(key),
+                )
+            except (OSError, QueueError, sqlite3.Error) as error:
+                raise self._refusal(error, began) from error
+        if (receipt.job_id, receipt.request_sha256) != (job_id, prepared.request_sha256):
+            raise CorrectionJobConflictError("idempotency key was used for another request")
+        view = self.view(job_id, actor_id)
+        if view is None:
+            raise CorrectionRuntimeError("accepted correction job is unreadable")
+        return CorrectionAdmission(view, created)
+
+    def _refusal(self, error: Exception, began: float) -> Exception:
+        refusal = queue_refusal(
+            error,
+            queue_block="correction.service.queue",
+            busy_setting="correction.store.busy_timeout_ms",
+            busy_timeout_ms=self._runtime.store.busy_timeout_ms,
+            waited_ms=round((time.monotonic() - began) * 1000),
+        )
+        if refusal is None:
+            return error
+        if refusal.status == 409:
+            # Another request holds this key or this job id.
+            return CorrectionJobConflictError(refusal.code)
+        return CorrectionQueueRefusedError(refusal)
+
+    def view(self, job_id: str, actor_id: str) -> CorrectionJobView | None:
+        """The owner's job: its store row once it started, else its place in the queue."""
+
+        # The queue is read first: a job claimed in between then has its row below.
+        place = self.place(job_id, actor_id)
+        job = _owned_job(self._runtime, job_id, actor_id)
+        if job is not None or place is not None:
+            return job if job is not None or place is None else WaitingCorrectionJob(place)
+        try:
+            receipt = self._queue.receipt(job_id)
+        except ValueError:
+            return None
+        if receipt is not None:
+            raise CorrectionAuthenticationError(403, "correction_job_forbidden")
+        return None
+
+    def stored_view(self, job_id: str) -> CorrectionJobView | None:
+        """The job whoever owns it, for an in-process caller that checks the actor itself."""
+
+        try:
+            receipt = self._queue.receipt(job_id)
+        except ValueError:
+            receipt = None
+        if receipt is None:
+            return self._runtime.store.get_job(job_id)
+        return self.view(job_id, receipt.actor_id)
+
+    def place(self, job_id: str, actor_id: str) -> QueuePosition | None:
+        try:
+            return self._queue.position(job_id, actor_id=actor_id)
+        except ValueError:
+            return None  # Not a queue identifier, so no queued job of this actor.
 
     async def submit_in_process(
         self,
@@ -561,6 +781,12 @@ class DurableCorrectionDispatcher:
         user_mask: bytes | None = None,
         user_references: tuple[UserSuppliedReference, ...] = (),
     ) -> CorrectionSubmission:
+        """Register one job at once and start it in the next free slot, ahead of the queue.
+
+        For a child of a running generation, whose material exists only in memory and which must
+        not wait behind the public line it already passed, and for a job older than the queue.
+        """
+
         # Decision 384: a declared mask without bytes, or bytes without a declaration, would
         # otherwise run unmasked or silently ignore the mask; refuse it by name before any write.
         if (envelope.user_mask is None) != (user_mask is None):
@@ -573,11 +799,6 @@ class DurableCorrectionDispatcher:
             )
             if existing is not None and existing.actor_id != actor_id:
                 raise CorrectionAuthenticationError(403, "correction_job_forbidden")
-            needs_owner = existing is None or (
-                existing.state is CorrectionJobState.QUEUED and existing.job_id not in self._tasks
-            )
-            if needs_owner and len(self._tasks) >= self._capacity:
-                raise CorrectionRuntimeAdmissionError("correction dispatcher is full")
             try:
                 submission = await run_non_abandonable_thread(
                     self._runtime.submit,
@@ -634,7 +855,7 @@ class DurableCorrectionDispatcher:
         actor_id: str,
     ) -> DurableCorrectionJob:
         async with self._lock:
-            self._require_capacity_locked(job_id)
+            self._require_open_locked()
             await self._require_owner_locked(job_id, actor_id)
             job = await run_non_abandonable_thread(
                 self._runtime.authorize_registered_candidates,
@@ -656,8 +877,6 @@ class DurableCorrectionDispatcher:
     ) -> DurableCorrectionJob:
         async with self._lock:
             self._require_open_locked()
-            if decision is CandidateReviewDecision.REJECT:
-                self._require_capacity_locked(job_id)
             await self._require_owner_locked(job_id, actor_id)
             job = await run_non_abandonable_thread(
                 self._runtime.review_candidate,
@@ -668,6 +887,7 @@ class DurableCorrectionDispatcher:
             )
             if decision is CandidateReviewDecision.REJECT:
                 self._start_candidates_locked(job)
+            await self._settle_receipt_locked(job_id)
             return job
 
     async def cancel(
@@ -676,19 +896,297 @@ class DurableCorrectionDispatcher:
         *,
         expected_etag: str,
         actor_id: str,
-    ) -> DurableCorrectionJob:
+    ) -> CorrectionJobView:
         async with self._lock:
             # An interrupt started now would outlive the drain and the store's lock.
             self._require_open_locked()
+            view = await run_non_abandonable_thread(self.view, job_id, actor_id)
+            if isinstance(view, WaitingCorrectionJob):
+                return await self._cancel_waiting_locked(view, expected_etag)
             await self._require_owner_locked(job_id, actor_id)
             job = await run_non_abandonable_thread(
                 self._runtime.request_cancel,
                 job_id,
                 expected_etag=expected_etag,
             )
+            if not job.state.is_terminal and job_id in self._unstarted:
+                # No work of it began, so there is nothing to interrupt.
+                await self._end_unstarted_locked(
+                    self._claims[job_id], CorrectionJobState.CANCELLED, "queue_cancelled"
+                )
+                current = await run_non_abandonable_thread(self._runtime.store.get_job, job_id)
+                return job if current is None else current
             if not job.state.is_terminal and job_id not in self._interrupts:
                 self._start_interrupt_locked(job_id)
+            await self._settle_receipt_locked(job_id)
             return job
+
+    async def _cancel_waiting_locked(
+        self, view: WaitingCorrectionJob, expected_etag: str
+    ) -> CorrectionJobView:
+        """End a job without a row. Claims run under the same lock, so none can pass it."""
+
+        if view.state.is_terminal:
+            return view
+        if view.etag != expected_etag:
+            raise CorrectionJobConflictError("correction job ETag is stale")
+        if view.job_id in self._unstarted:
+            await self._end_unstarted_locked(
+                self._claims[view.job_id], CorrectionJobState.CANCELLED, "queue_cancelled"
+            )
+        else:
+            await run_non_abandonable_thread(
+                functools.partial(self._queue.cancel_waiting, view.job_id, actor_id=view.actor_id)
+            )
+        await self._count_waiting()
+        ended = await run_non_abandonable_thread(self.view, view.job_id, view.actor_id)
+        if ended is None:
+            raise CorrectionRuntimeError("cancelled correction job is unreadable")
+        return ended
+
+    # --- queue -----------------------------------------------------------------------
+
+    def hold_dispatch_while(self, held: Callable[[], bool]) -> None:
+        """Start no further waiting job while ``held()``: the listener's drain has begun."""
+
+        self._pump.held = held
+
+    def _own_pass(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+        task = asyncio.create_task(work, name="correction-queue-pass")
+        self._passes.add(task)
+        task.add_done_callback(self._passes.discard)
+        return task
+
+    async def _count_waiting(self) -> None:
+        self._waiting = await run_non_abandonable_thread(self._queue.waiting_count)
+
+    async def _claim_one(self) -> bool:
+        """Start or settle the next job in line; False when no waiting job can start."""
+
+        async with self._lock:
+            # A child or a follow-up already waiting for a slot counts, so it goes first.
+            if (
+                self._closing
+                or self._close_task is not None
+                or len(self._tasks) + len(self._unstarted) >= self._max_concurrent_jobs
+            ):
+                return False
+            result = await run_non_abandonable_thread(
+                functools.partial(
+                    self._queue.claim_next, execution_seconds=self._runtime.job_seconds
+                )
+            )
+            if result is None:
+                return False
+            if isinstance(result, QueueClaim):
+                await self._start_claim_locked(result)
+            await self._count_waiting()
+            return True
+
+    async def _settle_due(self) -> None:
+        """Retry what a transient failure left behind, then end what waited too long."""
+
+        async with self._lock:
+            if self._closing or self._close_task is not None:
+                return
+            for job_id in tuple(self._claims):
+                if job_id in self._unstarted:
+                    await self._start_unstarted_locked(job_id)
+                elif job_id not in self._tasks:
+                    await self._settle_receipt_locked(job_id)
+        while (
+            not self._closing
+            and await run_non_abandonable_thread(self._queue.expire_next) is not None
+        ):
+            pass
+        await self._count_waiting()
+
+    async def _start_unstarted_locked(self, job_id: str) -> None:
+        """Start a claimed job from the queue's own copy of its inputs."""
+
+        held = self._claims[job_id]
+        restored = await run_non_abandonable_thread(
+            functools.partial(self._queue.restore_claim, job_id, token=held.token)
+        )
+        if isinstance(restored, QueueClaim):
+            await self._start_claim_locked(restored)
+        elif restored is not None:
+            # The queue ended it (deadline passed or input lost); a registered row follows.
+            await run_non_abandonable_thread(
+                functools.partial(
+                    self._runtime.end_unstarted,
+                    job_id,
+                    state=CorrectionJobState(restored.state),
+                    reason_code=restored.reason or restored.state,
+                )
+            )
+            self._forget_claim(job_id)
+
+    async def _start_claim_locked(self, claim: QueueClaim) -> None:
+        """Register the job, take its inputs over and start it, in this order.
+
+        A stop before the hand-over leaves the inputs in the queue, so the next start runs the
+        job from them. No work of the job runs before the hand-over, so none is done twice.
+        """
+
+        job_id = claim.receipt.job_id
+        self._claims[job_id] = claim
+        self._unstarted.add(job_id)
+        try:
+            source = await run_non_abandonable_thread(self._register_claim, claim)
+        except _ClaimRefusedError as refusal:
+            await self._end_unstarted_locked(claim, refusal.state, refusal.reason)
+            return
+        except Exception as error:
+            # Nothing began: the job keeps its claim and the next scan starts it again.
+            _LOGGER.error(
+                "correction_claim_not_started",
+                extra={"job_id": job_id, "error_type": type(error).__name__},
+            )
+            return
+        self._unstarted.discard(job_id)
+        try:
+            submission = await run_non_abandonable_thread(
+                functools.partial(self._runtime.recover_submission, job_id, evaluated_at=_utc_now())
+            )
+            await self._start_planning_locked(submission, source)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_claim_start_failed",
+                extra={"job_id": job_id, "error_type": type(error).__name__},
+            )
+            await run_non_abandonable_thread(self._runtime.record_background_failure, job_id)
+            await self._settle_receipt_locked(job_id)
+
+    def _register_claim(self, claim: QueueClaim) -> bytes:
+        receipt = claim.receipt
+        if receipt.config_sha256 != self._runtime.config_sha256:
+            # Admission judged the request under another profile.
+            raise _ClaimRefusedError(CorrectionJobState.FAILED, "config_changed")
+        if receipt.deadline_at is None:
+            raise _ClaimRefusedError(CorrectionJobState.FAILED, "queue_clock_invalid")
+        try:
+            prepared, key = PreparedCorrection.from_queue(claim)
+            self._runtime.register(
+                prepared,
+                actor_id=receipt.actor_id,
+                idempotency_key=key,
+                deadline_at=receipt.deadline_at,
+                queue_claim=(self._queue, claim),
+            )
+            self._queue.release_inputs(claim)
+        except QueueError as error:
+            late = error.code == "deadline_exceeded"
+            raise _ClaimRefusedError(
+                CorrectionJobState.TIMED_OUT if late else CorrectionJobState.FAILED, error.code
+            ) from error
+        except (CorrectionJobConflictError, CorrectionRuntimeError) as error:
+            raise _ClaimRefusedError(CorrectionJobState.FAILED, "queued_request_refused") from error
+        return prepared.source_bytes
+
+    async def _end_unstarted_locked(
+        self, claim: QueueClaim, state: CorrectionJobState, reason: str
+    ) -> None:
+        """End a claimed job that never started. A failed write leaves it to the next scan."""
+
+        job_id = claim.receipt.job_id
+        try:
+            job = await run_non_abandonable_thread(
+                functools.partial(
+                    self._runtime.end_unstarted, job_id, state=state, reason_code=reason
+                )
+            )
+            if job is None:
+                await run_non_abandonable_thread(
+                    functools.partial(self._queue.finish, claim, state=state, reason=reason)
+                )
+                self._forget_claim(job_id)
+            else:
+                self._unstarted.discard(job_id)
+                await self._settle_receipt_locked(job_id)
+        except QueueError as error:
+            # The receipt no longer belongs to this claim: nothing of it is left to end here.
+            _LOGGER.error("correction_claim_lost", extra={"job_id": job_id, "code": error.code})
+            self._forget_claim(job_id)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_claim_not_ended",
+                extra={"job_id": job_id, "error_type": type(error).__name__},
+            )
+
+    async def _settle_receipt_locked(self, job_id: str) -> None:
+        """Copy the stored end of a job onto its queue receipt; the store is the authority."""
+
+        claim = self._claims.get(job_id)
+        if claim is None or job_id in self._unstarted:
+            return
+        try:
+            job = await run_non_abandonable_thread(self._runtime.store.get_job, job_id)
+            if job is None or not job.state.is_terminal:
+                return
+            await run_non_abandonable_thread(
+                functools.partial(
+                    self._queue.finish,
+                    claim,
+                    state=job.state,
+                    reason=job.reason_code or job.state.value,
+                )
+            )
+        except QueueError as error:
+            _LOGGER.error("correction_receipt_lost", extra={"job_id": job_id, "code": error.code})
+        except Exception as error:
+            # The scan, or the next start, writes it again.
+            _LOGGER.error(
+                "correction_receipt_pending",
+                extra={"job_id": job_id, "error_type": type(error).__name__},
+            )
+            return
+        self._forget_claim(job_id)
+
+    def _forget_claim(self, job_id: str) -> None:
+        self._claims.pop(job_id, None)
+        self._unstarted.discard(job_id)
+
+    def _claims_not_begun(self) -> dict[str, QueueClaim]:
+        """Claimed jobs none of whose work ever ran: the queue still holds their inputs."""
+
+        found: dict[str, QueueClaim] = {}
+        after = 0
+        while (entry := self._queue.pending_claim(after=after)) is not None:
+            after, job_id, token = entry
+            job = self._runtime.store.get_job(job_id)
+            if job is None or (
+                job.state in {CorrectionJobState.SUBMITTED, CorrectionJobState.QUEUED}
+                and not self._queue.inputs_released(job_id)
+            ):
+                receipt = self._queue.receipt(job_id)
+                if receipt is not None:
+                    found[job_id] = QueueClaim(receipt, token, ())
+        return found
+
+    async def _recover_claims_locked(self) -> None:
+        """Take over every claim of the stopped process: keep it, settle it or start it."""
+
+        after = 0
+        while (
+            entry := await run_non_abandonable_thread(
+                functools.partial(self._queue.pending_claim, after=after)
+            )
+        ) is not None:
+            after, job_id, token = entry
+            if job_id in self._unstarted:
+                await self._start_unstarted_locked(job_id)
+                continue
+            try:
+                self._claims[job_id] = await run_non_abandonable_thread(
+                    functools.partial(self._queue.adopt_claim, job_id, token=token)
+                )
+            except QueueError as error:
+                _LOGGER.error(
+                    "correction_claim_not_adopted", extra={"job_id": job_id, "code": error.code}
+                )
+                continue
+            await self._settle_receipt_locked(job_id)
 
     async def wait_job_idle(self, job_id: str) -> bool:
         """Wait (bounded by the shutdown deadline) until neither an owner task nor an
@@ -721,11 +1219,17 @@ class DurableCorrectionDispatcher:
             # restart. Once this dispatcher owns work those jobs are live, so a repeated
             # call must not run it: it would fail a running edit as
             # ``restart_after_ambiguous_work`` while its owner task is still dispatching.
-            if not (self._tasks or self._interrupts):
+            first = not (self._tasks or self._interrupts or self._claims)
+            if first:
+                await run_non_abandonable_thread(self._queue.recover)
+                not_begun = await run_non_abandonable_thread(self._claims_not_begun)
+                self._claims.update(not_begun)
+                self._unstarted.update(not_begun)
                 try:
                     await run_non_abandonable_thread(
                         lambda: self._runtime.store.recover_interrupted(
-                            automatic_settler=self._runtime.settle_recovered_automatic
+                            automatic_settler=self._runtime.settle_recovered_automatic,
+                            not_begun=frozenset(not_begun),
                         )
                     )
                 except CorrectionJobLimitError:
@@ -765,14 +1269,8 @@ class DurableCorrectionDispatcher:
             await self._settle_resting_automatic_locked(allow_work=runnable_error is None)
             if runnable_error is not None:
                 raise runnable_error
-            if sum(1 for item in runnable if item.candidate_review_mode != "automatic") > (
-                self._capacity
-            ):
-                raise CorrectionRuntimeAdmissionError(
-                    "durable correction queue exceeds configured dispatcher capacity"
-                )
             for job in runnable:
-                if job.job_id in self._tasks:
+                if job.job_id in self._tasks or job.job_id in self._unstarted:
                     continue
                 try:
                     if job.state is CorrectionJobState.QUEUED:
@@ -801,22 +1299,29 @@ class DurableCorrectionDispatcher:
                         self._runtime.record_background_failure,
                         job.job_id,
                     )
+            if first:
+                await self._recover_claims_locked()
+            await self._count_waiting()
+        self._pump.kick()
 
     def counters(self) -> SignalCounters:
-        """The ``SignalSource`` reading for ``service-signals/1``: owned jobs, run and wait.
+        """The ``SignalSource`` reading for ``service-signals/1``: jobs at work and in line.
 
-        Every owned job holds a task from admission, so ``len(_tasks)`` is the admitted load and
-        its excess over the execution slots is the queue. Worst case the read is one job stale.
+        ``queue_limit`` 0 means the line has no count limit. During a drain the durable line is
+        not owned work: it stays on disk for the next start, so it never holds the drain open.
+        Worst case the read is one job stale.
         """
 
         owned = len(self._tasks)
         running = min(owned, self._max_concurrent_jobs)
+        closing = self._closing or self._close_task is not None
+        waiting = 0 if closing or self._pump.held() else self._waiting
         return SignalCounters(
-            state="draining" if self._closing or self._close_task is not None else "serving",
-            requests_limit=self._capacity,
+            state="draining" if closing else "serving",
+            requests_limit=self._max_concurrent_jobs,
             requests_active=owned,
-            queue_limit=self._max_queue_jobs,
-            queue_depth=owned - running,
+            queue_limit=0,
+            queue_depth=waiting + owned - running,
             slots_total=self._max_concurrent_jobs,
             slots_busy=running,
             loaded=True,
@@ -825,6 +1330,7 @@ class DurableCorrectionDispatcher:
 
     async def close(self) -> None:
         if self._close_task is None:
+            self._pump.stop()
             self._close_task = asyncio.create_task(
                 self._close_owned(),
                 name="correction-dispatcher-close",
@@ -847,6 +1353,7 @@ class DurableCorrectionDispatcher:
             and close.exception() is None
             and not self._tasks
             and not self._interrupts
+            and not self._passes
             and (self._instance is None or not self._instance.held)
         )
 
@@ -907,6 +1414,8 @@ class DurableCorrectionDispatcher:
             tasks = tuple(self._tasks.values()) + tuple(self._interrupts.values())
             for task in tasks:
                 task.cancel()
+            # A pass sees the closing flag and ends by itself after its current store call.
+            tasks += tuple(self._passes)
         if tasks:
             _done, pending = await asyncio.wait(
                 tasks,
@@ -1054,6 +1563,9 @@ class DurableCorrectionDispatcher:
                                         next_start,
                                         required_state=next_state,
                                     )
+                        if job_id not in self._tasks:
+                            await self._settle_receipt_locked(job_id)
+                self._pump.kick()
 
         task = asyncio.create_task(owned(), name=f"correction-job:{job_id}")
         self._tasks[job_id] = task
@@ -1073,6 +1585,8 @@ class DurableCorrectionDispatcher:
                 async with self._lock:
                     if self._interrupts.get(job_id) is asyncio.current_task():
                         self._interrupts.pop(job_id, None)
+                    if job_id not in self._tasks:
+                        await self._settle_receipt_locked(job_id)
 
         task = asyncio.create_task(interrupt(), name=f"correction-interrupt:{job_id}")
         self._interrupts[job_id] = task
@@ -1082,11 +1596,6 @@ class DurableCorrectionDispatcher:
         # ``_close_task`` covers a close whose drain has not taken the lock yet.
         if self._closing or self._close_task is not None:
             raise CorrectionRuntimeAdmissionError("correction dispatcher is closing")
-
-    def _require_capacity_locked(self, job_id: str) -> None:
-        self._require_open_locked()
-        if job_id not in self._tasks and len(self._tasks) >= self._capacity:
-            raise CorrectionRuntimeAdmissionError("correction dispatcher is full")
 
     async def _require_owner_locked(
         self,
@@ -1145,13 +1654,15 @@ def create_correction_jobs_app(
         runtime=runtime,
         planning_factory=planning_factory,
         max_concurrent_jobs=limits.max_concurrent_jobs,
-        max_queue_jobs=limits.max_queue_jobs,
+        queue=limits.queue,
         shutdown_timeout_seconds=limits.shutdown_timeout_seconds,
     )
-    operations = _OwnedRequestOperations(
-        capacity=limits.max_concurrent_jobs + limits.max_queue_jobs,
-        shutdown_timeout_seconds=limits.shutdown_timeout_seconds,
-    )
+    if signals is not None and signals.drain is not None:
+        drain = signals.drain
+        dispatcher.hold_dispatch_while(lambda: drain.requested)
+    operations = _OwnedRequestOperations(shutdown_timeout_seconds=limits.shutdown_timeout_seconds)
+    # Bodies held in memory at once. Status and cancel routes never pass through this lane.
+    uploads = asyncio.Semaphore(limits.queue.max_concurrent_uploads)
     front: SignalFront | None = None
     stop_retention: asyncio.Event | None = None
     retention_task: asyncio.Task[None] | None = None
@@ -1278,13 +1789,55 @@ def create_correction_jobs_app(
         # generic route refuses a marked one), so the two entries never type a job alike.
         return await _submit_job(request, edit_entry=True)
 
+    async def _receipt(
+        job: CorrectionJobView, status_code: int, deadline: float, actor_id: str
+    ) -> Response:
+        """The receipt of a job and, when it came through the queue, its place there."""
+
+        if isinstance(job, WaitingCorrectionJob):
+            place: QueuePosition | None = job.place
+        else:
+            place = await operations.run(
+                run_non_abandonable_thread(dispatcher.place, job.job_id, actor_id),
+                deadline_monotonic=deadline,
+            )
+        return _job_response(job, status_code, limits, place=place)
+
+    async def _without_row(job_id: str, actor_id: str, deadline: float) -> Response:
+        """Why a route that reads stored results has none: still in line, or no such job."""
+
+        waiting = await operations.run(
+            run_non_abandonable_thread(dispatcher.view, job_id, actor_id),
+            deadline_monotonic=deadline,
+        )
+        if waiting is None:
+            return _error(404, "correction_job_not_found", limits)
+        return _error(409, "correction_job_not_started", limits)
+
     async def _submit_job(request: Request, *, edit_entry: bool) -> Response:
-        deadline = _request_deadline(limits)
         try:
             actor_id = await operations.run(
                 run_non_abandonable_thread(_authorize, authorize_request, request),
-                deadline_monotonic=deadline,
+                deadline_monotonic=_request_deadline(limits),
             )
+        except CorrectionAuthenticationError as error:
+            return _error(error.status_code, error.code, limits)
+        except TimeoutError:
+            return _error(408, "correction_request_timeout", limits)
+        except CorrectionRuntimeAdmissionError:
+            return _error(503, "correction_service_closing", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
+        async with uploads:
+            # The request timeout starts inside: a turn that comes late is never a refusal.
+            return await _read_and_accept(request, actor_id, edit_entry=edit_entry)
+
+    async def _read_and_accept(request: Request, actor_id: str, *, edit_entry: bool) -> Response:
+        deadline = _request_deadline(limits)
+        try:
             async with asyncio.timeout(_remaining_request_seconds(deadline)):
                 metadata, binary, media = await _read_multipart(
                     request,
@@ -1308,7 +1861,12 @@ def create_correction_jobs_app(
                 else dispatcher.submit(envelope, source, actor_id, user_mask),
                 deadline_monotonic=deadline,
             )
-            return _job_response(submission.job, 202 if submission.created else 200, limits)
+            return await _receipt(
+                submission.job, 202 if submission.created else 200, deadline, actor_id
+            )
+        except CorrectionQueueRefusedError as error:
+            refusal = error.refusal
+            return _error(refusal.status, refusal.code, limits, refusal.detail, refusal.fields)
         except UserMaskError as error:
             return _error(422, error.code, limits)
         except CorrectionAuthenticationError as error:
@@ -1316,7 +1874,7 @@ def create_correction_jobs_app(
         except TimeoutError:
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
-            return _error(429, "correction_admission_full", limits)
+            return _error(503, "correction_service_closing", limits)
         except CorrectionJobConflictError:
             return _error(409, "correction_conflict", limits)
         except CorrectionPromptBudgetError:
@@ -1339,11 +1897,17 @@ def create_correction_jobs_app(
                 deadline_monotonic=deadline,
             )
             job = await operations.run(
-                run_non_abandonable_thread(_owned_job, runtime, job_id, actor_id),
+                run_non_abandonable_thread(dispatcher.view, job_id, actor_id),
                 deadline_monotonic=deadline,
             )
             if job is None:
                 return _error(404, "correction_job_not_found", limits)
+            if isinstance(job, WaitingCorrectionJob):
+                return await _receipt(job, 200, deadline, actor_id)
+            place = await operations.run(
+                run_non_abandonable_thread(dispatcher.place, job_id, actor_id),
+                deadline_monotonic=deadline,
+            )
             partial = await operations.run(
                 run_non_abandonable_thread(_partial_result, runtime.store, job),
                 deadline_monotonic=deadline,
@@ -1361,14 +1925,14 @@ def create_correction_jobs_app(
                 deadline_monotonic=deadline,
             )
             return _job_response(
-                job, 200, limits, partial, deliverable, licence, unreadable, clarification
+                job, 200, limits, partial, deliverable, licence, unreadable, clarification, place
             )
         except CorrectionAuthenticationError as error:
             return _error(error.status_code, error.code, limits)
         except TimeoutError:
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
-            return _error(429, "correction_admission_full", limits)
+            return _error(503, "correction_service_closing", limits)
         except ValueError:
             return _error(422, "correction_status_invalid", limits)
         except Exception as error:
@@ -1393,7 +1957,7 @@ def create_correction_jobs_app(
                 deadline_monotonic=deadline,
             )
             if job is None:
-                return _error(404, "correction_job_not_found", limits)
+                return await _without_row(job_id, actor_id, deadline)
             document = await operations.run(
                 run_non_abandonable_thread(
                     _job_details,
@@ -1413,7 +1977,7 @@ def create_correction_jobs_app(
         except TimeoutError:
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
-            return _error(429, "correction_admission_full", limits)
+            return _error(503, "correction_service_closing", limits)
         except ValueError:
             return _error(422, "correction_details_invalid", limits)
         except Exception as error:
@@ -1463,7 +2027,7 @@ def create_correction_jobs_app(
         except TimeoutError:
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
-            return _error(429, "correction_admission_full", limits)
+            return _error(503, "correction_service_closing", limits)
         except ValueError:
             return _error(422, "correction_deliverable_invalid", limits)
         except Exception as error:
@@ -1548,7 +2112,7 @@ def create_correction_jobs_app(
         except TimeoutError:
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
-            return _error(429, "correction_admission_full", limits)
+            return _error(503, "correction_service_closing", limits)
         except (CorrectionRuntimeError, CorrectionJobConflictError):
             return _error(409, "plan_review_conflict", limits)
         except (ValueError, CorrectionJobIntegrityError):
@@ -1572,7 +2136,7 @@ def create_correction_jobs_app(
                 deadline_monotonic=deadline,
             )
             if job is None:
-                return _error(404, "correction_job_not_found", limits)
+                return await _without_row(job_id, actor_id, deadline)
             payload, bundle_etag = await operations.run(
                 run_non_abandonable_thread(_read_plan_review_bundle, runtime, job_id),
                 deadline_monotonic=deadline,
@@ -1589,7 +2153,7 @@ def create_correction_jobs_app(
         except TimeoutError:
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
-            return _error(429, "correction_admission_full", limits)
+            return _error(503, "correction_service_closing", limits)
         except CorrectionJobConflictError:
             return _error(409, "plan_review_bundle_unavailable", limits)
         except ValueError:
@@ -1613,7 +2177,7 @@ def create_correction_jobs_app(
                 deadline_monotonic=deadline,
             )
             if job is None:
-                return _error(404, "correction_job_not_found", limits)
+                return await _without_row(job_id, actor_id, deadline)
             content_type = request.headers.get("content-type", "").strip().casefold()
             if content_type not in {
                 "application/vnd.image-correction.reviewed-authorization+json;version=1",
@@ -1656,7 +2220,7 @@ def create_correction_jobs_app(
         except TimeoutError:
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
-            return _error(429, "correction_admission_full", limits)
+            return _error(503, "correction_service_closing", limits)
         except CorrectionJobConflictError:
             return _error(409, "reviewed_authorization_conflict", limits)
         except ValueError:
@@ -1699,7 +2263,7 @@ def create_correction_jobs_app(
         except TimeoutError:
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
-            return _error(429, "correction_admission_full", limits)
+            return _error(503, "correction_service_closing", limits)
         except (CorrectionRuntimeError, CorrectionJobConflictError):
             return _error(409, "candidate_review_conflict", limits)
         except (CandidateCoordinatorError, ValueError):
@@ -1734,13 +2298,15 @@ def create_correction_jobs_app(
                 ),
                 deadline_monotonic=deadline,
             )
-            return _job_response(job, 202 if not job.state.is_terminal else 200, limits)
+            return await _receipt(
+                job, 202 if not job.state.is_terminal else 200, deadline, actor_id
+            )
         except CorrectionAuthenticationError as error:
             return _error(error.status_code, error.code, limits)
         except TimeoutError:
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
-            return _error(429, "correction_admission_full", limits)
+            return _error(503, "correction_service_closing", limits)
         except (CorrectionRuntimeError, CorrectionJobConflictError):
             return _error(409, "correction_cancel_conflict", limits)
         except ValueError:
@@ -1779,7 +2345,7 @@ def create_correction_jobs_app(
         except TimeoutError:
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
-            return _error(429, "correction_admission_full", limits)
+            return _error(503, "correction_service_closing", limits)
         except AutoReferencePurgeNotCommittedError:
             return _error(409, "auto_reference_revocation_not_committed", limits)
         except AutoReferencePurgeError:
@@ -1843,7 +2409,7 @@ def correction_api_limits_from_runtime(resolved: object) -> CorrectionJobsApiLim
             service.max_concurrent_jobs,
             resolved.settings.execution.max_concurrent_requests,
         ),
-        max_queue_jobs=service.max_queue_jobs,
+        queue=service.queue,
         request_timeout_seconds=service.request_timeout_seconds,
         shutdown_timeout_seconds=service.graceful_shutdown_seconds,
         allowed_origins=service.allowed_origins,
@@ -2600,7 +3166,7 @@ def _sniffed_image_media_type(data: bytes) -> str:
 
 
 def _job_response(
-    job: DurableCorrectionJob,
+    job: CorrectionJobView,
     status_code: int,
     limits: CorrectionJobsApiLimits,
     partial: CorrectionPartialResult | None = None,
@@ -2608,8 +3174,10 @@ def _job_response(
     licence: tuple[LicenceEntry, ...] = (),
     licence_unreadable: bool = False,
     clarification: CorrectionClarificationDocument | None = None,
+    place: QueuePosition | None = None,
 ) -> Response:
     content = CorrectionJobReceipt(
+        queue=None if place is None else queue_document(place, _utc_now()),
         job_id=job.job_id,
         state=job.state.value,
         reason_code=job.reason_code,
@@ -2640,8 +3208,14 @@ def _error(
     status_code: int,
     code: str,
     limits: CorrectionJobsApiLimits,
+    detail: str = "",
+    fields: Mapping[str, str | int | None] | None = None,
 ) -> Response:
-    encoded = json.dumps({"error": code}, separators=(",", ":")).encode()
+    body: dict[str, str | int | None] = {"error": code}
+    if detail:
+        body["detail"] = detail
+    body.update(fields or {})
+    encoded = json.dumps(body, separators=(",", ":")).encode()
     if len(encoded) > limits.max_response_bytes:
         return Response(status_code=500, content=b"")
     return Response(status_code=status_code, content=encoded, media_type="application/json")

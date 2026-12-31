@@ -184,6 +184,7 @@ from image_correction.wp8_residency import (
     ResidencyUnit,
     route_residency_units,
 )
+from tests.config_factories import EmptyQueue
 
 WORKTREE = Path(__file__).resolve().parents[2]
 SDXL_PROFILE = f"{SDXL}-plan"
@@ -289,6 +290,9 @@ class Sim:
     def get_job(self, job_id: str) -> DurableCorrectionJob | None:
         job = self.jobs.get(job_id)
         return None if job is None else self._durable(job)
+
+    def waiting_queue(self, _settings: object) -> EmptyQueue:
+        return EmptyQueue()
 
     def runnable_jobs(self) -> tuple[DurableCorrectionJob, ...]:
         runnable = [

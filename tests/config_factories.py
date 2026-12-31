@@ -26,6 +26,7 @@ from image_correction.config import (
     GpuLeaseSettings,
     GpuSharingSettings,
     ManagedServiceApiSettings,
+    QueueSettings,
     RuntimeSettings,
     ScalingSettings,
     SegmentationSettings,
@@ -849,19 +850,62 @@ def generation_store_payload(**overrides: object) -> dict[str, object]:
     return block
 
 
+def queue_settings_payload(**overrides: object) -> dict[str, object]:
+    """Return the explicit ``queue`` block both services have in the tracked dev profile."""
+
+    return {
+        "disk_budget_bytes": 4_294_967_296,
+        "min_free_bytes": 2_147_483_648,
+        "max_wait_seconds": None,
+        "input_read_retry_seconds": 30.0,
+        "scan_interval_seconds": 5.0,
+        "max_concurrent_uploads": 4,
+        "fairness": "tenant_fifo",
+        **overrides,
+    }
+
+
+def queue_settings(**overrides: object) -> QueueSettings:
+    """The queue block with a one-byte disk reserve, so a full test disk never decides a test."""
+
+    values = {"min_free_bytes": 1, **overrides}
+    return QueueSettings.model_validate(queue_settings_payload(**values))
+
+
+class EmptyQueue:
+    """Test double: the waiting queue of a store double that no public request ever enters."""
+
+    def recover(self) -> None:
+        return None
+
+    def pending_claim(self, *, after: int = 0) -> None:
+        return None
+
+    def expire_next(self) -> None:
+        return None
+
+    def claim_next(self, *, execution_seconds: float) -> None:
+        return None
+
+    def waiting_count(self) -> int:
+        return 0
+
+    def receipt(self, job_id: str) -> None:
+        return None
+
+    def find(self, *, actor_id: str, idempotency_key: str) -> None:
+        return None
+
+    def position(self, job_id: str, *, actor_id: str) -> None:
+        return None
+
+
 def generation_admission_payload(**overrides: object) -> dict[str, object]:
     """Return the explicit ``generation_pipeline.admission`` block of the tracked dev profile."""
 
     block: dict[str, object] = {
         "max_concurrent_jobs": 2,
-        "max_queue_jobs": 8,
-        "queue": {
-            "disk_budget_bytes": 4_294_967_296,
-            "min_free_bytes": 2_147_483_648,
-            "max_wait_seconds": None,
-            "input_read_retry_seconds": 30.0,
-            "fairness": "tenant_fifo",
-        },
+        "queue": queue_settings_payload(),
         "max_concurrent_heavy_stages": 1,
         "generator_busy_retries": 2,
         "generator_busy_backoff_seconds": 5.0,

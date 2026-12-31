@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -1100,7 +1101,8 @@ def test_loaded_qwen_profile_rejects_omitted_inference_setting(
     profile_root = project_tmp / "explicit-vision-profile"
     config_dir = profile_root / "configs"
     config_dir.mkdir(parents=True)
-    (config_dir / "invalid.yaml").write_text(yaml.safe_dump(payload), encoding="utf-8")
+    # JSON is valid YAML and writes the profile's enum values as their plain strings.
+    (config_dir / "invalid.yaml").write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ConfigurationError, match="declare inference settings"):
         load_runtime_settings("configs/invalid.yaml", profile_root)
 
