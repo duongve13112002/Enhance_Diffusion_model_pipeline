@@ -58,6 +58,7 @@ from image_correction.job_queue import (
     QueueClaim,
     QueueStates,
     initialize_queue,
+    receipt_agrees,
     require_legacy_submission_available,
 )
 from image_correction.json_depth import (
@@ -235,6 +236,19 @@ class CorrectionJobState(StrEnum):
             CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
             CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
         }
+
+
+def correction_receipt_agrees(queue: object, state: str, version: int) -> bool:
+    """Whether the queue block of a correction receipt can be true with its state and version."""
+
+    return receipt_agrees(
+        queue,
+        version=version,
+        waiting=state == CorrectionJobState.QUEUED,
+        unstarted_end=state
+        in {CorrectionJobState.CANCELLED, CorrectionJobState.TIMED_OUT, CorrectionJobState.FAILED},
+        terminal=CorrectionJobState(state).is_terminal,
+    )
 
 
 class CorrectionArtifactKind(StrEnum):

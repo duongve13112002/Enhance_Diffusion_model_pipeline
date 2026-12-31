@@ -327,6 +327,9 @@ from image_correction.job_queue import (
     QueuePosition,
     QueuePump,
     QueueReceipt,
+    can_finish,
+    forget_abandoned,
+    place_of_row,
     queue_refusal,
 )
 from image_correction.json_depth import (
@@ -596,7 +599,7 @@ async def _await_unowned(tasks: Iterable[asyncio.Task[Any]]) -> None:
     """
 
     snapshot = tuple(tasks)
-    pending = [task for task in snapshot if not task.done() and not task.get_loop().is_closed()]
+    pending = [task for task in snapshot if can_finish(task)]
     if pending:
         await asyncio.wait(pending)
     for task in snapshot:
@@ -2845,7 +2848,7 @@ class GenerationPipelineService:
     def has_owned_work(self) -> bool:
         """Report active work to the listener. An idle manual choice holds no worker."""
         return bool(self._concluding) or any(
-            not task.done()
+            can_finish(task)
             for task in self._operations | self._runners | self._selection_settlements
         )
 
@@ -2858,7 +2861,7 @@ class GenerationPipelineService:
             and not close.cancelled()
             and close.exception() is None
             and not self.has_owned_work
-            and not any(not timer.done() for timer in self._selection_timers)
+            and not any(can_finish(timer) for timer in self._selection_timers)
             and (self._instance is None or not self._instance.held)
         )
 
@@ -3082,6 +3085,7 @@ class GenerationPipelineService:
         # Every admission registered before closing either publishes or settles its durable
         # row while the dependencies and store hold are still live. A claimed job without a
         # runner stays in the queue: the next start runs it.
+        forget_abandoned(self._operations)
         await _await_unowned(self._operations)
         for run in self._runs.values():
             run.shutdown = True
@@ -3148,7 +3152,7 @@ class GenerationPipelineService:
     # --- queue dispatch ----------------------------------------------------------------
 
     def hold_dispatch_while(self, held: Callable[[], bool]) -> None:
-        """Start no further waiting job while ``held()``: the listener's drain has begun."""
+        """Start no waiting job once ``held()``: the listener's drain, which never ends."""
 
         self._pump.held = held
 
@@ -3159,7 +3163,7 @@ class GenerationPipelineService:
     def _may_claim(self) -> bool:
         running = sum(not task.done() for task in self._runners) + len(self._unstarted)
         return (
-            not self._closing
+            self._pump.may_start()
             and not self._recovering
             and running < self._settings.admission.max_concurrent_jobs
         )
@@ -3182,11 +3186,13 @@ class GenerationPipelineService:
         async with self._claim_lock:
             if not self._may_claim():
                 return False
-            budget = self._settings.deadlines.job_seconds
-            deadline = self._monotonic() + budget
-            result = await self._db(self._queue.claim_next, execution_seconds=budget)
+            result = await self._db(
+                self._queue.claim_next,
+                execution_seconds=self._settings.deadlines.job_seconds,
+                may_start=self._pump.may_start,
+            )
             if isinstance(result, QueueClaim):
-                await self._start_claim(result, deadline)
+                await self._start_claim(result)
             return result is not None
 
     async def _start_unstarted(self, job_id: str) -> None:
@@ -3194,7 +3200,7 @@ class GenerationPipelineService:
 
         async with self._claim_lock:
             held = self._unstarted.get(job_id)
-            if held is None or self._closing:
+            if held is None or not self._pump.may_start():
                 return
             claim = await self._db(self._queue.restore_claim, job_id, token=held.token)
             if claim is None:
@@ -3209,25 +3215,32 @@ class GenerationPipelineService:
                         job, GenerationJobState(claim.state), claim.reason or claim.state
                     )
                 return
-            remaining = (_claim_deadline(claim) - self._clock()).total_seconds()
-            await self._start_claim(claim, self._monotonic() + remaining)
+            await self._start_claim(claim)
 
-    async def _start_claim(self, claim: QueueClaim, deadline_monotonic: float) -> None:
+    async def _start_claim(self, claim: QueueClaim) -> None:
         """Register the job, take its inputs over and start its runner, in this order.
 
-        A stop before the hand-over leaves the inputs in the queue, so the next start runs the
-        job from them; after it the job counts as started and the store's interruption policy
-        applies. No stage runs before the hand-over, so no work is ever done twice.
+        A stop, a drain or a close before the hand-over leaves the inputs in the queue, so the
+        next start runs the job from them; after it the job counts as started and the store's
+        interruption policy applies. No stage runs before the hand-over, so no work is ever done
+        twice.
         """
 
         job_id = claim.receipt.job_id
         self._claims[job_id] = self._unstarted[job_id] = claim
+        if not self._pump.may_start():
+            return
         self._unpublished.add(job_id)
         try:
-            run = await self._register_claim(claim, deadline_monotonic)
-            if self._closing:
+            # The budget runs from the claim: the durable deadline, on the monotonic clock. A
+            # wall clock that was set back in between never adds working time.
+            left = (_claim_deadline(claim) - self._clock()).total_seconds()
+            left = min(left, self._settings.deadlines.job_seconds)
+            run = await self._register_claim(claim, self._monotonic() + left)
+            if not await self._db(
+                self._queue.release_inputs, claim, may_start=self._pump.may_start
+            ):
                 return
-            await self._db(self._queue.release_inputs, claim)
             del self._unstarted[job_id]
             await self._publish_claimed(run)
         except StageFailureError as refusal:
@@ -3410,7 +3423,8 @@ class GenerationPipelineService:
         (a timeout around this wait never cancels a concluding job).
         """
 
-        while any(not task.done() for task in self._operations | self._runners):
+        forget_abandoned(self._operations)
+        while any(can_finish(task) for task in self._operations | self._runners):
             await _await_unowned(self._operations | self._runners)
 
     # --- admission -------------------------------------------------------------------
@@ -3823,6 +3837,8 @@ class GenerationPipelineService:
             raise GenerationPipelineError("generation_job_not_found", 404)
         if place is not None and place.receipt.started_at is None:
             place = self._place(actor_id, job_id)
+        if place is not None:
+            place = place_of_row(place, ended=job.terminal)
         return replace(job, queue=place)
 
     def _place(self, actor_id: str, job_id: str) -> QueuePosition | None:
@@ -9704,8 +9720,8 @@ def _queued_view(place: QueuePosition) -> GenerationJob:
         job_id=receipt.job_id,
         actor_id=receipt.actor_id,
         state=GenerationJobState(receipt.state),
-        # Below every stored version, so a poller sees each change as a higher number.
-        version=1 if ended else 0,
+        # 0 exactly while the job waits. A stored row starts at 1, so the number never falls.
+        version=0 if receipt.started_at is None and not ended else 1,
         request_sha256=receipt.request_sha256,
         config_sha256=receipt.config_sha256 or "",
         created_at=receipt.accepted_at,

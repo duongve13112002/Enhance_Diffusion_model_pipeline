@@ -1158,15 +1158,22 @@ def test_the_runtime_digest_the_driver_compares_is_the_digest_the_server_reports
 @pytest.mark.parametrize(
     ("queue", "accepted"),
     [
-        ({"contract": "job-queue/1", "started_at": None}, True),
-        ({"contract": "job-queue/1", "started_at": "2026-10-12T10:00:00+00:00"}, False),
-        ({"contract": "job-queue/2", "started_at": None}, False),
+        ({}, True),
+        ({"phase": "working", "started_at": "2026-10-12T10:00:00+00:00"}, False),
+        ({"contract": "job-queue/2"}, False),
         (None, False),
         ("waiting", False),
     ],
 )
 def test_only_a_job_that_never_started_may_lack_a_deadline(queue: Any, accepted: bool) -> None:
-    waiting = receipt_body(state="accepted", deadline_at=None, terminal_at=None, queue=queue)
+    version = 0
+    if isinstance(queue, dict):
+        version = int("started_at" in queue)
+        block = {"contract": "job-queue/1", "phase": "waiting"}
+        queue = block | {"started_at": None, "finished_at": None} | queue
+    waiting = receipt_body(
+        state="accepted", version=version, deadline_at=None, terminal_at=None, queue=queue
+    )
     data = json.dumps(waiting).encode()
     if accepted:
         job = parse_receipt(data, expected_job_id=None)

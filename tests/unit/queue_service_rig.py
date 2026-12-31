@@ -73,6 +73,7 @@ class ServiceRig:
         held: bool = True,
         config_sha256: str = "c" * 64,
         busy_timeout_ms: int = 5_000,
+        request_seconds: float | None = None,
         on_work: Callable[[str], None] | None = None,
         **queue: Any,
     ) -> None:
@@ -88,6 +89,7 @@ class ServiceRig:
         if not held:
             self.release.set()
         root.mkdir(parents=True, exist_ok=True)
+        timeouts = {} if request_seconds is None else {"request_timeout_seconds": request_seconds}
         if kind == "generation":
             settings = pipeline_settings()
             admission = settings.admission.model_copy(
@@ -108,7 +110,7 @@ class ServiceRig:
                 config_sha256=config_sha256,
             )
             self.queue = self.service._queue
-            self.app = build_app(self.service, limits(queue=queue_settings(**queue)))
+            self.app = build_app(self.service, limits(queue=queue_settings(**queue), **timeouts))
         else:
             self.runtime = composed_runtime(root)
             self.runtime._settings = replace(
@@ -128,7 +130,7 @@ class ServiceRig:
             self.runtime._requirements.coordinator.run = run  # type: ignore[method-assign]
             self.app = create_correction_jobs_app(
                 runtime=self.runtime,
-                limits=api_limits(concurrent=slots, **queue),
+                limits=replace(api_limits(concurrent=slots, **queue), **timeouts),
                 planning_factory=lambda submission, source: gate_invocation(
                     root, submission.planning_request, source
                 ),

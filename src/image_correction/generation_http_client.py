@@ -78,7 +78,7 @@ from image_correction.generation_pipeline import (
     GenerationPipelineError,
     GenerationSubmission,
 )
-from image_correction.job_queue import QUEUE_CONTRACT
+from image_correction.job_queue import receipt_agrees
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.outbound_tls import (
     client_verify,
@@ -146,6 +146,10 @@ _TERMINAL_STATES: Final = frozenset(
         GenerationJobState.CANCELLED,
         GenerationJobState.TIMED_OUT,
     }
+)
+# Protocol-bound: how a job of the waiting queue ends without a start.
+_UNSTARTED_ENDS: Final = frozenset(
+    {GenerationJobState.CANCELLED, GenerationJobState.TIMED_OUT, GenerationJobState.FAILED}
 )
 _JSON: Final = frozenset({"application/json"})
 _LABEL_HEADERS: Final = tuple(
@@ -535,24 +539,12 @@ def _timestamp(value: object) -> datetime:
     return parsed
 
 
-def _never_started(queue: object) -> bool:
-    """Whether the receipt's queue block says the job has no working time, so no deadline."""
-
-    if queue is None:
-        return False
-    if not isinstance(queue, dict) or queue.get("contract") != QUEUE_CONTRACT:
-        raise _malformed()
-    return queue.get("started_at") is None
-
-
 def parse_receipt(data: bytes, *, expected_job_id: str | None) -> RemoteGenerationJob:
     """Parse one job receipt; anything but the exact documented shape is refused."""
 
     payload = _json_object(data)
     # A server without the waiting queue sends no ``queue`` key.
     if set(payload) | {"queue"} != _RECEIPT_KEYS:
-        raise _malformed()
-    if payload["deadline_at"] is None and not _never_started(payload.get("queue")):
         raise _malformed()
     job_id, state_text = payload["job_id"], payload["state"]
     if not isinstance(job_id, str) or _JOB_ID.fullmatch(job_id) is None:
@@ -570,6 +562,18 @@ def parse_receipt(data: bytes, *, expected_job_id: str | None) -> RemoteGenerati
     if reason_code is not None and (
         not isinstance(reason_code, str) or _ERROR_CODE.fullmatch(reason_code) is None
     ):
+        raise _malformed()
+    queue = payload.get("queue")
+    if queue is not None and not receipt_agrees(
+        queue,
+        version=version,
+        waiting=state is GenerationJobState.ACCEPTED,
+        unstarted_end=state in _UNSTARTED_ENDS,
+        terminal=state in _TERMINAL_STATES,
+    ):
+        raise _malformed()
+    # A job that never started has no working time, so no deadline.
+    if payload["deadline_at"] is None and (queue is None or queue["started_at"] is not None):
         raise _malformed()
     if not isinstance(record, dict):
         raise _malformed()

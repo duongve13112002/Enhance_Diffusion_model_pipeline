@@ -23,13 +23,12 @@ import httpx
 
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
 from image_correction.correction_api import CorrectionApiLimits
-from image_correction.correction_jobs import CorrectionJobState
+from image_correction.correction_jobs import CorrectionJobState, correction_receipt_agrees
 from image_correction.correction_jobs_api import (
     CorrectionJobsApiLimits,
     CorrectionJobSubmissionEnvelope,
 )
 from image_correction.deliverable_label import DeliverableLabel
-from image_correction.job_queue import QUEUE_CONTRACT
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.wait_limits import bounded_wait
 from image_correction.wp8_contracts import WP8ContractError, load_strict_json
@@ -394,21 +393,6 @@ def _check_deliverable(value: object) -> None:
         raise WP8LiveError("job receipt deliverable is invalid") from error
 
 
-def _never_started(value: dict[str, object]) -> bool:
-    """Whether the receipt's queue block says the job has not started, so stored no version."""
-
-    if "queue" not in value:
-        return False
-    queue = value["queue"]
-    if (
-        not isinstance(queue, dict)
-        or queue.get("contract") != QUEUE_CONTRACT
-        or "started_at" not in queue
-    ):
-        raise WP8LiveError("job receipt queue block is invalid")
-    return queue["started_at"] is None
-
-
 def parse_job_receipt(data: bytes, *, expected_job_id: str, max_bytes: int) -> JobReceipt:
     """Parse one job receipt; it must echo the requested job and a known state."""
 
@@ -467,9 +451,12 @@ def parse_job_receipt(data: bytes, *, expected_job_id: str, max_bytes: int) -> J
         raise WP8LiveError("job receipt cancel flag is invalid")
     if not isinstance(etag, str) or _SHA256.fullmatch(etag) is None:
         raise WP8LiveError("job receipt ETag is invalid")
-    job_version = _bounded_int(version, 0 if _never_started(value) else 1, 2**63 - 1)
+    # Only a job of the waiting queue can have version 0; the queue block then has to agree.
+    job_version = _bounded_int(version, 0 if "queue" in value else 1, 2**63 - 1)
     if job_version is None:
         raise WP8LiveError("job receipt version is invalid")
+    if "queue" in value and not correction_receipt_agrees(value["queue"], state, job_version):
+        raise WP8LiveError("job receipt queue block contradicts its state or version")
     return JobReceipt(job_id, state, reason, candidate_index, cancel, etag, job_version)
 
 

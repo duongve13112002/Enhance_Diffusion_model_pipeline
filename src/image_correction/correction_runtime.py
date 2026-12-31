@@ -2573,6 +2573,19 @@ class DurableCorrectionRuntime:
             job_id, state, expected_etag=current.etag, reason_code=reason_code
         )
 
+    def end_profile_changed(self, job: DurableCorrectionJob) -> DurableCorrectionJob | None:
+        """End a stopped job that was accepted under another profile. Nothing is dispatched.
+
+        An automatic job past its planning keeps the best candidate it already stored.
+        """
+
+        reason = "config_changed"
+        if job.candidate_review_mode != "automatic" or job.state is CorrectionJobState.QUEUED:
+            return self.end_unstarted(
+                job.job_id, state=CorrectionJobState.FAILED, reason_code=reason
+            )
+        return settle_automatic_exit(self._store, job.job_id, gate_id="G05", reason_code=reason)
+
     async def close(self) -> None:
         """Stop owned Qwen resources within the configured shutdown bound."""
 

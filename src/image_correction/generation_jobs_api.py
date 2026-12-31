@@ -51,7 +51,7 @@ from image_correction.image_headers import (
     read_encoded_image_header,
     require_single_frame_image,
 )
-from image_correction.job_queue import queue_document
+from image_correction.job_queue import UploadLane, UploadTurn, queue_document
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.service_drain import DrainParticipant
@@ -197,16 +197,23 @@ def _receipt(job: GenerationJob) -> GenerationJobReceipt:
 
 
 class _OwnedOperations:
-    """Run mutations as owned tasks: a request timeout abandons the wait, never the work."""
+    """Run mutations as owned tasks: a request timeout abandons the wait, never the work.
+
+    Work that holds an upload's bytes carries that upload's ``turn`` until it has ended.
+    """
 
     def __init__(self, shutdown_timeout_seconds: float) -> None:
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
         self._tasks: set[asyncio.Task[Any]] = set()
 
-    async def run[T](self, awaitable: Awaitable[T], *, timeout_seconds: float) -> T:
+    async def run[T](
+        self, awaitable: Awaitable[T], *, timeout_seconds: float, turn: UploadTurn | None = None
+    ) -> T:
         task: asyncio.Task[T] = asyncio.ensure_future(awaitable)
         self._tasks.add(task)
         task.add_done_callback(self._done)
+        if turn is not None:
+            turn.carry(task)
         done, _ = await asyncio.wait((task,), timeout=timeout_seconds)
         if not done:
             raise TimeoutError
@@ -489,7 +496,7 @@ def create_generation_jobs_router(
     timeout = limits.request_timeout_seconds
     body_limit = limits.multipart.max_metadata_bytes
     # Bodies held in memory at once. Status and cancel routes never pass through this lane.
-    uploads = asyncio.Semaphore(service.max_concurrent_uploads)
+    uploads = UploadLane(service.max_concurrent_uploads)
 
     async def handled(
         request: Request, action: Callable[[str], Any], *, success: Callable[[Any], Response]
@@ -529,7 +536,7 @@ def create_generation_jobs_router(
             return _error(error.status_code, error.code, limits)
         created_flag: list[bool] = []
 
-        async def action(actor_id: str) -> GenerationJob:
+        async def action(actor_id: str, turn: UploadTurn) -> GenerationJob:
             images: tuple[bytes, ...] = ()
             if _content_type(request) == "multipart/form-data":
                 body, parts, media = await _multipart_body(request, limits.multipart)
@@ -545,6 +552,7 @@ def create_generation_jobs_router(
                         max_image_pixels=limits.multipart.max_image_pixels,
                     ),
                     timeout_seconds=timeout,
+                    turn=turn,
                 )
             else:
                 body = await _json_body(
@@ -559,15 +567,16 @@ def create_generation_jobs_router(
                     images=images,
                 ),
                 timeout_seconds=timeout,
+                turn=turn,
             )
             created_flag.append(created)
             return job
 
-        async with uploads:
+        async with uploads.turn() as turn:
             # The request timeout starts inside: a turn that comes late is never a refusal.
             return await handled(
                 request,
-                action,
+                lambda actor_id: action(actor_id, turn),
                 success=lambda job: _receipt_response(job, 202 if created_flag[0] else 200, limits),
             )
 

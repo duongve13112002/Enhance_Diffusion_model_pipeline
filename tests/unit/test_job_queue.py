@@ -133,6 +133,43 @@ def claim_one(queue: DurableJobQueue, seconds: float = 12) -> QueueClaim:
     return result
 
 
+@pytest.mark.parametrize("kind", ["generation", "correction"])
+@pytest.mark.parametrize("answers", [[False], [True, False]])
+def test_a_stop_inside_the_claim_or_the_handover_keeps_the_job(
+    project_tmp: Path, kind: str, answers: list[bool]
+) -> None:
+    """``may_start`` is read in the transaction: before a read and right before the write."""
+
+    clock = ClockDouble()
+    store = open_store(project_tmp, clock, kind)
+    queue = open_queue(store, clock)
+    submit(queue, 1)
+    left = list(answers)
+    assert queue.claim_next(execution_seconds=12, may_start=lambda: left.pop(0)) is None
+    assert left == []
+    receipt = queue.receipt(job(1))
+    assert receipt is not None and receipt.started_at is None and receipt.finished_at is None
+    claim = claim_one(queue)
+    # The hand-over of a correction needs a full submission: ``test_queue_handover.py`` has it.
+    if kind == "generation":
+        store.create_job(
+            actor_id="first",
+            idempotency_key="key-1",
+            request_sha256=REQUEST,
+            config_sha256=CONFIG,
+            deadline_at=claim.receipt.deadline_at,
+            now=clock(),
+            job_id=job(1),
+            queue_claim=(queue, claim),
+        )
+        assert not queue.release_inputs(claim, may_start=lambda: False)
+        assert not queue.inputs_released(job(1))
+        restored = queue.restore_claim(job(1), token=claim.token)
+        assert isinstance(restored, QueueClaim) and restored.parts == PARTS
+        assert queue.release_inputs(restored, may_start=lambda: True)
+        assert queue.inputs_released(job(1))
+
+
 @pytest.mark.parametrize(
     "error",
     [

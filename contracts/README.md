@@ -106,9 +106,10 @@ Job receipts carry `queue`. The key is absent from correction receipts and null 
 | `waiting_seconds`, `working_seconds` | The two clocks. The working clock starts at the claim |
 | `reason` | Why the job is held up or ended, or null |
 
-- **Before the start** a job has state `accepted` (generation) or `queued` (correction), `version` 0 and no working deadline: generation sends `deadline_at: null`. Correction routes other than status and cancel answer 409 `correction_job_not_started`. Cancel ends it at once with `queue_cancelled`, and correction still requires the current `expected_etag`.
+- **Before the start** a job has state `accepted` (generation) or `queued` (correction), `version` 0 and no working deadline: generation sends `deadline_at: null`. Every correction job route other than status and cancel answers its owner with 409 `correction_job_not_started`. Cancel ends it at once with `queue_cancelled`, and correction still requires the current `expected_etag`.
+- **Agreement.** `version` is 0 exactly while `phase` is `waiting`, and `version` never falls. With `phase` `working`, `started_at` is set and the state is any state of a started job; a started job that has just ended may show `working` for a moment. With `phase` `finished` the state is terminal, and a job that never started is `cancelled`, `timed_out` or `failed`. Clients refuse a receipt that breaks these rules.
 - **Unreadable input.** While the service cannot read a waiting job's stored input, `reason` is `queue_input_unreadable` and other tenants' jobs run. `expires_at` keeps showing the wait or paid expiry. It never shows the earlier read deadline (`queue.input_read_retry_seconds`), after which one more failed read ends the job with `queue_input_read_expired`.
-- **Restart.** Waiting jobs stay in line and a started job is never started a second time. A job accepted under another profile ends `failed` with `config_changed`. A started job follows the service's own interruption rule.
+- **Restart.** Waiting jobs stay in line and a started job is never started a second time. A job accepted under another profile ends `failed` with `config_changed` before any further work; an automatic correction that already stored a candidate may end `completed_unverified` with it. A started job follows the service's own interruption rule.
 
 A refused submission stores nothing. Queue storage refusals carry `error`, `detail`, `setting` (the full profile path), `limit` and `usage`; the byte refusals add `requested`.
 
