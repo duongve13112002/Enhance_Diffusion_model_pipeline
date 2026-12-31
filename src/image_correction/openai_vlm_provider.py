@@ -10,7 +10,7 @@ import logging
 import re
 import ssl
 import time
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -59,6 +59,7 @@ from .openai_vlm_settings import (
     CountTrialGrant,
     JobGrant,
     JobKey,
+    Mode,
     OpenAIVlmSettings,
     Role,
     RoleCodec,
@@ -75,7 +76,7 @@ from .route_a_credential_shape import contains_key, secret_value_shaped
 from .route_a_reply_capture import ReplyCapture
 from .secrets import SecretLoader
 from .vlm_backends import bound_backend
-from .vlm_provider_ids import PROVIDER_OPENAI
+from .vlm_provider_ids import DESCRIBE_ROLE, PROVIDER_OPENAI
 from .vlm_providers import (
     ArmIdentity,
     JobIdentity,
@@ -575,6 +576,30 @@ class OpenAIVlmProvider:
     def reviewed_variant_sha256(self) -> str:
         """The variant and trust anchors proved by this provider's grant."""
         return self._ledger.variant
+
+    def require_description_batch(self, requests: Sequence[ProviderRequest]) -> None:
+        """Check all reviewed import transfers and spend before the first call."""
+        if self.stage.role != DESCRIBE_ROLE:
+            raise ProviderSetupError("OpenAI store description requires its own grant")
+        demands: dict[tuple[Mode, str], tuple[int, int]] = {}
+        for request in requests:
+            identity = request.identity
+            if identity is None or identity.stage != self.stage:
+                raise ProviderSetupError("OpenAI store description job is unbound")
+            key = (self.stage.mode, identity.original_sha256)
+            if key in demands or key not in self._ledger.jobs:
+                raise ProviderSetupError(
+                    "OpenAI store description job is duplicated or unregistered"
+                )
+            admission = CallAdmission(
+                role=DESCRIBE_ROLE,
+                mode=self.stage.mode,
+                original_sha256=identity.original_sha256,
+                source_receipts=identity.source_receipts,
+            )
+            _, output, _ = self._prepare(request, admission)
+            demands[key] = (1, output)
+        self._ledger.require_batch_capacity(demands)
 
     def admission_refusal(
         self,

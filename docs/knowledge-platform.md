@@ -207,6 +207,32 @@ Curator writes reuse a verified head graph within each command. The store binds 
 
 Use the same `--source`, `--rights-class` and optional `--attach FOLDER=CONCEPT_ID` in these commands:
 
+For `infor_import.declared_names.description_mode: model_describe`, first run
+`plan-folder-descriptions`. It seals the prepared source and reads existing image vectors
+without opening a VLM client. The report gives the role's provider and model, ordered calls,
+picture paths and hashes, counts by provider and folder, and `schedule_sha256`. Have the
+user approve that schedule. Run `run-folder-descriptions --approved-schedule-sha256 SHA256`
+with the same source and profiles. The result is the review manifest for step 2 below.
+`plan-folder-manifest` can reopen that review after the descriptions are complete.
+
+The planner uses the existing cosine representative selector on the bound cache entries for
+the prepared pictures in multi-name folders. Populate those entries before planning. The
+cache binding covers the embedding identity and image preprocessing. Use the exact binding
+in `description.vector_binding_sha256`. A missing vector or changed schedule refuses the
+run. The description stage keeps source text for single-name folders. The completed manifest
+shows each generated description and binds its planned request, answering model, picture
+hashes and reply digest. The curator still grants activation with the PIN.
+
+Make `description.journal_directory` a dedicated, durable project-local directory. Retain
+it through approval and import. A retry of an approved unchanged schedule reuses completed
+replies. An unresolved dispatch holds the schedule for reconciliation with the provider
+ledger. Both cloud lanes require the dataset's cloud VLM right and the runtime's cloud
+policy. Claude uses the configured named reader budget with zero SDK retries. OpenAI uses a
+`store_description` window grant with zero retries and a pinned job manifest. The plan
+outputs exact `job_grants` for the latter. Pin the updated OpenAI manifest in the VLM
+profile and re-plan before requesting approval. The local lane leases the configured
+backend with the existing audit transport bounds.
+
 1. `plan-folder-manifest` shows the store-scoped manifest ID, exact file paths and SHA-256, keywords, description hashes, effective permissions, license and attribution, and planned record count. An attachment shows the existing approved head, stored description hash and selected paths in filename order. The required `attachment_image_limit` is five in the example and selects within the separate folder inventory limits.
 2. The human curator runs `approve-folder-manifest --expect-manifest-id MANIFEST_ID --curator CURATOR_ID` in the development terminal and enters their PIN. Source and profile bytes are checked again before the store commits `manifest_approve`. Folder manifest v2 requires a fresh preview for older manifests.
 3. `import-approved-folder --manifest-id MANIFEST_ID` verifies the complete inventory before activation. Imports use the verified bytes. Any drift requires a new human decision. A retry with the same inputs and unchanged heads resumes committed chunks and emits no duplicate audit rows. Import audit events identify the importer and link to the human manifest decision. An attachment keeps the approved concept head and description.

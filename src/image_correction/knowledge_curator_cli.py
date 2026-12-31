@@ -161,6 +161,11 @@ def _parser() -> argparse.ArgumentParser:
     preview.add_argument("--expect-preview-id", help="use the exact owner-reviewed scope")
 
     for name, help_text in (
+        (
+            "plan-folder-descriptions",
+            "plan the exact pre-PIN description calls without sending any",
+        ),
+        ("run-folder-descriptions", "run an approved pre-PIN description schedule"),
         ("plan-folder-manifest", "show the exact folder manifest for human review"),
         ("approve-folder-manifest", "approve one exact folder manifest in a PIN-checked terminal"),
         ("import-approved-folder", "import the exact bytes bound to a human-approved manifest"),
@@ -176,6 +181,8 @@ def _parser() -> argparse.ArgumentParser:
             manifest.add_argument("--acknowledge-flags", action="store_true")
         elif name == "import-approved-folder":
             manifest.add_argument("--manifest-id", required=True)
+        elif name == "run-folder-descriptions":
+            manifest.add_argument("--approved-schedule-sha256", required=True)
 
     backup = commands.add_parser(
         "backup-store", help="copy the knowledge database and blobs to a new project-local folder"
@@ -566,9 +573,19 @@ def _run_folder_manifest(
             store,
             approval=approval,
             profile_bindings=getattr(args, "_profile_inputs", None),
+            description_plan_only=args.command == "plan-folder-descriptions",
+            approved_description_sha256=getattr(args, "approved_schedule_sha256", None),
+            verify_description_profiles=lambda: _verify_bound_profiles(args, root),
         ) as prepared:
             _verify_bound_profiles(args, root)
-            if approval is not None:
+            if args.command == "plan-folder-descriptions":
+                report = {
+                    "status": "description_planned",
+                    "description_schedule": prepared.description_schedule,
+                    "results": [],
+                }
+                code = EXIT_OK
+            elif approval is not None:
                 report = execute_folder_manifest(
                     store,
                     prepared,
@@ -615,6 +632,8 @@ def _review_folder(
     prepared: PreparedFolderManifest,
 ) -> tuple[dict[str, Any], int]:
     approving = args.command == "approve-folder-manifest"
+    if prepared.content.get("description_state") == "planned":
+        raise CuratorPreviewError("complete the approved description schedule before review")
     if approving and args.expect_manifest_id != prepared.manifest_id:
         raise CuratorPreviewError("reviewed manifest id does not match the current inventory")
     report = {
@@ -623,6 +642,8 @@ def _review_folder(
         "status": "planned",
         "results": [],
     }
+    if prepared.description_schedule is not None:
+        report["description_schedule"] = prepared.description_schedule
     if prepared.difference is not None:
         report["difference"] = prepared.difference
         reason = None
@@ -786,6 +807,8 @@ def _main(
         root = resolve_project_root(args.project_root)
         if args.command in {
             "decide",
+            "plan-folder-descriptions",
+            "run-folder-descriptions",
             "plan-folder-manifest",
             "approve-folder-manifest",
             "import-approved-folder",
@@ -812,6 +835,8 @@ def _main(
         if args.command == "set-concept-labels":
             return _run_set_labels(args, root, profile, console, pin_cost)
         if args.command in {
+            "plan-folder-descriptions",
+            "run-folder-descriptions",
             "plan-folder-manifest",
             "approve-folder-manifest",
             "import-approved-folder",

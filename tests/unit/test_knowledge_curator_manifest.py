@@ -245,6 +245,163 @@ def cli_run(root: Path, profile: CuratorImportProfile, console: ConsoleDouble, *
     )
 
 
+def test_model_descriptions_are_reviewed_before_pin_and_imported(
+    declared_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from image_correction import knowledge_curator_manifest, knowledge_store_description_stage
+    from image_correction.image_vector_cache import ImageVectorCache, ImageVectorSettings
+    from image_correction.vlm_backends import bound_backend
+    from tests.unit.test_knowledge_store_description import (
+        BINDING,
+        SELECTION,
+        SenderDouble,
+        reply,
+        settings,
+    )
+
+    store, runtime, legacy = declared_store
+    path = project_tmp / "description-replies"
+    path.mkdir()
+    config = settings(path, vlm_profile="configs/sealed-vlm.yaml")
+    payload = import_profile_payload(legacy)
+    payload["infor_import"]["declared_names"] = {
+        "separator": "|",
+        "visibility_mode": "trust_declaration",
+        "description_mode": "model_describe",
+        "description_order": "single_name_folder_first",
+        "description": config.model_dump(),
+    }
+    profile = CuratorImportProfile.model_validate(payload)
+    vector_directory = project_tmp / "vectors"
+    vector_settings = ImageVectorSettings(
+        max_new_images_per_build=2,
+        image_max_soft_tokens=None,
+        max_image_bytes=1024,
+        max_image_pixels=1024,
+        allowed_media_types=("image/png",),
+        cache_directory=str(vector_directory),
+    )
+    assert runtime.managed_embedding is not None
+    dimension = runtime.managed_embedding.dimensions
+    runtime = replace(runtime, image_vectors=vector_settings, reference_selection=SELECTION)
+    source = project_tmp / "source"
+    folder = write_declared_folder(source, "a", "Áo dài | Khăn vấn", "Curated context.", (10, 11))
+    cache = ImageVectorCache(
+        vector_directory, project_root=project_root, binding_sha256=BINDING, dimensions=dimension
+    )
+    for index, picture in enumerate(sorted(folder.glob("*.png"))):
+        vector = tuple(float(position == index) for position in range(dimension))
+        cache.write(sha256(picture.read_bytes()).hexdigest(), vector)
+
+    vlm = managed_knowledge_dev_payload(project_root)
+    vlm["vlm_role_backends"]["store_description"] = vlm["vlm_role_backends"]["edit_planner"]
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(vlm), project_root)
+    backend = bound_backend(resolved.settings, "store_description")
+    assert backend is not None and backend.provider == "local"
+
+    class LocalSenderDouble(SenderDouble):
+        def send(self, call: Any, call_id: str, sources: Any) -> Any:
+            captured = super().send(call, call_id, sources)
+            assert json.loads(captured.content) == reply(call)
+            return captured.model_copy(update={"provider": "local", "model": backend.model_id})
+
+    sender = LocalSenderDouble()
+    accessed_profiles = []
+
+    def read_config(root: Path, name: str) -> bytes:
+        assert root == project_root
+        accessed_profiles.append(name)
+        return name.encode()
+
+    monkeypatch.setattr(knowledge_curator_manifest, "read_curator_config", read_config)
+    monkeypatch.setattr(cli, "read_curator_config", read_config)
+    monkeypatch.setattr(
+        knowledge_store_description_stage, "load_service_settings", lambda *a, **k: resolved
+    )
+    monkeypatch.setattr(
+        knowledge_store_description_stage, "open_description_sender", lambda *a: sender.open()
+    )
+    monkeypatch.setattr(cli, "_runtime", lambda *a, **k: (runtime, store))
+    console = ConsoleDouble()
+
+    def command(name: str, *options: str) -> int:
+        args = cli._parser().parse_args(
+            [
+                "--config",
+                "config",
+                "--profile",
+                "profile",
+                name,
+                "--source",
+                str(source),
+                "--rights-class",
+                RIGHTS,
+                *options,
+            ]
+        )
+        args._profile_inputs = {
+            name: sha256(name.encode()).hexdigest() for name in ("config", "profile")
+        }
+        return cli._run_folder_manifest(args, project_root, profile, console, None)
+
+    assert command("plan-folder-descriptions") == cli.EXIT_OK
+    plan_report = json.loads(capsys.readouterr().out)
+    schedule = plan_report["description_schedule"]
+    assert schedule["budget"]["planned_calls"] == 1
+    assert not sender.sent and not console.prompts
+    assert config.vlm_profile in accessed_profiles
+    assert not store.list_current(100)
+
+    info = folder / "infor.txt"
+    original = info.read_bytes()
+    info.write_bytes(original + b"\nChanged context.\n")
+    with pytest.raises(CuratorImportError, match="approved description schedule"):
+        command(
+            "run-folder-descriptions", "--approved-schedule-sha256", schedule["schedule_sha256"]
+        )
+    assert not sender.sent
+    info.write_bytes(original)
+
+    assert (
+        command(
+            "run-folder-descriptions", "--approved-schedule-sha256", schedule["schedule_sha256"]
+        )
+        == cli.EXIT_OK
+    )
+    review = json.loads(capsys.readouterr().out)
+    assert review["description_schedule"] == schedule
+    assert review["manifest"]["description_state"] == "complete"
+    assert len(review["manifest"]["description_evidence"]) == 1
+    assert all("A visual description" in row["description"] for row in review["manifest"]["topics"])
+    assert len(sender.sent) == 1 and not console.prompts
+    assert not store.list_current(100)
+
+    assert (
+        command(
+            "approve-folder-manifest",
+            "--curator",
+            CURATOR,
+            "--expect-manifest-id",
+            review["manifest_id"],
+        )
+        == cli.EXIT_OK
+    )
+    assert command("import-approved-folder", "--manifest-id", review["manifest_id"]) == cli.EXIT_OK
+    assert len(sender.sent) == 1 and console.prompts
+    descriptions = [
+        row.payload.concept.description
+        for row in store.list_current(100)
+        if isinstance(row.payload, ConceptPayload) and row.payload.concept.description is not None
+    ]
+    assert sorted(descriptions) == sorted(
+        row["description"] for row in review["manifest"]["topics"]
+    )
+
+
 @pytest.fixture
 def declared_store(
     scratch_store: tuple[KnowledgeStore, KnowledgeRuntimeSettings, CuratorImportProfile],
@@ -488,7 +645,10 @@ def test_null_declared_names_preserves_the_v2_manifest_bytes(
     )
     for index, image in enumerate(images, start=1):
         (folder / f"{index}.png").write_bytes(b64decode(image))
-    profile = example_profile(project_root, concept_labels=None)
+    payload = import_profile_payload(example_profile(project_root, concept_labels=None))
+    # The golden binds the previous example's limit. S7 raises the example to fit its source.
+    payload["infor_import"]["max_images_per_folder"] = 16
+    profile = CuratorImportProfile.model_validate(payload)
     with prepare_folder_manifest(
         project_root, str(source), RIGHTS, {}, profile, runtime, store
     ) as prepared:

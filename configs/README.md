@@ -42,6 +42,11 @@ declared_names:
 
 See the [T22b configuration and import note](../docs/note/T22b-store-settings.md).
 
+The curator example shows the explicit `model_describe` opt-in. Use the
+`vlm_role_backends.store_description` binding and the configured representative cache.
+The prepared S7 source uses `infor_filename: info.txt` and needs
+`max_images_per_folder: 69`. [Pre-PIN commands](../docs/knowledge-platform.md#folder-curation-at-scale)
+
 Non-null `knowledge.reference_selection` enables `concept-pool-v2` on Route A
 and requires `knowledge.concept_retrieval: null`. The caller and service must
 select the same pool version. Null keeps `concept-pool-v1`.

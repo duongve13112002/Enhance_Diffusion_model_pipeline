@@ -1722,6 +1722,10 @@ def execute_import(
 ) -> dict[str, Any]:
     """Validate and (unless dry-run) append the planned drafts; returns the JSON report."""
 
+    if planned.origin.get("description_source") == "model_describe":
+        raise CuratorImportError(
+            "model descriptions must enter the store through the approved manifest"
+        )
     report = _base_report(planned, command=command, commit=commit)
     if planned.issues:
         report["status"] = "refused"

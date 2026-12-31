@@ -29,6 +29,13 @@ from .call_limits import CALL_LIMIT_STORAGE_BOUND
 from .contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS
 from .image_transfer import ImageTransferSettings
 from .job_manifest import MAX_MANIFEST_BYTES, ManifestRules, parse_job_manifest
+from .knowledge_store_description_wire import (
+    DESCRIPTION_PROTOCOL,
+    DESCRIPTION_SYSTEM,
+    DescriptionReply,
+    description_picture_label,
+    description_request_sha256,
+)
 from .openai_transport_safety import validate_openai_model_identifier
 from .openai_vlm_media import EDIT_LEAD_LABELS, EXACT_USER_ROSTER, EditReferenceMode
 from .outbound_tls import (
@@ -39,6 +46,7 @@ from .outbound_tls import (
 )
 from .paths import ProjectPaths
 from .sqlite_driver import SqlitePolicy
+from .vlm_provider_ids import DESCRIBE_ROLE
 
 if TYPE_CHECKING:
     from .vlm_providers import ProviderRequest
@@ -83,6 +91,7 @@ Role = Literal[
     "reference_verifier",
     "identity_judge",
     "count",
+    "store_description",
 ]
 Mode = Literal["generate", "edit"]
 
@@ -138,6 +147,9 @@ ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
         modes=frozenset({"generate"}), minimum_images=2, maximum_images=None
     ),
     COUNT_STAGE: RoleContract(modes=frozenset({"edit"}), minimum_images=2, maximum_images=2),
+    DESCRIBE_ROLE: RoleContract(
+        modes=frozenset({"generate"}), minimum_images=1, maximum_images=None
+    ),
 }
 
 
@@ -311,6 +323,36 @@ def _count_codec(settings: Any) -> RoleCodec:
     return VisualVerifierCodec(settings, COUNT_STAGE)
 
 
+class _StoreDescriptionCodec:
+    @property
+    def schemas(self) -> tuple[dict[str, Any], ...]:
+        return (DescriptionReply.model_json_schema(),)
+
+    def __call__(self, request: ProviderRequest, admission: CallAdmission) -> StageContract:
+        labels = tuple(image.label for image in request.images)
+        picture_hashes = tuple(hashlib.sha256(image.data).hexdigest() for image in request.images)
+        if (
+            request.prompt_revision != DESCRIPTION_PROTOCOL
+            or request.system_text != DESCRIPTION_SYSTEM
+            or request.schema != self.schemas[0]
+            or labels != tuple(map(description_picture_label, picture_hashes))
+            or description_request_sha256(request.user_text, picture_hashes)
+            != admission.original_sha256
+        ):
+            raise ValueError("OpenAI store description request differs from its codec")
+
+        def validate(value: Mapping[str, Any]) -> None:
+            DescriptionReply.model_validate(value)
+
+        return StageContract(
+            DESCRIPTION_PROTOCOL, DESCRIPTION_SYSTEM, self.schemas[0], labels, validate
+        )
+
+
+def _store_description_codec(settings: Any) -> RoleCodec:
+    return _StoreDescriptionCodec()
+
+
 REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
     {
         STAGE: Registration(STAGE, SelectionCodec),
@@ -326,6 +368,7 @@ REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
         REFERENCE_STAGE: Registration(REFERENCE_STAGE, _reference_codec),
         COUNT_STAGE: Registration(COUNT_STAGE, _count_codec, dynamic_schema=True),
         IDENTITY_STAGE: Registration(IDENTITY_STAGE, _identity_codec),
+        DESCRIBE_ROLE: Registration(DESCRIBE_ROLE, _store_description_codec),
     }
 )
 ACTIVE_ROLES: Final = frozenset(REGISTRY)

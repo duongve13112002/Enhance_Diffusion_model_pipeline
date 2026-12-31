@@ -145,6 +145,7 @@ class PreparedFolderManifest:
     _authorization: _CuratorAuthorization
     verify_input: Callable[[], None]
     verify_screen_profile: Callable[[], None]
+    description_schedule: Mapping[str, Any] | None = None
 
 
 def _manifest_schema(profile: CuratorImportProfile) -> str:
@@ -237,6 +238,9 @@ def prepare_folder_manifest(
     *,
     approval: FolderManifestApproval | None = None,
     profile_bindings: Mapping[str, str] | None = None,
+    description_plan_only: bool = False,
+    approved_description_sha256: str | None = None,
+    verify_description_profiles: Callable[[], None] | None = None,
 ) -> Iterator[PreparedFolderManifest]:
     """Seal the source bytes in owned staging and derive the exact planned import."""
     rule = profile.infor_import
@@ -244,6 +248,9 @@ def prepare_folder_manifest(
     if rule is None or class_rule is None:
         raise CuratorImportError("folder manifests need infor settings and a declared rights class")
     declared = rule.declared_names is not None
+    description = None if rule.declared_names is None else rule.declared_names.description
+    if description is None and (description_plan_only or approved_description_sha256 is not None):
+        raise CuratorImportError("description commands require model_describe")
     if declared and attachments:
         raise CuratorImportError("folder attachments are not implemented yet for declared names")
     schema = _manifest_schema(profile)
@@ -316,6 +323,12 @@ def prepare_folder_manifest(
                 if any(_file_stamp(path) != stamp for path, stamp in live_stamps.items()):
                     raise CuratorPreviewError("folder manifest source changed during verification")
                 verify_screen_profile()
+                if description is not None and description_profile_digest != _sha256(
+                    read_curator_config(root, description.vlm_profile)
+                ):
+                    raise CuratorPreviewError("description VLM profile changed after preview")
+                if verify_description_profiles is not None:
+                    verify_description_profiles()
             except (OSError, ValueError) as error:
                 raise CuratorPreviewError(
                     "folder manifest source or profile changed after preview"
@@ -383,6 +396,27 @@ def prepare_folder_manifest(
                 for bundle, asset in planned.sources.items()
             },
         )
+        description_profile_digest = None
+        description_schedule = None
+        if description is not None:
+            from image_correction.knowledge_store_description_stage import describe_folder_snapshot
+
+            description_profile_digest = _sha256(read_curator_config(root, description.vlm_profile))
+            planned, description_schedule = describe_folder_snapshot(
+                root,
+                profile,
+                runtime,
+                planned,
+                files,
+                source=source_dir.relative_to(root).as_posix(),
+                rights_class=rights_class,
+                store_binding=store.manifest_store_binding,
+                profile_bindings=profile_bindings or {},
+                read_config=read_curator_config,
+                verify_input=verify_input,
+                plan_only=description_plan_only,
+                approved_sha256=approved_description_sha256,
+            )
         difference = None
         if declared:
             difference, unchanged = _declared_difference(
@@ -465,6 +499,11 @@ def prepare_folder_manifest(
             )
             if "skipped_duplicates" in planned.origin:
                 content["skipped_duplicates"] = planned.origin["skipped_duplicates"]
+        if description_schedule is not None:
+            content["description_schedule_sha256"] = description_schedule["schedule_sha256"]
+            content["description_state"] = "planned" if description_plan_only else "complete"
+            if not description_plan_only:
+                content["description_evidence"] = planned.origin["description_evidence"]
         manifest_id, encoded = canonical_folder_manifest(content)
         if len(encoded) > profile.manifest_max_bytes:
             raise CuratorImportError("folder manifest exceeds its configured document byte bound")
@@ -495,6 +534,7 @@ def prepare_folder_manifest(
             authorization,
             verify_input,
             verify_screen_profile,
+            description_schedule,
         )
 
 
@@ -672,6 +712,8 @@ def execute_folder_manifest(
     verify_profiles: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Import only sealed records and bytes, once per approved chunk."""
+    if prepared.content.get("description_state") == "planned":
+        raise CuratorImportError("an incomplete description plan cannot be imported")
     if approval.manifest_id != prepared.manifest_id or approval.document != prepared.document:
         raise CuratorImportError("folder import does not match its human approval")
     if prepared.difference is not None and (

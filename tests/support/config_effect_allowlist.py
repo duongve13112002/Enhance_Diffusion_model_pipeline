@@ -269,6 +269,11 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "CuratorImportProfile is the scanned deployment configuration.",
     ),
     (
+        "knowledge_store_description_wire.DescriptionReply",
+        "VLM response wire schema validated against the scheduled concept and picture roster "
+        "in test_knowledge_store_description.py. CuratorImportProfile owns stage configuration.",
+    ),
+    (
         "merged_vlm_contract.IntentReading",
         "model reply evidence, not deployment configuration; required complete typed identity "
         "and variant fields with exact NFC source binding, exercised by "

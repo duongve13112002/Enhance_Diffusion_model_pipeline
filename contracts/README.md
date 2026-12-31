@@ -1,5 +1,10 @@
 # Application Contracts
 
+The curator's `knowledge-store-description-v1` plan binds ordered picture and concept rosters,
+profile bytes and vector evidence. The completed folder manifest binds each description to the
+planned request, the answering model and the reply digest before PIN approval.
+[Folder curation](../docs/knowledge-platform.md#folder-curation-at-scale)
+
 A correction deliverable may have kind `restored_candidate`. Its candidate
 report includes `keep-unchanged/1` with source, raw and final identities plus raw
 technical verification. [Restoration evidence](../docs/note/T58-keep-unchanged.md)

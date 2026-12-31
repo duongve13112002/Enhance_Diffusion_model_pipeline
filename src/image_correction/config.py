@@ -277,6 +277,7 @@ from .vlm_identity import (
 )
 from .vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
 from .vlm_provider_ids import (
+    DESCRIBE_ROLE,
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
     PROVIDER_LOCAL,
@@ -15280,6 +15281,39 @@ class RuntimeSettings(FrozenConfigModel):
                     "standalone v16 and an enabled Claude reviewed_second_reader"
                 )
         calls: dict[str, int] = {}
+        description = bound_backend(self, DESCRIBE_ROLE)
+        description_uses_claude = (
+            description is not None and description.provider == PROVIDER_CLAUDE
+        )
+        if description_uses_claude:
+            if (
+                self.claude is None
+                or self.claude.sdk_max_retries != 0
+                or self.claude.ledger.reader_window is None
+                or self.claude.escalation.primary_vlm_arm.standalone
+            ):
+                raise ValueError(
+                    "Claude store_description needs a named reader budget and zero retries"
+                )
+            # One call is the minimum viable reader grant. The curator checks the full schedule.
+            calls[PROVIDER_CLAUDE] = 1
+        openai = self.openai_vlm
+        description_uses_openai = (
+            description is not None and description.provider == PROVIDER_OPENAI
+        )
+        if description_uses_openai != (
+            openai is not None and DESCRIBE_ROLE in openai.window.role_limits
+        ):
+            raise ValueError("OpenAI store_description needs exactly its own role grant")
+        if description_uses_openai and (
+            openai is None
+            or openai.max_retries != 0
+            or not openai.credential_required
+            or not openai.base_url.startswith("https://")
+            or self.loopback_test_security is not None
+            or not self.policy.allow_cloud
+        ):
+            raise ValueError("OpenAI store_description needs an HTTPS role grant and zero retries")
         if fields is not None:
             for reader, per_request in (
                 (fields.reviewed_second_reader, 1),
@@ -15337,7 +15371,7 @@ class RuntimeSettings(FrozenConfigModel):
                     )
         claude = self.claude
         named_reader_window = claude is not None and claude.ledger.reader_window is not None
-        if store_uses_claude != named_reader_window:
+        if (store_uses_claude or description_uses_claude) != named_reader_window:
             raise ValueError(
                 "a Claude store transfer reader requires an explicit claude.ledger.reader_window"
             )
@@ -15351,7 +15385,8 @@ class RuntimeSettings(FrozenConfigModel):
         claude_role = claude is not None and claude.roles.reader.enabled
         if claude_role != (PROVIDER_CLAUDE in calls):
             raise ValueError(
-                "claude.roles.reader.enabled exactly when a language_fields reader names claude"
+                "claude.roles.reader.enabled exactly when a configured reader or store_description "
+                "names claude"
             )
         self._require_gemini_stage_listed_exactly(
             GEMINI_READER_STAGE,

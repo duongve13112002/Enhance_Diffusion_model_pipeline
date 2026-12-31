@@ -70,6 +70,8 @@ All note prose is English. Exact original-language inputs or quotations may rema
 
 ## Active note register
 
+- [R3 pre-PIN store descriptions](R3-store-description.md) records representative cache, VLM request and spend boundaries for the curator import. Use it with the folder curation commands. Live provider verification is pending.
+
 T58 records restoration policy, sRGB decoding, result labels and the CPU replay
 behind the global loss limit. Use it for the per-request edit switch (1211).
 Verification uses synthetic pixels and CPU contract tests. [Unchanged pixels](T58-keep-unchanged.md)

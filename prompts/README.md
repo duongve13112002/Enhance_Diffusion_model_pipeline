@@ -1,5 +1,9 @@
 # Runtime Prompt Registry
 
+The `knowledge-store-description-v1` prompt puts names and context in data fields and binds
+each concept to its whole-picture roster. A null description records an unverifiable item
+and holds the batch. [Pre-PIN protocol](../docs/note/R3-store-description.md)
+
 `GEN_OBSERVATION_VERIFY_V05` (1116/1120) counts named subjects by default. `GEN_OBSERVATION_VERIFY_V06` (1128) adds the planner's scope to the blind noun in opted-in generation. Both omit the user's original count prompt. Each reader revision needs its own evidence.
 
 Generation that requests the negation inventory (1132/1148) uses the standalone suffix `_GEN_NEGATIONS_V04` (wire v15) or the merged template `merged_vlm_v31`. Both (1155) state the row of a forbidden state, property, action or relation once: kind, target and participants. Wire v16 keeps `_GEN_NEGATIONS_V03`. Merged repair v04 carries the revised base request. [Planner wire and repair feedback](../contracts/REQUIREMENT_PLANNER.md)

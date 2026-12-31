@@ -722,6 +722,7 @@ class ClaudeStageCompletion[T]:
     content: str
     sha256: str
     receipt: Mapping[str, object]
+    request_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -1643,7 +1644,7 @@ class ClaudeStageClient:
                     ) from None
                 classified = None
             else:
-                return ClaudeStageCompletion(value, content, digest, receipt)
+                return ClaudeStageCompletion(value, content, digest, receipt, request_sha256)
             safe_content = not _contains_escaped_credential(content, credential)
             saved = (
                 self._failure_capture.save(

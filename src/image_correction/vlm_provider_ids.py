@@ -26,12 +26,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Final
+from typing import Final, Literal
 
 PROVIDER_LOCAL: Final = "local"
 PROVIDER_CLAUDE: Final = "claude"
 PROVIDER_GEMINI: Final = "gemini"
 PROVIDER_OPENAI: Final = "openai"
+DESCRIBE_ROLE: Final[Literal["store_description"]] = "store_description"
 # Protocol-bound closed vocabulary (the registry keys); exact match, no normalisation.
 PROVIDER_IDS: Final = (PROVIDER_LOCAL, PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI)
 # Artifact-bound stored label of a call made inside a primary VLM window, whatever the provider

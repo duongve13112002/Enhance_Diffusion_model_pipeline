@@ -277,6 +277,8 @@ def plan_infor_import(
     if rule is None:
         raise CuratorImportError("the import profile has no infor_import section")
     declared = rule.declared_names
+    if declared is not None and declared.description is not None and verified_read is None:
+        raise CuratorImportError("model_describe requires the sealed folder manifest workflow")
     if declared is not None and attachments:
         raise CuratorImportError("folder attachments are not implemented yet for declared names")
     class_rule = profile.rights_classes.get(rights_class)
@@ -853,8 +855,13 @@ def _merge_declared_concepts(
             continue
         if settings.description_order == "single_name_folder_first":
             group = sorted(group, key=lambda item: len(item[0].text.declared_names) != 1)
-        description = "\n\n".join(dict.fromkeys(folder.text.description for folder, _ in group))
-        if len(description) > rule.max_description_characters:
+        descriptions = (
+            folder.text.description
+            for folder, _ in group
+            if settings.description is None or len(folder.text.declared_names) == 1
+        )
+        description = "\n\n".join(dict.fromkeys(descriptions)) or None
+        if description is not None and len(description) > rule.max_description_characters:
             issues.append(
                 ImportIssue(
                     "description_too_large",
@@ -877,7 +884,7 @@ def _concept(
     concept_id: str,
     keyword: str,
     bound: ConceptLabelEntry | None,
-    description: str,
+    description: str | None,
     profile: CuratorImportProfile,
 ) -> ConceptPayload:
     return ConceptPayload(
