@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from image_correction.audit_plan import RegionKind, RequirementKind
+from image_correction.audit_plan import AuditPlan, RegionKind, RequirementKind
 from image_correction.auto_reference_execution import (
     finalize_auto_reference_result,
     prepare_auto_reference_support,
@@ -32,8 +32,13 @@ from image_correction.edit_batching import (
     partition_digest,
     partition_passes,
 )
-from image_correction.edit_round_reasons import EDIT_ROUNDS_EXHAUSTED, ROUND_SCOPE_UNSUPPORTED
+from image_correction.edit_round_reasons import (
+    EDIT_ROUNDS_EXHAUSTED,
+    ROUND_KEEP_UNCHANGED_OFF,
+    ROUND_SCOPE_UNSUPPORTED,
+)
 from image_correction.editor_contracts import EditorReferenceBinding, ReferenceSupport
+from image_correction.keep_unchanged import RESTORE_OFF_REFUSED
 from image_correction.reference_multipass import (
     ReferencePass,
     ReferencePassExecution,
@@ -330,6 +335,14 @@ def _run_reference_passes(
                 available=available,
             )
             return refusal(EDIT_BATCH_DEADLINE_EXCEEDED)
+    if (
+        support.policy.keep_unchanged is False
+        and correction is not None
+        and correction.preservation[service_id].strategy == "deterministic_composite"
+        and any(_is_local_pass(plan, item.edit_ids) for item in passes)
+    ):
+        # A local pass is composited, so refuse the whole chain before its first editor call.
+        return refusal(RESTORE_OFF_REFUSED)
     if user_ids:
         passes = tuple(_with_user_references(item, user_ids) for item in passes)
     # Bind the job store once, preserving spent extras across candidates and processes.
@@ -497,6 +510,9 @@ def _run_reference_passes(
             )
             work = binding.work.model_copy(update={"deadline_monotonic": pass_deadline})
             raw_result = binding.runner(work)
+            if pass_round > 1 and keep_unchanged_off_refused(raw_result):
+                # The re-edit was narrowed to a local edit and nothing was sent.
+                return _chain(_with_reason(results[-1], ROUND_KEEP_UNCHANGED_OFF), results, ())
             _persist_pass(
                 registry, raw_result, ordinal, partition=partition, user_reference_ids=user_ids
             )
@@ -726,6 +742,21 @@ def _with_user_references(scope: ReferencePass, user_ids: tuple[str, ...]) -> Re
 
     plan_ids = (value for value in scope.reference_ids if value not in user_ids)
     return replace(scope, reference_ids=(*user_ids, *plan_ids))
+
+
+def _is_local_pass(plan: AuditPlan, edit_ids: Collection[str]) -> bool:
+    """Whether no edit of the pass changes the whole picture."""
+
+    whole = {region.id for region in plan.regions if region.kind is RegionKind.GLOBAL}
+    return not any(
+        whole.intersection(edit.region_ids) for edit in plan.edits if edit.id in edit_ids
+    )
+
+
+def keep_unchanged_off_refused(result: CorrectionPipelineResult) -> bool:
+    """Whether the pipeline refused this edit before the editor: Off on a composited edit."""
+
+    return result.editor_result is None and result.reason_codes == (RESTORE_OFF_REFUSED,)
 
 
 def _with_reason(result: CorrectionPipelineResult, code: str) -> CorrectionPipelineResult:

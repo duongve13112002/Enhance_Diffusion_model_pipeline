@@ -416,6 +416,11 @@ def execute(
                 references=references,
                 review=SimpleNamespace(automatic_add=automatic_add),
                 edit_batching=edit_batching,
+                preservation={
+                    "route": SimpleNamespace(
+                        strategy="deterministic_composite" if composite else "native_only"
+                    )
+                },
             ),
             execution=SimpleNamespace(max_edit_rounds=edit_rounds),
         )

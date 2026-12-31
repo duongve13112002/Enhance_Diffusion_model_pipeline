@@ -229,6 +229,7 @@ def runtime_settings() -> CorrectionRuntimeSettings:
         require_same_size=True,
         change_kind_ceiling=(),
         keep_unchanged_refusing_routes=(),
+        composites_every_local_edit=False,
         config_sha256="c" * 64,
     )
 

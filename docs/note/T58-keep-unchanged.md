@@ -2,8 +2,8 @@
 
 The correction pipeline retains the raw editor response and runs the configured
 same-canvas restoration before judging the delivered image. Reviewed, plan-less and
-generation correction jobs use the same step. A deterministic composite retains its
-existing behavior and records the restoration skip. Other canvas sizes keep their
+generation correction jobs use the same step. An edit that was composited records the
+restoration skip `deterministic_composite`. Other canvas sizes keep their
 original geometry. Restoration compares the displayed canvas in sRGB through the
 canonical decoder. It honours EXIF orientation, converts embedded RGB ICC profiles
 through Pillow's Little CMS transform and applies PNG gAMA where no ICC or PNG sRGB
@@ -55,13 +55,34 @@ exercising the global gate. Older durable reports keep their original interpreta
 
 The [correction request](../../contracts/README.md) supports a per-edit
 `keep_unchanged` boolean (decision 1211, R-261, R-267). Omission follows the
-route profile. With `false`, ordinary verification uses the raw native
-candidate and the image response carries `requested_off`. With `true`,
-restoration is enabled for every region scope. For any global region,
-`max_global_restored_fraction` still gates a pass. Weak changes across the
-canvas can be lost. The approved deterministic composite remains a separate
-preservation strategy with its own verified support mask and skip rule for
-restoration. Raw technical failures and unsupported canvases keep their safeguards.
+route profile. With `true`, restoration is enabled for every region scope. For any
+global region, `max_global_restored_fraction` still gates a pass. Weak changes across
+the canvas can be lost. Raw technical failures and unsupported canvases keep their
+safeguards.
+
+What an accepted request delivers follows from the edit itself, never from the route's
+name. A `deterministic_composite` route composites only an edit without a global region:
+
+| Edit | No choice | `true` | `false` |
+|---|---|---|---|
+| Whole picture, any route | `global_edit_policy` decides | Restored, limit applies | Raw picture, `requested_off` |
+| Local or masked, `native_only` route | Restored | Restored | Raw picture, `requested_off` |
+| Local or masked, `deterministic_composite` route | Composite, skip `deterministic_composite` | The same | Refused |
+
+- **Off on a composited edit** is refused with `keep_unchanged_off_refused_by_composite`,
+  before the editor is called. The submission gets HTTP 422 when every route of the chain
+  composites and the edit is bounded by a user mask or may not change the whole picture.
+  Otherwise only the plan tells the scope, so the job is accepted and the route refuses
+  with the same code; a later route that does not composite may still take the job.
+- **A pass chain** with a composited pass is refused as a whole. A repair round that would
+  be composited is not run; the earlier picture stays, with the reason
+  `edit_round_keep_unchanged_off_refused`.
+- **A profile with `request_override: refuse`** refuses either choice with
+  `keep_unchanged_override_refused`, also inside the pipeline.
+- **JSON `null`** is refused on both entries; omit the key for "no choice".
+- A stored report that names a composite it does not have, or a composite for a request
+  that said Off, is not delivered. Reports without an `effective` field keep their old
+  reading.
 
 The candidate report stores the requested value when supplied, the effective
 enablement before candidate-specific skips, the restored fraction and the skip

@@ -136,6 +136,27 @@ def test_the_generation_service_learns_whether_a_route_refuses_the_restore_choic
     assert service._restore_override_refused is (override == "refuse")
 
 
+@pytest.mark.parametrize("strategy", ["deterministic_composite", "native_only"])
+def test_the_generation_service_learns_whether_every_route_composites_a_local_edit(
+    tmp_path: Path, scripted: list[ScriptedStages], strategy: str
+) -> None:
+    resolved = enabled_resolved(tmp_path)
+    correction = resolved.settings.correction
+    assert correction is not None
+    preservation = {
+        route: item.model_copy(update={"strategy": strategy})
+        for route, item in correction.preservation.items()
+    }
+    settings = resolved.settings.model_copy(
+        update={"correction": correction.model_copy(update={"preservation": preservation})}
+    )
+    service = generation_service_from_runtime(
+        replace(resolved, settings=settings), requirement_runtime="runtime", config_sha256=SHA
+    )
+    assert service is not None
+    assert service._composites_every_local_edit is (strategy == "deterministic_composite")
+
+
 def test_generation_service_from_runtime_forwards_leak_readers_and_cloud_authorized(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

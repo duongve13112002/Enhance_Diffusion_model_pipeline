@@ -550,6 +550,44 @@ def test_request_override_is_required_and_refuse_reaches_runtime() -> None:
     assert chained.keep_unchanged_refusing_routes == (route_id, later)
 
 
+@pytest.mark.parametrize(
+    ("primary", "fallback", "expected"),
+    [
+        ("deterministic_composite", "deterministic_composite", True),
+        ("deterministic_composite", "native_only", False),
+        ("native_only", "deterministic_composite", False),
+    ],
+)
+def test_the_runtime_learns_whether_every_route_composites_a_local_edit(
+    primary: str, fallback: str, expected: bool
+) -> None:
+    from image_correction.correction_runtime import correction_settings_from_runtime
+
+    resolved = _resolved(RuntimeSettings.model_validate(_payload()))
+    correction = resolved.settings.correction
+    assert correction is not None
+    routes = ("flux2-klein-images-edit", "sdxl-images-edit")
+    strategies = dict(zip(routes, (primary, fallback), strict=True))
+    chained = correction.model_copy(
+        update={
+            "candidate_policy": correction.candidate_policy.model_copy(
+                update={"ordered_service_ids": routes[:1], "fallback_service_ids": routes[1:]}
+            ),
+            "preservation": {
+                **correction.preservation,
+                **{
+                    route: correction.preservation[route].model_copy(update={"strategy": strategy})
+                    for route, strategy in strategies.items()
+                },
+            },
+        }
+    )
+    assert chained.candidate_policy.route_chain == routes
+    settings = resolved.settings.model_copy(update={"correction": chained})
+    runtime = correction_settings_from_runtime(replace(resolved, settings=settings))
+    assert runtime.composites_every_local_edit is expected
+
+
 def test_automatic_composite_example_override_reaches_configured_route() -> None:
     from image_correction.candidate_coordinator import (
         CandidateRouteCallbacks,

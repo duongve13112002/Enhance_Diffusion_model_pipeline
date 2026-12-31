@@ -78,7 +78,6 @@ from image_correction.json_depth import (
     require_json_depth,
 )
 from image_correction.keep_unchanged import (
-    RESTORE_OVERRIDE_REFUSED,
     KeepUnchangedEvidence,
     KeepUnchangedOverrideError,
 )
@@ -1327,8 +1326,8 @@ def create_correction_jobs_app(
         except CorrectionPromptBudgetError:
             # Decision 731: the profile prompt budget is a named client refusal, not a 500.
             return _error(422, PROMPT_BUDGET_EXCEEDED_CODE, limits)
-        except KeepUnchangedOverrideError:
-            return _error(422, RESTORE_OVERRIDE_REFUSED, limits)
+        except KeepUnchangedOverrideError as error:
+            return _error(422, error.code, limits)
         except ValueError:
             return _error(422, "correction_submission_invalid", limits)
         except Exception as error:

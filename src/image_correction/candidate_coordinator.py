@@ -1888,11 +1888,20 @@ class CandidateCoordinator:
             elif relation_attestation is not None:
                 raise CandidateCoordinatorError(RELATION_ATTESTATION_UNEXPECTED)
             # Persisted evidence determines integrity obligations even after a route change.
+            whole_picture = (
+                summary.get("composite") is None
+                and summary.get("keep_unchanged") is not None
+                and job.reason_code != COMPOSITE_EVIDENCE_UNBOUND
+            )
             if (
                 strategy is PreservationStrategyName.DETERMINISTIC_COMPOSITE
                 or summary.get("composite") is not None
                 or job.reason_code == COMPOSITE_EVIDENCE_UNBOUND
-            ) and not self._has_durable_composite_integrity(candidate):
+            ) and not (
+                self._candidate_integrity(candidate)
+                if whole_picture
+                else self._has_durable_composite_integrity(candidate)
+            ):
                 # A reviewer can resolve quality, but cannot waive durable artifact integrity.
                 raise CandidateCoordinatorError(COMPOSITE_EVIDENCE_UNBOUND)
             routes = self._eligible_routes(job_id)
@@ -3168,7 +3177,12 @@ class CandidateCoordinator:
                 return False
             composite = report.get("composite")
             strategy = report.get("preservation_strategy")
-            if composite is None and strategy != PreservationStrategyName.DETERMINISTIC_COMPOSITE:
+            # A whole-picture edit on a composite route has no composite: its restoration record,
+            # which a failed composite never carries, binds the delivered picture instead.
+            if composite is None and (
+                strategy != PreservationStrategyName.DETERMINISTIC_COMPOSITE
+                or report.get("keep_unchanged") is not None
+            ):
                 replay = report.get("replay_key")
                 if report.get("keep_unchanged") is None:
                     return not isinstance(replay, dict) or replay.get("keep_unchanged") is None
@@ -5337,6 +5351,11 @@ def _may_advance(result: CorrectionPipelineResult, route: CandidateRoute) -> boo
                     and not route.supports_pixel_exact
                 )
                 or (codes == {EDITOR_PLACED_ROUTE_MASK_BOUND} and not route.mask_free)
+                or (
+                    codes == {CompositeCode.KEEP_UNCHANGED_OFF_REFUSED.value}
+                    and route.preservation_strategy
+                    is PreservationStrategyName.DETERMINISTIC_COMPOSITE
+                )
             )
         return (
             result.terminal_stage is PipelineStage.PREFLIGHT

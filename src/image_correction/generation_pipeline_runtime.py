@@ -3842,6 +3842,9 @@ def generation_service_from_runtime(
         restore_override_refused=(
             correction is not None and bool(correction.keep_unchanged_refusing_routes)
         ),
+        composites_every_local_edit=(
+            correction is not None and correction.composites_every_local_edit
+        ),
     )
 
 

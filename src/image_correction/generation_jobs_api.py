@@ -19,10 +19,19 @@ from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, FastAPI, Request
-from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    field_validator,
+)
 from starlette.responses import Response
 from starlette.types import Scope
 
+from image_correction.contracts import explicit_restore_choice
 from image_correction.correction_api import (
     CorrectionApiLimits,
     MultipartLimitError,
@@ -120,6 +129,11 @@ class GenerationJobRequest(_ApiModel):
     # Decision 1211: the user's own restore choice for an ``input_image`` edit; omitted follows
     # the correction route's profile.
     keep_unchanged: StrictBool | None = None
+
+    @field_validator("keep_unchanged", mode="before")
+    @classmethod
+    def require_explicit_restore_boolean(cls, value: object) -> object:
+        return explicit_restore_choice(value)
 
     def submission(self) -> GenerationSubmission:
         image = self.input_image

@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, mode
 
 from image_correction.contracts import Sha256Digest
 from image_correction.deterministic_composite import (
+    CompositeCode,
     CompositeRefusalError,
     canonical_rgba8,
     decode_support_mask,
@@ -52,11 +53,18 @@ _SCHEMA: Final = "keep-unchanged/1"
 # Protocol-bound: the skip reason in the evidence, the label and the response header.
 SKIP_GLOBAL_EDIT: Final = "global_edit"
 SKIP_REQUESTED_OFF: Final = "requested_off"
+# The delivered picture is the edit's own composite, which already keeps every outside pixel.
+SKIP_COMPOSITE: Final = "deterministic_composite"
 RESTORE_OVERRIDE_REFUSED: Final = "keep_unchanged_override_refused"
+RESTORE_OFF_REFUSED: Final = CompositeCode.KEEP_UNCHANGED_OFF_REFUSED.value
 
 
 class KeepUnchangedOverrideError(ValueError):
     """A request supplied a restore value that the deployment does not admit."""
+
+    def __init__(self, code: str = RESTORE_OVERRIDE_REFUSED) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 class LegacyKeepUnchangedSettings(BaseModel):

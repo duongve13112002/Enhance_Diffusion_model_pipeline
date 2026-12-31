@@ -116,6 +116,14 @@ async function test() {
     /^off \(the profile decided: this counts as a whole-picture edit\)\./);
   assert.match(say({...off, skip_reason: "disabled"}), /^off \(the profile decided\)\./);
   assert.match(say({...record, skip_reason: "canvas_mismatch"}), /could not run \(canvas_mismatch\)/);
+  // A composite is named, and the picture is called "as painted" only where the raw one was delivered.
+  for (const requested of [null, true]) {
+    const composited = say({...record, requested, restored_fraction: 0, skip_reason: "deterministic_composite"});
+    assert.match(composited, /^done by the composite \((the profile decided|your choice)\)/);
+    assert.doesNotMatch(composited, /as the model painted/);
+  }
+  assert.doesNotMatch(say(record), /as the model painted/);
+  assert.match(say({...off, requested: false, skip_reason: "requested_off"}), /as the model painted it/);
   assert.equal(say(null), "not reported by the service for this stage");
   const stage = {kind: "edit", outcome: "passed", state: "completed", run_id: "ui-1-e", images: [],
     route: "correction", reason_codes: [], details: {keep_unchanged: record}};
@@ -123,6 +131,11 @@ async function test() {
   assert.match(block(stage), /Keep unchanged parts: on \(the profile decided\)\. 43\.2 %/);
   assert.doesNotMatch(block({...stage, kind: "generation"}), /Keep unchanged parts/);
   assert.match(block({...stage, reason_codes: ["keep_unchanged_override_refused"]}), /does not let a request turn/);
+  assert.match(block({...stage, reason_codes: ["keep_unchanged_off_refused_by_composite"]}),
+    /keep_unchanged_off_refused_by_composite: this edit changes only a part/);
+  assert.match(block({...stage, reason_codes: ["edit_round_keep_unchanged_off_refused"]}),
+    /the one from before that repair/);
+  assert.match(row, /refuses off for a local or masked edit/);
 
   // A refusal is shown with its reason, before and after the start.
   const refusing = await open(page, {...PROFILE, restore_choice_refused: true}, "keep_unchanged_override_refused");
@@ -131,6 +144,11 @@ async function test() {
   refusing.flow("generate_edit");
   await refusing.start("off");
   assert.match(refusing.byId.startMsg.textContent, /^keep_unchanged_override_refused: this profile does not let/);
+  const composite = await open(page, PROFILE, "keep_unchanged_off_refused_by_composite");
+  composite.flow("generate_edit");
+  await composite.start("off");
+  assert.match(composite.byId.startMsg.textContent,
+    /^keep_unchanged_off_refused_by_composite: .*"off" cannot be honoured\. Nothing was edited\./);
 }
 
 test().catch((error) => {

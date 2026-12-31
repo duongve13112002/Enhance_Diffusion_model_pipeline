@@ -109,6 +109,9 @@ from image_correction.global_structure_metrics import (
     measure_global_structure,
 )
 from image_correction.keep_unchanged import (
+    RESTORE_OFF_REFUSED,
+    RESTORE_OVERRIDE_REFUSED,
+    SKIP_COMPOSITE,
     SKIP_GLOBAL_EDIT,
     SKIP_REQUESTED_OFF,
     KeepUnchangedEvidence,
@@ -796,6 +799,10 @@ class CorrectionPipelineResult(PipelineModel):
                     and self.technical_report.candidate_sha256 != restoration.final_sha256
                 )
                 or (self.restored_candidate is not None and self.composite is not None)
+                or (
+                    # The record names the composite exactly when one was delivered.
+                    (restoration.skip_reason == SKIP_COMPOSITE) != (self.composite is not None)
+                )
                 or (
                     restoration.blocking_reasons
                     and self.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
@@ -1565,6 +1572,27 @@ class CorrectionPipeline:
         # A global edit changes the whole canvas, so it keeps the raw candidate and its
         # semantic preservation even on a composite route (user decision, WP11).
         composite_route = self._preservation.is_composite and not _is_global_edit(request)
+        choice_refusal: str | None = None
+        if (
+            work.keep_unchanged_requested is not None
+            and self._keep_unchanged is not None
+            and self._keep_unchanged.settings.request_override != "allow"
+        ):
+            choice_refusal = RESTORE_OVERRIDE_REFUSED
+        elif composite_route and work.keep_unchanged_requested is False:
+            # The composite is this route's preservation contract for a local edit, so the
+            # picture as the editor painted it is never delivered: refuse instead of recording
+            # a choice that was not honoured.
+            choice_refusal = RESTORE_OFF_REFUSED
+        if choice_refusal is not None:
+            return _result(
+                work,
+                PipelineStatus.UNSUPPORTED,
+                PipelineStage.PREFLIGHT,
+                (choice_refusal,),
+                base_key,
+                disposition,
+            )
         if (
             self._preservation.is_composite
             and not composite_route
@@ -1940,7 +1968,7 @@ class CorrectionPipeline:
         if (
             key.keep_unchanged_requested is True
             and self._keep_unchanged is not None
-            and not self._preservation.is_composite
+            and sent is None
         ):
             require_opencv(
                 self._keep_unchanged.settings,
@@ -2177,10 +2205,12 @@ class CorrectionPipeline:
                 global_edit=global_edit,
                 has_user_mask=work.user_mask_png is not None,
             )
-            if requested is False:
+            if composite is not None:
+                # Only a composite that was built for this edit replaces the restoration: a
+                # whole-picture edit on a composite route has none.
+                skip = SKIP_COMPOSITE
+            elif requested is False:
                 skip = SKIP_REQUESTED_OFF
-            elif self._preservation.is_composite:
-                skip = "deterministic_composite"
             elif requested is None and not settings.enabled:
                 skip = "disabled"
             elif not enabled:

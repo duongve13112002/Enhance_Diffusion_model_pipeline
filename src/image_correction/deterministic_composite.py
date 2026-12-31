@@ -354,6 +354,9 @@ class CompositeCode(StrEnum):
     # R3-CONFIG-EFFECT-FOLLOWUP Batch 5: the request's seam and dilation passes over its
     # pixels exceed the route's ``max_feather_pixel_passes``.
     FEATHER_BUDGET_EXCEEDED = "composite_feather_budget_exceeded"
+    # Decision 1211: the request asks for the picture as the editor painted it, but this local
+    # edit is delivered only as a composite (``keep_unchanged.RESTORE_OFF_REFUSED``).
+    KEEP_UNCHANGED_OFF_REFUSED = "keep_unchanged_off_refused_by_composite"
 
 
 # Proven pre-call rejections: no editor call happened, so the ordered candidate policy
@@ -372,6 +375,7 @@ COMPOSITE_PRECALL_REFUSALS = frozenset(
         CompositeCode.RESOLUTION_UNSUPPORTED.value,
         CompositeCode.RESOLUTION_MASK_LOST.value,
         CompositeCode.FEATHER_BUDGET_EXCEEDED.value,
+        CompositeCode.KEEP_UNCHANGED_OFF_REFUSED.value,
     }
 )
 

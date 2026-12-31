@@ -331,7 +331,7 @@ from image_correction.json_depth import (
     loads_bounded,
     validate_json_bounded,
 )
-from image_correction.keep_unchanged import RESTORE_OVERRIDE_REFUSED
+from image_correction.keep_unchanged import RESTORE_OFF_REFUSED, RESTORE_OVERRIDE_REFUSED
 from image_correction.licence_provenance import (
     LicenceProvenanceError,
     LicenceUse,
@@ -2746,6 +2746,7 @@ class GenerationPipelineService:
         planless_edit: PlanlessEditOptions | None = None,
         user_mask_pixel_change_threshold: int | None = None,
         restore_override_refused: bool = False,
+        composites_every_local_edit: bool = False,
     ) -> None:
         correction = settings.correction
         if correction is not None and correction.mode == "after_generation" and corrector is None:
@@ -2775,6 +2776,13 @@ class GenerationPipelineService:
         if correction is None or correction.mode != "after_generation":
             self._capabilities -= {"keep_unchanged"}
         self._restore_override_refused = restore_override_refused
+        self._composites_every_local_edit = composites_every_local_edit
+        # Without the whole-picture grant every edit is local.
+        self._restore_off_refused = (
+            composites_every_local_edit
+            and correction is not None
+            and not correction.permissions.global_edit
+        )
         if text_checker is not None and text_checker.can_attest:
             self._capabilities |= {"text_check", "expected_text"}
         self._planless_edit = PlanlessEditOptions() if planless_edit is None else planless_edit
@@ -3181,6 +3189,11 @@ class GenerationPipelineService:
             if self._restore_override_refused:
                 # The correction service's own refusal, made before any stage has run.
                 raise GenerationPipelineError(RESTORE_OVERRIDE_REFUSED, 422)
+            if submission.keep_unchanged is False and (
+                self._restore_off_refused
+                or (self._composites_every_local_edit and submission.user_mask is not None)
+            ):
+                raise GenerationPipelineError(RESTORE_OFF_REFUSED, 422)
         try:
             generator_id, generator = pipeline.select_generator(submission.generator_id)
             aspect_ratio, size = _resolve_geometry(generator, submission)

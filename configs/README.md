@@ -8,12 +8,13 @@ Every correction route declares `correction.preservation.<route>.keep_unchanged`
 whole-picture edit (decision 1212) and a global limit of `0.0` that applies when the
 request asks for the restore. Restoration requires an importable
 `opencv-python-headless`. The service checks it on startup for an enabled route and
-before editor dispatch for an explicit opt-in on a native route. Set `enabled: false`
+before editor dispatch for an explicit opt-in on an edit that is not composited. Set `enabled: false`
 to leave restoration off when the request omits its choice. For an edit with global
 scope, `restore_with_limit` restores and refuses
 a pass when restoration exceeds the route limit. `skip_restore` keeps the raw picture.
 Each route also requires `request_override: allow | refuse`. Committed profiles use
 `allow`. An explicit request value requires `allow` on every route in the candidate chain.
+A route with `strategy: deterministic_composite` refuses `false` for a local or masked edit.
 Add the required keys to local profiles
 that declare their own correction routes. See
 [restoration evidence](../docs/note/T58-keep-unchanged.md).

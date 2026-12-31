@@ -747,5 +747,14 @@ async def test_client_forwards_restore_choice_and_preserves_the_refusal_code(
         with pytest.raises(EditRefusedError, match="keep_unchanged_override_refused"):
             await service.submit_edit(actor_id="ignored", submission=edited)
         assert runtime.store.get_job(JOB) is None
-        runtime._settings = replace(runtime._settings, keep_unchanged_refusing_routes=())
+        runtime._settings = replace(
+            runtime._settings, keep_unchanged_refusing_routes=(), composites_every_local_edit=True
+        )
+        if not choice:
+            assert edited.settings.policy.allow_global_edit is False
+            code = "keep_unchanged_off_refused_by_composite"
+            with pytest.raises(EditRefusedError, match=code):
+                await service.submit_edit(actor_id="ignored", submission=edited)
+            assert runtime.store.get_job(JOB) is None
+            runtime._settings = replace(runtime._settings, composites_every_local_edit=False)
         assert (await service.submit_edit(actor_id="ignored", submission=edited)).job_id == JOB

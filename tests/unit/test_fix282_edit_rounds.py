@@ -18,6 +18,7 @@ from PIL import Image
 
 import image_correction.edit_rounds as edit_rounds
 import image_correction.support_assembly as assembly
+from image_correction.audit_plan import RegionKind
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
     ReviewedCorrectionComposer,
@@ -35,6 +36,7 @@ from image_correction.edit_rounds import (
     run_edit_rounds,
 )
 from image_correction.editor_contracts import ReferenceSupport
+from image_correction.reference_pass_execution import _is_local_pass
 from image_correction.support_assembly import policy_sha256
 from tests.unit.test_deterministic_composite import _strategy
 from tests.unit.test_reference_pass_execution import (
@@ -627,6 +629,81 @@ def test_sequential_pass_that_loses_a_present_kind_is_not_re_edited(
     assert len(editor.requests) == 2
     assert "edit_rounds_exhausted" not in result.reason_codes
     assert (ROUND_SCOPE_UNSUPPORTED in result.reason_codes) == (rounds > 1)
+
+
+def _off_from_call(monkeypatch: Any, calls: int) -> None:
+    """Labelled double: after ``calls`` composed edits, the request's restore choice reads Off.
+
+    It stands for a whole-picture edit whose repair is narrowed to a local, composited edit.
+    """
+
+    composed: list[str] = []
+    original = ReviewedCorrectionComposer.compose
+
+    def compose(self: Any, *args: Any, **kwargs: Any) -> Any:
+        binding = original(self, *args, **kwargs)
+        composed.append(binding.work.job_id)
+        if len(composed) <= calls:
+            return binding
+        work = binding.work.model_copy(update={"keep_unchanged_requested": False})
+        return replace(binding, work=work)
+
+    monkeypatch.setattr(ReviewedCorrectionComposer, "compose", compose)
+
+
+def test_a_repair_that_cannot_honour_off_keeps_the_earlier_picture_and_says_so(
+    monkeypatch: Any,
+) -> None:
+    _off_from_call(monkeypatch, 1)
+    run_ = run(monkeypatch)
+    assert len(run_.editor.requests) == 1
+    assert run_.result.final_candidate == run_.first.final_candidate
+    assert run_.result.status is PipelineStatus.NOT_COMPLETED
+    assert set(run_.result.reason_codes) == {
+        *RETRYABLE_REASON_CODES,
+        "edit_round_keep_unchanged_off_refused",
+    }
+
+
+@pytest.mark.parametrize("mode", _MODES)
+def test_a_pass_repair_that_cannot_honour_off_keeps_the_earlier_picture_and_says_so(
+    monkeypatch: Any, mode: str
+) -> None:
+    _off_from_call(monkeypatch, 2)
+    result, editor, *_ = _sequential(
+        monkeypatch, editor=MissingEditDouble(misses=2), rounds=2, mode=mode
+    )
+    assert len(editor.requests) == len(result.multipass) == 2
+    assert result.status is PipelineStatus.NOT_COMPLETED
+    assert "edit_round_keep_unchanged_off_refused" in result.reason_codes
+    assert result.final_candidate == result.multipass[-1].final_candidate
+
+
+@pytest.mark.parametrize(("composite", "calls"), [(True, 0), (False, 2)])
+def test_a_pass_chain_with_a_composited_pass_refuses_off_before_its_first_editor_call(
+    monkeypatch: Any, composite: bool, calls: int
+) -> None:
+    base = support_request()
+    policy = base.policy.model_copy(update={"keep_unchanged": False})
+    support = replace(
+        base, policy=policy, evidence=replace(base.evidence, policy_sha256=policy_sha256(policy))
+    )
+    result, editor, *_ = execute(monkeypatch, composite=composite, support_override=support)
+    assert len(editor.requests) == calls
+    refused = result.reason_codes == ("keep_unchanged_off_refused_by_composite",)
+    assert refused is composite
+    assert (result.status is PipelineStatus.UNSUPPORTED) is composite
+
+
+def test_a_pass_is_local_only_without_a_whole_picture_edit() -> None:
+    plan = support_request().reviewed_plan.plan
+    whole = plan.regions[0].model_copy(update={"kind": RegionKind.GLOBAL})
+    mixed = plan.model_copy(update={"regions": (whole, *plan.regions[1:])})
+    first, second = (edit.id for edit in plan.edits)
+    assert _is_local_pass(plan, (first, second))
+    assert _is_local_pass(mixed, (second,))
+    assert not _is_local_pass(mixed, (first,))
+    assert not _is_local_pass(mixed, (first, second))
 
 
 def test_multipass_validator_requires_a_same_scope_re_edit_after_a_failed_pass(

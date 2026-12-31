@@ -341,11 +341,13 @@ class SuiteSettings(_Strict):
         # optional R-259 ``change_kinds`` list only refines the flags named here (empty means
         # exactly those flags), so it may stay omitted. The decision-943 removal flag is the
         # generation adapter's marker (omitted from the wire while false), never a diagnostic
-        # permission.
+        # permission. The decision-1211 ``keep_unchanged`` choice is the requester's optional
+        # per-request switch (absent means the profile default), not a permission.
         required = set(type(policy).model_fields) - {
             "extra_vlm_calls_unlimited",
             "change_kinds",
             "attested_global_removal",
+            "keep_unchanged",
         }
         if required - policy.model_fields_set:
             raise ValueError("supplement_policy must name every policy field")

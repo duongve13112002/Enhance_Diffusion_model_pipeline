@@ -7,13 +7,16 @@ technical verification. [Restoration evidence](../docs/note/T58-keep-unchanged.m
 Decision 1211 (R-261, R-267) adds optional `request.policy.keep_unchanged` to
 `POST /v1/correction/jobs` and the correction service's Images Edit entry,
 `POST /v1/correction/edit-jobs`. Send a JSON boolean or omit the key to use
-profile policy. Invalid types return 422 `correction_submission_invalid`.
-A profile refusal returns 422 `keep_unchanged_override_refused`. Existing
+profile policy. Invalid types and `null` return 422 `correction_submission_invalid`.
+A profile refusal returns 422 `keep_unchanged_override_refused`. `false` returns 422
+`keep_unchanged_off_refused_by_composite` when every route composites the edit; where
+only the plan tells that, the job ends with the same reason code and no editor call. Existing
 request and route versions apply. Request `/details?restoration=1` to read
 `keep_unchanged` for a delivered candidate with restoration evidence. The
 image response uses the skip token `requested_off`. `generation-jobs/2` takes the
 same choice as the additive optional field `keep_unchanged` of an `input_image`
-edit; a request without it keeps its bytes and digest. See the
+edit, with the same two refusal codes (`null` is an invalid request, 422); a request
+without it keeps its bytes and digest. See the
 [field semantics and evidence](../docs/note/T58-keep-unchanged.md#per-request-choice).
 
 **Request images (1038, R-242, R-260).** The generation API keeps its existing multipart order. An `input_image` binds a typed edit to the prepared source. Each required reference can grant `allow_cloud_comparison` (strict boolean, absent means no grant) only with explicit job consent. A true value is forbidden on the source or optional generation illustrations. The stored ordered user-image hashes bind the grant. Historical requests receive no new rights. Comparison receipts identify the actual image transfers by stage. See [the edit contract](../docs/generation-pipeline.md#editing-a-supplied-canvas-with-samples-1038).

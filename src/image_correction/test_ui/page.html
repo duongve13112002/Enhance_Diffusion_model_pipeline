@@ -34,7 +34,7 @@ table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:.2rem .5rem;t
 <p><label>Keep the unchanged parts of the source <select id="keepUnchanged">
 <option value="">no choice (the profile decides)</option><option value="on">on</option><option value="off">off</option>
 </select></label></p>
-<p class="note">On keeps as much of the source picture as possible; weak changes to the whole picture (light, tone, weather) may be lost. Off returns the picture as the model painted it. With no choice the profile decides: normally on for a local or masked edit and off for a whole-picture edit. An edit without a mask and without a plan counts as a whole-picture edit.</p>
+<p class="note">On keeps as much of the source picture as possible; weak changes to the whole picture (light, tone, weather) may be lost. Off returns the picture as the model painted it; an editor that always puts the rest of the source back refuses off for a local or masked edit. With no choice the profile decides: normally on for a local or masked edit and off for a whole-picture edit. An edit without a mask and without a plan counts as a whole-picture edit.</p>
 <p id="restoreRefused" class="note" hidden>This profile does not accept a choice here: a run with on or off is refused.</p>
 </div>
 <p id="paidRow"><span id="paidText"></span> <button id="confirm" type="button">Confirm paid run</button></p>
@@ -199,18 +199,22 @@ $("start").addEventListener("click", async () => {
     // The token is single use and spent only by an accepted start; a refused start keeps it.
     confirmToken = null;
     selected = run.run_id; await refreshRuns(); await showRun(selected);
-  } catch (e) { $("startMsg").textContent = e.message === RESTORE_REFUSED ? restoreRefusal() : e.message; }
+  } catch (e) { $("startMsg").textContent = RESTORE_REFUSALS[e.message] ? restoreRefusal(e.message) : e.message; }
 });
-const RESTORE_REFUSED = "keep_unchanged_override_refused";
-function restoreRefusal() {
-  return RESTORE_REFUSED + ": this profile does not let a request turn the restore step on or off. " +
-    "Nothing was edited. Choose \"no choice\" to run with the profile's own setting.";
-}
+const RESTORE_REFUSALS = {
+  "keep_unchanged_override_refused": "this profile does not let a request turn the restore step on or off. " +
+    "Nothing was edited. Choose \"no choice\" to run with the profile's own setting.",
+  "keep_unchanged_off_refused_by_composite": "this edit changes only a part of the picture, and this editor puts every other part back from the source, so \"off\" cannot be honoured. " +
+    "Nothing was edited. Choose \"no choice\" or \"on\".",
+  "edit_round_keep_unchanged_off_refused": "a repair of only a part of the picture was not run, because this editor would put every other part back from the source and you chose \"off\". The picture shown is the one from before that repair."
+};
+function restoreRefusal(code) { return code + ": " + RESTORE_REFUSALS[code]; }
 // What the restore step did, from the service's own record of the delivered picture.
 function restoreText(r) {
   if (!r) return "not reported by the service for this stage";
   const by = r.requested === null || r.requested === undefined ? "the profile decided" : "your choice";
   const why = r.skip_reason === "global_edit" ? ": this counts as a whole-picture edit" : "";
+  if (r.skip_reason === "deterministic_composite") return "done by the composite (" + by + "). This edit was painted into its own area and every other part of the picture was put back from the source, so the restore step did not run.";
   if (!r.effective) return "off (" + by + why + "). The picture is as the model painted it.";
   if (r.skip_reason) return "on (" + by + "), but the step could not run (" + r.skip_reason + "). The picture is as the model painted it.";
   return "on (" + by + "). " + (100 * r.restored_fraction).toFixed(1) + " % of the picture was put back from the source.";
@@ -272,7 +276,7 @@ function stageBlock(run, stage) {
     box.append(kv("result", stage.outcome), kv("label", stage.label), kv("reason codes", stage.reason_codes),
                kv("passed", stage.passed), kv("service status", stage.status), kv("exit code", stage.exit_code),
                kv("seed used", stage.seed));
-    if ((stage.reason_codes || []).includes(RESTORE_REFUSED)) box.append(el("p", restoreRefusal(), "err"));
+    for (const code of stage.reason_codes || []) if (RESTORE_REFUSALS[code]) box.append(el("p", restoreRefusal(code), "err"));
     const terminal = stage.terminal;
     if (terminal) box.append(kv("terminal row", terminal));
     const d = stage.details;

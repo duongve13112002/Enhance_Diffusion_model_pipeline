@@ -24,6 +24,7 @@ from image_correction.generation_pipeline import (
     GenerationPipelineError,
     GenerationSubmission,
     PlanlessEditOptions,
+    RequestMask,
 )
 from image_correction.generation_resume import (
     REQUEST_UNAVAILABLE,
@@ -31,7 +32,7 @@ from image_correction.generation_resume import (
     parse_request,
     request_document,
 )
-from image_correction.keep_unchanged import RESTORE_OVERRIDE_REFUSED
+from image_correction.keep_unchanged import RESTORE_OFF_REFUSED, RESTORE_OVERRIDE_REFUSED
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
 from tests.unit.generation_pipeline_doubles import make_service
 from tests.unit.test_generation_batch_e1_pipeline import (
@@ -39,6 +40,7 @@ from tests.unit.test_generation_batch_e1_pipeline import (
     edit_settings,
     finish,
     image,
+    request_settings,
     self_hosted,
 )
 from tests.unit.test_generation_correction_stage import StubCorrector, corrected
@@ -59,6 +61,9 @@ EDIT = GenerationSubmission(PROMPT_TAGS, input_image=image(INPUT))
         (False, True, True, 422, RESTORE_OVERRIDE_REFUSED),
         ("on", True, False, 422, None),
         (1, True, False, 422, None),
+        # Null is not "no choice": the caller omits the key for that.
+        (None, True, False, 422, None),
+        (None, False, False, 422, None),
     ],
 )
 async def test_a_choice_the_service_cannot_honour_makes_no_job(
@@ -89,6 +94,45 @@ async def test_a_choice_the_service_cannot_honour_makes_no_job(
     if code is not None:
         assert code in response.text
     assert script.calls == {} and corrector.calls == []
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("composites", [True, False])
+@pytest.mark.parametrize("whole_picture_granted", [True, False])
+@pytest.mark.parametrize("mask", [None, RequestMask("a" * 64, "image/png")])
+@pytest.mark.parametrize("choice", [None, True, False])
+async def test_off_is_refused_before_any_stage_where_the_edit_is_surely_composited(
+    project_tmp: Path,
+    choice: bool | None,
+    mask: RequestMask | None,
+    whole_picture_granted: bool,
+    composites: bool,
+) -> None:
+    settings = edit_settings(request_images=request_settings())
+    assert settings.correction is not None
+    permissions = settings.correction.permissions.model_copy(
+        update={"global_edit": whole_picture_granted}
+    )
+    settings = settings.model_copy(
+        update={"correction": settings.correction.model_copy(update={"permissions": permissions})}
+    )
+    service, script, _ = make_service(
+        project_tmp,
+        self_hosted(settings),
+        settings=settings,
+        corrector=StubCorrector(),
+        composites_every_local_edit=composites,
+        user_mask_pixel_change_threshold=0,
+    )
+    submission = replace(EDIT, keep_unchanged=choice, user_mask=mask)
+    if composites and choice is False and (mask is not None or not whole_picture_granted):
+        with pytest.raises(GenerationPipelineError) as caught:
+            service._resolve(submission)
+        assert (caught.value.code, caught.value.status) == (RESTORE_OFF_REFUSED, 422)
+    else:
+        assert service._resolve(submission).requested.keep_unchanged is choice
+    assert script.calls == {}
     await service.aclose()
 
 

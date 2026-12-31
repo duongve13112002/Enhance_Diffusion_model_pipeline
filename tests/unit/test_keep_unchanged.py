@@ -17,7 +17,11 @@ from PIL import Image, ImageCms, PngImagePlugin
 from pydantic import ValidationError
 from test_composite_pipeline import Editor, _compose, _decoded, _png, _profile, _strategy
 
-from image_correction.correction_pipeline import PipelineReplayRecord, PipelineStatus
+from image_correction.correction_pipeline import (
+    PipelineReplayRecord,
+    PipelineStage,
+    PipelineStatus,
+)
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.editor_contracts import (
     ImageDescriptor,
@@ -631,6 +635,153 @@ def test_composite_records_skip_without_second_restore() -> None:
     assert result.editor_result.candidate.data == editor.data
 
 
+def _route_run(
+    *,
+    composite: bool,
+    scope: str,
+    choice: bool | None,
+    override: str = "allow",
+    policy: str = "skip_restore",
+):
+    """One edit of the given scope on a native or a composite route (editor and judge doubles)."""
+    strategy = _strategy() if composite else NATIVE_ONLY_PRESERVATION
+    chosen = settings(transition_width=0.0, global_edit_policy=policy, request_override=override)
+    profile = replace(
+        _profile(strategy),
+        outside_support_mode="report",
+        keep_unchanged=KeepUnchangedLimits(chosen, 4096, 65536),
+    )
+    binding, editor, visual = _compose(
+        strategy,
+        kind="global" if scope in {"whole_picture", "masked_whole"} else "visible",
+        profile=profile,
+        keep_unchanged_requested=choice,
+    )
+    work = binding.work
+    if scope in {"masked", "masked_whole"}:
+        mask = Image.new("L", (8, 8))
+        mask.paste(255, (2, 2, 4, 4))
+        work = work.model_copy(update={"user_mask_png": _png(mask)})
+    visual.work = work
+    editor.data = _raw_for(binding)
+    return binding.runner(work), editor, visual, work
+
+
+@pytest.mark.parametrize("policy", ["skip_restore", "restore_with_limit"])
+@pytest.mark.parametrize("override", ["allow", "refuse"])
+@pytest.mark.parametrize("choice", [None, True, False])
+@pytest.mark.parametrize("scope", ["whole_picture", "local", "masked"])
+@pytest.mark.parametrize("composite", [False, True], ids=["native", "composite"])
+def test_every_route_scope_and_choice_records_what_was_delivered(
+    composite: bool, scope: str, choice: bool | None, override: str, policy: str
+) -> None:
+    result, editor, visual, work = _route_run(
+        composite=composite, scope=scope, choice=choice, override=override, policy=policy
+    )
+    evidence, final = result.keep_unchanged, result.final_candidate
+    composited = composite and scope != "whole_picture"
+    refusal = None
+    if choice is not None and override == "refuse":
+        refusal = "keep_unchanged_override_refused"
+    elif choice is False and composited:
+        refusal = "keep_unchanged_off_refused_by_composite"
+    if refusal is not None:
+        assert result.status is PipelineStatus.UNSUPPORTED
+        assert result.reason_codes == (refusal,)
+        assert editor.calls == 0 and visual.judged == []
+        assert evidence is None and final is None
+        return
+
+    if composited:
+        delivered, skip, effective = "composite", "deterministic_composite", True
+    elif choice is False:
+        delivered, skip, effective = "raw", "requested_off", False
+    elif scope == "whole_picture" and choice is None and policy == "skip_restore":
+        delivered, skip, effective = "raw", "global_edit", False
+    else:
+        delivered, skip, effective = "restored", None, True
+    assert (evidence.requested, evidence.effective, evidence.skip_reason) == (
+        choice,
+        effective,
+        skip,
+    )
+    pictures = {
+        "raw": result.editor_result.candidate,
+        "composite": None if result.composite is None else result.composite.final,
+        "restored": result.restored_candidate,
+    }
+    assert {name for name, item in pictures.items() if item is not None} == {"raw", delivered}
+    assert final == pictures[delivered]
+    source = _decoded(work.edit_request.source.data).convert("RGB")
+    outside = _decoded(final.data).convert("RGB").getpixel((7, 7))
+    assert (outside == source.getpixel((7, 7))) is (delivered != "raw")
+    assert evidence.restored_fraction == (0.9375 if delivered == "restored" else 0.0)
+    limited = "keep_unchanged_global_edit_partially_lost"
+    assert (limited in result.reason_codes) is (
+        scope == "whole_picture" and delivered == "restored"
+    )
+
+    digest = hashlib.sha256(final.data).hexdigest()
+    assert editor.calls == 1 and visual.judged == [digest]
+    assert result.editor_result.candidate.data == editor.data
+    assert evidence.raw_sha256 == hashlib.sha256(editor.data).hexdigest()
+    assert evidence.final_sha256 == digest == result.technical_report.candidate_sha256
+    assert evidence.source_sha256 == work.edit_request.source.descriptor.sha256
+    assert evidence.user_mask_sha256 == (
+        hashlib.sha256(work.user_mask_png).hexdigest() if scope == "masked" else None
+    )
+
+
+def test_a_record_names_a_composite_exactly_when_one_was_delivered() -> None:
+    composited, *_ = _route_run(composite=True, scope="local", choice=None)
+    raw, *_ = _route_run(composite=False, scope="local", choice=False)
+    for result, forged in (
+        (composited, {"skip_reason": "final_byte_limit"}),
+        (raw, {"skip_reason": "deterministic_composite", "requested": None, "effective": True}),
+    ):
+        key = result.replay_key.model_copy(
+            update={"keep_unchanged_requested": forged.get("requested")}
+        )
+        document = result.keep_unchanged.model_dump(mode="json") | forged
+        other = result.model_copy(
+            update={
+                "replay_key": key,
+                "keep_unchanged": KeepUnchangedEvidence.model_validate(document),
+            }
+        )
+        with pytest.raises(ValueError, match="restoration evidence differs"):
+            other.validate_restoration_binding()
+
+
+@pytest.mark.parametrize("scope", ["whole_picture", "local"])
+def test_a_missing_opencv_refuses_on_only_where_the_step_would_run(monkeypatch, scope) -> None:
+    real_import = builtins.__import__
+
+    def without_cv2(name, *args, **kwargs):
+        if name == "cv2":
+            raise ImportError("test cannot load cv2")
+        return real_import(name, *args, **kwargs)
+
+    strategy = _strategy()
+    profile = replace(
+        _profile(strategy),
+        keep_unchanged=KeepUnchangedLimits(settings(enabled=False), 4096, 65536),
+    )
+    binding, editor, _ = _compose(
+        strategy,
+        kind="global" if scope == "whole_picture" else "visible",
+        profile=profile,
+        keep_unchanged_requested=True,
+    )
+    monkeypatch.setattr(builtins, "__import__", without_cv2)
+    if scope == "whole_picture":
+        with pytest.raises(ValueError, match="opencv-python-headless"):
+            binding.runner(binding.work)
+        assert editor.calls == 0
+    else:
+        assert binding.runner(binding.work).composite is not None
+
+
 def test_final_canvas_mismatch_skips_with_reason() -> None:
     from image_correction.keep_unchanged import restore_candidate
 
@@ -713,8 +864,17 @@ def test_raw_preservation_failure_remains_blocking_after_restoration() -> None:
     assert result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
 
 
-def _store_delivery(store, *, enabled: bool = True, swap: str | None = None, scenario: str):
-    """Store one judged candidate of a job that ends unverified, as the coordinator does."""
+def _store_delivery(
+    store,
+    *,
+    enabled: bool = True,
+    swap: str | None = None,
+    scenario: str,
+    composite_route: bool = False,
+):
+    """Store one judged candidate of a job that ends unverified, as the coordinator does.
+
+    On a composite route the edit covers the whole picture, except for ``composited``."""
     import json
     from datetime import UTC, datetime
 
@@ -730,9 +890,14 @@ def _store_delivery(store, *, enabled: bool = True, swap: str | None = None, sce
     profile = _native_profile(enabled=enabled, transition_width=0.0, global_edit_policy=policy)
     if scenario == "final_byte_limit":
         profile = replace(profile, keep_unchanged=KeepUnchangedLimits(settings(), 4096, 1))
-    kind = "global" if scenario in {"global_loss", "global_skip", "limited"} else "visible"
+    whole = {"global_loss", "global_skip", "limited"}
+    kind = "global" if scenario in whole or composite_route else "visible"
+    if scenario == "composited":
+        kind = "visible"
+    strategy = _strategy() if composite_route else NATIVE_ONLY_PRESERVATION
+    profile = replace(profile, preservation=strategy)
     binding, editor, _ = _compose(
-        NATIVE_ONLY_PRESERVATION,
+        strategy,
         kind=kind,
         profile=profile,
         keep_unchanged_requested=False if scenario == "requested_off" else None,
@@ -762,9 +927,25 @@ def _store_delivery(store, *, enabled: bool = True, swap: str | None = None, sce
         store.add_artifact(
             job.job_id, Kind.RESTORED_CANDIDATE, "image/png", result.restored_candidate.data
         )
-    summary = _result_summary(result, composite_artifact_id=None)
+    stored = {"composite_artifact_id": None}
+    if result.composite is not None:
+        final, _ = store.add_artifact(
+            job.job_id, Kind.COMPOSITE_CANDIDATE, "image/png", result.composite.final.data
+        )
+        mask, _ = store.add_artifact(
+            job.job_id, Kind.SUPPORT_MASK, "image/png", result.composite.support_mask_png
+        )
+        stored = {
+            "composite_artifact_id": final.artifact_id,
+            "support_mask_artifact_id": mask.artifact_id,
+        }
+    summary = _result_summary(result, **stored)
     if swap == "settings":
         summary["keep_unchanged"]["settings"]["enabled"] = False
+    elif swap == "names_composite":
+        summary["keep_unchanged"] |= {"skip_reason": "deterministic_composite", "effective": True}
+    elif swap == "asked_for_off":
+        summary["replay_key"]["keep_unchanged_requested"] = False
     elif swap == "global_edit":
         summary["keep_unchanged"]["global_edit"] = True
     elif swap is not None:
@@ -862,6 +1043,134 @@ def test_durable_delivery_selects_only_bound_final(
         assert "keep_unchanged_global_edit_partially_lost" in selected.label.reason_codes
         assert REASON_CANDIDATE_REPORT_UNREADABLE not in selected.label.reason_codes
         assert not selected.label.is_pass
+
+
+@pytest.mark.parametrize(
+    ("scenario", "swap", "kind"),
+    [
+        ("ordinary", None, "restored_candidate"),
+        ("global_skip", None, "raw_candidate"),
+        ("requested_off", None, "raw_candidate"),
+        ("composited", None, "composite_candidate"),
+        ("final_byte_limit", None, "raw_candidate"),
+        # The record of finding F1: the raw picture, "on", and a composite that never ran.
+        ("final_byte_limit", "names_composite", None),
+        # A record may name a composite only beside one, and Off never delivers a composite.
+        ("ordinary", "names_composite", None),
+        ("global_skip", "names_composite", None),
+        ("composited", "asked_for_off", None),
+        ("global_skip", "final_sha256", None),
+    ],
+)
+def test_a_composite_route_delivers_what_its_record_states(
+    project_tmp, scenario: str, swap: str | None, kind: str | None
+) -> None:
+    from test_candidate_coordinator import composite_route, job_store
+    from test_candidate_coordinator import settings as coordinator_settings
+
+    from image_correction.candidate_coordinator import CandidateCoordinator
+
+    store = job_store(project_tmp)
+    result, _ = _store_delivery(store, scenario=scenario, swap=swap, composite_route=True)
+    if kind is None:
+        assert store.read_deliverable(result.job_id) is None
+    else:
+        delivered, data = store.read_deliverable(result.job_id)
+        assert delivered.kind == kind
+        assert data == result.final_candidate.data
+        assert (result.composite is not None) is (scenario == "composited")
+        assert delivered.label.restoration_skip_reason == _SKIPPED_DELIVERIES.get(scenario)
+    if scenario != "composited":
+        # The coordinator reads the same record before it settles an automatic exit.
+        coordinator = CandidateCoordinator(
+            store=store,
+            routes=(composite_route(lambda _context: result),),
+            settings=coordinator_settings("sdxl"),
+        )
+        (record,) = store.candidates_for_job(result.job_id)
+        assert coordinator._candidate_integrity(record) is (kind is not None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forged", [False, True])
+@pytest.mark.parametrize("policy", ["skip_restore", "restore_with_limit"])
+async def test_a_reviewer_accepts_a_whole_picture_edit_of_a_composite_route_only_when_bound(
+    project_tmp, monkeypatch: pytest.MonkeyPatch, policy: str, forged: bool
+) -> None:
+    import json
+
+    from test_candidate_coordinator import composite_route, job_store, queue_candidate
+    from test_candidate_coordinator import settings as coordinator_settings
+
+    from image_correction.candidate_coordinator import (
+        CandidateCoordinator,
+        CandidateCoordinatorError,
+        CandidateReviewDecision,
+    )
+    from image_correction.correction_jobs import CorrectionArtifactKind as Kind
+    from image_correction.correction_jobs import CorrectionJobState as State
+
+    result, _, _, work = _route_run(
+        composite=True, scope="whole_picture", choice=None, policy=policy
+    )
+    store = job_store(project_tmp)
+    capability = result.replay_key.capability_id
+    selected = replace(composite_route(lambda _context: result), capability_id=capability)
+    job = queue_candidate(store, result.job_id, capability_id=capability)
+    store.add_artifact(job.job_id, Kind.SOURCE_IMAGE, "image/png", work.edit_request.source.data)
+    coordinator = CandidateCoordinator(
+        store=store, routes=(selected,), settings=coordinator_settings("sdxl")
+    )
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert paused.state is State.AWAITING_CANDIDATE_REVIEW, paused.reason_code
+    if forged:
+        (record,) = store.candidates_for_job(job.job_id)
+        summary = json.loads(store.read_artifact(record.result_artifact_id))
+        summary["keep_unchanged"] |= {"skip_reason": "deterministic_composite", "effective": True}
+        report, _ = store.add_artifact(
+            job.job_id, Kind.FINAL_REPORT, "application/json", json.dumps(summary).encode()
+        )
+        record = replace(record, result_artifact_id=report.artifact_id, result_sha256=report.sha256)
+        monkeypatch.setattr(store, "candidates_for_job", lambda _job_id: (record,))
+        with pytest.raises(CandidateCoordinatorError, match=r"^composite_evidence_unbound$"):
+            coordinator.review_candidate(
+                job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=paused.etag
+            )
+        return
+    accepted = coordinator.review_candidate(
+        job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=paused.etag
+    )
+    assert accepted.state is State.COMPLETED
+
+
+def test_only_a_composite_route_hands_a_refused_off_to_its_next_route() -> None:
+    from test_candidate_coordinator import composite_route, route
+
+    from image_correction.candidate_coordinator import _may_advance
+
+    result, editor, *_ = _route_run(composite=True, scope="local", choice=False)
+    assert result.reason_codes == ("keep_unchanged_off_refused_by_composite",)
+    assert editor.calls == 0
+    assert _may_advance(result, composite_route(lambda _context: result))
+    # A pass chain reports the same refusal from the support stage.
+    chained = result.model_copy(update={"terminal_stage": PipelineStage.SUPPORT})
+    assert _may_advance(chained, composite_route(lambda _context: result))
+    assert not _may_advance(chained, route("flux", lambda _context: result, lambda: None))
+    override, *_ = _route_run(composite=True, scope="local", choice=False, override="refuse")
+    assert not _may_advance(override, composite_route(lambda _context: override))
+
+
+@pytest.mark.parametrize("composite", [False, True], ids=["native", "composite"])
+def test_a_masked_whole_picture_edit_has_no_composite_and_is_restored_outside_the_mask(
+    composite: bool,
+) -> None:
+    result, editor, *_ = _route_run(composite=composite, scope="masked_whole", choice=None)
+    evidence = result.keep_unchanged
+    assert result.composite is None
+    assert (evidence.global_edit, evidence.effective, evidence.skip_reason) == (True, True, None)
+    final, raw = _decoded(result.final_candidate.data), _decoded(editor.data)
+    assert final.getpixel((2, 2)) == raw.getpixel((2, 2))
+    assert final.getpixel((7, 7)) != raw.getpixel((7, 7))
 
 
 @pytest.mark.parametrize("scenario", [*_SKIPPED_DELIVERIES, "ordinary"])

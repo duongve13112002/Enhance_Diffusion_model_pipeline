@@ -26,6 +26,7 @@ from test_correction_jobs_api import (
     wait_for_state,
 )
 from test_correction_runtime import gate_invocation, png_bytes
+from test_correction_runtime import request as correction_request
 
 from image_correction.correction_jobs import CorrectionArtifactKind
 from image_correction.correction_jobs_api import (
@@ -36,6 +37,7 @@ from image_correction.correction_jobs_api import (
     _details_verdict,
     create_correction_jobs_app,
 )
+from image_correction.keep_unchanged import KeepUnchangedOverrideError
 
 OWNER = {"x-actor": "actor-1"}
 STRANGER = {"x-actor": "actor-2"}
@@ -56,10 +58,15 @@ def edit_parts(source: bytes, job_id: str, *, marked: bool) -> dict[str, tuple[s
 
 @asynccontextmanager
 async def served(
-    project_tmp: Path, *, refusing_routes: tuple[str, ...] = ()
+    project_tmp: Path, *, refusing_routes: tuple[str, ...] = (), composites: bool = False
 ) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     runtime = reviewable_runtime(project_tmp, [])
-    runtime._settings = replace(runtime._settings, keep_unchanged_refusing_routes=refusing_routes)
+    runtime._settings = replace(
+        runtime._settings,
+        keep_unchanged_refusing_routes=refusing_routes,
+        composites_every_local_edit=composites,
+        allow_global_edit=composites,
+    )
     app = create_correction_jobs_app(
         runtime=runtime,
         limits=api_limits(),
@@ -123,6 +130,66 @@ async def test_edit_entries_validate_and_store_the_restore_choice(
             policy = json.loads(runtime.store.read_artifact(stored.artifact_id))["policy"]
             assert {key: policy[key] for key in policy if key == "keep_unchanged"} == choice
             await wait_for_state(client, job_id, {"awaiting_plan_review"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marked", [False, True])
+@pytest.mark.parametrize(
+    ("choice", "allow_global_edit", "refused"),
+    [
+        (False, False, True),
+        # The plan may still make this a whole-picture edit, which can be delivered as painted.
+        (False, True, False),
+        (True, False, False),
+        (None, False, False),
+    ],
+)
+async def test_off_is_refused_at_submission_where_every_route_composites_the_edit(
+    project_tmp: Path,
+    marked: bool,
+    choice: bool | None,
+    allow_global_edit: bool,
+    refused: bool,
+) -> None:
+    job_id = "restore-off"
+    parts = edit_parts(png_bytes(), job_id, marked=marked)
+    document = json.loads(parts["metadata"][1])
+    document["request"]["policy"]["allow_global_edit"] = allow_global_edit
+    if choice is not None:
+        document["request"]["policy"]["keep_unchanged"] = choice
+    parts["metadata"] = ("metadata.json", json.dumps(document).encode(), "application/json")
+    path = "/v1/correction/edit-jobs" if marked else "/v1/correction/jobs"
+    async with served(project_tmp, composites=True) as (runtime, client):
+        response = await client.post(path, files=parts, headers=OWNER)
+        if refused:
+            assert response.status_code == 422
+            assert response.json() == {"error": "keep_unchanged_off_refused_by_composite"}
+            assert runtime.store.get_job(job_id) is None
+        else:
+            assert response.status_code == 202, response.text
+            await wait_for_state(client, job_id, {"awaiting_plan_review"})
+
+
+@pytest.mark.parametrize(
+    ("mask", "allow_global_edit", "refused"),
+    [(True, True, True), (True, False, True), (False, True, False), (False, False, True)],
+)
+def test_a_user_mask_makes_an_edit_local_when_off_is_checked(
+    project_tmp: Path, mask: bool, allow_global_edit: bool, refused: bool
+) -> None:
+    runtime = reviewable_runtime(project_tmp, [])
+    runtime._settings = replace(runtime._settings, composites_every_local_edit=True)
+    base = correction_request(png_bytes())
+    policy = base.policy.model_copy(
+        update={"keep_unchanged": False, "allow_global_edit": allow_global_edit}
+    )
+    request = base.model_copy(update={"policy": policy})
+    if refused:
+        with pytest.raises(KeepUnchangedOverrideError) as caught:
+            runtime._require_restore_override(request, has_user_mask=mask)
+        assert caught.value.code == "keep_unchanged_off_refused_by_composite"
+    else:
+        runtime._require_restore_override(request, has_user_mask=mask)
 
 
 @pytest.mark.asyncio

@@ -10729,6 +10729,17 @@ class CorrectionSettings(FrozenConfigModel):
             if self.preservation[route].keep_unchanged.request_override == "refuse"
         )
 
+    @property
+    def composites_every_local_edit(self) -> bool:
+        """Whether no route of the chain can deliver a local edit as the editor painted it.
+
+        A request that turns the restoration off for a local edit is then refused at admission."""
+
+        return all(
+            self.preservation[route].strategy == "deterministic_composite"
+            for route in self.candidate_policy.route_chain
+        )
+
     @model_validator(mode="after")
     def validate_multipass_deadlines(self) -> CorrectionSettings:
         if self.references is not None and self.references.multipass.enabled:
