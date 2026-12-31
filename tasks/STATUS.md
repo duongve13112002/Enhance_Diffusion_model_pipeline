@@ -91,7 +91,7 @@ Verified on 2026-12-31 in git or code, not taken from documents. "Branch" = `r3-
 | 187 A (T31) | January credit rows in the round profiles | only the import profile has `2027-01` |
 | 1217 | Cannot tell: downscaling exists on one OpenAI route, coverage of every cloud editor unverified | to check |
 
-Stale `applied: pending` markers (the decision is in fact applied; the marker needs updating): 1195, 1196, 1198, 1200, 1202, 1204, 1206, 1209, 1211, 1212, 1213, 1219, 1220, 1225, 1226, 1228.
+Markers: 14 of the 16 stale `applied: pending` markers are updated and their rows archived (2026-12-31). 1209 (downscaled import pictures) and 1213 (deletion of worker chats) stay `pending`: only local, untracked files show them.
 
 ## 4. Open problems, heaviest first
 
@@ -114,11 +114,11 @@ State: open / fixing / done. P = pipeline off course, C = code against the rules
 | C5 | `vast_host.py:1327`, `llama_build.py:299,308` | Hardcoded 60 s and 30 s timeouts | Take from the profile | open |
 | C6 | `editor_process.py:445-446`, `sam3_process.py:167-168` | Missing environment variable falls back to a source default path (inside the root) | Require the variable | open |
 | C7 | `qwen_service.py:1083`, `orchestration.py:290-305` | Hidden default argument; an unused one-worker queue class | Make required; delete | open |
-| O1 | `tasks/` | 1,130 closed records moved to the archive today; 501 stay because something names them | D7 | fixing |
+| O1 | `tasks/` | 1,130 closed records moved to the archive by the audit, 497 more by T68; 4 of the 501 stay because a test or a current procedure uses them | T68, cloud branch | fixing |
 | O2 | `tools/agent-workflow/agy_*`, tests | Antigravity stack, about 38,000 lines, unused | Kept by the user (D1) | done |
-| O3 | ratchet and registry files, about 55 test files | Line and digest witnesses fail on unrelated edits (three red CI runs in two days) | D2 | open |
-| O4 | brief template, footer, lint; about 63,000 characters of mandatory reading per agent | Heavier than "result first" | D3 | open |
-| O5 | `wp8_*`, 9 modules | Old evaluation package | D4 | open |
+| O3 | ratchet and registry files, about 55 test files | Line and digest witnesses fail on unrelated edits (three red CI runs in two days) | T65, cloud branch: rows keyed by symbol name | fixing |
+| O4 | brief template, footer, lint; about 63,000 characters of mandatory reading per agent | Heavier than "result first" | T66, cloud branch: short brief form; the amount of mandatory reading is unchanged | fixing |
+| O5 | `wp8_*`, 9 modules | Old evaluation package | T67: not removed, three committed profiles, a run kind and a runtime importer use it ([scan and question](R3_PROCESS_T65_T68_TASK.md)) | open |
 | O6 | `config.py` 19,945 lines; 7 source files above 5,000 lines; tests 883,000 lines against 443,000 of source | Size | Split on touch only; no refactor round | open |
 | O7 | qualification layer (6 modules), 8 ledger modules, 4 job modules | Parallel machinery | Proposal: one runner, one ledger core, after the gate | open |
 | O8 | `.tmp/pm-scripts/` 1,182 one-off scripts | Temp not deleted | Delete all but the live few | open |
@@ -127,7 +127,7 @@ State: open / fixing / done. P = pipeline off course, C = code against the rules
 | R3 | `docs/README.md:11`, `README.md:31` | Release 0.14 and 0.15, the rule file says 0.34 | Refresh with P8 | open |
 | R4 | `.agents/log.md`, `.agents/registry.json` | Dead state files still tracked and named by an Antigravity profile | Remove with D1 | open |
 | R6 | `tools/agent-workflow/tests/test_standing_rules.py:218` | Red before the audit: the test wants "Haiku 5.5 high" in rule S22, the rule text no longer has it (tools tests are outside the CI shards) | Align the test with S22 | open |
-| R5 | `tasks/DECISIONS_INDEX.md` | 16 stale `applied: pending` markers (section 3) and about 500 older ones | Update the 16 with the next decision edit | open |
+| R5 | `tasks/DECISIONS_INDEX.md` | 2 of 16 stale `applied: pending` markers left (section 3) and about 500 older ones | 14 of the 16 updated on the cloud branch; 1209 and 1213 have no tracked evidence; the older ones wait | fixing |
 
 Checked and clean in source: no stub or TODO in required paths, no write outside the project root, no keyword or per-language list deciding an outcome, no pasted reference pixels outside the two named exceptions, no inventory entry classed `defect`. Not covered by this audit: provider fallback logic end to end, the stop path of every subprocess, the `keep_unchanged` implementation, smoke and qualification modules, the Vast and H200 profiles, and decisions older than 1195.
 

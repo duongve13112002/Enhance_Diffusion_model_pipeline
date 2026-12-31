@@ -55,3 +55,12 @@ Finish line: every closed record that nothing reads as a live document is in `ta
 - **Readers updated:** `test_wp13_runbook.py`, `test_wp13_phase_c_runbook.py`; `test_planner_contract_v3.py` and `test_planner_binding_invariants.py` now search the archive folder too, so the check that no worked example is a registered probe keeps its reach.
 - `src/` changes are comments and docstrings only (three files). Like any source edit they change the whole-package digest of `reviewed_placement`.
 - `MANIFEST.json`: moved rows follow their file; a row that matched its file before still matches; the 265 rows that were stale before stay as they were.
+
+## Stale markers (STATUS.md problem R5)
+
+Finish line: each of the 16 rows is `applied: <paths>` where a tracked file shows it, else unchanged; the index stays in budget; the marker lint reads every row.
+
+- 14 rows updated; `decisions_archive.py close` then moved them verbatim to `archive/DECISIONS_INDEX-closed-20261231b.md`, because the longer markers would exceed the 65,000-character budget.
+- 1209 and 1213 stay `pending`: no tracked code or document shows the downscaled import pictures or the chat-deletion script.
+- 1206, 1219 and 1226 cite `tasks/STATUS.md` (the import row), because their profile and result files are local.
+- Three rows of the older shard `DECISIONS_INDEX-closed-20261221a.md` cite records that T68 moved; their paths and the shard manifest were updated. Four older unresolved rows (654, 721, 754, 971) existed before this branch and are unchanged.
