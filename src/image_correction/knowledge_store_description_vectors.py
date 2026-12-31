@@ -46,6 +46,7 @@ from image_correction.managed_embeddings import (
     ManagedEmbeddingService,
     ManagedEmbeddingSettings,
 )
+from image_correction.resources import TorchPrecisionError, initialize_owned_torch_precision
 from image_correction.rights_classes import RightsClassUse
 
 
@@ -154,6 +155,11 @@ def fill_description_vectors(
 
     verify_input()
     if missing:
+        try:
+            # Use the one-shot CLI owner before any embedding backend imports Torch.
+            initialize_owned_torch_precision((settings.allow_tf32,), "cli")
+        except (ImportError, OSError, RuntimeError):
+            raise CuratorImportError(f"vector fill refused: {TorchPrecisionError.code}") from None
         factory = leased_embedding_backend_factory(resolved, _backend(settings))
         pending = iter(missing)
 

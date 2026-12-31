@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import sqlite3
 from base64 import b64decode
+from collections.abc import Sequence
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from threading import Barrier, Lock
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
+import yaml
 from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
@@ -256,15 +259,20 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
         knowledge_curator_manifest,
         knowledge_store_description_stage,
         knowledge_store_description_vectors,
+        resources,
     )
-    from image_correction.embedding_families import (
-        QWEN3_VL_EMBEDDING_MODEL,
-        QWEN3_VL_EMBEDDING_REVISION,
-    )
+    from image_correction.config import load_service_settings
     from image_correction.image_vector_cache import ImageVectorSettings
-    from image_correction.managed_embeddings import ManagedEmbeddingBackendResult
+    from image_correction.knowledge_runtime import assemble_embedding_service_settings
+    from image_correction.knowledge_store_description_lanes import description_transport_reply_limit
+    from image_correction.managed_embeddings import (
+        ManagedEmbeddingBackendFactory,
+        ManagedEmbeddingBackendResult,
+        ManagedEmbeddingSettings,
+    )
     from image_correction.rights_classes import RightsClassUse
     from image_correction.vlm_backends import bound_backend
+    from tests.support.precision import precision_backends
     from tests.unit.test_knowledge_store_description import (
         SELECTION,
         SenderDouble,
@@ -295,20 +303,24 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
         allowed_media_types=("image/png",),
         cache_directory=str(vector_directory),
     )
-    engine = embedding_settings(
-        project_tmp,
-        idle_timeout_seconds=0.0,
-        family="qwen3_vl_embedding",
-        model=QWEN3_VL_EMBEDDING_MODEL,
-        revision=QWEN3_VL_EMBEDDING_REVISION,
+    embedding_profile = "configs/services/embedding-qwen3-vl.example.yaml"
+    embedding_payload = yaml.safe_load((project_root / embedding_profile).read_bytes())
+    engine_payload = embedding_payload["embedding"]["engine"]
+    lease_directory = project_tmp / "gpu-leases"
+    relative_lease_directory = lease_directory.relative_to(project_root)
+    engine_payload["gpu_lease"]["lease_directory"] = relative_lease_directory.as_posix()
+    engine_payload.update(
+        allow_tf32=True,
         dimensions=64,
-        max_length_tokens=512,
-        modalities=("text", "image"),
-        image_max_soft_tokens=256,
-        max_images_per_input=1,
-        max_image_bytes=1024,
-        max_image_pixels=1024,
-        allowed_image_media_types=("image/png",),
+        image_max_soft_tokens=vector_settings.image_max_soft_tokens,
+    )
+    engine, _ = assemble_embedding_service_settings(
+        load_service_settings(
+            embedding_profile,
+            project_root,
+            "embedding",
+            encoded=yaml.safe_dump(embedding_payload).encode(),
+        )
     )
     rights = runtime.retrieval.rights_class_uses
     runtime = replace(
@@ -334,9 +346,8 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(vlm), project_root)
     backend = bound_backend(resolved.settings, "store_description")
     assert backend is not None and backend.provider == "local"
-    transport_limit = knowledge_store_description_stage.description_transport_reply_limit(
-        resolved, backend
-    )
+    description_model = backend.model_id
+    transport_limit = description_transport_reply_limit(resolved, backend)
     description_policy["max_reply_bytes"] = transport_limit
     profile = CuratorImportProfile.model_validate(payload)
 
@@ -350,7 +361,7 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
             return captured.model_copy(
                 update={
                     "provider": "local",
-                    "model": backend.model_id,
+                    "model": description_model,
                     "content": content,
                     "reply_sha256": sha256(content.encode()).hexdigest(),
                 }
@@ -362,18 +373,44 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
     def read_config(root: Path, name: str) -> bytes:
         assert root == project_root
         accessed_profiles.append(name)
+        if name == embedding_profile:
+            encoded: str = yaml.safe_dump(embedding_payload)
+            return encoded.encode()
         return name.encode()
 
     monkeypatch.setattr(knowledge_curator_manifest, "read_curator_config", read_config)
     monkeypatch.setattr(cli, "read_curator_config", read_config)
     vectors = knowledge_store_description_vectors
     monkeypatch.setattr(vectors, "read_curator_config", read_config)
-    monkeypatch.setattr(vectors, "load_service_settings", lambda *a, **k: resolved)
-    monkeypatch.setattr(vectors, "assemble_embedding_service_settings", lambda *a: (engine, None))
-    embedded = []
-    closed = []
+    torch_double = ModuleType("torch")
+    vars(torch_double).update(
+        backends=precision_backends(), get_float32_matmul_precision=lambda: "highest"
+    )
+    monkeypatch.setattr(resources, "_TF32_OWNER", None)
+    monkeypatch.setattr(resources, "_TF32_STARTED", False)
+    monkeypatch.setattr(resources, "_TF32_POISONED", False)
+    monkeypatch.setattr(resources, "_TF32_LEASES", set())
+    monkeypatch.delenv("NVIDIA_TF32_OVERRIDE", raising=False)
+    monkeypatch.delenv("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", raising=False)
+    real_import_module = importlib.import_module
+    torch_imports: list[str] = []
 
-    class CpuBackendDouble:
+    def import_module(name: str, package: str | None = None) -> ModuleType:
+        if name == "torch":
+            torch_imports.append(name)
+            return torch_double
+        return real_import_module(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", import_module)
+    embedded: list[str] = []
+    closed: list[str] = []
+
+    class EmbeddingBackendDouble:
+        async def encode(
+            self, input_texts: Sequence[str], *, instruction: str | None
+        ) -> ManagedEmbeddingBackendResult:
+            pytest.fail("description vector fill must use the image role")
+
         async def encode_role(self, inputs: Any, *, role: str) -> ManagedEmbeddingBackendResult:
             assert role == "image"
             embedded.extend(image.sha256 for image in inputs)
@@ -386,14 +423,24 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
             )
 
         async def aclose(self) -> None:
-            closed.append("cpu")
+            closed.append(engine.device_ids[0])
 
-    async def cpu_factory(settings: Any, *, device_id: str) -> CpuBackendDouble:
-        assert settings is engine and device_id == "cpu"
-        return CpuBackendDouble()
+    async def backend_factory(
+        settings: ManagedEmbeddingSettings, *, device_id: str
+    ) -> EmbeddingBackendDouble:
+        assert settings == engine and device_id == engine.device_ids[0]
+        assert len(list(lease_directory.glob("protocol-v4-*"))) == 1
+        return EmbeddingBackendDouble()
 
-    monkeypatch.setattr(vectors, "_backend", lambda *_: cpu_factory)
-    monkeypatch.setattr(vectors, "leased_embedding_backend_factory", lambda _, factory: factory)
+    def build_backend(settings: ManagedEmbeddingSettings) -> ManagedEmbeddingBackendFactory:
+        assert settings == engine
+        assert torch_imports == ["torch"], "precision startup must precede backend construction"
+        owner = resources.torch_precision_ownership(torch_double, True)
+        assert owner["entrypoint"] == "cli"
+        assert vars(torch_double)["backends"].cudnn.conv.fp32_precision == "tf32"
+        return backend_factory
+
+    monkeypatch.setattr(vectors, "_backend", build_backend)
     monkeypatch.setattr(
         knowledge_store_description_stage, "load_service_settings", lambda *a, **k: resolved
     )
@@ -403,21 +450,24 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
     monkeypatch.setattr(cli, "_runtime", lambda *a, **k: (runtime, store))
     console = ConsoleDouble()
 
+    def command_args(name: str, *options: str) -> list[str]:
+        return [
+            "--project-root",
+            str(project_root),
+            "--config",
+            "config",
+            "--profile",
+            "profile",
+            name,
+            "--source",
+            str(source),
+            "--rights-class",
+            RIGHTS,
+            *options,
+        ]
+
     def command(name: str, *options: str) -> int:
-        args = cli._parser().parse_args(
-            [
-                "--config",
-                "config",
-                "--profile",
-                "profile",
-                name,
-                "--source",
-                str(source),
-                "--rights-class",
-                RIGHTS,
-                *options,
-            ]
-        )
+        args = cli._parser().parse_args(command_args(name, *options))
         args._profile_inputs = {
             name: sha256(name.encode()).hexdigest() for name in ("config", "profile")
         }
@@ -425,6 +475,8 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
 
     with pytest.raises(CuratorImportError, match="missing 2 picture vectors"):
         command("plan-folder-descriptions")
+    fill_args = ("fill-folder-description-vectors", "--embedding-profile", embedding_profile)
+    assert not torch_imports and resources.current_precision_ownership() is None
     with monkeypatch.context() as patch:
         patch.setattr(
             vectors,
@@ -432,30 +484,38 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
             lambda *a: (embedding_settings(project_tmp), None),
         )
         with pytest.raises(CuratorImportError, match="requires a supported local image embedding"):
-            command(
-                "fill-folder-description-vectors", "--embedding-profile", "configs/embedding.yaml"
-            )
+            command(*fill_args)
     complete_runtime = runtime
     runtime = replace(
         runtime, image_vectors=vector_settings.model_copy(update={"max_new_images_per_build": 1})
     )
     with pytest.raises(CuratorImportError, match="max_new_images_per_build=1 is below 2"):
-        command("fill-folder-description-vectors", "--embedding-profile", "configs/embedding.yaml")
+        command(*fill_args)
     runtime = complete_runtime
-    assert not embedded and not closed
-    assert (
-        command("fill-folder-description-vectors", "--embedding-profile", "configs/embedding.yaml")
-        == cli.EXIT_OK
-    )
+    monkeypatch.setattr(cli, "load_import_profile", lambda *a, **k: profile)
+    with monkeypatch.context() as patch:
+        patch.delitem(engine_payload, "allow_tf32")
+        assert cli.main(command_args(*fill_args)) == cli.EXIT_REFUSED
+        assert "configuration did not pass validation" in capsys.readouterr().err
+    with monkeypatch.context() as patch:
+        patch.setenv("NVIDIA_TF32_OVERRIDE", "0")
+        assert cli.main(command_args(*fill_args)) == cli.EXIT_REFUSED
+        output = capsys.readouterr()
+        assert not output.out
+        assert output.err == (
+            "refused: CuratorImportError: vector fill refused: unsupported_precision_baseline\n"
+        )
+    assert not torch_imports and resources.current_precision_ownership() is None
+    assert not embedded and not closed and not lease_directory.exists()
+    assert cli.main(command_args(*fill_args)) == cli.EXIT_OK
     fill = json.loads(capsys.readouterr().out)
-    assert fill["devices"] == ["cpu"] and fill["embedded"] == fill["pictures"] == 2
-    assert len(embedded) == 2 and closed == ["cpu"] and not store.list_current(100)
-    assert (
-        command("fill-folder-description-vectors", "--embedding-profile", "configs/embedding.yaml")
-        == cli.EXIT_OK
-    )
+    assert fill["devices"] == list(engine.device_ids) and fill["embedded"] == fill["pictures"] == 2
+    assert len(embedded) == 2 and closed == list(engine.device_ids) and not store.list_current(100)
+    assert not list(lease_directory.glob("protocol-v4-*"))
+    assert cli.main(command_args(*fill_args)) == cli.EXIT_OK
     assert json.loads(capsys.readouterr().out)["embedded"] == 0
-    assert len(embedded) == 2 and closed == ["cpu"]
+    assert len(embedded) == 2 and closed == list(engine.device_ids)
+    assert torch_imports == ["torch"]
     description_policy["vector_binding_sha256"] = fill["vector_binding_sha256"]
     profile = CuratorImportProfile.model_validate(payload)
     complete_profile = profile
@@ -525,6 +585,7 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
         if isinstance(row.payload, ConceptPayload)
     ]
     assert len(descriptions) == 2 and set(descriptions) == set(topic_descriptions)
+    assert torch_imports == ["torch"]
 
 
 @pytest.fixture
@@ -652,7 +713,8 @@ def test_v3_difference_accepts_additions_and_reports_changed_and_missing(
     source = project_tmp / "source"
     first = write_declared_folder(source, "a", "Áo dài;Nón quai thao", "Shared.", (1, 2))
     write_declared_folder(source, "b", "Nón quai thao", "Second.", (3,))
-    manifest_args = (project_root, str(source), RIGHTS, {}, profile, runtime, store)
+    attachments: dict[str, str] = {}
+    manifest_args = (project_root, str(source), RIGHTS, attachments, profile, runtime, store)
     for expected_new in (26, 8):
         with prepare_folder_manifest(*manifest_args) as initial:
             approval = store.record_manifest_approval(
