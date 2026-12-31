@@ -5,7 +5,7 @@ description: Blocking configuration gate for any runtime change in this reposito
 
 # Configuration impact and audit gate
 
-The authoritative rule is section 5 of `CLAUDE.md` (byte-identical to `AGENTS.md`). This skill is the working checklist. A missing row, ignored setting, hidden material default or unclassified literal fails the task.
+The authoritative rule is section 5 of `AGENTS.md`. This skill is the working checklist. A missing row, ignored setting, hidden material default or unclassified literal fails the task.
 
 ## Before the first runtime edit
 

@@ -1,3 +1,5 @@
+> OUTDATED (audit 2026-12-31, decision 1229): describes an earlier worker setup and is NOT in force; kept in place only because tests, tools or documents still read this path. Rules in force: AGENTS.md, tasks/PM_POLICY.md, .agents/ORCHESTRATION.md.
+
 # Using Claude Code CLI sessions as subagents
 
 For agents and developers who start, feed and measure Claude workers. Normative policy: [tasks/PM_POLICY.md](../../tasks/PM_POLICY.md) ("Claude Code CLI workers"), brief rules: [tasks/AGENT_BRIEF_FOOTER.md](../../tasks/AGENT_BRIEF_FOOTER.md). Tool reference and guard hooks: [README.md](README.md).

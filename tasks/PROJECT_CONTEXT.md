@@ -1,3 +1,5 @@
+> OUTDATED (audit 2026-12-31, decision 1229): describes an earlier worker setup and is NOT in force; kept in place only because tests, tools or documents still read this path. Rules in force: AGENTS.md, tasks/PM_POLICY.md, .agents/ORCHESTRATION.md.
+
 # Project context | 2026-12-29
 
 Decisions 1011, 1015, 1017–1024, 1177, 1181–1182. [Current status](STATUS.md), [plan and delivery order](IMPLEMENTATION_PLAN.md), [requirements](REQUIREMENTS.md), [decision index](DECISIONS_INDEX.md), [previous snapshot](archive/PROJECT_CONTEXT-before-1024.md).

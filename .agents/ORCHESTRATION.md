@@ -8,7 +8,7 @@ Claude is the PM. Development tasks go to Codex and Claude Code in turn, and the
 
 ## 1. Working mode
 
-The current mode is the `CURRENT MODE` line in the `ORCHESTRATION` block of CLAUDE.md and AGENTS.md (section 12). If it is missing, the default is **DELEGATE**.
+The current mode is the `CURRENT MODE` line in the `ORCHESTRATION` block of AGENTS.md (section 13; CLAUDE.md only points to AGENTS.md, decision 1229). If it is missing, the default is **DELEGATE**.
 
 - **DELEGATE (default):** delegating to worker agents is allowed; every rule in this file applies.
 - **SOLO:** the orchestrator does every task itself, creates no agent and delegates nothing. A running agent may finish its current work; it gets nothing more and is retired per section 4 when it is no longer used.
@@ -182,7 +182,7 @@ Block 1 (orchestrator, carries the mode line) and Block 2 (worker agents) are th
 ### 12.3 Writing rules
 
 - Use the `START`/`END` markers. If the markers exist, replace only the text between them; never insert a duplicate or touch the rest of the file.
-- The two blocks are **identical** in CLAUDE.md and AGENTS.md; a change in one is made in the other.
+- The block lives in AGENTS.md only; CLAUDE.md points to AGENTS.md (decision 1229).
 - If CLAUDE.md imports AGENTS.md (an `@AGENTS.md` line), still write both, and tell the user the text is loaded twice.
 - Never commit these files on your own; the user decides.
 

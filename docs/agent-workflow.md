@@ -1,3 +1,5 @@
+> OUTDATED (audit 2026-12-31, decision 1229): describes an earlier worker setup and is NOT in force; kept in place only because tests, tools or documents still read this path. Rules in force: AGENTS.md, tasks/PM_POLICY.md, .agents/ORCHESTRATION.md.
+
 # Agent workflow overview
 
 For a new developer or agent; facts live in their owner files, this page maps and links (decision 165).

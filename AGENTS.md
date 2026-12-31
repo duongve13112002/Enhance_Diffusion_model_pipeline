@@ -1,7 +1,9 @@
 # Agent Working Rules and Project Mission
 
 Documentation release: 0.34.
-AGENTS.md and CLAUDE.md are complete, byte-identical copies; update and validate both together. Apply parent-workspace instructions, reconciling, never overwriting another repository's rules. Keep sections 1-13 numbered. Provenance: [tasks/DECISIONS_INDEX.md](tasks/DECISIONS_INDEX.md); “(decision N)” names a rule's source.
+The one rule file (1229); CLAUDE.md only points here. Apply parent-workspace instructions, reconciling, never overwriting another repository's rules. Keep sections 1-13 numbered. Provenance: [tasks/DECISIONS_INDEX.md](tasks/DECISIONS_INDEX.md); “(decision N)” names a rule's source.
+
+**Every agent, every task (1229):** read this file and [tasks/STATUS.md](tasks/STATUS.md) first; update STATUS.md when done; do only what was asked and ask before adding more. When sources differ: the user's newest decision, then this file, other documents, agent memory; code shows what runs, not what is right; unclear = ask. `archive/` folders are reference only, never followed.
 
 ## Non-negotiable gates
 
@@ -54,7 +56,7 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies; update and validate
 - **Everything stays under `<project_root>`:** checkpoints, GGUF files, projectors, tokenizers, processors, auxiliary models, indexes, caches, download staging, temp files, wheelhouses, builds, compiled extensions, intermediates, outputs. Use `models/`, `.cache/`, `.tmp/`, `.venv/`, `wheelhouse/` and project build or output directories; never fall back to the user home, OS temp, a global or shared cache, or another project.
 - Configurable paths are valid only inside the root: validate containment after normalizing and resolving links or junctions; an outside path fails clearly; never substitute or write elsewhere. Configure every library and subprocess so it cannot populate global caches or temp directories.
 - **Model artifacts:** self-hosted services use configured local artifacts first, verifying repository, revision, filename, size, hash and platform manifest. Acquire only from the pinned source when download/network/credential/license/storage policy permits, into the same validated destination; otherwise fail with a setup error. Never substitute model/source/quantization/path/cache. Hosted Gemini has no checkpoint (keep request artifacts in-project). Inspect, never install/modify, drivers and external runtimes. Keep weights, caches, temp files, credentials and private images out of Git ([docs/model-storage.md](docs/model-storage.md)).
-- **Delete temp files as soon as done** (decision 109): agents remove their own `.tmp/` trees before handoff, keeping small cited reports; never delete `models/`, `.venv/`, `.secrets/`, `runs/` evidence or a tree in use.
+- **Temp files** (decision 109, [detail](tasks/PLATFORM_GPU_RULES.md)): remove your own `.tmp/` trees before handoff; never delete `models/`, `.venv/`, `.secrets/`, `runs/` evidence or a tree in use.
 - **Secrets:** credentials live only in ignored `.secrets/`. Agents, shell and review tools never inspect or expose them (authorized project-Python runtime use is allowed). Only project Python loads a credential at runtime, passing it straight to the SDK without logging, persistence or global export; key access does not expand provider-call budgets. Tests use owned dummies; loopback smoke uses generated dummies, never relocated/real credentials ([.secrets/README.md](.secrets/README.md)).
 
 ## 7. Testing
@@ -63,7 +65,7 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies; update and validate
 - Default suite: bounded CPU unit/contract/configuration/geometry/state/failure tests, tiny synthetic fixtures, labelled doubles (never reported as live inference); no large downloads, heavy inference, long training or paid calls.
 - **Targeted mutation testing** (decisions 110, 878): only for high-risk work (security, evidence binding, authorization, GPU/process lifecycle); the implementer mutates only changed lines and fixed findings (about 3-10), replaying old mutants only if the target changed; reviewers add none. Each mutant runs focused tests only (at most 2 workers); unused replays are `not_run` with reason; mutants never replace tracked regression tests.
 - If training is in scope, add a tiny CPU smoke-training test of the real loop; never add training just for this rule.
-- **GPU smoke scripts** run real implementations on the user's server and fail/skip transparently; compilation or HTTP 200 proves no correct edit ([tests/CPU_GPU_TEST_PLAN.md](tests/CPU_GPU_TEST_PLAN.md)).
+- **GPU smoke scripts:** [tasks/PLATFORM_GPU_RULES.md](tasks/PLATFORM_GPU_RULES.md), [tests/CPU_GPU_TEST_PLAN.md](tests/CPU_GPU_TEST_PLAN.md).
 
 ## 8. GPU, concurrency and service design
 
@@ -76,11 +78,11 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies; update and validate
 
 ## 9. Documentation and decisions
 
-- Update affected docs with every implementation change (README, AGENTS.md/CLAUDE.md, design/setup docs, prompt contracts, examples, dependency manifests); `tasks/STATUS.md` and test reports keep completed, blocked, failed, skipped and not-run work distinct.
+- Update affected docs with every implementation change (README, AGENTS.md, design/setup docs, prompt contracts, examples, dependency manifests); `tasks/STATUS.md` and test reports keep completed, blocked, failed, skipped and not-run work distinct.
 - Maintain `requirements.txt` (if code intentionally uses `requirement.txt`, keep or explicitly migrate and document it) with no conflicting duplicate lists (docs/dependencies-and-environments.md). The Sprint 1 foundation lock is separate from the AI runtime profiles; never claim Qwen, SAM or editor compatibility from it.
 - Record decisions continuously in [implementation-notes.md](implementation-notes.md): unspecified decisions, deviations, assumptions, tradeoffs, rejected alternatives, risks, evidence, with links. Never present a proposal as approved or an unrun test as evidence.
 - Read [tasks/LESSONS_LEARNED.md](tasks/LESSONS_LEARNED.md) (digest first) before a task; when a mistake recurs or takes several attempts, add symptom, root cause and prevention rule in the same change.
-- **Token economy (user rule, decision 165).** Keep rules, PM memory, docs, tasks, notes and handoffs lean: state each fact once in its owning file and link elsewhere; no repetition, narrative or history in live files; closed history goes verbatim to [tasks/archive/](tasks/archive/), provenance to [tasks/DECISIONS_INDEX.md](tasks/DECISIONS_INDEX.md); short bullets and tables, no filler. **Live-size budgets are in characters** per document in [tools/agent-workflow/doc_budgets.json](tools/agent-workflow/doc_budgets.json) (decision 263), checked by the PM hook at session start, resume and compaction; an over-budget edit condenses or archives verbatim in the same change; condensing never drops a rule or needed detail.
+- **Token economy (user rule, decision 165).** Keep rules, PM memory, docs, tasks, notes and handoffs lean: state each fact once in its owning file and link elsewhere; no repetition, narrative or history in live files; closed history goes verbatim to [tasks/archive/](tasks/archive/), provenance to [tasks/DECISIONS_INDEX.md](tasks/DECISIONS_INDEX.md); short bullets and tables, no filler. **Live-size budgets are in characters** per document in [tools/agent-workflow/doc_budgets.json](tools/agent-workflow/doc_budgets.json) (decision 263); an over-budget edit condenses or archives verbatim in the same change; condensing never drops a rule or needed detail.
 
 ## 10. Project-specific correction requirements
 
@@ -104,11 +106,11 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies; update and validate
 ## 12. Start and finish
 
 - **Start:** read this file and [docs/README.md](docs/README.md) (the index), then what the task touches: [README.md](README.md) for setup or usage, [contracts/README.md](contracts/README.md) for schemas or APIs, [prompts/README.md](prompts/README.md) for runtime prompts. If unsure, read it. Then inspect, clarify, research and plan (sections 2-3) before implementing.
-- **Finish** with a scoped report: behaviour, actual commands and tests, setup needs, changed files, open issues, quality/performance evidence, Git status. System and workspace instructions stay authoritative over these rules.
+- **Finish** with a scoped report: behaviour, actual commands and tests, setup needs, changed files, open issues, quality/performance evidence, Git status.
 
 ## 13. Project management and multi-agent policy
 
-Use [tasks/PM_POLICY.md](tasks/PM_POLICY.md) for model, effort and attempt budgets. One fresh reviewer per task (1022, 1043). Result first (decision 878): reports lead with images run and passed; no new rule, gate or hook unless the user asks; every side track has a fixed timebox, then stop and report. End every brief with [tasks/AGENT_BRIEF_FOOTER.md](tasks/AGENT_BRIEF_FOOTER.md) (decision 183).
+Use [tasks/PM_POLICY.md](tasks/PM_POLICY.md) for model, effort and attempt budgets. Result first (decision 878): reports lead with images run and passed; no new rule, gate or hook unless the user asks; every side track has a fixed timebox, then stop and report. End every brief with [tasks/AGENT_BRIEF_FOOTER.md](tasks/AGENT_BRIEF_FOOTER.md) (decision 183).
 
 ### Role and state
 
@@ -133,7 +135,7 @@ Bind every implementer, reviewer and the PM.
 - CURRENT MODE: DELEGATE
   - DELEGATE (default): delegate sizeable independent work and the required review to worker agents, following `.agents/ORCHESTRATION.md`; do work of a few tool calls directly.
   - SOLO: the orchestrator does everything itself, creates no agent and delegates nothing.
-  - Only the user changes the mode. On a permanent change request, update the "CURRENT MODE" line in both CLAUDE.md and AGENTS.md.
+  - Only the user changes the mode (then update this line).
 - In DELEGATE mode: before assigning work, read `.agents/ORCHESTRATION.md` and follow it. After a compaction, or when unsure of a rule, read it again.
 - WORKER LAUNCH (1178, 1179, 1189, 1190): Claude is the PM; Codex and Claude Code develop in turn and the other one reviews (Opus for high risk), in interactive CLI consoles (907), under the same rules. Model, effort and fallback: PM_POLICY.
 - Agent state: `.tmp/pm-state/task-tracker.md` and the continuation note.
