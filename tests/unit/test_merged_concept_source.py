@@ -542,9 +542,10 @@ def test_a_mention_does_not_guess_ownership_from_two_larger_excerpts() -> None:
 
 
 def bundle_with(*references: tuple[str, str, str], allocations: tuple[Any, ...] = ()) -> Any:
+    """Legacy generation reference doubles have no per-item parts."""
     return SimpleNamespace(
         references=tuple(
-            SimpleNamespace(record_id=record, reference_asset_id=asset, blob_id=blob)
+            SimpleNamespace(record_id=record, reference_asset_id=asset, blob_id=blob, parts=())
             for record, asset, blob in references
         ),
         allocations=allocations,

@@ -24,6 +24,10 @@ from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_gemini_edit_profiles import edit_raw
 
 ROOT = Path(__file__).resolve().parents[2]
+CLAUDE_READER_GRANT_REFUSAL = (
+    r"claude\.roles\.reader\.enabled exactly when a configured reader "
+    r"or store_description names claude"
+)
 
 
 def dev() -> dict[str, Any]:
@@ -126,7 +130,7 @@ def test_a_claude_reader_without_its_role_is_refused() -> None:
     refused(payload, "enabled Claude requires an explicit role")
     # ... and a disabled block leaves the reader with no provider to answer from.
     payload["claude"]["enabled"] = False
-    refused(payload, "claude.roles.reader.enabled exactly when a language_fields reader")
+    refused(payload, CLAUDE_READER_GRANT_REFUSAL)
 
 
 def test_the_reader_role_without_a_claude_reader_is_refused() -> None:
@@ -135,7 +139,7 @@ def test_the_reader_role_without_a_claude_reader_is_refused() -> None:
     payload["claude"]["enabled"] = True
     payload["claude"]["roles"]["reader"]["enabled"] = True
     payload["claude"]["ledger"]["role_limits"]["reader"] = 6
-    refused(payload, "claude.roles.reader.enabled exactly when a language_fields reader")
+    refused(payload, CLAUDE_READER_GRANT_REFUSAL)
 
 
 def test_the_reader_role_and_its_window_are_on_together_or_off_together() -> None:

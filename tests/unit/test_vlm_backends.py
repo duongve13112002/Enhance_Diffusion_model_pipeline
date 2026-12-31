@@ -47,6 +47,7 @@ from image_correction.vlm_backends import (
     VlmRoleBackendsSettings,
     validate_role_bindings,
 )
+from image_correction.vlm_provider_ids import DESCRIBE_ROLE
 from tests.support.vlm_backend_profiles import backend_blocks, with_gemini_planner
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -154,8 +155,9 @@ SINGLE_ROLES = [role for role in VLM_ROLES if role not in vb.LIST_ROLES]
 
 def test_role_block_keys_are_exactly_the_role_vocabulary() -> None:
     assert set(VlmRoleBackendsSettings.model_fields) == set(VLM_ROLES)
-    assert len(set(VLM_ROLES)) == len(VLM_ROLES) == 19
+    assert len(set(VLM_ROLES)) == len(VLM_ROLES) == 20
     assert vb.CLAUDE_ROLE_GRANTS.keys() == vb.GEMINI_ROLE_STAGES.keys() == set(VLM_ROLES)
+    assert vb.GEMINI_ROLE_STAGES[DESCRIBE_ROLE] is None
 
 
 @given(st.text(min_size=1, max_size=40))

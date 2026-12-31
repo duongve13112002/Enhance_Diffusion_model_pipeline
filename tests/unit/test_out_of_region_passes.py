@@ -75,6 +75,7 @@ def run(
                 references=references,
                 review=SimpleNamespace(automatic_add=None),
                 edit_batching=batching(maximum),
+                preservation={service_id: SimpleNamespace(strategy="native_only")},
             ),
             execution=SimpleNamespace(max_edit_rounds=1),
         )

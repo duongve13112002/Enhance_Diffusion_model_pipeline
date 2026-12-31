@@ -449,6 +449,7 @@ GEMINI_ROLE_STAGES: Final[Mapping[str, str | None]] = {
     "reviewed_second_reader": "reader",
     "image_reader": "reader",
     "model_text_reader": "reader",
+    DESCRIBE_ROLE: None,
     "mark_inventory": None,
     "sam_concept": "sam_concept",
     "model_memory": "model_memory",

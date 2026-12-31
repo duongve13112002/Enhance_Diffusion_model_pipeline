@@ -69,6 +69,7 @@ from tests.knowledge_curator_support import (
 )
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
 from tests.unit.test_knowledge_infor_import import declared_profile, write_declared_folder
+from tests.unit.test_knowledge_store_description import SELECTION, SenderDouble, reply, settings
 
 CURATOR = "local-curator"
 RIGHTS = "rnd_noncommercial"
@@ -273,12 +274,6 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
     from image_correction.rights_classes import RightsClassUse
     from image_correction.vlm_backends import bound_backend
     from tests.support.precision import precision_backends
-    from tests.unit.test_knowledge_store_description import (
-        SELECTION,
-        SenderDouble,
-        reply,
-        settings,
-    )
     from tests.unit.test_managed_embeddings import settings as embedding_settings
 
     store, runtime, legacy = declared_store

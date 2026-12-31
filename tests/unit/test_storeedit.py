@@ -496,10 +496,29 @@ NULL_RECORDS_SHA256 = "9759dd47b0b48fda4555587808d399a79632cfd5a0b862bd2b7b3495a
 
 
 def null_bundle() -> BuiltBundle:
+    # The original pin binds the encoded bytes of these 4x4 PNGs. Keep the exact inputs
+    # across hosts whose PNG compressors produce different streams for the same pixels.
+    both = Ref(
+        BOTH,
+        data=bytes.fromhex(
+            "89504e470d0a1a0a0000000d494844520000000400000004080200000026930929"
+            "0000001349444154789c63ac6a3bc500034c70165e0e005a2801d297aa8f470000"
+            "000049454e44ae426082"
+        ),
+    )
+    hat = Ref(
+        "hat",
+        raw=0.8,
+        data=bytes.fromhex(
+            "89504e470d0a1a0a0000000d494844520000000400000004080200000026930929"
+            "0000001349444154789c63fcd86fc900034c70165e0e0057de01c116d5ccc40000"
+            "000049454e44ae426082"
+        ),
+    )
     return build_bundle(
         [
-            (ROBE, wire(ROBE_NAME), [Ref(BOTH)]),
-            (HAT, wire(HAT_NAME), [Ref(BOTH), Ref("hat", raw=0.8)]),
+            (ROBE, wire(ROBE_NAME), [both]),
+            (HAT, wire(HAT_NAME), [both, hat]),
         ]
     )
 

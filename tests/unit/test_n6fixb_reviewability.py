@@ -14,6 +14,7 @@ from image_correction.candidate_coordinator import _has_bound_raw_candidate, _is
 from image_correction.edit_round_reasons import (
     EDIT_ROUNDS_EXHAUSTED,
     ROUND_ANNOTATION_REASON_CODES,
+    ROUND_KEEP_UNCHANGED_OFF,
     ROUND_SCOPE_UNSUPPORTED,
     ROUNDS_DEADLINE_UNAVAILABLE,
     ROUNDS_NOT_APPLICABLE_RESIZED,
@@ -35,6 +36,7 @@ def test_the_annotation_set_is_exactly_the_named_round_codes() -> None:
         ROUNDS_NOT_APPLICABLE_RESIZED,
         ROUNDS_DEADLINE_UNAVAILABLE,
         EDIT_ROUNDS_EXHAUSTED,
+        ROUND_KEEP_UNCHANGED_OFF,
     }
     assert named == set(ROUND_ANNOTATION_REASON_CODES)
 

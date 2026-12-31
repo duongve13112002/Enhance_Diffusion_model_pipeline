@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Batch 2 CI repair (R-055, R-219, R-261)
+
+The [VLM role inventory](docs/note/R3-vlm-role-backends.md#active-role-inventory) records the store-description lanes. The v4 freeze test pins the original PNG inputs and keeps the existing record digest across PNG compressors.
+
 ## Unchanged pixels (T58, decisions 1202–1204)
 
 Use one shared CPU transform and retain raw verification with the final bytes. The existing
