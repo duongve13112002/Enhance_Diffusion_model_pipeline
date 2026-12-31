@@ -52,7 +52,7 @@ Verified on 2026-12-31 in git or code, not taken from documents. "Branch" = `r3-
 
 | Item | Where | Waits for |
 |---|---|---|
-| T59 waiting queue, slices A and B (1205) | worktree `add1230`, head a25c72fc; third review PASS 19:30 | Merge into the branch: 41 conflicted files, merge in progress in worktree `placement1230` (Codex console `intq2`); then tests, push, CI |
+| T59 waiting queue, slices A and B (1205) | worktree `add1230`, head a25c72fc; third review PASS 19:30 | The 41 conflicts are resolved and tested (594 queue, mask and restore tests; 17,651 profile and inventory tests with 12 that passed only on rerun; lint and mypy clean): merge commit 560f5974 in worktree `placement1230`, parents dc56da88 and a25c72fc. Left: merge 560f5974 into the branch (the branch moved on by the witness refresh and the audit archive), rerun the registry tests, push, CI |
 | T55b.3 blind extra COUNT reading | worktree `oaicount2`, commit b35cd3a2 (review FAIL, repair running) | Repair, delta review, rebase onto the branch, merge after the queue (D5) |
 
 ### Group 3: in progress
@@ -99,7 +99,7 @@ State: open / fixing / done. P = pipeline off course, C = code against the rules
 
 | Id | Where | Problem | Fix | State |
 |---|---|---|---|---|
-| P1 | both job services | Waiting jobs are refused beyond a count (against 1205) | Merge T59 | fixing |
+| P1 | both job services | Waiting jobs are refused beyond a count (against 1205) | Merge 560f5974 into the branch | fixing |
 | P2 | `openai_vlm_settings.py`, `vlm_backends.py` | VLM roles missing on OpenAI (8) and Claude (3) (against 1214, 1222, "OpenAI usable on every lane like Haiku and local") | T64 slices A-H | open |
 | P3 | verifiers, Claude audit, OpenAI editor | Rotated and oversize user photos refused (1215, 1216, 1221) | One task for all lanes | open |
 | P4 | `generation_pipeline_runtime.py:2654` | OpenAI generation refuses references (1223) | Part of T64 | open |
@@ -133,12 +133,13 @@ Checked and clean in source: no stub or TODO in required paths, no write outside
 
 ## 5. Next three tasks
 
-1. Finish the queue merge (41 conflicts in `placement1230`), run the registry and role-table tests before the push, then batch 3 CI.
+1. Push the audit commits with one CI run, then merge the queue commit 560f5974 (worktree `placement1230`) into the branch, run the registry and role-table tests before the push, then batch 3 CI.
 2. T55b.3: commit the repair, one delta review, rebase and merge (D5).
 3. T64 with the rotated-photo and OpenAI-reference work (P2, P3, P4); T65 to T68 (lighter process and archive rest) run beside them.
 
 ## 6. Log
 
+- 2026-12-31. Queue merge resolved as commit 560f5974 in worktree `placement1230` (22:10); not yet in the branch.
 - 2026-12-31. Batch 2 green on CI at 21:54 after three runs; main promoted to cd9e6bbd.
 - 2026-12-31. User answered D1-D9 (decision 1230); four merged worktrees deleted.
 - 2026-12-31. First audit under decision 1229. Rule file: AGENTS.md is the one rule file, CLAUDE.md points to it; added "read rules and status first, update status after, only what was asked, ask before adding, archive is reference only, source priority". Archived 1,130 closed task records to `tasks/archive/closed-20261231/` and the old status file. Marked four worker documents OUTDATED. Fixed the Step 0 conflict in PM_WORKFLOW_RULES. Protected T55b.3 with a local commit. Memory: three notes corrected (FLUX wording, peer names, handoff pointer).
