@@ -12,6 +12,7 @@ import hashlib
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -68,8 +69,6 @@ def submission(source: bytes | None = None, **changes: Any) -> EditSubmission:
             policy=CorrectionPolicy(max_extra_vlm_calls=0, preservation_mode="pixel_exact"),
         ),
     )
-    from dataclasses import replace
-
     return replace(base, **changes)
 
 
@@ -728,3 +727,25 @@ def test_the_client_drives_the_real_edit_and_details_routes(project_tmp: Path) -
                 await svc.submit_edit(actor_id="ignored", submission=submission())
 
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choice", [True, False])
+async def test_client_forwards_restore_choice_and_preserves_the_refusal_code(
+    project_tmp: Path,
+    choice: bool,
+) -> None:
+    base = submission()
+    policy = CorrectionPolicy.model_validate(
+        base.settings.policy.model_dump() | {"keep_unchanged": choice}
+    )
+    edited = replace(base, settings=replace(base.settings, policy=policy))
+    async with (
+        served(project_tmp, refusing_routes=("fallback",)) as (runtime, http),
+        started(_ActorTransport(http._transport)) as service,
+    ):
+        with pytest.raises(EditRefusedError, match="keep_unchanged_override_refused"):
+            await service.submit_edit(actor_id="ignored", submission=edited)
+        assert runtime.store.get_job(JOB) is None
+        runtime._settings = replace(runtime._settings, keep_unchanged_refusing_routes=())
+        assert (await service.submit_edit(actor_id="ignored", submission=edited)).job_id == JOB

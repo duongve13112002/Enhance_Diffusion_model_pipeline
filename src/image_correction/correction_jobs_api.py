@@ -77,6 +77,11 @@ from image_correction.json_depth import (
     loads_bounded,
     require_json_depth,
 )
+from image_correction.keep_unchanged import (
+    RESTORE_OVERRIDE_REFUSED,
+    KeepUnchangedEvidence,
+    KeepUnchangedOverrideError,
+)
 from image_correction.licence_provenance import LicenceEntry, LicenceProvenanceError
 from image_correction.planner_attribution import (
     MAX_EDIT_PROVIDER_FAILURES,
@@ -590,7 +595,7 @@ class DurableCorrectionDispatcher:
                     evaluated_at=_utc_now(),
                     user_mask=user_mask,
                 )
-            except CorrectionPromptBudgetError:
+            except (CorrectionPromptBudgetError, KeepUnchangedOverrideError):
                 # A refusal of the request before any write: an already-admitted job of the
                 # same id must not be failed because a replay was refused.
                 raise
@@ -1322,6 +1327,8 @@ def create_correction_jobs_app(
         except CorrectionPromptBudgetError:
             # Decision 731: the profile prompt budget is a named client refusal, not a 500.
             return _error(422, PROMPT_BUDGET_EXCEEDED_CODE, limits)
+        except KeepUnchangedOverrideError:
+            return _error(422, RESTORE_OVERRIDE_REFUSED, limits)
         except ValueError:
             return _error(422, "correction_submission_invalid", limits)
         except Exception as error:
@@ -1401,6 +1408,7 @@ def create_correction_jobs_app(
                     job,
                     planning=request.query_params.get("version") == "2",
                     diagnostics=request.query_params.get("diagnostics") == "1",
+                    include_restoration=request.query_params.get("restoration") == "1",
                 ),
                 deadline_monotonic=deadline,
             )
@@ -2451,6 +2459,7 @@ def _job_details(
     *,
     planning: bool = False,
     diagnostics: bool = False,
+    include_restoration: bool = False,
 ) -> dict[str, Any]:
     """The read-only details document of one job (R-267): everything is read from what the
     job already stored, hash-checked against its candidate record; a part that cannot be read
@@ -2489,6 +2498,19 @@ def _job_details(
     if not isinstance(summary, dict) or summary.get("job_id") != job.job_id:
         return document
     document["stage_timings"] = _details_timings(summary.get("stage_timings"))
+    if include_restoration and summary.get("keep_unchanged") is not None:
+        try:
+            restoration = KeepUnchangedEvidence.model_validate(summary["keep_unchanged"])
+        except ValueError:
+            pass
+        else:
+            if restoration.effective is not None and restoration.final_sha256 == deliverable.sha256:
+                document["keep_unchanged"] = {
+                    "requested": restoration.requested,
+                    "effective": restoration.effective,
+                    "restored_fraction": restoration.restored_fraction,
+                    "skip_reason": restoration.skip_reason,
+                }
     checks, preservation = _details_checks(summary)
     texts = _details_requirement_texts(store, job.job_id, records[0].service_id)
     document["requirements"] = [

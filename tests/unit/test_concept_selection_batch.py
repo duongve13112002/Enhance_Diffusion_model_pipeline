@@ -309,9 +309,10 @@ async def test_invalid_batch_and_unverified_identity_yield_no_picks(pool: PoolDo
 
 
 @pytest.mark.asyncio
-async def test_batch_preserves_the_exact_pc_r5_occurrence_and_context() -> None:
+@pytest.mark.parametrize("query", ["lantern", "red lantern"])
+async def test_batch_preserves_the_exact_pc_r5_occurrence_and_context(query: str) -> None:
     text = "Skip lantern. Hang a lantern."
-    items = [replace(keyword(1, "lantern"), source_span=(21, 28))]
+    items = [replace(keyword(1, query), source_span=(21, 28), source_span_text="lantern")]
     sources = PromptSources(
         texts={"original": text}, sha256={"original": hashlib.sha256(text.encode()).hexdigest()}
     )
@@ -324,6 +325,7 @@ async def test_batch_preserves_the_exact_pc_r5_occurrence_and_context() -> None:
     )
     await run(stage, items, sources=sources)
     payload = json.loads(client.calls[0]["user_text"])["keywords"][0]
+    assert payload["query"] == query
     assert payload["judged_use"] == {
         "before": "Hang a ",
         "text": "lantern",
@@ -405,7 +407,7 @@ def test_every_batch_limit_is_required_and_strict(field: str, missing: bool) -> 
 
 
 def test_prompt_digest_and_batch_form_must_agree() -> None:
-    assert BATCH_PROMPT_SHA256 == "5161d07e70ab0ed6cbead80c99b2e02da1d73ad15627fa28aa5fdd584df00239"
+    assert BATCH_PROMPT_SHA256 == "da82e1830884338f82be3047345104e0f3f281440adeb83c4c3686a883a38937"
     raw = overlay_values() | settings_changes()
     with pytest.raises(ValidationError, match="pinned batch prompt"):
         GenerationConceptSelectionSettings.model_validate(raw | {"prompt_sha256": "f" * 64})

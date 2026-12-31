@@ -94,6 +94,7 @@ from image_correction.json_depth import (
     require_json_depth,
     validate_json_bounded,
 )
+from image_correction.keep_unchanged import RESTORE_OVERRIDE_REFUSED, KeepUnchangedOverrideError
 from image_correction.named_edit_verification import (
     EditSourceBinding,
     admit_edit_source,
@@ -228,6 +229,7 @@ class CorrectionRuntimeSettings:
     config_sha256: str
     # R-259: the deployment ceiling (profile ``policy.change_kind_ceiling``), no default.
     change_kind_ceiling: tuple[ChangeKindGrant, ...]
+    keep_unchanged_refusing_routes: tuple[str, ...]
 
     def __post_init__(self) -> None:
         if type(self.max_concurrent_jobs) is not int or self.max_concurrent_jobs < 2:
@@ -472,6 +474,7 @@ class DurableCorrectionRuntime:
                 else CorrectionRequest.model_validate(raw_request)
             )
             self._require_prompt_budget(request)
+            self._require_restore_override(request)
             job = self._store.get_job(job_id)
             if job is None or (
                 job.effective_preservation_mode is not None
@@ -631,6 +634,7 @@ class DurableCorrectionRuntime:
         if not isinstance(request, (CorrectionRequest, CorrectionRequestV06)):
             raise TypeError("correction request has an unsupported schema")
         self._require_prompt_budget(request)
+        self._require_restore_override(request)
         if self._store.placement_for_child(request.request_id) is not None:
             raise CorrectionRuntimeError("placement children require the reviewed fork path")
         if type(source_bytes) is not bytes or not source_bytes:
@@ -957,6 +961,14 @@ class DurableCorrectionRuntime:
             raise CorrectionRuntimeError("a new reviewed child job was not queued")
         self._require_identical_fork(job, lineage_payload, review_bundle)
         return job, False
+
+    def _require_restore_override(self, request: CorrectionRequest | CorrectionRequestV06) -> None:
+        # Admission precedes route selection. Any configured fallback could receive the job.
+        if (
+            request.policy.keep_unchanged is not None
+            and self._settings.keep_unchanged_refusing_routes
+        ):
+            raise KeepUnchangedOverrideError(RESTORE_OVERRIDE_REFUSED)
 
     def _require_prompt_budget(self, request: CorrectionRequest | CorrectionRequestV06) -> None:
         """Refuse a prompt above the profile's ``max_prompt_characters`` (decision 731)."""
@@ -2682,6 +2694,11 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
         allow_approved_placement=(resolved.settings.policy.placement_approval == "approved_scope"),
         require_same_size=resolved.settings.policy.require_same_size,
         change_kind_ceiling=resolved.settings.policy.change_kind_ceiling,
+        keep_unchanged_refusing_routes=tuple(
+            route
+            for route in correction.candidate_policy.route_chain
+            if correction.preservation[route].keep_unchanged.request_override == "refuse"
+        ),
         config_sha256=hashlib.sha256(
             json.dumps(
                 runtime_settings_identity_payload(resolved.settings),

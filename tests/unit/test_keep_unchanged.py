@@ -47,6 +47,7 @@ def settings(**overrides: object) -> KeepUnchangedSettings:
             "color_match": False,
             "max_global_restored_fraction": 0.0,
             "global_edit_policy": "restore_with_limit",
+            "request_override": "allow",
             **overrides,
         }
     )
@@ -266,7 +267,15 @@ def _mixed_request(kind: str, **options):
     return assembly_fixtures._approved(request, executor)
 
 
-def _policy_run(kind: str, policy: str, *, mask: bool = False, mixed: bool = False):
+def _policy_run(
+    kind: str,
+    policy: str,
+    *,
+    mask: bool = False,
+    mixed: bool = False,
+    requested: bool | None = None,
+    enabled: bool = True,
+):
     """One edit with a drift of 7 levels everywhere and a strong 2 x 2 patch."""
     with pytest.MonkeyPatch.context() as patch:
         if mixed:
@@ -274,7 +283,10 @@ def _policy_run(kind: str, policy: str, *, mask: bool = False, mixed: bool = Fal
         binding, editor, visual = _compose(
             NATIVE_ONLY_PRESERVATION,
             kind=kind,
-            profile=_native_profile(transition_width=0.0, global_edit_policy=policy),
+            profile=_native_profile(
+                transition_width=0.0, global_edit_policy=policy, enabled=enabled
+            ),
+            keep_unchanged_requested=requested,
         )
     work = binding.work
     if mixed:
@@ -289,6 +301,41 @@ def _policy_run(kind: str, policy: str, *, mask: bool = False, mixed: bool = Fal
     visual.work = work
     editor.data = _raw_for(binding)
     return binding.runner(work), editor, visual, (binding, work)
+
+
+@pytest.mark.parametrize(
+    ("kind", "mask", "mixed"),
+    [
+        ("visible", False, False),
+        ("global", False, False),
+        ("global", True, False),
+        ("global", False, True),
+    ],
+)
+def test_requested_off_keeps_raw_for_each_scope(kind: str, mask: bool, mixed: bool) -> None:
+    result, editor, visual, _ = _policy_run(
+        kind, "restore_with_limit", mask=mask, mixed=mixed, requested=False
+    )
+    evidence = result.keep_unchanged
+    assert evidence.requested is False and evidence.effective is False
+    assert evidence.restored_fraction == 0.0
+    assert evidence.skip_reason == "requested_off"
+    assert result.final_candidate.data == editor.data
+    assert visual.judged == [evidence.raw_sha256]
+    assert result.replay_key.keep_unchanged_requested is False
+
+
+@pytest.mark.parametrize("kind", ["visible", "global"])
+def test_requested_on_enables_restoration_and_respects_the_global_limit(kind: str) -> None:
+    result, editor, visual, _ = _policy_run(kind, "skip_restore", requested=True, enabled=False)
+    evidence = result.keep_unchanged
+    assert evidence.requested is True and evidence.effective is True
+    assert evidence.restored_fraction == 0.9375
+    assert evidence.skip_reason is None
+    assert result.final_candidate.data != editor.data
+    assert visual.judged == [evidence.final_sha256]
+    globally_blocked = "keep_unchanged_global_edit_partially_lost" in result.reason_codes
+    assert globally_blocked is (kind == "global")
 
 
 @pytest.mark.parametrize("mixed", [False, True])
@@ -360,6 +407,8 @@ def test_restore_with_limit_judges_exactly_like_the_settings_before_the_policy(
     current = KeepUnchangedEvidence.model_validate(document)
     before = dict(document["settings"])
     assert before.pop("global_edit_policy") == "restore_with_limit"
+    assert before.pop("request_override") == "allow"
+    document.pop("effective")
     old = KeepUnchangedEvidence.model_validate(document | {"settings": before})
     assert type(old.settings) is LimitedKeepUnchangedSettings
     assert current.blocking_reasons == old.blocking_reasons
@@ -510,6 +559,16 @@ def test_missing_opencv_refuses_enabled_route_before_editor(monkeypatch, failure
     _compose(NATIVE_ONLY_PRESERVATION, profile=_native_profile(enabled=False), editor=editor)
     with pytest.raises(ValueError, match=r"keep_unchanged\.enabled.*opencv-python-headless"):
         _compose(NATIVE_ONLY_PRESERVATION, profile=_native_profile(), editor=editor)
+    binding, _, _ = _compose(
+        NATIVE_ONLY_PRESERVATION,
+        profile=_native_profile(enabled=False),
+        editor=editor,
+        keep_unchanged_requested=True,
+    )
+    with pytest.raises(
+        ValueError, match=r"request\.policy\.keep_unchanged.*opencv-python-headless"
+    ):
+        binding.runner(binding.work)
     assert editor.calls == 0
 
 
@@ -660,6 +719,7 @@ def _store_delivery(store, *, enabled: bool = True, swap: str | None = None, sce
     from datetime import UTC, datetime
 
     from test_automatic_mode import automatic_running_job
+    from test_correction_runtime import request as correction_request
 
     from image_correction.candidate_coordinator import _result_summary
     from image_correction.correction_jobs import CandidateAttemptRecord
@@ -671,7 +731,12 @@ def _store_delivery(store, *, enabled: bool = True, swap: str | None = None, sce
     if scenario == "final_byte_limit":
         profile = replace(profile, keep_unchanged=KeepUnchangedLimits(settings(), 4096, 1))
     kind = "global" if scenario in {"global_loss", "global_skip", "limited"} else "visible"
-    binding, editor, _ = _compose(NATIVE_ONLY_PRESERVATION, kind=kind, profile=profile)
+    binding, editor, _ = _compose(
+        NATIVE_ONLY_PRESERVATION,
+        kind=kind,
+        profile=profile,
+        keep_unchanged_requested=False if scenario == "requested_off" else None,
+    )
     editor.data = _raw_for(binding)
     if scenario == "invalid_icc":
         editor.data = _tagged_payload(
@@ -679,9 +744,19 @@ def _store_delivery(store, *, enabled: bool = True, swap: str | None = None, sce
         ).data
     result = binding.runner(binding.work)
     job = automatic_running_job(store, result.job_id)
-    store.add_artifact(
-        job.job_id, Kind.SOURCE_IMAGE, "image/png", binding.work.edit_request.source.data
-    )
+    source = binding.work.edit_request.source.data
+    if scenario == "requested_off":
+        request = correction_request(source)
+        request = request.model_copy(
+            update={
+                "request_id": job.job_id,
+                "policy": request.policy.model_copy(update={"keep_unchanged": False}),
+            }
+        )
+        store.add_artifact(
+            job.job_id, Kind.REQUEST, "application/json", request.model_dump_json().encode()
+        )
+    store.add_artifact(job.job_id, Kind.SOURCE_IMAGE, "image/png", source)
     raw, _ = store.add_artifact(job.job_id, Kind.RAW_CANDIDATE, "image/png", editor.data)
     if result.restored_candidate is not None:
         store.add_artifact(
@@ -694,13 +769,16 @@ def _store_delivery(store, *, enabled: bool = True, swap: str | None = None, sce
         summary["keep_unchanged"]["global_edit"] = True
     elif swap is not None:
         summary["keep_unchanged"][swap] = "0" * 64
-    if scenario in {"legacy", "limited"}:
+    if scenario in {"legacy", "limited", "global_policy_legacy"}:
         # The settings shapes of 0f27e6a5 and e934d7a3.
         stored = (summary["keep_unchanged"]["settings"], summary["replay_key"]["keep_unchanged"])
         for item in stored:
-            item.pop("global_edit_policy")
+            item.pop("request_override")
+            if scenario != "global_policy_legacy":
+                item.pop("global_edit_policy")
             if scenario == "legacy":
                 item.pop("max_global_restored_fraction")
+        summary["keep_unchanged"].pop("effective")
         if scenario == "legacy":
             summary["keep_unchanged"].pop("global_edit")
             summary["replay_key"].pop("keep_unchanged_global_edit")
@@ -731,6 +809,7 @@ _SKIPPED_DELIVERIES = {
     "final_byte_limit": "final_byte_limit",
     "invalid_icc": "composite_candidate_color_ambiguous",
     "global_skip": "global_edit",
+    "requested_off": "requested_off",
 }
 
 
@@ -745,6 +824,7 @@ _SKIPPED_DELIVERIES = {
         (True, "user_mask_sha256", "ordinary"),
         (True, "settings", "ordinary"),
         (True, "global_edit", "ordinary"),
+        (True, None, "global_policy_legacy"),
         (True, None, "final_byte_limit"),
         (True, None, "invalid_icc"),
         (True, None, "global_loss"),
@@ -815,6 +895,8 @@ def test_receipt_and_edit_client_return_the_picture_when_the_restore_was_skipped
             receipt = (await client.get(path, headers={"x-actor": "actor-1"})).json()
             image = await client.get(f"{path}/deliverable", headers={"x-actor": "actor-1"})
             outputs = await service.outputs("ignored", result.job_id)
+            legacy_details = await service.details(result.job_id)
+            details = await service.details(result.job_id, restoration=True)
         final = result.final_candidate
         assert set(receipt["deliverable"]) == {
             "kind",
@@ -828,6 +910,17 @@ def test_receipt_and_edit_client_return_the_picture_when_the_restore_was_skipped
         assert image.content == final.data
         reason = _SKIPPED_DELIVERIES.get(scenario)
         assert image.headers.get("x-image-restoration-skip-reason") == reason
+        assert legacy_details is not None and "keep_unchanged" not in legacy_details
+        assert details is not None and details["keep_unchanged"]["requested"] is (
+            False if scenario == "requested_off" else None
+        )
+        if scenario == "requested_off":
+            assert details["keep_unchanged"] == {
+                "requested": False,
+                "effective": False,
+                "restored_fraction": 0.0,
+                "skip_reason": "requested_off",
+            }
         (delivered,) = outputs.images
         assert delivered.data == final.data and outputs.error is None
         assert delivered.kind == ("raw_candidate" if reason else "restored_candidate")

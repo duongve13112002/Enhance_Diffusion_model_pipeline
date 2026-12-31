@@ -128,6 +128,7 @@ _KEEP_UNCHANGED = {
     "color_match": True,
     "max_global_restored_fraction": 0.0,
     "global_edit_policy": "restore_with_limit",
+    "request_override": "allow",
 }
 
 NATIVE_ENTRY: dict[str, object] = {
@@ -477,6 +478,25 @@ def test_global_edit_policy_must_be_explicit_and_maps_per_route() -> None:
         service: "skip_restore" if service == route_id else "restore_with_limit"
         for service in profiles
     }
+
+
+def test_request_override_is_required_and_refuse_reaches_runtime() -> None:
+    from image_correction.correction_runtime import correction_settings_from_runtime
+
+    payload = _payload()
+    route_id = "flux2-klein-images-edit"
+    route = _preservation(payload)[route_id]["keep_unchanged"]
+    del route["request_override"]
+    with pytest.raises(ValueError, match="request_override"):
+        RuntimeSettings.model_validate(payload)
+    for invalid in ("ignore", "", None, True):
+        route["request_override"] = invalid
+        with pytest.raises(ValueError, match="request_override"):
+            RuntimeSettings.model_validate(payload)
+
+    route["request_override"] = "refuse"
+    resolved = _resolved(RuntimeSettings.model_validate(payload))
+    assert correction_settings_from_runtime(resolved).keep_unchanged_refusing_routes == (route_id,)
 
 
 def test_automatic_composite_example_override_reaches_configured_route() -> None:

@@ -34,8 +34,8 @@ next to local regions:
 - A user mask bounds the edit, so a masked request is restored under both values even with
   a global region. Pixels inside the mask are never rolled back. Under `skip_restore`
   the limit does not apply to it.
-- A plan-less request without a mask has one global region, because no plan says where the
-  edit is. `skip_restore` therefore also skips the step for a plan-less local edit.
+- A plan-less request without a mask needs whole-image scope and receives one global
+  region. Plan-less local scope requires a user mask.
 - Colour, exposure or drift changes that the editor made by mistake in a global edit stay
   under `skip_restore`; only verification can find them.
 
@@ -49,6 +49,26 @@ source after restoration. The eight stored 620-pixel sheets from the T58 compari
 replayed at 0.019771% to 89.784035%. Profiles declare `0.0` so every measured rollback
 on a global edit blocks a pass. Local-edit pairs contribute measurements without
 exercising the global gate. Older durable reports keep their original interpretation.
+
+## Per-request choice
+
+The [correction request](../../contracts/README.md) supports a per-edit
+`keep_unchanged` boolean (decision 1211, R-261, R-267). Omission follows the
+route profile. With `false`, ordinary verification uses the raw native
+candidate and the image response carries `requested_off`. With `true`,
+restoration is enabled for every region scope. For any global region,
+`max_global_restored_fraction` still gates a pass. Weak changes across the
+canvas can be lost. The approved deterministic composite remains a separate
+preservation strategy with its own verified support mask and skip rule for
+restoration. Raw technical failures and unsupported canvases keep their safeguards.
+
+The candidate report stores the requested value when supplied, the effective
+enablement before candidate-specific skips, the restored fraction and the skip
+reason. The opt-in details response projects these fields for delivered
+candidates, with a null requested value for profile-selected behavior.
+Earlier reports keep their original interpretation.
+
+## Measurements
 
 LAB colour matching can shift the intended edit. The independent review measured
 mean dE76 of 0.5 to 3.9 across those pairs and up to 6.1 levels per channel on average

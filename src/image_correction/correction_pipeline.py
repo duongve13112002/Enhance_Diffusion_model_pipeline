@@ -110,14 +110,15 @@ from image_correction.global_structure_metrics import (
 )
 from image_correction.keep_unchanged import (
     SKIP_GLOBAL_EDIT,
+    SKIP_REQUESTED_OFF,
     KeepUnchangedEvidence,
     KeepUnchangedLimits,
     KeepUnchangedSettings,
     StoredKeepUnchangedSettings,
     evidence_for,
     require_opencv,
+    restoration_enabled,
     restore_candidate,
-    skips_global_restore,
 )
 from image_correction.masking import combine_masks
 from image_correction.object_fit import ObjectFitEvidence
@@ -331,6 +332,9 @@ class CorrectionPipelineInput(PipelineModel):
     # The job policy's preservation mode and the route strategy that support assembly
     # applied; the pipeline refuses to run when either differs from its own binding.
     requested_preservation_mode: Literal["semantic", "pixel_exact"]
+    keep_unchanged_requested: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     preservation_strategy: PreservationStrategyName
     deadline_monotonic: StrictFloat | None = None
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
@@ -512,6 +516,9 @@ class PipelineReplayKey(PipelineModel):
         default=None, exclude_if=lambda value: value is None
     )
     keep_unchanged_global_edit: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    keep_unchanged_requested: StrictBool | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -783,6 +790,7 @@ class CorrectionPipelineResult(PipelineModel):
                 or restoration.raw_technical_report.candidate_sha256 != restoration.raw_sha256
                 or restoration.settings != self.replay_key.keep_unchanged
                 or restoration.global_edit != self.replay_key.keep_unchanged_global_edit
+                or restoration.requested != self.replay_key.keep_unchanged_requested
                 or (
                     self.technical_report is not None
                     and self.technical_report.candidate_sha256 != restoration.final_sha256
@@ -1929,6 +1937,17 @@ class CorrectionPipeline:
         if stop is not None:
             return stop
 
+        if (
+            key.keep_unchanged_requested is True
+            and self._keep_unchanged is not None
+            and not self._preservation.is_composite
+        ):
+            require_opencv(
+                self._keep_unchanged.settings,
+                setting_path="request.policy.keep_unchanged",
+                requested=True,
+            )
+
         token = EDIT_DISPATCH.set((work.job_id, dispatched.append))
         reference_token = EDIT_REFERENCE_PLAN.set(matched_references)
         try:
@@ -2151,22 +2170,32 @@ class CorrectionPipeline:
             pixels = None
             skip: str | None
             global_edit = bool(key.keep_unchanged_global_edit)
-            if self._preservation.is_composite:
+            requested = key.keep_unchanged_requested
+            enabled = restoration_enabled(
+                settings,
+                requested,
+                global_edit=global_edit,
+                has_user_mask=work.user_mask_png is not None,
+            )
+            if requested is False:
+                skip = SKIP_REQUESTED_OFF
+            elif self._preservation.is_composite:
                 skip = "deterministic_composite"
-            elif not settings.enabled:
+            elif requested is None and not settings.enabled:
                 skip = "disabled"
-            elif skips_global_restore(
-                settings, global_edit=global_edit, has_user_mask=work.user_mask_png is not None
-            ):
+            elif not enabled:
                 skip = SKIP_GLOBAL_EDIT
             elif raw_technical.outcome is TechnicalOutcome.FAILED:
                 skip = "raw_technical_failed"
             else:
+                active_settings = (
+                    settings if settings.enabled else settings.model_copy(update={"enabled": True})
+                )
                 try:
                     data, pixels, skip = restore_candidate(
                         source,
                         raw,
-                        settings,
+                        active_settings,
                         max_image_pixels=limits.max_image_pixels,
                         max_candidate_bytes=limits.max_candidate_bytes,
                         user_mask_png=work.user_mask_png,
@@ -2195,6 +2224,7 @@ class CorrectionPipeline:
                 pixels,
                 skip,
                 global_edit=global_edit,
+                requested=requested,
             )
             if skip == "restore_failed":
                 return _result(
@@ -3616,6 +3646,7 @@ def _replay_key(
         support_preview_sha256=work.support_preview_sha256,
         support_identity_sha256=_support_identity_sha256(work),
         keep_unchanged=keep_unchanged,
+        keep_unchanged_requested=work.keep_unchanged_requested,
         keep_unchanged_global_edit=(
             None
             if keep_unchanged is None or request is None

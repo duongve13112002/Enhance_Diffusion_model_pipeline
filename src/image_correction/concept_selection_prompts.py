@@ -603,6 +603,7 @@ def selection_user_text(
             context,
             glossary_hints,
             context_cut=context_cut,
+            source_span_text=source_span_text,
             mark_occurrence=mark_occurrence,
         )
     )
@@ -620,6 +621,7 @@ def selection_payload(
     glossary_hints: Mapping[str, str] | None = None,
     *,
     context_cut: KeywordContext | None = None,
+    source_span_text: str | None = None,
     mark_occurrence: bool = False,
 ) -> dict[str, Any]:
     """The payload: the keyword text, the restored guess (or null) and the candidates in pool

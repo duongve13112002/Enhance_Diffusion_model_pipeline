@@ -5,11 +5,15 @@ Every correction route declares `correction.preservation.<route>.keep_unchanged`
 `blur_sigma` and `transition_width` (pixels), `color_match`,
 `max_global_restored_fraction` (a fraction of the total canvas from 0 to 1) and
 `global_edit_policy`. Editing profiles enable the step and declare a global limit of
-`0.0` with `restore_with_limit`. An enabled route requires an importable
-`opencv-python-headless`. Set `enabled: false` on a route to keep the raw editor
-bytes. For an edit with global scope, `restore_with_limit` restores and refuses a pass
-when restoration exceeds the route limit; `skip_restore` keeps the raw picture and
-does not use the limit. Add the required keys to local profiles
+`0.0` with `restore_with_limit`. Restoration requires an importable
+`opencv-python-headless`. The service checks it on startup for an enabled route and
+before editor dispatch for an explicit opt-in on a native route. Set `enabled: false`
+to leave restoration off when the request omits its choice. For an edit with global
+scope, `restore_with_limit` restores and refuses
+a pass when restoration exceeds the route limit. `skip_restore` keeps the raw picture.
+Each route also requires `request_override: allow | refuse`. Committed profiles use
+`allow`. An explicit request value requires `allow` on every route in the candidate chain.
+Add the required keys to local profiles
 that declare their own correction routes. See
 [restoration evidence](../docs/note/T58-keep-unchanged.md).
 
@@ -646,7 +650,7 @@ Cross-field refusals: the caller's `retrieval_seconds` plus the merged stage bud
 
 Keep `batch: null` for one call per keyword. To opt into batching, pin
 `concept_select_guard_batch_v1` with SHA-256
-`5161d07e70ab0ed6cbead80c99b2e02da1d73ad15627fa28aa5fdd584df00239`.
+`da82e1830884338f82be3047345104e0f3f281440adeb83c4c3686a883a38937`.
 Declare a matching named backend for `concept_select`
 or `edit_concept_select`. The implemented batch adapters are Claude, OpenAI
 and local. The block requires three positive integers and an invalid-reply policy.

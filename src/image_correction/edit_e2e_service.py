@@ -252,6 +252,10 @@ class CorrectionEditService:
             CorrectionRuntimeAdmissionError,
             CorrectionRuntimeError,
         )
+        from image_correction.keep_unchanged import (
+            RESTORE_OVERRIDE_REFUSED,
+            KeepUnchangedOverrideError,
+        )
 
         envelope = self._envelope(submission)
         try:
@@ -264,6 +268,8 @@ class CorrectionEditService:
         except CorrectionRuntimeAdmissionError:
             await self._require_no_running_job(submission.request_id)
             raise EditRefusedError("edit_admission_refused") from None
+        except KeepUnchangedOverrideError:
+            raise EditRefusedError(RESTORE_OVERRIDE_REFUSED) from None
         except CorrectionJobConflictError:
             await self._require_no_running_job(submission.request_id)
             raise EditRefusedError("edit_job_conflict") from None

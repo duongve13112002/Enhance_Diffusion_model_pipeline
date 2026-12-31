@@ -2925,6 +2925,7 @@ def _pipeline_input(
         diagnostic_support_mask_png=diagnostic_support_mask_png,
         protected_mask_png=protected_mask_png,
         user_mask_png=request.user_mask,
+        keep_unchanged_requested=request.policy.keep_unchanged,
         support_envelopes=support_envelopes,
         relation_envelopes=relation_envelopes,
         support_preview_sha256=(

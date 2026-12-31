@@ -646,6 +646,7 @@ def keep_unchanged_off_payload() -> dict[str, object]:
         "color_match": True,
         "max_global_restored_fraction": 0.0,
         "global_edit_policy": "restore_with_limit",
+        "request_override": "allow",
     }
 
 

@@ -715,6 +715,16 @@
   },
   {
     "file": "correction_jobs.py",
+    "function": "_bound_restoration",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self.read_artifact(request.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The digest-checked request artifact retains its byte bound; the stored JSON depth bound applies before comparing the submitted restore choice (decision 1211)."
+  },
+  {
+    "file": "correction_jobs.py",
     "function": "read_deliverable",
     "parser": "loads_bounded",
     "ordinal": 1,

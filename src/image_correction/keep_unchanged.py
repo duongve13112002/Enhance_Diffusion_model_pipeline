@@ -51,6 +51,12 @@ _PNG_COMPRESSION = 1
 _SCHEMA: Final = "keep-unchanged/1"
 # Protocol-bound: the skip reason in the evidence, the label and the response header.
 SKIP_GLOBAL_EDIT: Final = "global_edit"
+SKIP_REQUESTED_OFF: Final = "requested_off"
+RESTORE_OVERRIDE_REFUSED: Final = "keep_unchanged_override_refused"
+
+
+class KeepUnchangedOverrideError(ValueError):
+    """A request supplied a restore value that the deployment does not admit."""
 
 
 class LegacyKeepUnchangedSettings(BaseModel):
@@ -71,20 +77,27 @@ class LimitedKeepUnchangedSettings(LegacyKeepUnchangedSettings):
     max_global_restored_fraction: UnitRatio
 
 
-class KeepUnchangedSettings(LimitedKeepUnchangedSettings):
+class GlobalKeepUnchangedSettings(LimitedKeepUnchangedSettings):
     global_edit_policy: Literal["restore_with_limit", "skip_restore"]
+
+
+class KeepUnchangedSettings(GlobalKeepUnchangedSettings):
+    request_override: Literal["allow", "refuse"]
 
 
 # Evidence and replay keys keep the settings shape of the version that wrote them.
 StoredKeepUnchangedSettings = (
-    KeepUnchangedSettings | LimitedKeepUnchangedSettings | LegacyKeepUnchangedSettings
+    KeepUnchangedSettings
+    | GlobalKeepUnchangedSettings
+    | LimitedKeepUnchangedSettings
+    | LegacyKeepUnchangedSettings
 )
 
 
 def _restores_with_limit(settings: StoredKeepUnchangedSettings) -> bool:
     """Whether the global limit applies; it was the only behaviour before the policy."""
     return (
-        not isinstance(settings, KeepUnchangedSettings)
+        not isinstance(settings, GlobalKeepUnchangedSettings)
         or settings.global_edit_policy == "restore_with_limit"
     )
 
@@ -100,14 +113,32 @@ def skips_global_restore(
     return not _restores_with_limit(settings) and global_edit and not has_user_mask
 
 
-def require_opencv(settings: KeepUnchangedSettings, *, setting_path: str) -> None:
-    if settings.enabled:
+def require_opencv(
+    settings: KeepUnchangedSettings, *, setting_path: str, requested: bool = False
+) -> None:
+    if settings.enabled or requested:
         try:
             import cv2  # noqa: F401
         except (ImportError, OSError, RuntimeError, ValueError) as error:
             raise ValueError(
                 f"{setting_path} requires an importable opencv-python-headless (cv2)"
             ) from error
+
+
+def restoration_enabled(
+    settings: StoredKeepUnchangedSettings,
+    requested: bool | None,
+    *,
+    global_edit: bool,
+    has_user_mask: bool,
+) -> bool:
+    if requested is not None:
+        if not isinstance(settings, KeepUnchangedSettings) or settings.request_override != "allow":
+            raise KeepUnchangedOverrideError(RESTORE_OVERRIDE_REFUSED)
+        return requested
+    return settings.enabled and not skips_global_restore(
+        settings, global_edit=global_edit, has_user_mask=has_user_mask
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +236,8 @@ class KeepUnchangedEvidence(BaseModel):
     schema_version: Literal["keep-unchanged/1"] = _SCHEMA
     settings: StoredKeepUnchangedSettings
     global_edit: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
+    requested: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
     source_sha256: Sha256Digest
     raw_sha256: Sha256Digest
     final_sha256: Sha256Digest
@@ -221,7 +254,7 @@ class KeepUnchangedEvidence(BaseModel):
         if limited != (self.global_edit is not None):
             raise ValueError("restoration settings and recorded global scope differ")
         # A skip waives every restoration gate, so this one must follow from the bound policy.
-        skips = skips_global_restore(
+        skips = self.requested is None and skips_global_restore(
             self.settings,
             global_edit=bool(self.global_edit),
             has_user_mask=self.user_mask_sha256 is not None,
@@ -230,6 +263,25 @@ class KeepUnchangedEvidence(BaseModel):
             self.skip_reason == SKIP_GLOBAL_EDIT and not skips
         ):
             raise ValueError("recorded restoration skip differs from the global edit policy")
+        if isinstance(self.settings, KeepUnchangedSettings):
+            enabled = restoration_enabled(
+                self.settings,
+                self.requested,
+                global_edit=bool(self.global_edit),
+                has_user_mask=self.user_mask_sha256 is not None,
+            )
+            if enabled is not self.effective or (not enabled and self.skip_reason is None):
+                raise ValueError("recorded restoration choice differs from the bound policy")
+            if self.requested is True and self.skip_reason == "disabled":
+                raise ValueError("an enabled request cannot record a disabled route")
+        elif self.requested is not None or self.effective is not None:
+            raise ValueError("legacy restoration settings cannot record a request override")
+        if (self.skip_reason == SKIP_REQUESTED_OFF) != (self.requested is False):
+            raise ValueError("recorded restoration skip differs from the requested value")
+        if self.requested is False and (
+            self.restored_fraction or self.lost_edit or self.strong_outside_mask
+        ):
+            raise ValueError("requested-off restoration cannot change pixels")
         return self
 
     @property
@@ -262,7 +314,7 @@ class KeepUnchangedEvidence(BaseModel):
         elif (
             self.global_edit
             and isinstance(self.settings, LimitedKeepUnchangedSettings)
-            and _restores_with_limit(self.settings)
+            and (self.requested is True or _restores_with_limit(self.settings))
             and self.restored_fraction > self.settings.max_global_restored_fraction
         ):
             reasons.append("keep_unchanged_global_edit_partially_lost")
@@ -323,14 +375,20 @@ def evidence_for(
     reason: str | None,
     *,
     global_edit: bool,
+    requested: bool | None = None,
 ) -> KeepUnchangedEvidence:
+    user_mask_sha256 = hashlib.sha256(user_mask_png).hexdigest() if user_mask_png else None
     return KeepUnchangedEvidence(
         settings=settings,
         global_edit=global_edit,
+        requested=requested,
+        effective=restoration_enabled(
+            settings, requested, global_edit=global_edit, has_user_mask=user_mask_sha256 is not None
+        ),
         source_sha256=source.descriptor.sha256,
         raw_sha256=raw.descriptor.sha256,
         final_sha256=final.descriptor.sha256,
-        user_mask_sha256=hashlib.sha256(user_mask_png).hexdigest() if user_mask_png else None,
+        user_mask_sha256=user_mask_sha256,
         restored_fraction=0.0 if pixels is None else pixels.restored_fraction,
         skip_reason=reason,
         lost_edit=pixels is not None and pixels.lost_edit,

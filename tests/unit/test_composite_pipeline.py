@@ -275,10 +275,16 @@ def _compose(
     capabilities=None,  # type: ignore[no-untyped-def]
     profile: TechnicalVerificationProfile | None = None,
     verify_with_diagnostic_support: bool | None = None,
+    keep_unchanged_requested: bool | None = None,
 ):  # type: ignore[no-untyped-def]
     sam = SamExecutor((_mask(mask_box),))
     capability = capabilities or _capabilities()
     request = _request(kind, capabilities=capability)
+    if keep_unchanged_requested is not None:
+        policy = request.policy.model_copy(update={"keep_unchanged": keep_unchanged_requested})
+        assert request.evidence is not None
+        evidence = replace(request.evidence, policy_sha256=assembly_module.policy_sha256(policy))
+        request = replace(request, policy=policy, evidence=evidence)
     if kind != "global" and kind != "placement":
         request = _approved(request, sam)
     if pixel_exact:

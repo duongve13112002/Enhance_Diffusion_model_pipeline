@@ -228,6 +228,7 @@ def runtime_settings() -> CorrectionRuntimeSettings:
         allow_approved_placement=False,
         require_same_size=True,
         change_kind_ceiling=(),
+        keep_unchanged_refusing_routes=(),
         config_sha256="c" * 64,
     )
 

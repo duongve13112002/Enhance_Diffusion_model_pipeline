@@ -340,6 +340,7 @@ class _UnplannedWork:
     support_mask_png: bytes
     source: bytes
     user_mask: bytes | None
+    keep_unchanged_requested: bool | None
     editor_text: EditorTextPlan | None
 
 
@@ -1053,6 +1054,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             support_mask_png=support,
             source=assets.source_bytes,
             user_mask=assets.user_mask,
+            keep_unchanged_requested=policy.keep_unchanged,
             editor_text=self._unplanned_editor_text(descriptor),
         )
 
@@ -1120,6 +1122,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                 edit_request=request,
                 diagnostic_support_mask_png=verified.support_mask_png,
                 user_mask_png=verified.user_mask,
+                keep_unchanged_requested=verified.keep_unchanged_requested,
                 user_reference_ids=tuple(item.reference_id for item in request.references),
                 requirements=tuple(
                     FrozenRequirement(requirement_id=item.requirement_id, mandatory=True)

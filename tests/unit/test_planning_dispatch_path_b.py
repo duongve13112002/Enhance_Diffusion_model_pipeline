@@ -57,13 +57,14 @@ def _outside_changed(final: bytes, mask: bytes) -> int:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("composite", [False, True], ids=["native", "composite"])
+@pytest.mark.parametrize("restore_off", [False, True], ids=["profile", "requested-off"])
 async def test_a_masked_job_sends_once_and_ends_unverified(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, composite: bool
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, composite: bool, restore_off: bool
 ) -> None:
     rig = Rig(project_tmp, monkeypatch, composite=composite)
     # The double also paints past the mask: only a composite may hide that from the user.
     rig.editor.box = (4, 4, 40 if composite else 28, 40)
-    job = rig.planning("mask-job")
+    job = rig.planning("mask-job", policy={"keep_unchanged": False} if restore_off else None)
     queued = rig.settle("mask-job")
     assert queued.state is State.CANDIDATE_QUEUED
     assert queued.reason_code == "planning_dispatch_unplanned_queued"
@@ -94,6 +95,11 @@ async def test_a_masked_job_sends_once_and_ends_unverified(
     assert deliverable["label"] == "unverified"
     assert "planning_dispatch_unplanned_mask" in deliverable["reason_codes"]
     assert _outside_changed(image, MASK) == 0
+    if restore_off:
+        assert deliverable["restoration_skip_reason"] == "requested_off"
+        image_record, data = rig.store.read_deliverable("mask-job")
+        assert image_record.label.restoration_skip_reason == "requested_off"
+        assert data == image
     await rig.runtime.close()
 
 
