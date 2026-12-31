@@ -15,8 +15,10 @@ from hypothesis import given
 from hypothesis import strategies as st
 from path_b_rig import HEIGHT, MASK, SOURCE, WIDTH
 from PIL import Image
+from pydantic import ValidationError
 from test_automatic_mode import disposition
 
+from image_correction.config import GenerationRequestImagesSettings
 from image_correction.correction_jobs import CorrectionArtifactKind
 from image_correction.generation_http_client import _encode_submission
 from image_correction.generation_jobs import GenerationJobState
@@ -69,6 +71,21 @@ def binary_mask(size: tuple[int, int], **options: object) -> bytes:
     mask = Image.new("L", size)
     mask.putpixel((0, 0), 255)
     return encoded(mask, "PNG", **options)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        ({}, "generation request_images must declare every setting explicitly"),
+        ({"outside_user_mask_change": "accept"}, "outside_user_mask_change"),
+    ],
+)
+def test_outside_mask_delivery_policy_refuses_missing_or_unknown_value(
+    overrides: dict[str, str], error: str
+) -> None:
+    payload = request_settings().model_dump(exclude={"outside_user_mask_change"})
+    with pytest.raises(ValidationError, match=error):
+        GenerationRequestImagesSettings.model_validate({**payload, **overrides})
 
 
 @pytest.mark.asyncio

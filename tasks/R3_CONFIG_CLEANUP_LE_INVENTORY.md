@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1120** in 136 files. Classes: protocol-bound 831, artifact-bound 140, safety-bound 149.
+Total caps: **1123** in 137 files. Classes: protocol-bound 834, artifact-bound 140, safety-bound 149.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1139,6 +1139,9 @@ Total caps: **1120** in 136 files. Classes: protocol-bound 831, artifact-bound 1
 | 1118 | `knowledge_auto_bundles.py` | `PictureConceptMatch` | `description` | `max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS` | - | protocol-bound | keep | R520 |
 | 1119 | `knowledge_auto_bundles.py` | `AutoKeywordResolution` | `concept_name` | `max_length=MAX_CONCEPT_LABEL_CHARACTERS` | - | protocol-bound | keep | R520 |
 | 1120 | `editor_contracts.py` | `EditorItemPart` | `subject` | `max_length=MAX_REFERENCE_SUBJECT` | - | protocol-bound | keep | R601 |
+| 1121 | `knowledge_store_description_run.py` | `_read_dispatch` | `action` | `max_bytes=len(b'release')` | - | protocol-bound | keep | R602 |
+| 1122 | `knowledge_store_description_run.py` | `_read_reply` | `data` | `max_bytes=envelope_size + 6 * max_reply_bytes` | - | protocol-bound | keep | R603 |
+| 1123 | `knowledge_store_description_run.py` | `_read_claim` | `data` | `max_bytes=_CLAIM.size` | - | protocol-bound | keep | R604 |
 
 ## Reasons
 
@@ -1745,6 +1748,9 @@ Total caps: **1120** in 136 files. Classes: protocol-bound 831, artifact-bound 1
 | R599 | artifact-bound | 1 | The exact frame length of one cached vector (key, checksum and the packed values of the configured dimensions); the read also requires that length and verifies both digests. |
 | R600 | protocol-bound | 1 | The keyword subject copied into the stored per-part record, with the width of GenerationReferenceRecord.subject, which carries the same text in the same bundle. |
 | R601 | protocol-bound | 1 | Item name in the editor request, MAX_REFERENCE_SUBJECT (256): the same wire bound as EditorReferenceBinding.subject, whose name of the same item it repeats. |
+| R602 | protocol-bound | 1 | The only journal resolution tokens are release and skip. The longest fixed token bounds the file read. |
+| R603 | protocol-bound | 1 | The journal allows the exact JSON envelope plus the configured reply budget expanded by the maximum six bytes per escaped control byte. |
+| R604 | protocol-bound | 1 | A claim is one fixed binary frame of the approval digest and original reply allowance. The reader requires that exact frame size. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

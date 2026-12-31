@@ -4,4 +4,6 @@
 
 The comparison accepts a single-frame candidate and uses `technical_verifier`'s largest per-channel absolute delta in decoded RGBA. It takes the lowest `pixel_change_threshold` across the configured correction chain. The calibrated preservation metric measures an aggregate. The outside-change share uses only preserved pixels as its denominator.
 
+When `outside_user_mask_change` is `deliver_unverified`, the generation label builder records `user_mask_outside_change` on the delivery. The `refuse` setting withholds the changed candidate.
+
 The project Images Edit binary encoding preserves 255 as editable. Its OpenAI-style encoding maps editable pixels to alpha zero. These are source and CPU contract observations. Hosted Gemini and OpenAI acceptance, mask limits and effective mask semantics remain unverified.

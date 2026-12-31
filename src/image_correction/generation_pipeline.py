@@ -8527,7 +8527,11 @@ class GenerationPipelineService:
             return part
         part.pop("delivered", None)
         if self._settings.request_images.outside_user_mask_change == "deliver_unverified":
-            label = DeliverableLabel(LABEL_UNVERIFIED, (USER_MASK_OUTSIDE_CHANGE,))
+            label = generation_label_for(
+                "completed_unverified",
+                gate_passed=False,
+                defect_reasons=(USER_MASK_OUTSIDE_CHANGE,),
+            )
             part["delivered"] = {"sha256": digest, **label.record()}
             return {**part, "status": "not_corrected", "reason": USER_MASK_OUTSIDE_CHANGE}
         return {**part, "status": "refused", "reason": USER_MASK_OUTSIDE_CHANGE}

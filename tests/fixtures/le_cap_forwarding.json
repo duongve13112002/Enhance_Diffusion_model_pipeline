@@ -2,6 +2,12 @@
   "schema": "le-cap-forwarding-v1",
   "rows": [
     {
+      "key": "image_correction/knowledge_store_description.py::validate_description_reply::-::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The strict description reply parser uses the required caller-supplied byte budget, which comes from the store description profile or the bound journal claim.",
+      "required_argument": "max_bytes"
+    },
+    {
       "key": "image_correction/correction_jobs.py::CorrectionJobStore._placement_parent::payload::max_bytes=self.max_placement_proposal_bytes",
       "operand": "self.max_placement_proposal_bytes",
       "reason": "The proposal or provenance reader receives the configured proposal budget, or the effective limit of its bound proposal record.",
