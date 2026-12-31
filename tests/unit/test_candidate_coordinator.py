@@ -198,7 +198,6 @@ def settings(
         ordered_service_ids=service_ids,
         review_mode=review_mode,
         max_concurrent_jobs=2,
-        max_queue_jobs=2,
         support_timeout_seconds=support_timeout_seconds,
         candidate_timeout_seconds=candidate_timeout_seconds,
         shutdown_timeout_seconds=shutdown_timeout_seconds,
@@ -449,7 +448,6 @@ async def test_candidate_editor_prompt_evidence_binds_the_sent_request(
         ({"ordered_service_ids": ("sdxl", "sdxl")}, "non-empty and unique"),
         ({"ordered_service_ids": ("",)}, "route identity"),
         ({"max_concurrent_jobs": 1}, "independent overlap"),
-        ({"max_queue_jobs": -1}, "queue capacity"),
         ({"support_timeout_seconds": float("nan")}, "finite and positive"),
         ({"candidate_timeout_seconds": 0}, "finite and positive"),
         ({"shutdown_timeout_seconds": 5.0}, "fit inside"),
@@ -2524,7 +2522,7 @@ async def test_composite_persistence_programming_error_propagates(
     assert current is not None and current.state is CorrectionJobState.CANDIDATE_RUNNING
     assert store.candidates_for_job(job.job_id) == ()
     assert cleaned == [job.job_id]
-    assert coordinator._admitted == 0
+    assert coordinator._active_routes == {}
 
 
 @pytest.mark.asyncio

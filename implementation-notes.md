@@ -1,5 +1,10 @@
 # Implementation Notes
 
+## Queue hand-over (decision 1228, R-055, R-219)
+
+Drain and close share the final dispatch commit fence. Upload permits follow body holders.
+Generation keeps the fresh claim clock in process. [Ordering and recovery](docs/note/T59-queue-core.md)
+
 ## Batch 2 CI repair (R-055, R-219, R-261)
 
 The [VLM role inventory](docs/note/R3-vlm-role-backends.md#active-role-inventory) records the store-description lanes. The v4 freeze test pins the original PNG inputs and keeps the existing record digest across PNG compressors.

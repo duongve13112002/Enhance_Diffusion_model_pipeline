@@ -18,7 +18,7 @@ from pathlib import Path
 @cache
 def _listed(root: Path, subdir: str) -> tuple[str, ...]:
     result = subprocess.run(
-        ["git", "ls-files", "-z", "--", subdir],
+        ["git", "ls-files", "--deduplicate", "-z", "--", subdir],
         cwd=root,
         capture_output=True,
         check=False,

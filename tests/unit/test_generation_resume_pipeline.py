@@ -429,12 +429,13 @@ async def waiting_under_resume(tmp_path: Path) -> Crashed:
         idempotency_key="wait",
         submission=GenerationSubmission(prompt=stages.plan_text, n=2),
     )
-    await until(
-        lambda: (
-            store.get_job(job.job_id).state  # type: ignore[union-attr]
-            is State.AWAITING_SELECTION
-        ),
-    )
+
+    def awaiting() -> bool:
+        # The job row exists only once the queue handed the job to a slot.
+        row = store.get_job(job.job_id)
+        return row is not None and row.state is State.AWAITING_SELECTION
+
+    await until(awaiting)
     await service.aclose()
     left = store.get_job(job.job_id)
     assert left is not None and left.state is State.AWAITING_SELECTION

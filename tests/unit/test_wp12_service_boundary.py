@@ -683,7 +683,6 @@ def test_correction_serve_requires_the_key_and_maps_it_to_the_gateway_actor(
     service = api_namespace(key_file)
     service.gateway_actor_id = "correction-gateway"
     service.max_concurrent_jobs = 1
-    service.max_queue_jobs = 1
     resolved = SimpleNamespace(
         project_paths=ProjectPaths(root),
         settings=signal_settings(correction=SimpleNamespace(service=service)),

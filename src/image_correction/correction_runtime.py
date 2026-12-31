@@ -7,13 +7,12 @@ import hashlib
 import json
 import logging
 import math
-import threading
 import time
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Literal
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Final, Literal
 
 from image_correction.audit_receipt import (
     GeneratedSourceCheck,
@@ -87,6 +86,7 @@ from image_correction.deliverable_label import (
     REASON_VERIFIER_VIOLATION_UNPLANNED,
 )
 from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
+from image_correction.job_queue import DurableJobQueue, QueueClaim
 from image_correction.json_depth import (
     MAX_STORED_JSON_DEPTH,
     JsonDepthError,
@@ -139,7 +139,7 @@ from image_correction.user_supplied_references import (
     UserSuppliedReference,
     read_user_references,
 )
-from image_correction.wait_limits import bounded_offset
+from image_correction.wait_limits import bounded_offset, utc_deadline
 
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
@@ -178,7 +178,7 @@ class CorrectionRuntimeError(RuntimeError):
 
 
 class CorrectionRuntimeAdmissionError(CorrectionRuntimeError):
-    """The bounded planning admission queue is full."""
+    """The service is closing, so it takes no further operation. Never a count refusal."""
 
 
 PROMPT_BUDGET_EXCEEDED_CODE = "correction_prompt_budget_exceeded"
@@ -206,7 +206,6 @@ class CorrectionRuntimeSettings:
     """Operational limits injected from validated correction configuration."""
 
     max_concurrent_jobs: int
-    max_queue_jobs: int
     job_timeout_seconds: float
     planning_timeout_seconds: float
     reference_timeout_seconds: float
@@ -236,8 +235,6 @@ class CorrectionRuntimeSettings:
     def __post_init__(self) -> None:
         if type(self.max_concurrent_jobs) is not int or self.max_concurrent_jobs < 2:
             raise ValueError("correction concurrency must permit independent overlap")
-        if type(self.max_queue_jobs) is not int or self.max_queue_jobs < 0:
-            raise ValueError("correction queue capacity is invalid")
         for label, value in (
             ("job_timeout_seconds", self.job_timeout_seconds),
             ("planning_timeout_seconds", self.planning_timeout_seconds),
@@ -312,6 +309,80 @@ class CorrectionSubmission:
     created: bool
 
 
+# Protocol-bound: the queue's metadata part of a waiting correction request.
+_QUEUED_REQUEST_SCHEMA: Final = "correction-queued-request/1"
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedCorrection:
+    """A validated request as the exact bytes its digest binds, ready to wait or to register."""
+
+    job_id: str
+    request_sha256: str
+    preservation_mode: str
+    preservation_mode_source: str
+    source_media_type: str
+    named_edit: bool
+    request_bytes: bytes
+    source_bytes: bytes
+    bundle_bytes: bytes
+    mask_bytes: bytes
+
+    def queue_parts(self, idempotency_key: str) -> tuple[bytes, ...]:
+        """Canonical, so a repeated request has the same bytes and replays its receipt."""
+
+        # The queue stores no empty part, so the metadata names the optional ones that follow.
+        optional = {"bundle": self.bundle_bytes, "mask": self.mask_bytes}
+        present = [name for name, data in optional.items() if data]
+        metadata = {
+            "schema": _QUEUED_REQUEST_SCHEMA,
+            "optional_parts": present,
+            "idempotency_key": idempotency_key,
+            "job_id": self.job_id,
+            "preservation_mode": self.preservation_mode,
+            "preservation_mode_source": self.preservation_mode_source,
+            "source_media_type": self.source_media_type,
+            "named_edit": self.named_edit,
+        }
+        encoded = json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        extra = (optional[name] for name in present)
+        return (encoded, self.request_bytes, self.source_bytes, *extra)
+
+    @classmethod
+    def from_queue(cls, claim: QueueClaim) -> tuple[PreparedCorrection, str]:
+        """The admitted request and its key, required to be what the receipt binds."""
+
+        try:
+            encoded, request, source, *extra = claim.parts
+            metadata = loads_bounded(encoded, max_depth=MAX_STORED_JSON_DEPTH)
+            if metadata["schema"] != _QUEUED_REQUEST_SCHEMA:
+                raise ValueError("queued request schema")
+            # The request digest below binds each role, so a wrong name or order is refused.
+            optional = dict(zip(metadata["optional_parts"], extra, strict=True))
+            bundle, mask = optional.pop("bundle", b""), optional.pop("mask", b"")
+            if optional:
+                raise ValueError("queued request parts")
+            prepared = cls(
+                job_id=metadata["job_id"],
+                request_sha256=_request_digest(request, source, bundle, mask),
+                preservation_mode=metadata["preservation_mode"],
+                preservation_mode_source=metadata["preservation_mode_source"],
+                source_media_type=metadata["source_media_type"],
+                named_edit=metadata["named_edit"],
+                request_bytes=request,
+                source_bytes=source,
+                bundle_bytes=bundle,
+                mask_bytes=mask,
+            )
+            key = metadata["idempotency_key"]
+        except (LookupError, RecursionError, TypeError, ValueError):
+            raise CorrectionRuntimeError("queued correction request is unreadable") from None
+        receipt = claim.receipt
+        if (prepared.job_id, prepared.request_sha256) != (receipt.job_id, receipt.request_sha256):
+            raise CorrectionRuntimeError("queued correction request differs from its receipt")
+        return prepared, key
+
+
 @dataclass(frozen=True, slots=True)
 class CorrectionRequestAssets:
     """Integrity-checked durable request inputs for one destination projection."""
@@ -378,9 +449,6 @@ class DurableCorrectionRuntime:
         # ``AutomaticRefusal``; ``None`` refuses every re-plan by name.
         self._automatic_placement_replanner = automatic_placement_replanner
         self._planning_slots = asyncio.Semaphore(settings.max_concurrent_jobs)
-        self._admission_lock = threading.Lock()
-        self._admitted = 0
-        self._max_admitted = settings.max_concurrent_jobs + settings.max_queue_jobs
         # Loop-thread-owned registries. ``_planning_tasks`` holds a planning task only
         # while a cancellation request may still interrupt it; it is released before the
         # task settles the job, so a late request never cancels settling or unrelated
@@ -628,7 +696,54 @@ class DurableCorrectionRuntime:
         reviewed_parent: tuple[str, str, CorrectionArtifactKind, str] | None = None,
         user_mask: bytes | None = None,
     ) -> CorrectionSubmission:
-        """Validate, bind, and durably queue one exact correction request.
+        """Validate, bind, and durably register one exact correction request at once.
+
+        The direct path of an in-process child and a reviewed fork; a request over HTTP waits
+        in the queue between :meth:`prepare` and :meth:`register`.
+        """
+
+        prepared, references, planning = self.prepare(
+            request,
+            source_bytes=source_bytes,
+            source_media_type=source_media_type,
+            reference_bundle=reference_bundle,
+            evaluated_at=evaluated_at,
+            forked=reviewed_parent is not None,
+            user_mask=user_mask,
+        )
+        job, created = self.register(
+            prepared,
+            actor_id=actor_id,
+            idempotency_key=idempotency_key,
+            deadline_at=utc_deadline(datetime.now(UTC), self.job_seconds, saturate=True),
+            reviewed_parent=reviewed_parent,
+        )
+        return CorrectionSubmission(
+            job=job, references=references, planning_request=planning, created=created
+        )
+
+    @property
+    def job_seconds(self) -> float:
+        """The working time of one job. It starts when the job leaves the queue."""
+
+        return bounded_offset(self._settings.job_timeout_seconds)
+
+    @property
+    def config_sha256(self) -> str:
+        return self._settings.config_sha256
+
+    def prepare(
+        self,
+        request: CorrectionRequest | CorrectionRequestV06,
+        *,
+        source_bytes: bytes,
+        source_media_type: str,
+        reference_bundle: FrozenReferenceBundle | None,
+        evaluated_at: datetime,
+        forked: bool = False,
+        user_mask: bytes | None = None,
+    ) -> tuple[PreparedCorrection, BoundReferenceContext, CorrectionRequest]:
+        """Every refusal of a request, and the exact bytes its digest binds. Writes nothing.
 
         ``user_mask`` is the optional decision-384 edit mask in its own role: validated here
         against the source geometry, bound into the request digest and stored as its own
@@ -694,7 +809,7 @@ class DurableCorrectionRuntime:
             max_image_pixels=self._settings.max_source_image_pixels,
         )
         if user_mask is not None:
-            if reviewed_parent is not None:
+            if forked:
                 raise CorrectionRuntimeError(USER_MASK_FORK_UNSUPPORTED)
             validate_user_mask(
                 user_mask,
@@ -708,22 +823,49 @@ class DurableCorrectionRuntime:
             cloud_editor=False,
             evaluated_at=evaluated_at,
         )
-        request_sha256 = _request_digest(request_bytes, source_bytes, bundle_bytes, mask_bytes)
-        deadline_at = datetime.now(UTC) + timedelta(
-            seconds=bounded_offset(self._settings.job_timeout_seconds)
+        prepared = PreparedCorrection(
+            job_id=request.request_id,
+            request_sha256=_request_digest(request_bytes, source_bytes, bundle_bytes, mask_bytes),
+            preservation_mode=request.policy.preservation_mode,
+            preservation_mode_source=mode_source,
+            source_media_type=source_media_type,
+            named_edit=named_edit is not None,
+            request_bytes=request_bytes,
+            source_bytes=source_bytes,
+            bundle_bytes=bundle_bytes,
+            mask_bytes=mask_bytes,
         )
+        return prepared, references, _planning_request(request)
+
+    def register(
+        self,
+        prepared: PreparedCorrection,
+        *,
+        actor_id: str,
+        idempotency_key: str,
+        deadline_at: datetime,
+        reviewed_parent: tuple[str, str, CorrectionArtifactKind, str] | None = None,
+        queue_claim: tuple[DurableJobQueue, QueueClaim] | None = None,
+    ) -> tuple[DurableCorrectionJob, bool]:
+        """Write the job row and its inputs. A repeated call completes what a stop cut short."""
+
+        self._require_open()
+        request_bytes, source_bytes = prepared.request_bytes, prepared.source_bytes
+        source_media_type = prepared.source_media_type
+        bundle_bytes, mask_bytes = prepared.bundle_bytes, prepared.mask_bytes
         job, created = self._store.create_job(
-            request.request_id,
+            prepared.job_id,
             actor_id=actor_id,
             idempotency_key=idempotency_key,
-            request_sha256=request_sha256,
+            request_sha256=prepared.request_sha256,
             deadline_at=deadline_at,
             reviewed_parent=reviewed_parent,
-            effective_preservation_mode=request.policy.preservation_mode,
-            preservation_mode_source=mode_source,
+            effective_preservation_mode=prepared.preservation_mode,
+            preservation_mode_source=prepared.preservation_mode_source,
             candidate_review_mode=self._candidates.review_mode.value,
+            queue_claim=queue_claim,
         )
-        if named_edit is not None:
+        if prepared.named_edit:
             profile_pin = self._settings.config_sha256.encode("ascii")
             if created:
                 self._store.add_artifact(
@@ -761,13 +903,10 @@ class DurableCorrectionRuntime:
                 mask_bytes,
             )
         if job.state is CorrectionJobState.SUBMITTED:
-            job = self._store.finalize_submission(job, idempotency_key=idempotency_key)
-        return CorrectionSubmission(
-            job=job,
-            references=references,
-            planning_request=_planning_request(request),
-            created=created,
-        )
+            job = self._store.finalize_submission(
+                job, idempotency_key=idempotency_key, from_queue=queue_claim is not None
+            )
+        return job, created
 
     def store_user_references(
         self, job_id: str, references: Sequence[UserSuppliedReference]
@@ -1301,29 +1440,21 @@ class DurableCorrectionRuntime:
         planning_task = asyncio.current_task()
         if planning_task is None:
             raise CorrectionRuntimeError("correction planning task is unavailable")
-        with self._admission_lock:
-            if self._admitted >= self._max_admitted:
-                raise CorrectionRuntimeAdmissionError("correction planning admission is full")
-            self._admitted += 1
-        try:
-            async with self._planning_slots:
-                if job_id in self._planning_owners:
-                    raise CorrectionPlanningAlreadyActiveError("correction job is already planning")
-                # Registered before the begin thread starts, so a cancellation request
-                # that sees the job in PLANNING always finds this task (WP12-A0 QA P3-5).
-                self._planning_owners[job_id] = planning_task
-                self._planning_tasks[job_id] = planning_task
-                try:
-                    binding = await run_non_abandonable_thread(self._named_edit_for_job, job_id)
-                    with bind_edit_source(binding):
-                        return await self._run_planning(submission, invocation, planning_task)
-                finally:
-                    self._release_planning_cancellation(job_id, planning_task)
-                    if self._planning_owners.get(job_id) is planning_task:
-                        self._planning_owners.pop(job_id, None)
-        finally:
-            with self._admission_lock:
-                self._admitted -= 1
+        async with self._planning_slots:
+            if job_id in self._planning_owners:
+                raise CorrectionPlanningAlreadyActiveError("correction job is already planning")
+            # Registered before the begin thread starts, so a cancellation request
+            # that sees the job in PLANNING always finds this task (WP12-A0 QA P3-5).
+            self._planning_owners[job_id] = planning_task
+            self._planning_tasks[job_id] = planning_task
+            try:
+                binding = await run_non_abandonable_thread(self._named_edit_for_job, job_id)
+                with bind_edit_source(binding):
+                    return await self._run_planning(submission, invocation, planning_task)
+            finally:
+                self._release_planning_cancellation(job_id, planning_task)
+                if self._planning_owners.get(job_id) is planning_task:
+                    self._planning_owners.pop(job_id, None)
 
     def _release_planning_cancellation(
         self,
@@ -2449,6 +2580,38 @@ class DurableCorrectionRuntime:
             reason_code=("background_outcome_ambiguous" if ambiguous else "background_task_failed"),
         )
 
+    def end_unstarted(
+        self, job_id: str, *, state: CorrectionJobState, reason_code: str
+    ) -> DurableCorrectionJob | None:
+        """End a registered job none of whose work began. A requested cancel wins."""
+
+        current = self._store.get_job(job_id)
+        if current is None or current.state.is_terminal:
+            return current
+        if current.cancel_requested:
+            state, reason_code = CorrectionJobState.CANCELLED, "cancellation_acknowledged"
+        elif (
+            state is CorrectionJobState.TIMED_OUT and current.state is CorrectionJobState.SUBMITTED
+        ):
+            # The store lets a job whose inputs are incomplete only fail; the reason stays.
+            state = CorrectionJobState.FAILED
+        return self._store.transition(
+            job_id, state, expected_etag=current.etag, reason_code=reason_code
+        )
+
+    def end_profile_changed(self, job: DurableCorrectionJob) -> DurableCorrectionJob | None:
+        """End a stopped job that was accepted under another profile. Nothing is dispatched.
+
+        An automatic job past its planning keeps the best candidate it already stored.
+        """
+
+        reason = "config_changed"
+        if job.candidate_review_mode != "automatic" or job.state is CorrectionJobState.QUEUED:
+            return self.end_unstarted(
+                job.job_id, state=CorrectionJobState.FAILED, reason_code=reason
+            )
+        return settle_automatic_exit(self._store, job.job_id, gate_id="G05", reason_code=reason)
+
     async def close(self) -> None:
         """Stop owned Qwen resources within the configured shutdown bound."""
 
@@ -2687,7 +2850,6 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
             service.max_concurrent_jobs,
             resolved.settings.execution.max_concurrent_requests,
         ),
-        max_queue_jobs=service.max_queue_jobs,
         job_timeout_seconds=service.job_timeout_seconds,
         planning_timeout_seconds=service.planning_timeout_seconds,
         reference_timeout_seconds=service.reference_timeout_seconds,

@@ -890,17 +890,18 @@ async def test_a_planning_overrun_is_a_failure_of_that_stage_not_the_job_deadlin
 async def test_dl04_dl08_the_boundary_instant_is_expired_and_wall_clock_cannot_extend_it(
     tmp_path: Path,
 ) -> None:
-    ticks = {"count": 0}
+    running: dict[str, Any] = {}
     window = pipeline_settings().deadlines.job_seconds
 
     def monotonic() -> float:
-        ticks["count"] += 1
-        return 0.0 if ticks["count"] == 1 else float(window)
+        # The claim, which sets the job deadline, comes before the job has a run.
+        return float(window) if running else 0.0
 
     wall = iter([NOW + timedelta(seconds=-index) for index in range(1000)])
     service, stages, _ = make_service(
         tmp_path, monotonic=monotonic, clock=lambda: next(wall), sleep=no_sleep
     )
+    running = service._runs
     job = await finished(service)
     assert job.state is State.TIMED_OUT and stages.names() == ["release"]
     await service.aclose()
@@ -1053,7 +1054,7 @@ async def test_cl01_cl02_jobs_overlap_but_model_stages_respect_the_heavy_limit(
     service, _, store = make_service(tmp_path, stages, settings=settings)
     first = await submit(service, key="k1", n=1)
     second = await submit(service, key="k2", n=1)
-    assert store.count_open() == 2  # both admitted before either finished
+    await until(lambda: store.count_open() == 2)  # both run before either finished
     await service.wait_idle()
     assert (await service.get(ACTOR, first.job_id)).state is State.COMPLETED
     assert (await service.get(ACTOR, second.job_id)).state is State.COMPLETED

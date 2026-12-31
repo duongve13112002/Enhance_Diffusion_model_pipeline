@@ -1015,6 +1015,16 @@
   },
   {
     "file": "correction_runtime.py",
+    "function": "from_queue",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(encoded, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Metadata part of a queued correction: written only by queue_parts, re-hashed by the queue store against the digest accepted with the job and bounded by the upload limits before parsing; stored depth ceiling MAX_STORED_JSON_DEPTH, a ValueError ends the job failed."
+  },
+  {
+    "file": "correction_runtime.py",
     "function": "load_request_assets",
     "parser": "loads_bounded",
     "ordinal": 1,
@@ -1852,6 +1862,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Job-submission wire body or the multipart metadata part: accumulated under the caller's limit (multipart.max_metadata_bytes, the same bound _read_multipart applies to the metadata part) before parsing; request depth ceiling MAX_REQUEST_JSON_DEPTH (32), duplicate keys and non-finite constants refused."
+  },
+  {
+    "file": "generation_pipeline.py",
+    "function": "_queued_request",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(claim.parts[0], max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Request part of a queued generation: written only by this service at acceptance and re-hashed by the queue store against the digest accepted with the job before parsing; stored depth ceiling MAX_STORED_JSON_DEPTH, a ValueError ends the job failed."
   },
   {
     "file": "generation_pipeline.py",

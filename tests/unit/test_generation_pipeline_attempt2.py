@@ -259,14 +259,15 @@ async def test_the_job_deadline_still_wins_when_both_bounds_fire_together(
         await asyncio.sleep(10)
 
     stages.on_plan = slow
-    ticks = {"count": 0}
+    running: dict[str, Any] = {}
 
     def monotonic() -> float:
-        # Every stage starts with exactly its own 1 s of job time left.
-        ticks["count"] += 1
-        return time.monotonic() + (4.0 if ticks["count"] > 1 else 0.0)
+        # Every stage starts with exactly its own 1 s of job time left. The claim, which sets the
+        # job deadline, comes before the job has a run.
+        return time.monotonic() + (4.0 if running else 0.0)
 
     service, _, _ = make_service(tmp_path, stages, settings=settings, monotonic=monotonic)
+    running = service._runs
     job = await finished(service)
     assert job.state is State.TIMED_OUT and job.reason_code == "deadline_exceeded"
     await service.aclose()
@@ -332,7 +333,7 @@ async def test_a_record_over_its_bound_ends_the_job_and_frees_its_queue_slot(
 ) -> None:
     """P3 of the first review: the job stayed ``accepted`` forever and filled the queue."""
 
-    settings = limited(8_192, max_concurrent_jobs=2, max_queue_jobs=0)
+    settings = limited(8_192, max_concurrent_jobs=2)
     stages = ScriptedStages(settings)
     stages.prompt_override = PromptOutcome(
         generator_prompt="entity:cat",
@@ -359,7 +360,7 @@ async def test_a_record_over_its_bound_ends_the_job_and_frees_its_queue_slot(
 async def test_a_job_whose_terminal_write_always_fails_does_not_hold_a_slot_and_is_reaped(
     tmp_path: Path,
 ) -> None:
-    settings = limited(8_192, max_concurrent_jobs=2, max_queue_jobs=0)
+    settings = limited(8_192, max_concurrent_jobs=2)
     stages = ScriptedStages(settings)
 
     async def crash(_context: Any, _call: Any) -> None:

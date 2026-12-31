@@ -35,6 +35,7 @@ from image_correction.deliverable_label import (
 )
 from image_correction.prompt_budget import PromptCounterSetupError
 from image_correction.support_assembly import SupportStatus
+from tests.config_factories import queue_settings
 from tests.unit.test_planning_dispatch_path_a import OpenQuestionAuditor, _job, _run
 
 State = CorrectionJobState
@@ -174,7 +175,7 @@ async def test_the_dispatcher_runs_a_job_path_b_queued(
         runtime=rig.runtime,
         planning_factory=lambda *_args: pytest.fail("the invocation is given"),
         max_concurrent_jobs=1,
-        max_queue_jobs=1,
+        queue=queue_settings(),
         shutdown_timeout_seconds=5.0,
     )
     submission: Any = SimpleNamespace(job=submitted)

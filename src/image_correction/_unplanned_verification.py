@@ -446,6 +446,7 @@ def _owned_parent(parent: GenerationJob | None, job: DurableCorrectionJob) -> Ge
         parent is None
         or parent.state is not GenerationJobState.CORRECTING
         or parent.cancel_requested
+        or parent.deadline_at is None
         or parent.deadline_at <= datetime.now(UTC)
         or parent.actor_id != job.actor_id
     ):

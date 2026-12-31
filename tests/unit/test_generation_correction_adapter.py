@@ -79,9 +79,11 @@ from image_correction.user_supplied_references import (
 )
 from image_correction.vlm_prompts import ImageManifestEntry
 from tests.config_factories import (
+    EmptyQueue,
     change_kind_ceiling_payload,
     generation_correction_payload,
     make_requirement_planner_service,
+    queue_settings,
 )
 from tests.support.generation_polarity import stated_ledger
 from tests.support.generation_reference_send import encode, gradient
@@ -135,6 +137,9 @@ class FakeStore:
 
     def delivered_restoration(self, job_id: str) -> None:
         """The stored report of this double carries no restore record."""
+
+    def waiting_queue(self, _settings: Any) -> EmptyQueue:
+        return EmptyQueue()
 
     def get_job(self, job_id: str) -> Job | None:
         return self.jobs.get(job_id)
@@ -340,7 +345,7 @@ async def test_edit_reference_plan_reaches_production_gate_at_construction(
         runtime=runtime,
         planning_factory=planning,
         max_concurrent_jobs=2,
-        max_queue_jobs=2,
+        queue=queue_settings(),
         shutdown_timeout_seconds=5.0,
     )
     corrector = InProcessGenerationCorrector(
@@ -1127,7 +1132,7 @@ def end_to_end(
         runtime=runtime,  # type: ignore[arg-type]
         planning_factory=partial(invocation_for, root),
         max_concurrent_jobs=2,
-        max_queue_jobs=2,
+        queue=queue_settings(),
         shutdown_timeout_seconds=5.0,
     )
     corrector = adapter(dispatcher, store)

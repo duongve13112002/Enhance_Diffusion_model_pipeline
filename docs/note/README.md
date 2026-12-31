@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [Durable job waiting](T59-queue-core.md) documents dispatch commits, upload ownership, result lookup and restart clocks for both services. Verification covers Windows CPU with synthetic inputs, including lock contention.
+
 - [T17 complete store reads](T17-store-pages.md) covers paging, digest compatibility, and the Windows picture cache's first-write race. Use it to qualify larger stores and migrate local profiles. Verification uses synthetic Windows CPU fixtures.
 - [Generation mask uploads](T6-generation-mask.md) describes source orientation, mask polarity, outside-pixel evidence and delivery labels for R-200, R-242 and R-261. CPU contract scope. Hosted masks remain unverified.
 

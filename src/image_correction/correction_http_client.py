@@ -49,7 +49,7 @@ from image_correction.config import (
     project_service_secret_loader,
     validate_knowledge_client_url,
 )
-from image_correction.correction_jobs import CorrectionJobState
+from image_correction.correction_jobs import CorrectionJobState, correction_receipt_agrees
 from image_correction.deliverable_label import MAX_REASON_CODES, SHA256_HEX
 from image_correction.edit_e2e_service import (
     EditImage,
@@ -791,6 +791,9 @@ def _receipt_document(body: bytes, expected_job_id: str) -> dict[str, Any]:
         or version < 0
         or type(cancel) is not bool
         or not (reason is None or isinstance(reason, str))
+        or (
+            "queue" in document and not correction_receipt_agrees(document["queue"], state, version)
+        )
     ):
         raise _unreadable()
     return document

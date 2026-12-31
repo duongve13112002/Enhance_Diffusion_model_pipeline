@@ -55,7 +55,9 @@ def settings_for_clock():
 
 
 @pytest.mark.asyncio
-async def test_003_admission_time_is_charged(tmp_path, monkeypatch):
+async def test_003_the_whole_job_time_starts_at_the_claim(tmp_path, monkeypatch):
+    """Admission and the wait in the durable queue have their own limit (decision 1205)."""
+
     elapsed = 0.0
     service, stages, _ = make_service(
         tmp_path,
@@ -81,30 +83,33 @@ async def test_003_admission_time_is_charged(tmp_path, monkeypatch):
             submission=GenerationSubmission(prompt=stages.plan_text),
         )
         await asyncio.wait_for(service.wait_idle(), timeout=30)
-        assert (job.deadline_at - NOW).total_seconds() == 5
-        assert remaining == [1.0]
+        # The reply shows no deadline before the claim, and the claim may already have happened.
+        assert job.deadline_at in (None, NOW + timedelta(seconds=9))
+        job = await service.get("actor", job.job_id)
+        assert (job.deadline_at - NOW).total_seconds() == 9
+        assert remaining == [5.0]
     finally:
         await service.aclose()
 
 
 @pytest.mark.asyncio
-async def test_003_queued_job_expires_without_taking_a_slot(tmp_path, monkeypatch):
-    elapsed = 0.0
+async def test_003_claimed_job_expires_without_taking_a_slot(tmp_path):
+    runs = {}
+
+    def elapsed():
+        # The claim sets the deadline before the job has a run; then 0.1 s of it is left.
+        return 4.9 if runs else 0.0
+
     service, stages, store = make_service(
         tmp_path,
         settings=settings_for_clock(),
-        clock=lambda: NOW + timedelta(seconds=elapsed),
-        monotonic=lambda: elapsed,
+        clock=lambda: NOW + timedelta(seconds=elapsed()),
+        monotonic=elapsed,
     )
+    runs = service._runs
     permits = service._settings.admission.max_concurrent_jobs
     for _ in range(permits):
         await service._slots.acquire()
-
-    async def slow_admission(_submission):
-        nonlocal elapsed
-        elapsed = 4.9
-
-    monkeypatch.setattr(service, "_check_cloud_budget", slow_admission)
     try:
         job, _ = await service.submit(
             actor_id="actor",
@@ -114,7 +119,7 @@ async def test_003_queued_job_expires_without_taking_a_slot(tmp_path, monkeypatc
         try:
             await asyncio.wait_for(service.wait_idle(), timeout=2)
         except TimeoutError:
-            pytest.fail("job remained queued after consuming its original budget")
+            pytest.fail("job remained open after consuming its original budget")
         assert store.get_job(job.job_id).state is STATE.TIMED_OUT
         assert not stages.calls.get("plan")
     finally:

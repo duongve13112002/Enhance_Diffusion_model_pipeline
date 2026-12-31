@@ -265,6 +265,13 @@ class InProcessGenerationCorrector:
                 **({} if handoff.user_mask is None else {"user_mask": handoff.user_mask[1]}),
             )
             job = await self._wait(job_id)
+            # The terminal row is visible before its owner finishes writing the disposition.
+            if (
+                job.state.is_terminal
+                and getattr(job, "candidate_review_mode", None) == "automatic"
+                and not await self._dispatcher.wait_job_idle(job_id)
+            ):
+                raise GenerationCorrectionError("correction_result_missing")
         except asyncio.CancelledError:
             await asyncio.shield(self._cancel(job_id, handoff.actor_id))
             raise

@@ -36,7 +36,7 @@ from image_correction.generation_pipeline import (
     GenerationSubmission,
     PromptOutcome,
 )
-from tests.config_factories import make_correction_api_limits
+from tests.config_factories import make_correction_api_limits, queue_settings
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS, tags_ledger
 from tests.unit.generation_pipeline_doubles import (
     ScriptedStages,
@@ -56,7 +56,7 @@ def limits(**updates: Any) -> CorrectionJobsApiLimits:
         "multipart": make_correction_api_limits(max_metadata_bytes=4096),
         "max_response_bytes": 1_000_000,
         "max_concurrent_jobs": 2,
-        "max_queue_jobs": 4,
+        "queue": queue_settings(),
         "request_timeout_seconds": 5.0,
         "shutdown_timeout_seconds": 2.0,
         "allowed_origins": (),
@@ -284,32 +284,34 @@ async def test_a_foreign_unknown_or_malformed_job_id_is_a_404(tmp_path: Path) ->
 
 
 @pytest.mark.asyncio
-async def test_a_full_queue_answers_429(tmp_path: Path) -> None:
+async def test_more_jobs_than_slots_wait_in_line_and_all_finish(tmp_path: Path) -> None:
     settings = pipeline_settings()
     settings = settings.model_copy(
-        update={
-            "admission": settings.admission.model_copy(
-                update={"max_concurrent_jobs": 2, "max_queue_jobs": 0}
-            )
-        }
+        update={"admission": settings.admission.model_copy(update={"max_concurrent_jobs": 2})}
     )
     stages = ScriptedStages(settings)
     gate = asyncio.Event()
     stages.on_plan = lambda _context: gate.wait()
     service, _, _ = make_service(tmp_path, stages, settings=settings)
     async with client_for(build_app(service)) as client:
-        for index in range(2):
+        ids = []
+        for index in range(12):
             ok = await post(client, {"prompt": PROMPT_TAGS}, key=f"key-{index}")
             assert ok.status_code == 202
-        full = await post(client, {"prompt": PROMPT_TAGS}, key="key-3")
-        assert (full.status_code, full.json()) == (429, {"error": "generation_queue_full"})
+            ids.append(ok.json()["job_id"])
+        last = (await client.get(f"{ROUTE_PREFIX}/{ids[-1]}")).json()
+        assert last["queue"]["phase"] == "waiting" and last["queue"]["position"] == 10
+        assert last["deadline_at"] is None
         gate.set()
         await service.wait_idle()
+        for job_id in ids:
+            done = (await client.get(f"{ROUTE_PREFIX}/{job_id}")).json()
+            assert done["queue"]["phase"] == "finished" and done["deadline_at"] is not None
     await service.aclose()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("persistence", ["complete", "error", "cancelled"])
+@pytest.mark.parametrize("persistence", ["complete", "error"])
 async def test_cancel_during_request_persistence_fences_unpublished_runner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, persistence: str
 ) -> None:
@@ -325,8 +327,6 @@ async def test_cancel_during_request_persistence_fences_unpublished_runner(
         await release.wait()
         if persistence == "error":
             raise OSError("labelled request persistence failure")
-        if persistence == "cancelled":
-            raise asyncio.CancelledError
         await persist(*args)
 
     def record_publication(*args: Any) -> None:
@@ -338,32 +338,21 @@ async def test_cancel_during_request_persistence_fences_unpublished_runner(
     try:
         async with client_for(build_app(service)) as client:
             body = {"prompt": PROMPT_TAGS}
-            original = asyncio.create_task(post(client, body))
+            # The queue accepted the job; its request is stored when a slot claims it.
+            submitted = await post(client, body)
+            assert submitted.status_code == 202
+            job_id = submitted.json()["job_id"]
             try:
                 await asyncio.wait_for(storing.wait(), 5)
                 replay = await post(client, body)
-                assert replay.status_code == 200
-                job_id = replay.json()["job_id"]
+                assert replay.status_code == 200 and replay.json()["job_id"] == job_id
                 assert job_id not in service._runs
                 receipt = await client.post(f"{ROUTE_PREFIX}/{job_id}/cancel")
                 assert receipt.status_code in (200, 202)
                 assert receipt.json()["cancel_requested"] is True
             finally:
                 release.set()
-                if persistence == "cancelled":
-                    with pytest.raises(asyncio.CancelledError):
-                        await original
-                    submitted = None
-                else:
-                    submitted = await original
                 await service.wait_idle()
-            if persistence == "error":
-                assert submitted is not None
-                assert submitted.status_code == 500
-                assert submitted.json()["error"] == "generation_internal_error"
-            elif persistence == "complete":
-                assert submitted is not None
-                assert submitted.json()["job_id"] == job_id
             assert published == []
             assert "plan" not in stages.names()
             final = await service.get(ACTOR, job_id)
@@ -401,9 +390,7 @@ async def test_cancel_after_submitter_exits_publication_wait(
             await entered.wait()
             job, created = await submit()
             assert not created
-            submitting.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await submitting
+            assert (await submitting)[0].job_id == job.job_id
             receipt = await service.cancel(ACTOR, job.job_id)
             assert receipt.cancel_requested
             release.set()
@@ -544,15 +531,15 @@ async def test_disconnect_during_durable_creation_still_owns_the_job(
     service, stages, _ = make_service(tmp_path, store=store)
     loop = asyncio.get_running_loop()
     committed, return_job = asyncio.Event(), threading.Event()
-    create = store.create_job
+    accept = service._queue.accept
 
     def park(**kwargs: Any) -> Any:
-        result = create(**kwargs)
+        result = accept(**kwargs)
         loop.call_soon_threadsafe(committed.set)
         assert return_job.wait(5)
         return result
 
-    monkeypatch.setattr(store, "create_job", park)
+    monkeypatch.setattr(service._queue, "accept", park)
     submit = partial(
         service.submit,
         actor_id=ACTOR,
@@ -588,6 +575,9 @@ async def test_shutdown_drains_restore_after_startup_waiter_exits(
         job, _ = await first.submit(
             actor_id=ACTOR, idempotency_key=KEY, submission=GenerationSubmission(prompt=PROMPT_TAGS)
         )
+        async with asyncio.timeout(5):
+            while job.job_id not in first._runs:
+                await asyncio.sleep(0.005)
         await first.aclose()
 
     service, stages, _ = make_service(tmp_path, store=store)
@@ -644,7 +634,7 @@ async def test_durable_cancel_while_waiting_for_a_slot_skips_planning(
             )
             async with asyncio.timeout(5):
                 while not (
-                    service._runs[job.job_id].runner_started
+                    job.job_id in service._runs and service._runs[job.job_id].runner_started
                     if slot == "job"
                     else service._heavy.waiting()
                 ):

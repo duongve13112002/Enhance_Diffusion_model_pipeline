@@ -214,8 +214,6 @@ def test_the_committed_store_paths_resolve_inside_the_project() -> None:
     ("field", "value"),
     [
         ("max_concurrent_jobs", 6),
-        ("max_queue_jobs", 0),
-        ("max_queue_jobs", 100),
         ("max_concurrent_heavy_stages", 3),
         ("generator_busy_retries", 0),
         ("generator_busy_retries", 5),
@@ -247,7 +245,7 @@ def test_every_admission_setting_must_be_declared(field: str) -> None:
     ("updates", "message"),
     [
         ({"max_concurrent_jobs": 1}, "max_concurrent_jobs"),
-        ({"max_queue_jobs": -1}, "max_queue_jobs"),
+        ({"max_queue_jobs": 4}, "max_queue_jobs is retired"),
         ({"max_concurrent_heavy_stages": 0}, "max_concurrent_heavy_stages"),
         ({"max_concurrent_heavy_stages": True}, "max_concurrent_heavy_stages"),
         ({"generator_busy_retries": -1}, "generator_busy_retries"),
@@ -304,7 +302,6 @@ def test_generation_limits_above_the_former_ceilings_are_profile_values() -> Non
     assert store(retention_seconds=big).retention_seconds == big
     assert store(max_recovery_jobs=100_001).max_recovery_jobs == 100_001
     assert store(max_resumes_per_job=101, max_resumes_bound=101).max_resumes_per_job == 101
-    assert admission(max_queue_jobs=4_097).max_queue_jobs == 4_097
     assert admission(max_prompt_characters=65_537).max_prompt_characters == 65_537
     assert admission(prompt_text_hold_entries=10**9).prompt_text_hold_entries == 10**9
     assert admission(prompt_text_hold_bytes=10**15).prompt_text_hold_bytes == 10**15

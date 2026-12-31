@@ -122,6 +122,7 @@ async def test_edit_entries_validate_and_store_the_restore_choice(
             assert runtime.store.get_job(job_id) is None
         else:
             assert response.status_code == 202
+            await wait_for_state(client, job_id, {"awaiting_plan_review"})
             stored = next(
                 item
                 for item in runtime.store.artifacts_for_job(job_id)
@@ -129,7 +130,6 @@ async def test_edit_entries_validate_and_store_the_restore_choice(
             )
             policy = json.loads(runtime.store.read_artifact(stored.artifact_id))["policy"]
             assert {key: policy[key] for key in policy if key == "keep_unchanged"} == choice
-            await wait_for_state(client, job_id, {"awaiting_plan_review"})
 
 
 @pytest.mark.asyncio
@@ -209,13 +209,14 @@ async def test_edit_route_admits_a_marked_request_and_types_the_stored_job(proje
         )
         # The same idempotency key answers the same job, as the generic route does.
         assert again.status_code == 200
+        # The request artifact is stored when the queued job is started.
+        await wait_for_state(client, "edit-job-1", {"awaiting_plan_review"})
         stored = next(
             item
             for item in runtime.store.artifacts_for_job("edit-job-1")
             if item.kind is CorrectionArtifactKind.REQUEST
         )
         assert json.loads(runtime.store.read_artifact(stored.artifact_id))["edit_job"] == "edit-v1"
-        await wait_for_state(client, "edit-job-1", {"awaiting_plan_review"})
 
 
 @pytest.mark.asyncio

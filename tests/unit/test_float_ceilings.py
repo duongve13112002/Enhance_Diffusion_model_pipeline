@@ -34,6 +34,7 @@ from image_correction.wait_limits import (
     WAIT_PLATFORM_MAX_SECONDS,
     bounded_offset,
     bounded_wait,
+    utc_deadline,
 )
 
 # (module, class, field): float fields whose upper bound was a deployment choice or an echo of one.
@@ -322,6 +323,18 @@ def test_bounded_offset_keeps_a_present_day_datetime_in_range() -> None:
     assert datetime(1003, 12, 31, tzinfo=UTC) - timedelta(seconds=DATETIME_OFFSET_MAX_SECONDS) > (
         datetime.min.replace(tzinfo=UTC)
     )
+
+
+@pytest.mark.parametrize("duration", [2.0, 10**20])
+def test_utc_deadline_retains_an_exact_boundary_and_distinguishes_overflow_policies(
+    duration: float,
+) -> None:
+    last = datetime.max.replace(tzinfo=UTC)
+    now = last - timedelta(seconds=1)
+    assert utc_deadline(now, 1) == last
+    with pytest.raises(OverflowError):
+        utc_deadline(now, duration)
+    assert utc_deadline(now, duration, saturate=True) == last
 
 
 # --- the sink ledger -----------------------------------------------------------------------
