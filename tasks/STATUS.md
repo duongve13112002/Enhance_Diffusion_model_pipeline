@@ -30,7 +30,7 @@ Nothing open. D1 to D9 were answered on 2026-12-31 (decision 1230):
 
 ## 3. Work state
 
-Verified on 2026-12-31 in git or code, not taken from documents. "Branch" = `r3-batch-20261011`. GitHub `main` is still c5c7e9fa (batch 1).
+Verified on 2026-12-31 in git or code, not taken from documents. "Branch" = `r3-batch-20261011`. GitHub `main` is cd9e6bbd (batch 2, green).
 
 ### Group 1: done and integrated (code is in the branch)
 
@@ -46,20 +46,20 @@ Verified on 2026-12-31 in git or code, not taken from documents. "Branch" = `r3-
 | T22c fixes | Restored-form scoring, Japanese names, occurrence mark | 8b06553c, 55d9d1fd, 8ec7fbd6, ad2fa40a |
 | T6 (contract), T58, T62, T63 | Per-request generation mask; restore unchanged pixels; per-request switch; off by default for whole-picture edits with a UI note | 8900246a, 0f27e6a5, 95eac462, a64fb958 |
 | T61 (7 of 15) | Lane parity repairs | 781b543a, 4ab89917 |
-| T-INT2 code | Batch 2 with its CI repairs | dc56da88, cd9e6bbd |
+| T-INT2 | Batch 2 with its CI repairs; CI run 52976307586 green 21:54, main promoted | cd9e6bbd = GitHub `main` |
 
 ### Group 2: built, not integrated
 
 | Item | Where | Waits for |
 |---|---|---|
 | T59 waiting queue, slices A and B (1205) | worktree `add1230`, head a25c72fc; third review PASS 19:30 | Merge into the branch: 41 conflicted files, merge in progress in worktree `placement1230` (Codex console `intq2`); then tests, push, CI |
-| T55b.3 blind extra COUNT reading | worktree `oaicount2`, commit b35cd3a2 (unreviewed) | Review, rebase onto the branch, merge after the queue (D5) |
+| T55b.3 blind extra COUNT reading | worktree `oaicount2`, commit b35cd3a2 (review FAIL, repair running) | Repair, delta review, rebase onto the branch, merge after the queue (D5) |
 
 ### Group 3: in progress
 
 | Item | State |
 |---|---|
-| Batch 2 green on CI | Run 1 red (139 tests: role tables and fixtures), run 2 red (1 test: source witness), run 3 (52976307586) started 20:50. Green = promote main. |
+| T55b.3 repair | Review FAIL 21:50 with three fail-closed settings defects (cap above 1 ignored, missing `projection` key silently off, inline qualification cannot load for OpenAI); correctness and spend passed. Codex repair started 21:51 in `oaicount2`; then one delta review. |
 | This audit | Sections 2 and 4 wait for the user. |
 
 ### Group 4: not started
@@ -133,11 +133,12 @@ Checked and clean in source: no stub or TODO in required paths, no write outside
 
 ## 5. Next three tasks
 
-1. Get batch 2 green on CI and promote main (run 52976307586; if red, fix the named test, one more run).
-2. Finish the queue merge (41 conflicts in `placement1230`), run the registry and role-table tests before the push, then batch 3 CI.
-3. T55b.3 review and merge (D5), then T64 with the rotated-photo and OpenAI-reference work (P2, P3, P4); T65 to T68 (lighter process and archive rest) run beside them.
+1. Finish the queue merge (41 conflicts in `placement1230`), run the registry and role-table tests before the push, then batch 3 CI.
+2. T55b.3: commit the repair, one delta review, rebase and merge (D5).
+3. T64 with the rotated-photo and OpenAI-reference work (P2, P3, P4); T65 to T68 (lighter process and archive rest) run beside them.
 
 ## 6. Log
 
+- 2026-12-31. Batch 2 green on CI at 21:54 after three runs; main promoted to cd9e6bbd.
 - 2026-12-31. User answered D1-D9 (decision 1230); four merged worktrees deleted.
 - 2026-12-31. First audit under decision 1229. Rule file: AGENTS.md is the one rule file, CLAUDE.md points to it; added "read rules and status first, update status after, only what was asked, ask before adding, archive is reference only, source priority". Archived 1,130 closed task records to `tasks/archive/closed-20261231/` and the old status file. Marked four worker documents OUTDATED. Fixed the Step 0 conflict in PM_WORKFLOW_RULES. Protected T55b.3 with a local commit. Memory: three notes corrected (FLUX wording, peer names, handoff pointer).
