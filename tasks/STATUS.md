@@ -4,7 +4,7 @@ One file for the project state and the audit findings (decision 1229). Update it
 
 ## 1. Updated and conclusion
 
-**Updated 2026-12-31 21:30 ICT** (audit by the PM with five read-only agents; branch `r3-batch-20261011` at cd9e6bbd plus the audit commit).
+**Updated 2026-12-31 21:30 ICT** (audit by the PM with five read-only agents; branch `r3-batch-20261011` at cd9e6bbd plus the audit commit). Later the same day the cloud branch `cloud/process-t65-t68` updated only the T65 to T68 and marker lines.
 
 **Is the project on course? Partly.**
 - The product direction is right: generation, edit and generate-then-correct exist in code with the planner, references, verification and delivery steps the user asked for; no rule violation of the worst class was found in source.
@@ -54,6 +54,11 @@ Verified on 2026-12-31 in git or code, not taken from documents. "Branch" = `r3-
 |---|---|---|
 | T59 waiting queue, slices A and B (1205) | worktree `add1230`, head a25c72fc; third review PASS 19:30 | The 41 conflicts are resolved and tested (594 queue, mask and restore tests; 17,651 profile and inventory tests with 12 that passed only on rerun; lint and mypy clean): merge commit 560f5974 in worktree `placement1230`, parents dc56da88 and a25c72fc. Left: merge 560f5974 into the branch (the branch moved on by the witness refresh and the audit archive), rerun the registry tests, push, CI |
 | T55b.3 blind extra COUNT reading | worktree `oaicount2`, commits b35cd3a2 + e866da5f (reviewed PASS) | Rebase onto the branch and merge after the queue (D5) |
+| T65 inventories keyed by symbol name | branch `cloud/process-t65-t68`, commits 80e117f0, 137807ce | PM: CI and merge of the draft pull request |
+| T66 short brief form | same branch, 7071c850, 2797dfce | same |
+| T67 `wp8_*` scan (nothing removed) | same branch, 429d7f6e | same, and the user's answer whether the WP8 editor comparison may go |
+| T68 497 closed records archived, references rewritten | same branch, fef3ea69, f9938cae, 62c0667c | same; the queue and T55b.3 branches edit some of the same lines |
+| 10 of the 16 stale markers | same branch, 48045c51, 284ed078 | same |
 
 ### Group 3: in progress
 
@@ -114,10 +119,10 @@ State: open / fixing / done. P = pipeline off course, C = code against the rules
 | C5 | `vast_host.py:1327`, `llama_build.py:299,308` | Hardcoded 60 s and 30 s timeouts | Take from the profile | open |
 | C6 | `editor_process.py:445-446`, `sam3_process.py:167-168` | Missing environment variable falls back to a source default path (inside the root) | Require the variable | open |
 | C7 | `qwen_service.py:1083`, `orchestration.py:290-305` | Hidden default argument; an unused one-worker queue class | Make required; delete | open |
-| O1 | `tasks/` | 1,130 closed records moved to the archive by the audit, 497 more by T68; 4 of the 501 stay because a test or a current procedure uses them | T68, cloud branch | fixing |
+| O1 | `tasks/` | 1,130 closed records moved to the archive by the audit, 497 more by T68; 4 of the 501 stay because a test or a current procedure uses them | T68, cloud branch | fixed on the cloud branch, not merged |
 | O2 | `tools/agent-workflow/agy_*`, tests | Antigravity stack, about 38,000 lines, unused | Kept by the user (D1) | done |
-| O3 | ratchet and registry files, about 55 test files | Line and digest witnesses fail on unrelated edits (three red CI runs in two days) | T65, cloud branch: rows keyed by symbol name | fixing |
-| O4 | brief template, footer, lint; about 63,000 characters of mandatory reading per agent | Heavier than "result first" | T66, cloud branch: short brief form; the amount of mandatory reading is unchanged | fixing |
+| O3 | ratchet and registry files, about 55 test files | Line and digest witnesses fail on unrelated edits (three red CI runs in two days) | T65, cloud branch: rows keyed by symbol name | fixed on the cloud branch, not merged |
+| O4 | brief template, footer, lint; about 63,000 characters of mandatory reading per agent | Heavier than "result first" | T66, cloud branch: short brief form; the amount of mandatory reading is unchanged | fixed on the cloud branch, not merged |
 | O5 | `wp8_*`, 9 modules | Old evaluation package | T67: not removed, three committed profiles, a run kind and a runtime importer use it ([scan and question](R3_PROCESS_T65_T68_TASK.md)) | open |
 | O6 | `config.py` 19,945 lines; 7 source files above 5,000 lines; tests 883,000 lines against 443,000 of source | Size | Split on touch only; no refactor round | open |
 | O7 | qualification layer (6 modules), 8 ledger modules, 4 job modules | Parallel machinery | Proposal: one runner, one ledger core, after the gate | open |
@@ -135,10 +140,15 @@ Checked and clean in source: no stub or TODO in required paths, no write outside
 
 1. Push the audit commits with one CI run, then merge the queue commit 560f5974 (worktree `placement1230`) into the branch, run the registry and role-table tests before the push, then batch 3 CI.
 2. T55b.3: rebase e866da5f onto the branch after the queue, fix the four registry rows, merge (D5).
-3. T64 with the rotated-photo and OpenAI-reference work (P2, P3, P4); T65 to T68 (lighter process and archive rest) run beside them.
+3. T64 with the rotated-photo and OpenAI-reference work (P2, P3, P4). Beside them: CI and merge of the draft pull request of `cloud/process-t65-t68` (T65 to T68 and the markers).
 
 ## 6. Log
 
+- 2026-12-31. T65 (80e117f0, 137807ce) done on the cloud branch: round 1 FAIL (stale entry counts let a registered table grow), round 2 PASS.
+- 2026-12-31. T66 (7071c850, 2797dfce) done: round 1 FAIL (a second path in `Scope` was accepted), round 2 PASS.
+- 2026-12-31. T67 (429d7f6e) done as a scan, no module removed: round 1 FAIL (two errors in the scan), round 2 PASS.
+- 2026-12-31. T68 (fef3ea69, f9938cae, 62c0667c) done, 497 of 501 records moved: round 1 FAIL (three decision rows and nine cited lines), round 2 PASS.
+- 2026-12-31. Markers (48045c51, 284ed078) done, 10 of 16: round 1 FAIL (four rows without tracked evidence), round 2 PASS.
 - 2026-12-31. Decision 1231: T65 to T68 and the 16 stale markers go to ONE cloud session on branch `cloud/process-t65-t68` (cut from `r3-batch-20261011`), which reviews with in-app QA agents, commits as `duongve` with no AI attribution, pushes only its branch and opens a draft pull request; the local PM runs CI and merges. The user starts it; not started when this line was written.
 - 2026-12-31. Audit commits pushed to the branch 22:46 (head 34669d9c), no CI run on them yet.
 - 2026-12-31. T55b.3 repaired (e866da5f) and delta review PASS 22:17; not yet in the branch.
