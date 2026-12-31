@@ -24,6 +24,8 @@ SHORT_FIELDS = ("Goal", "Finish line", "Scope")
 # Safety-bound: a short brief may change only these areas (decision 1230, D3); any other path,
 # runtime code, profiles, prompts and contracts included, needs the full form.
 SHORT_SCOPE_AREAS = ("docs", "tasks", "tests", "tools/agent-workflow")
+# One path per item: a space, a word or another separator would hide a second path.
+_SHORT_PATH = re.compile(r"[A-Za-z0-9_.*/-]+")
 SETS_KINDS = ("feature", "code", "review")
 APPROACH_KINDS = ("feature", "code")
 TEST_SET_IDS = frozenset(
@@ -187,7 +189,7 @@ def _id_set(value: str) -> set[str] | None:
 def _short_scope_path(path: str) -> bool:
     """One repository-relative path inside a non-runtime area, or a Markdown file at the root."""
     parts = path.removesuffix("/").split("/")
-    if re.search(r"[\\:]", path) or any(part.strip() in ("", ".", "..") for part in parts):
+    if not _SHORT_PATH.fullmatch(path) or any(part in ("", ".", "..") for part in parts):
         return False
     if len(parts) == 1 and path.endswith(".md"):
         return True

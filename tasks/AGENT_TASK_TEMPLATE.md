@@ -11,7 +11,7 @@ Finish line: <checks that need no user>
 Scope: <comma-separated paths under docs/, tasks/, tests/ or tools/agent-workflow/, or a root .md file>
 ```
 
-`brief_lint.py` refuses a missing line and any other path. A change to runtime code, profiles, prompts, contracts, scripts or dependencies uses the full form below, with `Configuration impact` and `Research required before code`. The short plan goes into the task file if there is one, else into the report. The report says what changed, the checks with counts, `not_run` and the four handoff labels.
+`brief_lint.py` refuses a missing line and any other path. A change to runtime code, profiles, prompts, contracts, scripts or dependencies uses the full form below, with `Configuration impact` and `Research required before code`. `AGENTS.md` still governs the work: the short plan goes into the task file and the report follows its section 13.
 
 # Full form
 
