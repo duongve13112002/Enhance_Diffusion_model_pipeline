@@ -2,12 +2,14 @@
 
 Every correction route declares `correction.preservation.<route>.keep_unchanged` with
 `enabled`, `difference_threshold` (mean RGB difference on the 8-bit sample scale),
-`blur_sigma` and `transition_width` (pixels), `color_match`, and
-`max_global_restored_fraction` (a fraction of the total canvas from 0 to 1).
-Editing profiles enable the step and declare a global limit of `0.0`. An enabled
-route requires an importable `opencv-python-headless`. Set `enabled: false` on a
-route to keep the raw editor bytes. For an edit with global scope, restoration
-beyond the route limit prevents a pass. Add the required key to local profiles
+`blur_sigma` and `transition_width` (pixels), `color_match`,
+`max_global_restored_fraction` (a fraction of the total canvas from 0 to 1) and
+`global_edit_policy`. Editing profiles enable the step and declare a global limit of
+`0.0` with `restore_with_limit`. An enabled route requires an importable
+`opencv-python-headless`. Set `enabled: false` on a route to keep the raw editor
+bytes. For an edit with global scope, `restore_with_limit` restores and refuses a pass
+when restoration exceeds the route limit; `skip_restore` keeps the raw picture and
+does not use the limit. Add the required keys to local profiles
 that declare their own correction routes. See
 [restoration evidence](../docs/note/T58-keep-unchanged.md).
 

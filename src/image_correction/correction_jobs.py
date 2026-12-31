@@ -505,9 +505,19 @@ class DurableDeliverable:
     record_artifact_id: str
 
     def document(self) -> dict[str, object]:
-        """The receipt form: role, digest and label, never an artifact path."""
+        """The receipt form: role, digest and label, never an artifact path.
 
-        return {"kind": self.kind, "sha256": self.sha256, **self.label.record()}
+        Clients accept exactly these five keys. The restoration skip reason stays in the stored
+        record and in the ``X-Image-Restoration-Skip-Reason`` header of the image response.
+        """
+
+        return {
+            "kind": self.kind,
+            "sha256": self.sha256,
+            "label": self.label.label,
+            "reason_codes": list(self.label.reason_codes),
+            "unmet_requirement_ids": list(self.label.unmet_requirement_ids),
+        }
 
 
 @dataclass(frozen=True, slots=True)

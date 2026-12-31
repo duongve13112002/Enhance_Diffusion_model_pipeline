@@ -127,6 +127,7 @@ _KEEP_UNCHANGED = {
     "transition_width": 60.0,
     "color_match": True,
     "max_global_restored_fraction": 0.0,
+    "global_edit_policy": "restore_with_limit",
 }
 
 NATIVE_ENTRY: dict[str, object] = {
@@ -450,6 +451,32 @@ def test_global_restoration_limit_must_be_explicit_and_maps_per_route() -> None:
         for service, profile in profiles.items()
         if service != route_id
     )
+
+
+def test_global_edit_policy_must_be_explicit_and_maps_per_route() -> None:
+    from image_correction.correction_composition import technical_profiles_from_runtime
+
+    payload = _payload()
+    route_id = "sdxl-images-edit"
+    route = _preservation(payload)[route_id]
+    route["keep_unchanged"] = dict(route["keep_unchanged"])
+    del route["keep_unchanged"]["global_edit_policy"]
+    with pytest.raises(ValueError, match="global_edit_policy"):
+        RuntimeSettings.model_validate(payload)
+    for invalid in ("restore", "SKIP_RESTORE", "", None, True):
+        route["keep_unchanged"]["global_edit_policy"] = invalid
+        with pytest.raises(ValueError, match="global_edit_policy"):
+            RuntimeSettings.model_validate(payload)
+
+    route["keep_unchanged"]["global_edit_policy"] = "skip_restore"
+    profiles = technical_profiles_from_runtime(_resolved(RuntimeSettings.model_validate(payload)))
+    assert {
+        service: profile.keep_unchanged.settings.global_edit_policy
+        for service, profile in profiles.items()
+    } == {
+        service: "skip_restore" if service == route_id else "restore_with_limit"
+        for service in profiles
+    }
 
 
 def test_automatic_composite_example_override_reaches_configured_route() -> None:

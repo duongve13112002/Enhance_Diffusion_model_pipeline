@@ -17,7 +17,7 @@ from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse, Response
 from starlette.types import Scope
@@ -2196,7 +2196,8 @@ def _deliverable_document(
     """The receipt form of the job's current deliverable; unreadable or absent is None.
 
     A damaged record must not hide the state, reason and ETag of a job, so the receipt
-    omits it; the bytes route reports the integrity failure by name.
+    omits it; the bytes route reports the integrity failure by name. The log names each
+    omission, because the receipt then reads like a job without an image.
     """
 
     try:
@@ -2204,7 +2205,15 @@ def _deliverable_document(
         if deliverable is None:
             return None
         return CorrectionDeliverableDocument.model_validate(deliverable.document())
-    except (CorrectionJobStoreError, OSError, ValueError):
+    except ValidationError:
+        # The stored record is readable and only its receipt form is refused: a code defect.
+        _LOGGER.error("correction_receipt_deliverable_schema_mismatch")
+        return None
+    except (CorrectionJobStoreError, OSError, ValueError) as error:
+        _LOGGER.error(
+            "correction_receipt_deliverable_unreadable",
+            extra={"error_type": type(error).__name__},
+        )
         return None
 
 

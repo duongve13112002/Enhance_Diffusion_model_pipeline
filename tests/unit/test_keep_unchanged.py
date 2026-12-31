@@ -1,6 +1,8 @@
 """Synthetic restoration checks. The editor and visual judge are test doubles."""
 
+import asyncio
 import builtins
+import functools
 import hashlib
 import io
 import struct
@@ -8,6 +10,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+import test_support_assembly as assembly_fixtures
 from hypothesis import given
 from hypothesis import strategies as st
 from PIL import Image, ImageCms, PngImagePlugin
@@ -21,11 +24,14 @@ from image_correction.editor_contracts import (
     ImageMediaType,
     ImagePayload,
     ImageRole,
+    RegionSupportKind,
 )
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.keep_unchanged import (
+    KeepUnchangedEvidence,
     KeepUnchangedLimits,
     KeepUnchangedSettings,
+    LimitedKeepUnchangedSettings,
     restore_candidate,
     restore_pixels,
 )
@@ -40,6 +46,7 @@ def settings(**overrides: object) -> KeepUnchangedSettings:
             "transition_width": 2.0,
             "color_match": False,
             "max_global_restored_fraction": 0.0,
+            "global_edit_policy": "restore_with_limit",
             **overrides,
         }
     )
@@ -65,6 +72,9 @@ def test_settings_require_every_value(field: str) -> None:
         ("max_global_restored_fraction", 1.01),
         ("max_global_restored_fraction", float("nan")),
         ("max_global_restored_fraction", True),
+        ("global_edit_policy", "restore"),
+        ("global_edit_policy", None),
+        ("global_edit_policy", True),
     ],
 )
 def test_settings_refuse_invalid_values(field: str, value: object) -> None:
@@ -222,6 +232,143 @@ def test_partial_global_restoration_uses_route_limit(kind, limit, blocked) -> No
     replay = PipelineReplayRecord(key=result.replay_key, result=result)
     assert binding.runner(binding.work, replay=replay).status is result.status
     assert editor.calls == 1
+
+
+def _mixed_request(kind: str, **options):
+    """A reviewed plan with one local edit followed by one whole-canvas edit."""
+    from test_composite_pipeline import MASK_BOX
+
+    from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+    from image_correction.evaluation_replay import canonical_plan_sha256
+
+    whole = assembly_fixtures._reviewed_plan("global")
+    local = assembly_fixtures._reviewed_plan("visible").plan.model_dump(mode="json")
+    plan = whole.plan.model_dump(mode="json")
+    local["requirements"][0]["id"] = "q2"
+    local["edits"][0] |= {"id": "ed2", "requirement_ids": ["q2"]}
+    for name in ("requirements", "entities", "regions", "edits"):
+        plan[name] = [*local[name], *plan[name]]
+    mixed = AuditPlan.validate_payload(
+        plan,
+        context=AuditPlanValidationContext(
+            original_prompt=assembly_fixtures.PROMPT,
+            reference_ids=frozenset(),
+            reference_requirement_allowlist={},
+            policy=assembly_fixtures._policy("global"),
+        ),
+    )
+    provenance = whole.provenance.model_copy(update={"plan_sha256": canonical_plan_sha256(mixed)})
+    replay = type(whole)(plan=mixed, provenance=provenance)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(assembly_fixtures, "_reviewed_plan", lambda *_args, **_kwargs: replay)
+        request = assembly_fixtures._request(kind, **options)
+    executor = assembly_fixtures.SamExecutor((assembly_fixtures._mask(MASK_BOX),))
+    return assembly_fixtures._approved(request, executor)
+
+
+def _policy_run(kind: str, policy: str, *, mask: bool = False, mixed: bool = False):
+    """One edit with a drift of 7 levels everywhere and a strong 2 x 2 patch."""
+    with pytest.MonkeyPatch.context() as patch:
+        if mixed:
+            patch.setattr("test_composite_pipeline._request", _mixed_request)
+        binding, editor, visual = _compose(
+            NATIVE_ONLY_PRESERVATION,
+            kind=kind,
+            profile=_native_profile(transition_width=0.0, global_edit_policy=policy),
+        )
+    work = binding.work
+    if mixed:
+        assert [item.support_kind for item in work.edit_request.regions] == [
+            RegionSupportKind.VISIBLE,
+            RegionSupportKind.GLOBAL,
+        ]
+    if mask:
+        user_mask = Image.new("L", (8, 8))
+        user_mask.paste(255, (2, 2, 4, 4))
+        work = work.model_copy(update={"user_mask_png": _png(user_mask)})
+    visual.work = work
+    editor.data = _raw_for(binding)
+    return binding.runner(work), editor, visual, (binding, work)
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_skip_restore_keeps_a_global_edit_and_lets_it_pass(mixed: bool) -> None:
+    result, editor, visual, (binding, work) = _policy_run("global", "skip_restore", mixed=mixed)
+    evidence = result.keep_unchanged
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert result.restored_candidate is None
+    assert result.final_candidate.data == editor.data
+    assert evidence.global_edit is True and evidence.restored_fraction == 0.0
+    assert evidence.skip_reason == evidence.delivery_skip_reason == "global_edit"
+    assert visual.judged == [evidence.raw_sha256]
+    replay = PipelineReplayRecord(key=result.replay_key, result=result)
+    assert binding.runner(work, replay=replay).final_candidate == result.final_candidate
+    assert editor.calls == 1
+
+    limited, *_ = _policy_run("global", "restore_with_limit", mixed=mixed)
+    assert limited.restored_candidate is not None
+    assert limited.keep_unchanged.restored_fraction == 0.9375
+    assert limited.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert "keep_unchanged_global_edit_partially_lost" in limited.reason_codes
+
+
+@pytest.mark.parametrize("mask", [False, True])
+def test_a_local_edit_is_restored_under_both_policies(mask: bool) -> None:
+    results = [
+        _policy_run("visible", policy, mask=mask)[0]
+        for policy in ("restore_with_limit", "skip_restore")
+    ]
+    for result in results:
+        assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+        assert result.keep_unchanged.skip_reason is None
+        assert result.keep_unchanged.restored_fraction == 0.9375
+    assert results[0].restored_candidate == results[1].restored_candidate
+
+
+def test_a_user_mask_bounds_a_global_edit_so_skip_restore_still_restores_outside_it() -> None:
+    result, editor, *_ = _policy_run("global", "skip_restore", mask=True)
+    evidence = result.keep_unchanged
+    assert evidence.global_edit is True and evidence.skip_reason is None
+    final, raw = _decoded(result.restored_candidate.data), _decoded(editor.data)
+    assert final.getpixel((2, 2)) == raw.getpixel((2, 2))
+    assert final.getpixel((7, 7)) != raw.getpixel((7, 7))
+    # The limit belongs to the other policy; nothing inside the mask was rolled back.
+    assert evidence.blocking_reasons == ()
+
+
+def test_a_recorded_global_skip_must_follow_from_the_bound_policy() -> None:
+    skipped = _policy_run("global", "skip_restore")[0].keep_unchanged.model_dump(mode="json")
+    limited = _policy_run("global", "restore_with_limit")[0].keep_unchanged.model_dump(mode="json")
+    for document in (skipped, limited):
+        assert KeepUnchangedEvidence.model_validate(document).model_dump(mode="json") == document
+    for forged in (
+        {**limited, "skip_reason": "global_edit"},
+        {**skipped, "global_edit": False},
+        {**skipped, "user_mask_sha256": "0" * 64},
+        {**skipped, "skip_reason": None},
+    ):
+        with pytest.raises(ValidationError, match="differs from the global edit policy"):
+            KeepUnchangedEvidence.model_validate(forged)
+
+
+@given(fraction=st.floats(min_value=0, max_value=1), limit=st.floats(min_value=0, max_value=1))
+def test_restore_with_limit_judges_exactly_like_the_settings_before_the_policy(
+    fraction: float, limit: float
+) -> None:
+    document = _limited_global_evidence() | {"restored_fraction": fraction}
+    document["settings"] = document["settings"] | {"max_global_restored_fraction": limit}
+    current = KeepUnchangedEvidence.model_validate(document)
+    before = dict(document["settings"])
+    assert before.pop("global_edit_policy") == "restore_with_limit"
+    old = KeepUnchangedEvidence.model_validate(document | {"settings": before})
+    assert type(old.settings) is LimitedKeepUnchangedSettings
+    assert current.blocking_reasons == old.blocking_reasons
+    assert bool(old.blocking_reasons) is (fraction > limit)
+
+
+@functools.cache
+def _limited_global_evidence() -> dict:
+    return _policy_run("global", "restore_with_limit")[0].keep_unchanged.model_dump(mode="json")
 
 
 def _tagged_payload(image, fmt, role, **kwargs) -> ImagePayload:
@@ -507,45 +654,23 @@ def test_raw_preservation_failure_remains_blocking_after_restoration() -> None:
     assert result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
 
 
-@pytest.mark.parametrize(
-    ("enabled", "swap", "scenario"),
-    [
-        (True, None, "ordinary"),
-        (False, None, "ordinary"),
-        (True, "source_sha256", "ordinary"),
-        (True, "raw_sha256", "ordinary"),
-        (True, "final_sha256", "ordinary"),
-        (True, "user_mask_sha256", "ordinary"),
-        (True, "settings", "ordinary"),
-        (True, "global_edit", "ordinary"),
-        (True, None, "final_byte_limit"),
-        (True, None, "invalid_icc"),
-        (True, None, "global_loss"),
-        (True, None, "legacy"),
-    ],
-)
-def test_durable_delivery_selects_only_bound_final(
-    project_tmp, enabled: bool, swap: str | None, scenario: str
-) -> None:
+def _store_delivery(store, *, enabled: bool = True, swap: str | None = None, scenario: str):
+    """Store one judged candidate of a job that ends unverified, as the coordinator does."""
+    import json
     from datetime import UTC, datetime
 
     from test_automatic_mode import automatic_running_job
-    from test_candidate_coordinator import job_store
 
     from image_correction.candidate_coordinator import _result_summary
     from image_correction.correction_jobs import CandidateAttemptRecord
-    from image_correction.correction_jobs import (
-        CorrectionArtifactKind as Kind,
-    )
-    from image_correction.correction_jobs import (
-        CorrectionJobState as State,
-    )
-    from image_correction.deliverable_label import REASON_CANDIDATE_REPORT_UNREADABLE
+    from image_correction.correction_jobs import CorrectionArtifactKind as Kind
+    from image_correction.correction_jobs import CorrectionJobState as State
 
-    profile = _native_profile(enabled=enabled, transition_width=0.0)
+    policy = "skip_restore" if scenario == "global_skip" else "restore_with_limit"
+    profile = _native_profile(enabled=enabled, transition_width=0.0, global_edit_policy=policy)
     if scenario == "final_byte_limit":
         profile = replace(profile, keep_unchanged=KeepUnchangedLimits(settings(), 4096, 1))
-    kind = "global" if scenario == "global_loss" else "visible"
+    kind = "global" if scenario in {"global_loss", "global_skip", "limited"} else "visible"
     binding, editor, _ = _compose(NATIVE_ONLY_PRESERVATION, kind=kind, profile=profile)
     editor.data = _raw_for(binding)
     if scenario == "invalid_icc":
@@ -553,17 +678,13 @@ def test_durable_delivery_selects_only_bound_final(
             _decoded(editor.data).convert("RGB"), "PNG", ImageRole.CANDIDATE, icc_profile=b"broken"
         ).data
     result = binding.runner(binding.work)
-    expected_restoration = enabled and scenario not in {"final_byte_limit", "invalid_icc"}
-    assert (result.restored_candidate is not None) is expected_restoration
-    store = job_store(project_tmp)
     job = automatic_running_job(store, result.job_id)
     store.add_artifact(
         job.job_id, Kind.SOURCE_IMAGE, "image/png", binding.work.edit_request.source.data
     )
     raw, _ = store.add_artifact(job.job_id, Kind.RAW_CANDIDATE, "image/png", editor.data)
-    final = raw
     if result.restored_candidate is not None:
-        final, _ = store.add_artifact(
+        store.add_artifact(
             job.job_id, Kind.RESTORED_CANDIDATE, "image/png", result.restored_candidate.data
         )
     summary = _result_summary(result, composite_artifact_id=None)
@@ -573,13 +694,16 @@ def test_durable_delivery_selects_only_bound_final(
         summary["keep_unchanged"]["global_edit"] = True
     elif swap is not None:
         summary["keep_unchanged"][swap] = "0" * 64
-    if scenario == "legacy":
-        summary["keep_unchanged"]["settings"].pop("max_global_restored_fraction")
-        summary["keep_unchanged"].pop("global_edit")
-        summary["replay_key"]["keep_unchanged"].pop("max_global_restored_fraction")
-        summary["replay_key"].pop("keep_unchanged_global_edit")
-    import json
-
+    if scenario in {"legacy", "limited"}:
+        # The settings shapes of 0f27e6a5 and e934d7a3.
+        stored = (summary["keep_unchanged"]["settings"], summary["replay_key"]["keep_unchanged"])
+        for item in stored:
+            item.pop("global_edit_policy")
+            if scenario == "legacy":
+                item.pop("max_global_restored_fraction")
+        if scenario == "legacy":
+            summary["keep_unchanged"].pop("global_edit")
+            summary["replay_key"].pop("keep_unchanged_global_edit")
     report, _ = store.add_artifact(
         job.job_id, Kind.FINAL_REPORT, "application/json", json.dumps(summary).encode()
     )
@@ -600,22 +724,172 @@ def test_durable_delivery_selects_only_bound_final(
         )
     )
     store.transition(job.job_id, State.COMPLETED_UNVERIFIED, expected_etag=job.etag)
+    return result, raw
+
+
+_SKIPPED_DELIVERIES = {
+    "final_byte_limit": "final_byte_limit",
+    "invalid_icc": "composite_candidate_color_ambiguous",
+    "global_skip": "global_edit",
+}
+
+
+@pytest.mark.parametrize(
+    ("enabled", "swap", "scenario"),
+    [
+        (True, None, "ordinary"),
+        (False, None, "ordinary"),
+        (True, "source_sha256", "ordinary"),
+        (True, "raw_sha256", "ordinary"),
+        (True, "final_sha256", "ordinary"),
+        (True, "user_mask_sha256", "ordinary"),
+        (True, "settings", "ordinary"),
+        (True, "global_edit", "ordinary"),
+        (True, None, "final_byte_limit"),
+        (True, None, "invalid_icc"),
+        (True, None, "global_loss"),
+        (True, None, "legacy"),
+        (True, None, "limited"),
+        (True, None, "global_skip"),
+    ],
+)
+def test_durable_delivery_selects_only_bound_final(
+    project_tmp, enabled: bool, swap: str | None, scenario: str
+) -> None:
+    from test_candidate_coordinator import job_store
+
+    from image_correction.deliverable_label import REASON_CANDIDATE_REPORT_UNREADABLE
+
+    store = job_store(project_tmp)
+    result, raw = _store_delivery(store, enabled=enabled, swap=swap, scenario=scenario)
+    expected_restoration = enabled and scenario not in _SKIPPED_DELIVERIES
+    assert (result.restored_candidate is not None) is expected_restoration
     if swap is not None:
-        assert store.read_deliverable(job.job_id) is None
+        assert store.read_deliverable(result.job_id) is None
         return
-    selected, data = store.read_deliverable(job.job_id)
+    selected, data = store.read_deliverable(result.job_id)
     assert selected.kind == ("restored_candidate" if expected_restoration else "raw_candidate")
-    assert selected.sha256 == final.sha256
+    assert selected.sha256 == result.final_candidate.descriptor.sha256
     assert data == result.final_candidate.data
-    assert store.read_artifact(raw.artifact_id) == editor.data
-    skip_reason = {
-        "final_byte_limit": "final_byte_limit",
-        "invalid_icc": "composite_candidate_color_ambiguous",
-    }.get(scenario)
+    assert store.read_artifact(raw.artifact_id) == result.editor_result.candidate.data
+    skip_reason = _SKIPPED_DELIVERIES.get(scenario)
     assert selected.label.restoration_skip_reason == skip_reason
     headers = selected.label.headers(selected.sha256)
     assert headers.get("X-Image-Restoration-Skip-Reason") == skip_reason
-    if scenario == "global_loss":
+    if scenario == "global_skip":
+        assert not any(code.startswith("keep_unchanged") for code in selected.label.reason_codes)
+    if scenario in {"global_loss", "limited"}:
         assert "keep_unchanged_global_edit_partially_lost" in selected.label.reason_codes
         assert REASON_CANDIDATE_REPORT_UNREADABLE not in selected.label.reason_codes
         assert not selected.label.is_pass
+
+
+@pytest.mark.parametrize("scenario", [*_SKIPPED_DELIVERIES, "ordinary"])
+def test_receipt_and_edit_client_return_the_picture_when_the_restore_was_skipped(
+    project_tmp, scenario: str
+) -> None:
+    import httpx
+    from test_correction_http_client import _ActorTransport, started
+    from test_correction_jobs_api import api_limits, authorize, reviewable_runtime
+
+    from image_correction.correction_jobs_api import create_correction_jobs_app
+
+    async def run() -> None:
+        runtime = reviewable_runtime(project_tmp, [])
+        result, _ = _store_delivery(runtime.store, scenario=scenario)
+        app = create_correction_jobs_app(
+            runtime=runtime,
+            limits=api_limits(),
+            planning_factory=lambda *_args: pytest.fail("no job is submitted"),
+            review_resolver=lambda *_args: pytest.fail("no plan is reviewed"),
+            review_importer=lambda *_args: pytest.fail("no plan is reviewed"),
+            authorize_request=authorize,
+        )
+        transport = httpx.ASGITransport(app=app)
+        path = f"/v1/correction/jobs/{result.job_id}"
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=transport, base_url="http://test") as client,
+            started(_ActorTransport(transport)) as service,
+        ):
+            receipt = (await client.get(path, headers={"x-actor": "actor-1"})).json()
+            image = await client.get(f"{path}/deliverable", headers={"x-actor": "actor-1"})
+            outputs = await service.outputs("ignored", result.job_id)
+        final = result.final_candidate
+        assert set(receipt["deliverable"]) == {
+            "kind",
+            "sha256",
+            "label",
+            "reason_codes",
+            "unmet_requirement_ids",
+        }
+        assert receipt["deliverable"]["sha256"] == final.descriptor.sha256
+        assert receipt["deliverable"]["label"] == "unverified"
+        assert image.content == final.data
+        reason = _SKIPPED_DELIVERIES.get(scenario)
+        assert image.headers.get("x-image-restoration-skip-reason") == reason
+        (delivered,) = outputs.images
+        assert delivered.data == final.data and outputs.error is None
+        assert delivered.kind == ("raw_candidate" if reason else "restored_candidate")
+
+    asyncio.run(run())
+
+
+def _deliverable(label):
+    from image_correction.correction_jobs import CorrectionJobState, DurableDeliverable
+
+    return DurableDeliverable(
+        job_id="job-1",
+        kind="raw_candidate",
+        artifact_id="artifact-1",
+        sha256="a" * 64,
+        label=label,
+        state=CorrectionJobState.COMPLETED,
+        candidate_index=0,
+        transition_version=1,
+        record_artifact_id="artifact-2",
+    )
+
+
+@pytest.mark.parametrize("reason", [None, "global_edit"])
+def test_every_label_field_outside_the_closed_receipt_stays_in_the_stored_record(reason) -> None:
+    from image_correction.correction_jobs_api import CorrectionDeliverableDocument
+    from image_correction.deliverable_label import DeliverableLabel
+
+    for label in (
+        DeliverableLabel("passed", restoration_skip_reason=reason),
+        DeliverableLabel("not_met", ("pass_gate_not_met",), ("R-1",), reason),
+    ):
+        document = _deliverable(label).document()
+        assert set(document) == set(CorrectionDeliverableDocument.model_fields)
+        received = CorrectionDeliverableDocument.model_validate(document)
+        assert received.label == label.label and received.reason_codes == label.reason_codes
+        assert received.unmet_requirement_ids == label.unmet_requirement_ids
+        assert label.record().get("restoration_skip_reason") == reason
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("schema", "correction_receipt_deliverable_schema_mismatch"),
+        ("integrity", "correction_receipt_deliverable_unreadable"),
+        ("absent", None),
+    ],
+)
+def test_a_receipt_that_omits_a_stored_picture_is_named_in_the_log(caplog, failure, message):
+    from types import SimpleNamespace
+
+    from image_correction.correction_jobs import CorrectionJobIntegrityError
+    from image_correction.correction_jobs_api import _deliverable_document
+
+    def current(_job_id):
+        if failure == "integrity":
+            raise CorrectionJobIntegrityError("private detail")
+        if failure == "absent":
+            return None
+        return SimpleNamespace(document=lambda: {"kind": "raw_candidate", "secret": "private"})
+
+    store, job = SimpleNamespace(current_deliverable=current), SimpleNamespace(job_id="job-1")
+    assert _deliverable_document(store, job) is None
+    assert [record.getMessage() for record in caplog.records] == ([message] if message else [])
+    assert "private" not in caplog.text

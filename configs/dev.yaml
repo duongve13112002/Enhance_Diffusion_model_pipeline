@@ -2832,6 +2832,7 @@ correction:
         transition_width: 60.0
         color_match: true
         max_global_restored_fraction: 0.0
+        global_edit_policy: restore_with_limit
       inner_feather_px: null
       png_compress_level: null
       max_feather_pixel_passes: null
@@ -2852,6 +2853,7 @@ correction:
         transition_width: 60.0
         color_match: true
         max_global_restored_fraction: 0.0
+        global_edit_policy: restore_with_limit
       inner_feather_px: null
       png_compress_level: null
       max_feather_pixel_passes: null
@@ -2872,6 +2874,7 @@ correction:
         transition_width: 60.0
         color_match: true
         max_global_restored_fraction: 0.0
+        global_edit_policy: restore_with_limit
       inner_feather_px: 0
       png_compress_level: 6
       max_feather_pixel_passes: 1073741824
@@ -2896,6 +2899,7 @@ correction:
         transition_width: 60.0
         color_match: true
         max_global_restored_fraction: 0.0
+        global_edit_policy: restore_with_limit
       inner_feather_px: null
       png_compress_level: null
       max_feather_pixel_passes: null

@@ -109,13 +109,15 @@ from image_correction.global_structure_metrics import (
     measure_global_structure,
 )
 from image_correction.keep_unchanged import (
+    SKIP_GLOBAL_EDIT,
     KeepUnchangedEvidence,
     KeepUnchangedLimits,
     KeepUnchangedSettings,
-    LegacyKeepUnchangedSettings,
+    StoredKeepUnchangedSettings,
     evidence_for,
     require_opencv,
     restore_candidate,
+    skips_global_restore,
 )
 from image_correction.masking import combine_masks
 from image_correction.object_fit import ObjectFitEvidence
@@ -506,7 +508,7 @@ class PipelineReplayKey(PipelineModel):
     # C07 attempt 2 (Sol F1): the support that authorized the edit. Required, so a key
     # built without it can never equal a current key and a replay cannot borrow support.
     support_identity_sha256: Sha256Digest
-    keep_unchanged: KeepUnchangedSettings | LegacyKeepUnchangedSettings | None = Field(
+    keep_unchanged: StoredKeepUnchangedSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     keep_unchanged_global_edit: StrictBool | None = Field(
@@ -2148,10 +2150,15 @@ class CorrectionPipeline:
             settings = limits.settings
             pixels = None
             skip: str | None
+            global_edit = bool(key.keep_unchanged_global_edit)
             if self._preservation.is_composite:
                 skip = "deterministic_composite"
             elif not settings.enabled:
                 skip = "disabled"
+            elif skips_global_restore(
+                settings, global_edit=global_edit, has_user_mask=work.user_mask_png is not None
+            ):
+                skip = SKIP_GLOBAL_EDIT
             elif raw_technical.outcome is TechnicalOutcome.FAILED:
                 skip = "raw_technical_failed"
             else:
@@ -2187,7 +2194,7 @@ class CorrectionPipeline:
                 work.user_mask_png,
                 pixels,
                 skip,
-                global_edit=bool(key.keep_unchanged_global_edit),
+                global_edit=global_edit,
             )
             if skip == "restore_failed":
                 return _result(

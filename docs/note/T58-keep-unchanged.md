@@ -10,7 +10,8 @@ through Pillow's Little CMS transform and applies PNG gAMA where no ICC or PNG s
 chunk takes precedence. Standalone non-sRGB PNG primaries and ambiguous metadata
 can still skip restoration. The raw bytes then undergo ordinary verification. An
 oversize restored PNG also keeps the raw image. The correction delivery record and
-`X-Image-Restoration-Skip-Reason` header carry the reason for such a skip.
+`X-Image-Restoration-Skip-Reason` header carry the reason for such a skip. The job
+receipt leaves it out, because its clients accept a closed key set.
 
 `keep-unchanged/1` in the candidate report binds the route settings, source, raw and
 final SHA-256 digests, user mask digest, raw technical report, share of total pixels
@@ -21,7 +22,28 @@ delivered candidate. A restored-away edit (the raw response differed from the so
 waits for review; a response that already was the source is a source reuse, so it is
 rejected without a visual check and the job goes on to its next route.
 
-For a request with a global region, `max_global_restored_fraction` measures the
+`global_edit_policy` decides what happens to a request with a global region, alone or
+next to local regions:
+
+| Value | Restore step | Pass |
+|---|---|---|
+| `restore_with_limit` (every committed profile) | Runs | Blocked above `max_global_restored_fraction` |
+| `skip_restore` | Does not run; the raw picture is delivered with skip reason `global_edit` | Ordinary verification decides |
+
+- A local edit is restored under both values.
+- A user mask bounds the edit, so a masked request is restored under both values even with
+  a global region. Pixels inside the mask are never rolled back. Under `skip_restore`
+  the limit does not apply to it.
+- A plan-less request without a mask has one global region, because no plan says where the
+  edit is. `skip_restore` therefore also skips the step for a plan-less local edit.
+- Colour, exposure or drift changes that the editor made by mistake in a global edit stay
+  under `skip_restore`; only verification can find them.
+
+Under `restore_with_limit`, 89 of 104 correct synthetic whole-picture edits were blocked at
+`0.0`, exposure x1.20 lost more than half of its change on 4 of 7 pictures, and no fixed
+limit separated kept from rolled-back edits (CPU review probe, no real editor).
+
+Under `restore_with_limit`, `max_global_restored_fraction` measures the
 share of the total canvas that differed in the raw response and exactly matches the
 source after restoration. The eight stored 620-pixel sheets from the T58 comparison
 replayed at 0.019771% to 89.784035%. Profiles declare `0.0` so every measured rollback

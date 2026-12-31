@@ -49,6 +49,8 @@ _RGB_MAX = 255
 _CHAMFER_MASK_SIZE = 5
 _PNG_COMPRESSION = 1
 _SCHEMA: Final = "keep-unchanged/1"
+# Protocol-bound: the skip reason in the evidence, the label and the response header.
+SKIP_GLOBAL_EDIT: Final = "global_edit"
 
 
 class LegacyKeepUnchangedSettings(BaseModel):
@@ -63,8 +65,39 @@ class LegacyKeepUnchangedSettings(BaseModel):
     color_match: StrictBool
 
 
-class KeepUnchangedSettings(LegacyKeepUnchangedSettings):
+class LimitedKeepUnchangedSettings(LegacyKeepUnchangedSettings):
+    """Read stored evidence from before a route chose its policy for global edits."""
+
     max_global_restored_fraction: UnitRatio
+
+
+class KeepUnchangedSettings(LimitedKeepUnchangedSettings):
+    global_edit_policy: Literal["restore_with_limit", "skip_restore"]
+
+
+# Evidence and replay keys keep the settings shape of the version that wrote them.
+StoredKeepUnchangedSettings = (
+    KeepUnchangedSettings | LimitedKeepUnchangedSettings | LegacyKeepUnchangedSettings
+)
+
+
+def _restores_with_limit(settings: StoredKeepUnchangedSettings) -> bool:
+    """Whether the global limit applies; it was the only behaviour before the policy."""
+    return (
+        not isinstance(settings, KeepUnchangedSettings)
+        or settings.global_edit_policy == "restore_with_limit"
+    )
+
+
+def skips_global_restore(
+    settings: StoredKeepUnchangedSettings, *, global_edit: bool, has_user_mask: bool
+) -> bool:
+    """Whether a whole-picture edit keeps the raw picture on this route.
+
+    A user mask bounds the edit: restoration never rolls back pixels inside it, and the
+    pixels outside it stay the source's, so a masked edit is restored under both policies.
+    """
+    return not _restores_with_limit(settings) and global_edit and not has_user_mask
 
 
 def require_opencv(settings: KeepUnchangedSettings, *, setting_path: str) -> None:
@@ -170,7 +203,7 @@ class KeepUnchangedEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     schema_version: Literal["keep-unchanged/1"] = _SCHEMA
-    settings: KeepUnchangedSettings | LegacyKeepUnchangedSettings
+    settings: StoredKeepUnchangedSettings
     global_edit: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
     source_sha256: Sha256Digest
     raw_sha256: Sha256Digest
@@ -184,8 +217,19 @@ class KeepUnchangedEvidence(BaseModel):
 
     @model_validator(mode="after")
     def global_scope_is_recorded(self) -> Self:
-        if isinstance(self.settings, KeepUnchangedSettings) != (self.global_edit is not None):
+        limited = isinstance(self.settings, LimitedKeepUnchangedSettings)
+        if limited != (self.global_edit is not None):
             raise ValueError("restoration settings and recorded global scope differ")
+        # A skip waives every restoration gate, so this one must follow from the bound policy.
+        skips = skips_global_restore(
+            self.settings,
+            global_edit=bool(self.global_edit),
+            has_user_mask=self.user_mask_sha256 is not None,
+        )
+        if (skips and self.skip_reason is None) or (
+            self.skip_reason == SKIP_GLOBAL_EDIT and not skips
+        ):
+            raise ValueError("recorded restoration skip differs from the global edit policy")
         return self
 
     @property
@@ -217,7 +261,8 @@ class KeepUnchangedEvidence(BaseModel):
             reasons.append("keep_unchanged_edit_lost")
         elif (
             self.global_edit
-            and isinstance(self.settings, KeepUnchangedSettings)
+            and isinstance(self.settings, LimitedKeepUnchangedSettings)
+            and _restores_with_limit(self.settings)
             and self.restored_fraction > self.settings.max_global_restored_fraction
         ):
             reasons.append("keep_unchanged_global_edit_partially_lost")
