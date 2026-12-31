@@ -21,7 +21,7 @@ Nothing open. D1 to D9 were answered on 2026-12-31 (decision 1230):
 | D1 | The Antigravity worker stack stays ("có thể xài") | none; O2 closed |
 | D2 | Inventories keyed by symbol name; line and digest witnesses go | T65, cloud branch |
 | D3 | Short brief for small non-runtime tasks | T66 (template, footer, brief lint), cloud branch |
-| D4 | Retire `wp8_*` once no gate evidence depends on it | T67, cloud branch |
+| D4 | Retire `wp8_*` once no gate evidence depends on it | T67, cloud branch: still in use, so the user keeps it ("cứ giữ nha", 2026-12-31) |
 | D5 | Finish T55b.3 | review of commit b35cd3a2, then rebase and merge after the queue |
 | D6 | Merged worktrees deleted (`mcmessy`, `oaiident`, `refedit1230`, `allow1230`); `unplanned1230` stays | done; T64 plan copied to `.tmp/pm-state/plans/T64-PLAN.md` |
 | D7 | Rewrite references so the 501 remaining closed task files can move | T68, cloud branch |
@@ -56,7 +56,7 @@ Verified on 2026-12-31 in git or code, not taken from documents. "Branch" = `r3-
 | T55b.3 blind extra COUNT reading | worktree `oaicount2`, commits b35cd3a2 + e866da5f (reviewed PASS) | Rebase onto the branch and merge after the queue (D5) |
 | T65 inventories keyed by symbol name | branch `cloud/process-t65-t68`, commits 80e117f0, 137807ce | PM: CI and merge of the draft pull request |
 | T66 short brief form | same branch, 7071c850, 2797dfce | same |
-| T67 `wp8_*` scan (nothing removed) | same branch, 429d7f6e | same, and the user's answer whether the WP8 editor comparison may go |
+| T67 `wp8_*` scan (nothing removed) | same branch, 429d7f6e | same; the modules stay (user, 2026-12-31) |
 | T68 497 closed records archived, references rewritten | same branch, fef3ea69, f9938cae, 62c0667c | same; the queue and T55b.3 branches edit some of the same lines |
 | 10 of the 16 stale markers | same branch, 48045c51, 284ed078 | same |
 
@@ -123,7 +123,7 @@ State: open / fixing / done. P = pipeline off course, C = code against the rules
 | O2 | `tools/agent-workflow/agy_*`, tests | Antigravity stack, about 38,000 lines, unused | Kept by the user (D1) | done |
 | O3 | ratchet and registry files, about 55 test files | Line and digest witnesses fail on unrelated edits (three red CI runs in two days) | T65, cloud branch: rows keyed by symbol name | fixed on the cloud branch, not merged |
 | O4 | brief template, footer, lint; about 63,000 characters of mandatory reading per agent | Heavier than "result first" | T66, cloud branch: short brief form; the amount of mandatory reading is unchanged | fixed on the cloud branch, not merged |
-| O5 | `wp8_*`, 9 modules | Old evaluation package | T67: not removed, three committed profiles, a run kind and a runtime importer use it ([scan and question](R3_PROCESS_T65_T68_TASK.md)) | open |
+| O5 | `wp8_*`, 9 modules | Old evaluation package | T67: not removed, three committed profiles, a run kind and a runtime importer use it ([scan](R3_PROCESS_T65_T68_TASK.md)). The user keeps the package | closed |
 | O6 | `config.py` 19,945 lines; 7 source files above 5,000 lines; tests 883,000 lines against 443,000 of source | Size | Split on touch only; no refactor round | open |
 | O7 | qualification layer (6 modules), 8 ledger modules, 4 job modules | Parallel machinery | Proposal: one runner, one ledger core, after the gate | open |
 | O8 | `.tmp/pm-scripts/` 1,182 one-off scripts | Temp not deleted | Delete all but the live few | open |

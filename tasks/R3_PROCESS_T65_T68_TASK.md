@@ -41,7 +41,7 @@ Finish line: the scan below exists; the nine modules go only if no gate evidence
 | Tests | 13 WP8 test files, 18 other test files that import a WP8 module or test helper, `tests/support/residency.py`, and files that only name WP8 (for example `test_gpu_preflight.py`, `test_float_ceilings.py`, `tests/unit/ceiling_free_int_fields.py`, `scripts/ci_shard_weights.json`) |
 | Registries | `config_effect_allowlist.py`, `le_cap_forwarding.json`, `le_cap_inventory.json`, `bound_scope_*.json`, `ceiling_compare_*.json`, `language_table_registry.json`, `literal_table_inventory.json`, `r3_depth_inventory.json`, `stale_evidence_638.json` |
 
-Apart from the strict YAML loader, everything above serves only the WP8 comparison itself. Question for the owner: may the WP8 editor-comparison capability go (its three profiles, the run kind, the script, the R-254 wording and its tests)? The old sealed runs are no reason to keep it. If yes, first move `load_strict_yaml` and `load_strict_json` to a neutral module.
+Apart from the strict YAML loader, everything above serves only the WP8 comparison itself. **User decision, 2026-12-31 ("cứ giữ nha"): the WP8 editor comparison stays.** A later removal would first move `load_strict_yaml` and `load_strict_json` to a neutral module; the old sealed runs would be no reason against it.
 
 ## T68: closed records to the archive
 
