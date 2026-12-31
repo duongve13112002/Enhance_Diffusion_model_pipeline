@@ -12,7 +12,7 @@ Current state only. Keep one short row per active, blocked or pending item ([cha
 - Q257 approved (T55g, R-242, R-267). Opt-in OpenAI edit checks for exact consented user references and review on proven malformed Claude placement replies. No new spend. Allowance accounting proceeds separately.
 - PM decision pending user review (1145, 1061). T56 starts with trusted requirements. Implied scope remains unverified. No extra grant.
 - Questions 261 to 264 answered (1198 to 1201): T6 and T17 may be built. PM decision pending user review: T6 keeps refusing to resume supplied-image edits after a restart.
-- Dec 31 02:41. Batch 1 DONE: CI 52807919316 green on c5c7e9fa, main promoted, PRIVATE. Batch 2 merged Dec 31 (CI pending): S0-S6, S9 + wiring, T17-1, T47b, T6, T58 restore switch, lane parity, description stage. Queue B failed review: batch 3. 1210-1217. [Earlier](archive/STATUS_R3_2026-12-31.md).
+- Dec 31 02:41. Batch 1 DONE: CI 52807919316 green on c5c7e9fa, main promoted, PRIVATE. Batch 2 merged Dec 31 (CI pending): S0-S6, S9 + wiring, T17-1, T47b, T6, T58, lane parity, description stage. Queue B: batch 3. 1210-1217. [Earlier](archive/STATUS_R3_2026-12-31.md).
 - Q258 approved (R-256). Trial one blind count call per eligible laptop job after qualification (1187).
 - [1175](T55F_LUNA_PREFLIGHT.md) X01 generated, edit refused before audit. COUNT linked to ADD. T55h diagnosis.
 - Dec 24 17:19 to Dec 25 19:07 entries: [archived verbatim](archive/STATUS-condensed-20261226.md).
