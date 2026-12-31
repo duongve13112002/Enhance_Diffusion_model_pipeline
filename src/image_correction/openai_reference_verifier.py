@@ -34,7 +34,6 @@ from .generation_reference_verification import (
     ReferenceVerifyCallable,
     VerifierReply,
 )
-from .image_transfer import ImageTransferRecord
 from .openai_audit_enhancement import role_provider
 from .openai_vlm_provider import OpenAIVlmProvider, StageImage, _document
 from .openai_vlm_settings import (
@@ -66,10 +65,12 @@ _BUDGET_CODES: Final[Mapping[PlannerEscalationFailureCode, str]] = {
     PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED: WINDOW_EXHAUSTED,
     PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED: "usd_budget_exhausted",
     PlannerEscalationFailureCode.BUDGET_EXHAUSTED: "budget_exhausted",
+    PlannerEscalationFailureCode.OUTPUT_TRUNCATED: "output_truncated",
 }
 _OUTCOME_CODES: Final[Mapping[PlannerAttemptOutcome, str]] = {
     PlannerAttemptOutcome.DEADLINE_EXCEEDED: "deadline_exceeded",
     PlannerAttemptOutcome.RATE_LIMITED: "rate_limited",
+    PlannerAttemptOutcome.SAFETY_BLOCKED: "safety_blocked",
     PlannerAttemptOutcome.PROVIDER_FAILURE: "provider_failure",
     PlannerAttemptOutcome.RESPONSE_FAILURE: "response_failure",
 }
@@ -372,15 +373,13 @@ def _image_transfers(
 ) -> tuple[Mapping[str, Any], ...]:
     if not seen.image_transfers:
         return ()
-    # Every dispatched attempt sends these exact bytes.
+    # The job record names pictures by id. The index, receipt and role stay in the call evidence.
     return tuple(
         {
             "image_id": item.image_id,
-            **ImageTransferRecord.of(
-                item.data, (item.width, item.height), item.data, (item.width, item.height)
-            ).as_dict(),
+            **{name: record[name] for name in record if name not in ("index", "receipt", "role")},
         }
-        for item in images
+        for item, record in zip(images, seen.image_transfers, strict=True)
     )
 
 

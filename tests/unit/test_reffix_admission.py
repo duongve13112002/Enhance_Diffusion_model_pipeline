@@ -209,6 +209,7 @@ def test_frozen_reuse_requires_each_kept_binding(
         reference_verification=SimpleNamespace(status="verified"),
         merged_concepts=None,
         references=references,
+        allocations=(),
     )
     refused = frozen_bundle_withheld(bundle, frozenset((first, second)), verification_on=True)
     assert refused == (None if second_kept or first == second else "frozen_member_unverified")

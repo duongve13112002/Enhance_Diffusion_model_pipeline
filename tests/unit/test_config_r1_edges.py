@@ -19,6 +19,7 @@ from image_correction.config import (
     VisionSettings,
     load_runtime_settings,
 )
+from tests.config_factories import keep_unchanged_off_payload
 from tests.support.embedding_service_profile import (
     embedding_service_payload,
     swap_in_managed_knowledge_embedding,
@@ -390,6 +391,7 @@ def test_automatic_review_rejects_evaluation_only_route_even_with_cloud_policy()
         "candidate_color_metadata": None,
         "restore_resample": None,
         "source_resample": None,
+        "keep_unchanged": keep_unchanged_off_payload(),
     }
     payload["correction"]["edit_batching"]["max_edits_per_request_by_route"]["gemini-eval"] = 5
     payload["correction"]["review"]["mode"] = "automatic"

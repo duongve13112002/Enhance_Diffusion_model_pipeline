@@ -126,6 +126,7 @@ from image_correction.technical_verifier import (
     TechnicalVerificationRequest,
     verify_raw_candidate,
 )
+from tests.config_factories import keep_unchanged_off_payload
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = "native_only"
@@ -148,6 +149,7 @@ NATIVE_ENTRY: dict[str, object] = {
     "mask_dilation_scope": "all",
     "max_resolution": None,
     "source_resample": None,
+    "keep_unchanged": keep_unchanged_off_payload(),
 }
 COMPOSITE_ENTRY: dict[str, object] = {
     "strategy": COMPOSITE,
@@ -160,6 +162,7 @@ COMPOSITE_ENTRY: dict[str, object] = {
     "mask_dilation_scope": "all",
     "max_resolution": None,
     "source_resample": "bicubic",
+    "keep_unchanged": keep_unchanged_off_payload(),
 }
 ENTRIES = {NATIVE: NATIVE_ENTRY, COMPOSITE: COMPOSITE_ENTRY}
 

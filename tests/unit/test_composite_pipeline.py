@@ -275,10 +275,16 @@ def _compose(
     capabilities=None,  # type: ignore[no-untyped-def]
     profile: TechnicalVerificationProfile | None = None,
     verify_with_diagnostic_support: bool | None = None,
+    keep_unchanged_requested: bool | None = None,
 ):  # type: ignore[no-untyped-def]
     sam = SamExecutor((_mask(mask_box),))
     capability = capabilities or _capabilities()
     request = _request(kind, capabilities=capability)
+    if keep_unchanged_requested is not None:
+        policy = request.policy.model_copy(update={"keep_unchanged": keep_unchanged_requested})
+        assert request.evidence is not None
+        evidence = replace(request.evidence, policy_sha256=assembly_module.policy_sha256(policy))
+        request = replace(request, policy=policy, evidence=evidence)
     if kind != "global" and kind != "placement":
         request = _approved(request, sam)
     if pixel_exact:
@@ -308,19 +314,22 @@ def _compose(
     route = CorrectionEditorRoute(
         capabilities=capability,
         editor=adapt_contract_editor(active_editor),
-        technical_profile=profile or _profile(strategy)
-        if strategy.is_composite
-        else TechnicalVerificationProfile(
-            preservation_metric=None,
-            fixed_canvas_width=None,
-            fixed_canvas_height=None,
-            max_outside_support_change_ratio=0.0,
-            max_protected_change_ratio=0.0,
-            pixel_change_threshold=0,
-            outside_support_mode="gate",
-            max_candidate_bytes=BYTE_BOUND,
-            max_image_pixels=PIXEL_BOUND,
-            preservation=strategy,
+        technical_profile=profile
+        or (
+            _profile(strategy)
+            if strategy.is_composite
+            else TechnicalVerificationProfile(
+                preservation_metric=None,
+                fixed_canvas_width=None,
+                fixed_canvas_height=None,
+                max_outside_support_change_ratio=0.0,
+                max_protected_change_ratio=0.0,
+                pixel_change_threshold=0,
+                outside_support_mode="gate",
+                max_candidate_bytes=BYTE_BOUND,
+                max_image_pixels=PIXEL_BOUND,
+                preservation=strategy,
+            )
         ),
         visual_verifier=visual,
         cancel_and_cleanup=lambda: None,

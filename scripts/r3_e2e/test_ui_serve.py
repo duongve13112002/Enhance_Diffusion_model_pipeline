@@ -179,6 +179,7 @@ def pipeline_edit_plan_document(
     output_root: str,
     source: Any,
     references: Sequence[Any],
+    keep_unchanged: bool | None = None,
 ) -> dict[str, Any]:
     """One edit sent to the generation pipeline as the round kit sends it: source first, then the
     references with their labels. The entry's ``images``, ``seed`` and geometry belong to its
@@ -211,8 +212,15 @@ def pipeline_edit_plan_document(
                 }
                 for item in references
             ],
+            **_restore_choice(keep_unchanged),
         },
     )
+
+
+def _restore_choice(keep_unchanged: bool | None) -> dict[str, bool]:
+    """The page's restore choice, left out when the user made none (the profile then decides)."""
+
+    return {} if keep_unchanged is None else {"keep_unchanged": keep_unchanged}
 
 
 def _check_ocr_owner(paths: Any, profile: Any, resolved: Any, config: Path) -> None:
@@ -261,12 +269,13 @@ def edit_plan_document(
     output_root: str,
     source_path: str,
     source_sha256: str,
+    keep_unchanged: bool | None = None,
 ) -> dict[str, Any]:
     return {
         "schema": driver.EDIT_PLAN_SCHEMA,
         **_numbers(profile, output_root),
         "provider_profile_id": profile.edit_provider_profile_id,
-        "policy": dict(profile.edit_policy),
+        "policy": {**profile.edit_policy, **_restore_choice(keep_unchanged)},
         "cases": [
             {
                 "case_id": case_id,
@@ -351,7 +360,7 @@ class TrackedEdit:
 
     async def outputs(self, actor_id: str, job_id: str, *, diagnostics: bool = False) -> Any:
         outputs = await self._inner.outputs(actor_id, job_id, diagnostics=diagnostics)
-        self.details[job_id] = await self._inner.details(job_id)
+        self.details[job_id] = await self._inner.details(job_id, restoration=True)
         return outputs
 
     async def cancel_open(self) -> int:
@@ -425,6 +434,7 @@ class DriverBackend:
         from image_correction.test_ui.settings import EDIT_FLOWS, ROUTE_PIPELINE
 
         providers: set[str] = set()
+        restore_refused = False
         generates = "generation" in profile.flows or "generate_edit" in profile.flows
         edits = bool(EDIT_FLOWS & set(profile.flows))
         pipeline_edit = edits and profile.edit_route == ROUTE_PIPELINE
@@ -443,6 +453,10 @@ class DriverBackend:
                         return ProfileStatus("edit_needs_after_generation", frozenset())
                     if profile.max_reference_images > correction.max_reference_images:
                         return ProfileStatus("reference_limit_above_runtime", frozenset())
+                    routes = resolved.settings.correction
+                    restore_refused = routes is not None and bool(
+                        routes.keep_unchanged_refusing_routes
+                    )
                 _check_ocr_owner(self._paths, profile, resolved, config)
                 leg = runtime_paid_providers(resolved.settings, cloud_requested=profile.allow_cloud)
                 if not cloud_permitted(leg, profile.allow_cloud, resolved.settings):
@@ -458,6 +472,7 @@ class DriverBackend:
                     return ProfileStatus("edit_plan_needs_correction_profile", frozenset())
                 if correction.review.mode != "automatic":
                     return ProfileStatus("edit_review_mode_not_automatic", frozenset())
+                restore_refused = bool(correction.keep_unchanged_refusing_routes)
                 load_correction_http_client_settings(self._paths, profile.edit_client_config)
                 _check_ocr_owner(self._paths, profile, resolved, config)
                 edit_cloud = profile.edit_allows_cloud
@@ -471,13 +486,14 @@ class DriverBackend:
             return ProfileStatus(error.code, frozenset())
         except (ConfigurationError, OSError, ValueError):
             return ProfileStatus("client_config_invalid", frozenset())
-        return ProfileStatus(None, frozenset(providers))
+        return ProfileStatus(None, frozenset(providers), restore_choice_refused=restore_refused)
 
     def _outcome(
         self, run_id: str, case_id: str, exit_code: int, *, stage_reasons: bool = False
     ) -> Any:
         """``stage_reasons``: also name what stopped a run that did not pass (a ``pipeline`` entry),
-        so a call the full window share refused is shown as such and not as a poor image."""
+        so a call the full window share refused is shown as such and not as a poor image. A request
+        the service refused to take always names its reason: there is no result to explain."""
 
         from image_correction.test_ui.runs import StageOutcome
 
@@ -499,7 +515,7 @@ class DriverBackend:
             (case_dir / deliverable).relative_to(self._paths.root).as_posix() if passed else None
         )
         reasons = row.get("deliverable_reason_codes")
-        if stage_reasons and not passed:
+        if (stage_reasons or row.get("status") == "submit_refused") and not passed:
             reasons = _stopping_reasons(row, reasons if isinstance(reasons, list) else [])
         return StageOutcome(
             run_id,
@@ -626,6 +642,7 @@ class DriverBackend:
         prompt: str,
         source: Any,
         references: Sequence[Any] = (),
+        keep_unchanged: bool | None = None,
     ) -> Any:
         if self.accepts_references(profile):
 
@@ -638,17 +655,30 @@ class DriverBackend:
                     output_root=self._runs_root,
                     source=source,
                     references=references,
+                    keep_unchanged=keep_unchanged,
                 )
 
             return await self._run_pipeline(profile, run_id, case_id, pipeline_document)
         if references:
             raise UiBackendError("references_not_supported")
         return await self._correction_edit(
-            profile, run_id=run_id, case_id=case_id, prompt=prompt, source=source
+            profile,
+            run_id=run_id,
+            case_id=case_id,
+            prompt=prompt,
+            source=source,
+            keep_unchanged=keep_unchanged,
         )
 
     async def _correction_edit(
-        self, profile: Any, *, run_id: str, case_id: str, prompt: str, source: Any
+        self,
+        profile: Any,
+        *,
+        run_id: str,
+        case_id: str,
+        prompt: str,
+        source: Any,
+        keep_unchanged: bool | None,
     ) -> Any:
         from image_correction.correction_http_client import (
             HttpEditService,
@@ -667,6 +697,7 @@ class DriverBackend:
             output_root=self._runs_root,
             source_path=source.path,
             source_sha256=source.sha256,
+            keep_unchanged=keep_unchanged,
         )
         plan = driver.parse_plan(document)
         driver._require_edit_profile(resolved, None, plan)

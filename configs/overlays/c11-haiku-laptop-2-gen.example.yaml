@@ -32,6 +32,7 @@ vlm_role_backends:
   prompt_enhancement: claude_haiku
   reference_verifier: claude_haiku
 generation_pipeline:
+  part_instruction: null
   retrieval:
     reference_verification:
       provider_id: claude
@@ -52,6 +53,8 @@ vlm:
 # A named reader window needs a Claude store transfer reader (config.py); the values are the r6d
 # profile's, so the r6e render keeps them unchanged.
 knowledge:
+  image_vectors: null
+  reference_selection: null
   index:
     transfer_reader:
       mode: judge

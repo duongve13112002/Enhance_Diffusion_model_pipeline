@@ -40,9 +40,15 @@ from tests.unit.test_generation_correction_stage import (
 )
 
 UNVERIFIED = FinalResultStatus.COMPLETED_UNVERIFIED
-# Caps that end a job without a verdict or a live ledger, so they never reach the stage; they
-# are deliberately not on the allowlist (an unlisted reason runs the correction).
-RUNS_ANYWAY = frozenset({"planner_unavailable", "verification_timeout", "restored_after_restart"})
+# A missing description keeps correction eligible for the available repair requirements.
+RUNS_ANYWAY = frozenset(
+    {
+        "planner_unavailable",
+        "reference_description_unavailable",
+        "verification_timeout",
+        "restored_after_restart",
+    }
+)
 
 
 def capped(*caps: str) -> tuple[str, ...]:
@@ -89,6 +95,13 @@ def capped(*caps: str) -> tuple[str, ...]:
             capped("reference_not_assignable", "brand_new_cap"),
             None,
             id="unknown_cap",
+        ),
+        pytest.param(
+            UNVERIFIED,
+            {"reference_description_unavailable"},
+            capped("reference_description_unavailable"),
+            None,
+            id="missing_description_keeps_correction_eligible",
         ),
         pytest.param(
             UNVERIFIED,

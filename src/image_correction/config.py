@@ -40,6 +40,8 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.image_vector_cache import IMAGE_VECTOR_FAMILIES, ImageVectorSettings
+from image_correction.reference_representatives import ReferenceSelectionSettings
 from image_correction.references import ConceptKind, ReferenceRole
 from image_correction.wait_limits import SQLITE_COUNT_LIMIT_MAX
 
@@ -76,6 +78,7 @@ from .claude_settings import (
 from .concept_pool_contracts import MAX_WIRE_POOL_CONCEPTS
 from .concept_pool_contracts import ConceptRestoredScoring as ConceptRestoredScoring
 from .concept_retrieval_contracts import MAX_WIRE_TEXT_CHARACTERS
+from .concept_selection_schema import SelectionBatchPolicy
 from .contracts import (
     ENHANCER_LEDGER_CALLS,
     ENHANCER_REWRITE_CALLS,
@@ -168,6 +171,7 @@ from .image_generation import (
 )
 from .image_generation_client import GenerationClientSettings
 from .image_transfer import ImageTransferSettings
+from .keep_unchanged import KeepUnchangedSettings
 from .knowledge_text_projection import (
     LexicalColumn,
     LexicalForm,
@@ -273,6 +277,7 @@ from .vlm_identity import (
 )
 from .vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
 from .vlm_provider_ids import (
+    DESCRIBE_ROLE,
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
     PROVIDER_LOCAL,
@@ -720,7 +725,7 @@ _PINNED_ROLE_OVERLAYS: Final[Mapping[str, tuple[str, str]]] = {
     ),
     "f5d23a6a6c9dcb0e805619f66ef089e65e458853a21f714c2d6b24e751660821": (
         "c11-haiku-laptop-gen.example.yaml",
-        "e58cedc0ab58f349465da1df0ac37db5774ad7814c2659f9dd9cc98306741627",
+        "4c1a435f7b0e558e0dd9618b4ec48222f25a2d6ac400dfcbbd8b2fa0d7c8e9da",
     ),
     "d8d71e84ac4ab1f9497e0c0b551e95e8780f71ad749334dde4b246bf2fbf76dc": (
         "c11-haiku-laptop-edit.example.yaml",
@@ -728,11 +733,11 @@ _PINNED_ROLE_OVERLAYS: Final[Mapping[str, tuple[str, str]]] = {
     ),
     "4c4bacb872e0368e51fbb39c956982c38a4b99f43f8976e7ccac47793b3df983": (
         "c11-haiku-laptop-2-gen.example.yaml",
-        "e35f9a3cfe842dbf508514ebe65e6584280fb43ebdc20a0a2e7ae917a3edfb80",
+        "797e219f4f0acc6cefc8bcadbd352604dcc6e653cb4a219b27288b1d4d7c206a",
     ),
     "02f4bead4dddcb9c697d9fb3e6bc1812d5d80dc0dbafa16842ce14af6430ec00": (
         "c11-haiku-laptop-3-gen.example.yaml",
-        "ca68a0b15c3e73a807122e943140f1f0c9e22ee48718ebd05132367473265cae",
+        "9ea4348060e11b05b375c6c7363a50bc5bbb4d7e08eeca5ca06e77fcda707f58",
     ),
 }
 
@@ -780,6 +785,15 @@ _FiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
 
 class ConfigurationError(ValueError):
     """Raised when configuration cannot be loaded without changing its meaning."""
+
+
+class _PendingStoreSettingError(ValueError):
+    """A safe diagnostic about an explicit, currently disabled store setting."""
+
+
+def _require_pending_store_keys(missing: set[str], reserved: set[str]) -> None:
+    if omitted := missing & reserved:
+        raise _PendingStoreSettingError(f"missing required setting: {', '.join(sorted(omitted))}")
 
 
 class FrozenConfigModel(BaseModel):
@@ -5182,6 +5196,8 @@ class GeminiPlannerSettings(FrozenConfigModel):
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
     # Sent as ``max_output_tokens`` (thinking included); a cut reply is a response failure.
     max_output_tokens: StrictInt = Field(ge=1)
+    # The size SOURCE is scaled down to before it is sent, as on the other VLM lanes.
+    image_transfer: ImageTransferSettings
     # Decision 479: whether the SDK client honours HTTP(S)_PROXY, SSL_CERT_FILE and similar (see
     # ``GeminiEditorSettings.trust_env``). Required, no default.
     trust_env: StrictBool
@@ -5973,6 +5989,9 @@ class KnowledgeStoreSettings(SqliteSettings):
     busy_timeout_ms: StrictInt = Field(gt=0)
     max_records_per_transaction: StrictInt = Field(gt=0)
     max_read_records: StrictInt = Field(gt=0, le=SQLITE_COUNT_LIMIT_MAX)
+    scan_page_rows: StrictInt = Field(gt=0)
+    scan_page_bytes: StrictInt = Field(gt=0)
+    scan_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_read_connections: StrictInt = Field(ge=2)
     max_write_connections: StrictInt = Field(ge=1)
     # safety-bound (R3 Batch 6, decision 315): a failed import never deletes a committed blob.
@@ -6356,6 +6375,7 @@ class KnowledgeIndexSettings(FrozenConfigModel):
         default=None, pattern=VLM_BACKEND_MODEL_ID_PATTERN, exclude_if=lambda value: value is None
     )
     build_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    max_snapshot_file_bytes: StrictInt = Field(gt=0)
     # Registry keys (``method_registry``): the implementation is a profile choice among the
     # registered ones; each profile names today's value.
     lexical_backend: LexicalBackend
@@ -7506,6 +7526,8 @@ class KnowledgeImageChannelSettings(FrozenConfigModel):
 
 class KnowledgeSettings(FrozenConfigModel):
     enabled: StrictBool
+    image_vectors: ImageVectorSettings | None
+    reference_selection: ReferenceSelectionSettings | None
     store: KnowledgeStoreSettings
     import_limits: KnowledgeImportSettings
     embedding: KnowledgeEmbeddingSettings
@@ -7536,9 +7558,52 @@ class KnowledgeSettings(FrozenConfigModel):
             return value
         optional = {"concept_retrieval", "concept_pool"}
         missing = set(cls.model_fields) - optional - set(value)
+        _require_pending_store_keys(missing, {"image_vectors", "reference_selection"})
         if missing:
-            raise ValueError("knowledge profile must declare every setting explicitly")
+            raise _undeclared_settings("knowledge profile", missing)
         return value
+
+    @model_validator(mode="after")
+    def validate_store_extensions(self) -> Self:
+        if self.reference_selection is not None and self.concept_retrieval is not None:
+            raise _PendingStoreSettingError(
+                "knowledge.reference_selection cannot be combined with concept-retrieval-v3"
+            )
+        vectors = self.image_vectors
+        if self.reference_selection is not None and self.concept_retrieval is not None:
+            raise _PendingStoreSettingError(
+                "knowledge.reference_selection is incompatible with knowledge.concept_retrieval"
+            )
+        if vectors is None:
+            if self.reference_selection is not None:
+                raise _PendingStoreSettingError("knowledge.reference_selection needs image_vectors")
+            return self
+        embedding = self.embedding
+        if (
+            embedding.family not in IMAGE_VECTOR_FAMILIES
+            or embedding.provider != "openai_embeddings"
+            or embedding.prompt_owner != "server"
+        ):
+            raise _PendingStoreSettingError(
+                "knowledge.image_vectors needs embed-serve with bound image preprocessing"
+            )
+        if embedding.family == MISTRAL_EMBEDDING_FAMILY:
+            if vectors.image_max_soft_tokens is not None or embedding.mistral_image is None:
+                raise ValueError(
+                    "Mistral image vectors require its image preset and null soft tokens"
+                )
+        elif vectors.image_max_soft_tokens is None:
+            raise ValueError("image vectors require a visual soft-token limit")
+        if self.image_channel is not None and (
+            self.image_channel.image_max_soft_tokens != vectors.image_max_soft_tokens
+        ):
+            raise ValueError("image vector and image channel preprocessing must agree")
+        if (
+            vectors.max_image_bytes > self.import_limits.max_asset_bytes
+            or vectors.max_image_pixels > self.import_limits.max_image_pixels
+        ):
+            raise ValueError("image vector input bounds exceed the knowledge import bounds")
+        return self
 
     @model_validator(mode="after")
     def validate_cross_component_limits(self) -> KnowledgeSettings:
@@ -8911,7 +8976,8 @@ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
 class CorrectionPreservationSettings(FrozenConfigModel):
     """Explicit per-route preservation strategy (R2 WP11, PX-01).
 
-    ``native_only`` uses the raw candidate as the final image. ``deterministic_composite``
+    ``native_only`` uses the candidate after optional unchanged-pixel restoration.
+    ``deterministic_composite``
     keeps the raw candidate and writes a separate lossless PNG that takes candidate
     pixels only inside the reviewed support mask. Every key is required so that a
     profile cannot omit a composite setting; they are null for ``native_only``.
@@ -8967,6 +9033,7 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     mask_dilation_px: StrictInt = Field(ge=0)
     mask_dilation_scope: Literal["all", "remove_only"] | tuple[MaskDilationOperation, ...]
     max_resolution: StrictInt | None = Field(ge=1)
+    keep_unchanged: KeepUnchangedSettings
 
     @field_validator("mask_dilation_scope")
     @classmethod
@@ -9708,7 +9775,11 @@ class GenerationReferenceVerificationSettings(FrozenConfigModel):
     max_calls_per_job: CallLimit
     # Artifact-bound ids of the code-owned templates (a test pins them to the registry in
     # ``generation_reference_verification``, which this module never imports).
-    template_id: Literal["generation_reference_verify_v01", "generation_reference_verify_v02"]
+    template_id: Literal[
+        "generation_reference_verify_v01",
+        "generation_reference_verify_v02",
+        "generation_reference_verify_v03",
+    ]
     timeout_seconds: StrictInt = Field(ge=1)
     # Bounded by ``total_reference_limit``'s own ceiling.
     max_references_per_call: StrictInt = Field(ge=1)
@@ -9767,8 +9838,8 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     (``prompt_id`` with its pinned ``prompt_sha256``; the parser derives the pick from
     ``pick_relations``) and freezes the pick on the auto-bundle request (v3 ``concept_id``).
     Every value is a profile value: a missing field is refused, and nothing here is clamped in
-    source. The stage has no repair call, so the block declares no repair count (a stale
-    ``repair_attempts`` key is refused as an unknown field; c13le fix 1, ruling S9).
+    source. Batch splitting can retry an invalid group as fresh single selections through the
+    same role. The existing job cap includes those requests.
 
     ``label`` names the evidence class written to the job record and the report and must equal the
     class of ``provider_id`` (``experimental_claude_route_a`` for ``claude``,
@@ -9848,17 +9919,25 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     # The byte cap of the redacted reply excerpt a ``reply_invalid`` row keeps (0: code and digest
     # only); a deployment choice about evidence size, never a source constant.
     reply_excerpt_bytes: StrictInt = Field(ge=0)
+    batch: SelectionBatchPolicy | None
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
-            raise ValueError("generation concept_selection must declare every setting")
+        if isinstance(value, Mapping) and (missing := set(cls.model_fields) - set(value)):
+            _require_pending_store_keys(missing, {"batch"})
+            raise _undeclared_settings("generation concept_selection", missing)
         return value
 
     def require_stage_capacity(self, max_keywords: int) -> None:
         pool_rounds = -(-max_keywords // self.pool_concurrency)
         calls = max_keywords if self.max_calls_per_job is None else self.max_calls_per_job
+        if (
+            self.max_calls_per_job is None
+            and self.batch is not None
+            and self.batch.on_invalid_reply == "split_to_single"
+        ):
+            calls += max_keywords
         # No request starts for a waiting keyword after the catalogue wait, so every keyword needs
         # at most one more pool request then.
         if self.stage_seconds < (
@@ -9880,9 +9959,10 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     def validate_selection(self) -> Self:
         from image_correction.concept_selection_prompts import (
             SelectionPromptError,
-            resolve_prompt,
+            resolve_selection_prompt,
         )
         from image_correction.concept_selection_schema import (
+            BATCH_PROVIDERS,
             CONTEXT_MODES,
             CONTEXT_NONE,
             GEMINI_CONCEPT_STAGES,
@@ -9905,6 +9985,8 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
             )
         if self.provider_id not in PROVIDERS:
             raise ValueError(f"generation concept_selection.provider_id must be one of {PROVIDERS}")
+        if self.batch is not None and self.provider_id not in BATCH_PROVIDERS:
+            raise ValueError("the configured selection adapter does not support batches")
         # The label is the evidence class of the provider, so a local block can never carry the
         # metered arm's label (or the reverse) into a job record or a report.
         evidence_class = evidence_class_of(self.provider_id)
@@ -9953,7 +10035,12 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
                 f"in {GEMINI_CONCEPT_STAGES}, a window_key and vlm_stage null"
             )
         try:
-            prompt, _ = resolve_prompt(self.prompt_id, self.prompt_sha256, self.pick_relations)
+            prompt, _ = resolve_selection_prompt(
+                self.prompt_id,
+                self.prompt_sha256,
+                self.pick_relations,
+                batch=self.batch is not None,
+            )
         except SelectionPromptError as error:
             raise ValueError(f"generation concept_selection: {error}") from None
         for name, allowed in (
@@ -10631,6 +10718,29 @@ class CorrectionSettings(FrozenConfigModel):
         automatic_add = self.review.automatic_add
         return automatic_add is not None and automatic_add.editor_placed_for(
             self.candidate_policy.ordered_service_ids[0]
+        )
+
+    @property
+    def keep_unchanged_refusing_routes(self) -> tuple[str, ...]:
+        """The routes of the chain that refuse a request's own restore choice (decision 1211).
+
+        Admission precedes route selection, so one refusing route refuses the choice."""
+
+        return tuple(
+            route
+            for route in self.candidate_policy.route_chain
+            if self.preservation[route].keep_unchanged.request_override == "refuse"
+        )
+
+    @property
+    def composites_every_local_edit(self) -> bool:
+        """Whether no route of the chain can deliver a local edit as the editor painted it.
+
+        A request that turns the restoration off for a local edit is then refused at admission."""
+
+        return all(
+            self.preservation[route].strategy == "deterministic_composite"
+            for route in self.candidate_policy.route_chain
         )
 
     @model_validator(mode="after")
@@ -11774,12 +11884,14 @@ class GenerationRequestImagesSettings(FrozenConfigModel):
     when the request names no image (labelled ``reference_used_as_canvas``); ``off`` never
     does. The block is optional; absent it reads ``edit_source_long_side: None``,
     ``reference_as_canvas: off``, and it is omitted from dumps so the settings hash of a
-    profile that does not declare it stays put.
+    profile that does not declare it stays put. A supplied mask needs the block's explicit
+    outside-change policy, which determines whether the edited image may be delivered.
     """
 
     edit_source_long_side: StrictInt | None = Field(ge=1)
     reference_as_canvas: Literal["off", "on"]
     canvas_roles: tuple[ReferenceRole, ...]
+    outside_user_mask_change: Literal["deliver_unverified", "refuse"]
 
     @model_validator(mode="before")
     @classmethod
@@ -11989,6 +12101,22 @@ class GenerationVariantSelectionSettings(FrozenConfigModel):
         return value
 
 
+class ReferencePartInstructionSettings(FrozenConfigModel):
+    template_id: str
+    template_sha256: Sha256Digest
+    delivery: Literal["picture_and_description", "description_only", "prefer_item_alone"]
+
+    @model_validator(mode="after")
+    def validate_template(self) -> Self:
+        from image_correction.generation_references import PART_TEMPLATE_ID, PART_TEMPLATE_SHA256
+
+        if (self.template_id, self.template_sha256) != (PART_TEMPLATE_ID, PART_TEMPLATE_SHA256):
+            raise ValueError(
+                "part_instruction template identity does not match the registered template"
+            )
+        return self
+
+
 class GenerationPipelineSettings(GeneratorRegistrySettings):
     """The ``generation_pipeline`` block: GEN-CONFIG owns the generator registry and
     product ``n``; GEN-RETRIEVAL owns ``retrieval``; ENHANCE-WIRING owns ``enhancement``;
@@ -11996,6 +12124,7 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     ``admission`` and ``roster_style`` (GEN_PIPELINE_TASK_SPLIT)."""
 
     retrieval: GenerationRetrievalSettings
+    part_instruction: ReferencePartInstructionSettings | None
     enhancement: GenerationEnhancementSettings
     acceptance: GenerationAcceptanceSettings
     deadlines: GenerationDeadlineSettings
@@ -12067,9 +12196,24 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             "named_claude_verification",
             "named_claude_verification_max_n",
         }
-        if set(cls.model_fields) - set(value) - optional:
+        missing = set(cls.model_fields) - set(value) - optional
+        _require_pending_store_keys(missing, {"part_instruction"})
+        if missing:
             raise ValueError("generation pipeline must declare every section explicitly")
         return value
+
+    @model_validator(mode="after")
+    def validate_part_instruction(self) -> Self:
+        verification = self.retrieval.reference_verification
+        v03 = verification.template_id == "generation_reference_verify_v03"
+        if v03 and self.part_instruction is None:
+            raise ValueError("reference verification v03 requires part_instruction")
+        if self.part_instruction is not None:
+            if self.retrieval.mode != "auto" or self.retrieval.concept_selection is None:
+                raise ValueError("part_instruction requires automatic catalogue selection")
+            if verification.mode == "on" and not v03:
+                raise ValueError("part_instruction requires v03 when reference verification is on")
+        return self
 
     @model_validator(mode="after")
     def validate_model_memory_pass_candidates(self) -> Self:
@@ -13044,17 +13188,17 @@ class RuntimeSettings(FrozenConfigModel):
                 "correction.planning_dispatch.unplanned_from_generation requires "
                 "generation_pipeline.correction.mode after_generation"
             )
-        # The generation API carries no mask, so its only scope is the whole image.
-        if not self.policy.allow_global_edit:
+        dispatch = self.correction.planning_dispatch
+        whole_image_only = pipeline.request_images is None
+        if (
+            whole_image_only or dispatch.implied_whole_image_scope
+        ) and not self.policy.allow_global_edit:
             raise ValueError(
                 "correction.planning_dispatch.unplanned_from_generation requires "
                 "policy.allow_global_edit"
             )
         # Without a usable planner reply nothing reads the likeness intent, so such a job stops.
-        if (
-            self.correction.planning_dispatch.after_unusable_planner_reply
-            and pipeline.likeness.block_named_persons
-        ):
+        if dispatch.after_unusable_planner_reply and pipeline.likeness.block_named_persons:
             raise ValueError(
                 "correction.planning_dispatch.after_unusable_planner_reply requires "
                 "generation_pipeline.likeness.block_named_persons false"
@@ -13414,6 +13558,8 @@ class RuntimeSettings(FrozenConfigModel):
 
         pipeline = self.generation_pipeline
         selection = None if pipeline is None else pipeline.retrieval.concept_selection
+        if selection is not None:
+            self._require_selection_batch_role(selection, "concept_select")
         claude = self.claude
         named = None if claude is None else claude.escalation.named_primary_roles
         if (
@@ -13695,26 +13841,13 @@ class RuntimeSettings(FrozenConfigModel):
                 "openai_vlm.window.role_limits.reference_verifier cannot hold "
                 "reference_verification.max_calls_per_job plus the second look's"
             )
-        demands: list[
-            tuple[
-                str,
-                GenerationReferenceVerificationSettings | GenerationReferenceSecondLookSettings,
-                int,
-            ]
-        ] = [("reference_verification", check, check.max_references_per_call)]
+        demands = [("reference_verification", check.max_references_per_call)]
         if check.second_look.mode == "on":
-            demands.append(
-                ("second_look", check.second_look, 1 + pipeline.retrieval.total_reference_limit)
-            )
-        for name, bounds, images in demands:
+            demands.append(("second_look", 1 + pipeline.retrieval.total_reference_limit))
+        # Only the count is bounded here: ``vision.image_transfer`` fits the size of each picture.
+        for name, images in demands:
             if images > min(vision.max_images, backend.capabilities.max_images):
                 raise ValueError(f"OpenAI {name} needs room for {images} image(s) per call")
-            if (
-                bounds.max_image_bytes > vision.max_image_bytes
-                or images * bounds.max_image_bytes > vision.max_total_bytes
-                or bounds.max_image_pixels > vision.max_patches * vision.patch_edge_pixels**2
-            ):
-                raise ValueError(f"OpenAI {name} image bounds exceed the reviewed vision limits")
 
     def _identity_judge_in_use(self) -> GenerationIdentityJudgeSettings | None:
         """The identity route of a pipeline that runs acceptance, else ``None``."""
@@ -14059,6 +14192,19 @@ class RuntimeSettings(FrozenConfigModel):
                 "concept_selection.max_calls_per_job"
             )
         return self
+
+    def _require_selection_batch_role(
+        self, selection: GenerationConceptSelectionSettings, role: str
+    ) -> None:
+        if selection.batch is None:
+            return
+        backend = bound_backend(self, role)
+        if (
+            backend is None
+            or backend.provider != selection.provider_id
+            or backend.model_id != selection.model_id
+        ):
+            raise ValueError(f"batch selection needs a matching named {role} backend")
 
     def _validate_vlm_role_selection(
         self,
@@ -15135,6 +15281,39 @@ class RuntimeSettings(FrozenConfigModel):
                     "standalone v16 and an enabled Claude reviewed_second_reader"
                 )
         calls: dict[str, int] = {}
+        description = bound_backend(self, DESCRIBE_ROLE)
+        description_uses_claude = (
+            description is not None and description.provider == PROVIDER_CLAUDE
+        )
+        if description_uses_claude:
+            if (
+                self.claude is None
+                or self.claude.sdk_max_retries != 0
+                or self.claude.ledger.reader_window is None
+                or self.claude.escalation.primary_vlm_arm.standalone
+            ):
+                raise ValueError(
+                    "Claude store_description needs a named reader budget and zero retries"
+                )
+            # One call is the minimum viable reader grant. The curator checks the full schedule.
+            calls[PROVIDER_CLAUDE] = 1
+        openai = self.openai_vlm
+        description_uses_openai = (
+            description is not None and description.provider == PROVIDER_OPENAI
+        )
+        if description_uses_openai != (
+            openai is not None and DESCRIBE_ROLE in openai.window.role_limits
+        ):
+            raise ValueError("OpenAI store_description needs exactly its own role grant")
+        if description_uses_openai and (
+            openai is None
+            or openai.max_retries != 0
+            or not openai.credential_required
+            or not openai.base_url.startswith("https://")
+            or self.loopback_test_security is not None
+            or not self.policy.allow_cloud
+        ):
+            raise ValueError("OpenAI store_description needs an HTTPS role grant and zero retries")
         if fields is not None:
             for reader, per_request in (
                 (fields.reviewed_second_reader, 1),
@@ -15192,7 +15371,7 @@ class RuntimeSettings(FrozenConfigModel):
                     )
         claude = self.claude
         named_reader_window = claude is not None and claude.ledger.reader_window is not None
-        if store_uses_claude != named_reader_window:
+        if (store_uses_claude or description_uses_claude) != named_reader_window:
             raise ValueError(
                 "a Claude store transfer reader requires an explicit claude.ledger.reader_window"
             )
@@ -15206,7 +15385,8 @@ class RuntimeSettings(FrozenConfigModel):
         claude_role = claude is not None and claude.roles.reader.enabled
         if claude_role != (PROVIDER_CLAUDE in calls):
             raise ValueError(
-                "claude.roles.reader.enabled exactly when a language_fields reader names claude"
+                "claude.roles.reader.enabled exactly when a configured reader or store_description "
+                "names claude"
             )
         self._require_gemini_stage_listed_exactly(
             GEMINI_READER_STAGE,
@@ -17872,6 +18052,7 @@ class RuntimeSettings(FrozenConfigModel):
             from image_correction.vlm_providers import provider_entry
 
             selection = references.catalogue.selection
+            self._require_selection_batch_role(selection, "edit_concept_select")
             entry = provider_entry(selection.provider_id)
             if entry.factory is None:
                 raise ValueError("correction catalogue selector provider has no adapter")
@@ -18403,9 +18584,15 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
     if settings.glossary is None:
         # Decision 980: a disabled glossary keeps pre-change runtime identity digests.
         payload.pop("glossary", None)
-    if settings.knowledge is not None and settings.knowledge.api.curator_context is None:
-        # A disabled Curator context preserves the pre-AUD-005 runtime identity.
-        payload["knowledge"]["api"].pop("curator_context")
+    if settings.knowledge is not None:
+        knowledge = payload["knowledge"]
+        # Decision 1196: required disabled store settings are only omitted from identity.
+        for name in ("image_vectors", "reference_selection"):
+            if knowledge[name] is None:
+                knowledge.pop(name)
+        if settings.knowledge.api.curator_context is None:
+            # A disabled Curator context preserves the pre-AUD-005 runtime identity.
+            knowledge["api"].pop("curator_context")
     if (
         settings.knowledge is not None
         and settings.knowledge.concept_pool is not None
@@ -18487,6 +18674,8 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
             block = payload["correction"]["references"]
             if references.catalogue is None:
                 block.pop("catalogue", None)
+            elif references.catalogue.selection.batch is None:
+                block["catalogue"]["selection"].pop("batch")
             if references.negation_judgement.mode == "ledger":
                 block.pop("negation_judgement", None)
             # Decision 683: explicitly refusing preserves the original reuse behavior.
@@ -18526,6 +18715,12 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
             if preservation_payload.get("mask_dilation_scope") == "all":
                 preservation_payload.pop("mask_dilation_scope", None)
     if settings.generation_pipeline is not None:
+        generation = payload["generation_pipeline"]
+        if settings.generation_pipeline.part_instruction is None:
+            generation.pop("part_instruction")
+        concept_selection = generation["retrieval"].get("concept_selection")
+        if concept_selection is not None and concept_selection["batch"] is None:
+            concept_selection.pop("batch")
         # Legacy sends the pre-selector grammar and retains its qualification identity.
         if settings.generation_pipeline.acceptance.predicate_negatives == "legacy":
             payload["generation_pipeline"]["acceptance"].pop("predicate_negatives")
@@ -19717,7 +19912,7 @@ def load_runtime_settings(
         if isinstance(error, ValidationError):
             for issue in error.errors(include_input=False):
                 detail = issue.get("ctx", {}).get("error")
-                if isinstance(detail, _OcrThreadCountError):
+                if isinstance(detail, (_OcrThreadCountError, _PendingStoreSettingError)):
                     raise ConfigurationError(str(detail)) from error
         raise ConfigurationError("configuration did not pass validation") from error
     if settings.correction is not None:

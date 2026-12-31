@@ -429,8 +429,9 @@ class _AutoReferenceGrant:
     @property
     def reference_job_id(self) -> str:
         """Storage owner; consumer authority stays bound to authorization.job_id."""
-        assert self.material.bundle is not None
-        return self.material.bundle.job_id
+        owner = self.material.storage_job_id
+        assert owner is not None
+        return owner
 
 
 @dataclass(slots=True)
@@ -1355,6 +1356,7 @@ class ReviewedExecutionRegistry:
     ) -> AutoReferenceMaterial | None:
         from image_correction.auto_reference_artifacts import (
             StoredReplyError,
+            bundle_belongs_to_job,
             purge_and_report,
             verify_stored_replies,
         )
@@ -1402,7 +1404,10 @@ class ReviewedExecutionRegistry:
             if media_type != "application/json":
                 raise ValueError("stored automatic bundle media type changed")
             bundle = parse_stored_bundle(bundle_bytes)
-            if bundle.job_id != job_id or bundle.ledger_sha256 != binding["ledger_sha256"]:
+            if (
+                not bundle_belongs_to_job(self._store, job_id, bundle)
+                or bundle.ledger_sha256 != binding["ledger_sha256"]
+            ):
                 raise ValueError("stored automatic bundle belongs to another job")
             if bundle.expires_at <= self._now():
                 # T11: rights expiry purges the images before anything else reads them.
@@ -1440,7 +1445,10 @@ class ReviewedExecutionRegistry:
                 )
             # The material rechecks the evidence identity and the exact member set.
             return AutoReferenceMaterial(
-                evidence=evidence, bundle=bundle, blobs=MappingProxyType(blobs)
+                evidence=evidence,
+                bundle=bundle,
+                blobs=MappingProxyType(blobs),
+                owner_job_id=job_id,
             )
         except (
             AutoReferenceClientError,
@@ -1498,9 +1506,11 @@ class ReviewedExecutionRegistry:
         current = self.auto_reference_material(authorization)
         if current is None or current != material:
             raise AutoReferenceRevokedError("automatic reference mint evidence differs")
+        owner_job_id = current.storage_job_id
+        assert owner_job_id is not None
         records = [
             item
-            for item in self._store.artifacts_for_job(material.bundle.job_id)
+            for item in self._store.artifacts_for_job(owner_job_id)
             if item.kind is CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE
         ]
         if len(records) != 1:

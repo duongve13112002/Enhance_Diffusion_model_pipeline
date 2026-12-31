@@ -79,6 +79,7 @@ qualification:
 verification:
   attesting_providers: [local, claude]
 generation_pipeline:
+  part_instruction: null
   model_memory_pass:
     mode: "on"
     confirmers:

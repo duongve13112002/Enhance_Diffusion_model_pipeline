@@ -469,6 +469,7 @@ def _parent_records_agree(
         request.get("request_sha256") == parent.request_sha256
         and request.get("prompt_sha256") == descriptor.instruction_sha256
         and request.get("allow_cloud") is assets.request.policy.allow_cloud
+        and request.get("keep_unchanged") is assets.request.policy.keep_unchanged
         and request.get("edit_scope") == scope
         and (scope is not None or "edit_scope" not in request)
         and handoff.get("status") == "running"

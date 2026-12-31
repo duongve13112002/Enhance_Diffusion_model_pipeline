@@ -9,7 +9,7 @@ import subprocess
 import zipfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from PIL import Image
@@ -50,6 +50,16 @@ def example_profile(project_root: Path, **overrides: Any) -> CuratorImportProfil
     return profile.model_copy(update=overrides) if overrides else profile
 
 
+def import_profile_payload(
+    profile: CuratorImportProfile, *, mode: Literal["python", "json"] = "python"
+) -> dict[str, Any]:
+    """Rebuild an editable profile while keeping the record-identity dump unchanged."""
+    payload = profile.model_dump(mode=mode)
+    if profile.infor_import is not None:
+        payload["infor_import"]["declared_names"] = profile.infor_import.declared_names
+    return payload
+
+
 def import_limits(**overrides: int) -> KnowledgeImportLimits:
     values: dict[str, Any] = {
         "max_jsonl_bytes": 1_048_576,
@@ -79,6 +89,9 @@ def make_store(
             busy_timeout_ms=500,
             max_records_per_transaction=max_records_per_transaction,
             max_read_records=2_000,
+            scan_page_rows=64,
+            scan_page_bytes=1048576,
+            scan_timeout_seconds=30.0,
             max_read_connections=3,
             max_write_connections=2,
             sqlite_policy=TEST_SQLITE_POLICY,

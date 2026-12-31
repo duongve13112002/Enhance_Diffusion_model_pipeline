@@ -34,8 +34,10 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from image_correction.concept_catalog import CatalogueCoverage
 from image_correction.concept_model_pool import ConceptModelPool
 from image_correction.concept_pool_contracts import (
+    CONTRACT_VERSION_UNSUPPORTED,
     ConceptPoolRequest,
     ConceptPoolResponse,
+    PoolContractMismatchError,
     canonical_pool_response_bytes,
 )
 from image_correction.concept_retrieval_contracts import (
@@ -2147,7 +2149,11 @@ def create_knowledge_app(
     if concept_retrieval_service is not None:
         app.include_router(_concept_retrieval_router(concept_retrieval_service, read_body_model))
     if concept_pool_service is not None:
-        app.include_router(_concept_pool_router(concept_pool_service, read_body_model))
+
+        async def read_pool_request(request: Request) -> ConceptPoolRequest:
+            return await read_body_model(request, ConceptPoolRequest, unique_keys=True)
+
+        app.include_router(_concept_pool_router(concept_pool_service, read_pool_request))
     return app
 
 
@@ -2292,7 +2298,7 @@ def _concept_retrieval_router(
 
 def _concept_pool_router(
     service: ConceptPoolPort,
-    read_body_model: Callable[[Request, type[ConceptPoolRequest]], Awaitable[ConceptPoolRequest]],
+    read_pool_request: Callable[[Request], Awaitable[ConceptPoolRequest]],
 ) -> APIRouter:
     """The concept-pool route: a scoped service principal, canonical response bytes.
 
@@ -2311,8 +2317,11 @@ def _concept_pool_router(
         request: Request,
         principal_id: str = Depends(pool_scope),
     ) -> Response:
-        body = await read_body_model(request, ConceptPoolRequest)
-        response = await service.pool(body, principal_id)
+        body = await read_pool_request(request)
+        try:
+            response = await service.pool(body, principal_id)
+        except PoolContractMismatchError as error:
+            raise KnowledgeApiError(409, CONTRACT_VERSION_UNSUPPORTED, str(error)) from None
         return Response(
             content=canonical_pool_response_bytes(response),
             media_type="application/json",

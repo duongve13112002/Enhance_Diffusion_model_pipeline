@@ -84,14 +84,20 @@ class RouteAConceptRow(_Model):
 
 
 def route_a_target_outcome(
-    target: str, row: RouteAConceptRow, record: MergedConceptEvidence
+    target: str,
+    row: RouteAConceptRow,
+    record: MergedConceptEvidence,
+    *,
+    co_bound: frozenset[str] = frozenset(),
 ) -> TargetOutcome:
     """The fate of one record governed by a route-A row (see the module invariant)."""
 
     if record.status != "applied":
         return "unavailable"
     owners = owners_of(target, record)
-    if any(owner.concept_id != row.concept_id for owner in owners):
+    if any(
+        owner.concept_id != row.concept_id and owner.concept_id not in co_bound for owner in owners
+    ):
         return "ambiguous"
     for owner in record.rows:
         if owner.concept_id == row.concept_id:
@@ -99,6 +105,20 @@ def route_a_target_outcome(
                 return "keep"
             return "unclear" if owner.drop_code == "vlm_unclear" else "excluded"
     return "keep"
+
+
+def picture_binding_outcome(
+    keyword_id: str, target: str, record: MergedConceptEvidence, rows: Sequence[RouteAConceptRow]
+) -> TargetOutcome:
+    """Only the catalogue row of this keyword may authorize its picture binding."""
+
+    owners = tuple(row for row in rows if target in row.bound)
+    row = next((item for item in owners if item.keyword_id == keyword_id), None)
+    if row is None:
+        return "unavailable" if record.status != "applied" else "unbound"
+    return route_a_target_outcome(
+        target, row, record, co_bound=frozenset(item.concept_id for item in owners)
+    )
 
 
 def governed_outcome(
@@ -124,6 +144,8 @@ def build_route_a_rows(
     keywords: Iterable[tuple[str, str]],
     allocations: Iterable[tuple[str, str, str, str]],
     picks: Iterable[RouteAPick],
+    *,
+    per_keyword: bool = False,
 ) -> tuple[RouteAConceptRow, ...]:
     """The rows of the picks that govern at least one sent record.
 
@@ -147,7 +169,7 @@ def build_route_a_rows(
         )
         if not bound:
             continue
-        if claimed & set(bound):
+        if not per_keyword and claimed & set(bound):
             raise ValueError("a record is governed by one route-A pick")
         claimed |= set(bound)
         rows.append(
@@ -168,6 +190,7 @@ __all__ = [
     "RouteAPick",
     "build_route_a_rows",
     "governed_outcome",
+    "picture_binding_outcome",
     "route_a_reference_outcome",
     "route_a_target_outcome",
 ]

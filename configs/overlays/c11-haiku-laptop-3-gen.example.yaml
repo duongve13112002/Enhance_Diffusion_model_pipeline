@@ -4,6 +4,7 @@
 vlm_role_backends:
   generation_verifier: claude_haiku
 generation_pipeline:
+  part_instruction: null
   named_claude_verification_max_n: 2  # decision 823: requested candidates before any reseeds
   named_claude_verification:
     provider_id: claude

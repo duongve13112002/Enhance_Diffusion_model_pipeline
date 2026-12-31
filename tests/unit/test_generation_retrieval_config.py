@@ -361,7 +361,7 @@ def test_auto_mode_needs_the_knowledge_client_and_every_field_is_explicit() -> N
     with pytest.raises(ValidationError, match="declare every setting explicitly"):
         GenerationRetrievalSettings.model_validate({"mode": "off"})
     with pytest.raises(ValidationError, match="declare every section explicitly"):
-        GenerationPipelineSettings.model_validate({})
+        GenerationPipelineSettings.model_validate({"part_instruction": None})
     pipeline = GenerationPipelineSettings.model_validate(
         {"retrieval": retrieval_settings().model_dump(mode="python")} | _off_enhancement()
     )

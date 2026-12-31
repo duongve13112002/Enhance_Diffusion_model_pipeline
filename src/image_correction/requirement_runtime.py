@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from threading import Lock
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from image_correction.audit_plan import AuditPlan
 from image_correction.audit_provider_clients import (
@@ -64,7 +64,7 @@ from image_correction.config import (
     StoreTransferReaderSettings,
     project_service_secret_loader,
 )
-from image_correction.contracts import require_supported_cloud_logical_calls
+from image_correction.contracts import CorrectionRequest, require_supported_cloud_logical_calls
 from image_correction.correction_gate import (
     CorrectionGateInvocation,
     PromptPreflightEvidence,
@@ -75,7 +75,7 @@ from image_correction.count_reader_failure_capture import (
     count_reader_failure_capture_from_settings,
 )
 from image_correction.count_removal import CountRemovalLimits
-from image_correction.editor_contracts import RewrittenIntent
+from image_correction.editor_contracts import ReferenceSupport, RewrittenIntent
 from image_correction.fold_order_check import MergedOrderCheck
 from image_correction.gemini_call_ledger import GeminiCallLedger
 from image_correction.gemini_client_pin import GEMINI_API_ORIGIN
@@ -156,6 +156,9 @@ from image_correction.vlm_provider_ids import (
 from image_correction.vlm_providers import provider_entry
 from image_correction.vlm_runtime import VlmStageRole
 from image_correction.vlm_selection import STAGE_TO_ROLE
+
+if TYPE_CHECKING:
+    from image_correction.auto_references import ReceivingEditor
 
 ClientContextFactory = Callable[[], AbstractContextManager[QwenClient]]
 AsyncClientContextFactory = Callable[
@@ -463,7 +466,12 @@ def requirement_audit_runtime_from_settings(
     primary_safety_reask_attempts = 0
     factory = provider_entry(planner_provider).planner_factory
     if factory is not None:
-        primary, primary_repair_attempts, primary_fresh_attempts = factory(source_resolved)
+        (
+            primary,
+            primary_repair_attempts,
+            primary_fresh_attempts,
+            primary_safety_reask_attempts,
+        ) = factory(source_resolved)
     elif planner_provider == PROVIDER_GEMINI:
         gemini_planner = planner_settings.gemini_planner
         if ledger is None:
@@ -484,6 +492,7 @@ def requirement_audit_runtime_from_settings(
                     sampling_temperature=gemini_planner.sampling_temperature,
                     response_format_mode=gemini_planner.response_format_mode,
                     max_output_tokens=gemini_planner.max_output_tokens,
+                    image_transfer=gemini_planner.image_transfer,
                     trust_env=gemini_planner.trust_env,
                 ),
                 secret_loader or SecretLoader(resolved.project_paths),
@@ -1590,7 +1599,15 @@ def auto_reference_stage_from_settings(
 
         selector_factory = make_selector
 
+    # One switch for both flows: the edit stage shares a picture between items only when the
+    # profile's generation does, and only a catalogue freeze names the items of a picture.
+    generation = resolved.settings.generation_pipeline
+    instruction = None if generation is None else generation.part_instruction
+    shares_pictures = instruction is not None and references.catalogue is not None
+
     return AutoReferenceStage(
+        part_delivery=instruction.delivery if instruction is not None and shares_pictures else None,
+        receiving_editor=_receiving_editor(resolved) if shares_pictures else None,
         settings=references,
         planner_settings=planner_settings,
         client_factory=client_factory or configured_client,
@@ -1629,6 +1646,45 @@ def auto_reference_stage_from_settings(
             )
         ),
     )
+
+
+def _receiving_editor(
+    resolved: ResolvedRuntimeSettings,
+) -> Callable[[CorrectionRequest], ReceivingEditor]:
+    """The editor a fresh freeze is chosen for: the first configured route that takes pictures.
+
+    The answer is what that route reports, never its model name. A later route, or the order a
+    user mask gives the chain, can take fewer: the attempt then covers the items again
+    (``allocate_references``), so this choice never sends more than an editor accepts.
+    """
+
+    def receiving(request: CorrectionRequest) -> ReceivingEditor:
+        # The production module composes this one, so its loader is resolved at call time.
+        from image_correction.auto_references import ReceivingEditor
+        from image_correction.correction_production import _load_route_capabilities
+        from image_correction.user_supplied_references import declared_user_references
+
+        correction = resolved.settings.correction
+        if correction is None:
+            raise ValueError("the receiving editor needs correction settings")
+        reported = [
+            _load_route_capabilities(resolved, service_id)
+            for service_id in correction.candidate_policy.route_chain
+        ]
+        return ReceivingEditor(
+            capabilities=next(
+                (
+                    item
+                    for item in reported
+                    if item.reference_support is not ReferenceSupport.NONE
+                    and item.max_reference_images > 0
+                ),
+                reported[0],
+            ),
+            reserved_slots=len(declared_user_references(request.upstream_metadata)),
+        )
+
+    return receiving
 
 
 def _clarification_limit(resolved: ResolvedRuntimeSettings) -> int | None:

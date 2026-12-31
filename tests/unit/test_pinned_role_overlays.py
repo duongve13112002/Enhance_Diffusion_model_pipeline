@@ -54,6 +54,14 @@ def test_frozen_overlay_reads_as_the_migrated_fragment_without_rewriting(path: P
         reasks = claude.get("roles", {}).get("planner_primary", {})
         expected = 1 if path.name == "c11-haiku-laptop-gen.example.yaml" else 0
         assert reasks.pop("max_fresh_attempts_after_safety_block", expected) == expected
+        # These keys became required after the windows were archived; only null (off) is allowed:
+        # the store settings of 66d1d0f5 and the part instruction of c3a7bb24.
+        for section, key in (
+            ("knowledge", "image_vectors"),
+            ("knowledge", "reference_selection"),
+            ("generation_pipeline", "part_instruction"),
+        ):
+            assert doc.get(section, {}).pop(key, None) is None
         window = claude.get("escalation", {})
         # Decision 1087 added this required policy after the windows were archived; both refuse.
         if "named_primary_roles" in window:

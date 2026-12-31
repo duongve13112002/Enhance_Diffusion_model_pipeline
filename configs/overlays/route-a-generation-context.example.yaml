@@ -32,8 +32,10 @@
 # The rerun uses new job ids (a job that already holds route-A ledger rows is skipped as
 # resumed_job); see docs/generation-pipeline.md. Any paid run needs the user's per-run go.
 generation_pipeline:
+  part_instruction: null
   retrieval:
     concept_selection:
+      batch: null
       prompt_id: concept_select_guard_pc_r2
       prompt_sha256: 8a687c30a86298eae4222545b3a79547c42937217aa992862b4f86d5d1ed0fc2
       order_policy: score_desc

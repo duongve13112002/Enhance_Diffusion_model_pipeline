@@ -51,7 +51,8 @@ from image_correction.audit_reply_failure import (
 )
 from image_correction.concept_selection_schema import REPLY_PROVIDER_CODES
 from image_correction.gemini_vlm_settings import GEMINI_AUDIT_STAGE, GEMINI_READER_STAGE
-from image_correction.image_transfer import MAX_SOURCE_READ_BYTES
+from image_correction.image_headers import read_image_orientation
+from image_correction.image_transfer import MAX_SOURCE_READ_BYTES, oriented_size
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import (
@@ -427,16 +428,18 @@ class _CloudAuditClient:
                     raise ValueError("audit image exceeds its bound")
                 with Image.open(io.BytesIO(data)) as opened:
                     media_type = _MEDIA_TYPES.get(opened.format or "")
-                    size = opened.size
+                    # The manifest declares the displayed size, and the fit sends that frame.
+                    displayed = (
+                        oriented_size(opened.size, read_image_orientation(data, opened))
+                        if self.provider_id == PROVIDER_OPENAI
+                        else None
+                    )
                 if media_type is None:
                     raise ValueError("audit image media type is unsupported")
                 manifest = attachment.manifest
                 if hashlib.sha256(data).hexdigest() != manifest.sha256:
                     raise ValueError("audit image does not match its manifest")
-                if self.provider_id == PROVIDER_OPENAI and size != (
-                    manifest.width,
-                    manifest.height,
-                ):
+                if displayed not in (None, (manifest.width, manifest.height)):
                     raise ValueError("audit image dimensions do not match its manifest")
             except (OSError, ValueError):
                 raise _error("audit_image_unreadable") from None
@@ -946,26 +949,14 @@ class OpenAIAuditClient(_CloudAuditClient):
 
         def transferred(receipts: tuple[str, ...]) -> tuple[Mapping[str, Any], ...]:
             """The pictures of the sent request, or nothing unless its record names them all."""
-            if not seen.sent or seen.image_transfers != tuple(
-                {"index": index, "receipt": receipt, "role": AUDIT_ROLE}
-                for index, receipt in enumerate(receipts)
-            ):
+            if not seen.sent or tuple(
+                (record.get("index"), record.get("receipt"), record.get("role"))
+                for record in seen.image_transfers
+            ) != tuple((index, receipt, AUDIT_ROLE) for index, receipt in enumerate(receipts)):
                 return ()
-            # The exact file bytes travel, so the transferred picture is the original one.
             return tuple(
-                {
-                    "label": item.label,
-                    "image_id": item.image_id,
-                    "original_sha256": item.sha256,
-                    "original_bytes": len(item.data),
-                    "original_width": item.width,
-                    "original_height": item.height,
-                    "transfer_sha256": item.sha256,
-                    "transfer_bytes": len(item.data),
-                    "transfer_width": item.width,
-                    "transfer_height": item.height,
-                }
-                for item in images
+                {**record, "label": item.label, "image_id": item.image_id}
+                for record, item in zip(seen.image_transfers, images, strict=True)
             )
 
         request_id = await provider.call_id(job_id, call_id)
@@ -1017,6 +1008,10 @@ class OpenAIAuditClient(_CloudAuditClient):
                         answered_id,
                         transferred(identity.source_receipts),
                         sent_sha256,
+                    ) from None
+                if error.escalation_failure_code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED:
+                    raise _error(
+                        _reply_failure_code(seen.code) or "response_validation_failed"
                     ) from None
                 raise _error("response_validation_failed") from None
             raise _error(_budget_or(error, "audit_provider_failure")) from None

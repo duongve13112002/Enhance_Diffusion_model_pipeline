@@ -1,6 +1,6 @@
 """The record that binds an auto-bundle ``concept_id`` to a pool result (R3-ROUTE-A W1, dec. 130).
 
-A request-v3 keyword names a concept and the ``pool_sha256`` of the ``concept-pool-v1`` result that
+A request-v3 keyword names a concept and the ``pool_sha256`` of the versioned result that
 offered it. The knowledge service never trusts that pair on its own: every ok pool it answers is
 recorded here, under the principal that asked, with the job, the digest of the normalized keyword
 text, the catalogue and index revision it was scored on, and the asset ids of each pooled concept.
@@ -35,8 +35,10 @@ class PoolBinding:
     query_sha256: str
     snapshot_id: str
     catalogue_sha256: str
-    # concept id -> the asset ids the catalogue tied to it (the allowlist of the concept path).
+    # Concept id -> the freeze allowlist: all eligible ids in v1, ordered representatives in v2.
     concepts: Mapping[str, tuple[str, ...]]
+    # The complete catalogue membership bound by the v2 response, retained on the server.
+    catalogue_asset_ids: Mapping[str, tuple[str, ...]] | None = None
 
 
 class PoolBindingRegistry:

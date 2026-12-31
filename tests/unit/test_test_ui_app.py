@@ -13,6 +13,8 @@ import hashlib
 import importlib.util
 import io
 import json
+import shutil
+import subprocess
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -104,6 +106,7 @@ class FakeBackend:
         self.calls: list[tuple[str, str, str]] = []
         self.sources: list[SourceRef] = []
         self.references: list[tuple[ReferenceRef, ...]] = []
+        self.restore_choices: list[bool | None] = []
         self.gate: asyncio.Event | None = None
         self.passed = True
         self.image = png(shade=77)
@@ -166,8 +169,10 @@ class FakeBackend:
         prompt: str,
         source: SourceRef,
         references: tuple[ReferenceRef, ...] = (),
+        keep_unchanged: bool | None = None,
     ) -> StageOutcome:
         self.calls.append(("edit", run_id, prompt))
+        self.restore_choices.append(keep_unchanged)
         self.sources.append(source)
         self.references.append(references)
         await self._wait(run_id)
@@ -1981,3 +1986,135 @@ def test_the_page_offers_references_with_thumbnails_and_the_cloud_note() -> None
     # Thumbnails are drawn on a canvas, so the policy needs no blob: or data: images.
     assert "createImageBitmap" in page and "createObjectURL" not in page
     assert "/inputs/" in page
+
+
+# --- the restore control (decisions 1211 and 1212) -----------------------------------------
+
+
+def _edit_body(flow: str) -> dict[str, Any]:
+    own = {"image_base64": b64(png())} if flow == "edit" else {"edit_prompt": "more"}
+    return {"flow": flow, **own}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flow", ["edit", "generate_edit"])
+@pytest.mark.parametrize("choice", [None, True, False])
+async def test_the_restore_choice_reaches_the_edit_stage_and_is_recorded(
+    tmp_path: Path, flow: str, choice: bool | None
+) -> None:
+    stated = {} if choice is None else {"keep_unchanged": choice}
+    async with served(tmp_path) as ui:
+        response = await ui.start(**_edit_body(flow), **stated)
+        assert response.status_code == 202, response.text
+        view = await ui.finish(response.json()["run_id"])
+        assert ui.backend.restore_choices == [choice]
+        assert ("keep_unchanged" in view) is (choice is not None)
+        assert view.get("keep_unchanged") is choice
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("flow", "value", "code"),
+    [
+        ("edit", "on", "keep_unchanged_invalid"),
+        ("generate_edit", 1, "keep_unchanged_invalid"),
+        ("generation", True, "keep_unchanged_not_accepted"),
+    ],
+)
+async def test_a_restore_choice_that_cannot_apply_starts_nothing(
+    tmp_path: Path, flow: str, value: object, code: str
+) -> None:
+    body = {"flow": flow} if flow == "generation" else _edit_body(flow)
+    async with served(tmp_path) as ui:
+        response = await ui.start(**body, keep_unchanged=value)
+        assert (response.status_code, response.json()["error"]) == (422, code)
+        assert nothing_started(ui)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flow", ["edit", "generate_edit"])
+async def test_a_profile_that_refuses_the_choice_is_named_before_anything_runs(
+    tmp_path: Path, flow: str
+) -> None:
+    async with served(tmp_path) as ui:
+        ui.backend.status = ProfileStatus(None, frozenset(), restore_choice_refused=True)
+        listed = (await ui.client.get("/api/profiles")).json()["profiles"]
+        assert all(item["restore_choice_refused"] is True for item in listed)
+        for choice in (True, False):
+            response = await ui.start(**_edit_body(flow), keep_unchanged=choice)
+            assert response.status_code == 422
+            assert response.json()["error"] == "keep_unchanged_override_refused"
+            assert nothing_started(ui)
+        # Without a choice the profile's own setting applies and the run starts.
+        assert (await ui.start(**_edit_body(flow))).status_code == 202
+
+
+RESTORED = {
+    "requested": True,
+    "effective": True,
+    "restored_fraction": 0.4321,
+    "skip_reason": None,
+}
+
+
+class _RestoredEdit(FakeBackend):
+    """Leaves the details document (correction route) or job record (pipeline route) of an edit."""
+
+    pipeline = False
+
+    async def _write(self, run_id: str, case_id: str, kind: str = "generate") -> StageOutcome:
+        outcome = await super()._write(run_id, case_id, kind)
+        case = self.runs_dir / run_id / case_id
+        if self.pipeline:
+            (case / "details.json").unlink()
+            record = {"correction": {"status": "corrected", "keep_unchanged": RESTORED}}
+            document = {"state": "completed", "reason_code": None, "record": record}
+            (case / "job.json").write_text(json.dumps(document), encoding="utf-8")
+        else:
+            details = {"verdict": None, "keep_unchanged": RESTORED}
+            (case / "details.json").write_text(json.dumps(details), encoding="utf-8")
+        return outcome
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pipeline", [False, True])
+async def test_the_edit_stage_shows_what_the_restore_step_did(
+    tmp_path: Path, pipeline: bool
+) -> None:
+    profiles = [item.model_dump() for item in settings_with().profiles]
+    if pipeline:
+        first = profiles[0]
+        first |= {
+            "edit_route": "pipeline",
+            "edit_provider_profile_id": None,
+            "edit_policy": None,
+            "edit_runtime_profile": first["generation_runtime_profile"],
+            "edit_client_config": first["generation_client_config"],
+        }
+    async with served(tmp_path, settings_with(profiles=profiles)) as ui:
+        backend = _RestoredEdit(tmp_path, ui.manager.runs_dir)
+        backend.pipeline = pipeline
+        ui.manager._backend = backend
+        response = await ui.start(**_edit_body("edit"), keep_unchanged=True)
+        (stage,) = (await ui.finish(response.json()["run_id"]))["stages"]
+        assert stage["details"]["keep_unchanged"] == RESTORED
+
+
+def test_the_page_script_sends_the_restore_choice_and_explains_the_result() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required for the offline page script test")
+    result = subprocess.run(
+        [
+            node,
+            str(Path(__file__).with_name("keepui_test_ui_restore.cjs")),
+            str(ROOT / "src/image_correction/test_ui/page.html"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        # Bound a hung Node process without timing cold startup on shared CI runners.
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

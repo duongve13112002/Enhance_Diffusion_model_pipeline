@@ -1434,6 +1434,9 @@ def store_limits() -> KnowledgeStoreLimits:
             "busy_timeout_ms": 2_000,
             "max_records_per_transaction": 10,
             "max_read_records": 100,
+            "scan_page_rows": 64,
+            "scan_page_bytes": 1048576,
+            "scan_timeout_seconds": 30.0,
             "max_read_connections": 2,
             "max_write_connections": 2,
         }

@@ -46,7 +46,12 @@ from image_correction.openai_vlm_settings import (
     strict_format,
 )
 from image_correction.paths import ProjectPaths
-from image_correction.prompt_enhancement import REWRITE_STAGE, EnhancementOutput, PromptEnhancer
+from image_correction.prompt_enhancement import (
+    REWRITE_OUTPUT_TRUNCATED,
+    REWRITE_STAGE,
+    EnhancementOutput,
+    PromptEnhancer,
+)
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.reader_judges import _validate_reader_payload
 from image_correction.requirement_ledger import PlannerAttemptKind
@@ -118,11 +123,13 @@ def resolved(
     references: tuple[Any, ...] = (),
     window: dict[str, Any] | None = None,
     max_images: int | None = None,
+    image_transfer: dict[str, Any] | None = None,
     runtime_source: bool = False,
 ) -> ResolvedRuntimeSettings:
     """``runtime_source``: the edit grant waits for its linked generation's picture as SOURCE."""
     raw = profile()
     merge_overlay(raw["openai_vlm"]["window"], window or {})
+    raw["openai_vlm"]["capability"]["vision"]["image_transfer"].update(image_transfer or {})
     if max_images is not None:
         raw["openai_vlm"]["capability"]["vision"]["max_images"] = max_images
         backend = raw["vlm_backends"][raw["vlm_role_backends"]["audit"]]
@@ -565,6 +572,67 @@ async def test_enhancer_entrypoint_checks_a_changed_rewrite_against_the_trusted_
         assert result.lineage["reason"] == "candidate_count_or_negation_differs"
     assert result.lineage["enhancer_provider_id"] == "openai"
     assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut_call", ["rewrite", "check"])
+@pytest.mark.parametrize("chat", [False, True])
+async def test_a_cut_enhancement_reply_is_named_and_records_its_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chat: bool, cut_call: str
+) -> None:
+    """A cut rewrite reads as on the other lanes. A cut check is not a cut rewrite."""
+    configured = resolved(tmp_path, audit=cloud_invocation(tmp_path), chat=chat)
+    monkeypatch.setattr(
+        "image_correction.prompt_enhancement.VlmPromptRenderer", lambda _: VlmPromptRenderer(ROOT)
+    )
+    monkeypatch.setattr(SecretLoader, "load", lambda *_: LoadedSecret(DUMMY))
+    finish = "length" if chat else "max_output_tokens"
+    cut = (
+        {"finish": finish}
+        if chat
+        else {"status": "incomplete", "incomplete_details": {"reason": finish}}
+    )
+    rewrite = response(
+        {"prompt": "At twilight, a red fox, no hat.", "image_references": []}, chat=chat
+    )
+    calls = mock_sdk(monkeypatch, [cut] if cut_call == "rewrite" else [rewrite, cut], chat=chat)
+    reader = clear_reader()
+    reader = replace(
+        reader,
+        settings=reader.settings.model_copy(update={"timeout_seconds": OFFLINE_CALL_TIMEOUT}),
+    )
+    budget = GeneratorTokenizerDouble()
+    with bound_model_text_job(
+        request_id="fixture-job",
+        request_sha256=digest(ORIGINAL),
+        allow_cloud=True,
+        cancelled=lambda: False,
+        remaining_seconds=lambda: OFFLINE_CALL_TIMEOUT,
+        replay=False,
+    ):
+        result = await PromptEnhancer.from_resolved(configured, model_text_reader=reader).enhance(
+            ORIGINAL,
+            ledger=trusted_ledger(ORIGINAL),
+            budget=budget,
+            generator_identity=budget.identity,
+            generator_limit=GENERATOR_LIMIT,
+            request_id="job",
+            allow_cloud=True,
+        )
+    assert result.enhanced_prompt is None
+    if cut_call == "check":
+        assert len(calls) == 2 and "rewrite_output_bound" not in result.lineage
+        assert result.lineage["reason"] == "openai_enhancement_output_truncated"
+        return
+    assert len(calls) == 1
+    assert result.lineage["reason"] == REWRITE_OUTPUT_TRUNCATED
+    assert result.lineage["rewrite_output_bound"] == {
+        "provider_id": "openai",
+        "finish_reason": finish,
+        "max_output_tokens": 2048,
+        "completion_tokens": None,
+        "prompt_tokens": None,
+    }
 
 
 @pytest.mark.parametrize("field", list(Vision.model_fields))

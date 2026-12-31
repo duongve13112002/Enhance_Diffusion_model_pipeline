@@ -59,6 +59,7 @@ from tests.knowledge_curator_support import (
     csv_row,
     example_profile,
     import_limits,
+    import_profile_payload,
     jpeg_bytes,
     link_directory,
     make_store,
@@ -123,7 +124,6 @@ def _run(
         project_root=project_root,
         limits=limits or import_limits(),
         max_records_per_transaction=per_transaction,
-        max_read_records=2_000,
         commit=commit,
         command="test",
     )
@@ -170,7 +170,7 @@ def test_example_profile_loads_and_no_row_grants_cloud(profile: CuratorImportPro
 
 
 def test_profile_rejects_cloud_grant_and_overlapping_identities(project_root: Path) -> None:
-    base = example_profile(project_root).model_dump(mode="python")
+    base = import_profile_payload(example_profile(project_root))
     rule = base["licenses"]["CC0-1.0"] | {"granted_actions": ["send_to_cloud"]}
     with pytest.raises(ValidationError):
         CuratorImportProfile.model_validate({**base, "licenses": {"CC0-1.0": rule}})
@@ -192,7 +192,7 @@ def test_profile_rejects_cloud_grant_and_overlapping_identities(project_root: Pa
 def test_identity_pattern_limits_are_required_and_control_validation(
     profile: CuratorImportProfile, limit: str, patterns: tuple[str, ...]
 ) -> None:
-    payload = profile.model_dump(mode="python") | {
+    payload = import_profile_payload(profile) | {
         limit: 2,
         "refused_identity_patterns": patterns,
     }
@@ -210,7 +210,7 @@ def test_source_title_template_uses_the_required_profile_limit(
     profile: CuratorImportProfile,
 ) -> None:
     limit = "max_source_title_template_characters"
-    payload = profile.model_dump(mode="python")
+    payload = import_profile_payload(profile)
     template = "x" * profile.max_source_title_template_characters + "{concept}"
     with pytest.raises(ValidationError, match=limit):
         CuratorImportProfile.model_validate(payload | {"source_title_template": template})
@@ -235,7 +235,7 @@ def test_source_title_template_uses_the_required_profile_limit(
 def test_publisher_text_uses_the_required_profile_limit(
     profile: CuratorImportProfile, field: str, limit: str, placement: str
 ) -> None:
-    payload = profile.model_dump(mode="python")
+    payload = import_profile_payload(profile)
     host = payload["publishers"]["commons.wikimedia.org"]
     rights_class = payload["rights_classes"]["rnd_noncommercial"]
     text = "x" * (payload[limit] + 1)
@@ -260,7 +260,7 @@ def test_publisher_text_uses_the_required_profile_limit(
 def _licence_profile(project_root: Path, license_id: str, **flags: bool) -> CuratorImportProfile:
     """The example profile with one licence row under ``license_id`` (flags default to CC BY)."""
 
-    base = example_profile(project_root).model_dump(mode="python")
+    base = import_profile_payload(example_profile(project_root))
     rule = base["licenses"]["CC-BY-4.0"] | flags
     return CuratorImportProfile.model_validate({**base, "licenses": {license_id: rule}})
 
@@ -336,7 +336,7 @@ def test_refused_license_marks_are_a_profile_value_that_only_words_the_refusal(
 ) -> None:
     """Override: a profile naming no marks still refuses the id, without naming a mark."""
 
-    base = example_profile(project_root).model_dump(mode="python")
+    base = import_profile_payload(example_profile(project_root))
     assert base["refused_license_marks"] == ("NC", "ND", "PDM", "PD", "PUBLICDOMAIN")
     rule = base["licenses"]["CC-BY-4.0"]
     for marks, named in (((), False), (("ND",), False), (("NC",), True)):
@@ -350,13 +350,13 @@ def test_refused_license_marks_are_a_profile_value_that_only_words_the_refusal(
 def test_refused_license_marks_refuse_invalid_marks(
     project_root: Path, bad: tuple[str, ...]
 ) -> None:
-    base = example_profile(project_root).model_dump(mode="python")
+    base = import_profile_payload(example_profile(project_root))
     with pytest.raises(ValidationError, match="refused_license_marks"):
         CuratorImportProfile.model_validate({**base, "refused_license_marks": bad})
 
 
 def test_refused_license_marks_are_required(project_root: Path) -> None:
-    base = example_profile(project_root).model_dump(mode="python")
+    base = import_profile_payload(example_profile(project_root))
     del base["refused_license_marks"]
     with pytest.raises(ValidationError, match="refused_license_marks"):
         CuratorImportProfile.model_validate(base)

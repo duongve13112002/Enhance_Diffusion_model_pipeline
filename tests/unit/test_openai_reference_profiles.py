@@ -110,26 +110,6 @@ REFUSED: dict[str, tuple[bool, Callable[[dict[str, Any]], None], str]] = {
         lambda raw: raw["vlm_backends"]["luna_vision"]["capabilities"].update(max_images=4),
         "room for 5",
     ),
-    "image_bytes": (
-        False,
-        lambda raw: _check(raw).update(max_image_bytes=24001),
-        "reviewed vision limits",
-    ),
-    "second_look_image_bytes": (
-        True,
-        lambda raw: _check(raw)["second_look"].update(max_image_bytes=24000 + 1),
-        "reviewed vision limits",
-    ),
-    "second_look_total_bytes": (
-        True,
-        lambda raw: _vision(raw, max_total_bytes=99999),
-        "reviewed vision limits",
-    ),
-    "pixels": (
-        False,
-        lambda raw: _check(raw).update(max_image_pixels=1024 * 1024 + 1),
-        "reviewed vision limits",
-    ),
     "other_backend": (
         False,
         lambda raw: raw["vlm_role_backends"].update(reference_verifier="local_vlm"),
@@ -146,6 +126,18 @@ def test_a_missing_or_too_small_setting_is_refused_at_load(name: str) -> None:
     change(raw)
     with pytest.raises(ValidationError, match=reason):
         RuntimeSettings.model_validate(raw)
+
+
+def test_a_picture_bound_above_the_vision_limits_loads_because_the_transport_scales() -> None:
+    raw = reference_profile(look=True)
+    vision = raw["openai_vlm"]["capability"]["vision"]
+    above = {
+        "max_image_bytes": vision["max_total_bytes"] + 1,
+        "max_image_pixels": vision["max_patches"] * vision["patch_edge_pixels"] ** 2 + 1,
+    }
+    _check(raw).update(above)
+    _check(raw)["second_look"].update(above)
+    assert RuntimeSettings.model_validate(raw).openai_vlm is not None
 
 
 def test_an_absent_provider_id_follows_the_named_binding() -> None:

@@ -68,6 +68,7 @@ from image_correction.knowledge_contracts import (
     payload_identity,
 )
 from image_correction.knowledge_curator_pin import PIN_FILE_PATTERN, PIN_MAX_CHARS
+from image_correction.knowledge_declared_names_settings import DeclaredNamesSettings
 from image_correction.knowledge_import import (
     KnowledgeImportError,
     KnowledgeImportLimits,
@@ -264,9 +265,10 @@ class RightsClassRule(_ProfileModel):
 
 
 class InforImportRule(_ProfileModel):
-    """Bounds of the ``import-infor`` path: one folder per keyword, ``infor.txt`` plus images."""
+    """Bounds and name settings for folders containing ``infor.txt`` plus images."""
 
     infor_filename: str = Field(min_length=1, max_length=255)
+    declared_names: DeclaredNamesSettings | None = Field(exclude_if=lambda value: value is None)
     max_infor_bytes: StrictInt = Field(gt=0)
     max_description_characters: StrictInt = Field(gt=0)
     max_folders: StrictInt = Field(gt=0)
@@ -498,6 +500,12 @@ class CuratorImportProfile(_ProfileModel):
         )
         if any(enabled != self.vlm_prescreen_enabled for enabled in screen_fields):
             raise ValueError("VLM pre-screen profile, stage and image budget must match enablement")
+        if (
+            self.vlm_prescreen_enabled
+            and self.infor_import is not None
+            and self.infor_import.declared_names is not None
+        ):
+            raise ValueError("VLM pre-screen for declared-name folders is not implemented yet")
         return self
 
     def _validate_refused_identity_patterns(self) -> None:
@@ -1200,6 +1208,7 @@ def linked_asset_payloads(
     source_locator: str,
     method: str,
     variant_tag: str | None = None,
+    visibility: Literal["declared"] | None = None,
 ) -> list[KnowledgePayload]:
     """The linked records of one image: rights, applicability, transfer, provenance, source,
     one ``depicts`` assertion per ``(concept_id, label)`` and the asset itself (carrying the
@@ -1265,6 +1274,7 @@ def linked_asset_payloads(
                     subject_id=concept_id,
                     predicate=DEPICTS_PREDICATE,
                     object_or_value=label,
+                    qualifiers={} if visibility is None else {"visibility": visibility},
                     source_document_id=source_id,
                     selector=profile.selector,
                     publisher_id=publisher.publisher_id,
@@ -1707,12 +1717,15 @@ def execute_import(
     project_root: str | Path,
     limits: KnowledgeImportLimits,
     max_records_per_transaction: int,
-    max_read_records: int,
     commit: bool,
     command: str,
 ) -> dict[str, Any]:
     """Validate and (unless dry-run) append the planned drafts; returns the JSON report."""
 
+    if planned.origin.get("description_source") == "model_describe":
+        raise CuratorImportError(
+            "model descriptions must enter the store through the approved manifest"
+        )
     report = _base_report(planned, command=command, commit=commit)
     if planned.issues:
         report["status"] = "refused"
@@ -1726,7 +1739,7 @@ def execute_import(
     except ProjectPathError as error:
         raise CuratorImportError("the staging directory must be inside the project") from error
     with store._authorization_scope() as authorization:
-        current, _, _ = authorization.read_heads(max_read_records)
+        current, _, _ = authorization.read_heads()
         heads = _preflight(current, planned, report)
         if report["conflicts"] or report["issues"]:
             report["status"] = "refused"

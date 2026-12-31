@@ -250,8 +250,9 @@ PAIRED: dict[str, dict[str, Any]] = {
 }
 
 
-def test_every_field_has_an_override_and_refusal_row() -> None:
-    assert set(ROWS) == set(GenerationConceptSelectionSettings.model_fields)
+def test_every_active_field_has_an_override_and_refusal_row() -> None:
+    assert set(ROWS) | {"batch"} == set(GenerationConceptSelectionSettings.model_fields)
+    assert overlay_values()["batch"] is None
 
 
 @pytest.mark.parametrize("field", sorted(GenerationConceptSelectionSettings.model_fields))
@@ -259,7 +260,10 @@ def test_a_missing_field_is_refused_never_defaulted(field: str) -> None:
     values = overlay_values()
     del values[field]
 
-    with pytest.raises(ValidationError, match="must declare every setting"):
+    message = (
+        "missing required setting: batch" if field == "batch" else "must declare every setting"
+    )
+    with pytest.raises(ValidationError, match=message):
         GenerationConceptSelectionSettings.model_validate(values)
 
 

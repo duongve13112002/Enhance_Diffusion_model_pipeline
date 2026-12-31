@@ -14,6 +14,7 @@ from typing import Any, Protocol
 
 from image_correction.concept_model_pool import ConceptModelPool, load_concept_model_pool
 from image_correction.concept_pool_binding import PoolBindingRegistry
+from image_correction.concept_pool_contracts import configured_pool_version
 from image_correction.concept_pool_loaders import (
     BackendFactory,
     PoolModelLender,
@@ -646,6 +647,9 @@ def compose_concept_pool_service(
     )
     return ConceptPoolService(
         settings=settings,
+        contract_version=configured_pool_version(
+            has_reference_selection=runtime.reference_selection is not None
+        ),
         catalogue_key=production.catalogue_key,
         load_catalogue=production.load_concept_catalogue,
         embedder=_runtime_embedder(runtime, embeddings),

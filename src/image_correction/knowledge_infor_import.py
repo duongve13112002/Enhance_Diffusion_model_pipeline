@@ -1,7 +1,7 @@
 """Keyword-folder import (R3-KB-IMPORT): ``<folder>/infor.txt`` plus images become curator drafts.
 
-Each direct sub-folder of the source holds one ``infor.txt`` and the images that depict its
-concept. The first line of ``infor.txt`` is the concept keyword; the remaining lines are the
+Each direct sub-folder of the source holds one ``infor.txt`` and its images. The first line
+holds a keyword or, with declared names enabled, a separated list. The remaining lines are the
 concept description, kept verbatim. The only changes are a stripped UTF-8 BOM, CRLF/CR to LF,
 NFC normalization and trimmed blank edges. Nothing is translated, aliased or inferred from the
 folder, and any character that could hide text (controls, format and default-ignorable
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import unicodedata
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -37,6 +38,7 @@ from image_correction.knowledge_concept_labels import (
     load_label_inputs,
 )
 from image_correction.knowledge_contracts import (
+    AssertionPayload,
     AssetPayload,
     ConceptPayload,
     KnowledgePayload,
@@ -63,6 +65,7 @@ from image_correction.knowledge_curator_import import (
     linked_asset_payloads,
     rights_permissions,
 )
+from image_correction.knowledge_declared_names_settings import DeclaredNamesSettings
 from image_correction.knowledge_import import KnowledgeImportLimits
 from image_correction.knowledge_unicode import has_allowed_scripts, is_default_ignorable
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
@@ -93,9 +96,16 @@ class InforParseError(ValueError):
 class InforText:
     keyword: str
     description: str
+    declared_names: tuple[str, ...] = ()
 
 
-def parse_infor(data: bytes, *, max_bytes: int, max_description_characters: int) -> InforText:
+def parse_infor(
+    data: bytes,
+    *,
+    max_bytes: int,
+    max_description_characters: int,
+    declared_names: DeclaredNamesSettings | None = None,
+) -> InforText:
     """Split ``infor.txt`` bytes into the keyword (first line) and the verbatim description."""
 
     if len(data) > max_bytes:
@@ -106,15 +116,21 @@ def parse_infor(data: bytes, *, max_bytes: int, max_description_characters: int)
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         raise InforParseError("infor_encoding", "infor.txt must be UTF-8") from None
-    text = unicodedata.normalize("NFC", text.replace("\r\n", "\n").replace("\r", "\n"))
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if declared_names is None:
+        text = unicodedata.normalize("NFC", text)
     # Checked before trimming: str.strip() would silently drop edge controls such as U+0085.
     _refuse_hidden_characters(text)
     first, _, rest = text.partition("\n")
     keyword = first.strip()
-    description = rest.strip()
+    description = unicodedata.normalize("NFC", rest).strip() if declared_names else rest.strip()
     if not keyword:
         raise InforParseError("keyword_missing", "the first line of infor.txt must be the keyword")
-    _check_keyword(keyword)
+    names: tuple[str, ...] = ()
+    if declared_names is None:
+        _check_keyword(keyword)
+    else:
+        names = _split_declared_names(keyword, declared_names.separator)
     if not description:
         raise InforParseError(
             "description_missing", "infor.txt needs a description after the keyword line"
@@ -125,7 +141,27 @@ def parse_infor(data: bytes, *, max_bytes: int, max_description_characters: int)
             f"the description has {len(description)} characters; the profile allows "
             f"{max_description_characters}",
         )
-    return InforText(keyword=keyword, description=description)
+    return InforText(keyword=keyword, description=description, declared_names=names)
+
+
+def _split_declared_names(line: str, separator: str) -> tuple[str, ...]:
+    names = tuple(unicodedata.normalize("NFC", part.strip()) for part in line.split(separator))
+    seen: set[str] = set()
+    for name in names:
+        if not name:
+            raise InforParseError("declared_name_empty", "the declared name list has an empty part")
+        if separator in name:
+            raise InforParseError(
+                "declared_separator_form", "use the configured Unicode form of the separator"
+            )
+        _check_keyword(name)
+        identity = fold(name)
+        if identity in seen:
+            raise InforParseError(
+                "declared_name_duplicate", "the declared name list repeats a name"
+            )
+        seen.add(identity)
+    return names
 
 
 def _refuse_hidden_characters(value: str) -> None:
@@ -170,6 +206,7 @@ class InforFolder:
     # sidecar's own digest, kept in the provenance of the records it tags.
     variants: Mapping[str, str] = field(default_factory=dict)
     variants_sha256: str | None = None
+    skipped_duplicates: tuple[tuple[ImageInfo, ImageInfo], ...] = ()
 
 
 def parse_variants(
@@ -239,6 +276,11 @@ def plan_infor_import(
     rule = profile.infor_import
     if rule is None:
         raise CuratorImportError("the import profile has no infor_import section")
+    declared = rule.declared_names
+    if declared is not None and declared.description is not None and verified_read is None:
+        raise CuratorImportError("model_describe requires the sealed folder manifest workflow")
+    if declared is not None and attachments:
+        raise CuratorImportError("folder attachments are not implemented yet for declared names")
     class_rule = profile.rights_classes.get(rights_class)
     if class_rule is None:
         raise CuratorImportError(
@@ -253,11 +295,14 @@ def plan_infor_import(
         raise CuratorImportError("the source folder must be inside the project") from error
     if not source_root.is_dir():
         raise CuratorImportError("the source must be a folder")
-    bindings: Mapping[str, ConceptLabelEntry] = (
-        {}
+    entries = (
+        ()
         if profile.concept_labels is None
-        else keyword_bindings(load_label_inputs(profile.concept_labels, root).entries)
+        else load_label_inputs(profile.concept_labels, root).entries
     )
+    bindings = dict(keyword_bindings(entries))
+    if declared is not None:
+        bindings.update((fold(alias), entry) for entry in entries for alias in entry.aliases)
 
     def concept_id_of(keyword: str) -> str:
         bound = bindings.get(fold(keyword))
@@ -287,11 +332,30 @@ def plan_infor_import(
         "mode": "infor_folders",
         "rights_class": rights_class,
         "folders": len(folders),
-        "drafts": [
+    }
+    declared_topics = None
+    if declared is None:
+        origin["drafts"] = [
             _draft_summary(folder, rights_class, concept_id_of, attached.get(folder.name))
             for folder in folders
-        ],
-    }
+        ]
+    else:
+        declared_topics = {
+            folder.name: tuple((concept_id_of(name), name) for name in folder.text.declared_names)
+            for folder in folders
+        }
+        origin.update(
+            visibility_mode=declared.visibility_mode,
+            description_source=declared.description_mode,
+            drafts=[
+                {
+                    **_draft_summary(folder, rights_class, concept_id_of, keyword=name),
+                    "description": folder.text.description,
+                }
+                for folder in folders
+                for _, name in declared_topics[folder.name]
+            ],
+        )
     if issues:
         return PlannedImport((), {}, tuple(issues), (), origin)
     records, sources, build_issues = _build_records(
@@ -302,7 +366,11 @@ def plan_infor_import(
         rights_class=rights_class,
         now=now,
         attachments=attached,
+        declared_topics=declared_topics,
+        source_scope=declared_source_scope(source_root.relative_to(root)) if declared else None,
     )
+    if declared is not None and not build_issues:
+        _add_declared_review(origin, folders, records)
     return PlannedImport(
         records=tuple(records) if not build_issues else (),
         sources=sources if not build_issues else {},
@@ -312,21 +380,76 @@ def plan_infor_import(
     )
 
 
+def declared_source_scope(relative_source: Path) -> str:
+    """Protocol-bound prefix for provenance records of one project-local v3 source tree."""
+    return f"urn:x-infor-declared:{quote(relative_source.as_posix(), safe='')}:"
+
+
+def _add_declared_review(
+    origin: dict[str, Any], folders: Sequence[InforFolder], records: Sequence[KnowledgeRecord]
+) -> None:
+    links: dict[str, list[dict[str, Any]]] = {}
+    concepts = []
+    for record in records:
+        payload = record.payload
+        if isinstance(payload, ConceptPayload):
+            concepts.append(
+                {
+                    "concept_id": record.record_id,
+                    "preferred_label": payload.concept.preferred_label,
+                    "description": payload.concept.description,
+                    "payload_sha256": record.payload_sha256,
+                }
+            )
+        elif isinstance(payload, AssertionPayload):
+            item = payload.assertion
+            links.setdefault(item.sha256, []).append(
+                {
+                    "assertion_id": item.assertion_id,
+                    "concept_id": item.subject_id,
+                    "keyword": item.object_or_value,
+                    "visibility": item.qualifiers["visibility"],
+                }
+            )
+    origin["concepts"] = concepts
+    origin["pictures"] = [
+        {
+            "path": f"{folder.name}/{image.path.name}",
+            "sha256": image.sha256,
+            "links": links[image.sha256],
+        }
+        for folder in folders
+        for image in folder.images
+    ]
+    duplicates = [
+        {
+            "path": f"{folder.name}/{skipped.path.name}",
+            "retained_path": f"{folder.name}/{retained.path.name}",
+            "sha256": skipped.sha256,
+        }
+        for folder in folders
+        for skipped, retained in folder.skipped_duplicates
+    ]
+    if duplicates:
+        origin["skipped_duplicates"] = duplicates
+
+
 def _draft_summary(
     folder: InforFolder,
     rights_class: str,
     concept_id_of: Callable[[str], str],
     attachment: ConceptPayload | None = None,
+    *,
+    keyword: str | None = None,
 ) -> dict[str, Any]:
     """One dry-run row: what the curator will be asked to review for this folder."""
 
+    keyword = folder.text.keyword if keyword is None else keyword
     row: dict[str, Any] = {
         "folder": folder.name,
-        "keyword": folder.text.keyword,
+        "keyword": keyword,
         "concept_id": (
-            concept_id_of(folder.text.keyword)
-            if attachment is None
-            else attachment.concept.concept_id
+            concept_id_of(keyword) if attachment is None else attachment.concept.concept_id
         ),
         "image_count": len(folder.images),
         "image_sha256": [image.sha256 for image in folder.images],
@@ -376,7 +499,9 @@ def scan_infor_folders(
             folder = _scan_folder(entry, rule, limits, issues, verified_read)
             if folder is not None:
                 folders.append(folder)
-    issues.extend(_duplicate_issues(folders, concept_id_of))
+    issues.extend(
+        _duplicate_issues(folders, concept_id_of, declared=rule.declared_names is not None)
+    )
     return folders, issues
 
 
@@ -459,6 +584,7 @@ def _scan_folder(
             data,
             max_bytes=rule.max_infor_bytes,
             max_description_characters=rule.max_description_characters,
+            declared_names=rule.declared_names,
         )
     except OSError:
         issues.append(_issue("infor_unreadable", "infor.txt could not be read", folder))
@@ -468,6 +594,8 @@ def _scan_folder(
         return None
     if not images and len(issues) == before:
         issues.append(_issue("no_images", "the folder holds no image", folder))
+    if rule.declared_names is not None and len(images) > rule.max_images_per_folder:
+        issues.append(_issue("too_many_images", "the folder exceeds max_images_per_folder", folder))
     variants: dict[str, str] = {}
     variants_sha256: str | None = None
     if sidecar is not None and len(issues) == before:
@@ -490,6 +618,15 @@ def _scan_folder(
             issues.append(_issue(error.code, error.message, folder))
     if len(issues) != before:
         return None
+    skipped: list[tuple[ImageInfo, ImageInfo]] = []
+    if rule.declared_names is not None:
+        # All files and the sidecar have been validated. The scan is in filename order.
+        retained: dict[str, ImageInfo] = {}
+        for image in images:
+            first = retained.setdefault(image.sha256, image)
+            if first is not image:
+                skipped.append((image, first))
+        images = list(retained.values())
     return InforFolder(
         name=folder.name,
         infor_sha256=hashlib.sha256(data).hexdigest(),
@@ -497,6 +634,7 @@ def _scan_folder(
         images=tuple(sorted(images, key=lambda image: image.sha256)),
         variants=variants,
         variants_sha256=variants_sha256,
+        skipped_duplicates=tuple(skipped),
     )
 
 
@@ -510,34 +648,56 @@ def _read_infor_file(
 
 
 def _duplicate_issues(
-    folders: Sequence[InforFolder], concept_id_of: Callable[[str], str]
+    folders: Sequence[InforFolder], concept_id_of: Callable[[str], str], *, declared: bool
 ) -> list[ImportIssue]:
-    """Two folders with one keyword, or one image twice, would merge or split evidence."""
+    """Refuse ambiguous concepts and any repeated image still present after the folder scan."""
 
     issues: list[ImportIssue] = []
     keywords: dict[str, str] = {}
-    images: dict[str, str] = {}
+    images: dict[str, Path] = {}
     for folder in folders:
-        concept_id = concept_id_of(folder.text.keyword)
-        if concept_id in keywords:
-            issues.append(
-                ImportIssue(
-                    "duplicate_keyword",
-                    f"the keyword repeats the one of folder {keywords[concept_id]!r}",
-                    file=folder.name,
-                )
-            )
-        keywords.setdefault(concept_id, folder.name)
-        for image in folder.images:
-            if image.sha256 in images:
+        if declared:
+            concept_ids = {concept_id_of(name) for name in folder.text.declared_names}
+            if len(concept_ids) != len(folder.text.declared_names):
                 issues.append(
                     ImportIssue(
-                        "duplicate_image_bytes",
-                        f"identical image bytes already appear in folder {images[image.sha256]!r}",
+                        "duplicate_declared_concept",
+                        "several names in this folder resolve to the same concept",
                         file=folder.name,
                     )
                 )
-            images.setdefault(image.sha256, folder.name)
+        else:
+            concept_id = concept_id_of(folder.text.keyword)
+            if concept_id in keywords:
+                issues.append(
+                    ImportIssue(
+                        "duplicate_keyword",
+                        f"the keyword repeats the one of folder {keywords[concept_id]!r}",
+                        file=folder.name,
+                    )
+                )
+            keywords.setdefault(concept_id, folder.name)
+        for image in folder.images:
+            previous = images.get(image.sha256)
+            if previous is not None:
+                if declared:
+                    previous_name = f"{previous.parent.name}/{previous.name}"
+                    current_name = f"{folder.name}/{image.path.name}"
+                    message = (
+                        f"identical image bytes appear in {previous_name!r} and {current_name!r}"
+                    )
+                else:
+                    message = (
+                        f"identical image bytes already appear in folder {previous.parent.name!r}"
+                    )
+                issues.append(
+                    ImportIssue(
+                        "duplicate_image_bytes",
+                        message,
+                        file=folder.name,
+                    )
+                )
+            images.setdefault(image.sha256, image.path)
     return issues
 
 
@@ -561,6 +721,8 @@ def _build_records(
     rights_class: str,
     now: datetime,
     attachments: Mapping[str, ConceptPayload] | None = None,
+    declared_topics: Mapping[str, tuple[tuple[str, str], ...]] | None = None,
+    source_scope: str | None = None,
 ) -> tuple[list[KnowledgeRecord], dict[str, AssetSource], list[ImportIssue]]:
     shared: dict[str, KnowledgePayload] = {}
     per_asset: list[KnowledgePayload] = []
@@ -575,44 +737,49 @@ def _build_records(
         commercial_use_allowed=class_rule.commercial_use_allowed,
         cloud_retention_allowed=cloud_retention_for(profile.cloud_use),
     )
+    if declared_topics is not None:
+        rule = profile.infor_import
+        assert rule is not None and rule.declared_names is not None
+        shared, issues = _merge_declared_concepts(folders, declared_topics, bindings, profile, rule)
+        if issues:
+            return [], {}, issues
     for folder in folders:
-        keyword = folder.text.keyword
-        # A keyword the pinned label table names rebuilds the stored concept exactly (same id,
-        # label, aliases and version); the image records keep the infor keyword as imported.
-        bound = bindings.get(fold(keyword))
-        attachment = None if attachments is None else attachments.get(folder.name)
-        concept_id = (
-            attachment.concept.concept_id
-            if attachment is not None
-            else concept_id_for(keyword)
-            if bound is None
-            else bound.concept_id
-        )
         # Folder names are only provenance; percent-encoding keeps the URN inert ASCII.
         folder_ref = quote(folder.name, safe="")
+        concepts: tuple[tuple[str, str], ...]
         try:
-            shared[concept_id] = attachment or ConceptPayload(
-                concept=ReferenceConcept(
-                    concept_id=concept_id,
-                    version_id=f"{concept_id}-ref-v1" if bound is None else bound.version_id,
-                    kind=profile.concept_kind,
-                    preferred_label=keyword if bound is None else bound.preferred_label,
-                    labels={} if bound is None else bound.labels,
-                    description=folder.text.description,
+            if declared_topics is None:
+                keyword = folder.text.keyword
+                bound = bindings.get(fold(keyword))
+                attachment = None if attachments is None else attachments.get(folder.name)
+                concept_id = (
+                    attachment.concept.concept_id
+                    if attachment is not None
+                    else concept_id_for(keyword)
+                    if bound is None
+                    else bound.concept_id
                 )
-            )
+                shared[concept_id] = attachment or _concept(
+                    concept_id, keyword, bound, folder.text.description, profile
+                )
+                concepts = ((concept_id, keyword),)
+            else:
+                concepts = declared_topics[folder.name]
+                keyword = concepts[0][1]
             for image in folder.images:
+                locator = f"urn:x-infor-folder:{folder_ref}:sha256:{folder.infor_sha256}"
+                if source_scope is not None:
+                    path_ref = quote(f"{folder.name}/{image.path.name}", safe="")
+                    locator = f"{source_scope}{path_ref}:sha256:{folder.infor_sha256}"
                 payloads = linked_asset_payloads(
                     image.sha256,
                     image.content_type,
-                    concepts=[(concept_id, keyword)],
+                    concepts=concepts,
                     rights=grant,
                     publisher=publisher,
                     profile=profile,
                     source_title=profile.source_title_template.format(concept=keyword),
-                    source_locator=(
-                        f"urn:x-infor-folder:{folder_ref}:sha256:{folder.infor_sha256}"
-                    ),
+                    source_locator=locator,
                     method=(
                         f"infor folder import; folder {folder_ref}; infor sha256 "
                         f"{folder.infor_sha256}; "
@@ -625,6 +792,7 @@ def _build_records(
                         "user; unreviewed, pending curator review"
                     ),
                     variant_tag=folder.variants.get(image.sha256),
+                    visibility=None if declared_topics is None else "declared",
                 )
                 per_asset.extend(payloads)
                 asset = next(item for item in payloads if isinstance(item, AssetPayload))
@@ -645,7 +813,90 @@ def _build_records(
         draft_record(payload, domain=profile.domain, importer_id=profile.importer_id, now=now)
         for payload in (*(shared[key] for key in sorted(shared)), *per_asset)
     ]
+    if declared_topics is not None and len({record.record_id for record in records}) != len(
+        records
+    ):
+        return [], {}, [ImportIssue("duplicate_record_id", "declared records share a record id")]
     return records, sources, []
+
+
+def _merge_declared_concepts(
+    folders: Sequence[InforFolder],
+    topics: Mapping[str, tuple[tuple[str, str], ...]],
+    bindings: Mapping[str, ConceptLabelEntry],
+    profile: CuratorImportProfile,
+    rule: InforImportRule,
+) -> tuple[dict[str, KnowledgePayload], list[ImportIssue]]:
+    settings = rule.declared_names
+    assert settings is not None
+    groups: dict[str, list[tuple[InforFolder, str]]] = defaultdict(list)
+    for folder in sorted(folders, key=lambda item: item.name):
+        for concept_id, keyword in topics[folder.name]:
+            groups[concept_id].append((folder, keyword))
+    shared: dict[str, KnowledgePayload] = {}
+    issues: list[ImportIssue] = []
+    for concept_id, group in groups.items():
+        first, label = group[0]
+        bound = bindings.get(fold(label))
+        identities = {
+            (binding.concept_id, True)
+            if (binding := bindings.get(fold(name)))
+            else (fold(name), False)
+            for _, name in group
+        }
+        if len(identities) != 1:
+            issues.append(
+                ImportIssue(
+                    "declared_concept_collision",
+                    "distinct identities share a concept id",
+                    file=first.name,
+                )
+            )
+            continue
+        if settings.description_order == "single_name_folder_first":
+            group = sorted(group, key=lambda item: len(item[0].text.declared_names) != 1)
+        descriptions = (
+            folder.text.description
+            for folder, _ in group
+            if settings.description is None or len(folder.text.declared_names) == 1
+        )
+        description = "\n\n".join(dict.fromkeys(descriptions)) or None
+        if description is not None and len(description) > rule.max_description_characters:
+            issues.append(
+                ImportIssue(
+                    "description_too_large",
+                    f"merged description for {concept_id} has {len(description)} characters; "
+                    f"the profile allows {rule.max_description_characters}",
+                    file=first.name,
+                )
+            )
+            continue
+        try:
+            shared[concept_id] = _concept(concept_id, label, bound, description, profile)
+        except ValidationError as error:
+            issues.append(
+                ImportIssue("invalid_record", describe_validation_error(error), file=first.name)
+            )
+    return shared, issues
+
+
+def _concept(
+    concept_id: str,
+    keyword: str,
+    bound: ConceptLabelEntry | None,
+    description: str | None,
+    profile: CuratorImportProfile,
+) -> ConceptPayload:
+    return ConceptPayload(
+        concept=ReferenceConcept(
+            concept_id=concept_id,
+            version_id=f"{concept_id}-ref-v1" if bound is None else bound.version_id,
+            kind=profile.concept_kind,
+            preferred_label=keyword if bound is None else bound.preferred_label,
+            labels={} if bound is None else bound.labels,
+            description=description,
+        )
+    )
 
 
 def _source(bundle_path: str, image: ImageInfo) -> AssetSource:

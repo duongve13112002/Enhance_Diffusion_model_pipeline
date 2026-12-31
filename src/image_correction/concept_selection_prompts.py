@@ -155,9 +155,12 @@ _PC_CONTEXT_GLOSSARY: Final = (
 )
 _PC_SINGLE_NAME: Final = _HEAD + _CONTEXT_RULE + _GLOSSARY_RULE + _PC[len(_HEAD) :]
 # Protocol-bound pc_r5 request guidance. The field structure is owned by the renderer.
-_JUDGED_USE_RULE: Final = (
+_JUDGED_USE_INTRO: Final = (
     "Do not decide what to pick; classify. First determine the meaning of the specific use "
-    "in judged_use. In that top-level object, text is the exact use being judged, before and after "
+    "in judged_use. "
+)
+_JUDGED_USE_FIELDS: Final = (
+    "text is the exact use being judged, before and after "
     "are its surrounding sentence text, and source_start is its position in the user's prompt. "
     "Read the three strings together to locate the use in text. The query may extend that text "
     "with its stated attributes or name. Judge the query for that occurrence. "
@@ -174,6 +177,7 @@ _JUDGED_USE_RULE: Final = (
     "other words in the sentence before classifying a candidate as same or narrower. "
     "A restored spelling or glossary translation of that name cannot supply this support. "
 )
+_JUDGED_USE_RULE: Final = _JUDGED_USE_INTRO + "In that top-level object, " + _JUDGED_USE_FIELDS
 _PC_JUDGED_USE: Final = (
     _HEAD + _CONTEXT_RULE + _GLOSSARY_RULE + _JUDGED_USE_RULE + _PC_RELATIONS_AND_REPLY
 )
@@ -385,19 +389,29 @@ class SelectionPrompt:
         payload, code = _object_of(content, {"relations", text_key})
         if payload is None:
             return None, code
-        relations, text = payload["relations"], payload[text_key]
-        if _text_defect(text, max_reason_characters):
-            return None, f"schema_violation:{text_key}"
-        if not isinstance(relations, dict):
-            return None, "schema_violation:relations"
-        if any(wire not in ids for wire in relations):
-            return None, "unknown_concept_id"
-        if set(relations) != set(ids) or any(
-            not isinstance(v, str) or v not in RELATIONS for v in relations.values()
-        ):
-            return None, "schema_violation:relations"
-        picks = tuple(wire for wire in ids if relations[wire] in pick_relations)
-        return ParsedReply(picks, text, dict(relations)), None
+        return _parse_relations(payload, ids, max_reason_characters, pick_relations, text_key)
+
+
+def _parse_relations(
+    payload: Mapping[str, Any],
+    ids: Sequence[str],
+    max_reason_characters: int,
+    pick_relations: Sequence[str],
+    text_key: str,
+) -> tuple[ParsedReply | None, str | None]:
+    relations, text = payload["relations"], payload[text_key]
+    if _text_defect(text, max_reason_characters):
+        return None, f"schema_violation:{text_key}"
+    if not isinstance(relations, dict):
+        return None, "schema_violation:relations"
+    if any(wire not in ids for wire in relations):
+        return None, "unknown_concept_id"
+    if set(relations) != set(ids) or any(
+        not isinstance(v, str) or v not in RELATIONS for v in relations.values()
+    ):
+        return None, "schema_violation:relations"
+    picks = tuple(wire for wire in ids if relations[wire] in pick_relations)
+    return ParsedReply(picks, text, dict(relations)), None
 
 
 V01: Final = SelectionPrompt(V01_ID, _V01_SYSTEM, "picks")
@@ -413,6 +427,27 @@ CONTEXT_PROMPT_ID: Final = "concept_select_guard_pc_r2"
 CONTEXT_GLOSSARY_PROMPT_ID: Final = "concept_select_guard_pc_r3"
 SINGLE_NAME_PROMPT_ID: Final = "concept_select_guard_pc_r4"
 JUDGED_USE_PROMPT_ID: Final = "concept_select_guard_pc_r5"
+BATCH_PROMPT_ID: Final = "concept_select_guard_batch_v1"
+BATCH_PARSER_VERSION: Final = "relations_batch_v1"
+BATCH_SYSTEM: Final = (
+    "Read each entry of keywords independently, using only that entry's data and candidates. "
+    "The rules below apply inside each entry, including its judged_use. "
+    "Return one JSON object whose keys are exactly the keyword IDs in keywords. Each value "
+    "is that keyword's reading and relations object. Classify every candidate for that keyword "
+    "once. Never use a candidate ID from another keyword. When none fits, report the relations "
+    "that explain why. Do not add a picks field. "
+    + _HEAD
+    + _CONTEXT_RULE
+    + _GLOSSARY_RULE
+    + _JUDGED_USE_INTRO
+    + "In that object, "
+    + _JUDGED_USE_FIELDS
+    + _RELATION_DEFINITIONS
+    + _TAIL
+)
+BATCH_PROMPT_SHA256: Final = hashlib.sha256(
+    f"{BATCH_PROMPT_ID}\0{BATCH_SYSTEM}".encode()
+).hexdigest()
 CONTEXT_REGISTRY: Final[Mapping[str, SelectionPrompt]] = {
     CONTEXT_PROMPT_ID: SelectionPrompt(CONTEXT_PROMPT_ID, _PC_CONTEXT, "reading_relations", True),
     CONTEXT_GLOSSARY_PROMPT_ID: SelectionPrompt(
@@ -467,6 +502,88 @@ def resolve_prompt(
     return prompt, check_pick_relations(prompt, pick_relations)
 
 
+def resolve_selection_prompt(
+    prompt_id: str, prompt_sha256: str, pick_relations: Sequence[str], *, batch: bool
+) -> tuple[SelectionPrompt, tuple[str, ...]]:
+    """Resolve the single renderer used on this path and check the configured wire revision."""
+
+    if not batch:
+        return resolve_prompt(prompt_id, prompt_sha256, pick_relations)
+    if (prompt_id, prompt_sha256) != (BATCH_PROMPT_ID, BATCH_PROMPT_SHA256):
+        raise SelectionPromptError("batch selection needs the pinned batch prompt")
+    single = CONTEXT_REGISTRY[JUDGED_USE_PROMPT_ID]
+    return single, check_pick_relations(single, pick_relations)
+
+
+def batch_roster(candidate_counts: Sequence[int]) -> dict[str, list[str]]:
+    """Opaque request-local IDs. Candidate IDs belong to exactly one keyword."""
+
+    roster = {}
+    for index, count in enumerate(candidate_counts, 1):
+        keyword = f"K{index}"
+        roster[keyword] = _batch_candidate_ids(keyword, count)
+    return roster
+
+
+def _batch_candidate_ids(keyword: str, count: int) -> list[str]:
+    return [f"{keyword}{wire}" for wire in wire_ids(count)]
+
+
+def batch_schema(roster: Mapping[str, Sequence[str]], max_reason_characters: int) -> dict[str, Any]:
+    single = CONTEXT_REGISTRY[JUDGED_USE_PROMPT_ID]
+    return {
+        "type": "object",
+        "required": list(roster),
+        "additionalProperties": False,
+        "properties": {
+            keyword: single.schema(ids, max_reason_characters) for keyword, ids in roster.items()
+        },
+    }
+
+
+def batch_entry_text(payload: Mapping[str, Any], ordinal: int) -> str:
+    keyword = f"K{ordinal}"
+    entry = {key: value for key, value in payload.items() if key != "task"}
+    candidates = payload["candidates"]
+    entry["keyword_id"] = keyword
+    entry["candidates"] = [
+        {**candidate, "id": wire}
+        for candidate, wire in zip(
+            candidates, _batch_candidate_ids(keyword, len(candidates)), strict=True
+        )
+    ]
+    return render_selection_payload(entry)
+
+
+def batch_user_text(entries: Sequence[str]) -> str:
+    return '{"keywords":[' + ",".join(entries) + '],"task":"concept_selection_batch"}'
+
+
+def parse_batch_reply(
+    content: str,
+    roster: Mapping[str, Sequence[str]],
+    max_reason_characters: int,
+    pick_relations: Sequence[str],
+) -> tuple[dict[str, ParsedReply] | None, str | None]:
+    payload, code = _object_of(content, set(roster))
+    if payload is None:
+        return None, code
+    replies = {}
+    for keyword, ids in roster.items():
+        entry = payload[keyword]
+        if not isinstance(entry, dict) or set(entry) != {"reading", "relations"}:
+            return None, "schema_violation:keys"
+        reply, code = _parse_relations(entry, ids, max_reason_characters, pick_relations, "reading")
+        if reply is None:
+            return None, code
+        try:
+            reply.reason.encode("utf-8")
+        except UnicodeEncodeError:
+            return None, "schema_violation:reading"
+        replies[keyword] = reply
+    return replies, None
+
+
 def selection_user_text(
     query: str,
     restored_text: str | None,
@@ -478,6 +595,35 @@ def selection_user_text(
     source_span_text: str | None = None,
     mark_occurrence: bool = False,
 ) -> str:
+    return render_selection_payload(
+        selection_payload(
+            query,
+            restored_text,
+            candidates,
+            context,
+            glossary_hints,
+            context_cut=context_cut,
+            source_span_text=source_span_text,
+            mark_occurrence=mark_occurrence,
+        )
+    )
+
+
+def render_selection_payload(payload: Mapping[str, Any]) -> str:
+    return json.dumps(dict(payload), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def selection_payload(
+    query: str,
+    restored_text: str | None,
+    candidates: Sequence[tuple[str, str, str]],
+    context: str | None = None,
+    glossary_hints: Mapping[str, str] | None = None,
+    *,
+    context_cut: KeywordContext | None = None,
+    source_span_text: str | None = None,
+    mark_occurrence: bool = False,
+) -> dict[str, Any]:
     """The payload: the keyword text, the restored guess (or null) and the candidates in pool
     order as ``(wire id, label, description)``; an empty description is sent as null. ``context``
     (the keyword's sentence) and ``glossary_hints`` are keys only when supplied, so a plain
@@ -504,7 +650,7 @@ def selection_user_text(
         payload["context"] = context
     if glossary_hints:
         payload["glossary_hints"] = dict(glossary_hints)
-    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return payload
 
 
 def _judged_use(

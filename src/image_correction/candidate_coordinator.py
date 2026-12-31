@@ -92,6 +92,7 @@ from image_correction.json_depth import (
     loads_bounded,
     validate_json_bounded,
 )
+from image_correction.keep_unchanged import RESTORE_OFF_REFUSED, off_refused
 from image_correction.masking import MaskValidationError, combine_masks
 from image_correction.placement_verification import PLACEMENT_INDEPENDENTLY_VERIFIED
 from image_correction.planning_dispatch import (
@@ -100,6 +101,7 @@ from image_correction.planning_dispatch import (
     GENERATION_DISPATCH_KEYS,
     GENERATION_JOB_METADATA_KEY,
     GENERATION_PLANNER_STOP_KEY,
+    IN_PROCESS_JOB_ID,
     KEY_AFTER_UNOBSERVED_TARGET,
     KEY_AFTER_UNPLANNED_VIOLATION,
     KEY_AFTER_UNUSABLE_PLANNER_REPLY,
@@ -124,7 +126,6 @@ from image_correction.planning_dispatch import (
     generation_planner_stop,
     generation_references,
     generation_scope,
-    is_generation_leg,
     record_keys_enabled,
     unplanned_descriptor,
     unplanned_record,
@@ -147,10 +148,12 @@ from image_correction.technical_verifier import (
     TechnicalCheckStatus,
     TechnicalOutcome,
     is_editor_placed_shape,
+    is_source_reuse_shape,
 )
 from image_correction.user_mask import (
     OUT_OF_REGION_DROPPED,
     SOURCE_DELIVERY_REASONS,
+    USER_MASK_EDITOR_UNSUPPORTED,
     USER_MASK_SOFT_GUIDE,
     order_routes_for_user_mask,
 )
@@ -839,15 +842,20 @@ class CandidateCoordinator:
         if any(item.ordinal >= job.candidate_index for item in prior):
             raise CandidateCoordinatorError("candidate cursor would repeat stored evidence")
         if job.candidate_index >= len(routes):
+            reason = (
+                USER_MASK_EDITOR_UNSUPPORTED
+                if not routes
+                and self._has_user_mask(job_id)
+                and IN_PROCESS_JOB_ID.fullmatch(job_id)
+                else "candidate_routes_exhausted"
+            )
             if automatic_exits:
-                return self._automatic_exit(
-                    job_id, "G10", "candidate_routes_exhausted", expected_etag=job.etag
-                )
+                return self._automatic_exit(job_id, "G10", reason, expected_etag=job.etag)
             return self._store.transition(
                 job_id,
                 CorrectionJobState.NEEDS_REVIEW,
                 expected_etag=job.etag,
-                reason_code="candidate_routes_exhausted",
+                reason_code=reason,
             )
 
         cancel_event = self._cancel_events.setdefault(job_id, threading.Event())
@@ -1019,6 +1027,9 @@ class CandidateCoordinator:
                     raise CandidateCoordinatorError("candidate job disappeared")
                 next_index = ordinal + 1
                 if next_index >= len(routes):
+                    refused = self._off_refused_exit(current, ordinal, automatic_exits)
+                    if refused is not None:
+                        return refused
                     if automatic_exits:
                         return self._automatic_exit(
                             job_id, "G12", "candidate_routes_exhausted", expected_etag=current.etag
@@ -1791,6 +1802,9 @@ class CandidateCoordinator:
                 return self._dispatch_exit(job_id, current, result, automatic_exits)
             next_index = ordinal + 1
             if next_index >= len(routes):
+                refused = self._off_refused_exit(current, ordinal, automatic_exits)
+                if refused is not None:
+                    return refused
                 unsupported = _is_eligibility_refusal(result) and self._only_unsupported_records(
                     job_id
                 )
@@ -1881,11 +1895,20 @@ class CandidateCoordinator:
             elif relation_attestation is not None:
                 raise CandidateCoordinatorError(RELATION_ATTESTATION_UNEXPECTED)
             # Persisted evidence determines integrity obligations even after a route change.
+            whole_picture = (
+                summary.get("composite") is None
+                and summary.get("keep_unchanged") is not None
+                and job.reason_code != COMPOSITE_EVIDENCE_UNBOUND
+            )
             if (
                 strategy is PreservationStrategyName.DETERMINISTIC_COMPOSITE
                 or summary.get("composite") is not None
                 or job.reason_code == COMPOSITE_EVIDENCE_UNBOUND
-            ) and not self._has_durable_composite_integrity(candidate):
+            ) and not (
+                self._candidate_integrity(candidate)
+                if whole_picture
+                else self._has_durable_composite_integrity(candidate)
+            ):
                 # A reviewer can resolve quality, but cannot waive durable artifact integrity.
                 raise CandidateCoordinatorError(COMPOSITE_EVIDENCE_UNBOUND)
             routes = self._eligible_routes(job_id)
@@ -3011,6 +3034,35 @@ class CandidateCoordinator:
         except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError):
             return None, None, None
 
+    def _off_refused_exit(
+        self, job: DurableCorrectionJob, ordinal: int, automatic_exits: bool
+    ) -> DurableCorrectionJob | None:
+        """End a chain whose routes refused the request's Off by that name; None otherwise.
+
+        The route recorded the answer of ``edit_delivery``; this reads it back. It applies when
+        no route sent an edit and at least one refused Off: every other route refused before its
+        editor too, so the choice is what the caller can change.
+        """
+
+        records = self._store.candidates_for_job(job.job_id)
+        if not any(off_refused(item.reason_codes) for item in records) or any(
+            item.pipeline_status != PipelineStatus.UNSUPPORTED.value
+            or item.raw_candidate_artifact_id is not None
+            for item in records
+        ):
+            return None
+        if automatic_exits:
+            return self._automatic_exit(
+                job.job_id, "G34", RESTORE_OFF_REFUSED, expected_etag=job.etag
+            )
+        return self._store.transition(
+            job.job_id,
+            CorrectionJobState.FAILED,
+            expected_etag=job.etag,
+            reason_code=RESTORE_OFF_REFUSED,
+            candidate_index=ordinal if self._is_placement_job(job.job_id) else ordinal + 1,
+        )
+
     def _only_unsupported_records(self, job_id: str) -> bool:
         """True when every stored candidate is a zero-call unsupported skip or refusal."""
 
@@ -3048,6 +3100,9 @@ class CandidateCoordinator:
             raise CandidateCoordinatorError("candidate job disappeared")
         next_index = ordinal + 1
         if next_index >= len(routes):
+            refused = self._off_refused_exit(current, ordinal, automatic_exits)
+            if refused is not None:
+                return refused
             unsupported = self._only_unsupported_records(job_id)
             if automatic_exits:
                 # An automatic job settles, never rests: earlier real attempts give the best
@@ -3153,18 +3208,33 @@ class CandidateCoordinator:
         )
 
     def _candidate_integrity(self, record: CandidateAttemptRecord) -> bool:
-        """A composite candidate is returnable only with its durable evidence intact."""
+        """A transformed candidate requires intact durable evidence."""
         try:
-            report = loads_bounded(
-                self._store.read_artifact(record.result_artifact_id),
-                max_depth=MAX_STORED_JSON_DEPTH,
-            )
+            report_bytes = self._store.read_artifact(record.result_artifact_id)
+            report = loads_bounded(report_bytes, max_depth=MAX_STORED_JSON_DEPTH)
             if not isinstance(report, dict):
                 return False
             composite = report.get("composite")
             strategy = report.get("preservation_strategy")
-            if composite is None and strategy != PreservationStrategyName.DETERMINISTIC_COMPOSITE:
-                return True
+            # A whole-picture edit on a composite route has no composite: its restoration record,
+            # which a failed composite never carries, binds the delivered picture instead.
+            if composite is None and (
+                strategy != PreservationStrategyName.DETERMINISTIC_COMPOSITE
+                or report.get("keep_unchanged") is not None
+            ):
+                replay = report.get("replay_key")
+                if report.get("keep_unchanged") is None:
+                    return not isinstance(replay, dict) or replay.get("keep_unchanged") is None
+                if hashlib.sha256(report_bytes).hexdigest() != record.result_sha256:
+                    return False
+                artifacts = {
+                    item.artifact_id: item for item in self._store.artifacts_for_job(record.job_id)
+                }
+                raw = artifacts.get(record.raw_candidate_artifact_id or "")
+                return (
+                    raw is not None
+                    and self._store._bound_delivery(report, raw, artifacts, None) is not None
+                )
             return self._has_durable_composite_integrity(record)
         except (CandidateCoordinatorError, CorrectionJobStoreError, ValueError, TypeError, OSError):
             return False
@@ -3313,6 +3383,10 @@ class CandidateCoordinator:
 
         return (
             bool(result.dropped_edit_ids)
+            or any(
+                attempt.keep_unchanged is not None and attempt.keep_unchanged.blocking_reasons
+                for attempt in _result_attempts(result)
+            )
             or (
                 route.soft_mask
                 and route.production_eligible
@@ -3475,7 +3549,9 @@ class CandidateCoordinator:
         """
 
         routes = self._eligible_routes(job_id)
-        for route in routes or (self._routes if user_mask else ()):
+        for route in routes or (
+            tuple(item for item in self._routes if item.mask_free) if user_mask else ()
+        ):
             if (
                 route_ineligibility(
                     strategy=route.preservation_strategy,
@@ -3537,9 +3613,14 @@ class CandidateCoordinator:
         # The leg is proven by the gate's generation material and the stored request together;
         # its scope then replaces the policy grant, which was copied from the profile.
         metadata = {} if request is None else request.upstream_metadata
-        proven = generation_leg and is_generation_leg(job_id, metadata)
+        scope = generation_scope(job_id, metadata)
+        proven = (
+            generation_leg
+            and scope is not None
+            and (scope == SCOPE_USER_MASK) == (mask is not None)
+        )
         leg = leg_enabled and proven
-        leg_scope = generation_scope(job_id, metadata) if leg else None
+        leg_scope = scope if leg else None
         implied = leg_scope == SCOPE_IMPLIED and KEY_IMPLIED_WHOLE_IMAGE_SCOPE in keys
         requested = leg_scope == SCOPE_GLOBAL_EDIT
         user_references = inputs.user_references if inputs is not None and leg else ()
@@ -3696,6 +3777,14 @@ class CandidateCoordinator:
             routes = order_routes_for_user_mask(
                 routes, mask_free=lambda item: item.mask_free, soft_mask=lambda item: item.soft_mask
             )
+            if IN_PROCESS_JOB_ID.fullmatch(job_id):
+                routes = tuple(
+                    route
+                    for route in routes
+                    if not route.soft_mask
+                    or route.preservation_strategy
+                    is PreservationStrategyName.DETERMINISTIC_COMPOSITE
+                )
         if self._replans_placement(job_id):
             # Each route past the first runs only after its own re-plan has been minted.
             return routes
@@ -3909,6 +3998,14 @@ class CandidateCoordinator:
                 candidate.data,
             )
             raw_artifact_id = raw_artifact.artifact_id
+        if result.restored_candidate is not None:
+            restored = result.restored_candidate
+            self._store.add_artifact(
+                result.job_id,
+                CorrectionArtifactKind.RESTORED_CANDIDATE,
+                restored.descriptor.media_type.value,
+                restored.data,
+            )
         for pass_result in (*result.multipass, *result.edit_rounds):
             pass_candidate = pass_result.final_candidate
             raw = None if pass_result.editor_result is None else pass_result.editor_result.candidate
@@ -3931,6 +4028,14 @@ class CandidateCoordinator:
                     CorrectionArtifactKind.SUPPORT_MASK,
                     "image/png",
                     pass_result.composite.support_mask_png,
+                )
+            elif pass_result.restored_candidate is not None:
+                restored = pass_result.restored_candidate
+                self._store.add_artifact(
+                    result.job_id,
+                    CorrectionArtifactKind.RESTORED_CANDIDATE,
+                    restored.descriptor.media_type.value,
+                    restored.data,
                 )
         composite_artifact_id: str | None = None
         support_mask_artifact_id: str | None = None
@@ -4079,7 +4184,9 @@ class CandidateCoordinator:
             visual = result.visual_report
             decision = result.final_decision
             assert result.editor_result is not None and result.editor_result.candidate is not None
-            candidate = result.editor_result.candidate
+            raw_candidate = result.editor_result.candidate
+            candidate = result.final_candidate
+            assert candidate is not None
             if (
                 technical.outcome is not TechnicalOutcome.PASSED
                 or technical.source_sha256 != support.reviewed_plan.provenance.source_sha256
@@ -4185,7 +4292,14 @@ class CandidateCoordinator:
                 allow_nan=False,
             ).encode("utf-8")
             return (
-                raw == candidate.data
+                raw == raw_candidate.data
+                and (
+                    result.restored_candidate is None
+                    or (candidate.descriptor.sha256, candidate.data)
+                    in self._artifact_bytes(
+                        result.job_id, CorrectionArtifactKind.RESTORED_CANDIDATE
+                    )
+                )
                 and report == expected
                 and hashlib.sha256(report).hexdigest() == record.result_sha256
                 and record.service_id == route.service_id
@@ -4327,6 +4441,17 @@ class CandidateCoordinator:
             mask_id = stored.get("support_mask_artifact_id")
             reviewed_id = stored.get("reviewed_support_mask_artifact_id")
             clip_id = stored.get("dilation_clip_artifact_id")
+            # The composite, its restore record, the replay and the request must agree.
+            if (
+                self._store._bound_delivery(
+                    summary,
+                    artifacts.get(record.raw_candidate_artifact_id or ""),
+                    artifacts,
+                    artifacts.get(final_id) if isinstance(final_id, str) else None,
+                )
+                is None
+            ):
+                return False
             # The stored bytes, not a parsed copy: a summary holds tuples (``asdict``) that
             # only the canonical JSON encoding makes comparable with the stored report.
             if expected_result is not None and report != _summary_bytes(
@@ -4746,7 +4871,9 @@ def read_unplanned_record(
     # and its stored reference images must be exactly the declared ones.
     metadata = request.upstream_metadata
     leg_scope = generation_scope(job.job_id, metadata)
-    if leg_scope is None and GENERATION_JOB_METADATA_KEY in metadata:
+    if GENERATION_JOB_METADATA_KEY in metadata and (
+        leg_scope is None or (leg_scope == SCOPE_USER_MASK) != (mask is not None)
+    ):
         return None
     try:
         references = generation_references(job.job_id, metadata)
@@ -4943,7 +5070,15 @@ def _is_reviewable(result: CorrectionPipelineResult) -> bool:
         and technical is not None
         # Decision 291a: an editor-placed candidate is clean except for its exterior, which
         # no mask can prove; its result gate already decided how that limit ends.
-        and (technical.outcome is TechnicalOutcome.PASSED or is_editor_placed_shape(technical))
+        and (
+            technical.outcome is TechnicalOutcome.PASSED
+            or is_editor_placed_shape(technical)
+            or (
+                result.keep_unchanged is not None
+                and result.keep_unchanged.edit_restored_away
+                and is_source_reuse_shape(technical)
+            )
+        )
         and (result.status is not PipelineStatus.NOT_COMPLETED or _has_bound_raw_candidate(result))
     )
 
@@ -4964,10 +5099,10 @@ def _has_bound_raw_candidate(result: CorrectionPipelineResult) -> bool:
     if candidate is None:
         return False
     composite = result.composite
-    # The delivered image is the composite final when one exists, else the raw candidate.
-    delivered_sha256 = (
-        candidate.descriptor.sha256 if composite is None else composite.provenance.final_sha256
-    )
+    final = result.final_candidate
+    if final is None:
+        return False
+    delivered_sha256 = final.descriptor.sha256
     # Decision 301d: a chained pass composites onto the previous candidate, its compiled
     # source; the chain validator binds that candidate back to the original source.
     composite_source = (
@@ -5121,6 +5256,10 @@ def _stored_pass_source(entry: Mapping[str, object]) -> str | None:
 def _stored_pass_final(entry: Mapping[str, object]) -> str | None:
     """The stored delivered digest of one pass: its composite final, else its candidate."""
 
+    restoration = entry.get("keep_unchanged")
+    if isinstance(restoration, dict):
+        final = restoration.get("final_sha256")
+        return final if isinstance(final, str) else None
     composite = entry.get("composite")
     if composite is not None:
         stored = composite.get("provenance") if isinstance(composite, dict) else None
@@ -5262,6 +5401,11 @@ def _may_advance(result: CorrectionPipelineResult, route: CandidateRoute) -> boo
                     and not route.supports_pixel_exact
                 )
                 or (codes == {EDITOR_PLACED_ROUTE_MASK_BOUND} and not route.mask_free)
+                or (
+                    codes == {CompositeCode.KEEP_UNCHANGED_OFF_REFUSED.value}
+                    and route.preservation_strategy
+                    is PreservationStrategyName.DETERMINISTIC_COMPOSITE
+                )
             )
         return (
             result.terminal_stage is PipelineStage.PREFLIGHT
@@ -5417,6 +5561,8 @@ def _result_summary(
         # QA P3-6: present only for a downscaling route, on success and failure alike,
         # so earlier summaries keep their shape.
         summary["sent_resize"] = asdict(result.sent_resize)
+    if result.keep_unchanged is not None:
+        summary["keep_unchanged"] = result.keep_unchanged.model_dump(mode="json")
     if result.text_scope is not None:
         summary["text_scope"] = result.text_scope.model_dump(mode="json")
     if result.sent_references:

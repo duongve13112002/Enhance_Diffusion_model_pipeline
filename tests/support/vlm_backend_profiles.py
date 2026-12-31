@@ -135,6 +135,12 @@ def with_gemini_planner(payload: Mapping[str, Any], **overrides: Any) -> dict[st
         "sampling_temperature": None,
         "response_format_mode": "provider_json_schema",
         "max_output_tokens": 8192,
+        "image_transfer": {
+            "max_transfer_bytes": 4_194_304,
+            "max_edge_px": 1024,
+            "min_edge_px": 256,
+            "max_aspect_error": 0.01,
+        },
     } | overrides
     planner["planner_provider_id"] = "gemini"
     planner["local_attempts"] = None

@@ -283,6 +283,12 @@ _DIRECT_EXITS: dict[tuple[str, str, str, str | None], tuple[int, str]] = {
     ): (1, "the non-automatic branch; automatic jobs return through G34/G25 above it"),
     (
         "candidate_coordinator.py",
+        "CandidateCoordinator._off_refused_exit",
+        "FAILED",
+        None,
+    ): (1, "the non-automatic branch; no route sent an edit, automatic jobs return through G34"),
+    (
+        "candidate_coordinator.py",
         "CandidateCoordinator._refuse_unplanned",
         "FAILED",
         None,

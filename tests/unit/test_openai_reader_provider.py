@@ -640,7 +640,7 @@ def call_generation_reader(runtime: Any, role: str, job_id: str) -> Any:
     [
         ("missing_key", "reader_request_refused", 0),
         ("truncated", "response_failure", 1),
-        ("refused", "response_failure", 1),
+        ("refused", "safety_blocked", 1),
     ],
 )
 def test_reader_role_failures_do_not_return_a_verdict(

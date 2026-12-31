@@ -410,8 +410,10 @@ def fit_encoded_image(
     *,
     edge_cap: int | None = None,
 ) -> TransferredImage:
-    """Pass an encoded image through when it fits, else re-encode it as a scaled PNG.
+    """Pass an upright encoded image through when it fits, else re-encode it as a PNG.
 
+    A rotated image is always re-encoded upright, also when it fits: a model endpoint need not
+    read the orientation tag, and every record and region is in the displayed frame.
     ``media_type`` is the caller's already-verified type of ``data``. Bytes whose header
     cannot be parsed but that are within the byte bound pass through unchanged (their size is
     recorded as 0x0: the bytes were never decoded); bytes that would need re-encoding must decode.
@@ -420,8 +422,13 @@ def fit_encoded_image(
     cap = settings.max_edge_px if edge_cap is None else min(settings.max_edge_px, edge_cap)
     try:
         with Image.open(io.BytesIO(data)) as opened:
-            original_size = oriented_size(opened.size, read_image_orientation(data, opened))
-            if len(data) <= settings.max_transfer_bytes and max(original_size) <= cap:
+            orientation = read_image_orientation(data, opened)
+            original_size = oriented_size(opened.size, orientation)
+            if (
+                orientation == 1
+                and len(data) <= settings.max_transfer_bytes
+                and max(original_size) <= cap
+            ):
                 return TransferredImage(
                     data,
                     media_type,
@@ -483,4 +490,42 @@ def fit_encoded_image(
         ImageTransferRecord.of(
             data, original_size, fitted.data, (fitted.width, fitted.height), tone
         ),
+    )
+
+
+def fit_encoded_set(
+    sources: Sequence[tuple[bytes, str]],
+    settings: ImageTransferSettings,
+    *,
+    budget: int,
+    fixed_bytes: int = 0,
+    edge_caps: Sequence[int | None] | None = None,
+    base64_budget: bool = False,
+) -> list[TransferredImage]:
+    """Fit every ``(bytes, media type)`` alone, then the whole set under ``budget`` bytes.
+
+    ``edge_caps`` holds one provider edge ceiling per image. ``fixed_bytes`` is as in ``fit_total``.
+    ``base64_budget`` says that ``budget`` counts the base64 text of each image, not its bytes.
+    """
+
+    caps = [None] * len(sources) if edge_caps is None else edge_caps
+
+    def fit(index: int, bounds: ImageTransferSettings) -> TransferredImage:
+        data, media_type = sources[index]
+        return fit_encoded_image(data, media_type, bounds, edge_cap=caps[index])
+
+    def size_of(item: TransferredImage) -> int:
+        # Protocol-bound: base64 writes four characters per started group of three bytes.
+        return 4 * ((len(item.data) + 2) // 3) if base64_budget else len(item.data)
+
+    def refit(index: int, share: int) -> TransferredImage:
+        room = share // 4 * 3 if base64_budget else share
+        return fit(index, settings.model_copy(update={"max_transfer_bytes": room}))
+
+    return fit_total(
+        [fit(index, settings) for index in range(len(sources))],
+        size_of=size_of,
+        refit=refit,
+        budget=budget,
+        fixed_bytes=fixed_bytes,
     )

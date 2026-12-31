@@ -325,6 +325,7 @@ def _parent(
     fault: str = "",
     fitted: EditSource | None = None,
     allow_cloud: bool = False,
+    keep_unchanged: bool | None = None,
 ) -> GenerationJobStore:
     parent_store = GenerationJobStore(
         root,
@@ -392,6 +393,7 @@ def _parent(
                 "input_image_sha256": SOURCE_SHA,
                 "user_reference_count": 2,
                 **({"edit_scope": {"kind": "whole_image"}} if use_scope else {}),
+                **({} if keep_unchanged is None else {"keep_unchanged": keep_unchanged}),
             },
             "generation": {"source": "input_image"},
             "correction": {
@@ -575,6 +577,36 @@ async def test_linked_edit_requires_a_real_parent_and_keeps_ordered_originals(
         assert parent_job is not None
         assert "runtime_revision" not in parent_job.record["planner_evidence"]["attempts"][0]
         assert len(rig.editor.calls) == 1
+    finally:
+        await rig.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("recorded", "sent", "bound"),
+    [(True, True, True), (False, False, True), (None, True, False), (True, False, False)],
+)
+async def test_linked_edit_binds_the_restore_choice_of_its_parent(
+    project_tmp, monkeypatch, recorded, sent, bound
+):
+    rig = LegRig(project_tmp, monkeypatch, replies=needs_human)
+    rig.ledger = _attempts(rig.ledger)
+    parent = _parent(project_tmp, rig.ledger, explicit=True, keep_unchanged=recorded)
+    observed = _capture(
+        rig,
+        lambda context: build_unplanned_verification_evidence(
+            rig.runtime,
+            context,
+            generation_store=parent,
+        ),
+    )
+    try:
+        await rig.correct(edit_scope="whole_image", keep_unchanged=sent)
+        (evidence,) = observed
+        if bound:
+            assert isinstance(evidence, UnplannedVerificationEvidence), observed
+        else:
+            assert str(evidence) == "unplanned_verification_parent_unbound"
     finally:
         await rig.close()
 
@@ -772,6 +804,7 @@ async def test_linked_edit_uses_the_exact_fitted_source_and_bounds_reference_con
             edit_source_long_side=128,
             reference_as_canvas="off",
             canvas_roles=(),
+            outside_user_mask_change="deliver_unverified",
         ),
         max_decode_pixels=128 * 128,
         max_pixels=128 * 128,

@@ -198,6 +198,18 @@ class AuditImageTransfer(BaseModel):
             raise ValueError("identical audit image bytes have conflicting metadata")
         return self
 
+    @property
+    def original_identity(self) -> tuple[str, str, str, int, int, int]:
+        """The picture that was meant to be shown, whatever copy of it was sent."""
+        return (
+            self.label,
+            self.image_id,
+            self.original_sha256,
+            self.original_bytes,
+            self.original_width,
+            self.original_height,
+        )
+
 
 class AuditImageCall(BaseModel):
     """A local audit's stage and artifact, including every actual image in order."""
@@ -425,14 +437,17 @@ class AuditExecutionReceiptV2(BaseModel):
                 or not shown
                 or shown[0].label != "SOURCE"
                 or shown[0].original_sha256 != self.source_sha256
-                # OpenAI receives the exact file bytes of every picture.
-                or any(item.transfer_sha256 != item.original_sha256 for item in shown)
                 or any(
                     not call.identity_verified
                     or not call.prompt_revision.startswith(f"{call.stage}:")
                     # The proposal sees what the observation saw. A placement sees SOURCE alone.
-                    or call.image_transfers
-                    != (shown[:1] if call.stage == STAGE_PLACEMENT else shown)
+                    # The job grant names originals. A lone picture may be scaled less than the
+                    # same picture inside a set, so only the originals must agree.
+                    or [item.original_identity for item in call.image_transfers or ()]
+                    != [
+                        item.original_identity
+                        for item in (shown[:1] if call.stage == STAGE_PLACEMENT else shown)
+                    ]
                     for call in self.calls
                 )
             )

@@ -29,8 +29,9 @@ image-index tokens, and a prompt that already names one drops every reference.
 from __future__ import annotations
 
 import hashlib
+import json
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
@@ -58,6 +59,8 @@ from image_correction.knowledge_auto_bundles import (
     AutoBundleError,
     AutoProjectionEntry,
     AutoReferenceBundle,
+    ConceptPictureDrop,
+    PictureConceptMatch,
     blob_ids_of,
     bundle_lapse,
     certified_transfer_entry,
@@ -68,7 +71,11 @@ from image_correction.licence_provenance import LicenceDuty
 from image_correction.merged_concept_evidence import MergedConceptEvidence
 from image_correction.reference_prompt_compiler import prompt_image_indexes
 from image_correction.references import BindingDecision, StoreReaderPolicy, StoreTransferPhraseDrop
-from image_correction.route_a_evidence import RouteAConceptRow, route_a_reference_outcome
+from image_correction.route_a_evidence import (
+    RouteAConceptRow,
+    picture_binding_outcome,
+    route_a_reference_outcome,
+)
 from image_correction.variant_selection import (
     TieRule,
     VariantDecision,
@@ -77,6 +84,16 @@ from image_correction.variant_selection import (
 )
 
 GENERATION_BUNDLE_VERSION: Final = "generation-reference-bundle-v1"
+
+# Artifact-bound roster text. The profile pins both the identifier and the text digest.
+PART_TEMPLATE_ID: Final = "generation_reference_part_v01"
+_PART_TEXT: Final = "{label}: take only the requested concepts from this picture. {concepts}"
+_DESCRIPTION_TEXT: Final = "Use these descriptions for the requested concepts. {concepts}"
+_PART_REFERENCE_TEXT: Final = "{label}: reference for the {concepts}."
+PART_TEMPLATE_SHA256: Final = hashlib.sha256(
+    f"{PART_TEMPLATE_ID}\0{_PART_TEXT}\0{_DESCRIPTION_TEXT}\0{_PART_REFERENCE_TEXT}".encode()
+).hexdigest()
+PartDelivery = Literal["picture_and_description", "description_only", "prefer_item_alone"]
 GenerationKeywordSource = Literal["original", "caller_enhanced"]
 EnhancedKeywordsSource = Literal[
     "none", "caller_enhanced", "caller_enhanced_untrusted", "caller_enhanced_unavailable"
@@ -94,6 +111,7 @@ AllocationOutcome = Literal[
     "dropped_binding_conflict",
     "dropped_unsafe_transfer_text",
     "dropped_subject_unresolved",
+    "dropped_description_unavailable",
     "dropped_rights_expiring",
     # The bundle's age limit (service max_age_seconds), not an entry's rights, ends before the
     # job horizon (R3-BUNDLE-TTL).
@@ -167,6 +185,7 @@ _CAP_REASON_BY_OUTCOME: Final[Mapping[str, str]] = MappingProxyType(
         "dropped_binding_conflict": "reference_binding_conflict",
         "dropped_unsafe_transfer_text": "reference_transfer_unsafe",
         "dropped_subject_unresolved": "reference_subject_unresolved",
+        "dropped_description_unavailable": "reference_description_unavailable",
         "dropped_rights_expiring": "reference_rights_expiring",
         "dropped_bundle_ttl_insufficient": "bundle_ttl_insufficient",
         "dropped_cloud_destination": "cloud_references_forbidden",
@@ -251,12 +270,47 @@ class GenerationKeywordRecord(_Model):
     subject: str | None
     stated_attributes: tuple[str, ...]
     facets: tuple[tuple[str, str], ...]
+    picture_drop_reason: ConceptPictureDrop | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class GenerationExcludedRecord(_Model):
     source: GenerationKeywordSource
     ledger_requirement_id: RegistryId
     reason: str = Field(min_length=1, max_length=64)
+
+
+class GenerationReferencePart(_Model):
+    keyword_id: str
+    record_id: str
+    subject: str = Field(min_length=1, max_length=256)
+    match: PictureConceptMatch
+    allowed_transfers: tuple[str, ...]
+    prohibited_transfers: tuple[str, ...]
+
+    @model_validator(mode="after")
+    def validate_prompt_data(self) -> Self:
+        texts = (
+            self.subject,
+            self.match.matched.name,
+            *(item.name for item in self.match.other_shown),
+        )
+        if any(
+            not generation_subject_is_safe(text) or prompt_image_indexes(text) for text in texts
+        ):
+            raise ValueError("reference part has an unsafe name")
+        description = self.match.description
+        if description is not None and not _safe_description(description):
+            raise ValueError("reference part has unsafe description text")
+        return self
+
+
+def _safe_description(text: str) -> bool:
+    return not prompt_image_indexes(text) and all(
+        char == "\n" or unicodedata.category(char) not in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+        for char in text
+    )
 
 
 class GenerationAllocationRecord(_Model):
@@ -271,6 +325,9 @@ class GenerationAllocationRecord(_Model):
     outcome: AllocationOutcome
     transfer_phrase_drops: tuple[StoreTransferPhraseDrop, ...] = Field(
         default=(), exclude_if=lambda value: not value
+    )
+    part: GenerationReferencePart | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
 
@@ -309,6 +366,101 @@ class GenerationReferenceRecord(_Model):
     # Batch E1b (decision 351): the depicted concept's kind when the asset carries one. Absent
     # from the serialized form (and so from every digest) while None.
     concept_kind: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    parts: tuple[GenerationReferencePart, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    part_delivery: PartDelivery | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def validate_parts(self) -> Self:
+        if bool(self.parts) != (self.part_delivery is not None):
+            raise ValueError("a picture's parts and delivery policy are bound together")
+        if self.parts and (
+            tuple(part.keyword_id for part in self.parts) != self.keyword_ids
+            or self.parts[0].record_id != self.record_id
+            or self.parts[0].subject != self.subject
+            or self.allowed_transfers != _part_transfers(self.parts)
+        ):
+            raise ValueError("the picture roster does not match its approved bindings")
+        return self
+
+    @property
+    def description_only(self) -> bool:
+        return self.part_delivery == "description_only" and bool(self.parts[0].match.other_shown)
+
+
+def _part_transfers(parts: Sequence[GenerationReferencePart]) -> tuple[str, ...]:
+    allowed = set(parts[0].allowed_transfers)
+    for part in parts:
+        allowed.intersection_update(part.allowed_transfers)
+        allowed.difference_update(part.prohibited_transfers)
+    return tuple(sorted(allowed))
+
+
+def retained_picture_parts(
+    reference: GenerationReferenceRecord, allocations: Sequence[GenerationAllocationRecord]
+) -> GenerationReferenceRecord | None:
+    """Rebase the physical picture onto its independently surviving bindings."""
+
+    sent = {
+        item.keyword_id: item
+        for item in allocations
+        if item.outcome == "sent"
+        and (item.reference_asset_id, item.blob_id)
+        == (reference.reference_asset_id, reference.blob_id)
+    }
+    parts = tuple(part for part in reference.parts if part.keyword_id in sent)
+    if not parts:
+        return None
+    first = sent[parts[0].keyword_id]
+    return reference.model_copy(
+        update={
+            "parts": parts,
+            "keyword_ids": tuple(part.keyword_id for part in parts),
+            "requirement_ids": tuple(sent[part.keyword_id].requirement_id for part in parts),
+            "record_id": first.record_id,
+            "subject": parts[0].subject,
+            "allowed_transfers": _part_transfers(parts),
+            "fusion": first.fusion,
+            "raw_cosine": first.raw_cosine,
+        }
+    )
+
+
+def frozen_picture_evidence_matches(
+    bundle: GenerationReferenceBundle, service: AutoReferenceBundle
+) -> bool:
+    """Rebind durable part evidence to its source reply before a job resumes or replays."""
+
+    if not any(row.part is not None for row in bundle.allocations):
+        return True
+    if service.picture_selection is None:
+        return False
+    entries = {
+        (word.requirement_id, item.record_id): item
+        for word in service.keywords
+        for item in word.entries
+    }
+    for row in bundle.allocations:
+        if row.part is None:
+            if row.outcome == "sent":
+                return False
+            continue
+        entry = entries.get((row.requirement_id, row.record_id))
+        if entry is None or (
+            entry.binding.reference_asset_id,
+            entry.blob.blob_id,
+            entry.concept_match,
+        ) != (row.reference_asset_id, row.blob_id, row.part.match):
+            return False
+        policy = service.transfer_reader_policy
+        certified = certified_transfer_entry(entry, policy, policy)
+        if certified is None or (
+            set(row.part.allowed_transfers) != certified.binding.allowed_transfers
+            or set(row.part.prohibited_transfers) != certified.binding.prohibited_transfers
+        ):
+            return False
+    return True
 
 
 # Safety-bound: the longest verdict reason kept as evidence (a short sentence).
@@ -324,6 +476,8 @@ def reference_record_ids(
     shared reference is governed by every sent (or already dropped) allocation of that image.
     """
 
+    if reference.parts:
+        return frozenset(part.record_id for part in reference.parts)
     live = {"sent", *MERGED_DROP_OUTCOMES.values(), *VERIFICATION_DROP_OUTCOMES.values()}
     return frozenset(
         {reference.record_id}
@@ -346,11 +500,12 @@ class GenerationReferenceVerdictRecord(_Model):
     ``unverified`` means no valid verdict exists. Neither is ever a keep.
     """
 
-    reference_id: str = Field(pattern=r"^R[1-9][0-9]{0,2}$")
+    reference_id: str = Field(pattern=r"^R[1-9][0-9]{0,2}(?:K[1-9][0-9]{0,2})?$")
     reference_asset_id: RegistryId
     blob_id: Sha256Digest
     verdict: Literal["keep", "drop_conflict", "drop_off_concept", "unknown", "unverified"]
     reason: str | None = Field(min_length=1, max_length=MAX_VERDICT_REASON_CHARACTERS)
+    keyword_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_reason(self) -> Self:
@@ -470,7 +625,7 @@ class GenerationReferenceVerificationRecord(_Model):
         if (self.status == "verified") == (self.failure is not None):
             raise ValueError("a verified record has no failure and an unavailable one has one")
         ids = [item.reference_id for item in self.verdicts]
-        keys = [(item.reference_asset_id, item.blob_id) for item in self.verdicts]
+        keys = [(item.reference_asset_id, item.blob_id, item.keyword_id) for item in self.verdicts]
         if len(set(ids)) != len(ids) or len(set(keys)) != len(keys):
             raise ValueError("each retrieved reference has exactly one verdict")
         unverified = {item.verdict == "unverified" for item in self.verdicts}
@@ -669,15 +824,28 @@ class GenerationReferenceBundleBody(_Model):
 
         requirement_of = {item.keyword_id: item.requirement_id for item in self.keywords}
         resolution_of = {item.keyword_id: item.resolution for item in self.keywords}
+        subjects = {item.keyword_id: item.subject for item in self.keywords}
         for allocation in self.allocations:
             if allocation.requirement_id != requirement_of[allocation.keyword_id]:
                 raise ValueError("allocation requirement differs from its keyword")
+            if allocation.part is not None and (
+                allocation.part.keyword_id != allocation.keyword_id
+                or allocation.part.record_id != allocation.record_id
+                or allocation.part.subject
+                != unicodedata.normalize("NFC", subjects[allocation.keyword_id] or "")
+            ):
+                raise ValueError("allocation part differs from its keyword or record")
         sent = {
             (item.keyword_id, item.reference_asset_id, item.blob_id)
             for item in self.allocations
             if item.outcome == "sent"
         }
         carried: set[tuple[str, str, str]] = set()
+        sent_parts = {
+            (item.keyword_id, item.reference_asset_id, item.blob_id): item.part
+            for item in self.allocations
+            if item.outcome == "sent"
+        }
         for reference in self.references:
             if reference.requirement_ids != tuple(
                 requirement_of[keyword_id] for keyword_id in reference.keyword_ids
@@ -692,6 +860,20 @@ class GenerationReferenceBundleBody(_Model):
                 if key not in sent:
                     raise ValueError("reference has no sent allocation")
                 carried.add(key)
+            if (
+                tuple(
+                    part
+                    for keyword_id in reference.keyword_ids
+                    if (
+                        part := sent_parts[
+                            keyword_id, reference.reference_asset_id, reference.blob_id
+                        ]
+                    )
+                    is not None
+                )
+                != reference.parts
+            ):
+                raise ValueError("reference parts differ from the sent allocations")
         if sent != carried:
             raise ValueError("sent allocation has no reference")
         if self.retrieval_failure is not None and (
@@ -742,9 +924,17 @@ class GenerationReferenceBundleBody(_Model):
                 raise ValueError("a concept drop or a route-A binding needs the merged record")
             if self.catalogue_binding:
                 self._validate_route_a()
-                governed = {record_id for row in self.route_a for record_id in row.bound}
+                governed = {
+                    (row.keyword_id, record_id) for row in self.route_a for record_id in row.bound
+                }
+                record_ids = {record_id for _, record_id in governed}
                 if not governed or any(
-                    item.outcome == "sent" and item.record_id not in governed
+                    item.outcome == "sent"
+                    and (
+                        (item.keyword_id, item.record_id) not in governed
+                        if item.part is not None
+                        else item.record_id not in record_ids
+                    )
                     for item in self.allocations
                 ):
                     raise ValueError("a catalogue reference requires its own bound record")
@@ -771,14 +961,19 @@ class GenerationReferenceBundleBody(_Model):
                 and (other.reference_asset_id, other.blob_id)
                 == (item.reference_asset_id, item.blob_id)
             }
-            outcome = route_a_reference_outcome(governing, record, self.route_a)
+            outcome = (
+                picture_binding_outcome(item.keyword_id, item.record_id, record, self.route_a)
+                if item.part is not None
+                else route_a_reference_outcome(governing, record, self.route_a)
+            )
             if outcome == "keep":
                 if item.outcome in merged_outcomes:
                     raise ValueError("a kept concept cannot drop its reference")
             elif item.outcome != MERGED_DROP_OUTCOMES[outcome]:
                 raise ValueError("an allocation differs from its concept verdict")
         if any(
-            route_a_reference_outcome(
+            not item.parts
+            and route_a_reference_outcome(
                 reference_record_ids(self.allocations, item), record, self.route_a
             )
             != "keep"
@@ -803,6 +998,11 @@ class GenerationReferenceBundleBody(_Model):
             return
         keyword_of = {item.keyword_id: item.requirement_id for item in self.keywords}
         claimed: set[str] = set()
+        independently_bound = {
+            (item.keyword_id, item.record_id): item.part.match.matched.concept_id
+            for item in self.allocations
+            if item.part is not None
+        }
         seen_keywords: set[str] = set()
         for row in self.route_a:
             if keyword_of.get(row.keyword_id) != row.requirement_id:
@@ -816,9 +1016,21 @@ class GenerationReferenceBundleBody(_Model):
                 for item in self.allocations
                 if item.keyword_id == row.keyword_id and item.reference_asset_id in assets
             }
-            if not set(row.bound) <= owned or claimed & set(row.bound):
+            legacy = {
+                target
+                for target in row.bound
+                if (row.keyword_id, target) not in independently_bound
+            }
+            if (
+                not set(row.bound) <= owned
+                or claimed & legacy
+                or any(
+                    independently_bound[row.keyword_id, target] != row.concept_id
+                    for target in set(row.bound) - legacy
+                )
+            ):
                 raise ValueError("a route-A row governs a record outside its keyword and pool")
-            claimed |= set(row.bound)
+            claimed |= legacy
 
     def _validate_verification(self) -> None:
         """A verification drop needs its verdict, a sent reference needs ``keep`` and an
@@ -842,6 +1054,30 @@ class GenerationReferenceBundleBody(_Model):
             raise ValueError("the verification is bound to another request or ledger")
         if capped != (record.status == "unavailable"):
             raise ValueError("only an unavailable verification carries its cap")
+        binding_verdicts = any(item.keyword_id is not None for item in record.verdicts)
+        scoped_allocations = tuple(
+            item
+            for item in self.allocations
+            if item.part is not None
+            and (item.outcome == "sent" or item.outcome in VERIFICATION_DROP_OUTCOMES.values())
+        )
+        if binding_verdicts != bool(scoped_allocations):
+            raise ValueError("picture binding verdicts must preserve keyword scope")
+        if binding_verdicts:
+            outcomes = {
+                (item.reference_asset_id, item.blob_id, item.keyword_id): item.outcome
+                for item in scoped_allocations
+            }
+            expected_outcomes = {
+                (item.reference_asset_id, item.blob_id, item.keyword_id): (
+                    "sent" if item.verdict == "keep" else VERIFICATION_DROP_OUTCOMES[item.verdict]
+                )
+                for item in record.verdicts
+            }
+            if outcomes != expected_outcomes:
+                raise ValueError("picture binding verdicts differ from their allocations")
+            self._validate_refill_rows(record)
+            return
         verdict_of = {(item.reference_asset_id, item.blob_id): item for item in record.verdicts}
         if any(
             verdict_of.get((item.reference_asset_id, item.blob_id)) is None
@@ -990,6 +1226,14 @@ def frozen_bundle_withheld(
     if merged is not None and merged.status != "applied":
         # R3-MERGED-VLM: no concept verdict exists, so no member of the service bundle is kept.
         return MERGED_VLM_UNAVAILABLE
+    if any(item.part is not None for item in bundle.allocations):
+        if record is not None and record.status != "verified":
+            return REFERENCE_VERIFICATION_UNAVAILABLE
+        if record is None and verification_on:
+            return FROZEN_MEMBER_UNVERIFIED
+        # Withheld per item: ``frozen_kept_bindings`` names what correction may take.
+        kept_parts = frozen_kept_bindings(bundle, members)
+        return FROZEN_MEMBER_UNVERIFIED if kept_parts is not None and not kept_parts else None
     if record is None and merged is None and not verification_on:
         return None
     if record is not None and record.status != "verified":
@@ -1004,6 +1248,27 @@ def frozen_bundle_withheld(
         else set()
     )
     return None if members <= kept else FROZEN_MEMBER_UNVERIFIED
+
+
+def frozen_kept_bindings(
+    bundle: GenerationReferenceBundle, members: frozenset[tuple[str, str, str, str]]
+) -> frozenset[tuple[str, str, str, str]] | None:
+    """The members generation kept, one identity per item; None when none is held back.
+
+    One stored picture can show a kept item and a refused one, so the answer is per item and
+    never per picture. An item delivered as text only was kept too. Only a bundle with picture
+    parts is split; any other one stays under the whole-bundle rule of ``frozen_bundle_withheld``.
+    """
+
+    if not any(item.part is not None for item in bundle.allocations):
+        return None
+    kept = members & {
+        (requirement_id, part.record_id, item.reference_asset_id, item.blob_id)
+        for item in bundle.references
+        if item.parts
+        for requirement_id, part in zip(item.requirement_ids, item.parts, strict=True)
+    }
+    return None if kept == members else kept
 
 
 def frozen_member_bindings(service: AutoReferenceBundle) -> frozenset[tuple[str, str, str, str]]:
@@ -1080,6 +1345,7 @@ class _Sent:
     display: str
     keyword_ids: list[str]
     requirement_ids: list[str]
+    parts: list[GenerationReferencePart] = field(default_factory=list)
 
 
 def allocate_generation_references(
@@ -1094,6 +1360,7 @@ def allocate_generation_references(
     variants: VariantRequest | None = None,
     transfer_reader_policy: StoreReaderPolicy | None = None,
     refill_reserve_per_keyword: int = 0,
+    part_delivery: PartDelivery | None = None,
 ) -> GenerationAllocation:
     """Allocate the frozen bundle to its receiving generator or editor.
 
@@ -1118,6 +1385,14 @@ def allocate_generation_references(
     if horizon.tzinfo is None or horizon.utcoffset() is None:
         raise ValueError("horizon must be timezone-aware")
     bundle = material.bundle
+    selection = bundle.picture_selection if part_delivery is not None else None
+    if part_delivery is not None and selection is None:
+        raise GenerationReferenceError("part instruction requires a representative freeze")
+    picture_order = (
+        {}
+        if selection is None
+        else {asset: index for index, asset in enumerate(selection.picture_order)}
+    )
     cap = min(total_reference_limit, generator_max_reference_images)
     # The binding limit names the reason: a receiver limit below the configured total
     # is a capability shortfall (capped), the configured total is a policy choice (not).
@@ -1159,6 +1434,7 @@ def allocate_generation_references(
     def order(item: tuple[GenerationKeyword, AutoBundleEntry]) -> tuple[object, ...]:
         keyword, entry = item
         return (
+            picture_order.get(entry.binding.reference_asset_id, 0),
             _TIER[keyword.source],
             -entry.scores.fusion,
             -entry.scores.raw_cosine,
@@ -1166,8 +1442,9 @@ def allocate_generation_references(
             keyword.requirement_id,
         )
 
-    certified_entries: dict[str, AutoBundleEntry] = {}
-    phrase_drops: dict[str, tuple[StoreTransferPhraseDrop, ...]] = {}
+    certified_entries: dict[tuple[str, str], AutoBundleEntry] = {}
+    phrase_drops: dict[tuple[str, str], tuple[StoreTransferPhraseDrop, ...]] = {}
+    parts: dict[tuple[str, str], GenerationReferencePart] = {}
 
     def record(
         keyword: GenerationKeyword, entry: AutoBundleEntry, result: AllocationOutcome
@@ -1182,7 +1459,8 @@ def allocate_generation_references(
             fusion=entry.scores.fusion,
             raw_cosine=entry.scores.raw_cosine,
             outcome=result,
-            transfer_phrase_drops=phrase_drops.get(entry.record_id, ()),
+            transfer_phrase_drops=phrase_drops.get((keyword.keyword_id, entry.record_id), ()),
+            part=parts.get((keyword.keyword_id, entry.record_id)),
         )
 
     def screen(
@@ -1217,8 +1495,9 @@ def allocate_generation_references(
         )
         if certified is None:
             return "dropped_unsafe_transfer_text", (), "", ""
-        certified_entries[entry.record_id] = certified
-        phrase_drops[entry.record_id] = tuple(
+        key = (keyword.keyword_id, entry.record_id)
+        certified_entries[key] = certified
+        phrase_drops[key] = tuple(
             StoreTransferPhraseDrop(
                 phrase_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 transfer_role="allowed",
@@ -1229,7 +1508,31 @@ def allocate_generation_references(
         binding = certified.binding
         display = unicodedata.normalize("NFC", keyword.subject)
         subject = display
-        identity = (
+        if part_delivery is not None:
+            match = entry.concept_match
+            if (
+                match is None
+                or match.assertion_sha256 is None
+                or match.assertion_id != entry.candidate.source_assertion_id
+            ):
+                return "dropped_binding_conflict", (), "", ""
+            description = match.description
+            if description is not None and not _safe_description(description):
+                return "dropped_unsafe_transfer_text", (), "", ""
+            if part_delivery == "description_only" and match.other_shown and description is None:
+                return "dropped_description_unavailable", (), "", ""
+            try:
+                parts[key] = GenerationReferencePart(
+                    keyword_id=keyword.keyword_id,
+                    record_id=entry.record_id,
+                    subject=subject,
+                    match=match,
+                    allowed_transfers=tuple(sorted(binding.allowed_transfers)),
+                    prohibited_transfers=tuple(sorted(binding.prohibited_transfers)),
+                )
+            except ValueError:
+                return "dropped_subject_unresolved", (), "", ""
+        identity: tuple[object, ...] = (
             binding.reference_version_id,
             binding.reference_sha256,
             binding.reference_role,
@@ -1237,6 +1540,8 @@ def allocate_generation_references(
             binding.allowed_transfers,
             binding.prohibited_transfers,
         )
+        if part_delivery is not None:
+            identity = (*identity[:4], entry.rights, entry.blob)
         return None, identity, subject, display
 
     def try_send(
@@ -1245,26 +1550,30 @@ def allocate_generation_references(
         refused, identity, subject, display = screen(keyword, entry)
         if refused is not None:
             return refused
-        entry = certified_entries[entry.record_id]
+        key = (keyword.keyword_id, entry.record_id)
+        entry = certified_entries[key]
         binding = entry.binding
         prior = sent.get(binding.reference_asset_id)
         if prior is not None:
-            if prior.identity != identity or prior.subject != subject:
+            if prior.identity != identity or (part_delivery is None and prior.subject != subject):
                 return "dropped_binding_conflict"
             if keyword.keyword_id not in prior.keyword_ids:
                 prior.keyword_ids.append(keyword.keyword_id)
                 prior.requirement_ids.append(keyword.requirement_id)
+                if key in parts:
+                    prior.parts.append(parts[key])
             return "sent"
         if len(sent) >= cap:
             return limit_reason
         sent[binding.reference_asset_id] = _Sent(
-            entry=certified_entries[entry.record_id],
+            entry=entry,
             projection=projection,
             identity=identity,
             subject=subject,
             display=display,
             keyword_ids=[keyword.keyword_id],
             requirement_ids=[keyword.requirement_id],
+            parts=[parts[key]] if key in parts else [],
         )
         return "sent"
 
@@ -1368,8 +1677,13 @@ def allocate_generation_references(
         if keyword.mandatory and reason is not None:
             cap_reasons.add(reason)
     references = tuple(
-        _reference_record(index, asset_id, item)
-        for index, (asset_id, item) in enumerate(sent.items(), start=1)
+        _reference_record(index, asset_id, item, part_delivery=part_delivery)
+        for index, (asset_id, item) in enumerate(
+            sorted(sent.items(), key=lambda pair: picture_order[pair[0]])
+            if picture_order
+            else sent.items(),
+            start=1,
+        )
     )
     # Decision 477: the extras the keyword limit left out are the refill candidates of their
     # keyword, in rank order, when they pass the approval tests of a sent reference, have the
@@ -1392,20 +1706,22 @@ def allocate_generation_references(
             continue
         tried.add((keyword.keyword_id, asset_id))
         reserve_counts[keyword.keyword_id] = reserve_counts.get(keyword.keyword_id, 0) + 1
+        key = (keyword.keyword_id, entry.record_id)
         item = _Sent(
-            entry=certified_entries[entry.record_id],
+            entry=certified_entries[key],
             projection=projections[(keyword.keyword_id, entry.record_id)],
             identity=identity,
             subject=subject,
             display=display,
             keyword_ids=[keyword.keyword_id],
             requirement_ids=[keyword.requirement_id],
+            parts=[parts[key]] if key in parts else [],
         )
         reserve.append(
             GenerationRefillCandidate(
                 keyword_id=keyword.keyword_id,
                 requirement_id=keyword.requirement_id,
-                reference=_reference_record(1, asset_id, item),
+                reference=_reference_record(1, asset_id, item, part_delivery=part_delivery),
                 data=partial(material.blobs.__getitem__, entry.blob.blob_id),
             )
         )
@@ -1420,7 +1736,9 @@ def allocate_generation_references(
     )
 
 
-def _reference_record(index: int, asset_id: str, item: _Sent) -> GenerationReferenceRecord:
+def _reference_record(
+    index: int, asset_id: str, item: _Sent, *, part_delivery: PartDelivery | None
+) -> GenerationReferenceRecord:
     entry = item.entry
     binding = entry.binding
     return GenerationReferenceRecord(
@@ -1438,7 +1756,9 @@ def _reference_record(index: int, asset_id: str, item: _Sent) -> GenerationRefer
         subject=item.display,
         reference_role=binding.reference_role.value,
         binding_strength=binding.binding_strength.value,
-        allowed_transfers=tuple(sorted(binding.allowed_transfers)),
+        allowed_transfers=(
+            _part_transfers(item.parts) if item.parts else tuple(sorted(binding.allowed_transfers))
+        ),
         fusion=entry.scores.fusion,
         raw_cosine=entry.scores.raw_cosine,
         rights_policy_id=entry.rights.policy_id,
@@ -1448,6 +1768,8 @@ def _reference_record(index: int, asset_id: str, item: _Sent) -> GenerationRefer
         rights_holder=entry.rights.rights_holder,
         attribution_duties=entry.rights.attribution_duties,
         concept_kind=None if entry.concept_kind is None else entry.concept_kind.value,
+        parts=tuple(item.parts),
+        part_delivery=part_delivery,
     )
 
 
@@ -1627,6 +1949,25 @@ def compile_generation_roster(
         raise GenerationReferenceError("roster indexes must be 1..N in send order")
     lines: list[str] = []
     for item in references:
+        if item.parts:
+            if item.description_only:
+                raise GenerationReferenceError("a text-only reference has no image roster index")
+            label = (
+                f"IMAGE {item.roster_index} OF {total}"
+                if style == "caption"
+                else _tag(style, item.roster_index)
+            )
+            if picture_needs_part_text(
+                {part.match.matched.concept_id for part in item.parts},
+                {shown.concept_id for part in item.parts for shown in part.match.other_shown},
+                alone_unproven=item.part_delivery == "prefer_item_alone"
+                and not item.parts[0].match.item_alone,
+            ):
+                lines.append(picture_part_text(label, _part_rows(item.parts)))
+            else:
+                names = ", ".join(dict.fromkeys(part.subject for part in item.parts))
+                lines.append(_PART_REFERENCE_TEXT.format(label=label, concepts=names))
+            continue
         name = _subject_noun(item.subject)
         if style == "caption":
             lines.append(f"IMAGE {item.roster_index} OF {total}: reference for the {name}.")
@@ -1637,6 +1978,55 @@ def compile_generation_roster(
     if indexes != tuple(range(1, total + 1)):
         raise GenerationReferenceError("compiled roster names indexes outside 1..N")
     return GenerationRoster(text=text, indexes=indexes)
+
+
+# One item as the prompt states it: requested name, stored concept name, stored description.
+PartRow = tuple[str, str, str | None]
+
+
+def picture_needs_part_text(
+    wanted: Collection[str], shown: Collection[str], *, alone_unproven: bool
+) -> bool:
+    """Whether a picture's items need their part wording: it shows more than was asked for.
+
+    Generation and correction share this rule and the two texts below, so one stored picture is
+    described the same way to both models.
+    """
+
+    return alone_unproven or any(concept_id not in wanted for concept_id in shown)
+
+
+def picture_part_text(label: str, rows: Sequence[PartRow]) -> str:
+    return _PART_TEXT.format(label=label, concepts=_part_prompt_data(rows))
+
+
+def item_description_text(rows: Sequence[PartRow]) -> str:
+    return _DESCRIPTION_TEXT.format(concepts=_part_prompt_data(rows))
+
+
+def _part_rows(parts: Sequence[GenerationReferencePart]) -> tuple[PartRow, ...]:
+    return tuple((part.subject, part.match.matched.name, part.match.description) for part in parts)
+
+
+def _part_prompt_data(rows: Sequence[PartRow]) -> str:
+    descriptions = [
+        {"requested": requested, "concept": concept, "description": description}
+        for requested, concept, description in rows
+    ]
+    return json.dumps(descriptions, ensure_ascii=False, separators=(",", ":"))
+
+
+def compile_reference_descriptions(references: Sequence[GenerationReferenceRecord]) -> str:
+    """The text for pictures deliberately withheld from the generator."""
+
+    if not references:
+        return ""
+    if any(not item.description_only for item in references):
+        raise GenerationReferenceError("reference description lacks a text-only binding")
+    parts = tuple(part for item in references for part in item.parts)
+    if any(part.match.description is None for part in parts):
+        raise GenerationReferenceError("reference description is unavailable")
+    return item_description_text(_part_rows(parts))
 
 
 def _roster_indexes(text: str) -> tuple[int, ...]:
@@ -1698,6 +2088,7 @@ __all__ = [
     "build_generation_bundle",
     "compile_generation_roster",
     "frozen_bundle_withheld",
+    "frozen_kept_bindings",
     "generation_bundle_sha256",
     "prompt_conflicts_with_roster",
     "reference_drop_code",

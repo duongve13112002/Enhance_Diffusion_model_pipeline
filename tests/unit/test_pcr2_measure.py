@@ -103,6 +103,7 @@ SPEC = items.parse_spec(SPEC_BYTES)
 # The run-439 overlay, key for key (decision 441/446/450 values); a change to any of them is a
 # change of the run and must be a deliberate edit of this literal.
 RUN_439_BLOCK = {
+    "batch": None,  # required compatibility key; null preserves the single chooser path
     "label": "experimental_claude_route_a",
     "provider_id": "claude-api",
     "model_id": "claude-haiku-5-5",

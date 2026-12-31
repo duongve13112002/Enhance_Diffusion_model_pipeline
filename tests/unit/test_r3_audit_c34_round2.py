@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from image_correction.config import CorrectionPreservationSettings
 from image_correction.vast_flow_profile import build_parser
 from image_correction.wp8_contracts import WP8ContractError, parse_wp8_settings
+from tests.config_factories import keep_unchanged_off_payload
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -121,6 +122,7 @@ def _composite_settings():
         "mask_dilation_px": 0,
         "mask_dilation_scope": "all",
         "max_resolution": 32,
+        "keep_unchanged": keep_unchanged_off_payload(),
     }
 
 

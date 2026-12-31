@@ -400,6 +400,27 @@ def test_the_planner_provider_fields_follow_the_bound_backend() -> None:
     assert refusal(payload)
 
 
+def test_the_gemini_planner_picture_bound_is_a_required_profile_value() -> None:
+    def load(change: dict[str, Any] | None) -> RuntimeSettings:
+        payload = gemini_primary_example(ROOT)
+        block = payload["requirement_planner"]["gemini_planner"]
+        if change is None:
+            del block["image_transfer"]
+        else:
+            block["image_transfer"] = block["image_transfer"] | change
+        return RuntimeSettings.model_validate(payload)
+
+    settings_ = load({"max_edge_px": 777})
+    assert settings_.requirement_planner is not None
+    assert settings_.requirement_planner.gemini_planner is not None
+    assert settings_.requirement_planner.gemini_planner.image_transfer.max_edge_px == 777
+    with pytest.raises(ValidationError, match="must declare every setting explicitly"):
+        load(None)
+    for bad in ({"max_edge_px": 0}, {"min_edge_px": 2048}, {"max_aspect_error": 1.0}):
+        with pytest.raises(ValidationError, match="image_transfer"):
+            load(bad)
+
+
 def test_local_attempts_override_and_refusals() -> None:
     payload = profile("dev.yaml")
     payload["requirement_planner"]["local_attempts"] = 1

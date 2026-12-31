@@ -36,6 +36,7 @@ from image_correction.private_flux_evaluation import (
 )
 from tests.config_factories import (
     gguf_package_identity,
+    keep_unchanged_off_payload,
     make_editor_service_config,
     safetensors_package_identity,
 )
@@ -66,6 +67,7 @@ def _native_ordered_routes(payload: dict[str, Any]) -> None:
             "candidate_color_metadata": None,
             "restore_resample": None,
             "source_resample": None,
+            "keep_unchanged": keep_unchanged_off_payload(),
         }
 
 

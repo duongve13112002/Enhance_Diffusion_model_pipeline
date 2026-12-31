@@ -78,6 +78,8 @@ def _reference_source_sha256() -> str:
         "auto_reference_client.py",
         "auto_references.py",
         "concept_pool_client.py",
+        "concept_selection_prompts.py",
+        "concept_selection_schema.py",
         "config.py",
         "generation_concept_selection.py",
         "generation_keyword_evidence.py",

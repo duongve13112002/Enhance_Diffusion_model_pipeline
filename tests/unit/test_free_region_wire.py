@@ -573,6 +573,7 @@ def test_automatic_anchor_replay_checks_original_files_and_call_revision(
     )
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
+            correction=None,
             requirement_planner=SimpleNamespace(
                 audit_not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS
             ),

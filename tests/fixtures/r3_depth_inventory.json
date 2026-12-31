@@ -75,6 +75,16 @@
     "reason": "A3 union: request/knowledge wire 32; stored evidence 64; hooks and refusal mapping retained."
   },
   {
+    "file": "auto_reference_artifacts.py",
+    "function": "bundle_belongs_to_job",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(store.read_artifact(records[0].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The correction's own stored request is read for the generation and bundle it names; any refusal, wrong shape or depth means the bundle belongs to another job (fail closed)."
+  },
+  {
     "file": "auto_reference_audit.py",
     "function": "_parse",
     "parser": "loads_bounded",
@@ -374,7 +384,7 @@
     "function": "_candidate_integrity",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(self._store.read_artifact(record.result_artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "loads_bounded(report_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
@@ -595,7 +605,7 @@
   },
   {
     "file": "concept_pool_client.py",
-    "function": "_error_code",
+    "function": "_response_error",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(await _read_bounded(response, _MAX_ERROR_BYTES), max_depth=MAX_REQUEST_JSON_DEPTH)",
@@ -712,6 +722,26 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary (R3-ALWAYS-IMAGE B3a)."
+  },
+  {
+    "file": "correction_jobs.py",
+    "function": "_stored_restore_choice",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self.read_artifact(request.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The digest-checked request artifact retains its byte bound; the stored JSON depth bound applies before comparing the submitted restore choice (decision 1211)."
+  },
+  {
+    "file": "correction_jobs.py",
+    "function": "_served_restoration",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "T58 restoration reads the hash-bound stored candidate report under the stored JSON depth limit."
   },
   {
     "file": "correction_jobs.py",
@@ -845,7 +875,7 @@
   },
   {
     "file": "correction_jobs_api.py",
-    "function": "_job_details",
+    "function": "_delivered_summary",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)",
@@ -2114,6 +2144,16 @@
   },
   {
     "file": "knowledge_auto_bundles.py",
+    "function": "picture_concept_matches",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(record.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Reads bounded snapshot evidence before validating depicted subjects and assertions."
+  },
+  {
+    "file": "knowledge_auto_bundles.py",
     "function": "snapshot_asset",
     "parser": "loads_bounded",
     "ordinal": 1,
@@ -2193,8 +2233,18 @@
     "reason": "Frozen evidence uses the existing stored-JSON depth guard before typed payload validation; receipt bytes stay outside this payload."
   },
   {
+    "file": "knowledge_index.py",
+    "function": "concept_assertion_fields",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(record.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The stored evidence depth guard precedes typed assertion and concept binding."
+  },
+  {
     "file": "knowledge_production.py",
-    "function": "_require_current_selection",
+    "function": "_check_current_selection",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(canonical_json_bytes(assertion.payload.assertion.model_dump(mode='python')), max_depth=MAX_STORED_JSON_DEPTH)",
@@ -2211,6 +2261,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_production.py",
+    "function": "_load_auto_bundle",
+    "parser": "validate_json_bounded",
+    "ordinal": 2,
+    "call": "validate_json_bounded(AutoReferenceBundleV5, encoded, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Reads v5 with the same stored byte and digest bounds as v4."
   },
   {
     "file": "knowledge_production.py",
@@ -2341,6 +2401,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_store_description_run.py",
+    "function": "_read_reply",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(_StoredReply, data, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The description journal bounds reply bytes before parsing and rechecks canonical receipt, roster and digests."
   },
   {
     "file": "language_fields.py",

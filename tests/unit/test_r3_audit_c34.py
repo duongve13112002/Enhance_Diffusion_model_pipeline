@@ -43,7 +43,11 @@ from image_correction.vast_flow_profile import (
     check_stages,
 )
 from image_correction.wp8_contracts import GenerationSettings as WP8GenerationSettings
-from tests.config_factories import generation_store_payload, managed_vision_payload
+from tests.config_factories import (
+    generation_store_payload,
+    keep_unchanged_off_payload,
+    managed_vision_payload,
+)
 from tests.unit.test_correction_api import envelope, multipart, no_op_work
 from tests.unit.test_preservation_metric import parameters
 
@@ -59,6 +63,7 @@ def test_preservation_resolution_is_an_explicit_nullable_choice() -> None:
         "mask_dilation_px": 0,
         "mask_dilation_scope": "all",
         "source_resample": None,
+        "keep_unchanged": keep_unchanged_off_payload(),
     }
     with pytest.raises(ValidationError, match="max_resolution"):
         CorrectionPreservationSettings.model_validate(values)
@@ -86,6 +91,7 @@ def test_composite_resolution_has_no_source_floor_besides_positive_geometry() ->
     configured = CorrectionPreservationSettings.model_validate(
         {
             "strategy": strategy.name,
+            "keep_unchanged": keep_unchanged_off_payload(),
             **{
                 key: value
                 for key, value in asdict(strategy).items()

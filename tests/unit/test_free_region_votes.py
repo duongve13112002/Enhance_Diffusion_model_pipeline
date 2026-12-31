@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -16,6 +18,7 @@ from hypothesis import strategies as st
 
 import image_correction
 from image_correction import automatic_placement as ap
+from image_correction.audit_plan import EditOperationKind
 from image_correction.audit_receipt import (
     AuditExecutionReceiptV2,
     ConfiguredAuditIdentity,
@@ -29,6 +32,19 @@ from image_correction.audit_service import (
 from image_correction.auto_reference_evidence import (
     AUTO_REFERENCE_EVIDENCE_VERSION,
     AutoReferenceEvidence,
+    canonical_sha256,
+)
+from image_correction.auto_reference_keywords import KeywordCandidate
+from image_correction.auto_reference_stage import AutoReferenceStage, AutoReferenceStageResult
+from image_correction.auto_reference_synthesis import (
+    PlannedKeyword,
+    SynthesisSettings,
+    plan_placement_references,
+)
+from image_correction.correction_gate import (
+    CorrectionGateInvocation,
+    PreEditorOutcome,
+    RequirementAuditCoordinator,
 )
 from image_correction.language_fields import attach_language_record
 from image_correction.observation_audit import (
@@ -55,20 +71,31 @@ from image_correction.requirement_ledger import (
     decode_planner_reply,
     ledger_from_planner_payload,
 )
+from image_correction.requirement_planner import (
+    PlannerImage,
+    PlannerServiceDecision,
+    RequirementPlannerService,
+    RequirementPlanningInvocation,
+    RequirementPlanningResult,
+)
 from image_correction.reviewed_placement import PendingPlacementEvidence
+from tests.config_factories import make_requirement_planner_service
 from tests.integration.test_qwen_audit_service import request_and_source
 from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.support.count_model_context import explicit_count_models  # noqa: F401
 from tests.support.free_region_fixtures import ANCHOR_BOX, ORIGINAL, SOURCE, planner_payload
+from tests.support.model_text import clear_reader
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.planner_payload import prompt_envelope
 from tests.unit import test_cloud_audit_features as cloud
 from tests.unit import test_missing_object_placement as placement
 from tests.unit.audit_provider_rig import PROVIDERS as SHARED_RIG_PROVIDERS
 from tests.unit.audit_provider_rig import cloud_invocation
+from tests.unit.auto_reference_doubles import Ref, build_bundle
 from tests.unit.openai_audit_rig import openai_audit
-from tests.unit.reviewed_placement_fixtures import placement_fixture
+from tests.unit.reviewed_placement_fixtures import TEST_GUARD, placement_fixture
 from tests.unit.test_automatic_add_selection import LIMITS as AUTO_LIMITS
+from tests.unit.test_correction_gate import UnusedQwenProvider
 from tests.unit.test_free_region_wire import observation_reply
 from tests.unit.test_observation_audit import ScriptedTransport
 from tests.unit.test_user_reference_audit import _with_samples
@@ -166,6 +193,7 @@ def test_source_only_audit_and_automatic_replay_agree_on_x01_geometry(
     ).encode()
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
+            correction=None,
             requirement_planner=SimpleNamespace(
                 audit_not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS
             ),
@@ -255,6 +283,159 @@ def added_object_case(
     return invoked, replies, replace(VOTE_LIMITS, automatic=True, planning_budget_seconds=120.0)
 
 
+def _run_placement_gate(
+    invoked: AuditInvocation,
+    auditor: Any,
+    stage_case: str,
+) -> PreEditorOutcome:
+    ledger = invoked.trusted_requirement_ledger
+    assert ledger is not None
+
+    class LedgerDouble(RequirementPlannerService):
+        async def plan(
+            self, invocation: RequirementPlanningInvocation
+        ) -> RequirementPlanningResult:
+            return RequirementPlanningResult(
+                ledger=ledger, decision=PlannerServiceDecision.COMPLETE, fallback_used=False
+            )
+
+    class StageDouble(AutoReferenceStage):
+        """Script reference-stage outcomes while the real gate writes the placement evidence."""
+
+        def __init__(self) -> None:
+            self.calls = 0
+            self.error: Exception | None = None
+
+        def run_for_placement(self, **kwargs: Any) -> AutoReferenceStageResult:
+            self.calls += 1
+            try:
+                return self.result(**kwargs)
+            except Exception as error:
+                self.error = error
+                raise
+
+        def result(self, **kwargs: Any) -> AutoReferenceStageResult:
+            proposal = kwargs["placement_proposal"]
+            bundle_bytes = None
+            blobs: dict[str, tuple[str, bytes]] = {}
+            stage = AutoReferenceEvidence(
+                schema_version=AUTO_REFERENCE_EVIDENCE_VERSION,
+                trigger="on_vlm_mismatch",
+                ledger_sha256=ledger.sha256,
+                destination="local",
+                keywords=(),
+                excluded=(),
+                audit_calls=0,
+                cap_reasons=(),
+            )
+            if stage_case == "attachment":
+                subject = next(
+                    row for row in ledger.requirements if row.kind is RequirementKind.ENTITY
+                )
+                built = build_bundle(
+                    [(subject.id, subject.text, [Ref("fixture-bowl")])],
+                    job_id=invoked.request.request_id,
+                    ledger_sha256=ledger.sha256,
+                )
+                bundle = built.bundle
+                decision = plan_placement_references(
+                    (
+                        PlannedKeyword(
+                            KeywordCandidate("K1", subject.id, subject.text, "request"),
+                            "matched",
+                            "absent",
+                            "consistent",
+                        ),
+                    ),
+                    proposal=proposal,
+                    ledger=ledger,
+                    request=invoked.request,
+                    bundle=bundle,
+                    settings=SynthesisSettings(
+                        "on_vlm_mismatch", False, EditOperationKind.REPLACE, False
+                    ),
+                    context=kwargs["context"],
+                    has_editor_entries=lambda requirement_id: any(
+                        entry.requirement_id == requirement_id for entry in bundle.editor_projection
+                    ),
+                    placement_limits=None,
+                    model_text_reader=clear_reader(),
+                    model_writer=kwargs["model_writer"],
+                    reference_roster=(invoked.request.source_sha256, *built.blobs),
+                )
+                assert decision.outcomes[0].decision == "reference_edit", decision.outcomes
+                assert decision.model_text_reading is not None
+                proposal = decision.proposal
+                bundle_bytes = built.bundle_bytes
+                blobs = {key: ("image/png", data) for key, data in built.blobs.items()}
+                stage = AutoReferenceEvidence.model_validate(
+                    {
+                        **stage.model_dump(mode="python"),
+                        "bundle_id": bundle.bundle_id,
+                        "bundle_sha256": bundle.bundle_sha256,
+                        "threshold_set_digest": bundle.threshold_set_digest,
+                        "request_sha256": bundle.request_sha256,
+                        "keywords": decision.outcomes,
+                        "model_text_reading": decision.model_text_reading,
+                    }
+                )
+            elif stage_case == "changed_proposal":
+                proposal = proposal.model_copy(
+                    update={
+                        "edits": (proposal.edits[0].model_copy(update={"instruction": "Changed."}),)
+                    }
+                )
+            return AutoReferenceStageResult(
+                evidence=stage,
+                plan=kwargs["stopped_plan"],
+                bundle_bytes=bundle_bytes,
+                blobs=blobs,
+                placement_proposal=proposal,
+                placement_answerers=kwargs["placement_answerers"],
+            )
+
+    request = invoked.request
+    stage = StageDouble()
+    coordinator = RequirementAuditCoordinator(
+        planner=make_requirement_planner_service(
+            LedgerDouble,
+            qwen=UnusedQwenProvider(),
+            include_source_image=False,
+            primary_repair_attempts=0,
+            max_attempts=4,
+        ),
+        auditor=auditor,
+        auto_references=stage,
+    )
+    outcome = asyncio.run(
+        coordinator.run(
+            CorrectionGateInvocation(
+                request=request,
+                planning=RequirementPlanningInvocation(
+                    request_id=request.request_id,
+                    allow_cloud=request.policy.allow_cloud,
+                    original_prompt=ORIGINAL,
+                    source_image=PlannerImage(
+                        image_id=request.source_image_id,
+                        sha256=request.source_sha256,
+                        width=request.source_size.width,
+                        height=request.source_size.height,
+                        media_type="image/png",
+                        data=Path(invoked.source_image.path).read_bytes(),
+                    ),
+                    edit_instruction=request.edit_instruction,
+                ),
+                audit=replace(invoked, trusted_requirement_ledger=None),
+                deadline_monotonic=time.monotonic() + 120.0,
+            )
+        )
+    )
+    if stage.error is not None:
+        raise stage.error
+    assert stage.calls == int(outcome.placement_proposal is not None)
+    return outcome
+
+
 def _audited(
     provider: str,
     project_tmp: Path,
@@ -263,6 +444,7 @@ def _audited(
     samples: int = 0,
     required: bool = True,
     x01: str | None = None,
+    stage_case: str | None = None,
 ) -> SimpleNamespace:
     """One audit over scripted replies, and the replay of what it stored."""
     invoked, replies, limits = added_object_case(
@@ -270,37 +452,69 @@ def _audited(
     )
     ledger = invoked.trusted_requirement_ledger
     assert ledger is not None
+    if stage_case == "attachment":
+        # The planner double explicitly marks the bowl as eligible for reference retrieval.
+        fields = ledger.language_fields
+        assert fields is not None
+        subject = next(row for row in ledger.requirements if row.kind is RequirementKind.ENTITY)
+        items = tuple(
+            row.model_copy(update={"plain_noun_phrase": True})
+            if (row.start, row.end) == (subject.source.start, subject.source.end)
+            else row
+            for row in fields.items
+        )
+        ledger = ledger.model_copy(
+            update={"language_fields": fields.model_copy(update={"items": items})}
+        )
+        invoked = replace(invoked, trusted_requirement_ledger=ledger)
     if provider == "local":
         transport = ScriptedTransport(replies)
-        execution = placement._service(project_tmp, transport, limits).audit(invoked)
-        assert len(transport.calls) == 3
-    elif provider == "openai":
-        audit = openai_audit(project_tmp, replies, invoked, monkeypatch, placement=limits)
-        execution = audit.service.audit(invoked)
-        assert len(audit.sdk_calls()) == 3
+        auditor = placement._service(project_tmp, transport, limits)
+        calls = transport.calls
+        identity = ConfiguredAuditIdentity("local", "local_live", "qwen35-2b", 65_536)
     else:
-        audit = cloud.build(provider, project_tmp, invoked, replies, placement=limits)
-        execution = audit.service.audit(invoked)
-        assert len(audit.sdk_calls()) == 3
-    if execution.placement_proposal is None:
-        return SimpleNamespace(execution=execution)
-    receipt = execution_audit_receipt(execution)
+        audit = (
+            openai_audit(project_tmp, replies, invoked, monkeypatch, placement=limits)
+            if provider == "openai"
+            else cloud.build(provider, project_tmp, invoked, replies, placement=limits)
+        )
+        auditor = audit.service
+        identity = cloud.identity(audit)
+
+    def count_calls() -> int:
+        return len(calls if provider == "local" else audit.sdk_calls())
+
+    outcome = None
+    execution = None
+    if stage_case is None:
+        execution = auditor.audit(invoked)
+        if execution.placement_proposal is None:
+            assert count_calls() == 3
+            return SimpleNamespace(execution=execution)
+        receipt = execution_audit_receipt(execution)
+        evidence = PendingPlacementEvidence.from_execution(execution.placement_proposal)
+    else:
+        outcome = _run_placement_gate(invoked, auditor, stage_case)
+        if outcome.placement_proposal is None:
+            return SimpleNamespace(outcome=outcome)
+        receipt = outcome.placement_receipt
+        evidence = outcome.placement_proposal
+    assert count_calls() == 3
     assert receipt is not None and receipt.anchor_observation is not None
     if provider != "local":
         assert isinstance(receipt, AuditExecutionReceiptV2)
         assert receipt.provider_id == provider
-    evidence = PendingPlacementEvidence.from_execution(execution.placement_proposal)
     assert evidence.anchor_observation_evidence is not None
 
-    identity = (
-        ConfiguredAuditIdentity("local", "local_live", receipt.model_id, 65_536)
-        if provider == "local"
-        else cloud.identity(audit)
-    )
     monkeypatch.setattr(ap, "configured_audit_identity", lambda _: identity)
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
-            requirement_planner=SimpleNamespace(audit_not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS)
+            correction=None
+            if stage_case is None
+            else SimpleNamespace(references=SimpleNamespace(mode="auto")),
+            requirement_planner=SimpleNamespace(
+                audit_not_applicable_kinds=COMMITTED_AUDIT_NA_KINDS
+            ),
         ),
         project_paths=ProjectPaths(project_tmp),
     )
@@ -309,28 +523,51 @@ def _audited(
     )
 
     def replay(raw: dict[str, Any]) -> ap.DerivedSelection:
+        planning_bytes = json.dumps(raw).encode()
+        stage = None
+        current = evidence
+        if outcome is not None:
+            _, current, _, stage = ap.planning_inputs_with_references(planning_bytes)
+            if stage is not None:
+                ap._verify_auto_reference_placement_binding(
+                    planning_bytes=planning_bytes,
+                    request=invoked.request,
+                    ledger=ledger,
+                    stopped_plan_sha256=receipt.plan_sha256,
+                    auto_references=stage,
+                )
         anchor_replay = ap.verify_placement_anchor_source(
             resolved,
             invoked.request,
             ledger,
-            evidence,
+            current,
             receipt.plan_sha256,
-            json.dumps(raw).encode(),
+            planning_bytes,
         )
         return ap.derive_selection(
             request=invoked.request,
             ledger=ledger,
-            evidence=evidence,
+            evidence=current,
             stopped_plan_sha256=receipt.plan_sha256,
             planning=planning,
-            guard=None,
+            guard=TEST_GUARD if stage is not None else None,
             limits=AUTO_LIMITS,
+            auto_references=stage,
             anchor_replay=anchor_replay,
         )
 
-    raw = {"status": "needs_review", "placement_receipt": receipt.model_dump(mode="json")}
+    raw = (
+        {"status": "needs_review", "placement_receipt": receipt.model_dump(mode="json")}
+        if outcome is None
+        else json.loads(outcome.model_dump_json())
+    )
     return SimpleNamespace(
-        execution=execution, raw=raw, replay=replay, identity=identity, request=invoked.request
+        execution=execution,
+        raw=raw,
+        replay=replay,
+        identity=identity,
+        request=invoked.request,
+        outcome=outcome,
     )
 
 
@@ -606,25 +843,107 @@ def test_cloud_anchor_replay_refuses_coherently_rehashed_source(
     assert refused.value.reason_code == "automatic_add_proposal_invalid"
 
 
-def test_known_limit_auto_reference_stage_keeps_strict_occlusion_cap(
-    cloud_replay: CloudReplay,
+@pytest.mark.parametrize("provider", ["local", *_providers()])
+def test_auto_reference_stage_without_attachment_replays_original_vacancy(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
-    raw, replay, _, _ = cloud_replay
-    assert replay(raw).boxes == (X01_BOX,)
+    case = _audited(provider, project_tmp, monkeypatch, stage_case="no_attachment")
+    assert case.outcome.auto_references is not None
+    assert case.replay(case.raw).boxes == (X01_BOX,)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "attachment",
+        "changed_proposal",
+        "removed_stage",
+        "removed_binding",
+        "tampered_stage",
+        "foreign_binding",
+        "new_placement_reply",
+        "replan",
+        "required_reference",
+    ],
+)
+def test_stage_vacancy_requires_an_unchanged_source_only_placement_from_this_job(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    case = _audited(
+        "claude",
+        project_tmp,
+        monkeypatch,
+        stage_case=change if change in {"attachment", "changed_proposal"} else "no_attachment",
+        samples=int(change == "required_reference"),
+    )
+    raw = case.raw
+    binding = "unchanged_placement_reference_sha256"
+    assert raw["auto_references"]["placement_response_sha256s"] == []
+    if change in {"attachment", "changed_proposal"}:
+        assert binding not in raw
+    elif change == "removed_stage":
+        raw.pop("auto_references")
+        raw.pop(binding)
+    elif change == "removed_binding":
+        raw.pop(binding)
+    elif change == "tampered_stage":
+        raw["auto_references"]["trigger"] = "always"
+    elif change == "foreign_binding":
+        foreign = {**raw["placement_receipt"], "request_id": "other-job"}
+        raw[binding] = canonical_sha256(
+            (foreign, raw["placement_proposal"], raw["auto_references"])
+        )
+    elif change == "new_placement_reply":
+        raw["auto_references"]["placement_response_sha256s"] = [raw[binding]]
+        # A matching digest is insufficient when the stage issued a placement call.
+        raw[binding] = canonical_sha256(
+            (raw["placement_receipt"], raw["placement_proposal"], raw["auto_references"])
+        )
+    elif change == "replan":
+        raw[ap.PLACEMENT_ROUTE_KEY] = {"index": 1}
+    with pytest.raises(ap.AutomaticPlacementError) as refused:
+        case.replay(raw)
+    expected = (
+        ap.REASON_PROPOSAL_INVALID
+        if change == "changed_proposal"
+        else "automatic_add_occlusion_exceeded"
+    )
+    assert refused.value.reason_code == expected
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ("placement_physical", PlacementCode.KEEP_EVIDENCE_MISSING),
+        ("leaves_source_region", PlacementCode.RELATION_UNSATISFIED),
+        ("source_occupied", PlacementCode.OCCLUSION_EXCEEDED),
+    ],
+)
+def test_stage_cannot_override_a_dissent_spill_or_occupied_source(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, change: str, code: PlacementCode
+) -> None:
+    case = _audited("local", project_tmp, monkeypatch, stage_case="no_attachment", x01=change)
+    assert case.outcome.placement_proposal is None
+    assert code.value in case.outcome.reason_codes
+
+
+@given(field=st.sampled_from(("placement_response_sha256s", "plan_synthesis", "bundle_sha256")))
+def test_canonical_stage_proof_cannot_use_defaulted_fields(field: str) -> None:
+    ledger, _, _, _ = placement._vacant_region_case()
     stage = AutoReferenceEvidence(
         schema_version=AUTO_REFERENCE_EVIDENCE_VERSION,
         trigger="on_vlm_mismatch",
-        ledger_sha256=raw["placement_receipt"]["anchor_observation"]["ledger_sha256"],
+        ledger_sha256=ledger.sha256,
         destination="local",
         keywords=(),
         excluded=(),
         audit_calls=0,
         cap_reasons=(),
-    )
-    raw["auto_references"] = stage.model_dump(mode="json")
-    with pytest.raises(ap.AutomaticPlacementError) as refused:
-        replay(raw)
-    assert refused.value.reason_code == "automatic_add_occlusion_exceeded"
+    ).model_dump(mode="json")
+    assert ap._planning_auto_references(stage, ledger).ledger_sha256 == ledger.sha256
+    stage.pop(field)
+    with pytest.raises(ValueError, match="representation changed"):
+        ap._planning_auto_references(stage, ledger)
 
 
 @pytest.mark.parametrize(

@@ -64,6 +64,7 @@ from image_correction.correction_gate import (
     CorrectionReviewBundle,
     PreEditorOutcome,
     bind_placement_receipt,
+    unchanged_placement_reference_sha256,
 )
 from image_correction.correction_jobs import (
     CorrectionArtifactKind,
@@ -799,6 +800,15 @@ def _decode_planning_dict(planning_evidence: bytes) -> dict[str, Any]:
     return raw
 
 
+def _planning_auto_references(raw_auto: object, ledger: RequirementLedger) -> AutoReferenceEvidence:
+    auto_references = AutoReferenceEvidence.model_validate(raw_auto)
+    if canonical_data(raw_auto) != canonical_data(auto_references.model_dump(mode="json")):
+        raise ValueError("planning automatic reference representation changed")
+    if auto_references.ledger_sha256 != ledger.sha256:
+        raise ValueError("planning automatic reference ledger digest differs")
+    return auto_references
+
+
 def planning_inputs_with_references(
     planning_evidence: bytes,
 ) -> tuple[RequirementLedger, PendingPlacementEvidence, str, AutoReferenceEvidence | None]:
@@ -812,13 +822,7 @@ def planning_inputs_with_references(
         if raw.get("ledger_sha256") != ledger.sha256:
             raise ValueError("planning ledger digest differs")
         raw_auto = raw.get("auto_references")
-        auto_references: AutoReferenceEvidence | None = None
-        if raw_auto is not None:
-            auto_references = AutoReferenceEvidence.model_validate(raw_auto)
-            if canonical_data(raw_auto) != canonical_data(auto_references.model_dump(mode="json")):
-                raise ValueError("planning automatic reference representation changed")
-            if auto_references.ledger_sha256 != ledger.sha256:
-                raise ValueError("planning automatic reference ledger digest differs")
+        auto_references = None if raw_auto is None else _planning_auto_references(raw_auto, ledger)
         evidence = PendingPlacementEvidence.model_validate_json(
             canonical_data(raw["placement_proposal"])
         )
@@ -866,12 +870,20 @@ def verify_placement_anchor_source(
     """
     stored = evidence.anchor_observation_evidence
     raw = _decode_planning_dict(planning_bytes)
+    raw_auto = raw.get("auto_references")
+    stage_binding = raw.get("unchanged_placement_reference_sha256")
     if (
         PLACEMENT_ROUTE_KEY in raw
-        or raw.get("auto_references") is not None
         or request.explicit_reference_ids
         or (isinstance(request, CorrectionRequestV06) and request.reference_bundle is not None)
     ):
+        return None
+    if raw_auto is None and stored is not None:
+        correction = resolved.settings.correction
+        references = None if correction is None else correction.references
+        if stage_binding is not None or (references is not None and references.mode == "auto"):
+            return None
+    if raw_auto is not None and stage_binding is None:
         return None
     try:
         receipt = parse_audit_receipt(raw.get("placement_receipt"))
@@ -890,6 +902,15 @@ def verify_placement_anchor_source(
             == USER_REFERENCE_MODE_OPTIONAL
             else tuple(digest for digest, _ in declared_user_references(request.upstream_metadata))
         )
+        if raw_auto is not None:
+            if compared:
+                return None
+            auto_references = _planning_auto_references(raw_auto, ledger)
+            expected_binding = unchanged_placement_reference_sha256(
+                receipt, evidence, auto_references
+            )
+            if expected_binding is None or stage_binding != expected_binding:
+                return None
         bind_user_reference_audit(
             receipt, source_sha256=request.source_sha256, user_reference_sha256s=compared
         )
@@ -1352,7 +1373,10 @@ def accept_automatic_placement(
         _, _, _, stored_auto = planning_inputs_with_references(planning_bytes)
     except ValueError:
         raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID) from None
-    if stored_auto != outcome.auto_references:
+    if stored_auto != outcome.auto_references or (
+        raw.get("unchanged_placement_reference_sha256")
+        != outcome.unchanged_placement_reference_sha256
+    ):
         raise AutomaticRefusal("G02", REASON_PROPOSAL_INVALID)
     if outcome.auto_references is not None:
         try:

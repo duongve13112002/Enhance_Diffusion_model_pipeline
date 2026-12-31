@@ -108,6 +108,20 @@ from image_correction.global_structure_metrics import (
     GlobalStructureParameters,
     measure_global_structure,
 )
+from image_correction.keep_unchanged import (
+    SKIP_COMPOSITE,
+    SKIP_GLOBAL_EDIT,
+    SKIP_REQUESTED_OFF,
+    KeepUnchangedEvidence,
+    KeepUnchangedLimits,
+    KeepUnchangedSettings,
+    StoredKeepUnchangedSettings,
+    edit_delivery,
+    evidence_for,
+    require_opencv,
+    restoration_enabled,
+    restore_candidate,
+)
 from image_correction.masking import combine_masks
 from image_correction.object_fit import ObjectFitEvidence
 from image_correction.planner_attribution import (
@@ -169,6 +183,7 @@ from image_correction.technical_verifier import (
     TechnicalOutcome,
     TechnicalVerificationReport,
     is_editor_placed_shape,
+    is_source_reuse_shape,
 )
 from image_correction.verification_contracts import (
     FrozenPreservationGoal,
@@ -319,6 +334,9 @@ class CorrectionPipelineInput(PipelineModel):
     # The job policy's preservation mode and the route strategy that support assembly
     # applied; the pipeline refuses to run when either differs from its own binding.
     requested_preservation_mode: Literal["semantic", "pixel_exact"]
+    keep_unchanged_requested: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     preservation_strategy: PreservationStrategyName
     deadline_monotonic: StrictFloat | None = None
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
@@ -496,6 +514,15 @@ class PipelineReplayKey(PipelineModel):
     # C07 attempt 2 (Sol F1): the support that authorized the edit. Required, so a key
     # built without it can never equal a current key and a replay cannot borrow support.
     support_identity_sha256: Sha256Digest
+    keep_unchanged: StoredKeepUnchangedSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    keep_unchanged_global_edit: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    keep_unchanged_requested: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class CompositeRecord(PipelineModel):
@@ -602,6 +629,12 @@ class CorrectionPipelineResult(PipelineModel):
     visual_report: VerificationReport | None = None
     final_decision: FinalResultDecision | None = None
     composite: CompositeRecord | None = None
+    keep_unchanged: KeepUnchangedEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    restored_candidate: ImagePayload | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     text_scope: ReviewedTextScope | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -734,8 +767,59 @@ class CorrectionPipelineResult(PipelineModel):
             raise ValueError("pipeline reason code is invalid")
         return value
 
+    def validate_restoration_binding(self) -> None:
+        restoration = self.keep_unchanged
+        if self.restored_candidate is not None and restoration is None:
+            raise ValueError("restored candidate requires its evidence")
+        if restoration is not None:
+            raw = None if self.editor_result is None else self.editor_result.candidate
+            final = self.final_candidate
+            source_sha256 = (
+                self.composite.provenance.source_sha256
+                if self.composite is not None
+                else self.replay_key.source_sha256
+                if self.compiled_instruction is None
+                else self.compiled_instruction.images[0].descriptor.sha256
+            )
+            if (
+                raw is None
+                or final is None
+                or restoration.raw_sha256 != raw.descriptor.sha256
+                or restoration.final_sha256 != final.descriptor.sha256
+                or restoration.source_sha256 != source_sha256
+                or hashlib.sha256(raw.data).hexdigest() != restoration.raw_sha256
+                or hashlib.sha256(final.data).hexdigest() != restoration.final_sha256
+                or restoration.raw_technical_report.candidate_sha256 != restoration.raw_sha256
+                or restoration.settings != self.replay_key.keep_unchanged
+                or restoration.global_edit != self.replay_key.keep_unchanged_global_edit
+                or restoration.requested != self.replay_key.keep_unchanged_requested
+                or (
+                    self.technical_report is not None
+                    and self.technical_report.candidate_sha256 != restoration.final_sha256
+                )
+                or (self.restored_candidate is not None and self.composite is not None)
+                or (
+                    # The record names the composite exactly when one was delivered.
+                    (restoration.skip_reason == SKIP_COMPOSITE) != (self.composite is not None)
+                )
+                or edit_delivery(
+                    composite_route=self.preservation_strategy
+                    is PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+                    has_user_mask=restoration.user_mask_sha256 is not None,
+                    whole_picture=self.composite is None,
+                    requested=restoration.requested,
+                ).refusal
+                is not None
+                or (
+                    restoration.blocking_reasons
+                    and self.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+                )
+            ):
+                raise ValueError("restoration evidence differs from candidate or verdict")
+
     @model_validator(mode="after")
     def terminal_evidence_is_consistent(self) -> Self:
+        self.validate_restoration_binding()
         if self.chained_support == "whole" and (
             self.technical_report is None
             or self.technical_report.source_sha256 != self.replay_key.source_sha256
@@ -896,9 +980,9 @@ class CorrectionPipelineResult(PipelineModel):
             ):
                 raise ValueError("technical evidence belongs to another candidate")
         elif (
-            raw_candidate is not None
+            self.final_candidate is not None
             and self.technical_report is not None
-            and self.technical_report.candidate_sha256 != raw_candidate.descriptor.sha256
+            and self.technical_report.candidate_sha256 != self.final_candidate.descriptor.sha256
         ):
             raise ValueError("technical evidence belongs to another candidate")
         if self.final_decision is not None and self.technical_report is None:
@@ -948,6 +1032,8 @@ class CorrectionPipelineResult(PipelineModel):
     def final_candidate(self) -> ImagePayload | None:
         if self.composite is not None:
             return self.composite.final
+        if self.restored_candidate is not None:
+            return self.restored_candidate
         candidate = None if self.editor_result is None else self.editor_result.candidate
         if candidate is None and self.multipass:
             return next(
@@ -1078,6 +1164,10 @@ class PipelineReplayRecord(PipelineModel):
             raise ValueError("replay result must be a CorrectionPipelineResult")
         if self.result.replay_key != self.key or self.result.job_id != self.key.job_id:
             raise ValueError("replay record key does not match its result")
+        if self.key.keep_unchanged is not None:
+            self.result.validate_restoration_binding()
+            if self.result.final_decision is not None and self.result.keep_unchanged is None:
+                raise ValueError("replay lacks its restoration evidence")
         return self
 
 
@@ -1196,6 +1286,7 @@ class TechnicalVerifier(Protocol):
         composite_support_mask_png: bytes | None = None,
         raw_support_mask_png: bytes | None = None,
         diagnostic_support_mask_png: bytes | None = None,
+        postprocessed_candidate: ImagePayload | None = None,
     ) -> TechnicalVerificationReport: ...
 
 
@@ -1253,6 +1344,7 @@ class CorrectionPipeline:
         timing_clock: Callable[[], float] = time.monotonic,
         text_mark_shadow: TextMarkShadow | None = None,
         source_geometry: SourceGeometryBounds | None = None,
+        keep_unchanged: KeepUnchangedLimits | None = None,
     ) -> None:
         if not isinstance(preservation, PreservationStrategy):
             raise TypeError("preservation must be an explicit PreservationStrategy")
@@ -1291,6 +1383,9 @@ class CorrectionPipeline:
             source_geometry if source_geometry is not None else preflight_geometry
         )
         self._preservation = preservation
+        if keep_unchanged is not None:
+            require_opencv(keep_unchanged.settings, setting_path="keep_unchanged.enabled")
+        self._keep_unchanged = keep_unchanged
         # Decision 55: the route's per-reference pixel cap, applied before transport.
         self._reference_cap = reference_cap
         self._source_geometry: SourceGeometryBounds | None = resolved_source_geometry
@@ -1483,7 +1578,23 @@ class CorrectionPipeline:
             return _result(work, status, PipelineStage.PREFLIGHT, (reason,), base_key, disposition)
         # A global edit changes the whole canvas, so it keeps the raw candidate and its
         # semantic preservation even on a composite route (user decision, WP11).
-        composite_route = self._preservation.is_composite and not _is_global_edit(request)
+        composite_route, choice_refusal = edit_delivery(
+            composite_route=self._preservation.is_composite,
+            has_user_mask=work.user_mask_png is not None,
+            whole_picture=_is_global_edit(request),
+            requested=work.keep_unchanged_requested,
+            override_refused=self._keep_unchanged is not None
+            and self._keep_unchanged.settings.request_override != "allow",
+        )
+        if choice_refusal is not None:
+            return _result(
+                work,
+                PipelineStatus.UNSUPPORTED,
+                PipelineStage.PREFLIGHT,
+                (choice_refusal,),
+                base_key,
+                disposition,
+            )
         if (
             self._preservation.is_composite
             and not composite_route
@@ -1843,13 +1954,29 @@ class CorrectionPipeline:
                 base_key,
                 disposition,
             )
-        key = _replay_key(work, request=edit_request, compiled=compiled)
+        key = _replay_key(
+            work,
+            request=edit_request,
+            compiled=compiled,
+            keep_unchanged=None if self._keep_unchanged is None else self._keep_unchanged.settings,
+        )
         hit = _replay_hit(replay, key)
         if hit is not None:
             return hit
         stop = self._stop_result(work, key, PipelineStage.EDIT, disposition, compiled=compiled)
         if stop is not None:
             return stop
+
+        if (
+            key.keep_unchanged_requested is True
+            and self._keep_unchanged is not None
+            and sent is None
+        ):
+            require_opencv(
+                self._keep_unchanged.settings,
+                setting_path="request.policy.keep_unchanged",
+                requested=True,
+            )
 
         token = EDIT_DISPATCH.set((work.job_id, dispatched.append))
         reference_token = EDIT_REFERENCE_PLAN.set(matched_references)
@@ -1991,6 +2118,7 @@ class CorrectionPipeline:
                 editor_result=editor_result,
             )
 
+        raw_technical = technical
         composite: CompositeRecord | None = None
         if sent is not None:
             # The composite and every later check use the reviewed source canvas.
@@ -2061,15 +2189,158 @@ class CorrectionPipeline:
                     technical=technical,
                 )
 
-        if shadow_candidate is not None:
-            shadow_candidate(
-                editor_result.candidate if composite is None else composite.final, technical
+        raw = editor_result.candidate
+        assert raw is not None
+        restored: ImagePayload | None = None
+        restoration: KeepUnchangedEvidence | None = None
+        limits = self._keep_unchanged
+        if limits is not None:
+            source = edit_request.source if sent is None else reviewed_request.source
+            settings = limits.settings
+            pixels = None
+            skip: str | None
+            global_edit = bool(key.keep_unchanged_global_edit)
+            requested = key.keep_unchanged_requested
+            enabled = restoration_enabled(
+                settings,
+                requested,
+                global_edit=global_edit,
+                has_user_mask=work.user_mask_png is not None,
             )
+            if composite is not None:
+                # Only a composite that was built for this edit replaces the restoration: a
+                # whole-picture edit on a composite route has none.
+                skip = SKIP_COMPOSITE
+            elif requested is False:
+                skip = SKIP_REQUESTED_OFF
+            elif requested is None and not settings.enabled:
+                skip = "disabled"
+            elif not enabled:
+                skip = SKIP_GLOBAL_EDIT
+            elif raw_technical.outcome is TechnicalOutcome.FAILED:
+                skip = "raw_technical_failed"
+            else:
+                active_settings = (
+                    settings if settings.enabled else settings.model_copy(update={"enabled": True})
+                )
+                try:
+                    data, pixels, skip = restore_candidate(
+                        source,
+                        raw,
+                        active_settings,
+                        max_image_pixels=limits.max_image_pixels,
+                        max_candidate_bytes=limits.max_candidate_bytes,
+                        user_mask_png=work.user_mask_png,
+                    )
+                except Exception:
+                    data, skip = raw.data, "restore_failed"
+                if data != raw.data:
+                    restored = ImagePayload(
+                        descriptor=ImageDescriptor(
+                            image_id=raw.descriptor.image_id,
+                            role=ImageRole.CANDIDATE,
+                            media_type=ImageMediaType.PNG,
+                            sha256=hashlib.sha256(data).hexdigest(),
+                            byte_count=len(data),
+                            size=raw.descriptor.size,
+                        ),
+                        data=data,
+                    )
+            restoration = evidence_for(
+                source,
+                raw,
+                restored or (raw if composite is None else composite.final),
+                settings,
+                raw_technical,
+                work.user_mask_png,
+                pixels,
+                skip,
+                global_edit=global_edit,
+                requested=requested,
+            )
+            if skip == "restore_failed":
+                return _result(
+                    work,
+                    PipelineStatus.FAILED,
+                    PipelineStage.TECHNICAL_VERIFY,
+                    (f"keep_unchanged_{skip}",),
+                    key,
+                    disposition,
+                    compiled=compiled,
+                    editor_result=editor_result,
+                    technical=raw_technical,
+                    restoration=restoration,
+                )
+        final_override = restored if composite is None else composite.final
+        restored_away = restoration is not None and restoration.edit_restored_away
+        visual_candidate = (final_override or raw) if restored_away else final_override
+        if restored is not None:
+            stop = self._stop_result(
+                work,
+                key,
+                PipelineStage.TECHNICAL_VERIFY,
+                disposition,
+                compiled=compiled,
+                editor_result=editor_result,
+                restoration=restoration,
+                restored=restored,
+            )
+            if stop is not None:
+                return stop
+            final_technical: TechnicalVerificationReport | None
+            try:
+                with self._timed("technical_verify"):
+                    final_technical = self._use(
+                        work,
+                        self._technical_verifier,
+                        request,
+                        editor_result,
+                        postprocessed_candidate=restored,
+                        diagnostic_support_mask_png=(
+                            composite_mask if work._reference_pass is not None else None
+                        ),
+                    )
+            except AutoReferenceRevokedError as error:
+                return _revoked(
+                    work,
+                    PipelineStage.TECHNICAL_VERIFY,
+                    key,
+                    disposition,
+                    compiled=compiled,
+                    error=error,
+                )
+            except Exception:
+                final_technical = None
+            if (
+                not isinstance(final_technical, TechnicalVerificationReport)
+                or final_technical.source_sha256 != request.source.descriptor.sha256
+                or final_technical.candidate_sha256 != restored.descriptor.sha256
+                or final_technical.editor_placed != raw_technical.editor_placed
+            ):
+                return _result(
+                    work,
+                    PipelineStatus.FAILED,
+                    PipelineStage.TECHNICAL_VERIFY,
+                    ("keep_unchanged_final_verification_failed",),
+                    key,
+                    disposition,
+                    compiled=compiled,
+                    editor_result=editor_result,
+                    restoration=restoration,
+                    restored=restored,
+                )
+            technical = final_technical
+        if shadow_candidate is not None:
+            shadow_candidate(final_override or raw, technical)
         visual: VerificationReport | None = None
         unverified_reason: str | None = None
         # An editor-placed report is NEEDS_REVIEW only for its unverifiable exterior; the
         # visual requirement check still runs and the result gate settles it (decision 291a).
-        if technical.outcome is TechnicalOutcome.PASSED or is_editor_placed_shape(technical):
+        if (
+            technical.outcome is TechnicalOutcome.PASSED
+            or is_editor_placed_shape(technical)
+            or (restored_away and is_source_reuse_shape(technical))
+        ):
             stop = self._stop_result(
                 work,
                 key,
@@ -2079,6 +2350,8 @@ class CorrectionPipeline:
                 editor_result=editor_result,
                 technical=technical,
                 composite=composite,
+                restoration=restoration,
+                restored=restored,
             )
             if stop is not None:
                 return stop
@@ -2093,7 +2366,7 @@ class CorrectionPipeline:
                             request,
                             editor_result,
                             technical,
-                            final_candidate=None if composite is None else composite.final,
+                            final_candidate=visual_candidate,
                             pending_requirement_ids=_pending_requirement_ids(work),
                             verification_suffix=f"pass-{work._reference_pass.ordinal}",
                             deadline_monotonic=work.deadline_monotonic,
@@ -2102,7 +2375,7 @@ class CorrectionPipeline:
                 else:
                     verify_kwargs = _single_pass_verify_kwargs(
                         work,
-                        final_candidate=None if composite is None else composite.final,
+                        final_candidate=visual_candidate,
                     )
                     with self._timed("visual_verify"):
                         visual = self._use(
@@ -2139,6 +2412,8 @@ class CorrectionPipeline:
                     editor_result=editor_result,
                     technical=technical,
                     composite=composite,
+                    restoration=restoration,
+                    restored=restored,
                 )
             if visual is not None and not isinstance(visual, VerificationReport):
                 return _result(
@@ -2152,6 +2427,8 @@ class CorrectionPipeline:
                     editor_result=editor_result,
                     technical=technical,
                     composite=composite,
+                    restoration=restoration,
+                    restored=restored,
                 )
         stop = self._stop_result(
             work,
@@ -2163,6 +2440,8 @@ class CorrectionPipeline:
             technical=technical,
             visual=visual,
             composite=composite,
+            restoration=restoration,
+            restored=restored,
         )
         if stop is not None:
             return stop
@@ -2193,7 +2472,7 @@ class CorrectionPipeline:
                     global_structure_pixels=self._global_structure_pixels(
                         _is_global_edit(request),
                         request.source,
-                        composite.final if composite is not None else editor_result.candidate,
+                        final_override or raw,
                     ),
                     technical_report=technical,
                     visual_report=visual,
@@ -2201,7 +2480,7 @@ class CorrectionPipeline:
                 ),
                 request,
                 editor_result,
-                composite.final if composite is not None else editor_result.candidate,
+                final_override or raw,
             )
         except AutoReferenceRevokedError as error:
             return _revoked(
@@ -2225,6 +2504,8 @@ class CorrectionPipeline:
                 technical=technical,
                 visual=visual,
                 composite=composite,
+                restoration=restoration,
+                restored=restored,
             )
         if not isinstance(decision, FinalResultDecision):
             return _result(
@@ -2239,14 +2520,21 @@ class CorrectionPipeline:
                 technical=technical,
                 visual=visual,
                 composite=composite,
+                restoration=restoration,
+                restored=restored,
             )
+        # A returned source is already rejected by the technical report, which never passes. The
+        # restoration's reasons would only hide that rejection and keep the job from its next
+        # route.
+        returned_source = is_source_reuse_shape(technical) and not restored_away
+        blocking = () if restoration is None or returned_source else restoration.blocking_reasons
+        decision = _guard_restoration_decision(decision, blocking)
+        reasons = decision.reason_codes
         return _result(
             work,
             _map_final_status(decision.status),
             PipelineStage.RESULT_GATE,
-            decision.reason_codes
-            if unverified_reason is None
-            else tuple(dict.fromkeys((*decision.reason_codes, unverified_reason))),
+            reasons if unverified_reason is None else (*reasons, unverified_reason),
             key,
             disposition,
             compiled=compiled,
@@ -2255,6 +2543,8 @@ class CorrectionPipeline:
             visual=visual,
             decision=decision,
             composite=composite,
+            restoration=restoration,
+            restored=restored,
         )
 
     def verify_multipass_whole(
@@ -2309,6 +2599,9 @@ class CorrectionPipeline:
             editor_result=editor,
             technical=technical,
             composite=result.composite,
+            compiled=result.compiled_instruction,
+            restoration=result.keep_unchanged,
+            restored=result.restored_candidate,
         )
         if stop is not None:
             return stop
@@ -2346,9 +2639,11 @@ class CorrectionPipeline:
                         request,
                         editor,
                         technical,
-                        final_candidate=None
-                        if result.composite is None
-                        else result.composite.final,
+                        final_candidate=(
+                            result.final_candidate
+                            if result.composite is not None or result.restored_candidate is not None
+                            else None
+                        ),
                         verification_suffix=(
                             f"whole-{work._reference_pass.ordinal if work._reference_pass else 0}"
                         ),
@@ -2369,6 +2664,8 @@ class CorrectionPipeline:
                 technical=technical,
                 visual=visual,
                 composite=result.composite,
+                restoration=result.keep_unchanged,
+                restored=result.restored_candidate,
             )
             if stop is not None:
                 return stop
@@ -2420,6 +2717,8 @@ class CorrectionPipeline:
                 editor_result=editor,
                 technical=technical,
                 composite=result.composite,
+                restoration=result.keep_unchanged,
+                restored=result.restored_candidate,
             )
             if stop is not None and stop.status is PipelineStatus.CANCELLED:
                 return stop
@@ -2435,6 +2734,8 @@ class CorrectionPipeline:
         whole: dict[str, object] = (
             {"technical_report": technical, "chained_support": "whole"} if own_support else {}
         )
+        if result.keep_unchanged is not None:
+            decision = _guard_restoration_decision(decision, result.keep_unchanged.blocking_reasons)
         return result.model_copy(
             update={
                 "status": _map_final_status(decision.status),
@@ -2479,12 +2780,18 @@ class CorrectionPipeline:
                         composite_support_mask_png=union,
                     )
                 else:
+                    postprocess: _PostprocessedVerifyKwargs = (
+                        {}
+                        if result.restored_candidate is None
+                        else {"postprocessed_candidate": result.restored_candidate}
+                    )
                     report = self._use(
                         work,
                         self._technical_verifier,
                         request,
                         editor,
                         diagnostic_support_mask_png=union,
+                        **postprocess,
                     )
         except AutoReferenceRevokedError:
             raise
@@ -2587,7 +2894,7 @@ class CorrectionPipeline:
                 judge_exterior,
                 self._editor_placed,
                 request,
-                editor_result.candidate,
+                candidate or editor_result.candidate,
                 deadline_monotonic=work.deadline_monotonic,
                 monotonic=self._monotonic,
             )
@@ -2914,6 +3221,8 @@ class CorrectionPipeline:
         technical: TechnicalVerificationReport | None = None,
         visual: VerificationReport | None = None,
         composite: CompositeRecord | None = None,
+        restoration: KeepUnchangedEvidence | None = None,
+        restored: ImagePayload | None = None,
     ) -> CorrectionPipelineResult | None:
         try:
             cancelled = self._cancel_requested()
@@ -2936,6 +3245,8 @@ class CorrectionPipeline:
                 technical=technical,
                 visual=visual,
                 composite=composite,
+                restoration=restoration,
+                restored=restored,
             )
         if cancelled:
             return _result(
@@ -2950,6 +3261,8 @@ class CorrectionPipeline:
                 technical=technical,
                 visual=visual,
                 composite=composite,
+                restoration=restoration,
+                restored=restored,
             )
         if timed_out:
             return _result(
@@ -2964,6 +3277,8 @@ class CorrectionPipeline:
                 technical=technical,
                 visual=visual,
                 composite=composite,
+                restoration=restoration,
+                restored=restored,
             )
         return None
 
@@ -3031,6 +3346,10 @@ class _WithheldKwargs(TypedDict, total=False):
     withheld_requirement_ids: tuple[str, ...]
     withheld_preservation_ids: tuple[str, ...]
     placer_not_applicable_ids: frozenset[str]
+
+
+class _PostprocessedVerifyKwargs(TypedDict, total=False):
+    postprocessed_candidate: ImagePayload
 
 
 class _SinglePassVerifyKwargs(_WithheldKwargs, total=False):
@@ -3313,11 +3632,29 @@ def _map_final_status(status: FinalResultStatus) -> PipelineStatus:
     }[status]
 
 
+def _guard_restoration_decision(
+    decision: FinalResultDecision, blocking: tuple[str, ...]
+) -> FinalResultDecision:
+    if not blocking:
+        return decision
+    passed = decision.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+    return decision.model_copy(
+        update={
+            "status": FinalResultStatus.COMPLETED_UNVERIFIED if passed else decision.status,
+            "reason_codes": blocking
+            if passed
+            else tuple(dict.fromkeys((*decision.reason_codes, *blocking))),
+            "advisory_check_ids": (),
+        }
+    )
+
+
 def _replay_key(
     work: CorrectionPipelineInput,
     *,
     request: EditRequest | None = None,
     compiled: CompiledEditorInstruction | None = None,
+    keep_unchanged: KeepUnchangedSettings | None = None,
 ) -> PipelineReplayKey:
     if work.reviewed_plan is not None:
         provenance = work.reviewed_plan.provenance
@@ -3340,6 +3677,17 @@ def _replay_key(
         compiler_template_sha256=(None if compiled is None else compiled.template_sha256),
         support_preview_sha256=work.support_preview_sha256,
         support_identity_sha256=_support_identity_sha256(work),
+        keep_unchanged=keep_unchanged,
+        keep_unchanged_requested=work.keep_unchanged_requested,
+        keep_unchanged_global_edit=(
+            None
+            if keep_unchanged is None or request is None
+            else _is_global_edit(request)
+            or (
+                work._reference_pass is not None
+                and _requires_global_structure(request, work._reference_pass.whole_regions)
+            )
+        ),
     )
 
 
@@ -3453,6 +3801,8 @@ def _result(
     visual: VerificationReport | None = None,
     decision: FinalResultDecision | None = None,
     composite: CompositeRecord | None = None,
+    restoration: KeepUnchangedEvidence | None = None,
+    restored: ImagePayload | None = None,
     reference_aspect_refusal: ReferenceAspectRefusalRecord | None = None,
 ) -> CorrectionPipelineResult:
     return CorrectionPipelineResult(
@@ -3475,6 +3825,8 @@ def _result(
         visual_report=visual,
         final_decision=decision,
         composite=composite,
+        keep_unchanged=restoration,
+        restored_candidate=restored,
         reference_aspect_refusal=reference_aspect_refusal,
         dropped_edit_ids=work.dropped_edit_ids,
         reference_pass=None if work._reference_pass is None else work._reference_pass.scope,

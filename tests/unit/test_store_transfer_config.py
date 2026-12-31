@@ -57,6 +57,22 @@ def labelled_haiku_window_payload(window: str, *, reader_limit: int | None = Non
     return payload
 
 
+def test_description_can_use_its_claude_reader_grant_without_enabling_index_transfer():
+    base = load_runtime_settings("configs/dev.yaml", ROOT).settings.model_dump(mode="python")
+    named = labelled_haiku_window_payload("fixture-description-window", reader_limit=3)
+    base["policy"]["allow_cloud"] = True
+    base["claude"] = named["claude"]
+    base["claude"]["sdk_max_retries"] = 0
+    base["vlm_backends"]["fixture_description"] = named["vlm_backends"]["claude_haiku"]
+    base["vlm_role_backends"]["store_description"] = "fixture_description"
+    settings = RuntimeSettings.model_validate(base)
+    assert settings.knowledge.index.transfer_reader.mode == "off"
+    assert settings.claude.ledger.role_limits.reader == 3
+    base["claude"]["sdk_max_retries"] = 1
+    with pytest.raises(ValidationError, match=r"store_description.*zero retries"):
+        RuntimeSettings.model_validate(base)
+
+
 def active_settings():
     resolved = load_runtime_settings("configs/dev.yaml", ROOT)
     payload = resolved.settings.model_dump(mode="python")

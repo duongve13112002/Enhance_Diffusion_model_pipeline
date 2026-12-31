@@ -109,6 +109,10 @@ def test_non_default_knowledge_overrides_reach_runtime(project_root: Path) -> No
     knowledge["import_limits"]["max_records"] = 777
     knowledge["import_limits"]["max_image_pixels"] = 8_192
     knowledge["store"]["max_records_per_transaction"] = 777
+    knowledge["store"]["scan_page_rows"] = 41
+    knowledge["store"]["scan_page_bytes"] = 131072
+    knowledge["store"]["scan_timeout_seconds"] = 20.5
+    index["max_snapshot_file_bytes"] = 4194304
     index["lexical_weight"] = 0.7
     index["dense_weight"] = 0.3
     index["candidate_limit"] = 25
@@ -148,6 +152,10 @@ def test_non_default_knowledge_overrides_reach_runtime(project_root: Path) -> No
     assert runtime.import_limits.max_records == 777
     assert runtime.import_limits.max_image_pixels == 8_192
     assert runtime.store_limits.max_records_per_transaction == 777
+    assert runtime.store_limits.scan_page_rows == 41
+    assert runtime.store_limits.scan_page_bytes == 131072
+    assert runtime.store_limits.scan_timeout_seconds == 20.5
+    assert runtime.max_snapshot_file_bytes == 4194304
     assert runtime.retrieval.lexical_weight == 0.7
     assert runtime.retrieval.candidate_limit == 25
     assert runtime.bundle.max_entries == 17

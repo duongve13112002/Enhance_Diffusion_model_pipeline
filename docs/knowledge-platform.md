@@ -91,7 +91,9 @@ Every checked-in profile declares these values explicitly. Managed artifacts, ca
 
 ### Index record capacity
 
-`knowledge.store.max_read_records` is required. It bounds the store scan and the number of projected documents admitted to an index. An asset with several reference roles can produce several documents. Candidate and active snapshot byte budgets derive from the same record limit. Shipped profiles use 10,000. Raising that value can increase index-build memory and artifact sizes. The embedding service still receives chunks sized by its configured batch limits.
+`knowledge.store.scan_page_rows`, `scan_page_bytes` and `scan_timeout_seconds` are required. Complete catalogue, index and curator import reads use ordered keyset pages from one SQLite snapshot. Each page admits up to the configured number of heads and encoded bytes, including JSON, etags and identities. An oversized head or an exhausted scan deadline refuses the read. The graph and index projection still keep their required validated state in memory. `knowledge.index.max_snapshot_file_bytes` bounds each candidate and active database or manifest file. Embedding requests continue to use the configured batch limits.
+
+`knowledge.store.max_read_records` bounds explicit record windows and write guards. The curator HTTP routes still apply `knowledge.api.record_scan_limit` where the route promises a bounded complete scan. Add the four required fields to existing local profiles before loading them. [Snapshot and Windows cache evidence](note/T17-store-pages.md)
 
 For curator bundle freezes, `knowledge.api.max_request_bytes` bounds the submitted body. The service caps selected records at the smaller of `knowledge.bundle.max_entries` and `knowledge.bundle.max_entries_per_requirement` and checks them against fresh retrieval results.
 
@@ -205,6 +207,36 @@ Curator writes reuse a verified head graph within each command. The store binds 
 
 Use the same `--source`, `--rights-class` and optional `--attach FOLDER=CONCEPT_ID` in these commands:
 
+For `infor_import.declared_names.description_mode: model_describe`, run
+`fill-folder-description-vectors --embedding-profile PROFILE` with an image-capable
+managed embedding service profile. It uses the dataset's `image_index` permission and
+the configured local Qwen3-VL or Mistral embedding backend, pinned artifacts, devices
+and worker limits. It embeds unique sealed draft pictures in multi-name folders,
+reuses compatible cache entries, and closes the workers before returning. Set
+`description.vector_binding_sha256` to the returned binding.
+
+Create the configured journal directory in durable project storage. The example uses
+`runs/store-description-replies`. Run `plan-folder-descriptions` for the outstanding
+calls, provider, model, picture hashes, call count and maximum USD from the VLM profile.
+The plan shares the description limit across folders for a repeated concept and checks
+the largest canonical reply and manifest before approval. The description reply byte
+limit must also cover the selected VLM transport's response ceiling. Have the user approve
+`schedule_sha256`, then run `run-folder-descriptions --approved-schedule-sha256 SHA256`.
+`plan-folder-manifest` reopens the review. A null item appears as an absent description.
+Single-name folders keep their source descriptions.
+
+Keep the journal across schedules and through import. Validated replies are reused for
+the same request digest, provider and model. A held call appears under `held_calls`.
+Reconcile it with the provider ledger, then use
+`resolve-folder-description --claim-id ID --action release` to make it eligible for a
+new approval, or `--action skip` to record an absent description without sending. A
+timeout may already have been billed. Release authorizes no spend by itself.
+Cloud lanes require dataset and runtime cloud VLM rights. Claude uses its named reader
+budget. OpenAI needs a pinned `store_description` grant for the reported `job_grants`.
+If the prior dispatch exhausted its job allowance, a separate authorized OpenAI window
+must cover the remaining job. Pin its manifest and re-plan before obtaining approval.
+Both cloud transports use zero automatic retries.
+
 1. `plan-folder-manifest` shows the store-scoped manifest ID, exact file paths and SHA-256, keywords, description hashes, effective permissions, license and attribution, and planned record count. An attachment shows the existing approved head, stored description hash and selected paths in filename order. The required `attachment_image_limit` is five in the example and selects within the separate folder inventory limits.
 2. The human curator runs `approve-folder-manifest --expect-manifest-id MANIFEST_ID --curator CURATOR_ID` in the development terminal and enters their PIN. Source and profile bytes are checked again before the store commits `manifest_approve`. Folder manifest v2 requires a fresh preview for older manifests.
 3. `import-approved-folder --manifest-id MANIFEST_ID` verifies the complete inventory before activation. Imports use the verified bytes. Any drift requires a new human decision. A retry with the same inputs and unchanged heads resumes committed chunks and emits no duplicate audit rows. Import audit events identify the importer and link to the human manifest decision. An attachment keeps the approved concept head and description.
@@ -248,7 +280,7 @@ Repair of a store that is already in the invalid state: enable `knowledge.api.en
 
 Every profile with `knowledge.api` explicitly declares all six `curation_limits`: defaults are `max_regions_per_asset: 128`, `region_min_normalized_area: 0.0001`, `max_region_links: 32`, `max_conflict_members: 32`, `max_conflict_summary_chars: 2048`, `max_conflict_payload_bytes: 65536`. Region count covers all current region identities for the asset, regardless of lifecycle. Link count is the combined assertion/concept count. Payload bytes are canonical UTF-8 payload bytes, including a decision when present. Deployment limits may tighten the protocol ceilings (4096 regions, 256 combined links, 256 conflict members, 4096 summary characters, 65536 payload bytes). Conflict bytes cannot exceed `public_max_payload_bytes`; members cannot exceed the store transaction capacity (N-1 losers plus the conflict revision). No setting has an implicit deployment default.
 
-Curation counts/lists and bundle conflict authorization require a complete bounded scan. A store exceeding `record_scan_limit` refuses with the existing 503 `store_capacity_exhausted` envelope instead of silently omitting records. `GET /dashboard` also uses this complete scan and returns the same 503 above that bound. Ordinary record listing remains a truncated window, but region staleness is computed from each region's own asset head, even when the asset lies outside that window. Creation is serialized by an `asyncio.Lock` on the explicitly configured single-worker curator server. This is a CPU registry operation; it does not start embedding/model work.
+Curation counts and lists, including `GET /dashboard`, retain their explicit `record_scan_limit` and return 503 `store_capacity_exhausted` if their complete scan exceeds it. The graph display reads a bounded prefix. Region staleness uses each region's own asset head. Bundle conflict authorization scans all current conflict heads in one snapshot, subject to the store's scan budgets. Region creation uses the configured single-worker server's `asyncio.Lock` and performs no embedding work.
 
 The index filters both new kinds before active-graph link validation, including regions whose asset has been withdrawn. New bundle freezes take the full assertion scope from the selected immutable snapshot document, never from the current asset's assertion list. They refuse with 409 `open_conflict` when an open conflict touches that selected asset or any snapshot-scoped assertion. They also refuse with 409 `evidence_not_current` if the asset or any snapshot-scoped assertion is no longer active and approved, or the asset head's nested version or content hash differs from the selected candidate, or the current version or content of a snapshot-scoped assertion differs from the snapshot's copy. Conflict refusal takes precedence when both apply. An assertion added after the selected snapshot does not cause a false `open_conflict`; a changed asset version still receives the current-evidence refusal. Unrelated or closed conflicts alone do not block. Previously frozen bundles and their exact idempotent replays remain immutable. Curation records do not enter embeddings or alter the frozen bundle contract.
 

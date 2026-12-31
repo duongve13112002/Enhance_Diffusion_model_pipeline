@@ -16,6 +16,8 @@ scaling:
   # S2 (decision 415): >= knowledge.api.request_timeout_seconds below.
   drain_deadline_seconds: 180
 knowledge:
+  image_vectors: null
+  reference_selection: null
   api:
     # pool_seconds must stay below this request deadline.
     request_timeout_seconds: 180.0

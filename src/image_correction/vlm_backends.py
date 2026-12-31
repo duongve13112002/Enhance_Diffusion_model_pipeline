@@ -34,6 +34,7 @@ from .claude_settings import CLAUDE_CALL_ROLES
 from .openai_vlm_settings import ROLE_CONTRACTS, load_codec, registered_role
 from .verifier_attestation import verifier_may_attest
 from .vlm_provider_ids import (
+    DESCRIBE_ROLE,
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
     PROVIDER_LOCAL,
@@ -79,6 +80,7 @@ VLM_ROLES: Final[tuple[str, ...]] = (
     "mark_inventory",
     "sam_concept",
     "model_memory",
+    DESCRIBE_ROLE,
 )
 # Roles whose verdict may attest; the family must be listed in ``verification.attesting_providers``
 # (decision 537). Every provider of the two verifier roles, only a cloud provider of the others
@@ -216,6 +218,9 @@ class VlmRoleBackendsSettings(SelectionModel):
     model_memory: tuple[BackendName, ...] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    store_description: BackendName | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -271,6 +276,7 @@ def role_bound(bindings: VlmRoleBackendsSettings, role: str) -> tuple[str, ...] 
         "mark_inventory": bindings.mark_inventory,
         "sam_concept": bindings.sam_concept,
         "model_memory": bindings.model_memory,
+        DESCRIBE_ROLE: bindings.store_description,
     }[role]
     if value is None:
         return None
@@ -421,6 +427,7 @@ CLAUDE_ROLE_GRANTS: Final[Mapping[str, str | None]] = {
     "reviewed_second_reader": "reader",
     "image_reader": "reader",
     "model_text_reader": "reader",
+    DESCRIBE_ROLE: "reader",
     "mark_inventory": None,
     "sam_concept": "sam_concept",
     "model_memory": "model_memory_confirm",
@@ -1073,6 +1080,15 @@ def role_readings(settings: Any) -> dict[str, RoleReading]:
     """Every role the profile uses, with what the existing validated fields say it runs on."""
 
     found: dict[str, RoleReading] = {}
+    description = bound_backend(settings, DESCRIBE_ROLE)
+    if description is not None:
+        if description.provider not in {PROVIDER_LOCAL, PROVIDER_CLAUDE, PROVIDER_OPENAI}:
+            raise _refuse(CODE_FAMILY, "store description requires a supported vision lane")
+        found[DESCRIBE_ROLE] = RoleReading(
+            DESCRIBE_ROLE,
+            (LegacyMember(description.provider, description.model_id, description.connection),),
+            min_images=1,
+        )
     planner = settings.requirement_planner
     edits = settings.correction is not None
     if planner is not None:

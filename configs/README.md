@@ -1,5 +1,100 @@
 # Configuration Specification
 
+Every correction route declares `correction.preservation.<route>.keep_unchanged` with
+`enabled`, `difference_threshold` (mean RGB difference on the 8-bit sample scale),
+`blur_sigma` and `transition_width` (pixels), `color_match`,
+`max_global_restored_fraction` (a fraction of the total canvas from 0 to 1) and
+`global_edit_policy`. Committed profiles enable the step, with `skip_restore` for a
+whole-picture edit (decision 1212) and a global limit of `0.0` that applies when the
+request asks for the restore. Restoration requires an importable
+`opencv-python-headless`. The service checks it on startup for an enabled route and
+before editor dispatch for an explicit opt-in on an edit that is not composited. Set `enabled: false`
+to leave restoration off when the request omits its choice. For an edit with global
+scope, `restore_with_limit` restores and refuses
+a pass when restoration exceeds the route limit. `skip_restore` keeps the raw picture.
+Each route also requires `request_override: allow | refuse`. Committed profiles use
+`allow`. An explicit request value requires `allow` on every route in the candidate chain.
+A route with `strategy: deterministic_composite` refuses `false` for a local or masked edit.
+Add the required keys to local profiles
+that declare their own correction routes. See
+[restoration evidence](../docs/note/T58-keep-unchanged.md).
+
+T22b profiles require explicit keys in each configured parent. The curator
+profile declares `knowledge_curator_import.infor_import.declared_names`.
+Runtime profiles declare `knowledge.image_vectors`, `knowledge.reference_selection`,
+and `generation_pipeline.part_instruction`. A configured
+`generation_pipeline.retrieval.concept_selection` or
+`correction.references.catalogue.selection` declares `batch: null`. A null
+parent needs no children. A missing key fails validation. The committed null
+values preserve existing settings digests and behavior. The two knowledge blocks
+may opt into picture vectors and representatives. The batch block is available
+for CPU-verified opt-in, and `part_instruction` for shared-picture binding. The
+curator setting accepts the following block under
+`knowledge_curator_import.infor_import`.
+
+```yaml
+declared_names:
+  separator: "|"
+  visibility_mode: trust_declaration
+  description_mode: shared_paragraph
+  description_order: single_name_folder_first
+```
+
+See the [T22b configuration and import note](../docs/note/T22b-store-settings.md).
+
+The curator example shows the explicit `model_describe` opt-in. Use the
+`vlm_role_backends.store_description` binding and the configured representative cache.
+The prepared S7 source uses `infor_filename: info.txt` and needs
+`max_images_per_folder: 69`. [Pre-PIN commands](../docs/knowledge-platform.md#folder-curation-at-scale)
+
+Non-null `knowledge.reference_selection` enables `concept-pool-v2` on Route A
+and requires `knowledge.concept_retrieval: null`. The caller and service must
+select the same pool version. Null keeps `concept-pool-v1`.
+
+For an opt-in example, merge these keys into the knowledge-service profile used
+with an image-capable Qwen3-VL embedding service. Match the embedding service's
+served token budget. Use the corresponding Mistral image preset and null soft tokens
+with Mistral. These example values have no live quality qualification.
+
+```yaml
+knowledge:
+  image_vectors:
+    max_new_images_per_build: 1000
+    image_max_soft_tokens: 1280
+    max_image_bytes: 16777216
+    max_image_pixels: 16777216
+    allowed_media_types: [image/png, image/jpeg, image/webp]
+    cache_directory: .cache/knowledge-image-vectors
+  reference_selection:
+    representatives_per_concept: 8
+    near_duplicate_cosine: 0.95
+    max_pictures_per_concept: 8
+    order_policy: [fewest_unrequested, most_requested, keyword_score]
+```
+
+The selector accepts an ordered, nonempty subset of those criteria and
+`representative_rank`. The per-concept cap must fit within the representative
+count. Keep `knowledge.concept_retrieval` null with this block enabled.
+
+An automatic catalogue generation profile can opt in with the following overlay.
+The knowledge service needs the representative index above. Committed runtime
+profiles keep `part_instruction: null` pending quality measurement.
+
+```yaml
+generation_pipeline:
+  part_instruction:
+    template_id: generation_reference_part_v01
+    template_sha256: 78847c079cdb51c968edd3e46b1047a04d0bbd847ecfc732401b34ae0c2d0fe8
+    delivery: picture_and_description
+  retrieval:
+    reference_verification:
+      template_id: generation_reference_verify_v03
+```
+
+`description_only` withholds shared pictures from the generator and uses their
+stored descriptions. `prefer_item_alone` prioritizes explicitly approved item-only
+pictures from the pool and otherwise uses `picture_and_description`.
+
 Complete count profiles must specify `count_verification.generation`. Use `null` to leave generation counts unscoped; a generation COUNT row then never attests by the qualified route, also under `count_verification.use: attest`. The following example measures the named reader with required planner language fields and generation enforcement `qualified_route`. Substitute the registered set digest. For `use: attest` supply both the new report path under `runs/` and the digest returned by the [generation runner](../docs/note/GENCOUNT-1226.md).
 
 For the OpenAI generation verifier, select `count_verification.generation.route: openai` with the OpenAI backend bound to `generation_verifier`. Its separate report and reviewed manifest are described in [OpenAI generation qualification](../docs/note/GENCOUNT-1226.md#openai-generation-route-t55b2-r-256-r-261-r-267). The [vision overlay](overlays/openai-vlm-vision.example.yaml) illustrates the opt-in selection.
@@ -20,6 +115,8 @@ count_verification:
       max_image_pixels: 16777216
       max_image_bytes: 16777216
 ```
+
+All six complete generation profiles declare `generation_pipeline.request_images.outside_user_mask_change: deliver_unverified`. The request-image block requires this key. Set `refuse` to withhold an edited candidate with outside-mask changes. A profile without the block cannot accept user masks. [Mask transport and delivery](../docs/generation-pipeline.md#request-contract-generation-jobs2-r-260-f-13-decision-355-phase-a)
 
 All six complete generation profiles set `generation_pipeline.dispatch_original_on_planner_schema_rejection` to `true`. Existing deployments must add this required boolean. Set `false` to retain the planner rejection for plain requests. A missing key, string or number fails validation. See [admission, evidence and terminal states](../docs/generation-pipeline.md#original-text-after-planner-rejection-1040). The switch does not enable generation or grant cloud access.
 
@@ -558,6 +655,27 @@ Cross-field refusals: the caller's `retrieval_seconds` plus the merged stage bud
 
 ## Route A keys (R3-ROUTE-A, experimental, decisions 434-442)
 
+Keep `batch: null` for one call per keyword. To opt into batching, pin
+`concept_select_guard_batch_v1` with SHA-256
+`da82e1830884338f82be3047345104e0f3f281440adeb83c4c3686a883a38937`.
+Declare a matching named backend for `concept_select`
+or `edit_concept_select`. The implemented batch adapters are Claude, OpenAI
+and local. The block requires three positive integers and an invalid-reply policy.
+The values below illustrate the shape for CPU tests. [Wire and evidence](../docs/note/R3-route-a.md#batching-route-a-selection)
+
+```yaml
+batch:
+  max_keywords_per_call: 3
+  max_candidates_per_call: 6
+  max_payload_characters: 4096
+  on_invalid_reply: no_pick
+```
+
+`max_candidates_per_call` counts all candidates across the group. The character
+limit covers the serialized user payload. `split_to_single` can spend remaining
+calls on fresh pc_r5 requests in keyword order after an invalid batch. Use
+`no_pick` to abstain for the entire invalid batch.
+
 Two optional blocks, absent or `null` in base profiles (a test pins the route-off digests). Once present, the profile requires explicit choices (decision 315). Behaviour is described in [retrieval](../docs/retrieval.md#route-a-concept-pool-and-the-v3-candidate-path-experimental) and the [generation pipeline](../docs/generation-pipeline.md#route-a-concept-selection-experimental-decisions-439-442).
 
 `knowledge.concept_pool.restored_prompt_scoring` is required with `restoration: true`. The restoring overlays use `max_of_original_and_restored`. This mode needs two embedding input slots and enough aggregate characters for the largest configured keyword plus the largest restored input the embedder and protocol accept. Use `original_only` to score only the original while still running restoration. With restoration off, omit the field or set it to `null`. The pool echoes the configured rule and binds it into the result and profile digests. See [Route A scoring](../docs/note/R3-route-a.md#what-it-is).
@@ -688,11 +806,11 @@ A Claude confirmer also needs `policy.allow_cloud`, `claude.sdk_max_retries: 0`,
 
 ## VLM image transfer keys (R3-VLM-IMAGE-TRANSFER, run 439)
 
-Required block `claude.image_transfer` (Claude) and `vision.image_transfer` (local OpenAI-compatible VLM); a missing, unknown or invalid key is refused (decision 315). Every image sent to the Claude and local OpenAI-compatible VLM routes is passed through unchanged when it fits; otherwise it is re-encoded as a PNG scaled uniformly (Lanczos, never an upscale, never a crop; alpha kept; 16-bit samples rescaled by range) until it fits. No check on the original byte count precedes the fit. A set over the total bound is scaled jointly. Each transfer records the original (oriented frame) and transfer sha256 and sizes; an image that cannot fit at or above `min_edge_px` is refused (`image_transfer_unfittable`, `_total_unfittable`, `_multiframe`, `_unsupported_mode`, `_oversized`), never dropped, never cut to a first frame, and never escalated to a paid call. Guarded automatic references are sent as stored and recorded. The entry names a 16-bit rescale (`tone_transform`). `image_transfer` is part of the count-route identity of both readers, so a count report qualified at one bound does not carry over to another. Not wired (residual): the Gemini diagnostic, editor and Flash-Lite planner (`gemini_flash_lite_planner.py:232`). Limits and design: [note](../docs/note/R3-vlm-image-transfer-limits.md).
+Required block of every VLM lane that sends pictures: `claude.image_transfer`, `vision.image_transfer` (local OpenAI-compatible VLM), `openai_vlm.capability.vision.image_transfer` (OpenAI), `gemini_vlm.images.image_transfer` and `requirement_planner.gemini_planner.image_transfer` (decision 1210); a missing, unknown or invalid key is refused (decision 315). An image is passed through unchanged when it fits and is stored upright; otherwise it is re-encoded as a PNG scaled uniformly (Lanczos, never an upscale, never a crop; alpha kept; 16-bit samples rescaled by range) until it fits. No check on the original byte count precedes the fit. A set over the total bound is scaled jointly. Each transfer records the original (oriented frame) and transfer sha256 and sizes; an image that cannot fit at or above `min_edge_px` is refused (`image_transfer_unfittable`, `_total_unfittable`, `_multiframe`, `_unsupported_mode`, `_oversized`), never dropped, never cut to a first frame, and never escalated to a paid call. Guarded automatic references are sent as stored and recorded. The entry names a 16-bit rescale (`tone_transform`). `image_transfer` is part of the count-route identity of both readers, so a count report qualified at one bound does not carry over to another. OpenAI also scales to `max_patches`; its job grant names the original picture, never the scaled copy. Not wired (residual): the Gemini diagnostic and editor. Limits and design: [note](../docs/note/R3-vlm-image-transfer-limits.md).
 
 | Key | Effect | Committed value |
 |---|---|---|
-| `max_transfer_bytes` | largest encoded transfer image. Claude: `4 * ceil(n / 3)` must not exceed the capability snapshot's `max_base64_image_bytes` (10,000,000); vision: at most `vision.max_image_bytes` | Claude 7,500,000; vision = its `max_image_bytes` |
+| `max_transfer_bytes` | largest encoded transfer image. Claude: `4 * ceil(n / 3)` must not exceed the capability snapshot's `max_base64_image_bytes` (10,000,000); vision and OpenAI: at most their `max_image_bytes` | Claude 7,500,000; vision = its `max_image_bytes`; example overlays: OpenAI 24,000, Gemini planner 4,194,304 |
 | `max_edge_px` | largest long edge of a transfer image. Claude: at most the snapshot's `max_image_edge` (8000) | Claude 8000; vision 16384 (no effective cap) |
 | `min_edge_px` | smallest long edge a fit may reach; at most `max_edge_px` | 512 (pending PM review) |
 | `max_aspect_error` | relative error of the transfer width/height ratio against the original's, in (0, 1) | 0.01 |
@@ -918,7 +1036,7 @@ Seven strict standalone profiles (`service_profile: ocr`, schema `0.5`) in [`ser
 
 **AUD-042 (decision 262):** the hosted Vast overlays (`vast-generation`, `vast-edit`, `vast-knowledge-service`) no longer carry this window or any `claude` block: they set `policy.allow_cloud: false` and read with the local L40S VLM (`model_text_reader` and the index `transfer_reader` are `local`, role `audit`; the knowledge service's reader stays `off` until the open contract gap B1 is decided), and `vast_flow_profile` refuses a hosted runtime or knowledge document with `allow_cloud` true at render. The window below is composed only on local-machine profiles (`demo-8gb-store-reader.yaml`); read "the four 649 overlays" below as that history. **GPU roster (AUD-PERF-002):** `configs/vast/flow-profiles.json` `gpu_roster` (host file, GPU, one row per member: `share`, `handoff`, `host_kinds`, `form`, `source` file or document plus dotted path) and each flow's `gpu_members` are admitted by `src/image_correction/vast_gpu_roster.py` (`resource_admission.admit_static`) when a flow renders; every byte figure is read from the profile it points at, never copied, and an over-card roster is refused. Vast store transfer uses `claude.ledger.reader_window`, `claude.ledger.path` and `claude.ledger.role_limits.reader`. The name must match the ledger filename stem, and the reader ceiling must be finite. Edit, generation and knowledge must resolve the same ledger and receipt policy. Decisions 664/669: the same window also hosts the planner (`merged_vlm`) and SAM concept escalation roles under `claude.ledger.named_escalation_role_limits` (strict, finite, required for every enabled escalation role; the four 649 overlays declare 6 and 4 inside the 5,000 total), and `claude.escalation.named_sam_concept` is the explicit SAM grant (decision, manifest path and SHA-256). `claude.ledger.budget_binding_migration_from_sha256` names the legacy budget digest a ledger may be cut over from (lowercase SHA-256, must equal the digest derived from the profile); the first writable open performs the cutover, keeps rows and identity, and later opens require that predecessor or the fresh-target marker. Cutover runbook (stop all four services first): [task](../tasks/R3_WINDOW_ESC_664_TASK.md#handoff--pm-cutover-runbook-s-f5). Decision 687: optional `claude.ledger.role_ceiling_raise` (`authorizing_decision`, `window_budget_sha256`, `previous_raise_sha256` (required key, `null` first), `base.role_limits`, `base.named_escalation_role_limits`) raises role ceilings inside the unchanged total; `role_limits` and `named_escalation_role_limits` then hold the raised values (the four overlays: `merged_vlm` 48, base 6), the window hash stays computed with `base`, and an explicit `null` is refused. Every ceiling must be finite, at least its base and at most the total, with at least one raised. Until `scripts/raise_window_ceilings.py --apply` appends the record to the ledger, the window refuses with `store_transfer_window_raise_pending`; afterwards a profile without the block is refused. `--config` takes the composed runtime profile, not a raw overlay; `--apply` needs a passing `run_approval_gate.py check` (`--run`). Commands: [note](../docs/note/R3-window-ceiling-raise-687.md#operator-commands). See the [Vast setup note](../docs/note/R3-vast-round-plan.md#11-store-transfer-reader-decision-649).
 
-A named ledger window may host several enabled evaluation roles (decision 658): every role enabled in `claude.roles.*` (`planner_primary` for `planner`, `audit`, `verification`, `reader`) needs its own finite, non-zero `claude.ledger.role_limits.<role>`, and a role that is off needs a finite one too (`0` allowed: the other three roles accept `0` the way `reader` does, and `0` admits nothing); a `0` ceiling for an enabled role and a `null` ceiling for any role in a named window are refused at load, the message names the role, and the ledger itself refuses a `null` ceiling in a named window. Profiles that enable different roles share one window by declaring identical `role_limits` (the budget hash binds them, so a profile with another value is refused when it opens the ledger and by the store-transfer preflight, not at load): the committed overlays all say planner 0, audit 0, verification 5, reader 5000. A role that is off is kept from calling by the client's role gate, which runs before any reservation and writes no ledger row; it is the only reserve path (a ratchet test pins that), not the ceiling. A call counts against its role's ceiling and the window's `claude.ledger.max_successful_calls`, and whichever is spent first refuses it. Each ceiling must be `<=` the window total when that total is finite, but their sum may exceed it. An explicit `null` window total stays allowed (decision 457); the window is then bounded by the sum of the finite ceilings (0 + 0 + 5 + 5000 = 5005 in the overlays). `claude.escalation.enabled` stays refused in a named window (its own job, day and USD caps). In a named window only the `reader` role's `api_error` rows count as spend; the other roles count `reserved`, `dispatch_started`, `succeeded` and `ambiguous` as in an unnamed ledger. The ledger budget hash input is unchanged in form; moving a ceiling (for example verification 0 to 5) changes its value, so a ledger created with other ceilings needs a fresh path. A Claude primary planner may also spend fresh normal calls (`claude.roles.planner_primary.max_fresh_attempts_after_unusable_reply`, required, `0` in every committed base profile and example, because their Claude primary planner is off and a non-zero value on an off planner is refused at load (`linux-h200.yaml`, `dev.yaml`, `claude-vlm.example.yaml` and the 8 GB examples; a test pins both facts, audit row 28); a composition that turns the planner on for a run that is not a byte-pinned measurement window sets `1` beside `enabled: true` and raises the `planner` role ceiling, `requirement_planner.max_attempts` and the job caps to `1 + repair_attempts + fresh` per job, which moves the window budget hash and needs a fresh ledger path, so the committed overlays keep `0`; overlays inherit it by deep merge): they count as planner calls (`1 + repair_attempts + fresh` per job) in `requirement_planner.max_attempts`, the job caps and the `planner` role ceiling, so raise those with the key; `claude.request_timeout_seconds` must cover every planned call. `claude.roles.planner_primary.max_fresh_attempts_after_safety_block` (required, same rules, added to the same sums; decision 1083) is the count after a call the provider's safety filter refused ([rule](../contracts/REQUIREMENT_PLANNER.md)): `1` in the C11 Haiku generation overlay, `0` in every other committed file; at `0` it leaves the profile identity digest unchanged.
+A named ledger window may host several enabled evaluation roles (decision 658): every role enabled in `claude.roles.*` (`planner_primary` for `planner`, `audit`, `verification`, `reader`) needs its own finite, non-zero `claude.ledger.role_limits.<role>`, and a role that is off needs a finite one too (`0` allowed: the other three roles accept `0` the way `reader` does, and `0` admits nothing); a `0` ceiling for an enabled role and a `null` ceiling for any role in a named window are refused at load, the message names the role, and the ledger itself refuses a `null` ceiling in a named window. Profiles that enable different roles share one window by declaring identical `role_limits` (the budget hash binds them, so a profile with another value is refused when it opens the ledger and by the store-transfer preflight, not at load): the committed overlays all say planner 0, audit 0, verification 5, reader 5000. A role that is off is kept from calling by the client's role gate, which runs before any reservation and writes no ledger row; it is the only reserve path (a ratchet test pins that), not the ceiling. A call counts against its role's ceiling and the window's `claude.ledger.max_successful_calls`, and whichever is spent first refuses it. Each ceiling must be `<=` the window total when that total is finite, but their sum may exceed it. An explicit `null` window total stays allowed (decision 457); the window is then bounded by the sum of the finite ceilings (0 + 0 + 5 + 5000 = 5005 in the overlays). `claude.escalation.enabled` stays refused in a named window (its own job, day and USD caps). In a named window only the `reader` role's `api_error` rows count as spend; the other roles count `reserved`, `dispatch_started`, `succeeded` and `ambiguous` as in an unnamed ledger. The ledger budget hash input is unchanged in form; moving a ceiling (for example verification 0 to 5) changes its value, so a ledger created with other ceilings needs a fresh path. A Claude primary planner may also spend fresh normal calls (`claude.roles.planner_primary.max_fresh_attempts_after_unusable_reply`, required, `0` in every committed base profile and example, because their Claude primary planner is off and a non-zero value on an off planner is refused at load (`linux-h200.yaml`, `dev.yaml`, `claude-vlm.example.yaml` and the 8 GB examples; a test pins both facts, audit row 28); a composition that turns the planner on for a run that is not a byte-pinned measurement window sets `1` beside `enabled: true` and raises the `planner` role ceiling, `requirement_planner.max_attempts` and the job caps to `1 + repair_attempts + fresh` per job, which moves the window budget hash and needs a fresh ledger path, so the committed overlays keep `0`; overlays inherit it by deep merge): they count as planner calls (`1 + repair_attempts + fresh` per job) in `requirement_planner.max_attempts`, the job caps and the `planner` role ceiling, so raise those with the key; `claude.request_timeout_seconds` must cover every planned call. `claude.roles.planner_primary.max_fresh_attempts_after_safety_block` (required, same rules, added to the same sums; decision 1083) is the count after a call the provider's safety filter refused ([rule](../contracts/REQUIREMENT_PLANNER.md)): `1` in the C11 Haiku generation overlay, `0` in every other committed file; at `0` it leaves the profile identity digest unchanged. OpenAI has the same count as `openai_vlm.planner.fresh_attempts_after_safety_block` (required, `0` in the example overlay; it adds to the calls per leg that `openai_vlm.window.role_limits.edit_planner` must cover twice).
 
 ### Claude window share
 

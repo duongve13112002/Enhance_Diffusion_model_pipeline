@@ -182,7 +182,10 @@ def test_late_exif_gives_color_consumers_the_same_displayed_frame() -> None:
         data,
         declared,
         GenerationRequestImagesSettings(
-            edit_source_long_side=4, reference_as_canvas="off", canvas_roles=()
+            edit_source_long_side=4,
+            reference_as_canvas="off",
+            canvas_roles=(),
+            outside_user_mask_change="deliver_unverified",
         ),
         max_decode_pixels=24,
         max_pixels=24,
@@ -210,7 +213,10 @@ def test_edit_source_resize_fits_receiving_grid(
     data = encoded(Image.new("RGB", original), "PNG")
     source = RequestImage(hashlib.sha256(data).hexdigest(), "image/png")
     settings = GenerationRequestImagesSettings(
-        edit_source_long_side=1024, reference_as_canvas="off", canvas_roles=()
+        edit_source_long_side=1024,
+        reference_as_canvas="off",
+        canvas_roles=(),
+        outside_user_mask_change="deliver_unverified",
     )
     geometry = SourceGeometryBounds(
         min_side=32, max_side=1536, max_pixels=1_048_576, size_multiple=32
@@ -270,7 +276,10 @@ def test_equal_long_side_checks_preserved_bytes_against_receiving_grid(width: in
     data = encoded(Image.new("RGB", (width, 96)), "PNG")
     source = RequestImage(hashlib.sha256(data).hexdigest(), "image/png")
     settings = GenerationRequestImagesSettings(
-        edit_source_long_side=96, reference_as_canvas="off", canvas_roles=()
+        edit_source_long_side=96,
+        reference_as_canvas="off",
+        canvas_roles=(),
+        outside_user_mask_change="deliver_unverified",
     )
     geometry = SourceGeometryBounds(min_side=32, max_side=96, max_pixels=96**2, size_multiple=32)
     envelope = EditSourceEnvelope("managed-editor", geometry, 0.02)

@@ -154,12 +154,27 @@ def prepare_auto_reference_support(
         reserved_slots=len(support.user_references or ()),
         transfer_reader_policy=configured_store_transfer_policy(resolved, index=False),
     )
+    described = {
+        (item.keyword_id, item.concept_id)
+        for item in prepared.overlay.item_parts
+        if item.reference_asset_id is None
+    }
     if (
         material.bundle is not None
-        and material.bundle.job_id != authorization.job_id
-        and any(item.outcome != "sent" for item in prepared.overlay.allocations)
+        and material.storage_job_id != authorization.job_id
+        and any(
+            item.outcome != "sent"
+            and not (
+                item.outcome == "description_only"
+                and item.part is not None
+                and (item.keyword_id, item.part.concept_id) in described
+            )
+            for item in prepared.overlay.allocations
+        )
     ):
-        # Decision 190c: inherited references cannot silently become a text-only ADD.
+        # Decision 190c: inherited references cannot silently become a text-only ADD. An item the
+        # profile delivers as text continues only with its stored description in this request; a
+        # prompt form that cannot state it refuses before the editor call.
         raise AutoReferenceRevokedError("parent automatic reference allocation refused")
     prepared = replace(prepared, use=registry.auto_reference_use(authorization, material))
     if prepared.use is not None:

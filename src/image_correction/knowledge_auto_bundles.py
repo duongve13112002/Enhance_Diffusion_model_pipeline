@@ -32,10 +32,11 @@ from __future__ import annotations
 import hashlib
 import math
 import unicodedata
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Final, Literal, get_args
+from typing import Annotated, Any, ClassVar, Final, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -70,7 +71,12 @@ from image_correction.knowledge_contracts import (
     canonical_json_bytes,
     knowledge_payload_sha256,
 )
-from image_correction.knowledge_index import _FACETS_BY_GATE, KnowledgeCandidateEvidence
+from image_correction.knowledge_index import (
+    _FACETS_BY_GATE,
+    KnowledgeCandidateEvidence,
+    KnowledgeIndexError,
+    concept_assertion_fields,
+)
 from image_correction.knowledge_text_projection import (
     LexicalColumn,
     LexicalForm,
@@ -79,19 +85,30 @@ from image_correction.knowledge_text_projection import (
 )
 from image_correction.knowledge_unicode import has_allowed_scripts, is_default_ignorable
 from image_correction.reference_image_channel import ImageChannelThresholds
+from image_correction.reference_representatives import (
+    PictureChoice,
+    ReferenceSelectionSettings,
+    choose_request_pictures,
+    picture_order_key,
+)
 from image_correction.reference_retrieval import RetrievalRecord, ScoredRetrievalRecord
 from image_correction.references import (
     EDITOR_INPUT_ROLES,
+    MAX_CONCEPT_DESCRIPTION_CHARACTERS,
+    MAX_CONCEPT_LABEL_CHARACTERS,
     MAX_VARIANT_TAG_CHARACTERS,
     ApplicabilityGate,
     BindingDecision,
     BindingStrength,
     ConceptKind,
+    EdgeType,
     GateName,
     GateState,
+    ReferenceAssertion,
     ReferenceAsset,
     ReferenceBinding,
     ReferenceBindingCandidate,
+    ReferenceConcept,
     ReferenceRole,
     RightsAction,
     RightsDecision,
@@ -138,6 +155,9 @@ PER_KEYWORD_LIMIT_EXCEEDED = "per_keyword_limit_exceeded"
 # per bundle in ``store_transfer_batches`` and every entry names its set by digest. A v3 bundle
 # (three inline proof copies per entry) is refused by version, never parsed.
 AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v4"] = "auto_reference_bundle_v4"
+AUTO_BUNDLE_REPRESENTATIVE_VERSION: Literal["auto_reference_bundle_v5"] = "auto_reference_bundle_v5"
+AutoBundleContractVersion = Literal["auto_reference_bundle_v4", "auto_reference_bundle_v5"]
+ConceptPictureDrop = Literal["picture_limit", "no_eligible_picture", "concept_not_selected"]
 # v4 (R3-KB-IMPORT): binds the lexical form, its column weights and the rights-class use map.
 AUTO_THRESHOLD_SET_VERSION: Literal["auto-threshold-set-v4"] = "auto-threshold-set-v4"
 # v4 (R-SIGMA): bind Unicode's default caseless form into the threshold identity.
@@ -194,6 +214,7 @@ DropReason = Literal[
     "dropped_gate_unknown",
     "dropped_blob_too_large",
     "dropped_blob_metadata_unavailable",
+    "dropped_picture_unselected",
 ]
 # A blob over a configured size bound drops only its candidate (decision D7); the
 # verdict names the bound, and the drop records it as its reason code.
@@ -273,6 +294,10 @@ class AutoBundleRequest(_AutoModel):
     max_bundle_bytes: StrictInt = Field(ge=1)
     per_keyword_max_references: StrictInt = Field(ge=1)
     reserve_per_keyword: StrictInt = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
+    total_reference_limit: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
+    prefer_item_alone: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     keywords: tuple[AutoBundleKeyword, ...] = Field(min_length=1, max_length=_MAX_REQUEST_KEYWORDS)
 
     @model_validator(mode="after")
@@ -283,6 +308,13 @@ class AutoBundleRequest(_AutoModel):
             keyword.concept_id is not None for keyword in self.keywords
         ):
             raise ValueError("a concept id needs auto-bundle-request-v5")
+        if self.total_reference_limit is not None and (
+            self.request_version != AUTO_BUNDLE_REQUEST_VERSION_CONCEPT
+            or not any(keyword.concept_id is not None for keyword in self.keywords)
+        ):
+            raise ValueError("total_reference_limit needs a bound concept request")
+        if self.prefer_item_alone and self.total_reference_limit is None:
+            raise ValueError("an item-only preference needs a bound picture limit")
         return self
 
 
@@ -489,6 +521,27 @@ class AutoCandidateScores(_AutoModel):
     image_eligible: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class ShownConcept(_AutoModel):
+    concept_id: RegistryId
+    name: str = Field(min_length=1, max_length=MAX_CONCEPT_LABEL_CHARACTERS)
+
+
+class PictureConceptMatch(_AutoModel):
+    matched: ShownConcept
+    assertion_id: RegistryId
+    other_shown: tuple[ShownConcept, ...]
+    assertion_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    description: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS,
+        exclude_if=lambda value: value is None,
+    )
+    item_alone: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+
+
 class AutoBundleEntry(_AutoModel):
     record_id: str = Field(min_length=1, max_length=256)
     rank: StrictInt = Field(ge=1)
@@ -513,6 +566,9 @@ class AutoBundleEntry(_AutoModel):
     # Batch E1b: the asset's concept kind, copied from the stored asset. Absent (and outside the
     # digest) when the asset has none, so a bundle of unstamped assets keeps its digest.
     concept_kind: ConceptKind | None = Field(default=None, exclude_if=lambda value: value is None)
+    concept_match: PictureConceptMatch | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class AutoBundleDrop(_AutoModel):
@@ -544,6 +600,15 @@ class AutoKeywordResolution(_AutoModel):
     concept_pool_sha256: str | None = Field(
         default=None, pattern=_POOL_SHA256_PATTERN, exclude_if=lambda value: value is None
     )
+    concept_name: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_CONCEPT_LABEL_CHARACTERS,
+        exclude_if=lambda value: value is None,
+    )
+    concept_drop_reason: ConceptPictureDrop | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class AutoProjectionEntry(_AutoModel):
@@ -558,10 +623,16 @@ class AutoProjectionEntry(_AutoModel):
     media_type: Literal["image/jpeg", "image/png", "image/webp"]
 
 
+class FrozenPictureSelection(_AutoModel):
+    settings: ReferenceSelectionSettings
+    total_reference_limit: StrictInt = Field(ge=1)
+    picture_order: tuple[RegistryId, ...]
+
+
 class AutoReferenceBundleBody(_AutoModel):
     """Every bound field of a bundle; the digest covers exactly this content."""
 
-    contract_version: Literal["auto_reference_bundle_v4"]
+    contract_version: AutoBundleContractVersion
     owner_principal: RegistryId
     job_id: RegistryId
     ledger_sha256: Sha256Digest
@@ -579,6 +650,9 @@ class AutoReferenceBundleBody(_AutoModel):
     editor_projection: tuple[AutoProjectionEntry, ...]
     verifier_projection: tuple[AutoProjectionEntry, ...]
     transfer_reader_policy: StoreReaderPolicy | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    picture_selection: FrozenPictureSelection | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -625,6 +699,7 @@ class AutoReferenceBundle(AutoReferenceBundleBody):
 
     bundle_id: str = Field(pattern=AUTO_BUNDLE_ID_PATTERN)
     bundle_sha256: Sha256Digest
+    wire_version: ClassVar[AutoBundleContractVersion] = AUTO_BUNDLE_CONTRACT_VERSION
 
     @classmethod
     def from_wire(cls, payload: object) -> AutoReferenceBundle:
@@ -636,6 +711,9 @@ class AutoReferenceBundle(AutoReferenceBundleBody):
 
     @model_validator(mode="after")
     def validate_bundle(self) -> AutoReferenceBundle:
+        if self.contract_version != self.wire_version:
+            raise ValueError("automatic bundle contract version does not match its reader")
+        _validate_picture_selection(self)
         digest = _bundle_body_sha256(
             self.model_dump(mode="python", exclude={"bundle_id", "bundle_sha256"})
         )
@@ -654,6 +732,12 @@ class AutoReferenceBundle(AutoReferenceBundleBody):
         if self.editor_projection != editor or self.verifier_projection != verifier:
             raise ValueError("automatic bundle projections do not match its entries")
         return self
+
+
+class AutoReferenceBundleV5(AutoReferenceBundle):
+    """The reader for representative picture choices and per-concept evidence."""
+
+    wire_version: ClassVar[AutoBundleContractVersion] = AUTO_BUNDLE_REPRESENTATIVE_VERSION
 
 
 def normalize_ingress_text(value: str, *, field: Literal["keyword", "facet"]) -> str:
@@ -800,6 +884,12 @@ def auto_bundle_request_sha256(
                     if request.reserve_per_keyword
                     else {}
                 ),
+                **(
+                    {"total_reference_limit": request.total_reference_limit}
+                    if request.total_reference_limit is not None
+                    else {}
+                ),
+                **({"prefer_item_alone": True} if request.prefer_item_alone else {}),
                 "keywords": items,
             }
         )
@@ -1031,6 +1121,218 @@ def resolve_keyword(
         clamped_record_ids=clamped,
         above_threshold_count=len(pool),
         evaluated_count=evaluated,
+    )
+
+
+def picture_concept_matches(record: RetrievalRecord) -> dict[str, PictureConceptMatch]:
+    """Read depicted concept labels and assertions from the pinned record evidence."""
+    try:
+        document = loads_bounded(record.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)
+        asset = ReferenceAsset.model_validate(document["asset"])
+        by_concept: dict[str, tuple[ShownConcept, ReferenceAssertion, str | None]] = {}
+        for joined in document["evidence"]:
+            assertion = ReferenceAssertion.model_validate(joined["assertion"])
+            subject_data = joined["subject"]
+            if assertion.predicate != EdgeType.DEPICTS.value or "asset_id" in subject_data:
+                continue
+            subject = ReferenceConcept.model_validate(subject_data)
+            if (
+                subject.concept_id != assertion.subject_id
+                or assertion.assertion_id not in asset.assertion_ids
+                or assertion.withdrawn
+            ):
+                raise ValueError("depicts assertion is not bound to its picture and concept")
+            shown = ShownConcept(concept_id=subject.concept_id, name=subject.preferred_label)
+            previous = by_concept.get(shown.concept_id)
+            if previous is None or assertion.assertion_id < previous[1].assertion_id:
+                by_concept[shown.concept_id] = (shown, assertion, subject.description)
+        return {
+            key: PictureConceptMatch(
+                matched=shown,
+                assertion_id=assertion.assertion_id,
+                assertion_sha256=picture_assertion_sha256(assertion),
+                other_shown=tuple(
+                    row[0] for other_id, row in sorted(by_concept.items()) if other_id != key
+                ),
+                description=description,
+                item_alone=asset.item_alone_concept_id == key and len(by_concept) == 1,
+            )
+            for key, (shown, assertion, description) in by_concept.items()
+        }
+    except (KeyError, TypeError, ValueError) as error:
+        raise AutoBundleError(
+            409, "concept_binding_stale", "The picture has invalid depicted-concept evidence."
+        ) from error
+
+
+def picture_assertion_sha256(assertion: ReferenceAssertion) -> str:
+    return hashlib.sha256(canonical_json_bytes(assertion.model_dump(mode="python"))).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class ScoredRepresentative:
+    scored: ScoredRetrievalRecord
+    match: PictureConceptMatch
+    rank: int
+
+    def choice(self, keyword: NormalizedKeyword) -> PictureChoice:
+        record = self.scored.record
+        return PictureChoice(
+            requirement_id=keyword.requirement_id,
+            concept_id=self.match.matched.concept_id,
+            asset_id=record.candidate.reference_asset_id,
+            record_id=record.record_id,
+            shown=frozenset(
+                item.concept_id for item in (self.match.matched, *self.match.other_shown)
+            ),
+            keyword_score=self.scored.fusion_score,
+            representative_rank=self.rank,
+            item_alone=self.match.item_alone,
+        )
+
+
+def resolve_representative_keywords(
+    keywords: Sequence[NormalizedKeyword],
+    scored: Mapping[str, Sequence[ScoredRepresentative]],
+    *,
+    concept_names: Mapping[str, str],
+    evidence: Mapping[str, KnowledgeCandidateEvidence],
+    policy: AutoSelectionPolicy,
+    settings: ReferenceSelectionSettings,
+    total_limit: int,
+    evaluated_at: datetime,
+    verifier: BlobVerifier,
+    reserve_verifier: BlobVerifier,
+    prefer_item_alone: bool = False,
+) -> tuple[list[AutoKeywordResolution], FrozenPictureSelection]:
+    """Gate bounded candidates, choose physical pictures and retain each keyword's evidence."""
+    wanted = frozenset(keyword.concept_id for keyword in keywords if keyword.concept_id is not None)
+    horizon = evaluated_at + timedelta(seconds=bounded_offset(policy.min_rights_validity_seconds))
+    accepted: dict[PictureChoice, tuple[_Accepted, PictureConceptMatch]] = {}
+    drops: dict[str, list[tuple[int, AutoBundleDrop]]] = defaultdict(list)
+    entries: dict[str, list[AutoBundleEntry]] = defaultdict(list)
+    evaluated: dict[str, int] = {}
+    primary_limit = policy.per_keyword_max_references - policy.reserve_per_keyword
+    for keyword in keywords:
+        requirement_id = keyword.requirement_id
+        candidates = sorted(
+            scored.get(requirement_id, ()),
+            key=lambda item: picture_order_key(
+                item.choice(keyword),
+                wanted,
+                settings.order_policy,
+                prefer_item_alone=prefer_item_alone,
+            ),
+        )[: policy.candidate_window]
+        evaluated[requirement_id] = len(candidates)
+        for rank, item in enumerate(candidates, start=1):
+            candidate = _gate_candidate(
+                keyword,
+                item.scored,
+                rank,
+                evidence=evidence,
+                policy=policy,
+                stated=dict(keyword.facets),
+                evaluated_at=evaluated_at,
+                horizon=horizon,
+                drops=drops[requirement_id],
+            )
+            if candidate is None:
+                continue
+            if (
+                item.match.matched.concept_id != keyword.concept_id
+                or candidate.candidate.source_assertion_id != item.match.assertion_id
+            ):
+                raise AutoBundleError(
+                    409, "concept_binding_stale", "The selected assertion is for another concept."
+                )
+            accepted[item.choice(keyword)] = (
+                replace(candidate, identity_key=(item.match.matched.concept_id,)),
+                item.match,
+            )
+
+    blobs: dict[tuple[str, bool], BlobVerdict] = {}
+
+    def admit(rows: tuple[PictureChoice, ...]) -> bool:
+        primary = any(len(entries[row.requirement_id]) < primary_limit for row in rows)
+        asset_id = rows[0].asset_id
+        key = (asset_id, primary or (asset_id, True) in blobs)
+        if key not in blobs:
+            candidate, _ = accepted[rows[0]]
+            reader = verifier if primary else reserve_verifier
+            blobs[key] = reader(candidate.record, candidate.asset)
+        verdict = blobs[key]
+        for row in rows:
+            candidate, match = accepted[row]
+            blob = _fetch_blob(
+                candidate, lambda _record, _asset: verdict, drops[row.requirement_id]
+            )
+            if blob is not None:
+                bundle_entries = entries[row.requirement_id]
+                reserve = (
+                    len(bundle_entries) >= primary_limit if policy.reserve_per_keyword else None
+                )
+                bundle_entries.append(
+                    _entry(candidate, blob, len(bundle_entries) + 1, reserve=reserve, match=match)
+                )
+        return isinstance(verdict, AutoBundleBlob)
+
+    selection = choose_request_pictures(
+        tuple(accepted),
+        wanted=wanted,
+        settings=settings,
+        per_keyword_limit=policy.per_keyword_max_references,
+        total_limit=total_limit,
+        admit=admit,
+        prefer_item_alone=prefer_item_alone,
+    )
+    resolutions = []
+    for keyword in keywords:
+        requirement_id = keyword.requirement_id
+        kept = entries[requirement_id]
+        reported = list(drops[requirement_id])
+        accounted = {item.record_id for item in kept} | {item.record_id for _, item in reported}
+        for choice, (candidate, _) in accepted.items():
+            if choice.requirement_id == requirement_id and choice.record_id not in accounted:
+                reported.append(
+                    (
+                        candidate.pool_rank,
+                        _drop(
+                            candidate.scored,
+                            "dropped_picture_unselected",
+                            ("picture_not_selected",),
+                        ),
+                    )
+                )
+        reason: ConceptPictureDrop = (
+            "concept_not_selected"
+            if keyword.concept_id is None
+            else "picture_limit"
+            if requirement_id in selection.capped_requirements
+            else "no_eligible_picture"
+        )
+        resolutions.append(
+            AutoKeywordResolution(
+                requirement_id=requirement_id,
+                query_text=keyword.query_text,
+                stated_facets=keyword.facets,
+                concept_id=keyword.concept_id,
+                concept_pool_sha256=keyword.pool_sha256,
+                concept_name=concept_names[keyword.concept_id] if keyword.concept_id else None,
+                concept_drop_reason=None if kept else reason,
+                status="matched" if kept else "no_match_above_threshold",
+                entries=tuple(kept),
+                drops=tuple(drop for _, drop in sorted(reported, key=lambda item: item[0])),
+                multiplicity_clamped=False,
+                clamped_record_ids=(),
+                above_threshold_count=len(scored.get(requirement_id, ())),
+                evaluated_count=evaluated[requirement_id],
+            )
+        )
+    return resolutions, FrozenPictureSelection(
+        settings=settings,
+        total_reference_limit=total_limit,
+        picture_order=selection.pictures,
     )
 
 
@@ -1326,6 +1628,7 @@ def build_auto_reference_bundle(
     max_age_seconds: int,
     keywords: Sequence[AutoKeywordResolution],
     transfer_reader_policy: StoreReaderPolicy | None = None,
+    picture_selection: FrozenPictureSelection | None = None,
 ) -> AutoReferenceBundle:
     """Freeze one READY bundle; it expires at the earliest rights expiry or max age."""
 
@@ -1338,7 +1641,11 @@ def build_auto_reference_bundle(
     ]
     editor, verifier = derive_auto_projections(keywords)
     body = AutoReferenceBundleBody(
-        contract_version=AUTO_BUNDLE_CONTRACT_VERSION,
+        contract_version=(
+            AUTO_BUNDLE_CONTRACT_VERSION
+            if picture_selection is None
+            else AUTO_BUNDLE_REPRESENTATIVE_VERSION
+        ),
         owner_principal=owner_principal,
         job_id=job_id,
         ledger_sha256=ledger_sha256,
@@ -1354,11 +1661,13 @@ def build_auto_reference_bundle(
         editor_projection=editor,
         verifier_projection=verifier,
         transfer_reader_policy=transfer_reader_policy,
+        picture_selection=picture_selection,
     )
     digest = _bundle_body_sha256(body.model_dump(mode="python"))
-    return AutoReferenceBundle.model_validate(
-        {**dict(body), "bundle_id": _bundle_id(digest), "bundle_sha256": digest}
-    )
+    payload = {**dict(body), "bundle_id": _bundle_id(digest), "bundle_sha256": digest}
+    if picture_selection is None:
+        return AutoReferenceBundle.model_validate(payload)
+    return AutoReferenceBundleV5.model_validate(payload)
 
 
 def blob_ids_of(bundle: AutoReferenceBundle) -> frozenset[str]:
@@ -1499,6 +1808,15 @@ def _evaluate_candidate(
         else frozenset({RightsAction.INDEX_TEXT})
     )
     payload = record.candidate.model_dump(mode="python")
+    if keyword.concept_id is not None:
+        try:
+            payload.update(concept_assertion_fields(record, keyword.concept_id))
+        except KnowledgeIndexError as error:
+            raise AutoBundleError(
+                409,
+                "concept_binding_stale",
+                "The picture has no trusted assertion for the concept.",
+            ) from error
     payload.update(
         requirement_id=keyword.requirement_id,
         applicability_gates=gates,
@@ -1591,7 +1909,12 @@ def _drop(
 
 
 def _entry(
-    accepted: _Accepted, blob: AutoBundleBlob, rank: int, *, reserve: bool | None
+    accepted: _Accepted,
+    blob: AutoBundleBlob,
+    rank: int,
+    *,
+    reserve: bool | None,
+    match: PictureConceptMatch | None = None,
 ) -> AutoBundleEntry:
     policy = accepted.record.rights_policy
     authorization = snapshot_authorization(accepted.record)
@@ -1639,7 +1962,84 @@ def _entry(
         reserve=reserve,
         variant_tag=accepted.asset.variant_tag,
         concept_kind=accepted.asset.concept_kind,
+        concept_match=match,
     )
+
+
+def _validate_picture_selection(bundle: AutoReferenceBundle) -> None:
+    selection = bundle.picture_selection
+    if bundle.contract_version == AUTO_BUNDLE_CONTRACT_VERSION:
+        if selection is not None or any(
+            keyword.concept_name is not None
+            or keyword.concept_drop_reason is not None
+            or any(entry.concept_match is not None for entry in keyword.entries)
+            or any(drop.reason == "dropped_picture_unselected" for drop in keyword.drops)
+            for keyword in bundle.keywords
+        ):
+            raise ValueError("representative evidence needs an automatic bundle v5")
+        return
+    if selection is None:
+        raise ValueError("an automatic bundle v5 needs its picture selection")
+    names: dict[str, str] = {}
+    assertions: dict[str, str] = {}
+    depicted: dict[str, frozenset[str]] = {}
+    per_concept: dict[str, set[str]] = defaultdict(set)
+    order = {asset: position for position, asset in enumerate(selection.picture_order)}
+    if len(order) != len(selection.picture_order) or len(order) > selection.total_reference_limit:
+        raise ValueError("picture selection exceeds its slots or contains a duplicate")
+    for keyword in bundle.keywords:
+        if keyword.concept_id is None:
+            if (
+                keyword.entries
+                or keyword.concept_name is not None
+                or keyword.concept_drop_reason != "concept_not_selected"
+            ):
+                raise ValueError("an unbound requirement cannot keep representative evidence")
+            continue
+        concept_id = keyword.concept_id
+        if (
+            keyword.concept_name is None
+            or names.setdefault(concept_id, keyword.concept_name) != keyword.concept_name
+        ):
+            raise ValueError("representative evidence needs a consistent concept name")
+        if keyword.entries:
+            if keyword.concept_drop_reason is not None:
+                raise ValueError("a selected concept cannot have a picture drop reason")
+        elif keyword.concept_drop_reason not in {"picture_limit", "no_eligible_picture"}:
+            raise ValueError("an uncovered concept needs a picture drop reason")
+        keyword_assets: set[str] = set()
+        for entry in keyword.entries:
+            asset_id = entry.candidate.reference_asset_id
+            match = entry.concept_match
+            if (
+                match is None
+                or match.matched.concept_id != concept_id
+                or match.matched.name != keyword.concept_name
+                or match.assertion_id != entry.candidate.source_assertion_id
+                or (match.item_alone and match.other_shown)
+                or entry.identity_key != (concept_id,)
+                or assertions.setdefault(match.assertion_id, concept_id) != concept_id
+            ):
+                raise ValueError("representative entry assertion is not bound to its concept")
+            others = tuple(item.concept_id for item in match.other_shown)
+            if others != tuple(sorted(set(others))) or concept_id in others:
+                raise ValueError("other depicted concepts must be distinct and sorted")
+            shown = frozenset((concept_id, *others))
+            if depicted.setdefault(asset_id, shown) != shown or any(
+                names.setdefault(other.concept_id, other.name) != other.name
+                for other in match.other_shown
+            ):
+                raise ValueError(
+                    "representative entries disagree about a picture's depicted concepts"
+                )
+            if asset_id in keyword_assets or asset_id not in order:
+                raise ValueError("representative entry is missing a unique picture slot")
+            keyword_assets.add(asset_id)
+            per_concept[concept_id].add(asset_id)
+    if set(order) != set(depicted) or any(
+        len(assets) > selection.settings.max_pictures_per_concept for assets in per_concept.values()
+    ):
+        raise ValueError("representative entries disagree with the frozen picture limits")
 
 
 def _validate_resolution(bundle: AutoReferenceBundle, keyword: AutoKeywordResolution) -> None:

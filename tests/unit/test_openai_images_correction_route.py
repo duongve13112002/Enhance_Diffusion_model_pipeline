@@ -797,6 +797,7 @@ def resolved_for(
         # R-024/R-172: the example is native_only; these tests exercise the
         # selectable deterministic_composite strategy on the same route.
         payload["correction"]["preservation"][ROUTE] = {
+            "keep_unchanged": payload["correction"]["preservation"][ROUTE]["keep_unchanged"],
             "strategy": "deterministic_composite",
             "inner_feather_px": 0,
             "png_compress_level": 6,

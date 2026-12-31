@@ -757,7 +757,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The frozen role-overlay translation resolves the exact approved historical Haiku primary-arm bytes and checks the migrated overlay hash. It never grants access or chooses a live backend.",
-      "source_sha256": "8e15275002007f403bc6850be16b7812a06f5b94036348da3e80cc44648163d1"
+      "source_sha256": "1b29e129b1586f75a69b3ac94249aec45583f6ca65eedf092c138bd428369cdc"
     },
     {
       "key": "image_correction/config.py::<module>::name-set::claude-haiku-primary-verifier.example.yaml",
@@ -765,7 +765,7 @@
       "action": "keep",
       "owner": "",
       "reason": "The frozen role-overlay translation resolves the exact approved historical Haiku primary-verifier bytes and checks the migrated overlay hash. It never grants access or chooses a live backend.",
-      "source_sha256": "29beb82881646a259cd5bdeef6d63110892012bb7850b1cc8da0eda9e9bfce6b"
+      "source_sha256": "22ee882a9820a4030bfdaf7153f6a8c95c7f048d858c34eacf63421d02298a74"
     }
   ]
 }

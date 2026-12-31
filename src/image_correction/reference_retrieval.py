@@ -249,6 +249,11 @@ class RetrievalSnapshotDescriptor(BaseModel):
         pattern=r"^[0-9a-f]{64}$",
         exclude_if=lambda value: value is None,
     )
+    image_projection_sha256: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+        exclude_if=lambda value: value is None,
+    )
 
     @field_validator("embedding_model")
     @classmethod
@@ -341,6 +346,7 @@ def build_retrieval_snapshot(
     records: tuple[RetrievalRecord, ...],
     *,
     image_channel_sha256: str | None = None,
+    image_projection_sha256: str | None = None,
 ) -> RetrievalSnapshot:
     """Create and atomically publish a complete bounded SQLite FTS5 snapshot.
 
@@ -395,6 +401,8 @@ def build_retrieval_snapshot(
         if image_channel_sha256 is not None:
             # Only an image snapshot carries the row, so a text-only database is unchanged.
             metadata["image_channel_sha256"] = image_channel_sha256
+        if image_projection_sha256 is not None:
+            metadata["image_projection_sha256"] = image_projection_sha256
         connection.executemany(
             "INSERT INTO metadata(key, value) VALUES (?, ?)",
             tuple(sorted(metadata.items())),
@@ -440,6 +448,7 @@ def build_retrieval_snapshot(
         lexical_form=settings.lexical_form,
         rights_class_uses_sha256=uses_sha256,
         image_channel_sha256=image_channel_sha256,
+        image_projection_sha256=image_projection_sha256,
     )
     return RetrievalSnapshot(
         descriptor=descriptor,
@@ -772,6 +781,12 @@ class HybridReferenceRetriever:
                 source.close()
             connection.execute("PRAGMA temp_store=MEMORY")
             connection.execute("PRAGMA query_only=ON")
+            picture_binding = connection.execute(
+                "SELECT value FROM metadata WHERE key = 'image_projection_sha256'"
+            ).fetchone()
+            recorded = None if picture_binding is None else picture_binding[0]
+            if recorded != snapshot.descriptor.image_projection_sha256:
+                raise HybridRetrievalError("lexical snapshot image projection is inconsistent")
             form = self._settings.lexical_form
             columns = ", ".join(
                 _LEXICAL_COLUMN_NAMES[column] for column in LEXICAL_FORM_COLUMNS[form]

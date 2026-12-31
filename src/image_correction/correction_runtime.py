@@ -94,6 +94,7 @@ from image_correction.json_depth import (
     require_json_depth,
     validate_json_bounded,
 )
+from image_correction.keep_unchanged import KeepUnchangedOverrideError, edit_delivery
 from image_correction.named_edit_verification import (
     EditSourceBinding,
     admit_edit_source,
@@ -228,6 +229,9 @@ class CorrectionRuntimeSettings:
     config_sha256: str
     # R-259: the deployment ceiling (profile ``policy.change_kind_ceiling``), no default.
     change_kind_ceiling: tuple[ChangeKindGrant, ...]
+    keep_unchanged_refusing_routes: tuple[str, ...]
+    # Every route of the chain delivers a local edit as a composite of the source.
+    composites_every_local_edit: bool
 
     def __post_init__(self) -> None:
         if type(self.max_concurrent_jobs) is not int or self.max_concurrent_jobs < 2:
@@ -279,6 +283,7 @@ class CorrectionRuntimeSettings:
             ("allow_partial_result", self.allow_partial_result),
             ("allow_approved_placement", self.allow_approved_placement),
             ("require_same_size", self.require_same_size),
+            ("composites_every_local_edit", self.composites_every_local_edit),
         ):
             if type(value) is not bool:
                 raise TypeError(f"{label} must be a boolean")
@@ -472,6 +477,9 @@ class DurableCorrectionRuntime:
                 else CorrectionRequest.model_validate(raw_request)
             )
             self._require_prompt_budget(request)
+            self._require_restore_override(
+                request, has_user_mask=CorrectionArtifactKind.USER_MASK in by_kind
+            )
             job = self._store.get_job(job_id)
             if job is None or (
                 job.effective_preservation_mode is not None
@@ -631,6 +639,7 @@ class DurableCorrectionRuntime:
         if not isinstance(request, (CorrectionRequest, CorrectionRequestV06)):
             raise TypeError("correction request has an unsupported schema")
         self._require_prompt_budget(request)
+        self._require_restore_override(request, has_user_mask=user_mask is not None)
         if self._store.placement_for_child(request.request_id) is not None:
             raise CorrectionRuntimeError("placement children require the reviewed fork path")
         if type(source_bytes) is not bytes or not source_bytes:
@@ -957,6 +966,23 @@ class DurableCorrectionRuntime:
             raise CorrectionRuntimeError("a new reviewed child job was not queued")
         self._require_identical_fork(job, lineage_payload, review_bundle)
         return job, False
+
+    def _require_restore_override(
+        self, request: CorrectionRequest | CorrectionRequestV06, *, has_user_mask: bool
+    ) -> None:
+        # Admission precedes route selection. Any configured fallback could receive the job, so
+        # Off is refused here only when every route of the chain would refuse it.
+        refusal = edit_delivery(
+            composite_route=self._settings.composites_every_local_edit,
+            has_user_mask=has_user_mask,
+            # Only the plan says whether a permitted whole-picture edit is one; the route then
+            # decides with the same function.
+            whole_picture=None if request.policy.allow_global_edit else False,
+            requested=request.policy.keep_unchanged,
+            override_refused=bool(self._settings.keep_unchanged_refusing_routes),
+        ).refusal
+        if refusal is not None:
+            raise KeepUnchangedOverrideError(refusal)
 
     def _require_prompt_budget(self, request: CorrectionRequest | CorrectionRequestV06) -> None:
         """Refuse a prompt above the profile's ``max_prompt_characters`` (decision 731)."""
@@ -2682,6 +2708,8 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
         allow_approved_placement=(resolved.settings.policy.placement_approval == "approved_scope"),
         require_same_size=resolved.settings.policy.require_same_size,
         change_kind_ceiling=resolved.settings.policy.change_kind_ceiling,
+        keep_unchanged_refusing_routes=correction.keep_unchanged_refusing_routes,
+        composites_every_local_edit=correction.composites_every_local_edit,
         config_sha256=hashlib.sha256(
             json.dumps(
                 runtime_settings_identity_payload(resolved.settings),

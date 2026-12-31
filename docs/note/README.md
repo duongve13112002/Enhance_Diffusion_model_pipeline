@@ -1,13 +1,17 @@
 # Research Note Index and Manager
 
+- [T17 complete store reads](T17-store-pages.md) covers paging, digest compatibility, and the Windows picture cache's first-write race. Use it to qualify larger stores and migrate local profiles. Verification uses synthetic Windows CPU fixtures.
+- [Generation mask uploads](T6-generation-mask.md) describes source orientation, mask polarity, outside-pixel evidence and delivery labels for R-200, R-242 and R-261. CPU contract scope. Hosted masks remain unverified.
+
 - [Knowledge text script admission](../knowledge-platform.md#script-admission-for-knowledge-text) records the Unicode rule and property provenance. Use it to trace script refusals in retrieval or curator inputs. Verification covers CPU admission and the frozen query replay.
 - [Route A for single-name catalogues](R3-route-a.md#single-name-catalogues) covers the messy-query pool and the [optional chooser for one use of a repeated word](R3-route-a.md#judging-one-use-of-a-repeated-word), including composed queries and split entities. CPU fixture and configuration checks only. Live measurement is pending.
+- [T22b store settings and import](T22b-store-settings.md) covers profile migration, PIN-bound repeat reporting, picture vectors, the v2 representative pool and request-wide representative selection. Use it for declared-name folders, picture indexes, Route A deployment or older local profiles. Verification uses synthetic CPU fixtures.
 
 - [Laptop r18 observations](R3-r18-observations.md) separates dispatch, delivery, verification and model responses. Includes two laptop jobs, the historical G02 count, three fixed API controls, paired observer outcomes, six live planner replies and a registered 20-picture count set. Count and server qualification remain unmeasured.
 
 - [OpenAI requirement planning](OAIPLAN-1227.md) covers the shared window, main-checkout probe, reference verifier, audited plan authority and generated SOURCE dispatch. Both SDK formats have offline evidence for fixed-length framing, exact body bytes and SOURCE revocation. See the laptop image input section for X03 live observation and usage limits. End-to-end acceptance is pending.
 
-- [Named empty placement regions](R3-auto-add.md#named-empty-placement-regions) describes the three independent votes, integer-grid containment and receipt-bound automatic replay. Use it to diagnose hosted ADD occlusion refusals. Synthetic CPU checks cover the protocol and geometry. Live qualification is pending.
+- [Named empty placement regions](R3-auto-add.md#named-empty-placement-regions) describes the three votes, integer-grid containment and receipt-bound replay, including a completed reference stage that leaves a source-only placement unchanged. Use it to diagnose ADD occlusion refusals. Synthetic CPU verification only.
 
 - [Generation count scope and qualification](GENCOUNT-1226.md) describes set registration, separate Claude and OpenAI reports, route pins and measured cells. CPU contracts use doubles. Live reader quality is unmeasured.
 
@@ -65,6 +69,12 @@ This index manages project-relevant research notes. It is a document registry, n
 All note prose is English. Exact original-language inputs or quotations may remain when required as evidence. A URL is not proof an API has been tested.
 
 ## Active note register
+
+- [R3 pre-PIN store descriptions](R3-store-description.md) records local cache fill, manifest capacity checks and paid-reply recovery. Use it with the folder curation commands. Live provider and embedding measurements are pending.
+
+T58 records restoration policy, sRGB decoding, result labels and the CPU replay
+behind the global loss limit. Use it for the per-request edit switch (1211).
+Verification uses synthetic pixels and CPU contract tests. [Unchanged pixels](T58-keep-unchanged.md)
 
 - [CI run 46948563306](CI-cifix11.md) records runtime deadline and fetch diagnostics contracts and the corresponding CPU verification scope.
 
@@ -215,7 +225,7 @@ N065: [DINO service](N065-dino-service.md) — standalone API, owned settings/di
 | R3-CEILING-SWEEP | [Source ceilings become profile values](R3-CEILING-SWEEP.md) | Decisions 315 and 889, platform and wire bounds, profile values and legacy evidence replay | When adding or reviewing a setting bound, numeric default or native sink | Source and CPU tests through C13/C25 slice 3, including SDXL qualification digest compatibility. Remaining collection and evidence bounds are open. |
 | R3-GEN-SIZE-REF | [Generation output size](R3-gen-size-ref.md) | Decisions 467, 470, 472: a job with no requested geometry takes the aspect of the first reference the generator receives at the profile's pixel budget; the fit rule (`side_limited`, `closest_pair`), the Gemini nearest ratio (`approximated`), the `output_size` record, the preflight codes, the cloud-route source rule (head of the verified `reference_trim.sent`, fix D1) and the known limits | Source and CPU tests with labelled doubles; the cloud-route rule is tested on a real pipeline job; no GPU, no live call, FLUX requalification not run |
 | R3-AGY-FAILURES | [agy review failures 2026-10-22](R3-agy-failures-20261022.md) | Why three Gemini review runs ended without `REVIEW.md` (two `read_file` denials, one idle wait on a background pytest), the "AgyRunner is already running" refusal, six fix proposals and a launch checklist | Code inspection of the runner scripts, job results and workspaces; the runner account's `.gemini` logs not read, so the denied path and pytest command are inference; no agy run; fixes F1-F6 applied in R3-AGY-FIX and covered by fake-input tests, not yet used on a live agy run |
-| R3-VLM-TRANSFER | [VLM image transfer limits](R3-vlm-image-transfer-limits.md) | Per-provider image limits (Claude 10 MB base64 / 8000 px / 2000 px above 20 images / resize edge; Gemini 20 MB inline request; local: deployment bounds), why the original 4096x2430 reference failed the Claude PNG derivative, the uniform transfer fit, closed refusal code and per-image records | Documentation read 2026-10-23 (platform.claude.com vision, ai.google.dev image-understanding); offline repro and CPU tests; no live call, no GPU; not independently reviewed |
+| R3-VLM-TRANSFER | [VLM image transfer limits](R3-vlm-image-transfer-limits.md) | Per-provider image limits (Claude 10 MB base64 / 8000 px / 2000 px above 20 images / resize edge; Gemini 20 MB inline request; local: deployment bounds), why the original 4096x2430 reference failed the Claude PNG derivative, the uniform transfer fit of every VLM lane (OpenAI and the Gemini planner since 1210), upright pictures, closed refusal code and per-image records | Documentation read 2026-10-23 (platform.claude.com vision, ai.google.dev image-understanding); OpenAI vision limits not verified; offline repro and CPU tests; no live call, no GPU; not independently reviewed |
 | R3-CEIL687 | [Checked role-ceiling raise in window store-transfer-649](R3-window-ceiling-raise-687.md) | Decision 687: `claude.ledger.role_ceiling_raise`, the hash-chained append-only raise table, the read-side chain checks, refusal codes, the approval-gated operator script (dry run and apply commands), the sequencing for the overlays and `.local` copies, and the SAM manifest `window_calls` measurement | Code reading and CPU tests on synthetic ledgers 2026-11-23; real ledger apply `not_run` (PM run with a go) |
 | R3-WINDOW-SHARE | [Capped share of a named Claude window](R3-window-share.md) | Decisions 1087, 1088: `claude.ledger.window_share`, `unregistered_prompts`, the share tables, the admission helper, how a round report leaves the share out and how a caller reads what is left | Code reading and CPU tests on synthetic ledgers 2026-12-26; no live call |
 | R3-SURVEY | [Pipeline survey](R3-pipeline-survey.md) | External RAG, editing, multi-subject, agent-loop, reference-hygiene, watermark-removal, knowledge-base and cultural-evaluation methods, with an adopt/trial/reject table | Web research 2026-10-14 (Sonnet 5.5), mostly summarised page evidence; one SQLite probe (diacritic folding defect); nothing tested; licences not legally reviewed |

@@ -18,6 +18,7 @@ requirement_planner:
   # An edit's plan sees the source picture; a job without a picture still plans from its text.
   include_source_image: true
 generation_pipeline:
+  part_instruction: null
   # The page's cloud permission reaches a generation through the profile's default (no Gemini).
   admission:
     default_allow_cloud: true

@@ -186,7 +186,7 @@ def validate_user_mask(
     try:
         with Image.open(io.BytesIO(data)) as decoded:
             decoded.load()
-            if decoded.mode != "L":
+            if decoded.mode != "L" or decoded.has_transparency_data:
                 raise UserMaskError(MASK_NOT_BINARY)
             # After ``load()``, so an eXIf chunk placed after the pixel data is seen too. The
             # strict parse refuses a malformed eXIf payload; ``getexif`` (Pillow 12.3.0) also

@@ -23,6 +23,48 @@ POST_PIN_ADDED_KEY_PATHS: tuple[tuple[str, ...], ...] = (
 )
 
 
+_T58_ROUTE_SETTINGS = {
+    "enabled": True,
+    "difference_threshold": 15.0,
+    "blur_sigma": 8.0,
+    "transition_width": 60.0,
+    "color_match": True,
+    "max_global_restored_fraction": 0.0,
+    "global_edit_policy": "skip_restore",
+    "request_override": "allow",
+}
+
+
+def restore_pre_t58(payload: dict[str, Any]) -> None:
+    """Reconstruct identity before correction routes declared restoration settings."""
+    for route in ((payload.get("correction") or {}).get("preservation") or {}).values():
+        if "keep_unchanged" in route:
+            assert route.pop("keep_unchanged") == _T58_ROUTE_SETTINGS
+
+
+def pre_t58_base_profile_bytes(data: bytes) -> bytes:
+    """Remove the exact committed T58 blocks from a historical raw-byte pin."""
+    return data.replace(
+        b"      keep_unchanged:\n"
+        b"        enabled: true\n"
+        b"        difference_threshold: 15.0\n"
+        b"        blur_sigma: 8.0\n"
+        b"        transition_width: 60.0\n"
+        b"        color_match: true\n"
+        b"        max_global_restored_fraction: 0.0\n"
+        b"        global_edit_policy: skip_restore\n"
+        b"        request_override: allow\n",
+        b"",
+    )
+
+
+def _restore_pre_t6_generation_mask(payload: dict[str, Any]) -> None:
+    """Reverse the shipped generation mask policy for older profile pins."""
+    images = (payload.get("generation_pipeline") or {}).get("request_images")
+    if isinstance(images, dict) and "outside_user_mask_change" in images:
+        assert images.pop("outside_user_mask_change") == "deliver_unverified"
+
+
 def restore_pre_936_reread_leaves(payload: dict[str, Any]) -> dict[str, Any]:
     """Remove the reader re-read counts of decision 936 (committed value 1) from a dump."""
     planner = payload.get("requirement_planner")
@@ -398,6 +440,24 @@ def _replace_key_in_place(
     node.update(entries)
 
 
+def restore_pre_store_pages(payload: dict[str, Any]) -> dict[str, Any]:
+    """Reverse T17's committed scan and artifact settings for historical profile pins.
+
+    T58 and T6 declared their keys after T17, so theirs leave first (newest first).
+    """
+    restore_pre_t58(payload)
+    _restore_pre_t6_generation_mask(payload)
+    knowledge = payload.get("knowledge")
+    if knowledge is not None:
+        store = knowledge["store"]
+        if "scan_page_rows" in store:
+            assert store.pop("scan_page_rows") == 256
+            assert store.pop("scan_page_bytes") == 8388608
+            assert store.pop("scan_timeout_seconds") == 120.0
+            assert knowledge["index"].pop("max_snapshot_file_bytes") == 1073741824
+    return payload
+
+
 def restore_pre_1011_planner_backend(payload: dict[str, Any]) -> dict[str, Any]:
     """Put the pre-1011 planner chain, Gemini fallback and Claude planner switches back.
 
@@ -407,6 +467,7 @@ def restore_pre_1011_planner_backend(payload: dict[str, Any]) -> dict[str, Any]:
     former Gemini fallback of ``r1-gemini-planner-e2e`` (``local_vlm`` twice then ``gemini``, the
     fallback on). Anything else fails loudly rather than guessing.
     """
+    restore_pre_store_pages(payload)
     # Decision 1040 added one required switch after these identities were frozen.
     # Legacy authorization dumps and a second projection lack this leaf.
     pipeline = payload.get("generation_pipeline")
@@ -588,6 +649,15 @@ def pre_n7gen1_base_profile_bytes(data: bytes) -> bytes:
     """
     import yaml
 
+    data = pre_t58_base_profile_bytes(data).replace(
+        b"  request_images:\n"
+        b"    edit_source_long_side: null\n"
+        b'    reference_as_canvas: "off"\n'
+        b"    canvas_roles: []\n"
+        b"    outside_user_mask_change: deliver_unverified\n",
+        b'  request_images: {edit_source_long_side: null, reference_as_canvas: "off", '
+        b"canvas_roles: []}\n",
+    )
     lines = data.decode("utf-8").split("\n")
     out: list[str] = []
     qwen_limit: int | None = None
@@ -1517,6 +1587,28 @@ def pre_b1reader_base_profile_bytes(data: bytes) -> bytes:
     The line must occur exactly once, so any other byte change still moves the pin.
     """
     return _replace_overlay_bytes(data, ROLE_RESPONSE_FORMAT_MODES_LINE, b"")
+
+
+def pre_t22b_store_keys_profile_bytes(
+    data: bytes, *, knowledge: bool = False, batch: bool = False
+) -> bytes:
+    """Recover historical YAML bytes before T17 budgets and T22b declarations."""
+    data = _replace_overlay_bytes(data, b"  part_instruction: null\n", b"")
+    if knowledge:
+        data = _replace_overlay_bytes(
+            data,
+            b"    scan_page_rows: 256\n"
+            b"    scan_page_bytes: 8388608\n"
+            b"    scan_timeout_seconds: 120.0\n",
+            b"",
+        )
+        data = _replace_overlay_bytes(data, b"    max_snapshot_file_bytes: 1073741824\n", b"")
+        data = _replace_overlay_bytes(
+            data, b"  image_vectors: null\n  reference_selection: null\n", b""
+        )
+    if batch:
+        data = _replace_overlay_bytes(data, b"      batch: null\n", b"")
+    return data
 
 
 def pre_optional_budget_base_profile_bytes(data: bytes) -> bytes:

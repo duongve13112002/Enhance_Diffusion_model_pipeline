@@ -688,6 +688,7 @@ def test_openai_qualification_applies_provider_file_limits_before_later_images(
         vision["max_image_bytes"] = max(source_size, candidate_size)
         vision["max_total_bytes"] = source_size + candidate_size - 1
         expected = [(source.name, vision["max_image_bytes"] + 1), (candidate.name, candidate_size)]
+    vision["image_transfer"]["max_transfer_bytes"] = vision["max_image_bytes"]
     profile = resolved(tmp_path, raw, {ORIGINAL: grant(count_request())})
     checked: list[tuple[str, int]] = []
     read = count_qualification.read_at_most

@@ -210,6 +210,9 @@ def compile_flux_plan_prompt(
             ),
             # Only a hosted route takes a soft mask, and it does not use this preflight.
             soft_mask=None,
+            # Automatic store pictures are allocated per attempt, after this check: neither they
+            # nor their item texts are in the plan. The route's own check counts the final text.
+            item_parts=None,
             prompt_revision="V06",
             rewritten_intent=rewritten_intent if sentence is None else None,
             user_sentence=sentence,

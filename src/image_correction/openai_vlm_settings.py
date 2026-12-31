@@ -27,7 +27,15 @@ from pydantic import (
 
 from .call_limits import CALL_LIMIT_STORAGE_BOUND
 from .contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS
+from .image_transfer import ImageTransferSettings
 from .job_manifest import MAX_MANIFEST_BYTES, ManifestRules, parse_job_manifest
+from .knowledge_store_description_wire import (
+    DESCRIPTION_PROTOCOL,
+    DESCRIPTION_SYSTEM,
+    DescriptionReply,
+    description_picture_label,
+    description_request_sha256,
+)
 from .openai_transport_safety import validate_openai_model_identifier
 from .openai_vlm_media import EDIT_LEAD_LABELS, EXACT_USER_ROSTER, EditReferenceMode
 from .outbound_tls import (
@@ -38,6 +46,7 @@ from .outbound_tls import (
 )
 from .paths import ProjectPaths
 from .sqlite_driver import SqlitePolicy
+from .vlm_provider_ids import DESCRIBE_ROLE
 
 if TYPE_CHECKING:
     from .vlm_providers import ProviderRequest
@@ -82,6 +91,7 @@ Role = Literal[
     "reference_verifier",
     "identity_judge",
     "count",
+    "store_description",
 ]
 Mode = Literal["generate", "edit"]
 
@@ -137,6 +147,9 @@ ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
         modes=frozenset({"generate"}), minimum_images=2, maximum_images=None
     ),
     COUNT_STAGE: RoleContract(modes=frozenset({"edit"}), minimum_images=2, maximum_images=2),
+    DESCRIBE_ROLE: RoleContract(
+        modes=frozenset({"generate"}), minimum_images=1, maximum_images=None
+    ),
 }
 
 
@@ -152,6 +165,8 @@ class StageContract:
     # codec owns its stage-specific parser as well as the caller's evidence checks.
     validate: Callable[[Mapping[str, Any]], None] | None
     followup_prompt_sha256: str | None = None
+    # Set by the transport: original and sent identity of each picture, in order.
+    transfers: tuple[Mapping[str, Any], ...] = ()
 
 
 class RoleCodec(Protocol):
@@ -182,22 +197,57 @@ class Registration:
 class SelectionCodec:
     def __init__(self, settings: Any) -> None:
         self.selection = settings.generation_pipeline.retrieval.concept_selection
-        self.schemas = (_selection_schema(self.selection),)
+        self.schemas = _selection_schemas(self.selection)
 
     def __call__(self, request: ProviderRequest, admission: CallAdmission) -> StageContract:
-        from .concept_selection_prompts import resolve_prompt, wire_ids
+        from .concept_selection_prompts import (
+            BATCH_PROMPT_ID,
+            BATCH_SYSTEM,
+            batch_roster,
+            batch_schema,
+            resolve_selection_prompt,
+            wire_ids,
+        )
 
         selection = self.selection
-        prompt, _ = resolve_prompt(
-            selection.prompt_id, selection.prompt_sha256, selection.pick_relations
+        limits = selection.batch
+        prompt, _ = resolve_selection_prompt(
+            selection.prompt_id,
+            selection.prompt_sha256,
+            selection.pick_relations,
+            batch=limits is not None,
         )
         fields = request.schema["properties"]
+        if limits is not None and request.prompt_revision == BATCH_PROMPT_ID:
+            if not 0 < len(fields) <= limits.max_keywords_per_call:
+                raise ValueError("unsupported OpenAI selector keyword count")
+            counts = [
+                len(entry["properties"]["relations"]["properties"]) for entry in fields.values()
+            ]
+            if (
+                any(not 0 < count <= selection.max_pool_candidates for count in counts)
+                or sum(counts) > limits.max_candidates_per_call
+                or len(request.user_text) > limits.max_payload_characters
+            ):
+                raise ValueError("unsupported OpenAI selector batch size")
+            return StageContract(
+                BATCH_PROMPT_ID,
+                BATCH_SYSTEM,
+                batch_schema(batch_roster(counts), selection.max_reason_characters),
+                (),
+                None,
+            )
+        if limits is not None and limits.on_invalid_reply != "split_to_single":
+            raise ValueError("the OpenAI selector does not allow single retries")
         count = (
             len(fields["relations"]["properties"])
             if "relations" in fields
             else len(fields["picks"]["items"]["enum"])
         )
-        if not 0 < count <= selection.max_pool_candidates:
+        max_candidates = selection.max_pool_candidates
+        if limits is not None:
+            max_candidates = min(max_candidates, limits.max_candidates_per_call)
+        if not 0 < count <= max_candidates:
             raise ValueError("unsupported OpenAI selector pool")
         ids = wire_ids(count)
 
@@ -273,6 +323,36 @@ def _count_codec(settings: Any) -> RoleCodec:
     return VisualVerifierCodec(settings, COUNT_STAGE)
 
 
+class _StoreDescriptionCodec:
+    @property
+    def schemas(self) -> tuple[dict[str, Any], ...]:
+        return (DescriptionReply.model_json_schema(),)
+
+    def __call__(self, request: ProviderRequest, admission: CallAdmission) -> StageContract:
+        labels = tuple(image.label for image in request.images)
+        picture_hashes = tuple(hashlib.sha256(image.data).hexdigest() for image in request.images)
+        if (
+            request.prompt_revision != DESCRIPTION_PROTOCOL
+            or request.system_text != DESCRIPTION_SYSTEM
+            or request.schema != self.schemas[0]
+            or labels != tuple(map(description_picture_label, picture_hashes))
+            or description_request_sha256(request.user_text, picture_hashes)
+            != admission.original_sha256
+        ):
+            raise ValueError("OpenAI store description request differs from its codec")
+
+        def validate(value: Mapping[str, Any]) -> None:
+            DescriptionReply.model_validate(value)
+
+        return StageContract(
+            DESCRIPTION_PROTOCOL, DESCRIPTION_SYSTEM, self.schemas[0], labels, validate
+        )
+
+
+def _store_description_codec(settings: Any) -> RoleCodec:
+    return _StoreDescriptionCodec()
+
+
 REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
     {
         STAGE: Registration(STAGE, SelectionCodec),
@@ -288,6 +368,7 @@ REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
         REFERENCE_STAGE: Registration(REFERENCE_STAGE, _reference_codec),
         COUNT_STAGE: Registration(COUNT_STAGE, _count_codec, dynamic_schema=True),
         IDENTITY_STAGE: Registration(IDENTITY_STAGE, _identity_codec),
+        DESCRIBE_ROLE: Registration(DESCRIBE_ROLE, _store_description_codec),
     }
 )
 ACTIVE_ROLES: Final = frozenset(REGISTRY)
@@ -322,6 +403,8 @@ class Vision(_Profile):
     patch_edge_pixels: Positive
     max_patches: Positive
     max_text_bytes: Positive
+    # The size every picture is scaled down to before it is sent, as on the other VLM lanes.
+    image_transfer: ImageTransferSettings
 
     @model_validator(mode="after")
     def check_limits(self) -> Self:
@@ -330,6 +413,11 @@ class Vision(_Profile):
             or self.max_image_bytes > self.max_total_bytes
         ):
             raise ValueError("inconsistent OpenAI image limits")
+        if self.image_transfer.max_transfer_bytes > self.max_image_bytes:
+            raise ValueError("image_transfer.max_transfer_bytes exceeds OpenAI max_image_bytes")
+        # Protocol-bound: a scaled picture is a PNG.
+        if "image/png" not in self.mime_types:
+            raise ValueError("OpenAI mime_types needs image/png, the format of a scaled picture")
         return self
 
 
@@ -622,10 +710,15 @@ def _endpoint(value: str) -> None:
 class PlannerAttempts(_Profile):
     repair_attempts: StrictInt = Field(ge=0)
     fresh_attempts: StrictInt = Field(ge=0)
+    # Decision 1083, as on Claude: further identical calls after the provider refused one, counted
+    # apart from ``fresh_attempts``. 0 = the plan stops at once with ``planner_safety_blocked``.
+    fresh_attempts_after_safety_block: StrictInt = Field(ge=0)
 
     @property
     def calls_per_leg(self) -> int:
-        return 1 + self.repair_attempts + self.fresh_attempts
+        return (
+            1 + self.repair_attempts + self.fresh_attempts + self.fresh_attempts_after_safety_block
+        )
 
 
 class EditVerifierMediaSettings(_Profile):
@@ -995,15 +1088,39 @@ def strict_format(schema: Any, role: Role = STAGE) -> dict[str, Any]:
     return {"type": "json_schema", "strict": True, "name": role, "schema": root}
 
 
-def _selection_schema(selection: Any) -> dict[str, Any]:
-    from .concept_selection_prompts import resolve_prompt, wire_ids
-
-    prompt, _ = resolve_prompt(
-        selection.prompt_id, selection.prompt_sha256, selection.pick_relations
+def _selection_schemas(selection: Any) -> tuple[dict[str, Any], ...]:
+    from .concept_selection_prompts import (
+        RELATIONS,
+        batch_roster,
+        batch_schema,
+        resolve_selection_prompt,
+        wire_ids,
     )
-    # Each smaller pool removes object properties or enum entries only.
-    return prompt.schema(wire_ids(selection.max_pool_candidates), selection.max_reason_characters)
+
+    limits = selection.batch
+    prompt, _ = resolve_selection_prompt(
+        selection.prompt_id,
+        selection.prompt_sha256,
+        selection.pick_relations,
+        batch=limits is not None,
+    )
+    max_pool = selection.max_pool_candidates
+    reason = selection.max_reason_characters
+    if limits is None:
+        return (prompt.schema(wire_ids(max_pool), reason),)
+    candidates = min(limits.max_candidates_per_call, limits.max_keywords_per_call * max_pool)
+    if candidates * len(RELATIONS) > MAX_STRICT_ENUM_CHOICES:
+        raise ValueError("unsupported OpenAI selector batch schema enum size")
+    keywords = min(limits.max_keywords_per_call, candidates)
+    each, remainder = divmod(candidates, keywords)
+    schemas: tuple[dict[str, Any], ...] = (
+        batch_schema(batch_roster([each + (i < remainder) for i in range(keywords)]), reason),
+    )
+    if limits.on_invalid_reply == "split_to_single":
+        schemas += (prompt.schema(wire_ids(min(max_pool, candidates)), reason),)
+    return schemas
 
 
 def check_selection_schema(selection: Any) -> None:
-    strict_format(_selection_schema(selection))
+    for schema in _selection_schemas(selection):
+        strict_format(schema)

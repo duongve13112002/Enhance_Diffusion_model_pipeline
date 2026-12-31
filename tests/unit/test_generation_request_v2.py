@@ -39,6 +39,7 @@ from image_correction.generation_pipeline import (
     GenerationPipelineService,
     GenerationSubmission,
     RequestImage,
+    RequestMask,
     ResolvedSubmission,
     submission_from_document,
 )
@@ -130,6 +131,7 @@ def full_service(root: Path, **kwargs: Any) -> GenerationPipelineService:
         corrector=StubCorrector(),
         request_capabilities=ALL,
         text_checker=receipt_capable_text_checker(),
+        user_mask_pixel_change_threshold=0,
         **kwargs,
     )[0]
 
@@ -269,6 +271,8 @@ VALID_OPTIONAL: dict[str, Any] = {
     "input_image": image(DIGEST_A),
     "user_references": (image(DIGEST_B, label="garment"),),
     "edit_scope": "whole_image",
+    "user_mask": RequestMask(DIGEST_C, "image/png"),
+    "keep_unchanged": True,
 }
 
 
@@ -277,7 +281,10 @@ def test_the_production_service_refuses_exactly_the_fields_it_does_not_consume(
 ) -> None:
     service = make_service(tmp_path)[0]
     assert service.unsupported_request_fields == tuple(
-        field for field in OPTIONAL_REQUEST_FIELDS if field not in SUPPORTED_REQUEST_FIELDS
+        field
+        for field in OPTIONAL_REQUEST_FIELDS
+        # Consumed only with a correction half, which this service lacks.
+        if field not in SUPPORTED_REQUEST_FIELDS or field in {"user_mask", "keep_unchanged"}
     )
     for name in service.unsupported_request_fields:
         submission = GenerationSubmission(PROMPT_TAGS, **{name: VALID_OPTIONAL[name]})
@@ -288,7 +295,13 @@ def test_the_production_service_refuses_exactly_the_fields_it_does_not_consume(
 def test_a_field_outside_the_capability_set_is_refused_by_name_even_when_valid(
     tmp_path: Path, name: str
 ) -> None:
-    service = make_service(tmp_path, request_capabilities=ALL - {name})[0]
+    service = make_service(
+        tmp_path,
+        request_capabilities=ALL - {name},
+        settings=edit_settings(),
+        corrector=StubCorrector(),
+        user_mask_pixel_change_threshold=0,
+    )[0]
     assert service.unsupported_request_fields == (name,)
     submission = GenerationSubmission(PROMPT_TAGS, **{name: VALID_OPTIONAL[name]})
     assert refusal(service, submission) == (f"{name}_unsupported", 400)
@@ -337,6 +350,8 @@ def test_service_info_lists_the_refused_fields_in_contract_order(tmp_path: Path)
         "expected_text",
         "user_references",
         "edit_scope",
+        "user_mask",
+        "keep_unchanged",
     )
     context = SimpleNamespace(
         resolved=SimpleNamespace(
@@ -352,6 +367,8 @@ def test_service_info_lists_the_refused_fields_in_contract_order(tmp_path: Path)
         "expected_text",
         "user_references",
         "edit_scope",
+        "user_mask",
+        "keep_unchanged",
     ]
     every = full_service(tmp_path / "all")
     assert _identity(context, every)["unsupported_fields"] == []  # type: ignore[arg-type]

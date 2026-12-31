@@ -46,7 +46,9 @@ claude:
       job_manifest_path: ./configs/evaluation/pcr2-measure-jobs-451.json
       job_manifest_sha256: 4ece2bf98cbc10acf88b89120e10f531510516f8e95a14ccccf4e0599f2318ae
 generation_pipeline:
+  part_instruction: null
   retrieval:
     concept_selection:
+      batch: null
       window_key: '451'
       reply_excerpt_bytes: 16384

@@ -76,6 +76,7 @@ def request_settings(**changes: Any) -> GenerationRequestImagesSettings:
         "edit_source_long_side": None,
         "reference_as_canvas": "off",
         "canvas_roles": (),
+        "outside_user_mask_change": "deliver_unverified",
     }
     values.update(changes)
     return GenerationRequestImagesSettings.model_validate(values)

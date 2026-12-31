@@ -55,7 +55,11 @@ if TYPE_CHECKING:
 
 # Protocol-bound: the artifact kinds that hold a correction job's final image.
 _RESULT_KINDS: Final = frozenset(
-    {CorrectionArtifactKind.RAW_CANDIDATE, CorrectionArtifactKind.COMPOSITE_CANDIDATE}
+    {
+        CorrectionArtifactKind.RAW_CANDIDATE,
+        CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+        CorrectionArtifactKind.RESTORED_CANDIDATE,
+    }
 )
 # Protocol-bound: a cancel retries only while the row moves on between read and write
 # (an etag conflict); the deadline grace of the driver bounds the whole call.
@@ -248,6 +252,7 @@ class CorrectionEditService:
             CorrectionRuntimeAdmissionError,
             CorrectionRuntimeError,
         )
+        from image_correction.keep_unchanged import KeepUnchangedOverrideError
 
         envelope = self._envelope(submission)
         try:
@@ -260,6 +265,8 @@ class CorrectionEditService:
         except CorrectionRuntimeAdmissionError:
             await self._require_no_running_job(submission.request_id)
             raise EditRefusedError("edit_admission_refused") from None
+        except KeepUnchangedOverrideError as error:
+            raise EditRefusedError(error.code) from None
         except CorrectionJobConflictError:
             await self._require_no_running_job(submission.request_id)
             raise EditRefusedError("edit_job_conflict") from None

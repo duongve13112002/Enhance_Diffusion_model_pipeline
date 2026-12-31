@@ -9,17 +9,18 @@ import re
 import stat
 import threading
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
+from time import monotonic
 from types import MappingProxyType
 from typing import NoReturn
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
 from image_correction.commit_identity import (
     CommitMark,
@@ -39,6 +40,7 @@ from image_correction.knowledge_contracts import (
     KnowledgeContractError,
     KnowledgeLifecycleState,
     KnowledgeRecord,
+    KnowledgeRecordKind,
     ReviewState,
     _normalized_hierarchy_arc,
     canonical_json_bytes,
@@ -136,6 +138,9 @@ class KnowledgeStoreLimits(BaseModel):
     busy_timeout_ms: StrictInt = Field(gt=0)
     max_records_per_transaction: StrictInt = Field(gt=0)
     max_read_records: StrictInt = Field(gt=0, le=SQLITE_COUNT_LIMIT_MAX)
+    scan_page_rows: StrictInt = Field(gt=0)
+    scan_page_bytes: StrictInt = Field(gt=0)
+    scan_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_read_connections: StrictInt = Field(gt=0)
     max_write_connections: StrictInt = Field(gt=0)
     # safety-bound: the store only removes its own temporary blob files; a committed
@@ -165,11 +170,11 @@ class KnowledgeSnapshot:
     def __init__(
         self,
         connection: SqliteConnection,
-        max_read_records: int,
+        limits: KnowledgeStoreLimits,
         validate_connection: Callable[[], None],
     ) -> None:
         self._connection = connection
-        self._max_read_records = max_read_records
+        self._limits = limits
         self._validate_connection = validate_connection
 
     def commit_generation(self) -> int:
@@ -210,9 +215,11 @@ class KnowledgeSnapshot:
         return None if row is None else _verified_record(row)
 
     def list_current(
-        self, limit: int, *, require_complete: bool = False
+        self, limit: int | None = None, *, require_complete: bool = False
     ) -> tuple[KnowledgeRecord, ...]:
-        validated_limit = _validate_read_limit(limit, self._max_read_records)
+        if limit is None or require_complete:
+            return tuple(self.iter_current(limit))
+        validated_limit = _validate_read_limit(limit, self._limits.max_read_records)
         self._validate_connection()
         try:
             rows = self._connection.execute(
@@ -223,14 +230,132 @@ class KnowledgeSnapshot:
                 ORDER BY heads.record_id
                 LIMIT ?
                 """,
-                # Safety-bound sentinel: incomplete authorization scans must refuse.
-                (validated_limit + 1 if require_complete else validated_limit,),
+                (validated_limit,),
             ).fetchall()
         finally:
             self._validate_connection()
-        if require_complete and len(rows) > validated_limit:
-            raise KnowledgeStoreLimitError("knowledge snapshot exceeds the complete scan bound")
         return tuple(_verified_record(row) for row in rows)
+
+    def iter_current(
+        self, limit: int | None = None, *, kind: KnowledgeRecordKind | None = None
+    ) -> Generator[KnowledgeRecord, None, None]:
+        """Read all verified heads in this transaction unless the caller requires a cap."""
+        if limit is not None:
+            _validate_read_limit(limit, self._limits.max_read_records)
+        with self._head_rows(kind=kind) as rows:
+            for position, row in enumerate(rows, start=1):
+                if limit is not None and position > limit:
+                    raise KnowledgeStoreLimitError(
+                        "knowledge snapshot exceeds the complete scan bound"
+                    )
+                record = _verified_head(row)
+                if kind is not None and record.kind != kind:
+                    raise KnowledgeStoreError("knowledge stored record kind is inconsistent")
+                yield record
+
+    @contextmanager
+    def _head_rows(
+        self, *, kind: KnowledgeRecordKind | None = None
+    ) -> Iterator[Iterator[Sequence[object]]]:
+        self._validate_connection()
+        rows = _scan_head_rows(self._connection, self._limits, kind=kind)
+        try:
+            yield rows
+        finally:
+            rows.close()
+            self._validate_connection()
+
+
+def _scan_head_rows(
+    connection: SqliteConnection,
+    limits: KnowledgeStoreLimits,
+    *,
+    kind: KnowledgeRecordKind | None = None,
+) -> Generator[Sequence[object], None, None]:
+    """Fetch payloads only for the key range admitted by the page's byte budget."""
+    deadline = monotonic() + limits.scan_timeout_seconds
+
+    def check_deadline() -> None:
+        if monotonic() >= deadline:
+            raise KnowledgeStoreLimitError("knowledge snapshot scan deadline exhausted")
+
+    if kind is None:
+        # Drive the complete scan from the heads primary key, including any orphaned head.
+        relation = (
+            "FROM knowledge_heads AS heads LEFT JOIN knowledge_records AS records "
+            "ON records.version_id = heads.version_id WHERE TRUE"
+        )
+        key = "heads.record_id"
+        scope: tuple[str, ...] = ()
+    else:
+        # The (kind, record_id) index seeks past prior pages of the filtered scan.
+        relation = (
+            "FROM knowledge_records AS records INDEXED BY knowledge_records_by_kind "
+            "JOIN knowledge_heads AS heads "
+            "ON heads.version_id = records.version_id WHERE records.record_kind = ?"
+        )
+        key = "records.record_id"
+        scope = (kind.value,)
+
+    previous: str | None = None
+    while True:
+        check_deadline()
+        seek = "" if previous is None else f" AND {key} > ?"
+        parameters = scope if previous is None else (*scope, previous)
+        metadata = connection.execute(
+            f"""
+            SELECT {key}, length(CAST(records.record_json AS BLOB))
+                + length(CAST(records.record_etag AS BLOB))
+                + length(CAST(heads.record_id AS BLOB))
+                + length(CAST(heads.version_id AS BLOB))
+            {relation}{seek} ORDER BY {key}
+            """,
+            parameters,
+        )
+        first = last = None
+        count = used_bytes = 0
+        try:
+            for _, (record_id, row_bytes) in zip(
+                range(limits.scan_page_rows), metadata, strict=False
+            ):
+                check_deadline()
+                if not isinstance(record_id, str) or type(row_bytes) is not int:
+                    raise KnowledgeStoredJsonError("knowledge snapshot head metadata is invalid")
+                if row_bytes > limits.scan_page_bytes:
+                    raise KnowledgeStoreLimitError(
+                        "knowledge snapshot head exceeds the scan page byte budget"
+                    )
+                if used_bytes + row_bytes > limits.scan_page_bytes:
+                    break
+                count += 1
+                used_bytes += row_bytes
+                if first is None:
+                    first = record_id
+                last = record_id
+        finally:
+            metadata.close()
+        check_deadline()
+        if last is None:
+            return
+
+        payloads = connection.execute(
+            f"""
+            SELECT records.record_json, records.record_etag, heads.record_id, heads.version_id
+            {relation} AND {key} BETWEEN ? AND ? ORDER BY {key}
+            """,
+            (*scope, first, last),
+        )
+        try:
+            page = payloads.fetchall()
+        finally:
+            payloads.close()
+        if len(page) != count:
+            raise KnowledgeStoredJsonError("knowledge snapshot page membership changed")
+        for row in page:
+            check_deadline()
+            yield row
+        del page
+        previous = last
 
 
 def _row_digest(row: Sequence[object]) -> str:
@@ -276,16 +401,17 @@ class _GraphDelta:
 class _VerifiedGraph:
     """Graph proof from one complete scan followed by committed, verified deltas."""
 
-    def __init__(self, rows: Sequence[Sequence[object]]):
-        verified = [(_verified_record(row), _row_digest(row)) for row in rows]
-        if any(
-            record.record_id != row[2] or record.version_id != row[3]
-            for (record, _), row in zip(verified, rows, strict=True)
-        ):
-            raise KnowledgeStoredJsonError("knowledge verified row bytes do not match their head")
-        self.heads, self.versions = index_knowledge_links(record for record, _ in verified)
+    def __init__(self, rows: Iterator[Sequence[object]]):
+        self.row_hashes: dict[str, str] = {}
+
+        def verified_heads() -> Iterator[KnowledgeRecord]:
+            for row in rows:
+                record = _verified_head(row)
+                self.row_hashes[record.version_id] = _row_digest(row)
+                yield record
+
+        self.heads, self.versions = index_knowledge_links(verified_heads())
         self.view = MappingProxyType(self.heads)
-        self.row_hashes = {record.version_id: digest for record, digest in verified}
         self.digest = hashlib.sha256(
             canonical_json_bytes(sorted(self.row_hashes.items()))
         ).hexdigest()
@@ -424,15 +550,16 @@ class _CuratorAuthorization:
         return epoch
 
     def read_heads(
-        self, limit: int, *, allow_refresh: bool = False
+        self, limit: int | None = None, *, allow_refresh: bool = False
     ) -> tuple[Mapping[str, KnowledgeRecord], int, str]:
-        limit = _validate_read_limit(limit, self.store._limits.max_read_records)
+        if limit is not None:
+            _validate_read_limit(limit, self.store._limits.max_read_records)
         try:
             self.connection.execute("BEGIN")
             _, generation = self._check(allow_refresh=allow_refresh)
             if self.graph is None:
                 self.graph = self._scan(limit)
-            if len(self.graph.heads) > limit:
+            if limit is not None and len(self.graph.heads) > limit:
                 raise KnowledgeStoreLimitError("knowledge snapshot exceeds the complete scan bound")
             self.connection.execute("COMMIT")
         except BaseException:
@@ -440,19 +567,22 @@ class _CuratorAuthorization:
             raise
         return self.graph.view, generation, self.graph.digest
 
-    def _scan(self, limit: int) -> _VerifiedGraph:
-        rows = self.connection.execute(
-            """
-            SELECT records.record_json, records.record_etag, heads.record_id, heads.version_id
-            FROM knowledge_heads AS heads
-            JOIN knowledge_records AS records ON records.version_id = heads.version_id
-            ORDER BY heads.record_id LIMIT ?
-            """,
-            (limit + 1,),
-        ).fetchall()
-        if len(rows) > limit:
-            raise KnowledgeStoreLimitError("knowledge snapshot exceeds the complete scan bound")
-        return _VerifiedGraph(rows)
+    def _scan(self, limit: int | None) -> _VerifiedGraph:
+        def bounded_rows(rows: Iterator[Sequence[object]]) -> Iterator[Sequence[object]]:
+            for position, row in enumerate(rows, start=1):
+                if limit is not None and position > limit:
+                    raise KnowledgeStoreLimitError(
+                        "knowledge snapshot exceeds the complete scan bound"
+                    )
+                yield row
+
+        snapshot = KnowledgeSnapshot(
+            self.connection,
+            self.store._limits,
+            lambda: self.store._validate_database_binding(self.connection),
+        )
+        with snapshot._head_rows() as rows:
+            return _VerifiedGraph(bounded_rows(rows))
 
     def committed(self, delta: _GraphDelta | None = None) -> None:
         assert self.epoch is not None and self.graph is not None
@@ -798,11 +928,6 @@ class KnowledgeStore:
                     self._validate_graph_after_write(connection, chains)
                     delta = None
                 else:
-                    new_heads = sum(record_id not in graph.heads for record_id in chains)
-                    if len(graph.heads) + new_heads > self._limits.max_read_records:
-                        raise KnowledgeStoreLimitError(
-                            "knowledge graph validation exceeds its read bound"
-                        )
                     delta = graph.check(chains, encoded)
                     self._check_version_pins(connection, chains, graph.versions)
                 audit_events: list[KnowledgeAuditEvent] = []
@@ -1061,7 +1186,7 @@ class KnowledgeStore:
             return snapshot.get_version(version_id)
 
     def list_current(
-        self, limit: int, *, require_complete: bool = False
+        self, limit: int | None = None, *, require_complete: bool = False
     ) -> tuple[KnowledgeRecord, ...]:
         with self.read_snapshot() as snapshot:
             return snapshot.list_current(limit, require_complete=require_complete)
@@ -1108,7 +1233,7 @@ class KnowledgeStore:
                 connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchone()
                 yield KnowledgeSnapshot(
                     connection,
-                    self._limits.max_read_records,
+                    self._limits,
                     lambda: self._validate_database_binding(connection),
                 )
                 connection.execute("COMMIT")
@@ -1544,6 +1669,8 @@ class KnowledgeStore:
                         revision_number INTEGER NOT NULL,
                         FOREIGN KEY (version_id) REFERENCES knowledge_records(version_id)
                     );
+                    CREATE INDEX IF NOT EXISTS knowledge_records_by_kind
+                    ON knowledge_records(record_kind, record_id);
                     CREATE TABLE IF NOT EXISTS knowledge_blob_rasters (
                         sha256 TEXT PRIMARY KEY,
                         media_type TEXT NOT NULL,
@@ -1703,16 +1830,10 @@ class KnowledgeStore:
         connection: SqliteConnection,
         chains: Mapping[str, tuple[KnowledgeRecord, ...]],
     ) -> None:
-        rows = connection.execute(
-            """
-            SELECT records.record_json, records.record_etag
-            FROM knowledge_heads AS heads
-            JOIN knowledge_records AS records ON records.version_id = heads.version_id
-            """
-        ).fetchall()
-        if len(rows) + len(chains) > self._limits.max_read_records:
-            raise KnowledgeStoreLimitError("knowledge graph validation exceeds its read bound")
-        current = {record.record_id: record for record in (_verified_record(row) for row in rows)}
+        snapshot = KnowledgeSnapshot(
+            connection, self._limits, lambda: self._validate_database_binding(connection)
+        )
+        current = {record.record_id: record for record in snapshot.iter_current()}
         before_records = tuple(current.values())
         for record_id, chain in chains.items():
             current[record_id] = chain[-1]
@@ -2088,6 +2209,13 @@ def _validate_read_limit(value: int, maximum: int) -> int:
     if type(value) is not int or not 1 <= value <= maximum:
         raise KnowledgeStoreLimitError("knowledge read limit is outside its configured bound")
     return value
+
+
+def _verified_head(row: Sequence[object]) -> KnowledgeRecord:
+    record = _verified_record(row)
+    if record.record_id != row[2] or record.version_id != row[3]:
+        raise KnowledgeStoredJsonError("knowledge verified row bytes do not match their head")
+    return record
 
 
 def _verified_record(row: Sequence[object]) -> KnowledgeRecord:

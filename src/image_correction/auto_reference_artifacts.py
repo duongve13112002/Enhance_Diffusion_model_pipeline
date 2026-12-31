@@ -46,7 +46,7 @@ from image_correction.json_depth import (
     JsonEncodingError,
     loads_bounded,
 )
-from image_correction.knowledge_auto_bundles import AutoReferenceBundle
+from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID, AutoReferenceBundle
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -445,6 +445,45 @@ def purge_and_report(
         raise
 
 
+def bundle_belongs_to_job(
+    store: CorrectionJobStore, job_id: str, bundle: AutoReferenceBundle
+) -> bool:
+    """Whether a stored bundle is this job's own freeze, or its generation's.
+
+    A generation freezes its bundle under its own job id and hands it to the correction of its
+    picture, whose reserved id the HTTP entry refuses. Only the one stored request of that
+    correction, naming the generation and the exact bundle, admits it. Any doubt is False.
+    """
+
+    if bundle.job_id == job_id:
+        return True
+    from image_correction.planning_dispatch import GENERATION_JOB_METADATA_KEY, is_generation_leg
+
+    if bundle.owner_principal != GENERATION_PRINCIPAL_ID:
+        return False
+    records = [
+        item
+        for item in store.artifacts_for_job(job_id)
+        if item.kind is CorrectionArtifactKind.REQUEST
+    ]
+    if len(records) != 1:
+        return False
+    try:
+        request = loads_bounded(
+            store.read_artifact(records[0].artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+        )
+    except (CorrectionJobStoreError, ValueError):
+        return False
+    metadata = request.get("upstream_metadata") if isinstance(request, dict) else None
+    return (
+        isinstance(metadata, dict)
+        and is_generation_leg(job_id, metadata)
+        and metadata[GENERATION_JOB_METADATA_KEY] == bundle.job_id
+        and metadata.get("bundle_id") == bundle.bundle_id
+        and metadata.get("bundle_sha256") == bundle.bundle_sha256
+    )
+
+
 def stored_bundle(store: CorrectionJobStore, job_id: str) -> AutoReferenceBundle:
     """The job's one stored automatic bundle, rechecked; any doubt raises ValueError."""
 
@@ -459,7 +498,7 @@ def stored_bundle(store: CorrectionJobStore, job_id: str) -> AutoReferenceBundle
         bundle = parse_stored_bundle(store.read_artifact(records[0].artifact_id))
     except (AutoReferenceClientError, CorrectionJobStoreError) as error:
         raise ValueError("stored automatic bundle is unreadable") from error
-    if bundle.job_id != job_id:
+    if not bundle_belongs_to_job(store, job_id, bundle):
         raise ValueError("stored automatic bundle belongs to another job")
     return bundle
 
@@ -597,6 +636,7 @@ __all__ = [
     "RevokedReferences",
     "StoredReply",
     "StoredReplyError",
+    "bundle_belongs_to_job",
     "decode_record",
     "decode_reply",
     "purge_and_report",

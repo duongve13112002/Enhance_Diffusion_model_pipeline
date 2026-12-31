@@ -1,5 +1,28 @@
 # Implementation Notes
 
+## Unchanged pixels (T58, decisions 1202–1204)
+
+Use one shared CPU transform and retain raw verification with the final bytes. The existing
+canonical decoder and route limits govern input admission. [Algorithm and evidence](docs/note/T58-keep-unchanged.md)
+
+The per-request choice (1211, 1212; R-261, R-267) has one owner, `edit_delivery`. Agent
+decisions: a masked whole-picture edit on a composite route has no composite, so Off is
+refused there and any other choice restores outside the mask; a chain in which no route sent
+an edit and one refused Off ends by that code; the store refuses an older raw picture that
+says Off for a masked edit of a composite route.
+[Semantics](docs/note/T58-keep-unchanged.md#per-request-choice)
+
+## Generation mask delivery (T6, decision 1200)
+
+The generation gate checks exterior pixels independently of correction's verdict. Supplied-image resume stays refused. [Mask research and threshold selection](docs/note/T6-generation-mask.md)
+
+## T17 knowledge head scans (decision 1201, R-206 and R-258)
+
+Complete readers page one WAL snapshot with independent row, byte and time budgets. Authorization keeps its existing digest encoding, and index artifact reads use a separate file budget. [Research and Windows cache repair](docs/note/T17-store-pages.md)
+
+## Route A selection batches (R-206, R-258, R-267)
+
+The batch wire uses request-local IDs for every keyword and candidate. Invalid batches refuse atomically, and a configured single retry uses the pinned pc_r5 prompt through the same role. [Configuration, receipt and qualification](docs/note/R3-route-a.md#batching-route-a-selection)
 ## Generation first replies and count scope (1149, 1155, 1187, R-256, R-261)
 
 Commit 71034755 updated the standalone v15 generation inventory to V04 and the affected merged template to `merged_vlm_v31`. The v16 generation inventory retains V03. The [first-reply comparison](docs/note/R3-r18-observations.md#first-replies-after-the-negative-target-fix) separates successful participant binding from cue completeness. Preserve the inline two-row count qualification boundary. The approved laptop experiment must measure the separate candidate-only check and retain the ordinary rich verdict.
@@ -7,6 +30,10 @@ Commit 71034755 updated the standalone v15 generation inventory to V04 and the a
 ## Knowledge text script admission (T22c, decision 1197, R-206, R-258, R-261)
 
 Use the UTS #39 Highly Restrictive script criterion with each entry point's existing text syntax. Separate augmented sets preserve the writing-system boundaries that a merged East Asian family would erase. [Rule and property provenance](docs/knowledge-platform.md#script-admission-for-knowledge-text)
+
+## T22b S1 declared-name imports (R-206, R-258, R-261)
+
+The v3 manifest uses the picture's project-relative source tree and path to identify prior import records. It guards unchanged active records and holds changed or missing records for review. Legacy attachments and pre-screen assume one concept per picture, so the v3 profile refuses them. [Settings and operator workflow](docs/note/T22b-store-settings.md#declared-name-folder-import)
 
 ## T55b.2 OpenAI generation count (R-256, R-261, R-267)
 

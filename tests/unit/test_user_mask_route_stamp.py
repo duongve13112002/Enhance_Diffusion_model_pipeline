@@ -390,6 +390,9 @@ CONFIGURED_READERS = {
     "generation_pipeline_runtime.py",
     # Profile admission binds the configured chain to its single manifest-registered route.
     "named_edit_verification.py",
+    # The picture count a knowledge freeze is chosen for. A mask can put another route first;
+    # ``allocate_references`` then covers the items again within that route's own limit.
+    "requirement_runtime.py",
     # The offline evaluation harness: no job, no stored mask.
     "wp8_evaluation.py",
 }

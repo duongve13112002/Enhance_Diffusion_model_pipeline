@@ -122,6 +122,7 @@ from image_correction.wp8_evaluation import (
     write_review_request,
     write_unit_plan,
 )
+from tests.config_factories import keep_unchanged_off_payload
 from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import copy_tracked_tree
@@ -237,6 +238,7 @@ def single_route(
         "mask_dilation_scope": "all",
         "max_resolution": None,
         "source_resample": "bicubic",
+        "keep_unchanged": keep_unchanged_off_payload(),
     }
     if qwen:
         # The decision-131 Qwen route sends no references (decision 73: not qualified),

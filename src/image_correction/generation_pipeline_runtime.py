@@ -185,6 +185,7 @@ from image_correction.generation_references import (
     RosterStyle,
     VariantRequest,
     compile_generation_roster,
+    compile_reference_descriptions,
     prompt_conflicts_with_roster,
 )
 from image_correction.generation_registry import (
@@ -1791,6 +1792,11 @@ class ProductionGenerationStages:
             picks=picks,
             variants=self._variant_request(context, plan),
             transfer_reader_policy=self._transfer_reader_policy,
+            part_delivery=(
+                None
+                if self._settings.part_instruction is None
+                else self._settings.part_instruction.delivery
+            ),
         )
         if keyword_set.keywords or keyword_set.excluded:
             outcome = replace(outcome, keyword_decisions=keyword_decisions(keyword_set))
@@ -1823,7 +1829,11 @@ class ProductionGenerationStages:
                     plan.merged, outcome.bundle, route_a=outcome.route_a_picks or None
                 ),
             )
-        if picks and settings.catalogue_required and outcome.bundle.merged_concepts is None:
+        if (
+            picks
+            and (settings.catalogue_required or self._settings.part_instruction is not None)
+            and outcome.bundle.merged_concepts is None
+        ):
             outcome = replace(
                 outcome,
                 bundle=bind_catalogue_allocations(
@@ -2263,12 +2273,16 @@ class ProductionGenerationStages:
         ):
             send = False
             caps.append(CAP_CLOUD_REFERENCES_FORBIDDEN)
-        roster_text = (
+        image_roster = (
             compile_generation_roster(references, style=binding.roster_style).text if send else ""
         )
+        descriptions = context.reference_descriptions
+        description_text = compile_reference_descriptions(descriptions)
 
         def compose(candidate: str) -> str:
-            return compose_prompt(candidate, roster_text)
+            return compose_prompt(
+                compose_prompt(candidate, image_roster if send else ""), description_text
+            )
 
         enhanced: str | None = None
         lineage: dict[str, Any] = {"mode": "off"}
@@ -2331,7 +2345,7 @@ class ProductionGenerationStages:
                         request_id=f"{context.job_id}-enh",
                         references=attachments,
                         generator_family=binding.family,
-                        compose=compose if send else None,
+                        compose=compose if send or descriptions else None,
                         escalation_job_id=context.job_id,
                         allow_cloud=submission.allow_cloud and self._cloud_authorized,
                         media_authority=context.media_authority,
@@ -2403,16 +2417,22 @@ class ProductionGenerationStages:
                 "render_mode": self._glossary.render_mode,
                 "match_count": len(rendered.matches),
             }
-        if send:
+        if send or descriptions:
             refusal = prompt_budget_refusal(budget, compose(candidate), binding.identity, limit)
             if refusal is not None:
                 send = False
+                descriptions = ()
+                description_text = ""
                 caps.append("roster_over_budget")
                 lineage["roster_refusal"] = refusal
-        final = compose(candidate) if send else candidate
+        final = compose(candidate)
         # Evidence for a reader that recomputes the composition (the run preflight): the
         # references whose roster `final` carries, none when it is the bare candidate.
-        lineage[ROSTER_LINEAGE_KEY] = roster_basis(references if send else (), binding.roster_style)
+        lineage[ROSTER_LINEAGE_KEY] = roster_basis(
+            references if send else (),
+            binding.roster_style,
+            descriptions,
+        )
         # The plain or enhanced candidate is the last text no check covered: measure what the
         # generator receives, and fail the job when it would be truncated or rejected.
         lineage["prompt_budget"] = {
@@ -3795,6 +3815,16 @@ def generation_service_from_runtime(
         getattr(stages, "leak_readers", None)
     )
     cloud_authorized = bool(getattr(stages, "cloud_authorized", False))
+    correction = resolved.settings.correction
+    # Use the most sensitive configured threshold across the eligible correction routes.
+    mask_threshold = (
+        None
+        if correction is None
+        else min(
+            correction.technical_verification[route].pixel_change_threshold
+            for route in correction.candidate_policy.route_chain
+        )
+    )
     return GenerationPipelineService(
         settings=pipeline,
         store=store,
@@ -3808,6 +3838,13 @@ def generation_service_from_runtime(
         leak_readers=leak_readers,
         cloud_authorized=cloud_authorized,
         planless_edit=_planless_edit_options(resolved),
+        user_mask_pixel_change_threshold=mask_threshold,
+        restore_override_refused=(
+            correction is not None and bool(correction.keep_unchanged_refusing_routes)
+        ),
+        composites_every_local_edit=(
+            correction is not None and correction.composites_every_local_edit
+        ),
     )
 
 

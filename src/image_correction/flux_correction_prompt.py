@@ -17,6 +17,7 @@ from image_correction.editor_contracts import (
     MaskTransport,
     RequirementDisposition,
     editor_rewrite_lines,
+    request_item_parts,
     request_user_sentence,
     requirement_is_absence,
     requirement_is_positive_repair,
@@ -185,6 +186,14 @@ def compile_flux_correction_instruction(
         raise ValueError("the FLUX correction projection requires a reference-free native mask")
     if request_user_sentence(request) is not None:
         raise ValueError("the FLUX correction projection has no direct form for a user sentence")
+    if request_item_parts(request):
+        # A local import: the indexed compiler imports this module through the edit compiler.
+        from image_correction.reference_prompt_compiler import ReferencePromptError
+
+        raise ReferencePromptError(
+            "prompt_item_parts_unsupported",
+            "the FLUX correction projection has no form for a stored item description",
+        )
     regions = {
         region.region_id: (
             f"{region.support_kind.value}: {render_glossary_text(region.description, glossary)}"

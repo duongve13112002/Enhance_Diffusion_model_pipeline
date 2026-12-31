@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import copy
+import hashlib
 import inspect
+import io
 import json
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -16,6 +18,7 @@ import pytest
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
+from PIL import Image
 
 from image_correction.gemini_flash_lite_planner import (
     GEMINI_PLANNER_RUNTIME_REVISION,
@@ -30,6 +33,7 @@ from image_correction.gemini_requirement_provider import GeminiLedgerPlannerProv
 from image_correction.requirement_ledger import (
     PlannerAttemptKind,
     PlannerAttemptOutcome,
+    PlannerEscalationFailureCode,
     RequirementPlannerPayload,
 )
 from image_correction.requirement_planner import (
@@ -306,11 +310,12 @@ async def test_async_generate_content_uses_inline_source_schema_system_text_and_
     call = factory.models.calls[0]
     assert call["model"] == GEMINI_FLASH_LITE_PLANNER_MODEL
     content = call["contents"]
-    assert content.parts is not None and len(content.parts) == 2
+    assert content.parts is not None and len(content.parts) == 3
     assert content.parts[0].text == prompt.user_text
-    assert content.parts[1].inline_data is not None
-    assert content.parts[1].inline_data.data == work.source_image.data
-    assert content.parts[1].inline_data.mime_type == work.source_image.media_type
+    assert content.parts[1].text == "IMAGE_LABEL: SOURCE"
+    assert content.parts[2].inline_data is not None
+    assert content.parts[2].inline_data.data == work.source_image.data
+    assert content.parts[2].inline_data.mime_type == work.source_image.media_type
     config = call["config"]
     assert config.system_instruction == prompt.system_text
     assert config.response_mime_type == "application/json"
@@ -428,7 +433,8 @@ async def test_cleanup_is_cancelled_at_absolute_planner_deadline(
         position="primary",
     )
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + 0.03
+    # The work window also holds the picture fit, which runs in a thread.
+    deadline = loop.time() + 1.0
 
     with pytest.raises(PlannerProviderError) as caught:
         await transport.complete(
@@ -436,7 +442,7 @@ async def test_cleanup_is_cancelled_at_absolute_planner_deadline(
             prompt=prompt,
             attempt=PlannerAttemptKind.NORMAL,
             deadline=deadline,
-            work_deadline=loop.time() + 0.01,
+            work_deadline=loop.time() + 0.7,
         )
 
     assert caught.value.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED
@@ -633,9 +639,10 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
     assert set(body) == {"contents", "systemInstruction", "generationConfig"}
     assert body["systemInstruction"]["parts"] == [{"text": prompt.system_text}]
     assert body["contents"][0]["parts"][0] == {"text": prompt.user_text}
-    assert body["contents"][0]["parts"][1]["inlineData"]["mimeType"] == "image/png"
+    assert body["contents"][0]["parts"][1] == {"text": "IMAGE_LABEL: SOURCE"}
+    assert body["contents"][0]["parts"][2]["inlineData"]["mimeType"] == "image/png"
     assert (
-        base64.b64decode(body["contents"][0]["parts"][1]["inlineData"]["data"])
+        base64.b64decode(body["contents"][0]["parts"][2]["inlineData"]["data"])
         == work.source_image.data
     )
     if response_format_mode == "prompt_only":
@@ -1028,6 +1035,81 @@ async def test_invalid_response_is_provider_failure_and_client_is_closed(
 
     assert captured.value.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
     assert all(client.closed and client.aio.closed for client in factory.clients)
+
+
+@pytest.mark.asyncio
+async def test_a_cut_reply_names_the_truncation_as_the_other_lanes_do() -> None:
+    work, prompt = planner_prompt()
+    cut = FakeCandidate(
+        content=FakeContent(parts=[FakePart(text="{}")]), finish_reason="MAX_TOKENS"
+    )
+    transport, _, _ = provider(FakeModels(FakeResponse(candidates=[cut])))
+    with pytest.raises(PlannerProviderError) as captured:
+        await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
+    code = captured.value.escalation_failure_code
+    assert code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED
+
+
+def with_source(work: Any, width: int, height: int) -> Any:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), (10, 120, 200)).save(buffer, format="PNG")
+    data = buffer.getvalue()
+    source = work.source_image.model_copy(
+        update={
+            "data": data,
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "width": width,
+            "height": height,
+        }
+    )
+    return work.model_copy(update={"source_image": source})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("edge", "size"), [(1024, (1024, 512)), (400, (400, 200))])
+async def test_a_large_source_is_scaled_to_the_profile_bound(
+    edge: int, size: tuple[int, int]
+) -> None:
+    work = with_source(invocation("flash-lite-large"), 2048, 1024)
+    prompt = render_requirement_planner_prompt(
+        work, attempt=PlannerAttemptKind.NORMAL, previous_content=None, include_source_image=True
+    )
+    settings = make_gemini_planner_settings(
+        response_format_mode="prompt_only", max_output_tokens=8192, image_transfer=transfer(edge)
+    )
+    transport, factory, _ = provider(FakeModels(response()), settings=settings)
+    await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
+    sent = factory.models.calls[0]["contents"].parts[2].inline_data
+    with Image.open(io.BytesIO(sent.data)) as picture:
+        assert picture.size == size
+
+
+def transfer(edge: int, minimum: int = 64) -> dict[str, Any]:
+    return {
+        "max_transfer_bytes": 4_194_304,
+        "max_edge_px": edge,
+        "min_edge_px": minimum,
+        "max_aspect_error": 0.01,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_cannot_be_fitted_is_refused_before_the_key_is_read() -> None:
+    work = with_source(invocation("flash-lite-unfit"), 2048, 1024)
+    prompt = render_requirement_planner_prompt(
+        work, attempt=PlannerAttemptKind.NORMAL, previous_content=None, include_source_image=True
+    )
+    bound = transfer(1024, 1024) | {"max_transfer_bytes": 16}
+    settings = make_gemini_planner_settings(
+        response_format_mode="prompt_only", max_output_tokens=8192, image_transfer=bound
+    )
+    transport, factory, loader = provider(FakeModels(response()), settings=settings)
+    with pytest.raises(PlannerProviderError) as captured:
+        await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
+    assert captured.value.outcome is PlannerAttemptOutcome.PROVIDER_FAILURE
+    assert captured.value.request_sent is False
+    assert captured.value.provider_detail == "ImageTransferError"
+    assert loader.calls == 0 and factory.clients == []
 
 
 @pytest.mark.asyncio

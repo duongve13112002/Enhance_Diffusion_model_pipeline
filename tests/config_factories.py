@@ -400,6 +400,12 @@ def make_gemini_planner_settings(**kwargs: Any) -> GeminiFlashLitePlannerSetting
                 "timeout_seconds": 120.0,
                 "max_response_bytes": 1_048_576,
                 "sampling_temperature": None,
+                "image_transfer": {
+                    "max_transfer_bytes": 4_194_304,
+                    "max_edge_px": 1024,
+                    "min_edge_px": 256,
+                    "max_aspect_error": 0.01,
+                },
                 "trust_env": False,
             },
         )
@@ -630,6 +636,24 @@ def generation_acceptance_payload(**overrides: object) -> dict[str, object]:
     }
     block.update(overrides)
     return block
+
+
+def keep_unchanged_off_payload() -> dict[str, object]:
+    """The required ``keep_unchanged`` block switched off, with the profiles' other values.
+
+    Off keeps the editor output of a fixture written before the restoration step (0f27e6a5).
+    """
+
+    return {
+        "enabled": False,
+        "difference_threshold": 15.0,
+        "blur_sigma": 8.0,
+        "transition_width": 60.0,
+        "color_match": True,
+        "max_global_restored_fraction": 0.0,
+        "global_edit_policy": "skip_restore",
+        "request_override": "allow",
+    }
 
 
 def managed_vision_payload() -> dict[str, object]:

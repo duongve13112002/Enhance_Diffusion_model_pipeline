@@ -51,6 +51,7 @@ from image_correction.editor_contracts import (
     RegionSupportKind,
     RequirementDisposition,
     editor_rewrite_lines,
+    request_item_parts,
     request_user_sentence,
     requirement_is_absence,
     requirement_is_positive_repair,
@@ -433,7 +434,9 @@ def compile_qwen_indexed_instruction(
             prompt_id=QWEN_DIRECT_PROMPT_ID,
             text=_render_direct(request, style=reference_tag_style, glossary=glossary),
             template_source=_template_source(
-                QWEN_DIRECT_PROMPT_ID, reference_tag_style, _direct_template(request)
+                QWEN_DIRECT_PROMPT_ID,
+                reference_tag_style,
+                (*_direct_template(request), *item_template(request)),
             ),
             reference_tag_style=reference_tag_style,
         )
@@ -477,7 +480,9 @@ def compile_flux_reference_edit_instruction(
             prompt_id=FLUX_DIRECT_PROMPT_ID,
             text=compile_flux_reference_text(request, glossary=glossary),
             template_source=_template_source(
-                FLUX_DIRECT_PROMPT_ID, "image_n", _direct_template(request)
+                FLUX_DIRECT_PROMPT_ID,
+                "image_n",
+                (*_direct_template(request), *item_template(request)),
             ),
         )
     return compiled_instruction_for_text(
@@ -515,7 +520,11 @@ def compile_gemini_instruction(
             text=_render_direct(
                 request, style="image_n", glossary=glossary, mask_picture_line=_GEMINI_GUIDE_LINE
             ),
-            template_source=_template_source(GEMINI_DIRECT_PROMPT_ID, "image_n", _DIRECT_TEMPLATE),
+            template_source=_template_source(
+                GEMINI_DIRECT_PROMPT_ID,
+                "image_n",
+                (*_DIRECT_TEMPLATE, *item_template(request)),
+            ),
             captions=_direct_captions(request, glossary=glossary),
         )
     _require_plan_texts_unindexed(request)
@@ -540,6 +549,7 @@ def compile_gemini_instruction(
         if guide_index is not None:
             lines.append(_GEMINI_GUIDE_LINE.format(GUIDE=guide_index))
             captions.append(_GEMINI_CAPTION_GUIDE.format(INDEX=guide_index, TOTAL=total))
+    lines.extend(_item_lines(request, named, "image_n", glossary=glossary))
     lines.extend(_outcome_lines(request, glossary=glossary))
     lines.extend(_change_lines(request, named, "image_n", glossary=glossary))
     rewrite_lines = _rendered_rewrite_lines(request, glossary)
@@ -599,7 +609,9 @@ def compile_openai_image_instruction(
     if request_user_sentence(request) is not None:
         prompt_id = OPENAI_IMAGE_DIRECT_PROMPT_ID
         text = _render_direct(request, style="image_n", glossary=glossary)
-        template = _template_source(prompt_id, "image_n", (*_DIRECT_TEMPLATE, _SOFT_MASK_LINE))
+        template = _template_source(
+            prompt_id, "image_n", (*_DIRECT_TEMPLATE, _SOFT_MASK_LINE, *item_template(request))
+        )
     else:
         prompt_id = OPENAI_IMAGE_PROMPT_ID
         text = _render_indexed(
@@ -712,6 +724,7 @@ def _render_indexed(
     lines.extend(_roster_lines(named, style))
     if named:
         lines.append(_RENDER_LINE.format(CANVAS=canvas))
+    lines.extend(_item_lines(request, named, style, glossary=glossary))
     lines.extend(_outcome_lines(request, glossary=glossary))
     lines.extend(_change_lines(request, named, style, glossary=glossary))
     rewrite_lines = _rendered_rewrite_lines(request, glossary)
@@ -780,6 +793,7 @@ def _render_direct(
                 GUIDE=guide_index, TAG=_tag(style, guide_index, start=True), CANVAS=canvas
             )
         )
+    lines.extend(_item_lines(request, named, style, glossary=glossary))
     lines.extend(_mask_lines(request))
     lines.extend(_constraint_lines(request, glossary=glossary))
     lines.append(_DIRECT_KEEP.format(CANVAS=canvas) if total > 1 else _DIRECT_PLAIN_KEEP)
@@ -896,6 +910,60 @@ def _roster_lines(named: Sequence[_NamedReference], style: str) -> list[str]:
         )
         for item in named
     ]
+
+
+def _item_lines(
+    request: EditRequest,
+    named: Sequence[_NamedReference],
+    style: str,
+    *,
+    glossary: CompiledGlossary | None = None,
+) -> list[str]:
+    labels = [(item.reference_id, _tag(style, item.index, start=True)) for item in named]
+    return item_part_lines(request, labels, glossary=glossary)
+
+
+def item_part_lines(
+    request: EditRequest,
+    labels: Sequence[tuple[str, str]],
+    *,
+    glossary: CompiledGlossary | None = None,
+) -> list[str]:
+    """Which part of a sent picture belongs to which item, then the items sent as text only.
+
+    ``labels`` pairs each sent reference with its name in the prompt. The two texts are the ones
+    the generation prompt uses for the same stored pictures.
+    """
+
+    parts = request_item_parts(request)
+    if not parts:
+        return []
+    # ``generation_references`` imports this module.
+    from image_correction.generation_references import item_description_text, picture_part_text
+
+    rows: dict[str | None, list[tuple[str, str, str | None]]] = {}
+    for part in parts:
+        rows.setdefault(part.reference_id, []).append(
+            (render_glossary_text(part.subject, glossary), part.concept, part.description)
+        )
+    lines = [
+        picture_part_text(label, rows[reference_id])
+        for reference_id, label in labels
+        if reference_id in rows
+    ]
+    if None in rows:
+        lines.append(item_description_text(rows[None]))
+    return lines
+
+
+def item_template(request: EditRequest) -> tuple[str, ...]:
+    """The hashed item texts of a request that uses them; every other template is unchanged."""
+
+    if not request_item_parts(request):
+        return ()
+    from image_correction.generation_references import PART_TEMPLATE_ID, PART_TEMPLATE_SHA256
+
+    return (PART_TEMPLATE_ID, PART_TEMPLATE_SHA256)
 
 
 def _outcome_lines(request: EditRequest, *, glossary: CompiledGlossary | None = None) -> list[str]:
@@ -1065,6 +1133,7 @@ def _template_source(
             item.disposition is RequirementDisposition.CONSTRAINT for item in request.requirements
         ):
             extra = (_KEEP_ABSENT,)
+        extra = (*extra, *item_template(request))
         if request.rewritten_intent is not None:
             # The fixed lines of the section (heading, closing, keep lines), never the model text.
             section = tuple(

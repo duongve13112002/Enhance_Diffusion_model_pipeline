@@ -46,6 +46,7 @@ from tests.knowledge_curator_support import (
     csv_row,
     example_profile,
     import_limits,
+    import_profile_payload,
     png_bytes,
     write_folder,
 )
@@ -172,7 +173,7 @@ def sorted_uses(declared: dict[str, list[str]]) -> dict[str, list[str]]:
 
 
 def curator_base() -> dict[str, Any]:
-    return example_profile(ROOT).model_dump(mode="python")
+    return import_profile_payload(example_profile(ROOT))
 
 
 def test_the_cloud_use_key_has_exactly_two_values() -> None:

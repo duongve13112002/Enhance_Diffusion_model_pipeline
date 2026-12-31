@@ -109,7 +109,15 @@ AllocationOutcome = Literal[
     "dropped_bundle_ttl_insufficient",
     "dropped_binding_conflict",
     "dropped_unsafe_transfer_text",
+    # T22b S9, only from a representative freeze: the item has no usable name or description, or
+    # the profile delivers its shared picture as a description (no editor slot is used).
+    "dropped_subject_unresolved",
+    "dropped_description_unavailable",
+    "description_only",
 ]
+# Protocol-bound: the values of ``generation_pipeline.part_instruction.delivery``. The S6 module
+# owns the type and imports this package's allocation, so a test pins the two to each other.
+EvidencePartDelivery = Literal["picture_and_description", "description_only", "prefer_item_alone"]
 IdentityVerdict = Literal["match", "mismatch", "unknown"]
 
 # The cap reason each text-only decision reason records (safety-bound mapping).
@@ -733,6 +741,8 @@ class AutoCatalogueReference(AutoEvidenceModel):
         "identity_conflict",
         "not_audited",
         "reserve_unused",
+        # T22b S9: the generation job refused this item of the frozen picture.
+        "generation_refused",
     ]
 
     @property
@@ -827,6 +837,11 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     )
     empty_pool_requirement_ids: tuple[RegistryId, ...] = Field(
         default=(), exclude_if=lambda value: not value
+    )
+    # T22b S9: how the profile delivers a shared picture. Omitted while ``part_instruction`` is
+    # null, so every earlier evidence digest holds.
+    part_delivery: EvidencePartDelivery | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
     def catalogue_kept(self, requirement_id: str) -> frozenset[str] | None:
@@ -1177,6 +1192,21 @@ class AutoReferenceEvidence(AutoEvidenceModel):
         raise KeyError(keyword_id)
 
 
+class AutoReferencePart(AutoEvidenceModel):
+    """What one requested item may take from its picture, under its own assertion.
+
+    The stored description stays in the digest-bound bundle; this record names its evidence.
+    """
+
+    # The allocation admits only a name the editor contract can carry.
+    subject: str = Field(min_length=1)
+    concept_id: RegistryId
+    assertion_id: RegistryId
+    assertion_sha256: Sha256Digest
+    allowed_transfers: tuple[str, ...]
+    prohibited_transfers: tuple[str, ...]
+
+
 class AutoReferenceAllocation(AutoEvidenceModel):
     """One editor-projection entry of a reference-edit keyword and what happened to it."""
 
@@ -1190,6 +1220,7 @@ class AutoReferenceAllocation(AutoEvidenceModel):
     transfer_phrase_drops: tuple[StoreTransferPhraseDrop, ...] = Field(
         default=(), exclude_if=lambda value: not value
     )
+    part: AutoReferencePart | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AutoEditAssignment(AutoEvidenceModel):
@@ -1214,6 +1245,32 @@ class AutoIdentityTarget(AutoEvidenceModel):
     media_type: Literal["image/jpeg", "image/png", "image/webp"]
 
 
+class AutoItemPart(AutoEvidenceModel):
+    """What the editor is told about one item of a frozen picture (T22b S9).
+
+    ``reference_asset_id`` is the sent picture, or None for an item delivered as its stored
+    description. ``other_concept_ids`` lets the prompt decide, once the edits of the request are
+    final, whether the picture still shows something nobody asked for.
+    """
+
+    keyword_id: str = Field(pattern=_KEYWORD_ID.pattern)
+    edit_ids: tuple[RegistryId, ...] = Field(min_length=1)
+    reference_asset_id: RegistryId | None
+    subject: str = Field(min_length=1)
+    concept_id: RegistryId
+    concept_name: str = Field(min_length=1)
+    description: str | None
+    other_concept_ids: tuple[RegistryId, ...]
+    # The profile prefers a picture of the item alone and this one is not proven to be.
+    alone_unproven: StrictBool
+
+    @model_validator(mode="after")
+    def validate_delivery(self) -> AutoItemPart:
+        if self.reference_asset_id is None and self.description is None:
+            raise ValueError("an item without a picture needs its description")
+        return self
+
+
 class AutoReferenceOverlay(AutoEvidenceModel):
     """Per-route allocation of one frozen bundle (decision D2, computed at execution)."""
 
@@ -1230,6 +1287,9 @@ class AutoReferenceOverlay(AutoEvidenceModel):
     # ``per_keyword_max_references``, both limited first by ``cap`` and the route budget.
     allocations: tuple[AutoReferenceAllocation, ...]
     identity_targets: tuple[AutoIdentityTarget, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
+    # Carried to the prompt of this attempt and never written: the record names each item's
+    # assertion in ``allocations`` and the description stays in the digest-bound bundle.
+    item_parts: tuple[AutoItemPart, ...] = Field(default=(), exclude=True, repr=False)
 
     @model_validator(mode="after")
     def validate_overlay(self) -> AutoReferenceOverlay:
@@ -1249,6 +1309,27 @@ class AutoReferenceOverlay(AutoEvidenceModel):
             raise ValueError("each keyword entry is allocated once")
         if (self.bundle_sha256 is None) and (self.allocations or self.identity_targets):
             raise ValueError("an overlay without a bundle cannot allocate references")
+        parts = [item for item in self.allocations if item.part is not None]
+        if parts and any(item.outcome == "sent" and item.part is None for item in self.allocations):
+            raise ValueError("every item of a shared-picture allocation names its own evidence")
+        if any(
+            item.outcome == "description_only" and item.part is None for item in self.allocations
+        ):
+            raise ValueError("a description-only item names its own evidence")
+        delivered = {
+            (
+                item.keyword_id,
+                item.reference_asset_id if item.outcome == "sent" else None,
+                item.part.concept_id,
+            )
+            for item in parts
+            if item.part is not None and item.outcome in {"sent", "description_only"}
+        }
+        if any(
+            (item.keyword_id, item.reference_asset_id, item.concept_id) not in delivered
+            for item in self.item_parts
+        ):
+            raise ValueError("an item part names an item this route does not deliver")
         return self
 
 
@@ -1297,6 +1378,10 @@ class AutoReferenceRecord(AutoEvidenceModel):
             raise ValueError("the overlay belongs to another evidence record")
         if self.overlay.bundle_sha256 != self.evidence.bundle_sha256:
             raise ValueError("the overlay belongs to another bundle")
+        if self.evidence.part_delivery != "description_only" and any(
+            item.outcome == "description_only" for item in self.overlay.allocations
+        ):
+            raise ValueError("only the description-only delivery withholds a picture")
         if self.identity_calls != len(self.identity_response_sha256s):
             raise ValueError("every identity call records one response digest")
         if (self.identity_calls > 0) != (self.identity_template_sha256 is not None):
@@ -1388,10 +1473,12 @@ __all__ = [
     "AutoReferenceAllocation",
     "AutoReferenceEvidence",
     "AutoReferenceOverlay",
+    "AutoReferencePart",
     "AutoReferenceRecord",
     "AutoRequirementRestore",
     "AutoStatedFacet",
     "AutoSynthesizedEdit",
+    "EvidencePartDelivery",
     "EvidenceVersion",
     "canonical_sha256",
     "cap_reasons_for",

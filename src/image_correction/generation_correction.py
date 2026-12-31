@@ -47,6 +47,7 @@ from image_correction.correction_gate import REVIEW_BUNDLE_INVALID, PriorGenerat
 from image_correction.correction_jobs import (
     DELIVERABLE_KIND_COMPOSITE,
     DELIVERABLE_KIND_RAW,
+    DELIVERABLE_KIND_RESTORED,
     CorrectionArtifactKind,
     CorrectionJobDriverError,
     CorrectionJobState,
@@ -56,7 +57,9 @@ from image_correction.correction_jobs import (
 )
 from image_correction.correction_jobs_api import (
     CorrectionJobSubmissionEnvelope,
+    CorrectionUserMaskPart,
     DurableCorrectionDispatcher,
+    applied_restoration,
 )
 from image_correction.correction_licence import delivered_licence
 from image_correction.deliverable_label import REASON_VERIFIER_VIOLATION_UNPLANNED
@@ -67,7 +70,11 @@ from image_correction.generation_pipeline import (
     StageFailureError,
 )
 from image_correction.generation_planning import is_trusted_generation_ledger
-from image_correction.generation_references import frozen_bundle_withheld, frozen_member_bindings
+from image_correction.generation_references import (
+    frozen_bundle_withheld,
+    frozen_kept_bindings,
+    frozen_member_bindings,
+)
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
 from image_correction.licence_provenance import LicenceProvenanceError
@@ -86,6 +93,7 @@ from image_correction.planning_dispatch import (
     GENERATION_SOURCE_ORIGIN_KEY,
     IN_PROCESS_JOB_SUFFIX,
     PLANNER_STOP_UNUSABLE_REPLY,
+    SCOPE_USER_MASK,
     SOURCE_ORIGIN_GENERATED,
     STAGE_PLANNER,
     TRIGGER_PLACEMENT_REFUSED,
@@ -113,6 +121,7 @@ from image_correction.requirement_reconciliation import (
     RECOMMENDATION_CONFLICT_REASON,
     VIOLATION_WITHOUT_EDIT_REASON,
 )
+from image_correction.user_mask import USER_MASK_MEDIA_TYPE, USER_MASK_ROLE
 from image_correction.user_supplied_references import (
     USER_REFERENCE_CLOUD_DIGESTS_KEY,
     UserReferenceError,
@@ -137,11 +146,20 @@ COUNT_REPAIR_FACTS_SHA256: Final = "count_repair_facts_sha256"
 _MediaType = Literal["image/png", "image/jpeg", "image/webp"]
 # Protocol-bound: the artifact kinds that hold a correction job's corrected image.
 _RESULT_KINDS: Final = frozenset(
-    {CorrectionArtifactKind.COMPOSITE_CANDIDATE, CorrectionArtifactKind.RAW_CANDIDATE}
+    {
+        CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+        CorrectionArtifactKind.RAW_CANDIDATE,
+        CorrectionArtifactKind.RESTORED_CANDIDATE,
+    }
 )
-# Protocol-bound: the ``DurableDeliverable.kind`` values that name one of those artifacts (the
-# two image roles of the correction store's own deliverable vocabulary, not copies of them).
-_RESULT_DELIVERABLE_KINDS: Final = frozenset({DELIVERABLE_KIND_RAW, DELIVERABLE_KIND_COMPOSITE})
+# Protocol-bound: correction store deliverable kinds for corrected images.
+_RESULT_DELIVERABLE_KINDS: Final = frozenset(
+    {
+        DELIVERABLE_KIND_RAW,
+        DELIVERABLE_KIND_COMPOSITE,
+        DELIVERABLE_KIND_RESTORED,
+    }
+)
 # Protocol-bound: the only artifact kinds a job holds when it ended before its reference stage
 # (the submitted inputs and what planning itself records). Any other kind is a later step.
 _BEFORE_REFERENCE_STAGE_KINDS: Final = frozenset(
@@ -244,6 +262,7 @@ class InProcessGenerationCorrector:
                 handoff.actor_id,
                 prior=prior,
                 user_references=handoff.user_references,
+                **({} if handoff.user_mask is None else {"user_mask": handoff.user_mask[1]}),
             )
             job = await self._wait(job_id)
         except asyncio.CancelledError:
@@ -284,6 +303,11 @@ class InProcessGenerationCorrector:
         def read() -> tuple[bytes, str]:
             for item in reversed(self._store.artifacts_for_job(correction_job)):
                 if item.sha256 == sha256 and item.kind in _RESULT_KINDS:
+                    if item.kind is CorrectionArtifactKind.RESTORED_CANDIDATE:
+                        bound = self._store.read_deliverable(correction_job)
+                        if bound is None or bound[0].artifact_id != item.artifact_id:
+                            raise GenerationCorrectionError("correction_result_missing")
+                        return bound[1], item.media_type
                     return self._store.read_artifact(item.artifact_id), item.media_type
             raise GenerationCorrectionError("correction_result_missing")
 
@@ -357,6 +381,23 @@ class InProcessGenerationCorrector:
             if handoff.edit_scope != EDIT_SCOPE_WHOLE_IMAGE or not handoff.edit_instruction:
                 raise GenerationCorrectionError("edit_scope_binding_mismatch")
             metadata[GENERATION_EDIT_SCOPE_KEY] = handoff.edit_scope
+        mask_part = None
+        if handoff.user_mask is not None:
+            declaration, mask = handoff.user_mask
+            if (
+                not handoff.edit_instruction
+                or handoff.edit_scope is not None
+                or declaration.media_type != USER_MASK_MEDIA_TYPE
+                or hashlib.sha256(mask).hexdigest() != declaration.sha256
+            ):
+                raise GenerationCorrectionError("user_mask_integrity")
+            metadata[GENERATION_EDIT_SCOPE_KEY] = SCOPE_USER_MASK
+            mask_part = CorrectionUserMaskPart(
+                role=USER_MASK_ROLE,
+                media_type=declaration.media_type,
+                sha256=declaration.sha256,
+                byte_count=len(mask),
+            )
         if planner_stop is not None:
             # Bound by the request digest: path B then needs ``after_unusable_planner_reply``.
             metadata[GENERATION_PLANNER_STOP_KEY] = planner_stop
@@ -407,6 +448,10 @@ class InProcessGenerationCorrector:
         # The frozen contract mapping cannot be re-validated with a nested mapping inside.
         for key, value in sorted(handoff.generator_identity.items()):
             metadata[f"generator_{key}"] = value
+        # The policy refuses an explicit null: a request that chose nothing leaves the field out.
+        restore_choice: dict[str, Any] = (
+            {} if handoff.keep_unchanged is None else {"keep_unchanged": handoff.keep_unchanged}
+        )
         request = CorrectionRequest(
             request_id=job_id,
             original_prompt=handoff.original_prompt,
@@ -438,6 +483,7 @@ class InProcessGenerationCorrector:
                 # follow the deployment cap.
                 max_extra_vlm_calls=settings.max_extra_vlm_calls,
                 extra_vlm_calls_unlimited=settings.max_extra_vlm_calls is None,
+                **restore_choice,
             ),
             provider_profile_id=cast(str, settings.provider_profile_id),
             output_dir=f"{self._output_root}/{handoff.job_id}/{_OUTPUT_LEAF}",
@@ -448,6 +494,7 @@ class InProcessGenerationCorrector:
             request=request,
             source_media_type=cast(_MediaType, handoff.media_type),
             source_byte_count=len(handoff.candidate_bytes),
+            user_mask=mask_part,
         )
         prior = PriorGenerationMaterial(
             ledger=handoff.ledger,
@@ -510,13 +557,15 @@ class InProcessGenerationCorrector:
             is not None
         ):
             raise GenerationCorrectionError("frozen_bundle_unverified")
-        member_ids = {item[3] for item in members}
+        kept = frozen_kept_bindings(bundle, members)
+        member_ids = {item[3] for item in (members if kept is None else kept)}
         blobs = {
             blob_id: data
             for blob_id, data in handoff.reference_blobs.items()
             if blob_id in member_ids
         }
         route_bindings = {row.requirement_id: row for row in bundle.route_a}
+        kept_requirements = {item[0] for item in kept or ()}
 
         def _catalogue_bound() -> bool:
             if not service.keywords or not all(
@@ -546,6 +595,15 @@ class InProcessGenerationCorrector:
                 binding = route_bindings.get(row.requirement_id)
                 if (
                     binding is None
+                    and kept is not None
+                    and row.requirement_id not in kept_requirements
+                    and any(not entry.reserve for entry in row.entries)
+                ):
+                    # Generation sent no picture of this item, so it has no Route A row. The
+                    # stage refuses its entries by name; the other items keep their own proof.
+                    continue
+                if (
+                    binding is None
                     or row.concept_id != binding.concept_id
                     or row.concept_pool_sha256 != binding.pool_sha256
                 ):
@@ -557,7 +615,18 @@ class InProcessGenerationCorrector:
                         return False
                     # Allocation only records non-reserve sent entries in Route A `bound`;
                     # unused reserve slots stay constrained by `binding.asset_ids` above.
-                    if not entry.reserve and entry.record_id not in binding.bound:
+                    # An item generation refused is held back by ``kept_bindings`` instead.
+                    identity = (
+                        row.requirement_id,
+                        entry.record_id,
+                        entry.binding.reference_asset_id,
+                        entry.blob.blob_id,
+                    )
+                    if (
+                        not entry.reserve
+                        and entry.record_id not in binding.bound
+                        and (kept is None or identity in kept)
+                    ):
                         return False
             return True
 
@@ -570,6 +639,7 @@ class InProcessGenerationCorrector:
             job_id=handoff.job_id,
             request_sha256=bundle.request_sha256,
             catalogue_bound=catalogue_bound,
+            kept_bindings=kept,
         )
 
     # --- waiting and reading back ----------------------------------------------------
@@ -623,12 +693,7 @@ class InProcessGenerationCorrector:
         bundles = [
             item for item in artifacts if item.kind is CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE
         ]
-        finals = [
-            item
-            for item in artifacts
-            if item.kind
-            in {CorrectionArtifactKind.COMPOSITE_CANDIDATE, CorrectionArtifactKind.RAW_CANDIDATE}
-        ]
+        finals = [item for item in artifacts if item.kind in _RESULT_KINDS]
         bundle_id: str | None = None
         bundle_sha: str | None = None
         ledger_sha = prior.ledger.sha256
@@ -686,6 +751,7 @@ class InProcessGenerationCorrector:
             partial_result=None if delivered is not None else read_partial_result(self._store, job),
             delivered_sha256=offered_sha256,
             delivered_label=offered_label,
+            keep_unchanged=applied_restoration(self._store, job_id),
             user_references_not_sent=stored_unsent_reason(self._store, job_id),
             licence=licence,
             licence_unreadable=licence_unreadable,
@@ -776,6 +842,16 @@ def verified_automatic_pass(
         return None, "delivered_digest_missing"
     if digest not in {item.sha256 for item in finals}:
         return None, "delivered_digest_not_stored"
+    if any(
+        item.sha256 == digest and item.kind is CorrectionArtifactKind.RESTORED_CANDIDATE
+        for item in finals
+    ):
+        try:
+            restored = store.read_deliverable(job_id)
+        except (CorrectionJobStoreError, ValueError, OSError):
+            return None, "disposition_unreadable"
+        if restored is None or restored[0].sha256 != digest or not restored[0].label.is_pass:
+            return None, "not_an_automatic_pass"
     return digest, None
 
 

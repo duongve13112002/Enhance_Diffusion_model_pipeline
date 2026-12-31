@@ -278,8 +278,8 @@ class _Inner:
     async def outputs(self, _actor: str, job_id: str, *, diagnostics: bool = False) -> Any:
         return SimpleNamespace(job_id=job_id)
 
-    async def details(self, job_id: str) -> Any:
-        return {"job_id": job_id}
+    async def details(self, job_id: str, *, restoration: bool) -> Any:
+        return {"job_id": job_id, "restoration": restoration}
 
 
 def test_shutdown_cancels_only_unsettled_jobs_and_counts_the_unreachable() -> None:
@@ -299,7 +299,8 @@ def test_the_edit_wrapper_keeps_the_details_of_each_job() -> None:
         tracked = serve.TrackedEdit(_Inner({"job-1": "done"}))
         job = await tracked.submit_edit(actor_id="x", submission="job-1")
         await tracked.outputs("x", job.job_id)
-        assert tracked.details == {"job-1": {"job_id": "job-1"}}
+        # The page asks for what the restore step did (decision 1211).
+        assert tracked.details == {"job-1": {"job_id": "job-1", "restoration": True}}
 
     asyncio.run(run())
 
@@ -581,9 +582,17 @@ def test_a_missing_client_configuration_and_an_invalid_runtime_profile_are_fixed
     assert _backend(tmp_path).profile_status(bad).reason == "runtime_profile_invalid"
 
 
-def _fake_resolved(*, pipeline: bool, service: bool = True, review: str = "automatic") -> Any:
+def _fake_resolved(
+    *,
+    pipeline: bool,
+    service: bool = True,
+    review: str = "automatic",
+    refusing: tuple[str, ...] = (),
+) -> Any:
     correction = SimpleNamespace(
-        service=SimpleNamespace(enabled=service), review=SimpleNamespace(mode=review)
+        service=SimpleNamespace(enabled=service),
+        review=SimpleNamespace(mode=review),
+        keep_unchanged_refusing_routes=refusing,
     )
     settings = SimpleNamespace(
         correction=correction,
@@ -615,6 +624,57 @@ def test_an_edit_leg_needs_the_correction_service_automatic_review_and_no_pipeli
     )
     entry = load_ui_settings(ProjectPaths(ROOT), EXAMPLE).profiles[2]
     assert backend.profile_status(entry).reason == reason
+
+
+@pytest.mark.parametrize("refusing", [(), ("sdxl-images-edit",)])
+def test_a_correction_entry_reports_a_profile_that_refuses_the_restore_choice(
+    monkeypatch: pytest.MonkeyPatch, refusing: tuple[str, ...]
+) -> None:
+    backend = _root_backend()
+    resolved = _fake_resolved(pipeline=False, refusing=refusing)
+    monkeypatch.setattr(backend, "_resolved", lambda *_args: resolved)
+    monkeypatch.setattr(
+        "image_correction.test_ui.paid_surfaces.runtime_paid_providers",
+        lambda *_args, **_kwargs: frozenset(),
+    )
+    status = backend.profile_status(load_ui_settings(ProjectPaths(ROOT), EXAMPLE).profiles[2])
+    assert (status.reason, status.restore_choice_refused) == (None, bool(refusing))
+
+
+@pytest.mark.parametrize("choice", [None, True, False])
+def test_the_edit_plan_states_the_restore_choice_only_when_one_was_made(
+    choice: bool | None,
+) -> None:
+    driver = serve.load_driver()
+    document = serve.edit_plan_document(
+        driver,
+        profile(),
+        case_id="case-1",
+        prompt="add a cup",
+        output_root="runs/test-ui/runs",
+        source_path="runs/test-ui/uploads/ui-x/source.png",
+        source_sha256="a" * 64,
+        keep_unchanged=choice,
+    )
+    assert ("keep_unchanged" in document["policy"]) is (choice is not None)
+    plan = driver.parse_plan(document)
+    assert plan.edit is not None and plan.edit.policy.keep_unchanged is choice
+    stored = driver._plan_document(plan)["policy"]
+    assert ("keep_unchanged" in stored) is (choice is not None)
+    assert stored.get("keep_unchanged") is choice
+    for broken in ("on", 1):
+        document["policy"]["keep_unchanged"] = broken
+        with pytest.raises(driver.E2EError):
+            driver.parse_plan(document)
+
+
+def test_a_refused_correction_submission_names_its_reason(tmp_path: Path) -> None:
+    refusal = {"status": "submit_refused", "reason_code": "keep_unchanged_override_refused"}
+    backend = _backend(tmp_path)
+    _row(tmp_path, "ui-refused", refusal)
+    outcome = backend._outcome("ui-refused", "case-1", 1)
+    assert not outcome.passed
+    assert outcome.reason_codes == ("keep_unchanged_override_refused",)
 
 
 def test_the_derived_providers_follow_the_cloud_request_of_each_leg(

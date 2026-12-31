@@ -145,6 +145,14 @@ class ExtraVlmCallsUnresolvedError(ValueError):
     """The request policy's optional-VLM-call limit was not resolved at admission."""
 
 
+def explicit_restore_choice(value: object) -> object:
+    """Refuse a null ``keep_unchanged`` on both request entries: no choice leaves the field out."""
+
+    if value is None:
+        raise ValueError("keep_unchanged must be a boolean when supplied")
+    return value
+
+
 class ImageSize(ContractModel):
     """Canonical, EXIF-normalized image dimensions in pixels."""
 
@@ -162,6 +170,7 @@ class CorrectionPolicy(ContractModel):
     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
     # Legacy wire form. CorrectionRuntime resolves omitted requests from the selected profile.
     preservation_mode: Literal["semantic", "pixel_exact"] = "semantic"
+    keep_unchanged: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
     require_same_size: StrictBool = True
     # Safety-bound (section 10, pixel integrity): a request asking for either is refused by
     # refuse_pixel_integrity_bypass, never silently ignored.
@@ -199,6 +208,11 @@ class CorrectionPolicy(ContractModel):
     # ceiling listing ``object_remove`` and this request's own grants. Omitted from the wire form
     # while false so stored policy digests keep their bytes.
     attested_global_removal: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+
+    @field_validator("keep_unchanged", mode="before")
+    @classmethod
+    def require_explicit_restore_boolean(cls, value: object) -> object:
+        return explicit_restore_choice(value)
 
     @model_validator(mode="after")
     def validate_attested_global_removal(self) -> Self:

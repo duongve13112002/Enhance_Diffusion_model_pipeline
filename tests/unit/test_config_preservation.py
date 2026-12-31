@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 
 from image_correction.config import (
     ResolvedRuntimeSettings,
@@ -19,6 +20,7 @@ from image_correction.deterministic_composite import (
     CandidateColorMetadata,
     PreservationStrategyName,
 )
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 # R-024/R-172 (decision 203a): Qwen and FLUX.2 Klein routes are native_only and SDXL keeps
@@ -120,7 +122,19 @@ def test_non_default_feather_and_compression_reach_the_route_strategy() -> None:
     assert (other.inner_feather_px, other.png_compress_level) == (None, None)
 
 
+_KEEP_UNCHANGED = {
+    "enabled": True,
+    "difference_threshold": 15.0,
+    "blur_sigma": 8.0,
+    "transition_width": 60.0,
+    "color_match": True,
+    "max_global_restored_fraction": 0.0,
+    "global_edit_policy": "skip_restore",
+    "request_override": "allow",
+}
+
 NATIVE_ENTRY: dict[str, object] = {
+    "keep_unchanged": _KEEP_UNCHANGED,
     "mask_dilation_px": 0,
     "mask_dilation_scope": "all",
     "max_resolution": None,
@@ -168,6 +182,7 @@ def test_restore_resample_override_reaches_only_its_route_and_native_refuses_it(
 
 
 COMPOSITE_ENTRY: dict[str, object] = {
+    "keep_unchanged": _KEEP_UNCHANGED,
     "mask_dilation_px": 0,
     "mask_dilation_scope": "all",
     "max_resolution": None,
@@ -408,12 +423,169 @@ def test_preservation_block_and_route_entries_are_mandatory() -> None:
     del _preservation(missing_route)["sdxl-images-edit"]
     with pytest.raises(ValueError, match="exactly the verified routes"):
         RuntimeSettings.model_validate(missing_route)
+    missing_restoration = copy.deepcopy(payload)
+    del _preservation(missing_restoration)["sdxl-images-edit"]["keep_unchanged"]
+    with pytest.raises(ValueError, match="keep_unchanged"):
+        RuntimeSettings.model_validate(missing_restoration)
     extra_route = copy.deepcopy(payload)
     _preservation(extra_route)["unknown-route"] = dict(
         _preservation(extra_route)["sdxl-images-edit"]
     )
     with pytest.raises(ValueError, match="exactly the verified routes"):
         RuntimeSettings.model_validate(extra_route)
+
+
+def test_global_restoration_limit_must_be_explicit_and_maps_per_route() -> None:
+    from image_correction.correction_composition import technical_profiles_from_runtime
+
+    payload = _payload()
+    route_id = "sdxl-images-edit"
+    route = _preservation(payload)[route_id]
+    route["keep_unchanged"] = dict(route["keep_unchanged"])
+    del route["keep_unchanged"]["max_global_restored_fraction"]
+    with pytest.raises(ValueError, match="max_global_restored_fraction"):
+        RuntimeSettings.model_validate(payload)
+
+    route["keep_unchanged"]["max_global_restored_fraction"] = 0.25
+    profiles = technical_profiles_from_runtime(_resolved(RuntimeSettings.model_validate(payload)))
+    assert profiles[route_id].keep_unchanged.settings.max_global_restored_fraction == 0.25
+    assert all(
+        profile.keep_unchanged.settings.max_global_restored_fraction == 0.0
+        for service, profile in profiles.items()
+        if service != route_id
+    )
+
+
+def test_global_edit_policy_must_be_explicit_and_maps_per_route() -> None:
+    from image_correction.correction_composition import technical_profiles_from_runtime
+
+    payload = _payload()
+    route_id = "sdxl-images-edit"
+    route = _preservation(payload)[route_id]
+    route["keep_unchanged"] = dict(route["keep_unchanged"])
+    del route["keep_unchanged"]["global_edit_policy"]
+    with pytest.raises(ValueError, match="global_edit_policy"):
+        RuntimeSettings.model_validate(payload)
+    for invalid in ("restore", "SKIP_RESTORE", "", None, True):
+        route["keep_unchanged"]["global_edit_policy"] = invalid
+        with pytest.raises(ValueError, match="global_edit_policy"):
+            RuntimeSettings.model_validate(payload)
+
+    route["keep_unchanged"]["global_edit_policy"] = "restore_with_limit"
+    profiles = technical_profiles_from_runtime(_resolved(RuntimeSettings.model_validate(payload)))
+    assert {
+        service: profile.keep_unchanged.settings.global_edit_policy
+        for service, profile in profiles.items()
+    } == {
+        service: "restore_with_limit" if service == route_id else "skip_restore"
+        for service in profiles
+    }
+
+
+def test_every_committed_route_leaves_a_whole_picture_edit_unrestored_by_default() -> None:
+    """Decision 1212: a request that says nothing gets no restore on a whole-picture edit; a
+    local or masked edit keeps it, and the request may choose either way."""
+    from image_correction.keep_unchanged import KeepUnchangedSettings, restoration_enabled
+
+    found = 0
+    for path in tracked_configs(ROOT):
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        correction = document.get("correction") if isinstance(document, dict) else None
+        routes = (correction or {}).get("preservation") or {}
+        for route_id, route in routes.items():
+            found += 1
+            settings = KeepUnchangedSettings.model_validate(route["keep_unchanged"])
+            choices = {
+                (requested, global_edit, mask): restoration_enabled(
+                    settings, requested, global_edit=global_edit, has_user_mask=mask
+                )
+                for requested in (None, True, False)
+                for global_edit in (True, False)
+                for mask in (True, False)
+            }
+            assert choices == {
+                key: key != (None, True, False) if key[0] is None else key[0] for key in choices
+            }, (path.name, route_id)
+    assert found, "no committed profile states a preservation route"
+
+
+def test_request_override_is_required_and_refuse_reaches_runtime() -> None:
+    from image_correction.correction_runtime import correction_settings_from_runtime
+
+    payload = _payload()
+    route_id = "flux2-klein-images-edit"
+    route = _preservation(payload)[route_id]["keep_unchanged"]
+    del route["request_override"]
+    with pytest.raises(ValueError, match="request_override"):
+        RuntimeSettings.model_validate(payload)
+    for invalid in ("ignore", "", None, True):
+        route["request_override"] = invalid
+        with pytest.raises(ValueError, match="request_override"):
+            RuntimeSettings.model_validate(payload)
+
+    route["request_override"] = "refuse"
+    resolved = _resolved(RuntimeSettings.model_validate(payload))
+    assert correction_settings_from_runtime(resolved).keep_unchanged_refusing_routes == (route_id,)
+
+    # A later route of the chain refuses too: admission happens before a route is chosen.
+    correction = resolved.settings.correction
+    assert correction is not None
+    later = "sdxl-images-edit"
+    refusing = correction.preservation[later].keep_unchanged.model_copy(
+        update={"request_override": "refuse"}
+    )
+    chained = correction.model_copy(
+        update={
+            "candidate_policy": correction.candidate_policy.model_copy(
+                update={"fallback_service_ids": (later,)}
+            ),
+            "preservation": {
+                **correction.preservation,
+                later: correction.preservation[later].model_copy(
+                    update={"keep_unchanged": refusing}
+                ),
+            },
+        }
+    )
+    assert chained.keep_unchanged_refusing_routes == (route_id, later)
+
+
+@pytest.mark.parametrize(
+    ("primary", "fallback", "expected"),
+    [
+        ("deterministic_composite", "deterministic_composite", True),
+        ("deterministic_composite", "native_only", False),
+        ("native_only", "deterministic_composite", False),
+    ],
+)
+def test_the_runtime_learns_whether_every_route_composites_a_local_edit(
+    primary: str, fallback: str, expected: bool
+) -> None:
+    from image_correction.correction_runtime import correction_settings_from_runtime
+
+    resolved = _resolved(RuntimeSettings.model_validate(_payload()))
+    correction = resolved.settings.correction
+    assert correction is not None
+    routes = ("flux2-klein-images-edit", "sdxl-images-edit")
+    strategies = dict(zip(routes, (primary, fallback), strict=True))
+    chained = correction.model_copy(
+        update={
+            "candidate_policy": correction.candidate_policy.model_copy(
+                update={"ordered_service_ids": routes[:1], "fallback_service_ids": routes[1:]}
+            ),
+            "preservation": {
+                **correction.preservation,
+                **{
+                    route: correction.preservation[route].model_copy(update={"strategy": strategy})
+                    for route, strategy in strategies.items()
+                },
+            },
+        }
+    )
+    assert chained.candidate_policy.route_chain == routes
+    settings = resolved.settings.model_copy(update={"correction": chained})
+    runtime = correction_settings_from_runtime(replace(resolved, settings=settings))
+    assert runtime.composites_every_local_edit is expected
 
 
 def test_automatic_composite_example_override_reaches_configured_route() -> None:

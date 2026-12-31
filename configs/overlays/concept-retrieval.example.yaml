@@ -17,6 +17,8 @@ scaling:
   # request timeout once this overlay is applied.
   drain_deadline_seconds: 180
 knowledge:
+  image_vectors: null
+  reference_selection: null
   api:
     # retrieval_seconds must stay below this request deadline.
     request_timeout_seconds: 180.0

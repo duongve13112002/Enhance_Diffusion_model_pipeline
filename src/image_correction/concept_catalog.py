@@ -27,7 +27,7 @@ import json
 import unicodedata
 from collections import Counter
 from collections.abc import Mapping, Sequence, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -55,6 +55,7 @@ from image_correction.knowledge_text_projection import (
     semantic_text_v3,
 )
 from image_correction.merged_vlm_contract import MergedRequestError, RetrievedConcept
+from image_correction.reference_representatives import ImageProjection, RepresentativePicture
 from image_correction.reference_retrieval import (
     HybridRetrievalSettings,
     RetrievalRecord,
@@ -80,6 +81,7 @@ from image_correction.rights_classes import RightsClassUses
 SEMANTIC_PROJECTIONS: Final = ("semantic_text_v2", "semantic_text_v3")
 # Protocol-bound: the catalogue digest schema.
 _CATALOGUE_SCHEMA: Final = "concept-catalogue-v1"
+_REPRESENTATIVE_CATALOGUE_SCHEMA: Final = "concept-catalogue-v2"
 
 CatalogueKey = tuple[str, int]
 IndexedAsset = tuple[str, str, str]
@@ -90,6 +92,7 @@ LinkExclusion = Literal[
     "asset_not_indexed",
     "asset_version_not_indexed",
     "concept_unusable",
+    "representative_unavailable",
 ]
 
 
@@ -104,6 +107,7 @@ class CatalogueConcept:
     description: str
     text: str
     asset_ids: tuple[str, ...]
+    representative_asset_ids: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +142,7 @@ class ConceptCatalogue:
     # It is not part of the digest: the digest binds what the catalogue holds, not when it lapses.
     rights_horizon: datetime | None
     coverage: CatalogueCoverage | None = None
+    representative_snapshot_id: str | None = None
 
     def by_id(self) -> Mapping[str, CatalogueConcept]:
         return {item.concept_id: item for item in self.concepts}
@@ -194,6 +199,8 @@ def build_concept_catalogue(
     evaluated_at: datetime,
     rights_class_uses: RightsClassUses,
     indexed_assets: Set[IndexedAsset] | None = None,
+    representative_projection: ImageProjection | None = None,
+    representative_snapshot_id: str | None = None,
 ) -> ConceptCatalogue:
     """The catalogue of ``records`` (the current heads of one snapshot) at ``evaluated_at``.
 
@@ -288,6 +295,26 @@ def build_concept_catalogue(
             value = canonical_json_bytes(assertion.object_or_value).decode()
             key = f"{assertion.predicate}={value}"
             facts.setdefault(assertion.subject_id, {})[key] = fact
+    if (representative_projection is None) != (representative_snapshot_id is None):
+        raise ConceptCatalogueError("representatives require their index snapshot id")
+    if representative_projection is not None and indexed_assets is None:
+        raise ConceptCatalogueError("representatives require the full active index membership")
+    pictures = (
+        {}
+        if representative_projection is None
+        else _representative_pictures(representative_projection)
+    )
+    indexed_pictures = {(asset_id, sha256) for asset_id, _, sha256 in indexed_assets or ()}
+    live_hashes = (
+        {}
+        if representative_projection is None
+        else {
+            record_id: payload.asset.sha256
+            for record_id, record in by_id.items()
+            if isinstance(payload := record.payload, AssetPayload)
+        }
+    )
+
     listed: list[CatalogueConcept] = []
     skipped = 0
     for concept_id in sorted(assets):
@@ -298,8 +325,29 @@ def build_concept_catalogue(
             skipped += 1
             for asset_id in assets[concept_id]:
                 excluded[concept_id, asset_id] = "concept_unusable"
-        else:
-            listed.append(built)
+            continue
+        if representative_projection is not None:
+            # A representative the index holds but whose link is no longer live or permitted
+            # (withdrawn after the build) is left out like that link; the concept keeps the
+            # others. One the index never held is broken evidence and is refused below.
+            representatives = tuple(
+                asset_id
+                for asset_id in representative_projection.representatives.get(concept_id, ())
+                if asset_id in built.asset_ids
+                or (asset_id, pictures[asset_id].picture_sha256) not in indexed_pictures
+            )
+            if not representatives:
+                skipped += 1
+                for asset_id in built.asset_ids:
+                    excluded[concept_id, asset_id] = "representative_unavailable"
+                continue
+            if not set(representatives).issubset(built.asset_ids) or any(
+                pictures[asset_id].picture_sha256 != live_hashes.get(asset_id)
+                for asset_id in representatives
+            ):
+                raise ConceptCatalogueError(f"concept {concept_id!r} has a stale representative")
+            built = replace(built, representative_asset_ids=representatives)
+        listed.append(built)
     if not listed and indexed_assets is None:
         raise ConceptCatalogueError("the knowledge snapshot has no retrievable concept")
     coverage = None
@@ -326,10 +374,27 @@ def build_concept_catalogue(
         concepts=tuple(listed),
         text_projection=text_projection,
         skipped=skipped,
-        sha256=_digest(listed, text_projection),
+        sha256=_digest(
+            listed, text_projection, has_reference_selection=representative_projection is not None
+        ),
         rights_horizon=min(expiries) if expiries else None,
         coverage=coverage,
+        representative_snapshot_id=representative_snapshot_id,
     )
+
+
+def _representative_pictures(projection: ImageProjection) -> dict[str, RepresentativePicture]:
+    pictures = {picture.record_id: picture for picture in projection.pictures}
+    if len(pictures) != len(projection.pictures) or projection.selection_sha256 is None:
+        raise ConceptCatalogueError("the snapshot has invalid representative evidence")
+    for concept_id, representatives in projection.representatives.items():
+        if not representatives or len(set(representatives)) != len(representatives):
+            raise ConceptCatalogueError(f"concept {concept_id!r} has invalid representatives")
+        for asset_id in representatives:
+            picture = pictures.get(asset_id)
+            if picture is None or concept_id not in picture.concept_ids:
+                raise ConceptCatalogueError(f"concept {concept_id!r} has a foreign representative")
+    return pictures
 
 
 def _entry(
@@ -359,9 +424,13 @@ def _entry(
     )
 
 
-def _digest(concepts: Sequence[CatalogueConcept], text_projection: str) -> str:
+def _digest(
+    concepts: Sequence[CatalogueConcept], text_projection: str, *, has_reference_selection: bool
+) -> str:
     body = {
-        "schema": _CATALOGUE_SCHEMA,
+        "schema": _REPRESENTATIVE_CATALOGUE_SCHEMA
+        if has_reference_selection
+        else _CATALOGUE_SCHEMA,
         "text_projection": text_projection,
         "concepts": [
             {
@@ -370,6 +439,14 @@ def _digest(concepts: Sequence[CatalogueConcept], text_projection: str) -> str:
                 "description": item.description,
                 "text": item.text,
                 "asset_ids": list(item.asset_ids),
+                **(
+                    {
+                        "representative_asset_ids": item.representative_asset_ids,
+                        "asset_count": len(item.asset_ids),
+                    }
+                    if has_reference_selection
+                    else {}
+                ),
             }
             for item in concepts
         ],

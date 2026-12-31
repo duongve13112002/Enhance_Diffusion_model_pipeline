@@ -81,6 +81,7 @@ from tests.support.profile_identity_history import (
     pre_c13le_concept_repair_overlay_bytes,
     pre_coldstart_overlay_bytes,
     pre_poolfix_selection_bytes,
+    pre_t22b_store_keys_profile_bytes,
     restore_pre_672_candidate_check,
     restore_pre_676_attesters,
     restore_pre_755,
@@ -937,6 +938,7 @@ def test_the_committed_arm_overlays_and_manifests_are_byte_identical(name: str) 
         # the caller limit 90.0 -> 105.0; poolfix then added the caller's retry interval line;
         # coldstart (decision 1075) then added the catalogue wait and the deadlines that hold it.
         assert actual != PINNED_FILES[name]
+        data = pre_t22b_store_keys_profile_bytes(data, batch=True)
         historical = pre_3644d8c7_bundle_bound_overlay_bytes(
             pre_c13le_concept_repair_overlay_bytes(
                 pre_1071_caller_limit_overlay_bytes(
@@ -944,6 +946,12 @@ def test_the_committed_arm_overlays_and_manifests_are_byte_identical(name: str) 
                 )
             )
         )
+        assert hashlib.sha256(historical).hexdigest() == PINNED_FILES[name]
+    elif name in {
+        "configs/overlays/route-a-generation-context.example.yaml",
+        "configs/overlays/route-a-measurement.example.yaml",
+    }:
+        historical = pre_t22b_store_keys_profile_bytes(data, batch=True)
         assert hashlib.sha256(historical).hexdigest() == PINNED_FILES[name]
     else:
         assert actual == PINNED_FILES[name]
@@ -1507,6 +1515,14 @@ def restore_pinned_stack_payload(
     restore_pre_945_second_look(payload)
     # AUD-005 made the disabled Curator context explicit in these stacks.
     assert payload["knowledge"]["api"].pop("curator_context") is None
+    # T22b required the disabled store and selection declarations in full model dumps.
+    for key in ("image_vectors", "reference_selection"):
+        assert payload["knowledge"].pop(key) is None
+    generation = payload["generation_pipeline"]
+    assert generation.pop("part_instruction") is None
+    selection = generation["retrieval"].get("concept_selection")
+    if selection is not None:
+        assert selection.pop("batch") is None
     # Decision 980 / C3 / host_contact_base_fraction: inert post-pin additions stripped here to
     # match the historical A1 pins (runtime_settings_identity_payload omits them too).
     assert payload.pop("glossary") is None

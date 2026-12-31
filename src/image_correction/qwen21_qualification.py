@@ -365,6 +365,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "vlm_identity.py",
     "deterministic_composite.py",
     "correction_pipeline.py",
+    "keep_unchanged.py",
     # R2 WP12-B2d: the rest of the import closure (the package init and every project
     # module these files import or start with -m, with no exclusions;
     # tests/unit/test_evidence_hash_scopes.py checks this list equals that closure).
@@ -577,6 +578,8 @@ HTTP_IMPLEMENTATION_FILES = (
     "reference_bundles.py",
     "reference_pipeline.py",
     "reference_prompt_compiler.py",
+    "image_vector_cache.py",
+    "reference_representatives.py",
     "reference_retrieval.py",
     "reply_failure_evidence.py",
     "fold_order_check.py",
@@ -654,6 +657,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "knowledge_server.py",
     "knowledge_service_identity.py",
     "knowledge_store.py",
+    "knowledge_store_description_wire.py",
     "knowledge_text_projection.py",
     "sqlite_driver.py",
     "knowledge_unicode.py",

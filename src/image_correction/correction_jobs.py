@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -73,6 +73,7 @@ from image_correction.wait_limits import (
 
 if TYPE_CHECKING:
     from image_correction.audit_receipt import GeneratedSourceDispatch
+    from image_correction.keep_unchanged import KeepUnchangedEvidence
     from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
 
 # Construction is necessary but insufficient: the live issuer must also register identity.
@@ -249,6 +250,7 @@ class CorrectionArtifactKind(StrEnum):
     REVIEWED_PLAN = "reviewed_plan"
     REVIEWED_AUTHORIZATION = "reviewed_authorization"
     RAW_CANDIDATE = "raw_candidate"
+    RESTORED_CANDIDATE = "restored_candidate"
     # A deterministic composite final kept beside, never instead of, its raw candidate.
     COMPOSITE_CANDIDATE = "composite_candidate"
     # The exact reviewed support mask a composite final was built through.
@@ -304,9 +306,15 @@ DELIVERABLE_MEDIA_TYPE: Final = "application/vnd.image-correction.deliverable+js
 _DELIVERABLE_SCHEMA: Final = "image-correction-deliverable-v1"
 DELIVERABLE_KIND_SOURCE: Final = "source"
 DELIVERABLE_KIND_RAW: Final = "raw_candidate"
+DELIVERABLE_KIND_RESTORED: Final = "restored_candidate"
 DELIVERABLE_KIND_COMPOSITE: Final = "composite_candidate"
 _DELIVERABLE_KINDS: Final = frozenset(
-    {DELIVERABLE_KIND_SOURCE, DELIVERABLE_KIND_RAW, DELIVERABLE_KIND_COMPOSITE}
+    {
+        DELIVERABLE_KIND_SOURCE,
+        DELIVERABLE_KIND_RAW,
+        DELIVERABLE_KIND_COMPOSITE,
+        DELIVERABLE_KIND_RESTORED,
+    }
 )
 # Protocol-bound bound of one DELIVERABLE record, read back before it is trusted.
 _DELIVERABLE_MAX_BYTES: Final = 65_536
@@ -375,6 +383,7 @@ _AUTO_REFERENCE_DERIVED_KINDS = frozenset(
     {
         CorrectionArtifactKind.RAW_CANDIDATE,
         CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+        CorrectionArtifactKind.RESTORED_CANDIDATE,
         CorrectionArtifactKind.SUPPORT_MASK,
         CorrectionArtifactKind.TECHNICAL_REPORT,
         CorrectionArtifactKind.VISUAL_REPORT,
@@ -496,9 +505,19 @@ class DurableDeliverable:
     record_artifact_id: str
 
     def document(self) -> dict[str, object]:
-        """The receipt form: role, digest and label, never an artifact path."""
+        """The receipt form: role, digest and label, never an artifact path.
 
-        return {"kind": self.kind, "sha256": self.sha256, **self.label.record()}
+        Clients accept exactly these five keys. The restoration skip reason stays in the stored
+        record and in the ``X-Image-Restoration-Skip-Reason`` header of the image response.
+        """
+
+        return {
+            "kind": self.kind,
+            "sha256": self.sha256,
+            "label": self.label.label,
+            "reason_codes": list(self.label.reason_codes),
+            "unmet_requirement_ids": list(self.label.unmet_requirement_ids),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -798,6 +817,7 @@ _SOURCE_DELIVERABLE_FROM = frozenset(
 _DELIVERABLE_IMAGE_KINDS: Final = {
     DELIVERABLE_KIND_SOURCE: CorrectionArtifactKind.SOURCE_IMAGE,
     DELIVERABLE_KIND_RAW: CorrectionArtifactKind.RAW_CANDIDATE,
+    DELIVERABLE_KIND_RESTORED: CorrectionArtifactKind.RESTORED_CANDIDATE,
     DELIVERABLE_KIND_COMPOSITE: CorrectionArtifactKind.COMPOSITE_CANDIDATE,
 }
 _REQUEST_INPUT_KINDS = (
@@ -2191,6 +2211,16 @@ class CorrectionJobStore:
         if not isinstance(summary, dict) or summary.get("job_id") != current.job_id:
             return None
         artifacts = {item.artifact_id: item for item in self.artifacts_for_job(current.job_id)}
+        restoration_defects: tuple[str, ...] = ()
+        restoration_skip_reason = None
+        replay = summary.get("replay_key")
+        if (
+            isinstance(replay, dict)
+            and replay.get("keep_unchanged") is not None
+            and summary.get("keep_unchanged") is None
+            and not uncertified_composite
+        ):
+            return None
         # The composite final is delivered only when the stored report proves zero outside
         # mismatch; otherwise the raw editor candidate is, never the composite.
         composite = (
@@ -2204,21 +2234,25 @@ class CorrectionJobStore:
         if unplanned_tokens and not certified:
             # The raw candidate of a composite route may change pixels outside the user's mask.
             return None
+        raw = artifacts.get(record.raw_candidate_artifact_id or "")
+        bound = self._bound_delivery(summary, raw, artifacts, composite)
+        if bound is None:
+            return None
+        artifact, restoration = bound
         if composite is not None:
-            kind, artifact = DELIVERABLE_KIND_COMPOSITE, composite
+            kind = DELIVERABLE_KIND_COMPOSITE
+        elif raw is None or raw.kind is not CorrectionArtifactKind.RAW_CANDIDATE:
+            return None
+        elif restoration is not None:
+            restoration_defects = restoration.blocking_reasons
+            restoration_skip_reason = restoration.delivery_skip_reason
+            kind = DELIVERABLE_KIND_RAW if artifact is raw else DELIVERABLE_KIND_RESTORED
         else:
-            raw = (
-                None
-                if record.raw_candidate_artifact_id is None
-                else artifacts.get(record.raw_candidate_artifact_id)
-            )
-            if raw is None or raw.kind is not CorrectionArtifactKind.RAW_CANDIDATE:
-                return None
             if raw_unreviewed and not _raw_candidate_structurally_verified(
                 summary, raw, _stored_source_sha256(artifacts.values())
             ):
                 return None
-            kind, artifact = DELIVERABLE_KIND_RAW, raw
+            kind = DELIVERABLE_KIND_RAW
         violated: tuple[str, ...] = ()
         defects: tuple[str, ...] = ()
         ranked = False
@@ -2260,7 +2294,7 @@ class CorrectionJobStore:
         label = edit_label_for(
             _LABEL_STATES[to_state],
             reason_code=reason_code,
-            defect_reasons=defects,
+            defect_reasons=tuple(dict.fromkeys((*defects, *restoration_defects))),
             violated_requirement_ids=violated,
             unmet_list_available=unmet_available,
             composite_certified=certified,
@@ -2271,6 +2305,8 @@ class CorrectionJobStore:
             # guide into a pass.
             soft_guide_mask=REASON_USER_MASK_SOFT_GUIDE in record.reason_codes,
         )
+        if restoration_skip_reason is not None:
+            label = replace(label, restoration_skip_reason=restoration_skip_reason)
         return _DeliverablePlan(
             kind=kind,
             artifact_id=artifact.artifact_id,
@@ -2368,6 +2404,224 @@ class CorrectionJobStore:
             raise CorrectionJobIntegrityError("deliverable record is ambiguous")
         return found[0] if found else None
 
+    def _stored_restore_choice(self, artifacts: Mapping[str, CorrectionArtifactRecord]) -> object:
+        """The restore choice of the job's stored request, None when it made none."""
+
+        request = next(
+            (item for item in artifacts.values() if item.kind is CorrectionArtifactKind.REQUEST),
+            None,
+        )
+        if request is None:
+            return None
+        submitted = loads_bounded(
+            self.read_artifact(request.artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+        )
+        return submitted["policy"].get("keep_unchanged")
+
+    def _bound_delivery(
+        self,
+        summary: dict[str, Any],
+        raw: CorrectionArtifactRecord | None,
+        artifacts: dict[str, CorrectionArtifactRecord],
+        composite: CorrectionArtifactRecord | None,
+    ) -> tuple[CorrectionArtifactRecord, KeepUnchangedEvidence | None] | None:
+        """The one picture a report delivers, with its restore record; None if parts disagree.
+
+        Store write, store read, details and candidate integrity all use this binding.
+        ``composite`` is the composite to deliver, None for the raw or the restored picture. A
+        choice the edit's route refuses (``edit_delivery``) has no delivery, so a composite is
+        never served for a request, a replay or a record that says Off.
+        """
+
+        from image_correction.deterministic_composite import PreservationStrategyName
+        from image_correction.keep_unchanged import edit_delivery
+
+        recorded, key = summary.get("keep_unchanged"), summary.get("replay_key")
+        composited = summary.get("composite") is not None
+        try:
+            choices = (
+                self._stored_restore_choice(artifacts),
+                key.get("keep_unchanged_requested") if isinstance(key, dict) else None,
+                recorded.get("requested") if isinstance(recorded, dict) else None,
+            )
+        except (CorrectionJobStoreError, OSError, ValueError, TypeError, KeyError, AttributeError):
+            return None
+        refusal = edit_delivery(
+            composite_route=composited
+            or summary.get("preservation_strategy")
+            == PreservationStrategyName.DETERMINISTIC_COMPOSITE.value,
+            has_user_mask=any(
+                item.kind is CorrectionArtifactKind.USER_MASK for item in artifacts.values()
+            ),
+            # A composite route composites every edit but a whole-picture one.
+            whole_picture=not composited,
+            requested=False if any(item is False for item in choices) else None,
+        ).refusal
+        if refusal is not None:
+            return None
+        if recorded is not None and (composite is not None or not composited):
+            if raw is None:
+                return None
+            return self._bound_restoration(summary, raw, artifacts, composite)
+        picture = raw if composite is None else composite
+        return None if picture is None else (picture, None)
+
+    def _bound_restoration(
+        self,
+        summary: dict[str, Any],
+        raw: CorrectionArtifactRecord,
+        artifacts: dict[str, CorrectionArtifactRecord],
+        composite: CorrectionArtifactRecord | None,
+    ) -> tuple[CorrectionArtifactRecord, KeepUnchangedEvidence] | None:
+        """The delivered picture of a report with a restore record, bound to that record."""
+
+        from image_correction.keep_unchanged import SKIP_COMPOSITE, KeepUnchangedEvidence
+
+        try:
+            evidence = KeepUnchangedEvidence.model_validate(summary["keep_unchanged"])
+            key = summary["replay_key"]
+            technical = summary["technical_report"]
+            if (
+                raw.kind is not CorrectionArtifactKind.RAW_CANDIDATE
+                or summary.get("job_id") != raw.job_id
+                or evidence.settings.model_dump(mode="json") != key.get("keep_unchanged")
+                or evidence.global_edit is not key.get("keep_unchanged_global_edit")
+                or evidence.requested is not key.get("keep_unchanged_requested")
+                or (
+                    evidence.delivery_skip_reason is not None
+                    and REASON_TOKEN.fullmatch(evidence.delivery_skip_reason) is None
+                )
+                or evidence.raw_sha256 != raw.sha256
+                or evidence.raw_technical_report.candidate_sha256 != raw.sha256
+                or evidence.raw_technical_report.outcome.value == "failed"
+                or summary["candidate"]["sha256"] != raw.sha256
+                or technical["candidate_sha256"] != evidence.final_sha256
+                or technical["outcome"] not in {"passed", "needs_review", "not_completed"}
+            ):
+                return None
+            if composite is not None:
+                # The technical source may be the previous pass or a resized canvas, which the
+                # composite provenance binds.
+                provenance = summary["composite"]["provenance"]
+                if (
+                    evidence.skip_reason != SKIP_COMPOSITE
+                    or evidence.final_sha256 != composite.sha256
+                    or evidence.final_sha256 != provenance["final_sha256"]
+                    or evidence.raw_sha256 != provenance["raw_candidate_sha256"]
+                    or evidence.source_sha256 != provenance["source_sha256"]
+                ):
+                    return None
+            elif (
+                # A record that names a composite needs one. Older records (no ``effective``)
+                # named it for a whole-picture edit too.
+                (evidence.effective is not None and evidence.skip_reason == SKIP_COMPOSITE)
+                or technical["source_sha256"] != _stored_source_sha256(artifacts.values())
+                or evidence.raw_technical_report.source_sha256
+                not in {evidence.source_sha256, technical["source_sha256"]}
+            ):
+                return None
+            source = next(
+                item
+                for item in artifacts.values()
+                if item.sha256 == evidence.source_sha256
+                and item.kind
+                in {
+                    CorrectionArtifactKind.SOURCE_IMAGE,
+                    CorrectionArtifactKind.RAW_CANDIDATE,
+                    CorrectionArtifactKind.RESTORED_CANDIDATE,
+                    # A whole-picture round that follows a composited one starts from it.
+                    CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+                }
+            )
+            masks = tuple(
+                item for item in artifacts.values() if item.kind is CorrectionArtifactKind.USER_MASK
+            )
+            if tuple(item.sha256 for item in masks) != (
+                () if evidence.user_mask_sha256 is None else (evidence.user_mask_sha256,)
+            ):
+                return None
+            if masks:
+                self.read_artifact(masks[0].artifact_id)
+            self.read_artifact(source.artifact_id)
+            self.read_artifact(raw.artifact_id)
+            if (
+                evidence.effective is not None
+                and self._stored_restore_choice(artifacts) is not evidence.requested
+            ):
+                return None
+            if composite is not None:
+                self.read_artifact(composite.artifact_id)
+                return composite, evidence
+            if evidence.final_sha256 == raw.sha256:
+                return raw, evidence
+            if evidence.skip_reason is not None:
+                return None
+            final = next(
+                item
+                for item in artifacts.values()
+                if item.kind is CorrectionArtifactKind.RESTORED_CANDIDATE
+                and item.sha256 == evidence.final_sha256
+            )
+            self.read_artifact(final.artifact_id)
+            return final, evidence
+        except (
+            CorrectionJobStoreError,
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            StopIteration,
+        ):
+            return None
+
+    def _served_restoration(self, deliverable: DurableDeliverable) -> KeepUnchangedEvidence | None:
+        """The restore record of a deliverable, None without one; a broken binding raises."""
+
+        if deliverable.kind == DELIVERABLE_KIND_SOURCE:
+            return None
+        job_id = deliverable.job_id
+        record = next(
+            (
+                item
+                for item in self.candidates_for_job(job_id)
+                if item.ordinal == deliverable.candidate_index
+            ),
+            None,
+        )
+        if record is None:
+            raise CorrectionJobIntegrityError("deliverable lacks its candidate record")
+        report = self.read_artifact(record.result_artifact_id)
+        if hashlib.sha256(report).hexdigest() != record.result_sha256:
+            raise CorrectionJobIntegrityError("deliverable report digest differs")
+        summary = loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)
+        if not isinstance(summary, dict) or summary.get("job_id") != job_id:
+            raise CorrectionJobIntegrityError("deliverable report job differs")
+        artifacts = {item.artifact_id: item for item in self.artifacts_for_job(job_id)}
+        composite = None
+        if deliverable.kind == DELIVERABLE_KIND_COMPOSITE:
+            composite = _certified_composite(summary, artifacts)
+            if composite is None:
+                raise CorrectionJobIntegrityError("composite deliverable evidence differs")
+        bound = self._bound_delivery(
+            summary, artifacts.get(record.raw_candidate_artifact_id or ""), artifacts, composite
+        )
+        if bound is None or bound[0].artifact_id != deliverable.artifact_id:
+            raise CorrectionJobIntegrityError("deliverable evidence differs")
+        evidence = bound[1]
+        skip = None if evidence is None or composite is not None else evidence.delivery_skip_reason
+        if skip != deliverable.label.restoration_skip_reason or (
+            evidence is not None and deliverable.label.is_pass and evidence.blocking_reasons
+        ):
+            raise CorrectionJobIntegrityError("restored deliverable evidence differs")
+        return evidence
+
+    def delivered_restoration(self, job_id: str) -> KeepUnchangedEvidence | None:
+        """What the restore step did to the picture served now, by the binding that serves it."""
+
+        deliverable = self.current_deliverable(job_id)
+        return None if deliverable is None else self._served_restoration(deliverable)
+
     def read_deliverable(self, job_id: str) -> tuple[DurableDeliverable, bytes] | None:
         """The current deliverable with its bytes, re-hashed against the recorded sha256."""
 
@@ -2377,6 +2631,7 @@ class CorrectionJobStore:
         data = self.read_artifact(deliverable.artifact_id)
         if hashlib.sha256(data).hexdigest() != deliverable.sha256:
             raise CorrectionJobIntegrityError("deliverable bytes do not match the recorded sha256")
+        self._served_restoration(deliverable)
         return deliverable, data
 
     def request_cancel(

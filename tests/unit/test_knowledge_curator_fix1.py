@@ -29,7 +29,7 @@ from image_correction.knowledge_curator_manifest import (
 from image_correction.knowledge_curator_review import decide_records_batched
 from image_correction.knowledge_infor_import import plan_infor_import
 from image_correction.knowledge_store import KnowledgeStore
-from tests.knowledge_curator_support import link_directory, png_bytes
+from tests.knowledge_curator_support import import_profile_payload, link_directory, png_bytes
 from tests.unit.test_knowledge_curator_manifest import (
     CURATOR,
     RIGHTS,
@@ -141,7 +141,8 @@ def test_f1_main_binds_raw_profile_bytes_across_pin(
     profiles.mkdir()
     profile_file = profiles / "curator.yaml"
     profile_file.write_text(
-        yaml.safe_dump({PROFILE_SECTION: profile.model_dump(mode="json")}), encoding="utf-8"
+        yaml.safe_dump({PROFILE_SECTION: import_profile_payload(profile, mode="json")}),
+        encoding="utf-8",
     )
     (profiles / "runtime.yaml").write_bytes(b"synthetic runtime bytes")
 
@@ -260,7 +261,7 @@ def test_f3_attach_selects_first_five_filenames(
     source = source_at(project_tmp / "source", topic="New topic", images=6, seed=100)
     if limit is not None:
         profile = type(profile).model_validate(
-            {**profile.model_dump(), "attachment_image_limit": limit}
+            {**import_profile_payload(profile), "attachment_image_limit": limit}
         )
     count = limit if limit is not None else 5
     with prepare_folder_manifest(
@@ -276,7 +277,9 @@ def test_f3_attach_selects_first_five_filenames(
 def test_f3_attachment_limit_refuses_invalid_values(scratch_store: Any, limit: Any) -> None:
     profile = scratch_store[2]
     with pytest.raises(ValueError, match="attachment_image_limit"):
-        type(profile).model_validate({**profile.model_dump(), "attachment_image_limit": limit})
+        type(profile).model_validate(
+            {**import_profile_payload(profile), "attachment_image_limit": limit}
+        )
 
 
 def test_f4_revisions_fit_at_established_read_bound(

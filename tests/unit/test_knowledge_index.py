@@ -312,6 +312,9 @@ def _store(project_root: Path, project_tmp: Path) -> KnowledgeStore:
             busy_timeout_ms=250,
             max_records_per_transaction=64,
             max_read_records=64,
+            scan_page_rows=64,
+            scan_page_bytes=1048576,
+            scan_timeout_seconds=30.0,
             max_read_connections=3,
             max_write_connections=2,
             sqlite_policy=TEST_SQLITE_POLICY,
@@ -668,8 +671,11 @@ def test_cycle_is_rechecked_defensively_before_any_embedding(
     )
 
     class SnapshotWithCycle:
-        def list_current(self, limit: int) -> tuple[KnowledgeRecord, ...]:
+        def list_current(
+            self, limit: int, *, require_complete: bool
+        ) -> tuple[KnowledgeRecord, ...]:
             assert limit == 32
+            assert require_complete
             return tuple(records)
 
         def get_version(self, version_id: str) -> KnowledgeRecord | None:
@@ -879,6 +885,7 @@ def _production_runtime(
     close_timeout_seconds: float | None = None,
     build_timeout_seconds: float | None = None,
     max_read_records: int | None = None,
+    max_snapshot_file_bytes: int | None = None,
     sqlite_timeout_seconds: float | None = None,
     public_request_timeout_ms: int | None = None,
 ):
@@ -902,6 +909,8 @@ def _production_runtime(
     if max_read_records is not None:
         knowledge["store"]["max_read_records"] = max_read_records
         knowledge["api"]["record_scan_limit"] = max_read_records
+    if max_snapshot_file_bytes is not None:
+        knowledge["index"]["max_snapshot_file_bytes"] = max_snapshot_file_bytes
     if sqlite_timeout_seconds is not None:
         knowledge["index"]["sqlite_timeout_seconds"] = sqlite_timeout_seconds
     if public_request_timeout_ms is not None:
@@ -982,28 +991,31 @@ def test_index_record_cap_refuses_missing_or_invalid_profile_value(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("artifact", ["database", "manifest"])
-async def test_index_snapshot_byte_budget_scales_with_profile_record_cap(
+async def test_candidate_snapshot_applies_independent_file_budget(
     project_root: Path, project_tmp: Path, artifact: str
 ) -> None:
-    budgets = []
-    for cap in (10_000, 15_000, 20_000):
-        runtime = _production_runtime(project_root, project_tmp, max_read_records=cap)
-        store = KnowledgeStore(
-            project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
-        )
-        service = ConcreteKnowledgeProductionService(
-            store=store, runtime=runtime, embeddings=_ProductionEmbedding()
-        )
-        try:
-            if artifact == "database":
-                budgets.append(service._snapshot_database_max_bytes())
-            else:
-                budgets.append(service._snapshot_manifest_max_bytes())
-        finally:
-            await service.close()
-
-    baseline, middle, raised = budgets
-    assert raised - middle == middle - baseline > 0
+    budget = 12345
+    runtime = _production_runtime(project_root, project_tmp, max_snapshot_file_bytes=budget)
+    store = KnowledgeStore(
+        project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
+    )
+    service = ConcreteKnowledgeProductionService(
+        store=store, runtime=runtime, embeddings=_ProductionEmbedding()
+    )
+    size = (
+        service._required_candidate_database_size
+        if artifact == "database"
+        else service._required_candidate_manifest_size
+    )
+    field = f"candidate_{artifact}_size_bytes"
+    try:
+        service._state = service._state.model_copy(update={field: budget})
+        assert size() == budget
+        service._state = service._state.model_copy(update={field: budget + 1})
+        with pytest.raises(KnowledgeApiError, match="candidate size is invalid"):
+            size()
+    finally:
+        await service.close()
 
 
 async def _wait_until_ready(service: KnowledgeProductionService) -> IndexStatus:
@@ -1101,6 +1113,91 @@ async def test_curator_wire_requires_authority_on_the_concrete_backend(
             )
             assert unbound_freeze.status_code == 422
             assert unbound_freeze.json()["error"]["code"] == "trusted_bundle_context_required"
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_production_catalogue_includes_exact_indexed_membership_beyond_the_read_window(
+    project_root: Path, project_tmp: Path
+) -> None:
+    from image_correction.concept_catalog import build_concept_catalogue
+    from tests.unit.test_knowledge_store import publisher_record
+
+    runtime = _production_runtime(project_root, project_tmp, max_read_records=25)
+    runtime = replace(
+        runtime,
+        store_limits=runtime.store_limits.model_copy(update={"scan_page_rows": 3}),
+        retrieval=runtime.retrieval.model_copy(update={"text_projection": "semantic_text_v3"}),
+    )
+    store = KnowledgeStore(
+        project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
+    )
+    fillers = [publisher_record(f"a-{index:02}", f"zz-{index:02}") for index in range(25)]
+    corpus = _corpus()
+    records = (*fillers, *corpus)
+    store.create_versions(
+        records,
+        actor_id="curator",
+        idempotency_key="paged-catalogue",
+        expected_heads=dict.fromkeys(record.record_id for record in records),
+    )
+    service = ConcreteKnowledgeProductionService(
+        store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+    )
+    try:
+        await service.start_index_build(actor_id="curator", idempotency_key="paged-index")
+        ready = await _wait_until_ready(service)
+        assert ready.state == "ready"
+        await service.activate_index(
+            build_id=ready.build_id, actor_id="curator", expected_etag=ready.etag
+        )
+        key = await service.catalogue_key()
+        assert key is not None
+        catalogue = await service.load_concept_catalogue(key)
+        assert [(concept.concept_id, concept.asset_ids) for concept in catalogue.concepts] == [
+            ("concept-1", ("asset-1",))
+        ]
+        asset = next(
+            record.payload.asset for record in corpus if isinstance(record.payload, AssetPayload)
+        )
+        legacy = build_concept_catalogue(
+            corpus,
+            text_projection="semantic_text_v3",
+            evaluated_at=NOW,
+            rights_class_uses=runtime.retrieval.rights_class_uses,
+            indexed_assets={(asset.asset_id, asset.version_id, asset.sha256)},
+        )
+        assert catalogue.sha256 == legacy.sha256
+
+        rights = next(
+            record for record in corpus if isinstance(record.payload, RightsPolicyPayload)
+        )
+        assert isinstance(rights.payload, RightsPolicyPayload)
+        denied = rights.payload.rights_policy.model_copy(
+            update={
+                "version_id": "rights-ref-v2",
+                "permissions": {RightsAction.INDEX_TEXT: RightsDecision.DENIED},
+            }
+        )
+        store.create_version(
+            _record(
+                RightsPolicyPayload(rights_policy=denied),
+                domain=rights.domain,
+                version_id="rights-v2",
+                revision_number=2,
+                revision_of=rights.version_id,
+            ),
+            actor_id="curator",
+            idempotency_key="revoke-later-page",
+            expected_version_id=rights.version_id,
+        )
+        new_key = await service.catalogue_key()
+        assert new_key is not None and new_key != key
+        withdrawn = await service.load_concept_catalogue(new_key)
+        assert not withdrawn.concepts
+        assert withdrawn.coverage is not None
+        assert withdrawn.coverage.excluded_by_reason == {"text_rights_unavailable": 1}
     finally:
         await service.close()
 

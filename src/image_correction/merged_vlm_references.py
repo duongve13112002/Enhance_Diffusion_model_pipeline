@@ -27,10 +27,12 @@ from image_correction.generation_references import (
     CONCEPT_UNBOUND,
     MERGED_DROP_OUTCOMES,
     MERGED_VLM_UNAVAILABLE,
+    GenerationAllocationRecord,
     GenerationReferenceBundle,
     GenerationReferenceError,
     build_generation_bundle,
     reference_record_ids,
+    retained_picture_parts,
 )
 from image_correction.merged_concept_evidence import (
     CLOUD_MERGED_ROUTES,
@@ -55,6 +57,7 @@ from image_correction.merged_vlm_contract import (
 from image_correction.route_a_evidence import (
     RouteAPick,
     build_route_a_rows,
+    picture_binding_outcome,
     route_a_reference_outcome,
 )
 
@@ -384,44 +387,53 @@ def apply_concepts_to_bundle(
             for item in bundle.allocations
         ),
         route_a or (),
+        per_keyword=any(item.parts for item in bundle.references),
     )
     outcome_of = {
         (item.reference_asset_id, item.blob_id): route_a_reference_outcome(
             reference_record_ids(bundle.allocations, item), record, rows
         )
         for item in bundle.references
+        if not item.parts
     }
     dropped = {key: outcome for key, outcome in outcome_of.items() if outcome != "keep"}
+    part_outcome = {
+        (item.keyword_id, item.record_id): outcome
+        for item in bundle.allocations
+        if item.outcome == "sent" and item.part is not None
+        if (outcome := picture_binding_outcome(item.keyword_id, item.record_id, record, rows))
+        != "keep"
+    }
     body = bundle.model_dump(mode="python", exclude={"sha256"})
-    kept = [
-        item
-        for item in body["references"]
-        if (item["reference_asset_id"], item["blob_id"]) not in dropped
-    ]
-    body["references"] = [
-        {**item, "roster_index": index} for index, item in enumerate(kept, start=1)
-    ]
-    body["allocations"] = [
-        (
-            {
-                **item,
-                "outcome": MERGED_DROP_OUTCOMES[
-                    dropped[(item["reference_asset_id"], item["blob_id"])]
-                ],
-            }
-            if item["outcome"] == "sent"
-            and (item["reference_asset_id"], item["blob_id"]) in dropped
-            else item
+    allocations: list[GenerationAllocationRecord] = []
+    for item in bundle.allocations:
+        dropped_outcome = (
+            part_outcome.get((item.keyword_id, item.record_id))
+            if item.part is not None
+            else dropped.get((item.reference_asset_id, item.blob_id))
         )
-        for item in body["allocations"]
+        if item.outcome == "sent" and dropped_outcome is not None:
+            item = item.model_copy(update={"outcome": MERGED_DROP_OUTCOMES[dropped_outcome]})
+        allocations.append(item)
+    kept = [
+        updated
+        for item in bundle.references
+        if (item.reference_asset_id, item.blob_id) not in dropped
+        if (updated := retained_picture_parts(item, allocations) if item.parts else item)
+        is not None
+    ]
+    body["allocations"] = allocations
+    body["references"] = [
+        item.model_copy(update={"roster_index": index}) for index, item in enumerate(kept, start=1)
     ]
     body["status"] = "references" if kept else "text_only"
     caps = set(body["cap_reasons"])
     if record.status == "unavailable":
         caps.add(MERGED_VLM_UNAVAILABLE)
-    if "unbound" in dropped.values():
+    drops = {*dropped.values(), *part_outcome.values()}
+    if "unbound" in drops:
         caps.add(CONCEPT_UNBOUND)
-    if "ambiguous" in dropped.values():
+    if "ambiguous" in drops:
         caps.add(CONCEPT_BINDING_AMBIGUOUS)
     body["cap_reasons"] = tuple(sorted(caps))
     body["merged_concepts"] = record.model_dump(mode="python")

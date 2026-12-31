@@ -1,10 +1,11 @@
-"""Wire contract ``concept-pool-v1`` of the knowledge service's concept-pool route (R3-ROUTE-A W1).
+"""Versioned wire contract of the knowledge service's concept-pool route (R3-ROUTE-A W1).
 
 The route turns one keyword text into a small pool of catalogue concepts for a VLM to pick from
 (decision 435; the measured route A). The pool is the top-k concepts whose best cosine over their
 label and label-plus-description vectors reaches the threshold t. The response models the whole
 evidence: the normalized query, the restoration outcome and text, every pooled concept with its
-score and the catalogue's asset ids, the k, t and scoring settings the pool was cut with, and the
+score and the catalogue's asset ids (v1) or its representatives and asset count (v2), the k, t
+and scoring settings the pool was cut with, and the
 identity of everything that produced it. ``pool_sha256`` binds all of that, so a later
 auto-bundle request can name exactly this result (``knowledge_auto_bundles`` request v3).
 
@@ -20,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from typing import Annotated, Final, Literal, Self
+from typing import Annotated, Final, Literal, Self, get_args
 
 from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
 
@@ -34,6 +35,10 @@ from image_correction.references import MAX_CONCEPT_DESCRIPTION_CHARACTERS
 
 # Protocol-bound wire version of request and response.
 CONCEPT_POOL_CONTRACT_VERSION: Final = "concept-pool-v1"
+CONCEPT_POOL_CONTRACT_V2: Final = "concept-pool-v2"
+PoolContractVersion = Literal["concept-pool-v1", "concept-pool-v2"]
+POOL_CONTRACT_VERSIONS: Final[tuple[PoolContractVersion, ...]] = get_args(PoolContractVersion)
+CONTRACT_VERSION_UNSUPPORTED: Final = "contract_version_unsupported"
 # Protocol-bound: at most this many concepts travel in one pool (the profile's k refuses earlier).
 MAX_WIRE_POOL_CONCEPTS: Final = 256
 _JOB_ID = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
@@ -80,21 +85,32 @@ CATALOGUE_CLOSED: Final = "closed"
 CatalogueState = Literal["not_built", "building", "active", "empty", "failed", "closed"]
 
 
+def configured_pool_version(*, has_reference_selection: bool) -> PoolContractVersion:
+    return CONCEPT_POOL_CONTRACT_V2 if has_reference_selection else CONCEPT_POOL_CONTRACT_VERSION
+
+
+class PoolContractMismatchError(ValueError):
+    """A supported version was sent to a peer configured for the other contract."""
+
+    def __init__(self, expected: PoolContractVersion, received: PoolContractVersion) -> None:
+        super().__init__(f"Concept pool expects {expected}, received {received}.")
+
+
 class ConceptPoolRequest(WireModel):
-    contract_version: Literal["concept-pool-v1"]
+    contract_version: PoolContractVersion
     job_id: Annotated[StrictStr, Field(pattern=_JOB_ID)]
     text: Annotated[StrictStr, Field(min_length=1, max_length=MAX_WIRE_TEXT_CHARACTERS)]
 
     def sha256(self) -> str:
-        return pool_request_sha256(self.job_id, self.text)
+        return pool_request_sha256(self.job_id, self.text, contract_version=self.contract_version)
 
 
-def pool_request_sha256(job_id: str, text: str) -> str:
+def pool_request_sha256(
+    job_id: str, text: str, *, contract_version: PoolContractVersion = CONCEPT_POOL_CONTRACT_VERSION
+) -> str:
     """The digest the response echoes, so a reply is bound to exactly this request."""
 
-    return _digest(
-        {"contract_version": CONCEPT_POOL_CONTRACT_VERSION, "job_id": job_id, "text": text}
-    )
+    return _digest({"contract_version": contract_version, "job_id": job_id, "text": text})
 
 
 def query_sha256(normalized_text: str) -> str:
@@ -103,25 +119,48 @@ def query_sha256(normalized_text: str) -> str:
     return hashlib.sha256(normalized_text.encode("utf-8")).hexdigest()
 
 
-class PoolConceptWire(WireModel):
+class _PoolConcept(WireModel):
     concept_id: Annotated[StrictStr, Field(pattern=_CONCEPT_ID)]
     name: Annotated[StrictStr, Field(min_length=1, max_length=MAX_WIRE_NAME_CHARACTERS)]
     # The first sentence of the concept description the second vector was built from.
     description: Annotated[StrictStr, Field(max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS)]
     rank: Annotated[StrictInt, Field(ge=1)]
     score: Annotated[StrictFloat, Field(ge=-1.0, le=1.0)]
+
+
+PoolAssetIds = Annotated[
+    tuple[Annotated[StrictStr, Field(pattern=_ASSET_ID)], ...],
+    Field(min_length=1, max_length=MAX_WIRE_ASSET_IDS),
+]
+
+
+class PoolConceptWire(_PoolConcept):
     # A pooled concept has at least one asset: the catalogue lists no other.
-    asset_ids: Annotated[
-        tuple[Annotated[StrictStr, Field(pattern=_ASSET_ID)], ...],
-        Field(min_length=1, max_length=MAX_WIRE_ASSET_IDS),
-    ]
+    asset_ids: PoolAssetIds
 
     @model_validator(mode="after")
     def check_concept(self) -> Self:
-        if not math.isfinite(self.score):
-            raise ValueError("a pool score must be finite")
         if len(set(self.asset_ids)) != len(self.asset_ids):
             raise ValueError("asset ids must be unique")
+        return self
+
+
+class PoolConceptWireV2(_PoolConcept):
+    representative_asset_ids: PoolAssetIds
+    asset_count: Annotated[StrictInt, Field(ge=1)]
+
+    @property
+    def asset_ids(self) -> tuple[str, ...]:
+        """The ids available to selection callers. This accessor is absent from the v2 wire."""
+        return self.representative_asset_ids
+
+    @model_validator(mode="after")
+    def check_concept(self) -> Self:
+        ids = self.representative_asset_ids
+        if len(set(ids)) != len(ids):
+            raise ValueError("representative asset ids must be unique")
+        if len(ids) > self.asset_count:
+            raise ValueError("representative asset ids exceed the asset count")
         return self
 
 
@@ -148,7 +187,7 @@ class ConceptPoolIdentity(WireModel):
 
 
 class ConceptPoolResponse(WireModel):
-    contract_version: Literal["concept-pool-v1"]
+    contract_version: PoolContractVersion
     job_id: Annotated[StrictStr, Field(pattern=_JOB_ID)]
     request_sha256: Annotated[StrictStr, Field(pattern=_SHA256)]
     status: Literal["ok", "failed"]
@@ -161,7 +200,9 @@ class ConceptPoolResponse(WireModel):
     restored_text: (
         Annotated[StrictStr, Field(min_length=1, max_length=MAX_WIRE_TEXT_CHARACTERS)] | None
     )
-    pool: Annotated[tuple[PoolConceptWire, ...], Field(max_length=MAX_WIRE_POOL_CONCEPTS)]
+    pool: Annotated[
+        tuple[PoolConceptWire | PoolConceptWireV2, ...], Field(max_length=MAX_WIRE_POOL_CONCEPTS)
+    ]
     pool_sha256: Annotated[StrictStr, Field(pattern=_SHA256)] | None
     seconds: StrictFloat
     # Only on a failed pool, and only when the catalogue is why it failed.
@@ -195,6 +236,13 @@ class ConceptPoolResponse(WireModel):
             )
         if self.settings.restoration == (self.restoration == RESTORATION_OFF):
             raise ValueError("the restoration outcome and setting disagree")
+        candidate_type = (
+            PoolConceptWireV2
+            if self.contract_version == CONCEPT_POOL_CONTRACT_V2
+            else PoolConceptWire
+        )
+        if any(not isinstance(item, candidate_type) for item in self.pool):
+            raise ValueError("pool candidates must match the response contract version")
         ids = [item.concept_id for item in self.pool]
         if len(set(ids)) != len(ids):
             raise ValueError("concept ids must be unique")
@@ -230,7 +278,7 @@ def failed_pool_response(
         raise ValueError("failure is outside the closed vocabulary")
     return ConceptPoolResponse.model_validate(
         {
-            "contract_version": CONCEPT_POOL_CONTRACT_VERSION,
+            "contract_version": request.contract_version,
             "job_id": request.job_id,
             "request_sha256": request.sha256(),
             "status": "failed",
@@ -256,13 +304,13 @@ def ok_pool_response(
     settings: PoolSettingsWire,
     restoration: str,
     restored_text: str | None,
-    pool: tuple[PoolConceptWire, ...],
+    pool: tuple[PoolConceptWire | PoolConceptWireV2, ...],
     seconds: float,
 ) -> ConceptPoolResponse:
     """An ok pool with its digest computed; the validator re-checks every invariant."""
 
     body: dict[str, object] = {
-        "contract_version": CONCEPT_POOL_CONTRACT_VERSION,
+        "contract_version": request.contract_version,
         "job_id": request.job_id,
         "request_sha256": request.sha256(),
         "query_sha256": query_sha256(query),
@@ -309,8 +357,11 @@ __all__ = [
     "CATALOGUE_EMPTY",
     "CATALOGUE_FAILED",
     "CATALOGUE_NOT_BUILT",
+    "CONCEPT_POOL_CONTRACT_V2",
     "CONCEPT_POOL_CONTRACT_VERSION",
+    "CONTRACT_VERSION_UNSUPPORTED",
     "MAX_WIRE_POOL_CONCEPTS",
+    "POOL_CONTRACT_VERSIONS",
     "POOL_FAILURES",
     "RESTORATION_NOT_ELIGIBLE",
     "RESTORATION_OFF",
@@ -321,8 +372,12 @@ __all__ = [
     "ConceptPoolResponse",
     "ConceptRestoredScoring",
     "PoolConceptWire",
+    "PoolConceptWireV2",
+    "PoolContractMismatchError",
+    "PoolContractVersion",
     "PoolSettingsWire",
     "canonical_pool_response_bytes",
+    "configured_pool_version",
     "failed_pool_response",
     "ok_pool_response",
     "pool_request_sha256",

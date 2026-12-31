@@ -55,6 +55,7 @@ _JSON_KEYS: Final = {
             "edit_prompt",
             "image_base64",
             "references",
+            "keep_unchanged",
             "confirm_token",
         }
     ),
@@ -233,6 +234,7 @@ def create_app(
             upload=upload,
             token=body.get("confirm_token"),
             references=references,
+            keep_unchanged=body.get("keep_unchanged"),
         )
         return _json(record, status=202)
 

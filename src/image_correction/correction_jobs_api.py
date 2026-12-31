@@ -17,7 +17,7 @@ from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse, Response
 from starlette.types import Scope
@@ -77,6 +77,7 @@ from image_correction.json_depth import (
     loads_bounded,
     require_json_depth,
 )
+from image_correction.keep_unchanged import KeepUnchangedOverrideError
 from image_correction.licence_provenance import LicenceEntry, LicenceProvenanceError
 from image_correction.planner_attribution import (
     MAX_EDIT_PROVIDER_FAILURES,
@@ -87,6 +88,7 @@ from image_correction.planning_dispatch import (
     GENERATION_EDIT_SCOPE_KEY,
     GENERATION_SOURCE_ORIGIN_KEY,
     IN_PROCESS_JOB_ID,
+    SCOPE_USER_MASK,
     generation_scope,
     is_generated_candidate,
 )
@@ -119,6 +121,7 @@ from image_correction.user_mask import (
     MASK_METADATA_MISMATCH,
     REFERENCE_PART_NOT_ACCEPTED,
     REFERENCE_SENT_AS_MASK,
+    USER_MASK_MEDIA_TYPE,
     USER_MASK_ROLE,
     UserMaskError,
     user_mask_part_issue,
@@ -214,7 +217,7 @@ class CorrectionDeliverableDocument(CorrectionJobsApiModel):
     ``label`` and never infers a pass from the existence of a deliverable.
     """
 
-    kind: Literal["source", "raw_candidate", "composite_candidate"]
+    kind: Literal["source", "raw_candidate", "composite_candidate", "restored_candidate"]
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     label: Literal["passed", "unverified", "not_met", "not_edited", "awaiting_review"]
     reason_codes: tuple[str, ...]
@@ -484,6 +487,7 @@ class DurableCorrectionDispatcher:
         *,
         prior: PriorGenerationMaterial,
         user_references: tuple[UserSuppliedReference, ...] = (),
+        user_mask: bytes | None = None,
     ) -> CorrectionSubmission:
         """Submit a generate-then-correct job (GEN-CORRECT): the generation job's trusted
         ledger and frozen bundle replace the planner call and the retrieval.
@@ -510,15 +514,30 @@ class DurableCorrectionDispatcher:
             raise ValueError("in-process correction submission is not admissible")
         plan = prior.edit_reference_plan
         metadata = request.upstream_metadata or {}
+        scope = generation_scope(request.request_id, metadata)
         if metadata.get(EDIT_REFERENCE_PLAN_SHA256) != (None if plan is None else plan.sha256) or (
             plan is not None and plan.source_sha256 != request.source_sha256
         ):
             raise ValueError("in-process edit reference plan does not match")
-        if GENERATION_EDIT_SCOPE_KEY in metadata and (
-            request.edit_job is None or generation_scope(request.request_id, metadata) is None
-        ):
+        if GENERATION_EDIT_SCOPE_KEY in metadata and (request.edit_job is None or scope is None):
             # The user's scope belongs to a typed edit of the generation job this request names.
             raise ValueError("in-process edit scope is not admissible")
+        part = envelope.user_mask
+        if (scope == SCOPE_USER_MASK) != (part is not None and user_mask is not None):
+            raise UserMaskError(MASK_METADATA_MISMATCH)
+        if part is not None and user_mask is not None:
+            issue = user_mask_part_issue(
+                part.role,
+                part.media_type,
+                part.byte_count,
+                part.sha256,
+                part_media_type=USER_MASK_MEDIA_TYPE,
+                data=user_mask,
+            )
+            if issue is not None:
+                raise UserMaskError(issue)
+            if any(item.sha256 == part.sha256 for item in user_references):
+                raise UserMaskError(REFERENCE_SENT_AS_MASK)
         if GENERATION_SOURCE_ORIGIN_KEY in metadata and (
             request.edit_job is not None
             or not is_generated_candidate(request.request_id, metadata)
@@ -532,7 +551,7 @@ class DurableCorrectionDispatcher:
         if declared != tuple((item.sha256, item.subject) for item in user_references):
             # The digest-bound declaration and the bytes must be the same set, in the same order.
             raise ValueError("in-process correction submission is not admissible")
-        return await self._submit(envelope, source, actor_id, prior, None, user_references)
+        return await self._submit(envelope, source, actor_id, prior, user_mask, user_references)
 
     async def _submit(
         self,
@@ -572,7 +591,7 @@ class DurableCorrectionDispatcher:
                     evaluated_at=_utc_now(),
                     user_mask=user_mask,
                 )
-            except CorrectionPromptBudgetError:
+            except (CorrectionPromptBudgetError, KeepUnchangedOverrideError):
                 # A refusal of the request before any write: an already-admitted job of the
                 # same id must not be failed because a replay was refused.
                 raise
@@ -1304,6 +1323,8 @@ def create_correction_jobs_app(
         except CorrectionPromptBudgetError:
             # Decision 731: the profile prompt budget is a named client refusal, not a 500.
             return _error(422, PROMPT_BUDGET_EXCEEDED_CODE, limits)
+        except KeepUnchangedOverrideError as error:
+            return _error(422, error.code, limits)
         except ValueError:
             return _error(422, "correction_submission_invalid", limits)
         except Exception as error:
@@ -1383,6 +1404,7 @@ def create_correction_jobs_app(
                     job,
                     planning=request.query_params.get("version") == "2",
                     diagnostics=request.query_params.get("diagnostics") == "1",
+                    include_restoration=request.query_params.get("restoration") == "1",
                 ),
                 deadline_monotonic=deadline,
             )
@@ -2178,7 +2200,8 @@ def _deliverable_document(
     """The receipt form of the job's current deliverable; unreadable or absent is None.
 
     A damaged record must not hide the state, reason and ETag of a job, so the receipt
-    omits it; the bytes route reports the integrity failure by name.
+    omits it; the bytes route reports the integrity failure by name. The log names each
+    omission, because the receipt then reads like a job without an image.
     """
 
     try:
@@ -2186,7 +2209,15 @@ def _deliverable_document(
         if deliverable is None:
             return None
         return CorrectionDeliverableDocument.model_validate(deliverable.document())
-    except (CorrectionJobStoreError, OSError, ValueError):
+    except ValidationError:
+        # The stored record is readable and only its receipt form is refused: a code defect.
+        _LOGGER.error("correction_receipt_deliverable_schema_mismatch")
+        return None
+    except (CorrectionJobStoreError, OSError, ValueError) as error:
+        _LOGGER.error(
+            "correction_receipt_deliverable_unreadable",
+            extra={"error_type": type(error).__name__},
+        )
         return None
 
 
@@ -2418,12 +2449,57 @@ def _stored_provider_failures(document: Mapping[str, Any]) -> list[EditProviderF
     return [EditProviderFailure.model_validate(item) for item in raw]
 
 
+def _delivered_summary(store: CorrectionJobStore, job_id: str) -> tuple[str, dict[str, Any]] | None:
+    """The delivered candidate's route and hash-checked report, if readable."""
+
+    try:
+        deliverable = store.current_deliverable(job_id)
+        if deliverable is None:
+            return None
+        records = [
+            item
+            for item in store.candidates_for_job(job_id)
+            if item.ordinal == deliverable.candidate_index
+        ]
+        if len(records) != 1:
+            return None
+        data = store.read_artifact(records[0].result_artifact_id)
+        if hashlib.sha256(data).hexdigest() != records[0].result_sha256:
+            return None
+        summary = loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)
+    except (CorrectionJobStoreError, OSError, ValueError, TypeError):
+        return None
+    if not isinstance(summary, dict) or summary.get("job_id") != job_id:
+        return None
+    return records[0].service_id, summary
+
+
+def applied_restoration(store: CorrectionJobStore, job_id: str) -> dict[str, Any] | None:
+    """What the restore step did to the job's delivered picture (decision 1211).
+
+    The store answers through the binding that serves the picture; ``None`` without one."""
+
+    try:
+        evidence = store.delivered_restoration(job_id)
+    except (CorrectionJobStoreError, OSError, ValueError, TypeError):
+        return None
+    if evidence is None or evidence.effective is None:
+        return None
+    return {
+        "requested": evidence.requested,
+        "effective": evidence.effective,
+        "restored_fraction": evidence.restored_fraction,
+        "skip_reason": evidence.skip_reason,
+    }
+
+
 def _job_details(
     store: CorrectionJobStore,
     job: DurableCorrectionJob,
     *,
     planning: bool = False,
     diagnostics: bool = False,
+    include_restoration: bool = False,
 ) -> dict[str, Any]:
     """The read-only details document of one job (R-267): everything is read from what the
     job already stored, hash-checked against its candidate record; a part that cannot be read
@@ -2442,28 +2518,17 @@ def _job_details(
         document["planning"] = planning_details(store, job, diagnostics=diagnostics)
         if diagnostics:
             document["planning"].update(_first_stop_details(store, job))
-    try:
-        deliverable = store.current_deliverable(job.job_id)
-        if deliverable is None:
-            return document
-        records = [
-            item
-            for item in store.candidates_for_job(job.job_id)
-            if item.ordinal == deliverable.candidate_index
-        ]
-        if len(records) != 1:
-            return document
-        data = store.read_artifact(records[0].result_artifact_id)
-        if hashlib.sha256(data).hexdigest() != records[0].result_sha256:
-            return document
-        summary = loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)
-    except (CorrectionJobStoreError, OSError, ValueError, TypeError):
+    delivered = _delivered_summary(store, job.job_id)
+    if delivered is None:
         return document
-    if not isinstance(summary, dict) or summary.get("job_id") != job.job_id:
-        return document
+    service_id, summary = delivered
     document["stage_timings"] = _details_timings(summary.get("stage_timings"))
+    if include_restoration:
+        restoration = applied_restoration(store, job.job_id)
+        if restoration is not None:
+            document["keep_unchanged"] = restoration
     checks, preservation = _details_checks(summary)
-    texts = _details_requirement_texts(store, job.job_id, records[0].service_id)
+    texts = _details_requirement_texts(store, job.job_id, service_id)
     document["requirements"] = [
         {
             "id": item["requirement_id"],

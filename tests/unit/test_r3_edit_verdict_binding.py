@@ -198,8 +198,8 @@ class EditReceiptDouble:
             None,
         )
 
-    async def details(self, job_id: str) -> dict[str, str]:
-        return {"job_id": job_id}
+    async def details(self, job_id: str, *, restoration: bool) -> dict[str, Any]:
+        return {"job_id": job_id, "restoration": restoration}
 
 
 def run_edit(
@@ -273,7 +273,7 @@ def test_ui_edit_wrapper_keeps_receipt_and_details(tmp_path: Path) -> None:
     service = TrackedEdit(EditReceiptDouble(True, True))
     run_edit(tmp_path, service, "UI submitted café.")
     job = tmp_path / OUT / RUN / CASE
-    assert service.details == {REQUEST: {"job_id": REQUEST}}
+    assert service.details == {REQUEST: {"job_id": REQUEST, "restoration": True}}
     assert cli(tmp_path, job, "intent_met") == 0
     assert scan(tmp_path)["verdict"] == "PASS"
 

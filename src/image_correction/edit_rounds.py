@@ -18,6 +18,7 @@ from image_correction.correction_pipeline import (
 )
 from image_correction.edit_round_reasons import (
     EDIT_ROUNDS_EXHAUSTED,
+    ROUND_KEEP_UNCHANGED_OFF,
     ROUND_SCOPE_UNSUPPORTED,
     ROUNDS_DEADLINE_UNAVAILABLE,
     ROUNDS_NOT_APPLICABLE_RESIZED,
@@ -27,6 +28,7 @@ from image_correction.reference_pass_execution import (
     EDIT_ROUND_PHASE,
     EDIT_ROUND_WHOLE_PHASE,
     _persist_pass,
+    keep_unchanged_off_refused,
 )
 from image_correction.region_scope import narrowed_plan
 from image_correction.reviewed_authorizations import (
@@ -228,7 +230,11 @@ def run_edit_rounds(
             ),
         )
         work = binding.work.model_copy(update={"deadline_monotonic": deadline_monotonic})
-        current = binding.runner(work)
+        edited = binding.runner(work)
+        if keep_unchanged_off_refused(edited):
+            # Nothing was sent: the earlier round's picture stays the answer, with the reason.
+            return _chain(_with_reason(current, ROUND_KEEP_UNCHANGED_OFF), results)
+        current = edited
         _persist_pass(registry, current, ordinal, phase=EDIT_ROUND_PHASE)
         results.append(current)
         bindings.append(binding)

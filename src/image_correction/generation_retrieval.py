@@ -70,6 +70,7 @@ from image_correction.generation_references import (
     GenerationReferenceError,
     GenerationRefillCandidate,
     KeywordStatus,
+    PartDelivery,
     Resolution,
     RetrievalFailureDetail,
     VariantRequest,
@@ -84,6 +85,7 @@ from image_correction.knowledge_auto_bundles import (
     AutoBundleKeyword,
     AutoBundleRequest,
     AutoReferenceBundle,
+    ConceptPictureDrop,
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole
@@ -575,6 +577,8 @@ def build_retrieval_request(
     picks: Mapping[str, RouteAPick] | None = None,
     catalogue_only: bool = False,
     reserve_per_keyword: int = 0,
+    total_reference_limit: int | None = None,
+    prefer_item_alone: bool = False,
 ) -> AutoBundleRequest:
     """The knowledge request for the request-status keywords (local destination only).
 
@@ -596,6 +600,8 @@ def build_retrieval_request(
         picks=picks,
         catalogue_only=catalogue_only,
         reserve_per_keyword=reserve_per_keyword,
+        total_reference_limit=total_reference_limit,
+        prefer_item_alone=prefer_item_alone,
     )
 
 
@@ -619,6 +625,8 @@ def freeze_reference_request(
     picks: Mapping[str, RouteAPick] | None,
     catalogue_only: bool,
     reserve_per_keyword: int = 0,
+    total_reference_limit: int | None = None,
+    prefer_item_alone: bool = False,
 ) -> AutoBundleRequest:
     if not requested:
         raise GenerationReferenceError("no keyword to retrieve")
@@ -638,6 +646,8 @@ def freeze_reference_request(
         max_bundle_bytes=max_bundle_bytes,
         per_keyword_max_references=per_keyword_max_references,
         reserve_per_keyword=reserve_per_keyword,
+        total_reference_limit=total_reference_limit,
+        prefer_item_alone=prefer_item_alone,
         keywords=tuple(
             AutoBundleKeyword(
                 requirement_id=item.requirement_id,
@@ -679,6 +689,7 @@ def bind_catalogue_allocations(
             for row in bundle.allocations
         ),
         picks,
+        per_keyword=any(item.part is not None for item in bundle.allocations),
     )
     if not rows:
         return bundle
@@ -702,6 +713,7 @@ def retrieve_generation_references(
     picks: Sequence[RouteAPick] = (),
     variants: VariantRequest | None = None,
     transfer_reader_policy: StoreReaderPolicy | None = None,
+    part_delivery: PartDelivery | None = None,
 ) -> GenerationRetrievalOutcome:
     """Retrieve, allocate and freeze the references of one generation job.
 
@@ -731,7 +743,16 @@ def retrieve_generation_references(
         requested = tuple(item for item in requested if item.requirement_id in by_keyword)
     if not requested:
         return replace(
-            _text_only(keyword_set, settings, job_id, failure=None, resolution="not_retrieved"),
+            _text_only(
+                keyword_set,
+                settings,
+                job_id,
+                failure=None,
+                resolution="not_retrieved",
+                picture_drops=dict.fromkeys(unselected, "concept_not_selected")
+                if part_delivery is not None
+                else None,
+            ),
             catalogue_unselected=unselected,
         )
     if settings.knowledge is None:
@@ -740,6 +761,24 @@ def retrieve_generation_references(
     # the read, the per-keyword count the one the allocator applies (decision 740).
     max_bundle_bytes = settings.knowledge.max_bundle_bytes
     per_keyword = settings.per_keyword_max_references + settings.refill_reserve_per_keyword
+    picture_limit = min(settings.total_reference_limit, generator_max_reference_images)
+    if part_delivery is not None and picture_limit == 0:
+        return _text_only(
+            keyword_set,
+            settings,
+            job_id,
+            failure=None,
+            resolution="not_retrieved",
+            picture_drops={
+                item.requirement_id: "concept_not_selected"
+                if item.requirement_id in unselected
+                else "picture_limit"
+                for item in keyword_set.requested
+            },
+            cap_reasons=(
+                "editor_reference_limit" if receiver == "editor" else "generator_reference_limit",
+            ),
+        )
     request = build_retrieval_request(
         keyword_set,
         job_id=job_id,
@@ -748,6 +787,8 @@ def retrieve_generation_references(
         picks=by_keyword,
         catalogue_only=catalogue_only,
         reserve_per_keyword=settings.refill_reserve_per_keyword,
+        total_reference_limit=picture_limit if part_delivery is not None else None,
+        prefer_item_alone=part_delivery == "prefer_item_alone",
     )
     try:
         client = client_factory()
@@ -801,6 +842,11 @@ def retrieve_generation_references(
     try:
         if catalogue_only:
             check_catalogue_members(retrieved.bundle, by_keyword)
+        if part_delivery is not None and (
+            retrieved.bundle.picture_selection is None
+            or retrieved.bundle.picture_selection.total_reference_limit != picture_limit
+        ):
+            raise GenerationReferenceError("a representative freeze must bind the receiving limit")
         material = GenerationBundleMaterial(
             bundle=retrieved.bundle, blobs=retrieved.blobs, keywords=requested
         )
@@ -815,11 +861,13 @@ def retrieve_generation_references(
             horizon=horizon,
             variants=variants,
             transfer_reader_policy=transfer_reader_policy,
+            part_delivery=part_delivery,
         )
     except GenerationReferenceError:
         return _text_only(keyword_set, settings, job_id, failure=BUNDLE_INVALID)
     service = retrieved.bundle
     resolutions: dict[str, Resolution] = dict(allocation.resolutions)
+    unselected_reason: ConceptPictureDrop = "concept_not_selected"
     bundle = build_generation_bundle(
         _body(
             keyword_set,
@@ -836,6 +884,16 @@ def retrieve_generation_references(
             references=allocation.references,
             allocations=allocation.allocations,
             cap_reasons=allocation.cap_reasons,
+            picture_drops=(
+                dict.fromkeys(unselected, unselected_reason)
+                | {
+                    row.requirement_id: row.concept_drop_reason
+                    for row in service.keywords
+                    if row.concept_drop_reason is not None
+                }
+                if part_delivery is not None
+                else None
+            ),
         )
     )
     try:
@@ -899,6 +957,8 @@ def _text_only(
     failure: str | None,
     resolution: Resolution = "retrieval_unavailable",
     detail: RetrievalFailureDetail | None = None,
+    picture_drops: Mapping[str, ConceptPictureDrop] | None = None,
+    cap_reasons: tuple[str, ...] = (),
 ) -> GenerationRetrievalOutcome:
     """Text-only evidence: unavailable (``failure`` set, capped) or no keyword (not capped)."""
 
@@ -922,7 +982,8 @@ def _text_only(
             cap=None,
             references=(),
             allocations=(),
-            cap_reasons=(),
+            cap_reasons=cap_reasons,
+            picture_drops=picture_drops,
         )
     )
     return GenerationRetrievalOutcome(bundle, MappingProxyType({}), None)
@@ -945,6 +1006,7 @@ def _body(
     allocations: object,
     cap_reasons: tuple[str, ...],
     failure_detail: RetrievalFailureDetail | None = None,
+    picture_drops: Mapping[str, ConceptPictureDrop] | None = None,
 ) -> dict[str, object]:
     reasons = set(keyword_set.cap_reasons) | set(cap_reasons)
     if failure is not None:
@@ -983,6 +1045,7 @@ def _body(
                 subject=item.subject,
                 stated_attributes=item.stated_attributes,
                 facets=item.facets,
+                picture_drop_reason=(picture_drops or {}).get(item.requirement_id),
             )
             for item in keyword_set.keywords
         ),

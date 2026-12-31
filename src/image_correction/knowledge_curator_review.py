@@ -145,12 +145,12 @@ def _is_pending(record: KnowledgeRecord) -> bool:
 
 
 def pending_groups(
-    store: KnowledgeStore, max_read_records: int, *, heads: Iterable[KnowledgeRecord] | None = None
+    store: KnowledgeStore, *, heads: Iterable[KnowledgeRecord] | None = None
 ) -> list[PendingGroup]:
     """Pending-review records grouped by image; reads the store, so no page cap applies."""
 
     if heads is None:
-        heads = store.list_current(max_read_records, require_complete=True)
+        heads = store.list_current()
     pending = [record for record in heads if _is_pending(record)]
     concepts = {
         record.record_id: record.payload.concept
@@ -380,7 +380,7 @@ def decide_records_batched(
         nonlocal last_heads, link_index
         planned: list[KnowledgeRecord] = []
         failure: dict[str, Any] | None = None
-        limit = api_settings.record_scan_limit if approve else store._limits.max_read_records
+        limit = api_settings.record_scan_limit if approve and _authorization is None else None
         heads, generation, digest = authorization.read_heads(
             limit, allow_refresh=_authorization is None
         )

@@ -60,3 +60,21 @@ Run 439 spent its cap of 3 in planner order and sent the keyword alone, so some 
 ## Verification status
 
 Source and CPU tests with labelled doubles (no live call, no key read, no network). Contract cross-checks done in the batch merge: the generation request v3 uses the service's field names and normalizer, the stage's refusal set equals the six codes the service can refuse a v5 keyword with, and a real record from the stage writer passes the run gate's `route_a` check ([batch QA](../../tasks/R3_BATCH3_QA.md)).
+## Batching Route A selection
+
+Decisions 1196 and 1201, R-206, R-258 and R-267. An opted-in selector fills each
+call from the existing ranked spend order. Every keyword sends its full candidate
+pool, its own occurrence context and its own glossary hints. Exact keyword and
+candidate IDs bind the complete reply. A relation row without a qualifying
+candidate yields `picked_none`. A keyword whose full row exceeds a call limit
+gets a refusal before dispatch. The named backend's grant, ledger and deadline
+continue to govern calls. The selector uses the configured pool wire version
+and keeps the representative assets returned by v2. [Profile reference](../../configs/README.md#route-a-keys-r3-route-a-experimental-decisions-434-442)
+
+Version 6 stores ordered keyword membership, logical call and payload digests,
+reply digests, elapsed seconds and the final outcome per keyword. The retrieval
+receipt binds this record for resume and preflight replay. The existing versions
+keep their wire shapes. Reports distinguish logical requests from provider
+ledger attempts, which can include transport retries. Claude Messages, OpenAI
+SDK and local client boundary tests use labelled doubles. Live selection accuracy,
+latency and rollout limits await the M-B comparison.

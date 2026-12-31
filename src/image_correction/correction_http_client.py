@@ -604,7 +604,12 @@ class HttpEditService:
         )
 
     async def details(
-        self, job_id: str, *, planning: bool = False, diagnostics: bool = False
+        self,
+        job_id: str,
+        *,
+        planning: bool = False,
+        diagnostics: bool = False,
+        restoration: bool = False,
     ) -> dict[str, Any] | None:
         """The read-only details document of the job, or ``None`` when the service has none
         (an older server, a refusal) or it is not exactly the documented shape."""
@@ -613,6 +618,8 @@ class HttpEditService:
             suffix = "?version=2" if planning else ""
             if planning and diagnostics:
                 suffix += "&diagnostics=1"
+            if restoration:
+                suffix += "&restoration=1" if suffix else "?restoration=1"
             reply = await self._exchange(
                 "GET",
                 f"{_JOBS_PREFIX}/{_checked(job_id)}/details{suffix}",
@@ -629,6 +636,8 @@ class HttpEditService:
         if document.get("job_id") != job_id:
             return None
         keys = set(document)
+        if restoration:
+            keys.discard("keep_unchanged")
         schema = document.get("schema")
         if schema == DETAILS_SCHEMA and keys == _DETAILS_KEYS:
             return document
@@ -791,7 +800,8 @@ def _deliverable_document(value: object) -> dict[str, Any]:
     if (
         not isinstance(value, dict)
         or set(value) != _DELIVERABLE_KEYS
-        or value["kind"] not in {"source", "raw_candidate", "composite_candidate"}
+        or value["kind"]
+        not in {"source", "raw_candidate", "composite_candidate", "restored_candidate"}
         or not isinstance(value["sha256"], str)
         or SHA256_HEX.fullmatch(value["sha256"]) is None
         or not isinstance(value["label"], str)

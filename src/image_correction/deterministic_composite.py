@@ -35,6 +35,7 @@ from image_correction.contracts import Sha256Digest
 from image_correction.editor_contracts import MAX_MASK_IMAGE_BYTES
 from image_correction.image_headers import (
     ImageOrientationError,
+    displayed_image,
     read_image_orientation,
     read_png_structure,
 )
@@ -353,6 +354,9 @@ class CompositeCode(StrEnum):
     # R3-CONFIG-EFFECT-FOLLOWUP Batch 5: the request's seam and dilation passes over its
     # pixels exceed the route's ``max_feather_pixel_passes``.
     FEATHER_BUDGET_EXCEEDED = "composite_feather_budget_exceeded"
+    # Decision 1211: the request asks for the picture as the editor painted it, but this local
+    # edit is delivered only as a composite (``keep_unchanged.RESTORE_OFF_REFUSED``).
+    KEEP_UNCHANGED_OFF_REFUSED = "keep_unchanged_off_refused_by_composite"
 
 
 # Proven pre-call rejections: no editor call happened, so the ordered candidate policy
@@ -371,6 +375,7 @@ COMPOSITE_PRECALL_REFUSALS = frozenset(
         CompositeCode.RESOLUTION_UNSUPPORTED.value,
         CompositeCode.RESOLUTION_MASK_LOST.value,
         CompositeCode.FEATHER_BUDGET_EXCEEDED.value,
+        CompositeCode.KEEP_UNCHANGED_OFF_REFUSED.value,
     }
 )
 
@@ -638,18 +643,68 @@ class CanonicalImage:
         return self.rgba.size
 
 
+# Protocol-bound PNG values from the sRGB chunk specification. Rendering intent 0 is perceptual.
+_SRGB_CHROMATICITIES = struct.pack(">8I", 31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000)
+_SRGB_COLOR = ColorSignature(None, ((b"sRGB", b"\x00"),))
+
+
+def _srgb_gamma_sample(sample: int, gamma: float) -> int:
+    # PNG gAMA encodes the file exponent. IEC 61966-2-1 defines the sRGB transfer curve.
+    linear = math.pow(sample / 255, 1 / gamma)
+    srgb = 12.92 * linear if linear <= 0.0031308 else 1.055 * math.pow(linear, 1 / 2.4) - 0.055
+    return round(srgb * 255)
+
+
+def _normalize_srgb(rgba: Image.Image, color: ColorSignature) -> Image.Image:
+    chunks = dict(color.png_chunks)
+    if color.icc_profile is not None:
+        from PIL import ImageCms
+
+        try:
+            with rgba.convert("RGB") as rgb:
+                converted = ImageCms.profileToProfile(
+                    rgb,
+                    ImageCms.ImageCmsProfile(io.BytesIO(color.icc_profile)),
+                    ImageCms.createProfile("sRGB"),
+                    renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC,
+                )
+                assert converted is not None  # Pillow returns None only for inPlace=True.
+                with converted:
+                    return converted.convert("RGBA")
+        except (ImageCms.PyCMSError, OSError, ValueError) as error:
+            raise _ColorAmbiguityError("ICC conversion to sRGB failed") from error
+    if b"sRGB" in chunks:
+        return rgba
+    chromaticities = chunks.get(b"cHRM")
+    if chromaticities is not None and chromaticities != _SRGB_CHROMATICITIES:
+        raise _ColorAmbiguityError("PNG primaries need a supported colour profile")
+    gamma_chunk = chunks.get(b"gAMA")
+    if gamma_chunk is None:
+        return rgba
+    if len(gamma_chunk) != 4:
+        raise _ColorAmbiguityError("PNG gamma is invalid")
+    (encoded_gamma,) = struct.unpack(">I", gamma_chunk)
+    if encoded_gamma == 0:
+        raise _ColorAmbiguityError("PNG gamma is zero")
+    table = [_srgb_gamma_sample(sample, encoded_gamma / 100000) for sample in range(256)]
+    return rgba.point(table * 3 + list(range(256)))
+
+
 def canonical_rgba8(
     data: bytes,
     *,
     max_image_pixels: int,
     role: Literal["source", "candidate", "final"],
+    normalize_srgb: bool = False,
 ) -> CanonicalImage:
     """Decode bytes to EXIF-corrected RGBA8 or refuse any ambiguous interpretation.
 
     Only single-frame 8-bit RGB or RGBA images with an absent or identity EXIF
     orientation, no palette transparency, fully opaque alpha and reproducible colour
     metadata are accepted. Under those rules the EXIF correction is the identity, so the
-    canonical canvas equals the stored canvas.
+    canonical canvas equals the stored canvas. Restoration opts into a comparison
+    in the displayed frame with samples converted to sRGB. Composite callers keep
+    the exact-sample interpretation required by their preservation claim.
     """
 
     codes = _ROLE_CODES[role]
@@ -690,7 +745,7 @@ def canonical_rgba8(
                 orientation = (
                     png.orientation if png is not None else read_image_orientation(data, opened)
                 )
-                if orientation != 1:
+                if orientation != 1 and not normalize_srgb:
                     raise CompositeRefusalError(codes["exif"])
                 if opened.mode not in _CANONICAL_MODES:
                     raise CompositeRefusalError(codes["format"])
@@ -698,7 +753,11 @@ def canonical_rgba8(
                     raise CompositeRefusalError(codes["alpha"])
                 opened.load()
                 decoded_mode: Literal["RGB", "RGBA"] = "RGBA" if opened.mode == "RGBA" else "RGB"
-                rgba = opened.convert("RGBA")
+                if orientation == 1:
+                    rgba = opened.convert("RGBA")
+                else:
+                    with displayed_image(data, opened) as displayed:
+                        rgba = displayed.convert("RGBA")
     except ImageOrientationError as error:
         raise CompositeRefusalError(codes["exif"]) from error
     except CompositeRefusalError:
@@ -713,6 +772,12 @@ def canonical_rgba8(
         raise CompositeRefusalError(codes["undecodable"]) from error
     if rgba.getchannel("A").getextrema() != (255, 255):
         raise CompositeRefusalError(codes["alpha"])
+    if normalize_srgb:
+        try:
+            normalized = _normalize_srgb(rgba, color)
+        except _ColorAmbiguityError as error:
+            raise CompositeRefusalError(codes["color"]) from error
+        rgba, color = normalized, _SRGB_COLOR
     return CanonicalImage(rgba=rgba, decoded_mode=decoded_mode, color=color)
 
 

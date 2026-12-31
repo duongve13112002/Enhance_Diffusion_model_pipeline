@@ -69,9 +69,17 @@ from image_correction.claude_arm_manifest import load_arm_job_manifest
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_settings import ArmLimits
 from image_correction.claude_visual_transport import claude_evaluation_verification_id
-from image_correction.concept_pool_contracts import CONCEPT_POOL_CONTRACT_VERSION
-from image_correction.concept_selection_prompts import PARSER_VERSION, RELATIONS
+from image_correction.concept_pool_contracts import (
+    CONCEPT_POOL_CONTRACT_VERSION,
+    configured_pool_version,
+)
+from image_correction.concept_selection_prompts import (
+    BATCH_PARSER_VERSION,
+    PARSER_VERSION,
+    RELATIONS,
+)
 from image_correction.concept_selection_schema import (
+    BATCH_RECORD_DIGEST,
     CONTEXT_NONE,
     CONTEXT_SENT,
     CONTEXT_SENTENCE,
@@ -92,11 +100,14 @@ from image_correction.concept_selection_schema import (
     RECORD_VERSION_2,
     RECORD_VERSION_3,
     RECORD_VERSION_4,
+    RECORD_VERSION_6,
     ConceptSelectionRecord,
     KeywordRecord,
+    SelectionBatchPolicy,
     StageFailureRecord,
     assets_outside_pick,
     parse_record,
+    selection_record_sha256,
 )
 from image_correction.config import (
     REFERENCES_TRANSFER_READER_OFF,
@@ -155,7 +166,7 @@ from image_correction.prompt_enhancement import (
 )
 from image_correction.references import AssertionStatus, RightsAction, RightsDecision
 from image_correction.route_a_context import ContextFailure, recompute_context
-from image_correction.vlm_provider_ids import stored_provider_id
+from image_correction.vlm_provider_ids import PROVIDER_OPENAI, stored_provider_id
 
 if TYPE_CHECKING or __package__:
     from .list_zero_reference_jobs import (
@@ -198,7 +209,12 @@ CLAUDE_VERIFIER: Final = PROVIDER_CLAUDE
 # Protocol-bound: the route-A record versions that carry the ordering and context fields (decision
 # 446); version 3 (decision 456) only renames the provider ids and version 4 (decisions 454, 456)
 # adds the Gemini provider.
-CONTEXT_RECORD_VERSIONS: Final = (RECORD_VERSION_2, RECORD_VERSION_3, RECORD_VERSION_4)
+CONTEXT_RECORD_VERSIONS: Final = (
+    RECORD_VERSION_2,
+    RECORD_VERSION_3,
+    RECORD_VERSION_4,
+    RECORD_VERSION_6,
+)
 # Protocol-bound: scratch files of the knowledge store copy (SQLite database, WAL, shared memory).
 STORE_DATABASE: Final = "knowledge.sqlite3"
 STORE_BLOBS: Final = "blobs"
@@ -286,6 +302,7 @@ DROP_OUTCOMES: Final[Mapping[str, str]] = MappingProxyType(
         "dropped_binding_conflict": LOSS,
         "dropped_unsafe_transfer_text": LOSS,
         "dropped_subject_unresolved": LOSS,
+        "dropped_description_unavailable": LOSS,
         "dropped_rights_expiring": LOSS,
         "dropped_bundle_ttl_insufficient": LOSS,
         "dropped_not_editor_input": LOSS,
@@ -433,6 +450,9 @@ class RouteAProfile:
     pool_concurrency: int
     reply_excerpt_bytes: int
     vlm_stage: str | None = None
+    batch: SelectionBatchPolicy | None = None
+    openai_arm_id: str | None = None
+    pool_contract: str = CONCEPT_POOL_CONTRACT_VERSION
 
 
 @dataclass(frozen=True, slots=True)
@@ -1768,7 +1788,7 @@ def _route_a_problems(error: ValidationError) -> list[dict[str, str]]:
 
 
 def _route_a_profile_differences(block: ConceptSelectionRecord, route: RouteAProfile) -> list[str]:
-    recorded = {
+    recorded: dict[str, object] = {
         "label": block.label,
         # A version 1 or 2 record spells the provider as it was before the rename.
         "provider_id": _current_provider(block.provider_id),
@@ -1780,13 +1800,18 @@ def _route_a_profile_differences(block: ConceptSelectionRecord, route: RouteAPro
         "pick_relations": tuple(block.pick_relations),
         "max_calls_per_job": block.max_calls_per_job,
     }
-    configured = {name: getattr(route, name) for name in recorded}
+    configured: dict[str, object] = {name: getattr(route, name) for name in recorded}
     # The parser and the pool wire contract of this build: the writer's own constants, so a job
     # run on another build never passes for the one a paid run would use.
-    recorded |= {"parser_version": block.parser_version, "pool_contract": block.pool_contract}
+    recorded |= {
+        "parser_version": block.parser_version,
+        "pool_contract": block.pool_contract,
+        "batch": block.batch,
+    }
     configured |= {
-        "parser_version": PARSER_VERSION,
-        "pool_contract": CONCEPT_POOL_CONTRACT_VERSION,
+        "parser_version": PARSER_VERSION if route.batch is None else BATCH_PARSER_VERSION,
+        "pool_contract": route.pool_contract,
+        "batch": route.batch,
     }
     if block.record_version in CONTEXT_RECORD_VERSIONS:
         names = (
@@ -1826,11 +1851,17 @@ def _check_route_a_calls(
         raise _CheckError("ledger_unreadable", **detail)
     # Only an undercount is a defect: a dispatched call may leave no ledger row (a duplicate call
     # id the ledger refused, a deadline that passed before the reservation), never the reverse.
-    if dispatched < max(by_keyword, ledger):
+    if block.batch is None and dispatched < max(by_keyword, ledger):
         raise _CheckError("calls_undercounted", **detail)
+    if (
+        block.batch is not None
+        and isinstance(route.max_calls_per_job, int)
+        and ledger > route.max_calls_per_job
+    ):
+        raise _CheckError("calls_over_cap", cap=route.max_calls_per_job, **detail)
     # Every called row exists only after a parsed reply, and a parsed reply was reserved.
     replies = sum(1 for row in block.keywords if row.outcome in CALLED_OUTCOMES)
-    if block.calls_ok < replies:
+    if block.batch is None and block.calls_ok < replies:
         raise _CheckError("field_inconsistent", reason="calls_ok_below_replies", **detail)
     if block.calls_ok > ledger:
         raise _CheckError("field_inconsistent", reason="calls_ok_above_ledger", **detail)
@@ -2050,6 +2081,14 @@ def check_route_a(
     differences = _route_a_profile_differences(block, route)
     if differences:
         raise _CheckError("route_a_profile_mismatch", fields=differences, **detail)
+    if block.batch is not None:
+        retrieval = record.get("retrieval")
+        if isinstance(retrieval, Mapping) and "bundle_sha256" in retrieval:
+            stages = retrieval.get("stages")
+            if not isinstance(stages, Mapping) or stages.get(
+                BATCH_RECORD_DIGEST
+            ) != selection_record_sha256(raw):
+                raise _CheckError("route_a_record_invalid", reason="batch_digest_mismatch")
     if route.provider_id == PROVIDER_CLAUDE:
         arm = profile.arm
         if arm is None:
@@ -2073,6 +2112,9 @@ def check_route_a(
             route.window_key != window.authorizing_decision
         ):
             raise _CheckError("window_mismatch", expected=expected, **detail)
+    elif route.provider_id == PROVIDER_OPENAI and route.batch is not None:
+        if (block.arm_id, block.window_decision) != (route.openai_arm_id, route.window_key):
+            raise _CheckError("window_mismatch", **detail)
     elif (block.arm_id, block.window_decision, block.arm_role) != (None, None, None) or (
         route.window_key is not None
     ):
@@ -2394,6 +2436,8 @@ def route_a_profile(resolved: Any) -> RouteAProfile | None:
     selection = None if pipeline is None else pipeline.retrieval.concept_selection
     if selection is None:
         return None
+    openai = getattr(resolved.settings, "openai_vlm", None)
+    knowledge = getattr(resolved.settings, "knowledge", None)
     return RouteAProfile(
         label=selection.label,
         provider_id=selection.provider_id,
@@ -2411,6 +2455,15 @@ def route_a_profile(resolved: Any) -> RouteAProfile | None:
         pool_concurrency=selection.pool_concurrency,
         reply_excerpt_bytes=selection.reply_excerpt_bytes,
         vlm_stage=selection.vlm_stage,
+        batch=selection.batch,
+        openai_arm_id=None if openai is None else openai.window.arm_id,
+        pool_contract=configured_pool_version(
+            has_reference_selection=(
+                selection.batch is not None
+                and knowledge is not None
+                and knowledge.reference_selection is not None
+            ),
+        ),
     )
 
 
@@ -2463,6 +2516,9 @@ def store_lookup(resolved: Any, scratch_root: Path, copy_retries: int) -> AssetL
         busy_timeout_ms=settings.busy_timeout_ms,
         max_records_per_transaction=settings.max_records_per_transaction,
         max_read_records=settings.max_read_records,
+        scan_page_rows=settings.scan_page_rows,
+        scan_page_bytes=settings.scan_page_bytes,
+        scan_timeout_seconds=settings.scan_timeout_seconds,
         max_read_connections=settings.max_read_connections,
         max_write_connections=settings.max_write_connections,
     )

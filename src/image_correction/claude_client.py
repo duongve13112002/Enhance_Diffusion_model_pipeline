@@ -722,6 +722,7 @@ class ClaudeStageCompletion[T]:
     content: str
     sha256: str
     receipt: Mapping[str, object]
+    request_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -1078,6 +1079,11 @@ class ClaudeStageClient:
         return (
             f"ClaudeStageClient(provider={CLAUDE_PROVIDER_ID!r}, "
             f"model={self.settings.model_id!r}, credentials=<redacted>)"
+        )
+
+    def require_description_credential(self) -> None:
+        self._secret_loader.validate_file(
+            self.settings.api_key_file.replace("\\", "/").removeprefix("./")
         )
 
     def usd_call(self, input_tokens_upper: int) -> ClaudeUsdCall:
@@ -1643,7 +1649,7 @@ class ClaudeStageClient:
                     ) from None
                 classified = None
             else:
-                return ClaudeStageCompletion(value, content, digest, receipt)
+                return ClaudeStageCompletion(value, content, digest, receipt, request_sha256)
             safe_content = not _contains_escaped_credential(content, credential)
             saved = (
                 self._failure_capture.save(

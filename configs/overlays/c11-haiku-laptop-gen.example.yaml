@@ -54,6 +54,7 @@ requirement_planner:
       # C11 e3: required under judge; one reader call per job (the window's reader ceiling / jobs).
       max_calls_per_job: 1
 generation_pipeline:
+  part_instruction: null
   retrieval:
     mode: auto  # C11 admission needs the automatic reference path to have an effect
 # The merged VLM step replaces the planner chain and must be exactly `local_vlm` (config.py), so it

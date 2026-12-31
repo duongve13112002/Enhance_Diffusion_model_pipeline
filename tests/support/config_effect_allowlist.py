@@ -155,6 +155,7 @@ _RECORD_CLASSES = (
     "image_generation.GenerationRequest",
     "knowledge_api.IndexStatus",
     "knowledge_auto_bundles.AutoReferenceBundle",
+    "knowledge_auto_bundles.AutoReferenceBundleV5",
     "knowledge_auto_bundles.AutoBundleEntry",
     "knowledge_auto_bundles.AutoThresholdSet",
     "knowledge_contracts.ConflictPayload",
@@ -203,6 +204,10 @@ _RECORD = (
     "settings keys"
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
+    (
+        "keep_unchanged.KeepUnchangedEvidence",
+        "Durable candidate evidence. The nested settings are already scanned through each route.",
+    ),
     (
         "observation_audit._AnchorObservationWire",
         "Strict SOURCE audit reply. The role enum and 0 to 1000 grid are protocol values. "
@@ -262,6 +267,11 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "VLM response wire schema for candidate screening; strict reply and outcome validation "
         "is exercised in test_knowledge_curator_manifest.py. "
         "CuratorImportProfile is the scanned deployment configuration.",
+    ),
+    (
+        "knowledge_store_description_wire.DescriptionReply",
+        "VLM response wire schema validated against the scheduled concept and picture roster "
+        "in test_knowledge_store_description.py. CuratorImportProfile owns stage configuration.",
     ),
     (
         "merged_vlm_contract.IntentReading",
@@ -934,7 +944,6 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
             "config.CorrectionTechnicalVerificationSettings.max_outside_support_change_ratio",
             "config.CorrectionTechnicalVerificationSettings.max_protected_change_ratio",
             "config.CorrectionTechnicalVerificationSettings.outside_support_mode",
-            "config.CorrectionTechnicalVerificationSettings.pixel_change_threshold",
         ),
     ),
     *_mapping(
@@ -1287,6 +1296,12 @@ _ROOT_MARKER_REASON = MARKER_REASON + "; the cited loader model_validates the ro
 
 
 EXEMPTIONS: tuple[Exemption, ...] = (
+    *_gates(
+        "config.ReferencePartInstructionSettings",
+        "template_id template_sha256",
+        "config.py|ReferencePartInstructionSettings.validate_template",
+        _TESTS + "test_storebind.py::test_part_profile_refuses_wrong_template_and_modes",
+    ),
     Exemption(
         "gemini_reference_smoke.GeminiReferenceOptions.experiment",
         EVIDENCE_IDENTITY,

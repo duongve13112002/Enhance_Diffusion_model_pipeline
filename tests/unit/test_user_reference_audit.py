@@ -251,7 +251,9 @@ def _replies(invoked: AuditInvocation, *, ambiguous: bool = False) -> list[str]:
 
 def _wire_images(provider: str, call: dict[str, Any]) -> tuple[bytes, ...]:
     if provider == "gemini":
-        return tuple(part.inline_data.data for part in call["contents"].parts[1:])
+        labelled = call["contents"].parts[1:]
+        assert all(part.text.startswith("IMAGE_LABEL: ") for part in labelled[::2])
+        return tuple(part.inline_data.data for part in labelled[1::2])
     blocks = call["messages"][-1]["content"]
     if provider == "claude":
         return tuple(

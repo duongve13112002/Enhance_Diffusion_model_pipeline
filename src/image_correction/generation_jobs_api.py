@@ -19,10 +19,19 @@ from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, FastAPI, Request
-from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    field_validator,
+)
 from starlette.responses import Response
 from starlette.types import Scope
 
+from image_correction.contracts import explicit_restore_choice
 from image_correction.correction_api import (
     CorrectionApiLimits,
     MultipartLimitError,
@@ -41,6 +50,7 @@ from image_correction.generation_pipeline import (
     GenerationSubmission,
     PromptTexts,
     RequestImage,
+    RequestMask,
     ResolvedSubmission,
     deliverable_record,
 )
@@ -60,7 +70,7 @@ _JOB_ID_PATH = re.compile(r"^gen-[0-9a-f]{24}$")
 # Multipart submit part names (protocol-bound): the request JSON and the declared images by
 # position; a reference index is canonical decimal (no sign, no leading zero). The listener's
 # ``max_parts`` bounds how many are read.
-_REQUEST_PART_NAMES = re.compile(r"metadata|input_image|user_reference-(?:0|[1-9][0-9]{0,8})")
+_REQUEST_PART_NAMES = re.compile(r"metadata|input_image|user_reference-(?:0|[1-9][0-9]{0,8})|mask")
 _IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 ROUTE_PREFIX = "/v1/generation/jobs"
 SERVICE_INFO_PATH = "/v1/generation/service-info"
@@ -115,10 +125,20 @@ class GenerationJobRequest(_ApiModel):
     # Ordered: the position of a reference is part of the request (and of its digest).
     user_references: list[GenerationUserReference] | None = None
     edit_scope: GenerationEditScope | None = None
+    user_mask: GenerationRequestImage | None = None
+    # Decision 1211: the user's own restore choice for an ``input_image`` edit; omitted follows
+    # the correction route's profile.
+    keep_unchanged: StrictBool | None = None
+
+    @field_validator("keep_unchanged", mode="before")
+    @classmethod
+    def require_explicit_restore_boolean(cls, value: object) -> object:
+        return explicit_restore_choice(value)
 
     def submission(self) -> GenerationSubmission:
         image = self.input_image
         references = self.user_references
+        mask = self.user_mask
         return GenerationSubmission(
             prompt=self.prompt,
             enhanced_prompt=self.enhanced_prompt,
@@ -131,7 +151,9 @@ class GenerationJobRequest(_ApiModel):
             text_check=self.text_check,
             expected_text=None if self.expected_text is None else tuple(self.expected_text),
             edit_scope=None if self.edit_scope is None else self.edit_scope.kind,
+            keep_unchanged=self.keep_unchanged,
             input_image=None if image is None else RequestImage(image.sha256, image.media_type),
+            user_mask=None if mask is None else RequestMask(mask.sha256, mask.media_type),
             user_references=(
                 None
                 if references is None
@@ -305,11 +327,12 @@ async def _multipart_body(
 
 
 def request_image_part_names(resolved: ResolvedSubmission) -> tuple[str, ...]:
-    """The part name of each declared image, in ``request_images()`` order."""
+    """The part name of each declared upload, in ``request_parts()`` order."""
 
     head = () if resolved.input_image is None else ("input_image",)
     count = len(resolved.user_references or ())
-    return head + tuple(f"user_reference-{index}" for index in range(count))
+    tail = () if resolved.requested.user_mask is None else ("mask",)
+    return head + tuple(f"user_reference-{index}" for index in range(count)) + tail
 
 
 def request_image_parts(
@@ -329,7 +352,7 @@ def request_image_parts(
     if set(parts) != set(names):
         raise GenerationPipelineError("request_image_parts_mismatch")
     images: list[bytes] = []
-    for name, image in zip(names, resolved.request_images(), strict=True):
+    for name, image in zip(names, resolved.request_parts(), strict=True):
         data = parts[name]
         if media.get(name) != image.media_type:
             raise GenerationPipelineError("request_image_media_type_mismatch")

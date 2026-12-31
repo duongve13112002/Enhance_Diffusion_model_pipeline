@@ -38,6 +38,8 @@ correction:
 # bound to the host's own listener (the generation principal's scope list of the generation-flow
 # overlay, plus nothing else).
 knowledge:
+  image_vectors: null
+  reference_selection: null
   auto_bundle:
     principals:
       correction_retrieval:

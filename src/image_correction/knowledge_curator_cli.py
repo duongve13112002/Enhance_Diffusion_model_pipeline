@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -41,6 +41,7 @@ from image_correction.knowledge_curator_import import (
     CuratorImportError,
     CuratorImportProfile,
     CuratorPreviewError,
+    PlannedImport,
     approval_refusal,
     effective_rights,
     execute_import,
@@ -83,12 +84,14 @@ from image_correction.knowledge_store import (
     KnowledgeStoreError,
 )
 from image_correction.knowledge_store_backup import backup_store, verify_label_change
+from image_correction.local_filesystem import LocalFilesystemError
 from image_correction.paths import (
     ProjectPathError,
     ProjectPaths,
     resolve_project_path,
     resolve_project_root,
 )
+from image_correction.secrets import SecretLoadError
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -101,7 +104,9 @@ _SETUP_ERRORS = (
     ConfigurationError,
     KnowledgeRuntimeConfigurationError,
     KnowledgeStoreError,
+    LocalFilesystemError,
     ProjectPathError,
+    SecretLoadError,
     OSError,
 )
 
@@ -123,9 +128,9 @@ def _parser() -> argparse.ArgumentParser:
     reimport.add_argument("--jsonl", required=True, help="knowledge-import JSONL file")
     reimport.add_argument("--archive", help="knowledge-assets ZIP bundle")
     infor = commands.add_parser(
-        "import-infor", help="import keyword folders (infor.txt plus images) as drafts"
+        "import-infor", help="import folders with infor.txt and pictures as drafts"
     )
-    infor.add_argument("--source", required=True, help="folder holding one folder per keyword")
+    infor.add_argument("--source", required=True, help="source directory holding the named folders")
     infor.add_argument(
         "--rights-class",
         required=True,
@@ -161,6 +166,15 @@ def _parser() -> argparse.ArgumentParser:
     preview.add_argument("--expect-preview-id", help="use the exact owner-reviewed scope")
 
     for name, help_text in (
+        (
+            "fill-folder-description-vectors",
+            "embed the sealed draft pictures locally before planning",
+        ),
+        (
+            "plan-folder-descriptions",
+            "plan the exact pre-PIN description calls without sending any",
+        ),
+        ("run-folder-descriptions", "run an approved pre-PIN description schedule"),
         ("plan-folder-manifest", "show the exact folder manifest for human review"),
         ("approve-folder-manifest", "approve one exact folder manifest in a PIN-checked terminal"),
         ("import-approved-folder", "import the exact bytes bound to a human-approved manifest"),
@@ -170,12 +184,16 @@ def _parser() -> argparse.ArgumentParser:
         manifest.add_argument("--rights-class", required=True, help="declared rights class")
         manifest.add_argument("--attach", action="append", default=[], metavar="FOLDER=CONCEPT_ID")
         manifest.add_argument("--report", help="write the report to a project-local path")
+        if name == "fill-folder-description-vectors":
+            manifest.add_argument("--embedding-profile", required=True)
         if name == "approve-folder-manifest":
             manifest.add_argument("--curator", required=True, help="the development curator id")
             manifest.add_argument("--expect-manifest-id", required=True)
             manifest.add_argument("--acknowledge-flags", action="store_true")
         elif name == "import-approved-folder":
             manifest.add_argument("--manifest-id", required=True)
+        elif name == "run-folder-descriptions":
+            manifest.add_argument("--approved-schedule-sha256", required=True)
 
     backup = commands.add_parser(
         "backup-store", help="copy the knowledge database and blobs to a new project-local folder"
@@ -203,6 +221,12 @@ def _parser() -> argparse.ArgumentParser:
         choices=("changed", "unchanged"),
         help="changed: only the approved concepts moved; unchanged: identical to the backup",
     )
+    resolve = commands.add_parser(
+        "resolve-folder-description",
+        help="release or skip one held description call without sending",
+    )
+    resolve.add_argument("--claim-id", required=True)
+    resolve.add_argument("--action", choices=("release", "skip"), required=True)
     return parser
 
 
@@ -289,7 +313,6 @@ def _run_import(args: argparse.Namespace, root: Path, profile: CuratorImportProf
         project_root=root,
         limits=runtime.import_limits,
         max_records_per_transaction=runtime.store_limits.max_records_per_transaction,
-        max_read_records=runtime.store_limits.max_read_records,
         commit=not args.dry_run,
         command=args.command,
     )
@@ -298,8 +321,8 @@ def _run_import(args: argparse.Namespace, root: Path, profile: CuratorImportProf
 
 
 def _run_pending(args: argparse.Namespace, root: Path) -> int:
-    runtime, store = _runtime(root, args.config)
-    groups = pending_groups(store, runtime.store_limits.max_read_records)
+    _, store = _runtime(root, args.config)
+    groups = pending_groups(store)
     if args.as_json:
         print(json.dumps([group.as_json() for group in groups], indent=2, sort_keys=True))
     else:
@@ -407,9 +430,8 @@ def _run_decide(
     refusal = None
     try:
         with store._authorization_scope() as authorization:
-            limit = runtime.store_limits.max_read_records
-            heads, _, head_digest = authorization.read_heads(limit)
-            groups = pending_groups(store, limit, heads=heads.values())
+            heads, _, head_digest = authorization.read_heads()
+            groups = pending_groups(store, heads=heads.values())
             try:
                 targets = _targets(groups, args)
             except CuratorImportError as error:
@@ -557,6 +579,15 @@ def _run_folder_manifest(
         else None
     )
     report: dict[str, Any] | None = None
+    filling = args.command == "fill-folder-description-vectors"
+
+    def fill(planned: PlannedImport, verify: Callable[[], None]) -> dict[str, Any]:
+        from image_correction.knowledge_store_description_vectors import fill_description_vectors
+
+        return fill_description_vectors(
+            root, args.embedding_profile, runtime, args.rights_class, planned, verify
+        )
+
     try:
         with prepare_folder_manifest(
             root,
@@ -568,9 +599,28 @@ def _run_folder_manifest(
             store,
             approval=approval,
             profile_bindings=getattr(args, "_profile_inputs", None),
+            description_plan_only=args.command == "plan-folder-descriptions",
+            approved_description_sha256=getattr(args, "approved_schedule_sha256", None),
+            verify_description_profiles=lambda: _verify_bound_profiles(args, root),
+            fill_description_vectors=fill if filling else None,
         ) as prepared:
             _verify_bound_profiles(args, root)
-            if approval is not None:
+            if filling:
+                assert prepared.description_schedule is not None
+                report = {
+                    "status": "description_vectors_ready",
+                    **prepared.description_schedule,
+                    "results": [],
+                }
+                code = EXIT_OK
+            elif args.command == "plan-folder-descriptions":
+                report = {
+                    "status": "description_planned",
+                    "description_schedule": prepared.description_schedule,
+                    "results": [],
+                }
+                code = EXIT_OK
+            elif approval is not None:
                 report = execute_folder_manifest(
                     store,
                     prepared,
@@ -617,6 +667,8 @@ def _review_folder(
     prepared: PreparedFolderManifest,
 ) -> tuple[dict[str, Any], int]:
     approving = args.command == "approve-folder-manifest"
+    if prepared.content.get("description_state") == "planned":
+        raise CuratorPreviewError("complete the approved description schedule before review")
     if approving and args.expect_manifest_id != prepared.manifest_id:
         raise CuratorPreviewError("reviewed manifest id does not match the current inventory")
     report = {
@@ -625,6 +677,20 @@ def _review_folder(
         "status": "planned",
         "results": [],
     }
+    if prepared.description_schedule is not None:
+        report["description_schedule"] = prepared.description_schedule
+    if prepared.difference is not None:
+        report["difference"] = prepared.difference
+        reason = None
+        if prepared.difference["changed"] or prepared.difference["missing"]:
+            reason = "the folder manifest contains changed or missing prior records"
+        elif approving and prepared.content["record_count"] == 0:
+            reason = "the folder manifest has no new records"
+        if reason is not None:
+            report.update(
+                status="held", refusal=approval_refusal(CuratorPreviewError(reason), None)
+            )
+            return report, EXIT_REFUSED
     if profile.vlm_prescreen_enabled:
         from image_correction.knowledge_curator_prescreen import screen_prepared_folder
 
@@ -721,7 +787,7 @@ def _run_set_labels(
     # user's own table, so the importer-versus-reviewer separation of `decide` does not apply.
     check_curator_identity(args.curator, profile)
     limits = runtime.store_limits
-    heads = store.list_current(limits.max_read_records, require_complete=True)
+    heads = store.list_current()
     changes = plan_changes(
         inputs.entries, heads, max_records_per_transaction=limits.max_records_per_transaction
     )
@@ -776,6 +842,9 @@ def _main(
         root = resolve_project_root(args.project_root)
         if args.command in {
             "decide",
+            "fill-folder-description-vectors",
+            "plan-folder-descriptions",
+            "run-folder-descriptions",
             "plan-folder-manifest",
             "approve-folder-manifest",
             "import-approved-folder",
@@ -801,7 +870,20 @@ def _main(
             return _run_verify_labels(args, root, profile)
         if args.command == "set-concept-labels":
             return _run_set_labels(args, root, profile, console, pin_cost)
+        if args.command == "resolve-folder-description":
+            from image_correction.knowledge_store_description_run import resolve_description_call
+
+            infor = profile.infor_import
+            declared = None if infor is None else infor.declared_names
+            if declared is None or declared.description is None:
+                raise CuratorImportError("description resolution requires model_describe")
+            resolve_description_call(root, declared.description, args.claim_id, args.action)
+            _print_json({"status": args.action, "claim_id": args.claim_id})
+            return EXIT_OK
         if args.command in {
+            "fill-folder-description-vectors",
+            "plan-folder-descriptions",
+            "run-folder-descriptions",
             "plan-folder-manifest",
             "approve-folder-manifest",
             "import-approved-folder",

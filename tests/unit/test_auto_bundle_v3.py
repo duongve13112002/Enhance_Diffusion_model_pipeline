@@ -36,7 +36,12 @@ from image_correction.knowledge_auto_bundles import (
 )
 from image_correction.knowledge_contracts import FacetState, FacetValue, canonical_json_bytes
 from image_correction.reference_retrieval import RetrievalRecord
-from image_correction.references import ConceptKind, ReferenceAsset
+from image_correction.references import (
+    AssertionStatus,
+    ConceptKind,
+    ReferenceAssertion,
+    ReferenceAsset,
+)
 from tests.unit.test_knowledge_auto_bundles import (
     DENIED,
     NOW,
@@ -51,6 +56,36 @@ from tests.unit.test_knowledge_auto_bundles import (
 
 POOL = "a" * 64
 OTHER_POOL = "b" * 64
+
+
+def _concept_record(record_id: str, *concept_ids: str) -> RetrievalRecord:
+    record = _record(record_id)
+    document = json.loads(record.evidence_document)
+    asset = record.candidate.reference_asset_id
+    assertions = [
+        ReferenceAssertion(
+            assertion_id=f"assertion-{record_id}-{concept_id}",
+            subject_id=concept_id,
+            predicate="depicts",
+            object_or_value=asset,
+            source_document_id=f"source-{record_id}",
+            selector=f"item={concept_id}",
+            publisher_id="publisher-1",
+            authority_tier="official",
+            extraction_activity_id="activity-1",
+            asserted_by="curator-1",
+            reviewed_by="reviewer-1",
+            reviewed_at=NOW,
+            status=AssertionStatus.OFFICIAL,
+            version_id=f"assertion-{record_id}-{concept_id}-v1",
+            sha256=record.candidate.reference_sha256,
+            currentness_checked_at=NOW,
+        )
+        for concept_id in (concept_ids or ("concept-1",))
+    ]
+    document["evidence"] = [{"assertion": item.model_dump(mode="json")} for item in assertions]
+    joined = canonical_json_bytes(document).decode("utf-8")
+    return record.model_copy(update={"evidence_document": joined, "searchable_text": joined})
 
 
 def concept_keyword(
@@ -96,7 +131,7 @@ def evidence_of(*records: RetrievalRecord) -> dict[str, Any]:
 
 
 def test_the_concept_path_skips_the_cosine_floor_and_the_plain_path_does_not() -> None:
-    record = _record("r1")
+    record = _concept_record("r1")
     scored = [_scored(record, raw=0.05)]
     evidence = evidence_of(record)
 
@@ -119,7 +154,7 @@ def test_the_concept_path_skips_the_cosine_floor_and_the_plain_path_does_not() -
 
 
 def test_only_assets_of_the_allowlist_enter_whatever_their_score() -> None:
-    wanted, intruder = _record("wanted"), _record("intruder")
+    wanted, intruder = _concept_record("wanted"), _record("intruder")
     scored = [_scored(intruder, raw=0.99), _scored(wanted, raw=0.1)]
 
     resolution = resolve_concept(scored, evidence_of(wanted, intruder), frozenset({"asset-wanted"}))
@@ -156,6 +191,15 @@ def test_a_concept_keyword_without_recorded_assets_fails_closed() -> None:
     assert (caught.value.status_code, caught.value.code) == (500, "auto_bundle_concept_unbound")
 
 
+@pytest.mark.parametrize("record", [_record("g"), _concept_record("g", "concept-2")])
+def test_allowlisted_picture_without_an_assertion_for_the_selected_concept_is_refused(
+    record: RetrievalRecord,
+) -> None:
+    with pytest.raises(AutoBundleError) as caught:
+        resolve_concept([_scored(record, raw=0.9)], evidence_of(record), frozenset({"asset-g"}))
+    assert (caught.value.status_code, caught.value.code) == (409, "concept_binding_stale")
+
+
 def test_assets_for_a_keyword_without_a_concept_fail_closed() -> None:
     record = _record("r1")
     with pytest.raises(AutoBundleError) as caught:
@@ -177,7 +221,7 @@ def test_assets_for_a_keyword_without_a_concept_fail_closed() -> None:
 def gate_cases() -> list[Any]:
     soon = _record("g", rights=_rights("g", expires_at=NOW + timedelta(seconds=10)))
     webp = _record("g", content_type="image/webp")
-    classed = _record("g")
+    classed = _concept_record("g")
     return [
         pytest.param(soon, _selection(), "dropped_rights_expiring", id="rights_expiring"),
         pytest.param(
@@ -249,7 +293,7 @@ class RightsPolicyClassed:
 
 
 def test_concept_path_keeps_the_facet_gate() -> None:
-    record = _record("g")
+    record = _concept_record("g")
     evidence = {
         "g": _evidence(record, facets={"rank": FacetValue(state=FacetState.KNOWN, value="captain")})
     }
@@ -267,7 +311,7 @@ def test_concept_path_keeps_the_facet_gate() -> None:
 
 @pytest.mark.parametrize("verdict", ["blob_exceeds_byte_bound", "blob_exceeds_pixel_bound"])
 def test_concept_path_blob_size_bounds_drop_only_that_candidate(verdict: str) -> None:
-    record = _record("g")
+    record = _concept_record("g")
     resolution = resolve_concept(
         [_scored(record, raw=0.05)],
         evidence_of(record),
@@ -282,7 +326,7 @@ def test_concept_path_blob_size_bounds_drop_only_that_candidate(verdict: str) ->
 
 
 def test_concept_path_blob_integrity() -> None:
-    record = _record("g")
+    record = _concept_record("g")
 
     def wrong_blob(rec: RetrievalRecord, asset: ReferenceAsset) -> AutoBundleBlob:
         return AutoBundleBlob(
@@ -300,7 +344,7 @@ def test_concept_path_blob_integrity() -> None:
 
 
 def test_concept_path_respects_cap_and_clamp() -> None:
-    views = [_record(name) for name in ("v1", "v2", "v3")]
+    views = [_concept_record(name) for name in ("v1", "v2", "v3")]
     evidence = {r.record_id: _evidence(r, subjects=("entity-a",)) for r in views}
     allowed = frozenset(f"asset-{r.record_id}" for r in views)
     scored = [_scored(r, raw=0.2 - 0.01 * index) for index, r in enumerate(views)]
@@ -311,7 +355,7 @@ def test_concept_path_respects_cap_and_clamp() -> None:
     assert [entry.record_id for entry in capped.entries] == ["v1", "v2"]
     assert capped.evaluated_count == 2 and not capped.multiplicity_clamped
 
-    distinct = [_record("top"), _record("other")]
+    distinct = [_concept_record("top"), _concept_record("other")]
     evidence = {
         "top": _evidence(distinct[0], subjects=("entity-a",)),
         "other": _evidence(distinct[1], subjects=("entity-b",)),
@@ -341,7 +385,7 @@ def test_concept_path_no_cosine_fallback() -> None:
 
 
 def test_concept_path_drops_are_audited() -> None:
-    kept, dropped = _record("kept"), _record("gone", content_type="image/webp")
+    kept, dropped = _concept_record("kept"), _record("gone", content_type="image/webp")
     resolution = resolve_concept(
         [_scored(kept, raw=0.3), _scored(dropped, raw=0.2)],
         evidence_of(kept, dropped),
@@ -366,7 +410,7 @@ def bundle_of(resolution: AutoKeywordResolution) -> AutoReferenceBundle:
 
 
 def test_a_concept_entry_below_the_floor_validates_and_a_plain_one_does_not() -> None:
-    record = _record("r1")
+    record = _concept_record("r1")
     resolution = resolve_concept(
         [_scored(record, raw=0.05)], evidence_of(record), frozenset({"asset-r1"})
     )
@@ -383,7 +427,7 @@ def replace_resolution(resolution: AutoKeywordResolution, **changes: Any) -> Aut
 
 
 def test_a_resolution_records_its_concept_and_pool_digest_together_or_not_at_all() -> None:
-    record = _record("r1")
+    record = _concept_record("r1")
     resolution = resolve_concept(
         [_scored(record, raw=0.9)], evidence_of(record), frozenset({"asset-r1"})
     )
@@ -397,7 +441,7 @@ def test_a_resolution_records_its_concept_and_pool_digest_together_or_not_at_all
 
 
 def test_a_bundle_binds_the_concept_and_the_pool_digest() -> None:
-    record = _record("r1")
+    record = _concept_record("r1", "concept-1", "concept-2")
     scored, evidence, allowed = (
         [_scored(record, raw=0.9)],
         evidence_of(record),
@@ -410,6 +454,9 @@ def test_a_bundle_binds_the_concept_and_the_pool_digest() -> None:
     other_pool = resolve_concept(
         scored, evidence, allowed, keyword=concept_keyword(pool=OTHER_POOL)
     )
+    assert base.entries[0].candidate.source_assertion_id == "assertion-r1-concept-1"
+    assert other_concept.entries[0].candidate.source_assertion_id == "assertion-r1-concept-2"
+    assert other_concept.entries[0].candidate.selector == "item=concept-2"
     plain = resolve_keyword(
         NormalizedKeyword("req-1", "a wholly unrelated query", ()),
         scored,

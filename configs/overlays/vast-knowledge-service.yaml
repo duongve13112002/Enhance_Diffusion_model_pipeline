@@ -25,6 +25,8 @@ policy:
   generated_region_reinsert: false
   change_kind_ceiling: []
 knowledge:
+  image_vectors: null
+  reference_selection: null
   index:
     transfer_reader:
       mode: judge

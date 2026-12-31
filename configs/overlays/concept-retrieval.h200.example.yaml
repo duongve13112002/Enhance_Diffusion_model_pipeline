@@ -18,6 +18,8 @@
 # next request is served warm. After 900.0 s without a request the members unload and the next
 # request is cold again. The budget table is in tasks/R3_CONCEPT_BUDGET_TASK.md.
 knowledge:
+  image_vectors: null
+  reference_selection: null
   concept_retrieval:
     windows:
       max_windows: 256

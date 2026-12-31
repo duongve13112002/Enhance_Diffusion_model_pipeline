@@ -993,6 +993,8 @@ vlm_role_backends:
   count: local_vlm
   sam_concept: local_vlm
 knowledge:
+  image_vectors: null
+  reference_selection: null
   enabled: true
   store:
     sqlite_driver: pysqlite3
@@ -1003,6 +1005,9 @@ knowledge:
     busy_timeout_ms: 5000
     max_records_per_transaction: 1000
     max_read_records: 10000
+    scan_page_rows: 256
+    scan_page_bytes: 8388608
+    scan_timeout_seconds: 120.0
     max_read_connections: 8
     max_write_connections: 2
   import_limits:
@@ -1117,6 +1122,7 @@ knowledge:
       max_calls: 1
       max_envelope_bytes: 1048576
     build_timeout_seconds: 1800.0
+    max_snapshot_file_bytes: 1073741824
     lexical_backend: sqlite_fts5
     # Indexed text form (N076): canonical_json_v1 is the current whole-payload JSON; semantic_text_v2
     # is the allowlist projection. Changing it needs an index rebuild; a mismatched index is refused.
@@ -1528,6 +1534,15 @@ correction:
   preservation:
     sdxl-images-edit:
       strategy: deterministic_composite
+      keep_unchanged:
+        enabled: true
+        difference_threshold: 15.0
+        blur_sigma: 8.0
+        transition_width: 60.0
+        color_match: true
+        max_global_restored_fraction: 0.0
+        global_edit_policy: skip_restore
+        request_override: allow
       inner_feather_px: 0
       png_compress_level: 6
       max_feather_pixel_passes: 1073741824
@@ -1602,6 +1617,7 @@ correction:
 # max_keyword_characters bounds the normalized open-vocabulary keyword (1..4096);
 # The VLM supplies intent across scripts; the gate validates structural query limits.
 generation_pipeline:
+  part_instruction: null
   dispatch_original_on_planner_schema_rejection: true
   dispatch_original_on_local_planner_schema_rejection: false
   dispatch_original_on_planner_unavailable: false
@@ -1676,7 +1692,11 @@ generation_pipeline:
     max_aspect_error: 0.005
     aspect_clamp: {enabled: false, min: "1:2", max: "2:1"}
   # R3 batch E1 (decisions 346, 351, 352, 357), declared explicitly, all off (see dev.yaml).
-  request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
+  request_images:
+    edit_source_long_side: null
+    reference_as_canvas: "off"
+    canvas_roles: []
+    outside_user_mask_change: deliver_unverified
   place_identity: {mode: "off", reference_roles: []}
   variant_selection: {mode: "off", tie_rule: highest_ranked}
   # T-E2f (decisions 347, 352, 514), declared explicitly, off (see dev.yaml).

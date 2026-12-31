@@ -177,9 +177,15 @@ def provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> OpenAIVlmProvid
 
 
 def build_provider(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **overrides: Any
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    selection_updates: dict[str, Any] | None = None,
+    **overrides: Any,
 ) -> OpenAIVlmProvider:
     raw = profile()
+    if selection_updates is not None:
+        raw["generation_pipeline"]["retrieval"]["concept_selection"].update(selection_updates)
     raw["openai_vlm"].update(overrides)
     settings = RuntimeSettings.model_validate(raw)
     paths = ProjectPaths(tmp_path)
@@ -586,6 +592,12 @@ OTHER: dict[str, Any] = {
         "patch_edge_pixels": 32,
         "max_patches": 1024,
         "max_text_bytes": 32000,
+        "image_transfer": {
+            "max_transfer_bytes": 24000,
+            "max_edge_px": 1024,
+            "min_edge_px": 16,
+            "max_aspect_error": 0.01,
+        },
     },
     "capability.model_id": "alt-model",
     "capability.max_input_tokens": 800000,
@@ -1524,7 +1536,7 @@ def test_linked_edit_scope_is_checked_without_enabling_dispatch(tmp_path: Path) 
 
 
 def test_role_scope_and_unknown_modes() -> None:
-    assert len(ROLE_CONTRACTS) == 11
+    assert len(ROLE_CONTRACTS) == 12
     assert {
         "concept_select",
         "edit_planner",
@@ -1537,6 +1549,7 @@ def test_role_scope_and_unknown_modes() -> None:
         "edit_verifier",
         "generation_verifier",
         "count",
+        "store_description",
     } == ACTIVE_ROLES
     for role, spec in ROLE_CONTRACTS.items():
         for mode in ("edit", "generate"):
@@ -2098,6 +2111,7 @@ def test_closed_flow_matrix() -> None:
             "generation_verifier",
             "reference_verifier",
             "identity_judge",
+            "store_description",
         ):
             modes = {"generate"}
         if role in ("audit", "edit_verifier", "count"):

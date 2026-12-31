@@ -18,8 +18,10 @@
 # Qwen 2B evidence. Its ledger_calls is the stage's own in-process tally (no crash-resume
 # protection), bounded by max_calls_per_job.
 generation_pipeline:
+  part_instruction: null
   retrieval:
     concept_selection:
+      batch: null
       label: experimental_local_route_a
       provider_id: local
       model_id: qwen35-2b

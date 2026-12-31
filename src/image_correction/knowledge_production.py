@@ -8,11 +8,12 @@ import json
 import logging
 import os
 import re
+import struct
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, closing, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -52,6 +53,12 @@ from image_correction.embedding_families import (
     qwen3_vl_prompt_identity,
 )
 from image_correction.gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS
+from image_correction.image_vector_cache import (
+    IMAGE_VECTOR_FAMILIES,
+    ImageVectorCache,
+    ImageVectorSettings,
+    resolve_cache_directory,
+)
 from image_correction.json_depth import (
     MAX_STORED_JSON_DEPTH,
     JsonDepthError,
@@ -71,6 +78,7 @@ from image_correction.knowledge_api import (
 from image_correction.knowledge_auto_bundles import (
     AUTO_BUNDLE_CONTRACT_VERSION,
     AUTO_BUNDLE_ID_PATTERN,
+    AUTO_BUNDLE_REPRESENTATIVE_VERSION,
     AUTO_THRESHOLD_SET_VERSION,
     BLOB_ID_PATTERN,
     BUNDLE_EXCEEDS_CLIENT_BOUND,
@@ -85,11 +93,15 @@ from image_correction.knowledge_auto_bundles import (
     AutoBundleRequest,
     AutoKeywordResolution,
     AutoReferenceBundle,
+    AutoReferenceBundleV5,
     AutoSelectionPolicy,
     AutoThresholdSet,
     BlobVerdict,
     BlobVerifier,
+    FrozenPictureSelection,
     NormalizedKeyword,
+    PictureConceptMatch,
+    ScoredRepresentative,
     SnapshotAuthorization,
     auto_bundle_request_sha256,
     build_auto_reference_bundle,
@@ -98,18 +110,23 @@ from image_correction.knowledge_auto_bundles import (
     editor_class_permits,
     may_send_to_cloud,
     normalize_auto_bundle_request,
+    picture_assertion_sha256,
+    picture_concept_matches,
     resolve_keyword,
+    resolve_representative_keywords,
     rights_valid_after,
     snapshot_authorization,
 )
 from image_correction.knowledge_contracts import (
     AssertionPayload,
     AssetPayload,
+    ConceptPayload,
     ConflictPayload,
     FacetValue,
     KnowledgeDomain,
     KnowledgeLifecycleState,
     KnowledgeRecord,
+    KnowledgeRecordKind,
     ReviewState,
     RightsPolicyPayload,
     TransferPolicyPayload,
@@ -149,6 +166,7 @@ from image_correction.knowledge_store import (
     KnowledgeStore,
     KnowledgeStoredJsonError,
     KnowledgeStoreError,
+    KnowledgeStoreLimitError,
 )
 from image_correction.managed_embeddings import (
     ManagedEmbeddingBackendFactory,
@@ -183,6 +201,7 @@ from image_correction.reference_image_channel import (
     apply_image_channel,
     image_channel_digest,
 )
+from image_correction.reference_representatives import ImageProjection, select_representatives
 from image_correction.reference_retrieval import (
     HybridReferenceRetriever,
     HybridRetrievalError,
@@ -192,12 +211,17 @@ from image_correction.reference_retrieval import (
     RetrievalRecord,
     RetrievalSnapshot,
     RetrievalSnapshotDescriptor,
+    ScoredRetrievalRecord,
+    _raw_cosine,
     rights_class_uses_sha256,
 )
 from image_correction.references import (
     BindingDecision,
+    EdgeType,
     ReferenceAsset,
     ReferenceBindingCandidate,
+    ReferenceConcept,
+    ReferenceRole,
     RightsAction,
     StoreReaderPolicy,
     StoreTransferBatch,
@@ -245,7 +269,6 @@ _ACTIVE_POINTER_MAX_BYTES = 32_768
 _BUNDLE_OPERATION_MAX_BYTES = 16_384
 _SNAPSHOT_FILE_BASE_BYTES = 65_536
 _SNAPSHOT_RECORD_METADATA_BYTES = 262_144
-_SERIALIZED_FLOAT_MAX_BYTES = 32
 _MILLISECONDS_PER_SECOND = 1_000
 
 
@@ -828,6 +851,9 @@ class _PersistedSnapshot(BaseModel):
     # Assets the build left out because their rights class does not permit ``text_index``.
     skipped_rights_class: int = Field(ge=0)
     transfer_reader_policy: StoreReaderPolicy | None = None
+    image_projection: ImageProjection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 def _validate_transition_proof(snapshot: _PersistedSnapshot, policy: StoreReaderPolicy) -> None:
@@ -1143,12 +1169,21 @@ class ConcreteKnowledgeProductionService:
     def _project_live_catalogue(
         self, active: ActivatedKnowledgeIndex, generation: int
     ) -> ConceptCatalogue:
+        selection = self._runtime.reference_selection
+        projection = active.image_projection if selection is not None else None
+        descriptor = active.snapshot.descriptor
+        if selection is not None and (
+            projection is None
+            or projection.selection_sha256 != selection.sha256()
+            or projection.sha256() != descriptor.image_projection_sha256
+        ):
+            raise ConceptCatalogueError(
+                "the active index does not bind the configured representatives"
+            )
         with self._store.read_snapshot() as snapshot:
             if snapshot.commit_generation() != generation:
                 raise ConceptCatalogueError("the knowledge store advanced during catalogue build")
-            heads = snapshot.list_current(
-                self._runtime.api.record_scan_limit, require_complete=True
-            )
+            heads = snapshot.list_current()
         membership = {
             (item.reference_asset_id, item.reference_version_id, item.reference_sha256)
             for row in active.snapshot.records
@@ -1160,6 +1195,8 @@ class ConcreteKnowledgeProductionService:
             evaluated_at=self._now(),
             rights_class_uses=self._runtime.retrieval.rights_class_uses,
             indexed_assets=membership,
+            representative_projection=projection,
+            representative_snapshot_id=descriptor.snapshot_id if projection is not None else None,
         )
 
     async def catalogue_coverage(self, *, build: bool = False) -> CatalogueCoverage | None:
@@ -1671,7 +1708,7 @@ class ConcreteKnowledgeProductionService:
         selections: Sequence[_SnapshotSelection],
         *,
         rights_horizon: datetime,
-    ) -> None:
+    ) -> dict[str, str | None]:
         """Fail closed when selected snapshot evidence is no longer the current store head.
 
         Shared by the curator freeze and the automatic route: an open DRAFT conflict on
@@ -1682,13 +1719,18 @@ class ConcreteKnowledgeProductionService:
         rechecked: a revision there is tolerated by design (CON-01, residual T1-r).
         """
 
-        current_records = await _run_owned_thread(
-            self._store.list_current, self._runtime.api.record_scan_limit, require_complete=True
-        )
-        by_id = {record.record_id: record for record in current_records}
+        if not selections:
+            return {}
+        return await _run_owned_thread(self._check_current_selection, selections, rights_horizon)
+
+    def _check_current_selection(
+        self, selections: Sequence[_SnapshotSelection], rights_horizon: datetime
+    ) -> dict[str, str | None]:
         touched_ids = {selection.asset.asset_id for selection in selections}
+        descriptions: dict[str, str | None] = {}
         for selection in selections:
             touched_ids.update(selection.asset.assertion_ids)
+            touched_ids.update(item.concept_id for item in selection.depicted)
             touched_ids.add(selection.authorization.rights_policy_id)
             touched_ids.add(selection.authorization.transfer_policy_id)
         for selection in selections:
@@ -1696,13 +1738,23 @@ class ConcreteKnowledgeProductionService:
                 touched_ids.add(selection.candidate.source_assertion_id)
             for gate in selection.candidate.applicability_gates:
                 touched_ids.update(gate.evidence_assertion_ids)
-        if any(
-            isinstance(record.payload, ConflictPayload)
-            and record.lifecycle_state is KnowledgeLifecycleState.DRAFT
-            and touched_ids.intersection(record.payload.member_record_ids)
-            for record in current_records
-        ):
-            raise KnowledgeApiError(409, "open_conflict", "Selected evidence has an open conflict.")
+        scan_limit = self._runtime.api.record_scan_limit
+        if len(touched_ids) > scan_limit:
+            raise KnowledgeStoreLimitError("knowledge snapshot exceeds the complete scan bound")
+        with self._store.read_snapshot() as snapshot:
+            by_id = {
+                record_id: snapshot.get_current(record_id) for record_id in sorted(touched_ids)
+            }
+            with closing(snapshot.iter_current(kind=KnowledgeRecordKind.CONFLICT)) as conflicts:
+                if any(
+                    isinstance(record.payload, ConflictPayload)
+                    and record.lifecycle_state is KnowledgeLifecycleState.DRAFT
+                    and touched_ids.intersection(record.payload.member_record_ids)
+                    for record in conflicts
+                ):
+                    raise KnowledgeApiError(
+                        409, "open_conflict", "Selected evidence has an open conflict."
+                    )
         for selection in selections:
             asset = selection.asset
             authorization = selection.authorization
@@ -1719,6 +1771,19 @@ class ConcreteKnowledgeProductionService:
                 raise KnowledgeApiError(
                     409, "evidence_not_current", "Selected evidence is not current."
                 )
+            for shown in selection.depicted:
+                head = by_id.get(shown.concept_id)
+                if (
+                    head is None
+                    or not isinstance(head.payload, ConceptPayload)
+                    or head.lifecycle_state is not KnowledgeLifecycleState.ACTIVE
+                    or head.review.state is not ReviewState.APPROVED
+                    or head.payload.concept.model_copy(update={"description": None}) != shown
+                ):
+                    raise KnowledgeApiError(
+                        409, "evidence_not_current", "Selected depicted concept is not current."
+                    )
+                descriptions[shown.concept_id] = head.payload.concept.description
             for assertion_id in asset.assertion_ids:
                 assertion = by_id.get(assertion_id)
                 if (
@@ -1737,6 +1802,7 @@ class ConcreteKnowledgeProductionService:
                     raise KnowledgeApiError(
                         409, "evidence_not_current", "Selected evidence is not current."
                     )
+        return descriptions
 
     async def freeze_auto_bundle(
         self,
@@ -1924,6 +1990,53 @@ class ConcreteKnowledgeProductionService:
                         snapshot.get_current(entry.transfer.policy_id),
                     )
 
+            def check_picture_bindings() -> None:
+                with self._store.read_snapshot() as snapshot:
+                    for keyword in bundle.keywords:
+                        for bound in keyword.entries:
+                            if bound.blob.blob_id != blob_id:
+                                continue
+                            head = snapshot.get_current(bound.binding.reference_asset_id)
+                            self._require_entry_authorization_current(
+                                bundle,
+                                bound,
+                                head,
+                                snapshot.get_current(bound.rights.policy_id),
+                                snapshot.get_current(bound.transfer.policy_id),
+                            )
+                            match = bound.concept_match
+                            assert match is not None
+                            assertion = snapshot.get_current(match.assertion_id)
+                            concept = snapshot.get_current(match.matched.concept_id)
+                            if (
+                                head is None
+                                or not isinstance(head.payload, AssetPayload)
+                                or match.assertion_id not in head.payload.asset.assertion_ids
+                                or (
+                                    match.item_alone
+                                    and head.payload.asset.item_alone_concept_id
+                                    != match.matched.concept_id
+                                )
+                                or assertion is None
+                                or not isinstance(assertion.payload, AssertionPayload)
+                                or assertion.lifecycle_state is not KnowledgeLifecycleState.ACTIVE
+                                or assertion.review.state is not ReviewState.APPROVED
+                                or assertion.payload.assertion.withdrawn
+                                or assertion.payload.assertion.subject_id
+                                != match.matched.concept_id
+                                or picture_assertion_sha256(assertion.payload.assertion)
+                                != match.assertion_sha256
+                                or concept is None
+                                or not isinstance(concept.payload, ConceptPayload)
+                                or concept.lifecycle_state is not KnowledgeLifecycleState.ACTIVE
+                                or concept.review.state is not ReviewState.APPROVED
+                                or concept.payload.concept.description != match.description
+                                or concept.payload.concept.preferred_label != match.matched.name
+                            ):
+                                raise KnowledgeApiError(
+                                    409, "evidence_not_current", "Picture evidence is not current."
+                                )
+
             def read_and_decode() -> tuple[bytes, int, int, str]:
                 data = self._store.read_blob(blob_id, max_bytes=settings.blobs.max_blob_bytes)
                 if time.monotonic() >= deadline:
@@ -1933,10 +2046,13 @@ class ConcreteKnowledgeProductionService:
 
             try:
                 async with _timeout_at_monotonic(deadline):
-                    asset_head, rights_head, transfer_head = await _run_owned_thread(read_heads)
-                    self._require_entry_authorization_current(
-                        bundle, entry, asset_head, rights_head, transfer_head
-                    )
+                    if bundle.picture_selection is not None:
+                        await _run_owned_thread(check_picture_bindings)
+                    else:
+                        asset_head, rights_head, transfer_head = await _run_owned_thread(read_heads)
+                        self._require_entry_authorization_current(
+                            bundle, entry, asset_head, rights_head, transfer_head
+                        )
                     data, width, height, media_type = await _run_owned_thread(read_and_decode)
             except TimeoutError:
                 raise KnowledgeApiError(
@@ -2076,6 +2192,20 @@ class ConcreteKnowledgeProductionService:
             principal_id=principal_id,
             snapshot_id=active.snapshot.descriptor.snapshot_id,
         )
+        reference_selection = self._runtime.reference_selection
+        if reference_selection is None and request.total_reference_limit is not None:
+            raise KnowledgeApiError(
+                422,
+                "representative_selection_disabled",
+                "The request's total picture limit requires representative selection.",
+            )
+        if reference_selection is not None and (
+            active.image_projection is None
+            or active.image_projection.selection_sha256 != reference_selection.sha256()
+        ):
+            raise KnowledgeApiError(
+                409, "concept_binding_stale", "The active index has no matching representatives."
+            )
         evaluated_at = self._now()
         texts = tuple(keyword.query_text for keyword in keywords)
         try:
@@ -2123,7 +2253,11 @@ class ConcreteKnowledgeProductionService:
             min_dense_cosine=settings.min_dense_cosine,
             per_keyword_max_references=request.per_keyword_max_references,
             reserve_per_keyword=request.reserve_per_keyword,
-            candidate_window=retrieval.candidate_limit,
+            candidate_window=(
+                retrieval.candidate_limit
+                if reference_selection is None
+                else reference_selection.representatives_per_concept
+            ),
             min_rights_validity_seconds=settings.min_rights_validity_seconds,
             destination=request.destination,
             require_cloud_retention=self._runtime.bundle.require_cloud_retention_permission,
@@ -2131,51 +2265,115 @@ class ConcreteKnowledgeProductionService:
             rights_class_uses=retrieval.rights_class_uses,
         )
         verifier = self._auto_blob_verifier(deadline)
+        reserve_verifier = self._auto_reserve_verifier(verifier)
+        picture_selection: FrozenPictureSelection | None = None
         try:
             # The request deadline covers scoring, gating, blob reading and decoding and
             # the store currentness recheck, not only the embedding call (R3-A2 T7).
             async with _timeout_at_monotonic(deadline):
-                resolutions = await self._resolve_auto_keywords(
-                    keywords,
-                    embedding.vectors,
-                    active,
-                    policy=policy,
-                    evaluated_at=evaluated_at,
-                    verifier=verifier,
-                    reserve_verifier=self._auto_reserve_verifier(verifier),
-                    deadline=deadline,
-                    bound_assets=bound_assets,
-                    image_thresholds=image_thresholds,
-                )
+                if reference_selection is None:
+                    resolutions = await self._resolve_auto_keywords(
+                        keywords,
+                        embedding.vectors,
+                        active,
+                        policy=policy,
+                        evaluated_at=evaluated_at,
+                        verifier=verifier,
+                        reserve_verifier=reserve_verifier,
+                        deadline=deadline,
+                        bound_assets=bound_assets,
+                        image_thresholds=image_thresholds,
+                    )
+                else:
+                    scored, names = await _run_owned_thread(
+                        self._score_representatives,
+                        keywords,
+                        embedding.vectors,
+                        active,
+                        bound_assets,
+                        image_thresholds=image_thresholds,
+                        deadline=deadline,
+                    )
+                    resolutions, picture_selection = await _run_owned_thread(
+                        resolve_representative_keywords,
+                        keywords,
+                        scored,
+                        concept_names=names,
+                        evidence=active.evidence,
+                        policy=policy,
+                        settings=reference_selection,
+                        total_limit=request.total_reference_limit
+                        or len(keywords) * policy.per_keyword_max_references,
+                        prefer_item_alone=request.prefer_item_alone,
+                        evaluated_at=evaluated_at,
+                        verifier=verifier,
+                        reserve_verifier=reserve_verifier,
+                    )
                 selections: list[_SnapshotSelection] = []
                 for resolution in resolutions:
                     for entry in resolution.entries:
                         document = active.retriever.record_by_id(entry.record_id)
-                        # The snapshot candidate carries the index-time gate evidence ids,
-                        # so the conflict check touches at least what the curator freeze
-                        # would.
+                        candidate = entry.candidate
+                        if document is not None:
+                            candidate = candidate.model_copy(
+                                update={
+                                    "applicability_gates": document.candidate.applicability_gates
+                                }
+                            )
                         selections.append(
                             _snapshot_selection(
-                                document, None if document is None else document.candidate
+                                document,
+                                candidate,
+                                check_depicted=entry.concept_match is not None,
                             )
                         )
                 if selections:
                     # Current rights must outlive the same horizon the selection used.
-                    await self._require_current_selection(
+                    descriptions = await self._require_current_selection(
                         selections,
                         rights_horizon=evaluated_at
                         + timedelta(seconds=bounded_offset(settings.min_rights_validity_seconds)),
                     )
+                    if picture_selection is not None:
+                        resolutions = [
+                            word.model_copy(
+                                update={
+                                    "entries": tuple(
+                                        entry.model_copy(
+                                            update={
+                                                "concept_match": entry.concept_match.model_copy(
+                                                    update={
+                                                        "description": descriptions[
+                                                            entry.concept_match.matched.concept_id
+                                                        ]
+                                                    },
+                                                )
+                                            }
+                                        )
+                                        if entry.concept_match is not None
+                                        else entry
+                                        for entry in word.entries
+                                    )
+                                }
+                            )
+                            for word in resolutions
+                        ]
         except TimeoutError:
             raise KnowledgeApiError(
                 504, "retrieval_timeout", "Knowledge retrieval reached its deadline."
+            ) from None
+        except AutoBundleError as error:
+            raise _auto_api_error(error) from None
+        except (HybridRetrievalError, ValueError):
+            raise KnowledgeApiError(
+                500, "retrieval_failed", "Knowledge retrieval failed."
             ) from None
         threshold_set = AutoThresholdSet(
             version=AUTO_THRESHOLD_SET_VERSION,
             min_dense_cosine=settings.min_dense_cosine,
             per_keyword_max_references=request.per_keyword_max_references,
             reserve_per_keyword=request.reserve_per_keyword,
-            candidate_window=retrieval.candidate_limit,
+            candidate_window=policy.candidate_window,
             min_rights_validity_seconds=settings.min_rights_validity_seconds,
             max_blob_bytes=settings.blobs.max_blob_bytes,
             allowed_media_types=tuple(sorted(set(settings.blobs.allowed_media_types))),
@@ -2213,6 +2411,7 @@ class ConcreteKnowledgeProductionService:
                 max_age_seconds=settings.max_age_seconds,
                 keywords=resolutions,
                 transfer_reader_policy=active.transfer_reader_policy,
+                picture_selection=picture_selection,
             )
         except (ValueError, ValidationError):
             raise KnowledgeApiError(
@@ -2250,6 +2449,97 @@ class ConcreteKnowledgeProductionService:
                 "Automatic bundle exceeds its configured storage or response bound.",
             )
         return bundle
+
+    def _score_representatives(
+        self,
+        keywords: Sequence[NormalizedKeyword],
+        vectors: Sequence[tuple[float, ...]],
+        active: ActivatedKnowledgeIndex,
+        bound_assets: Mapping[str, frozenset[str]],
+        *,
+        image_thresholds: ImageChannelThresholds | None,
+        deadline: float,
+    ) -> tuple[dict[str, list[ScoredRepresentative]], dict[str, str]]:
+        projection = active.image_projection
+        assert projection is not None
+        records: dict[str, RetrievalRecord | None] = {}
+        matches: dict[str, dict[str, PictureConceptMatch]] = {}
+        names: dict[str, str] = {}
+        scored: dict[str, list[ScoredRepresentative]] = {}
+        for keyword, vector in zip(keywords, vectors, strict=True):
+            concept = keyword.concept_id
+            if concept is None:
+                continue
+            options: list[ScoredRepresentative] = []
+            allowed = bound_assets[keyword.requirement_id]
+            for rank, asset_id in enumerate(projection.representatives.get(concept, ()), start=1):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                if asset_id not in allowed:
+                    continue
+                if asset_id not in records:
+                    records[asset_id] = next(
+                        (
+                            record
+                            for role in sorted(ReferenceRole)
+                            if (record := active.retriever.record_by_id(f"{asset_id}:{role.value}"))
+                            is not None
+                        ),
+                        None,
+                    )
+                record = records[asset_id]
+                if record is None:
+                    # Image indexing and text indexing have independent rights.
+                    continue
+                if asset_id not in matches:
+                    matches[asset_id] = picture_concept_matches(record)
+                match = matches[asset_id].get(concept)
+                if match is None:
+                    raise AutoBundleError(
+                        409,
+                        "concept_binding_stale",
+                        "A representative does not depict its concept.",
+                    )
+                names[concept] = match.matched.name
+                cosine = _raw_cosine(vector, record.vector)
+                dense = (cosine + 1.0) / 2.0
+                # Representative scoring uses bounded query-to-text cosine with no lexical pass.
+                options.append(
+                    ScoredRepresentative(
+                        ScoredRetrievalRecord(record, 0.0, cosine, dense, dense), match, rank
+                    )
+                )
+            if image_thresholds is not None:
+                image_scored = apply_image_channel(
+                    tuple(option.scored for option in options), vector, image_thresholds
+                )
+                options = [
+                    replace(option, scored=item)
+                    for option, item in zip(options, image_scored, strict=True)
+                ]
+            scored[keyword.requirement_id] = options
+        missing_names = {
+            keyword.concept_id
+            for keyword in keywords
+            if keyword.concept_id is not None and keyword.concept_id not in names
+        }
+        if missing_names:
+            with self._store.read_snapshot() as snapshot:
+                for concept in sorted(missing_names):
+                    head = snapshot.get_current(concept)
+                    if (
+                        head is None
+                        or not isinstance(head.payload, ConceptPayload)
+                        or head.lifecycle_state is not KnowledgeLifecycleState.ACTIVE
+                        or head.review.state is not ReviewState.APPROVED
+                    ):
+                        raise AutoBundleError(
+                            409,
+                            "concept_binding_stale",
+                            "A selected concept is no longer approved.",
+                        )
+                    names[concept] = head.payload.concept.preferred_label
+        return scored, names
 
     async def _resolve_auto_keywords(
         self,
@@ -2581,13 +2871,20 @@ class ConcreteKnowledgeProductionService:
                 bundle = validate_json_bounded(
                     AutoReferenceBundle, encoded, max_depth=MAX_STORED_JSON_DEPTH
                 )
+            elif version == AUTO_BUNDLE_REPRESENTATIVE_VERSION:
+                bundle = validate_json_bounded(
+                    AutoReferenceBundleV5, encoded, max_depth=MAX_STORED_JSON_DEPTH
+                )
         except (OSError, ValueError, KnowledgeStoredJsonError, JsonDepthError, JsonEncodingError):
             # ValueError covers ValidationError, a size or digest mismatch and a changed
             # directory identity; none of them may serve the stored bytes.
             raise KnowledgeApiError(
                 500, "auto_bundle_invalid", "Stored automatic bundle failed validation."
             ) from None
-        if version is not None and version != AUTO_BUNDLE_CONTRACT_VERSION:
+        if version is not None and version not in {
+            AUTO_BUNDLE_CONTRACT_VERSION,
+            AUTO_BUNDLE_REPRESENTATIVE_VERSION,
+        }:
             # An operation frozen under another contract is never parsed, served or re-frozen
             # under the same key; the files stay as evidence (decision 740).
             raise KnowledgeApiError(
@@ -2848,12 +3145,16 @@ class ConcreteKnowledgeProductionService:
     ) -> None:
         self._validate_owned_path_lineage(candidate_database)
         self._validate_owned_path_lineage(candidate_manifest)
+        picture_arguments = (
+            {} if self._runtime.image_vectors is None else {"include_pictures": True}
+        )
         prepared = await _run_owned_index_stage(
             lambda: prepare_knowledge_index_build(
                 self._store,
                 settings,
-                max_records=self._runtime.store_limits.max_read_records,
+                max_records=None,
                 evaluated_at=self._now(),
+                **picture_arguments,
             )
         )
         factory = self._transfer_reader_factory
@@ -2877,7 +3178,9 @@ class ConcreteKnowledgeProductionService:
         )
         identity = (
             await self._require_embedding_identity()
-            if self._runtime.auto_bundle.enabled or self._uses_mistral()
+            if self._runtime.auto_bundle.enabled
+            or self._uses_mistral()
+            or self._runtime.image_vectors is not None
             else None
         )
         # A projected text is shorter than the evidence document stored beside it, so the
@@ -2891,12 +3194,17 @@ class ConcreteKnowledgeProductionService:
             for item in prepared.documents
         ):
             raise KnowledgeIndexError("knowledge snapshot document exceeds the input bound")
+        image_projection, cached_vectors = await self._build_image_projection(prepared, identity)
         vectors = await self._embed_document_chunks(prepared.embedding_request, identity)
         if identity is not None and await self._require_embedding_identity() != identity:
             raise KnowledgeApiError(
                 409, "embedding_identity_mismatch", "Embedding identity changed during indexing."
             )
-        image_channel = await self._embed_reference_images(prepared, identity)
+        image_channel = (
+            await self._embed_reference_images(prepared, identity)
+            if image_projection is None
+            else await self._embed_reference_images(prepared, identity, cached_vectors)
+        )
         if image_channel is not None and await self._require_embedding_identity() != identity:
             raise KnowledgeApiError(
                 409, "embedding_identity_mismatch", "Embedding identity changed during indexing."
@@ -2910,6 +3218,7 @@ class ConcreteKnowledgeProductionService:
                 candidate_manifest,
                 identity,
                 image_channel,
+                image_projection,
             )
         )
         async with self._lock:
@@ -2946,14 +3255,15 @@ class ConcreteKnowledgeProductionService:
         candidate_manifest: Path,
         identity: EmbeddingRunIdentity | None,
         image_channel: tuple[dict[str, tuple[float, ...]], str] | None = None,
+        image_projection: ImageProjection | None = None,
     ) -> tuple[ActivatedKnowledgeIndex, int, int, str]:
-        # The image arguments are passed only with the channel on, so the text-only call is
-        # exactly the pre-channel one.
-        image_arguments: dict[str, object] = (
-            {}
-            if image_channel is None
-            else {"image_vectors": image_channel[0], "image_channel_sha256": image_channel[1]}
-        )
+        image_arguments: dict[str, object] = {}
+        if image_channel is not None:
+            image_arguments.update(
+                image_vectors=image_channel[0], image_channel_sha256=image_channel[1]
+            )
+        if image_projection is not None:
+            image_arguments["image_projection"] = image_projection
         built = finalize_knowledge_index_build(
             prepared,
             settings,
@@ -2963,10 +3273,13 @@ class ConcreteKnowledgeProductionService:
         )
         built = replace(built, embedding_identity=identity)
         self._validate_owned_path_lineage(candidate_database)
-        manifest_size, manifest_sha256 = self._write_snapshot_manifest(candidate_manifest, built)
-        self._validate_owned_path_lineage(candidate_database)
         database_size = candidate_database.stat().st_size
         self._validate_owned_path_lineage(candidate_database)
+        if database_size > self._runtime.max_snapshot_file_bytes:
+            raise KnowledgeIndexError("knowledge snapshot database exceeds its byte budget")
+        manifest_size, manifest_sha256 = self._write_snapshot_manifest(candidate_manifest, built)
+        if manifest_size > self._runtime.max_snapshot_file_bytes:
+            raise KnowledgeIndexError("knowledge snapshot manifest exceeds its byte budget")
         return built, database_size, manifest_size, manifest_sha256
 
     async def _settle_failed_build(
@@ -3021,8 +3334,145 @@ class ConcreteKnowledgeProductionService:
                 )
                 self._write_state()
 
-    async def _embed_reference_images(
+    async def _build_image_projection(
         self, prepared: PreparedKnowledgeIndex, identity: EmbeddingRunIdentity | None
+    ) -> tuple[ImageProjection | None, dict[str, tuple[float, ...]]]:
+        settings = self._runtime.image_vectors
+        if settings is None:
+            return None, {}
+        images = self._image_runtime(identity)
+        assert identity is not None
+        if identity.family not in IMAGE_VECTOR_FAMILIES:
+            raise KnowledgeRuntimeConfigurationError(
+                "image vector caching requires attested image preprocessing"
+            )
+        preprocessing = await _require_channel_preprocessing(
+            images, identity, settings.image_max_soft_tokens
+        )
+        binding = _canonical_sha256(
+            (identity.sha256(), settings.image_max_soft_tokens, preprocessing)
+        )
+        root = self._runtime.retrieval.project_root
+        cache = ImageVectorCache(
+            resolve_cache_directory(root, settings.cache_directory),
+            project_root=root,
+            binding_sha256=binding,
+            dimensions=identity.dimensions,
+        )
+        digests = sorted({picture.picture_sha256 for picture in prepared.pictures})
+        vectors = await _run_owned_index_stage(
+            lambda: {sha: vector for sha in digests if (vector := cache.read(sha)) is not None}
+        )
+        if len(digests) - len(vectors) > settings.max_new_images_per_build:
+            raise KnowledgeIndexError(
+                "image vectors exceed knowledge.image_vectors.max_new_images_per_build"
+            )
+        refreshed = frozenset(digests).difference(vectors)
+        pending = iter(digests)
+
+        async def consume() -> None:
+            for sha in pending:
+                media_type, data = await _run_owned_thread(
+                    self._read_reference_image, sha, settings
+                )
+                if sha in vectors:
+                    continue
+                vector = await self._embed_image(
+                    images, identity, media_type, data, max_bytes=settings.max_image_bytes
+                )
+                await _require_channel_preprocessing(
+                    images, identity, settings.image_max_soft_tokens
+                )
+                await _run_owned_thread(cache.write, sha, vector)
+                vectors[sha] = vector
+
+        _, concurrency, _, _ = self._embedding_dispatch_limits()
+        async with asyncio.TaskGroup() as tasks:
+            for _ in range(min(concurrency, len(digests))):
+                tasks.create_task(consume())
+        if await self._require_embedding_identity() != identity:
+            raise KnowledgeApiError(
+                409, "embedding_identity_mismatch", "Embedding identity changed during indexing."
+            )
+        await _require_channel_preprocessing(images, identity, settings.image_max_soft_tokens)
+        selection = self._runtime.reference_selection
+        previous = None if self._active is None else self._active.image_projection
+        if previous is not None and previous.embedding_sha256 != binding:
+            previous = None
+
+        def finalize_projection() -> ImageProjection:
+            vector_digest = hashlib.sha256()
+            for sha in digests:
+                vector_digest.update(bytes.fromhex(sha))
+                vector_digest.update(struct.pack(f"<{identity.dimensions}d", *vectors[sha]))
+            return ImageProjection(
+                embedding_sha256=binding,
+                selection_sha256=None if selection is None else selection.sha256(),
+                pictures=prepared.pictures,
+                vectors_sha256=vector_digest.hexdigest(),
+                representatives=(
+                    {}
+                    if selection is None
+                    else select_representatives(
+                        prepared.pictures,
+                        vectors,
+                        selection,
+                        previous=previous,
+                        refreshed=refreshed,
+                    )
+                ),
+            )
+
+        return await _run_owned_index_stage(finalize_projection), vectors
+
+    def _image_runtime(self, identity: EmbeddingRunIdentity | None) -> ImageEmbeddingRuntime:
+        """The image side of the embedding service, shared by the channel and the vector cache.
+
+        The cache's narrower family rule stays in ``_build_image_projection``: the image channel
+        also serves a family whose preprocessing is not attested (EmbeddingGemma 2).
+        """
+
+        images = cast(ImageEmbeddingRuntime, self._embeddings)
+        if (
+            identity is None
+            or "image" not in identity.modalities
+            or not getattr(images, "supports_images", False)
+        ):
+            raise KnowledgeRuntimeConfigurationError(
+                "the configured embedding service does not attest the image modality"
+            )
+        return images
+
+    async def _embed_image(
+        self,
+        images: ImageEmbeddingRuntime,
+        identity: EmbeddingRunIdentity,
+        media_type: str,
+        data: bytes,
+        *,
+        max_bytes: int,
+    ) -> tuple[float, ...]:
+        if await self._require_embedding_identity() != identity:
+            raise KnowledgeApiError(
+                409, "embedding_identity_mismatch", "Embedding index identity drifted."
+            )
+        result = await images.embed_images(
+            ((media_type, data),), max_image_bytes=max_bytes, bind_identity=True
+        )
+        if result.identity_sha256 != identity.sha256():
+            raise KnowledgeApiError(
+                409, "embedding_identity_mismatch", "Embedding batch identity failed validation."
+            )
+        _validate_embedding_result(
+            result, model=identity.model, dimensions=identity.dimensions, expected_count=1
+        )
+        return result.vectors[0]
+
+    async def _embed_reference_images(
+        self,
+        prepared: PreparedKnowledgeIndex,
+        identity: EmbeddingRunIdentity | None,
+        cached: Mapping[str, tuple[float, ...]] | None = None,
     ) -> tuple[dict[str, tuple[float, ...]], str] | None:
         """Embed each approved, image-indexable reference once; None when the channel is off.
 
@@ -3034,21 +3484,17 @@ class ConcreteKnowledgeProductionService:
         channel = self._runtime.image_channel
         if channel is None:
             return None
-        if identity is None:
-            raise KnowledgeRuntimeConfigurationError(
-                "the image channel needs an attested embedding identity"
-            )
-        images = cast(ImageEmbeddingRuntime, self._embeddings)
-        if not getattr(images, "supports_images", False) or "image" not in identity.modalities:
-            raise KnowledgeRuntimeConfigurationError(
-                "the configured embedding service does not serve the image modality"
-            )
+        images = self._image_runtime(identity)
+        assert identity is not None
         expected_preprocessing = await _require_channel_preprocessing(
             images, identity, channel.image_max_soft_tokens
         )
         records_by_sha: dict[str, list[str]] = {}
+        picture_ids = {picture.record_id for picture in prepared.pictures}
         for document in prepared.documents:
-            if document.image_permitted:
+            if document.image_permitted and (
+                cached is None or document.candidate.reference_asset_id in picture_ids
+            ):
                 records_by_sha.setdefault(document.candidate.reference_sha256, []).append(
                     document.record_id
                 )
@@ -3060,38 +3506,22 @@ class ConcreteKnowledgeProductionService:
             raise KnowledgeIndexError(
                 "image channel exceeds knowledge.image_channel.max_images_per_build"
             )
-        retrieval = self._runtime.retrieval
         _, max_concurrent_requests, _, _ = self._embedding_dispatch_limits()
         pending = iter(sorted(records_by_sha))
         vectors_by_sha: dict[str, tuple[float, ...]] = {}
 
         async def consume() -> None:
             for sha256 in pending:
-                if await self._require_embedding_identity() != identity:
-                    raise KnowledgeApiError(
-                        409, "embedding_identity_mismatch", "Embedding index identity drifted."
-                    )
                 media_type, data = await _run_owned_thread(
                     self._read_reference_image, sha256, channel
                 )
-                result = await images.embed_images(
-                    ((media_type, data),),
-                    max_image_bytes=channel.max_image_bytes,
-                    bind_identity=True,
-                )
-                if result.identity_sha256 != identity.sha256():
-                    raise KnowledgeApiError(
-                        409,
-                        "embedding_identity_mismatch",
-                        "Embedding batch identity failed validation.",
+                vectors_by_sha[sha256] = (
+                    cached[sha256]
+                    if cached is not None
+                    else await self._embed_image(
+                        images, identity, media_type, data, max_bytes=channel.max_image_bytes
                     )
-                _validate_embedding_result(
-                    result,
-                    model=retrieval.embedding_model,
-                    dimensions=retrieval.dimensions,
-                    expected_count=1,
                 )
-                vectors_by_sha[sha256] = result.vectors[0]
 
         async with asyncio.TaskGroup() as tasks:
             for _ in range(min(max_concurrent_requests, len(records_by_sha))):
@@ -3119,7 +3549,9 @@ class ConcreteKnowledgeProductionService:
         )
         return image_vectors, digest
 
-    def _read_reference_image(self, sha256: str, channel: ImageChannelRuntime) -> tuple[str, bytes]:
+    def _read_reference_image(
+        self, sha256: str, channel: ImageChannelRuntime | ImageVectorSettings
+    ) -> tuple[str, bytes]:
         """Read one stored blob under the embedding image bounds; a violation fails the build."""
 
         try:
@@ -3366,7 +3798,7 @@ class ConcreteKnowledgeProductionService:
             persisted = self._read_owned_model(
                 manifest_path,
                 _PersistedSnapshot,
-                max_bytes=self._snapshot_manifest_max_bytes(),
+                max_bytes=self._runtime.max_snapshot_file_bytes,
                 expected_bytes=manifest_size_bytes,
                 expected_sha256=manifest_sha256,
             )
@@ -3421,9 +3853,10 @@ class ConcreteKnowledgeProductionService:
                     "an index with another embedding identity", "the qualified Mistral identity"
                 )
         self._require_image_channel_binding(persisted)
+        self._require_image_projection_binding(persisted)
         database_bytes = self._read_owned_bytes(
             database_path,
-            max_bytes=self._snapshot_database_max_bytes(),
+            max_bytes=self._runtime.max_snapshot_file_bytes,
             expected_bytes=database_size_bytes,
         )
         descriptor = persisted.descriptor.model_copy(update={"database_path": database_path})
@@ -3453,7 +3886,37 @@ class ConcreteKnowledgeProductionService:
             embedding_identity=persisted.embedding_identity,
             skipped_rights_class=persisted.skipped_rights_class,
             transfer_reader_policy=persisted.transfer_reader_policy,
+            image_projection=persisted.image_projection,
         )
+
+    def _require_image_projection_binding(self, persisted: _PersistedSnapshot) -> None:
+        projection = persisted.image_projection
+        profile = self._runtime.image_vectors
+        selection = self._runtime.reference_selection
+        recorded = persisted.descriptor.image_projection_sha256
+        if projection is None and profile is None and recorded is None:
+            return
+        identity = persisted.embedding_identity
+        if (
+            projection is None
+            or profile is None
+            or identity is None
+            or "image" not in identity.modalities
+            or projection.sha256() != recorded
+            or projection.selection_sha256 != (None if selection is None else selection.sha256())
+            or projection.embedding_sha256
+            != _canonical_sha256(
+                (
+                    identity.sha256(),
+                    profile.image_max_soft_tokens,
+                    _channel_preprocessing(identity, profile.image_max_soft_tokens),
+                )
+            )
+        ):
+            raise _SnapshotRebuildRequiredError(
+                "an index with other picture evidence",
+                "the configured image vector and representative identity",
+            )
 
     def _image_channel_thresholds(
         self, descriptor: RetrievalSnapshotDescriptor
@@ -3558,6 +4021,7 @@ class ConcreteKnowledgeProductionService:
             embedding_identity=built.embedding_identity,
             skipped_rights_class=built.skipped_rights_class,
             transfer_reader_policy=built.transfer_reader_policy,
+            image_projection=built.image_projection,
         )
         return self._write_json(
             path,
@@ -3573,7 +4037,7 @@ class ConcreteKnowledgeProductionService:
 
     def _required_candidate_database_size(self) -> int:
         size = self._state.candidate_database_size_bytes
-        if size is None or size > self._snapshot_database_max_bytes():
+        if size is None or size > self._runtime.max_snapshot_file_bytes:
             raise KnowledgeApiError(
                 409, "index_candidate_invalid", "Index candidate size is invalid."
             )
@@ -3581,7 +4045,7 @@ class ConcreteKnowledgeProductionService:
 
     def _required_candidate_manifest_size(self) -> int:
         size = self._state.candidate_manifest_size_bytes
-        if size is None or size > self._snapshot_manifest_max_bytes():
+        if size is None or size > self._runtime.max_snapshot_file_bytes:
             raise KnowledgeApiError(
                 409, "index_candidate_invalid", "Index candidate size is invalid."
             )
@@ -3594,28 +4058,6 @@ class ConcreteKnowledgeProductionService:
                 409, "index_candidate_invalid", "Index candidate identity is invalid."
             )
         return digest
-
-    def _snapshot_database_max_bytes(self) -> int:
-        record_limit = self._runtime.store_limits.max_read_records
-        input_characters = self._embedding_max_input_characters()
-        return _SNAPSHOT_FILE_BASE_BYTES + record_limit * (
-            input_characters * 4
-            + self._runtime.retrieval.dimensions * 8
-            + _SNAPSHOT_RECORD_METADATA_BYTES
-            + self._transfer_proof_max_bytes()
-        )
-
-    def _snapshot_manifest_max_bytes(self) -> int:
-        record_limit = self._runtime.store_limits.max_read_records
-        input_characters = self._embedding_max_input_characters()
-        # The image channel stores a second vector of the same dimension per record.
-        vectors_per_record = 1 if self._runtime.image_channel is None else 2
-        return _SNAPSHOT_FILE_BASE_BYTES + record_limit * (
-            input_characters * 8
-            + vectors_per_record * self._runtime.retrieval.dimensions * _SERIALIZED_FLOAT_MAX_BYTES
-            + _SNAPSHOT_RECORD_METADATA_BYTES
-            + self._transfer_proof_max_bytes()
-        )
 
     def _bundle_file_max_bytes(self) -> int:
         entry_limit = min(
@@ -3836,11 +4278,14 @@ class _SnapshotSelection:
     assertions: Mapping[str, object]
     candidate: ReferenceBindingCandidate
     authorization: SnapshotAuthorization
+    depicted: tuple[ReferenceConcept, ...] = ()
 
 
 def _snapshot_selection(
     document: RetrievalRecord | None,
     candidate: ReferenceBindingCandidate | None,
+    *,
+    check_depicted: bool = False,
 ) -> _SnapshotSelection:
     if document is None or candidate is None:
         raise KnowledgeApiError(409, "evidence_not_current", "Selected evidence is not current.")
@@ -3855,6 +4300,13 @@ def _snapshot_selection(
             entry["assertion"]["assertion_id"]: entry["assertion"]
             for entry in snapshot_document["evidence"]
         }
+        depicted = tuple(
+            ReferenceConcept.model_validate(entry["subject"])
+            for entry in snapshot_document["evidence"]
+            if check_depicted
+            and entry["assertion"]["predicate"] == EdgeType.DEPICTS.value
+            and "asset_id" not in entry["subject"]
+        )
     except (JsonDepthError, JsonEncodingError):
         raise KnowledgeApiError(
             422, "evidence_not_current", "Selected evidence is not current."
@@ -3874,11 +4326,22 @@ def _snapshot_selection(
         or candidate.rights_policy_id != authorization.rights_policy_id
     ):
         raise KnowledgeApiError(409, "evidence_not_current", "Selected evidence is not current.")
+    if candidate.source_assertion_id is not None:
+        picked = assertions.get(candidate.source_assertion_id)
+        if (
+            candidate.source_assertion_id not in asset.assertion_ids
+            or not isinstance(picked, dict)
+            or picked.get("selector") != candidate.selector
+        ):
+            raise KnowledgeApiError(
+                409, "evidence_not_current", "The selected assertion does not match its evidence."
+            )
     return _SnapshotSelection(
         asset=asset,
         assertions=MappingProxyType(assertions),
         candidate=candidate,
         authorization=authorization,
+        depicted=depicted,
     )
 
 

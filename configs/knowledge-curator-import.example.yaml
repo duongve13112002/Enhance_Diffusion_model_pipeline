@@ -203,12 +203,33 @@ knowledge_curator_import:
   # Bounds of `import-infor`: one folder per keyword holding infor_filename (first line keyword,
   # the rest the verbatim description) and its images. null disables the command.
   infor_import:
+    declared_names: null
+    # S7 opt-in example. Set infor_filename to info.txt for the prepared S7 source.
+    # Supply the actual VLM profile and reviewed image cache binding.
+    # declared_names:
+    #   separator: "|"
+    #   visibility_mode: trust_declaration
+    #   description_mode: model_describe
+    #   description_order: single_name_folder_first
+    #   description:
+    #     vlm_profile: configs/store-description-vlm.local.yaml
+    #     journal_directory: runs/store-description-replies
+    #     vector_binding_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+    #     max_calls: 114
+    #     max_items_per_call: 4
+    #     max_images_per_call: 8
+    #     max_image_bytes_per_call: 67108864
+    #     max_prompt_bytes: 294912
+    #     # Must cover the selected VLM transport's max_response_bytes.
+    #     max_reply_bytes: 25165824
+    #     timeout_seconds: 120.0
     infor_filename: infor.txt
     max_infor_bytes: 16384
     # At most 8192 (the concept contract bound); the 16 requirement-experiment files hold 550-931.
     max_description_characters: 4096
     max_folders: 64
-    max_images_per_folder: 16
+    # The S7 prepared source has one folder with 69 candidate images before deduplication.
+    max_images_per_folder: 69
   # Vietnamese concept labels and aliases the user approved (decisions 434-438, R-225). Used by
   # `set-concept-labels` (new ACTIVE revision, curator PIN) and by `import-infor`, which then binds
   # a keyword folder to the table's concept id so a re-import neither duplicates nor conflicts.

@@ -173,6 +173,7 @@ ARTIFACT_KINDS: Final = frozenset(
         "verdicts",
         "request",
         "request_image",
+        "request_mask",
         "plan",
         "prompt",
         "merged_reply",
@@ -182,7 +183,16 @@ ARTIFACT_KINDS: Final = frozenset(
 # documents stay. ``merged_reply`` is the received text of a merged VLM call (it carries the
 # model-written prompt); its digests stay in the job record.
 PURGED_KINDS: Final = frozenset(
-    {"candidate", "reference", "request", "request_image", "plan", "prompt", "merged_reply"}
+    {
+        "candidate",
+        "reference",
+        "request",
+        "request_image",
+        "request_mask",
+        "plan",
+        "prompt",
+        "merged_reply",
+    }
 )
 _MEDIA_TYPES: Final = frozenset(
     {"image/png", "image/jpeg", "image/webp", "application/json", "application/octet-stream"}
@@ -1837,6 +1847,7 @@ def read_verified_bundle(store: GenerationJobStore, job_id: str) -> GenerationRe
     )
     from image_correction.generation_references import (
         GenerationReferenceBundle,
+        frozen_picture_evidence_matches,
         generation_bundle_sha256,
         reference_trim_of,
     )
@@ -1869,6 +1880,7 @@ def read_verified_bundle(store: GenerationJobStore, job_id: str) -> GenerationRe
             service.bundle_sha256 != bundle.service_bundle_sha256
             or service.bundle_id != bundle.service_bundle_id
             or service.job_id != bundle.job_id
+            or not frozen_picture_evidence_matches(bundle, service)
         ):
             raise GenerationArtifactError("service_bundle_integrity_failed")
     for reference in bundle.references:

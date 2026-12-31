@@ -238,11 +238,8 @@ def preflight_edit_reference_media(
         raise EditReferenceMediaError(OPENAI_EDIT_REFERENCE_BINDING)
 
     lead = len(EDIT_LEAD_LABELS)
-    if (
-        vision is None
-        or lead + len(refs) > min(max_images, vision.max_images)
-        or len(assets.source_bytes) + sum(len(ref.data) for ref in refs) >= vision.max_total_bytes
-    ):
+    # The transport fits the size of the set, so only its count is refused here.
+    if vision is None or lead + len(refs) > min(max_images, vision.max_images):
         raise EditReferenceMediaError(OPENAI_EDIT_REFERENCE_LIMIT)
     pictures = []
     for index, ref in enumerate(refs, lead):
@@ -250,7 +247,7 @@ def preflight_edit_reference_media(
             raise EditReferenceMediaError(OPENAI_EDIT_REFERENCE_BINDING)
         image = ProviderImage(f"REFERENCE:{ref.reference_id}", ref.media_type, ref.data)
         try:
-            header, _ = inspect_vision_image(image, vision)
+            header = inspect_vision_image(image, vision)
             refuse_noncanonical_spatial_exif(ref.data)
         except (ValueError, ClaudeSetupError):
             raise EditReferenceMediaError(OPENAI_EDIT_REFERENCE_IMAGE) from None

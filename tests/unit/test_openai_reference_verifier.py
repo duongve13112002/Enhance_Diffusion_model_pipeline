@@ -578,15 +578,19 @@ def test_a_request_that_is_not_the_stages_own_sends_and_spends_nothing(
 
 
 @pytest.mark.parametrize("chat", [False, True])
-@pytest.mark.parametrize("defect", ["webp", "too_large", "too_many_patches"])
+@pytest.mark.parametrize("defect", ["webp", "cannot_be_fitted"])
 def test_a_picture_outside_the_reviewed_limits_is_refused_before_any_debit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chat: bool, defect: str
 ) -> None:
-    target = rig(tmp_path, monkeypatch, reference_profile(chat=chat))
+    raw = reference_profile(chat=chat)
+    if defect == "cannot_be_fitted":
+        # The picture is over the byte limit and may not be scaled below its own size.
+        raw["openai_vlm"]["capability"]["vision"]["image_transfer"]["min_edge_px"] = 200
+    target = rig(tmp_path, monkeypatch, raw)
     call = first_call(target)
     if defect == "webp":
         image = attachment(call["images"][0], encoded("WEBP"), "image/webp")
-    elif defect == "too_large":
+    else:
         noise = Image.effect_noise((200, 200), 90)
         with io.BytesIO() as output:
             noise.save(output, format="PNG")
@@ -594,12 +598,25 @@ def test_a_picture_outside_the_reviewed_limits_is_refused_before_any_debit(
         block = target.resolved.settings.openai_vlm
         assert block is not None and block.capability.vision is not None
         assert len(image.data) > block.capability.vision.max_image_bytes
-    else:
-        image = attachment(call["images"][0], encoded("PNG", (1056, 1024)), "image/png")
     bodies = mock_sdk(monkeypatch, [response(verdicts(R1="keep", R2="keep"), chat=chat)], chat=chat)
     changed = call | {"images": (image, call["images"][1])}
     assert failure(target, changed).code == "openai_setup_refused"
     assert not bodies and target.spent() == 0
+
+
+def test_a_picture_with_too_many_patches_is_scaled_and_both_versions_are_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = rig(tmp_path, monkeypatch, reference_profile())
+    call = first_call(target)
+    large = attachment(call["images"][0], encoded("PNG", (1056, 1024)), "image/png")
+    bodies = mock_sdk(monkeypatch, [response(verdicts(R1="keep", R2="keep"), chat=False)])
+    changed = call | {"images": (large, call["images"][1])}
+    admit(target)
+    record = target.verifier(**changed).image_transfers[0]
+    assert len(bodies) == 1
+    assert record["original_sha256"] == large.sha256 != record["transfer_sha256"]
+    assert record["original_width"] == 1056 > record["transfer_width"]
 
 
 def test_a_webp_reference_leaves_the_whole_check_unverified(
@@ -806,7 +823,7 @@ FAILURES: dict[str, tuple[Any, str]] = {
                 }
             ]
         },
-        "response_failure",
+        "safety_blocked",
     ),
     "truncated": ({"status": "incomplete"}, "response_failure"),
     "other_model": ({"model": "gpt-other"}, "response_failure"),
@@ -842,6 +859,17 @@ def test_a_failed_call_leaves_the_check_unverified_with_its_code(
     result = target.verify(scenario(), owner_run_id=JOB)
     assert not sent(result.bundle)
     assert result.status == "unavailable"
+
+
+def test_a_reply_cut_at_its_output_bound_has_its_own_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = rig(tmp_path, monkeypatch)
+    cut = response(verdicts(R1="keep", R2="keep"), chat=False)
+    cut |= {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}
+    mock_sdk(monkeypatch, [cut])
+    assert failure(target, first_call(target)).code == "output_truncated"
+    assert target.spent() == 1
 
 
 def test_a_missing_key_and_a_model_without_proof_never_give_a_verdict(

@@ -744,6 +744,7 @@ count_verification:
 # splits a larger n into calls, queued per generators.<id>.batch (decisions 281a, 282a). Committed profiles keep the
 # pipeline and every generator off until a live qualification.
 generation_pipeline:
+  part_instruction: null
   dispatch_original_on_planner_schema_rejection: true
   dispatch_original_on_local_planner_schema_rejection: false
   dispatch_original_on_planner_unavailable: false
@@ -817,7 +818,11 @@ generation_pipeline:
     max_aspect_error: 0.005
     aspect_clamp: {enabled: false, min: "1:2", max: "2:1"}
   # R3 batch E1 (decisions 346, 351, 352, 357), declared explicitly, all off (see dev.yaml).
-  request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
+  request_images:
+    edit_source_long_side: null
+    reference_as_canvas: "off"
+    canvas_roles: []
+    outside_user_mask_change: deliver_unverified
   place_identity: {mode: "off", reference_roles: []}
   variant_selection: {mode: "off", tie_rule: highest_ranked}
   # T-E2f (decisions 347, 352, 514), declared explicitly, off (see dev.yaml).

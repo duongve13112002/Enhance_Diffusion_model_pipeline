@@ -15,16 +15,23 @@ outcome; ties break by fusion score, raw cosine, record id and requirement id
 stores every received judgement reply (T9), and caps the result at NEEDS_REVIEW for any
 recorded gap, including a reference the judge finds inconsistent with its keyword and
 stated attributes (ATK-FAIL-01/04, ATK-ID-09, T2).
+
+A representative freeze (T22b S9) may give several requested items one picture. It takes one
+editor slot and carries one binding per item, each under its own assertion; the sent transfer
+permission is what every bound item allows. An item that cannot share the slot gets a named
+drop and leaves the others in place.
 """
 
 from __future__ import annotations
 
 import hashlib
+import unicodedata
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 from image_correction.audit_plan import AuditPlan, RequirementKind
 from image_correction.auto_reference_access import (
@@ -47,10 +54,12 @@ from image_correction.auto_reference_evidence import (
     AutoEditAssignment,
     AutoIdentityJudgement,
     AutoIdentityTarget,
+    AutoItemPart,
     AutoKeywordOutcome,
     AutoReferenceAllocation,
     AutoReferenceEvidence,
     AutoReferenceOverlay,
+    AutoReferencePart,
     AutoReferenceRecord,
     ReferenceConsistency,
 )
@@ -70,6 +79,7 @@ from image_correction.correction_pipeline import (
     PipelineStatus,
 )
 from image_correction.editor_contracts import (
+    MAX_REFERENCE_SUBJECT,
     EditorCapabilities,
     ImageDescriptor,
     ImageMediaType,
@@ -104,6 +114,10 @@ from image_correction.references import (
 )
 from image_correction.result_gate import FinalResultDecision, FinalResultStatus
 
+if TYPE_CHECKING:
+    # ``generation_references`` imports this module, so its S6 part rules load at the call.
+    from image_correction.generation_references import GenerationReferencePart
+
 # Safety-bound: a verifier-projection entry shows the wanted identity only with one of
 # these strengths, and never as a negative example or context.
 _POSITIVE_STRENGTHS = frozenset(
@@ -125,6 +139,15 @@ class AutoReferenceMaterial:
     evidence: AutoReferenceEvidence
     bundle: AutoReferenceBundle | None
     blobs: Mapping[str, AutoReferenceBlob] = field(default_factory=lambda: MappingProxyType({}))
+    # The correction job whose store holds the bundle and its images. It differs from the
+    # bundle's own job id only for the freeze a generation handed to its correction.
+    owner_job_id: str | None = None
+
+    @property
+    def storage_job_id(self) -> str | None:
+        if self.owner_job_id is not None:
+            return self.owner_job_id
+        return None if self.bundle is None else self.bundle.job_id
 
     def __post_init__(self) -> None:
         bundle = self.bundle
@@ -143,6 +166,8 @@ class AutoReferenceMaterial:
             or bundle.destination != self.evidence.destination
         ):
             raise AutoReferenceIntegrityError("bundle identity differs from its evidence")
+        if self.evidence.part_delivery is not None and bundle.picture_selection is None:
+            raise AutoReferenceIntegrityError("a part delivery needs a representative freeze")
         members = bundle_blob_ids(bundle)
         if self.evidence.frozen_candidate_count is not None and (
             self.evidence.frozen_candidate_count != sum(len(row.entries) for row in bundle.keywords)
@@ -530,6 +555,41 @@ def _reference_image(blob: AutoReferenceBlob, image_id: str) -> AutomaticReferen
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ReceivingEditor:
+    """The configured editor a fresh freeze is chosen for, and its slots already taken."""
+
+    capabilities: EditorCapabilities
+    reserved_slots: int
+
+    def __post_init__(self) -> None:
+        if type(self.reserved_slots) is not int or self.reserved_slots < 0:
+            raise ValueError("the receiving editor's reserved slots are invalid")
+
+
+def _route_reference_limit(capabilities: EditorCapabilities) -> int:
+    if capabilities.reference_support is ReferenceSupport.NONE:
+        return 0
+    return capabilities.max_reference_images
+
+
+def automatic_reference_slots(
+    capabilities: EditorCapabilities,
+    policy: CorrectionPolicy,
+    *,
+    total_reference_limit: int,
+    reserved_slots: int,
+) -> int:
+    """How many automatic pictures this editor may receive for this request.
+
+    The freeze request and the route allocation share this rule, so a choice made for the
+    configured editor is never larger than what its own route sends.
+    """
+
+    budget = policy.reference_budget(_route_reference_limit(capabilities))
+    return max(0, min(budget, total_reference_limit) - reserved_slots)
+
+
 @dataclass(slots=True)
 class _Sent:
     binding_identity: tuple[object, ...]
@@ -539,6 +599,132 @@ class _Sent:
     bindings: list[ReferenceBinding]
     blob_id: str
     rights: AutoBundleRights
+    parts: list[GenerationReferencePart] = field(default_factory=list)
+
+
+def _joined_subject(parts: Sequence[GenerationReferencePart]) -> str:
+    """The items of one picture, named as the S6 roster names them."""
+
+    return ", ".join(dict.fromkeys(part.subject for part in parts))
+
+
+def _picture_part(
+    outcome: AutoKeywordOutcome,
+    entry: AutoBundleEntry,
+    binding: ReferenceBinding,
+    named: str | None,
+) -> GenerationReferencePart | str:
+    """One item's own evidence on its frozen picture, or the reason it cannot be bound."""
+
+    from image_correction.generation_references import GenerationReferencePart, _safe_description
+
+    match = entry.concept_match
+    if (
+        match is None
+        or match.assertion_sha256 is None
+        or match.assertion_id != entry.candidate.source_assertion_id
+    ):
+        return "dropped_binding_conflict"
+    if match.description is not None and not _safe_description(match.description):
+        return "dropped_unsafe_transfer_text"
+    subject = unicodedata.normalize("NFC", named or "")
+    if not subject or len(subject) > MAX_REFERENCE_SUBJECT:
+        return "dropped_subject_unresolved"
+    try:
+        return GenerationReferencePart(
+            keyword_id=outcome.keyword_id,
+            record_id=entry.record_id,
+            subject=subject,
+            match=match,
+            allowed_transfers=tuple(sorted(binding.allowed_transfers)),
+            prohibited_transfers=tuple(sorted(binding.prohibited_transfers)),
+        )
+    except ValueError:
+        return "dropped_subject_unresolved"
+
+
+def _join_refusal(parts: Sequence[GenerationReferencePart]) -> str | None:
+    """Why one more item cannot share the picture's slot, or None."""
+
+    from image_correction.generation_references import _part_transfers
+
+    if not _part_transfers(parts) and any(part.allowed_transfers for part in parts):
+        # Sharing would take away the permission another item was approved with.
+        return "dropped_binding_conflict"
+    if len(_joined_subject(parts)) > MAX_REFERENCE_SUBJECT:
+        return "dropped_subject_unresolved"
+    return None
+
+
+def _item_part(
+    outcome: AutoKeywordOutcome,
+    part: GenerationReferencePart,
+    asset_id: str | None,
+    delivery: str | None,
+) -> AutoItemPart:
+    match = part.match
+    return AutoItemPart(
+        keyword_id=outcome.keyword_id,
+        edit_ids=outcome.edit_ids,
+        reference_asset_id=asset_id,
+        subject=part.subject,
+        concept_id=match.matched.concept_id,
+        concept_name=match.matched.name,
+        description=match.description,
+        other_concept_ids=tuple(item.concept_id for item in match.other_shown),
+        alone_unproven=delivery == "prefer_item_alone" and not match.item_alone,
+    )
+
+
+def _covering_pictures(
+    entries_by_keyword: Mapping[str, Sequence[tuple[AutoBundleEntry, AutoProjectionEntry]]],
+    picture_order: Mapping[str, int],
+    *,
+    cap: int,
+    as_text: bool,
+) -> frozenset[str]:
+    """The pictures that cover the most items within ``cap``; empty when every picture fits.
+
+    Repeatedly takes the picture that shows the most items still without one, ties by the frozen
+    order. ``as_text``: an item of a picture that shows more is described and needs no slot.
+    """
+
+    shows: dict[str, set[str]] = {}
+    for keyword_id, entries in entries_by_keyword.items():
+        for entry, _ in entries:
+            match = entry.concept_match
+            if not (as_text and match is not None and match.other_shown):
+                shows.setdefault(entry.binding.reference_asset_id, set()).add(keyword_id)
+    if len(shows) <= cap:
+        return frozenset()
+    chosen: set[str] = set()
+    covered: set[str] = set()
+    while len(chosen) < cap:
+        best = min(
+            shows.keys() - chosen,
+            key=lambda asset: (-len(shows[asset] - covered), picture_order.get(asset, 0), asset),
+        )
+        if shows[best] <= covered:
+            break
+        chosen.add(best)
+        covered |= shows[best]
+    return frozenset(chosen)
+
+
+def _slot_bindings(item: _Sent) -> tuple[ReferenceBinding, ...]:
+    """The slot's bindings; shared ones carry what every item allows and what any prohibits."""
+
+    if len(item.parts) < 2:
+        return tuple(item.bindings)
+    from image_correction.generation_references import _part_transfers
+
+    scope = {
+        "allowed_transfers": frozenset(_part_transfers(item.parts)),
+        "prohibited_transfers": frozenset(
+            text for part in item.parts for text in part.prohibited_transfers
+        ),
+    }
+    return tuple(binding.model_copy(update=scope) for binding in item.bindings)
 
 
 def allocate_references(
@@ -565,12 +751,20 @@ def allocate_references(
 
     evidence = material.evidence
     bundle = material.bundle
-    route_max = (
-        0
-        if capabilities.reference_support is ReferenceSupport.NONE
-        else capabilities.max_reference_images
+    route_max = _route_reference_limit(capabilities)
+    cap = automatic_reference_slots(
+        capabilities,
+        policy,
+        total_reference_limit=total_reference_limit,
+        reserved_slots=reserved_slots,
     )
-    cap = max(0, min(policy.reference_budget(route_max), total_reference_limit) - reserved_slots)
+    # Only a representative freeze names the assertion of each item, so only it may share a slot.
+    selection = None if bundle is None else bundle.picture_selection
+    picture_order = (
+        {}
+        if selection is None
+        else {asset: index for index, asset in enumerate(selection.picture_order)}
+    )
     edited = [
         item
         for item in evidence.keywords
@@ -638,16 +832,41 @@ def allocate_references(
                 )
             )
 
+    covering: frozenset[str] = frozenset()
+    if selection is not None:
+        covering = _covering_pictures(
+            entries_by_keyword,
+            picture_order,
+            cap=cap,
+            as_text=evidence.part_delivery == "description_only",
+        )
+        if covering:
+            # The freeze assumed more slots than this editor has: a picture that covers the
+            # items leads each keyword, and every picture left out is recorded below.
+            entries_by_keyword = {
+                keyword_id: tuple(
+                    sorted(
+                        entries,
+                        key=lambda pair: pair[0].binding.reference_asset_id not in covering,
+                    )
+                )
+                for keyword_id, entries in entries_by_keyword.items()
+            }
+
     def order(item: tuple[AutoKeywordOutcome, AutoBundleEntry]) -> tuple[object, ...]:
         outcome, entry = item
         return (
+            bool(covering) and entry.binding.reference_asset_id not in covering,
+            picture_order.get(entry.binding.reference_asset_id, 0),
             -entry.scores.fusion,
             -entry.scores.raw_cosine,
             entry.record_id,
             outcome.requirement_id,
         )
 
-    phrase_drops: dict[str, tuple[StoreTransferPhraseDrop, ...]] = {}
+    phrase_drops: dict[tuple[str, str], tuple[StoreTransferPhraseDrop, ...]] = {}
+    parts: dict[tuple[str, str], AutoReferencePart] = {}
+    described: dict[tuple[str, str], AutoItemPart] = {}
 
     def record(outcome: AutoKeywordOutcome, entry: AutoBundleEntry, result: str) -> None:
         allocations[(outcome.keyword_id, entry.record_id)] = AutoReferenceAllocation(
@@ -658,7 +877,8 @@ def allocate_references(
             blob_id=entry.blob.blob_id,
             rank=entry.rank,
             outcome=result,  # type: ignore[arg-type]
-            transfer_phrase_drops=phrase_drops.get(entry.record_id, ()),
+            transfer_phrase_drops=phrase_drops.get((outcome.keyword_id, entry.record_id), ()),
+            part=parts.get((outcome.keyword_id, entry.record_id)),
         )
 
     def try_send(outcome: AutoKeywordOutcome, entry: AutoBundleEntry) -> str:
@@ -681,7 +901,7 @@ def allocate_references(
         )
         if certified is None:
             return "dropped_unsafe_transfer_text"
-        phrase_drops[entry.record_id] = tuple(
+        phrase_drops[(outcome.keyword_id, entry.record_id)] = tuple(
             StoreTransferPhraseDrop(
                 phrase_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 transfer_role="allowed",
@@ -697,25 +917,60 @@ def allocate_references(
             else plan_reference_subject(plan.requirements, (outcome.requirement_id,))
         )
         subject = " ".join((named or "").split()).casefold()
+        own: list[GenerationReferencePart] = []
+        if selection is not None:
+            part = _picture_part(outcome, entry, binding, named)
+            if isinstance(part, str):
+                return part
+            assert part.match.assertion_sha256 is not None  # checked by ``_picture_part``
+            parts[(outcome.keyword_id, entry.record_id)] = AutoReferencePart(
+                subject=part.subject,
+                concept_id=part.match.matched.concept_id,
+                assertion_id=part.match.assertion_id,
+                assertion_sha256=part.match.assertion_sha256,
+                allowed_transfers=part.allowed_transfers,
+                prohibited_transfers=part.prohibited_transfers,
+            )
+            if evidence.part_delivery == "description_only" and part.match.other_shown:
+                if part.match.description is None:
+                    return "dropped_description_unavailable"
+                described.setdefault(
+                    (outcome.keyword_id, part.match.assertion_id),
+                    _item_part(outcome, part, None, evidence.part_delivery),
+                )
+                return "description_only"
+            own.append(part)
         if outcome.ledger_requirement_id is not None:
             # The knowledge service keyed the binding by the keyword key; the editor binds it to
             # the ledger requirement its covering edits name. Only an outcome the evidence proves
             # a recorded sub-span (``_validate_sub_span_keywords``) gets here; any other key stays
             # unbound and support assembly refuses it (fail closed).
             binding = binding.model_copy(update={"requirement_id": outcome.ledger_requirement_id})
-        identity = (
+        identity: tuple[object, ...] = (
             binding.reference_version_id,
             binding.reference_sha256,
             binding.reference_role,
             binding.binding_strength,
-            binding.allowed_transfers,
-            binding.prohibited_transfers,
+            # Each item of a shared picture keeps its own permission; the slot itself must be
+            # the same picture under the same rights and the same certified transfer policy.
+            *(
+                (binding.allowed_transfers, binding.prohibited_transfers)
+                if selection is None
+                else (entry.rights, entry.blob, binding.store_transfer_proof)
+            ),
         )
         asset_id = binding.reference_asset_id
         prior = sent.get(asset_id)
         if prior is not None:
-            if prior.binding_identity != identity or prior.subject != subject:
+            if prior.binding_identity != identity or (
+                selection is None and prior.subject != subject
+            ):
                 return "dropped_binding_conflict"
+            held = {part.keyword_id for part in prior.parts}
+            added = [part for part in own if part.keyword_id not in held]
+            if added and (refused := _join_refusal([*prior.parts, *added])) is not None:
+                return refused
+            prior.parts.extend(added)
             if all(item.requirement_id != binding.requirement_id for item in prior.bindings):
                 prior.bindings.append(binding)
             keyword_assets[outcome.keyword_id].append(asset_id)
@@ -729,6 +984,7 @@ def allocate_references(
             bindings=[binding],
             blob_id=entry.blob.blob_id,
             rights=entry.rights,
+            parts=own,
         )
         keyword_assets[outcome.keyword_id].append(asset_id)
         return "sent"
@@ -758,8 +1014,9 @@ def allocate_references(
     top_entries = {outcome.keyword_id: entry for outcome, entry in tops}
     for outcome, entry in extras:
         keyword_id = outcome.keyword_id
-        if top_outcome[keyword_id] != "sent":
-            # An extra is never sent without its keyword's top; it carries the top's reason.
+        if top_outcome[keyword_id] not in {"sent", "description_only"}:
+            # An extra is never sent without its keyword's top; it carries the top's reason. A
+            # top delivered as its description was accepted, so a picture may still follow it.
             record(outcome, entry, top_outcome[keyword_id])
             continue
         if extra_counts.get(keyword_id, 0) + 1 >= per_keyword_max_references:
@@ -776,6 +1033,7 @@ def allocate_references(
         record(outcome, entry, result)
 
     order_of_assets = list(sent)
+    by_keyword = {item.keyword_id: item for item in edited}
     assignment_assets: dict[str, list[str]] = {}
     for outcome in edited:
         assets = keyword_assets[outcome.keyword_id]
@@ -806,8 +1064,16 @@ def allocate_references(
         assignments=assignments,
         allocations=tuple(allocations.values()),
         identity_targets=tuple(identity_targets),
+        item_parts=(
+            *(
+                _item_part(by_keyword[part.keyword_id], part, asset_id, evidence.part_delivery)
+                for asset_id, slot in sent.items()
+                for part in slot.parts
+            ),
+            *described.values(),
+        ),
     )
-    bindings = tuple(binding for item in sent.values() for binding in item.bindings)
+    bindings = tuple(binding for item in sent.values() for binding in _slot_bindings(item))
     images = MappingProxyType(
         {
             asset_id: AutomaticReferenceEvidence(
@@ -816,7 +1082,7 @@ def allocate_references(
                 image=_reference_image(
                     material.blobs[item.blob_id], editor_reference_image_id(asset_id)
                 ),
-                subject=item.display,
+                subject=item.display if len(item.parts) < 2 else _joined_subject(item.parts),
             )
             for asset_id, item in sent.items()
         }
@@ -1095,12 +1361,7 @@ def finalize_result(
 
 
 def _delivered_attachment(result: CorrectionPipelineResult) -> InlineImageAttachment | None:
-    editor = result.editor_result
-    image = (
-        result.composite.final
-        if result.composite is not None
-        else (None if editor is None else editor.candidate)
-    )
+    image = result.final_candidate
     if image is None:
         return None
     descriptor = image.descriptor
@@ -1130,9 +1391,11 @@ __all__ = [
     "AutoReferenceMaterial",
     "PlannedKeyword",
     "PreparedAutoReferences",
+    "ReceivingEditor",
     "aggregate_reference_audit",
     "allocate_references",
     "audit_items",
+    "automatic_reference_slots",
     "bundle_blob_ids",
     "covering_edit_ids",
     "editor_entries",

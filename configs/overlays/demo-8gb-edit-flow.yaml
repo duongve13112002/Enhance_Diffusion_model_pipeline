@@ -43,6 +43,8 @@ correction:
 merged_vlm:
   mode: "on"
 knowledge:
+  image_vectors: null
+  reference_selection: null
   # Existing 8 GB catalogue service values from concept-pool-route-a.example.yaml.
   concept_pool:
     k: 1

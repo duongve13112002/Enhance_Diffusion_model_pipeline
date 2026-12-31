@@ -48,6 +48,7 @@ from image_correction.editor_contracts import (
 )
 from image_correction.editor_placed_exterior import EditorPlacedVerification
 from image_correction.global_structure_metrics import GlobalStructureParameters
+from image_correction.keep_unchanged import KeepUnchangedLimits, require_opencv
 from image_correction.masking import combine_masks, encode_binary_mask
 from image_correction.preservation_metric import PreservationMetricBinding
 from image_correction.reference_downscale import ReferenceCap
@@ -83,6 +84,7 @@ class TechnicalVerificationProfile:
     fixed_canvas_height: int | None
     preservation_metric: PreservationMetricBinding | None
     protected_mask_png: bytes | None = None
+    keep_unchanged: KeepUnchangedLimits | None = None
 
     def __post_init__(self) -> None:
         if self.outside_support_mode not in {"off", "report", "gate"}:
@@ -159,6 +161,7 @@ class PipelineTechnicalVerifier:
         composite_support_mask_png: bytes | None = None,
         raw_support_mask_png: bytes | None = None,
         diagnostic_support_mask_png: bytes | None = None,
+        postprocessed_candidate: ImagePayload | None = None,
     ) -> TechnicalVerificationReport:
         raw = result.candidate
         if result.status is not EditorResultStatus.COMPLETED or raw is None:
@@ -173,7 +176,7 @@ class PipelineTechnicalVerifier:
             )
         if raw_support_mask_png is not None and not self._profile.preservation.is_composite:
             raise ValueError("a sent-canvas support mask requires the composite strategy")
-        candidate = raw
+        candidate = raw if postprocessed_candidate is None else postprocessed_candidate
         width, height = _expected_canvas(request, self._profile)
         native_mask = request.native_mask
         # Decisions 30 and 35: a dilated or downscaled route checks its raw candidate
@@ -372,6 +375,11 @@ def technical_profiles_from_runtime(
     correction = resolved.settings.correction
     if correction is None:
         raise ValueError("correction runtime is not configured")
+    for service_id, preservation in correction.preservation.items():
+        require_opencv(
+            preservation.keep_unchanged,
+            setting_path=f"correction.preservation.{service_id}.keep_unchanged.enabled",
+        )
     return {
         service_id: TechnicalVerificationProfile(
             max_candidate_bytes=profile.max_candidate_bytes,
@@ -382,6 +390,11 @@ def technical_profiles_from_runtime(
                 max_image_pixels=profile.max_image_pixels,
             ),
             outside_support_mode=profile.outside_support_mode,
+            keep_unchanged=KeepUnchangedLimits(
+                correction.preservation[service_id].keep_unchanged,
+                profile.max_image_pixels,
+                profile.max_candidate_bytes,
+            ),
             max_outside_support_change_ratio=(profile.max_outside_support_change_ratio),
             max_protected_change_ratio=profile.max_protected_change_ratio,
             pixel_change_threshold=profile.pixel_change_threshold,
@@ -740,6 +753,7 @@ class ReviewedCorrectionComposer:
             visual_verifier=route.visual_verifier,
             preservation=strategy,
             capability_preflight=route_capability_preflight(route.source_geometry),
+            keep_unchanged=technical_profile.keep_unchanged,
             cancel_requested=cancel_requested,
             size_multiple=route_size_multiple(route.source_geometry),
             reference_cap=route.reference_cap,

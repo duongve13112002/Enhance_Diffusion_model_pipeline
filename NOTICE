@@ -14,3 +14,12 @@ qwen-vl-utils 0.0.14 (Alibaba Cloud / the Qwen team)
                resampling equal the original; tests/unit/test_qwen3_vl_image_preprocessing.py
                compares them with the pinned package.
   Upstream 0.0.14 carries no copyright header in that file; no upstream NOTICE file is shipped.
+
+Diffusers Ideogram 4.6 snapback (Ideogram AI and The HuggingFace Team)
+  Revision:    a3159a156ea2e7de15ec981de18517ead8ba8a36
+  Source file: src/diffusers/pipelines/ideogram4_6/snapback.py
+  Used in:     src/image_correction/keep_unchanged.py
+  Changes:     Route settings replace fixed parameters. One distance transform supplies the
+               transition and colour ring. The decoder compares the displayed sRGB canvas.
+               Exterior edits stay visible outside the user mask. The result records restoration
+               evidence and retains the original raw editor artifact.

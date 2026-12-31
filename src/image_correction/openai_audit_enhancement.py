@@ -358,14 +358,7 @@ class EnhancementClient:
             transfers = seen.image_transfers
             if seen.sent and len(transfers) == len(images):
                 self.image_transfers = tuple(
-                    dict(transfer)
-                    | {
-                        "label": sent_image.label,
-                        "image_id": image.image_id,
-                        "original_sha256": image.sha256,
-                        "transfer_sha256": image.sha256,
-                        "transfer_bytes": len(sent_image.data),
-                    }
+                    dict(transfer) | {"label": sent_image.label, "image_id": image.image_id}
                     for transfer, image, sent_image in zip(transfers, images, sent, strict=True)
                 )
         if not reply.identity_verified:

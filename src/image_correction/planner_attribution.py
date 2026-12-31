@@ -76,13 +76,15 @@ class EditProviderFailure(BaseModel):
         budget = attempt.escalation_failure_code
         if detail is None and refusal is None and budget is None:
             return None
+        # A cut reply was reserved, sent and answered; every other code is a ledger refusal.
+        refused_by_ledger = budget not in (None, PlannerEscalationFailureCode.OUTPUT_TRUNCATED)
         name, _, status = (detail or "").partition(":")
         return cls(
             provider=attempt.provider_id,
             role="planner",
             attempt=attempt.attempt,
             phase=attempt.provider_refusal_stage
-            or ("ledger_reservation" if budget else "provider"),
+            or ("ledger_reservation" if refused_by_ledger else "provider"),
             reason=refusal or budget or attempt.outcome,
             exception_class=name or None,
             status=int(status) if status else None,

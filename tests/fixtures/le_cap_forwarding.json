@@ -2,6 +2,12 @@
   "schema": "le-cap-forwarding-v1",
   "rows": [
     {
+      "key": "image_correction/knowledge_store_description.py::validate_description_reply::-::max_bytes=max_bytes",
+      "operand": "max_bytes",
+      "reason": "The strict description reply parser uses the required caller-supplied byte budget, which comes from the store description profile or the bound journal claim.",
+      "required_argument": "max_bytes"
+    },
+    {
       "key": "image_correction/correction_jobs.py::CorrectionJobStore._placement_parent::payload::max_bytes=self.max_placement_proposal_bytes",
       "operand": "self.max_placement_proposal_bytes",
       "reason": "The proposal or provenance reader receives the configured proposal budget, or the effective limit of its bound proposal record.",
@@ -354,10 +360,30 @@
     {
       "key": "image_correction/knowledge_production.py::ConcreteKnowledgeProductionService._read_reference_image::data::max_bytes=channel.max_image_bytes",
       "operand": "channel.max_image_bytes",
-      "reason": "The owned knowledge reference image read forwards its selected channel's byte budget.",
+      "reason": "The owned knowledge reference image read forwards the byte budget of its caller's settings: the image channel, or the image vectors (ImageVectorSettings.max_image_bytes, the same required declaration).",
       "profile_value": {
         "file": "image_correction/config.py",
         "name": "KnowledgeImageChannelSettings.max_image_bytes",
+        "declaration": "max_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/knowledge_production.py::ConcreteKnowledgeProductionService._embed_reference_images.consume::-::max_bytes=channel.max_image_bytes",
+      "operand": "channel.max_image_bytes",
+      "reason": "The image channel build forwards its configured byte budget to the shared single-image embedding call.",
+      "profile_value": {
+        "file": "image_correction/config.py",
+        "name": "KnowledgeImageChannelSettings.max_image_bytes",
+        "declaration": "max_image_bytes: StrictInt = Field(ge=1)"
+      }
+    },
+    {
+      "key": "image_correction/knowledge_production.py::ConcreteKnowledgeProductionService._build_image_projection.consume::vector::max_bytes=settings.max_image_bytes",
+      "operand": "settings.max_image_bytes",
+      "reason": "The image vector build forwards its configured byte budget to the shared single-image embedding call.",
+      "profile_value": {
+        "file": "image_correction/image_vector_cache.py",
+        "name": "ImageVectorSettings.max_image_bytes",
         "declaration": "max_image_bytes: StrictInt = Field(ge=1)"
       }
     },

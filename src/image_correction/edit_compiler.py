@@ -14,6 +14,7 @@ from image_correction.editor_contracts import (
     MaskTransport,
     RequirementDisposition,
     editor_rewrite_lines,
+    request_item_parts,
     request_user_sentence,
     requirement_is_absence,
     rewritten_intent_lines,
@@ -157,6 +158,10 @@ def compile_edit_instruction(
         text = f"{text}\n\n{appendix_text}"
     encoded = text.encode("utf-8")
     template_source = f"{template_text}\n\n{appendix_text}" if appendix_text else template_text
+    if request_item_parts(request):
+        from image_correction.reference_prompt_compiler import item_template
+
+        template_source = "\n".join((template_source, *item_template(request)))
     template_bytes = template_source.encode("utf-8")
     if len(encoded) > 262_144:
         raise ValueError("compiled editor instruction exceeds its UTF-8 bound")
@@ -261,6 +266,17 @@ def _render_preservation(request: EditRequest, glossary: CompiledGlossary | None
 
 
 def _render_references(request: EditRequest, glossary: CompiledGlossary | None = None) -> str:
+    text = _render_reference_roles(request, glossary)
+    if not request_item_parts(request):
+        return text
+    # The indexed compiler imports this module.
+    from image_correction.reference_prompt_compiler import item_part_lines
+
+    labels = [(item.reference_id, f"REFERENCE:{item.reference_id}") for item in request.references]
+    return "\n\n".join((text, *item_part_lines(request, labels, glossary=glossary)))
+
+
+def _render_reference_roles(request: EditRequest, glossary: CompiledGlossary | None) -> str:
     if not request.references:
         return "No REFERENCE images are supplied."
     blocks = []

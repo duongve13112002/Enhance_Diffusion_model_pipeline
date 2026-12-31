@@ -10,7 +10,7 @@ import logging
 import re
 import ssl
 import time
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -45,7 +45,7 @@ from .openai_vlm_ledger import (
     Usage,
     image_tokens,
 )
-from .openai_vlm_media import EDIT_LEAD_LABELS, inspect_vision_image
+from .openai_vlm_media import EDIT_LEAD_LABELS, fit_vision_images
 from .openai_vlm_media import transfer_receipt as transfer_receipt
 from .openai_vlm_settings import (
     ATTESTING_ROLES,
@@ -59,6 +59,7 @@ from .openai_vlm_settings import (
     CountTrialGrant,
     JobGrant,
     JobKey,
+    Mode,
     OpenAIVlmSettings,
     Role,
     RoleCodec,
@@ -75,7 +76,7 @@ from .route_a_credential_shape import contains_key, secret_value_shaped
 from .route_a_reply_capture import ReplyCapture
 from .secrets import SecretLoader
 from .vlm_backends import bound_backend
-from .vlm_provider_ids import PROVIDER_OPENAI
+from .vlm_provider_ids import DESCRIBE_ROLE, PROVIDER_OPENAI
 from .vlm_providers import (
     ArmIdentity,
     JobIdentity,
@@ -150,6 +151,34 @@ def _usage(data: dict[str, Any], settings: OpenAIVlmSettings, output: int) -> Us
     return Usage(inputs, outputs, cached, writes)
 
 
+class _StoppedReplyError(ValueError):
+    """The verified model refused to answer, or the reply was cut at its output bound."""
+
+    def __init__(self, *, truncated: bool) -> None:
+        super().__init__("OpenAI stopped before a complete answer")
+        self.truncated = truncated
+
+
+def _require_finished(data: dict[str, Any], *, chat: bool) -> None:
+    """Name a refusal or a cut reply. Any other odd shape is left to the strict parser."""
+
+    # Protocol-bound: the stop vocabulary of the pinned SDK's two reply types.
+    if chat:
+        (choice,) = data["choices"]
+        cut, refused = choice["finish_reason"] == "length", bool(choice["message"].get("refusal"))
+        filtered = choice["finish_reason"] == "content_filter"
+    else:
+        reason = _optional(data, "incomplete_details", {}).get("reason")
+        cut, filtered = reason == "max_output_tokens", reason == "content_filter"
+        refused = any(
+            part.get("type") == "refusal" or part.get("refusal")
+            for item in data["output"]
+            for part in item.get("content") or ()
+        )
+    if filtered or refused or cut:
+        raise _StoppedReplyError(truncated=cut and not (filtered or refused))
+
+
 def _reply(data: dict[str, Any], settings: OpenAIVlmSettings, binding: str, *, role: str) -> str:
     if (
         data["model"] != settings.model
@@ -170,6 +199,7 @@ def _reply(data: dict[str, Any], settings: OpenAIVlmSettings, binding: str, *, r
             continue
         if type(actual) is not type(expected) or actual != expected:
             raise ValueError("unverified OpenAI echo")
+    _require_finished(data, chat=settings.wire_api == "chat_completions")
     if settings.wire_api == "chat_completions":
         if data["object"] != "chat.completion" or type(data["choices"]) is not list:
             raise ValueError("unexpected chat completion")
@@ -389,8 +419,13 @@ def wire_input(
     *,
     ledger: OpenAILedger | None = None,
     text_only_followup: bool = False,
+    records: list[dict[str, Any]] | None = None,
 ) -> str | list[dict[str, Any]]:
-    """Prepare user parts after the role adapter has validated its prompt and schema."""
+    """Prepare user parts after the role adapter has validated its prompt and schema.
+
+    The receipts bind the original pictures. The wire carries each picture as the profile's
+    ``image_transfer`` fits it, and ``records`` receives both identities in order.
+    """
     spec = ROLE_CONTRACTS[admission.role]
     images = request.images
     count = len(images)
@@ -430,25 +465,21 @@ def wire_input(
         for image in images
     ):
         raise ValueError("invalid OpenAI transfer record")
-    total = sum(len(image.data) for image in images)
-    if total > vision.max_total_bytes:
-        raise ValueError("OpenAI aggregate image budget exceeded")
+    if any(
+        not image.label.strip()
+        or not image.label.isprintable()
+        or transfer_receipt(index, image) != receipts[index]
+        for index, image in enumerate(images)
+    ):
+        raise ValueError("OpenAI transfer identity refused")
     chat = settings.wire_api == "chat_completions"
     text_type = "text" if chat else "input_text"
     parts: list[dict[str, Any]] = [{"type": text_type, "text": request.user_text}]
     patch_tokens = 0
-    for index, image in enumerate(images):
-        if (
-            not image.label.strip()
-            or not image.label.isprintable()
-            or image.mime_type not in vision.mime_types
-            or not 0 < len(image.data) <= vision.max_image_bytes
-            or transfer_receipt(index, image) != receipts[index]
-        ):
-            raise ValueError("OpenAI transfer identity refused")
-        _, patches = inspect_vision_image(image, vision)
+    fitted = fit_vision_images(images, vision)
+    for image, (sent, patches) in zip(images, fitted, strict=True):
         patch_tokens += image_tokens(settings.capability, patches)
-        url = f"data:{image.mime_type};base64," + base64.b64encode(image.data).decode("ascii")
+        url = f"data:{sent.media_type};base64," + base64.b64encode(sent.data).decode("ascii")
         parts.append({"type": text_type, "text": image.label})
         if chat:
             parts.append({"type": "image_url", "image_url": {"url": url, "detail": vision.detail}})
@@ -459,7 +490,7 @@ def wire_input(
     content = parts if chat else [{"role": "user", "content": parts}]
     # Charge all framing bytes as potential text tokens. Only the actual base64
     # payload is represented by the separately reviewed image price.
-    base64_bytes = sum(4 * ((len(image.data) + 2) // 3) for image in images)
+    base64_bytes = sum(4 * ((len(sent.data) + 2) // 3) for sent, _ in fitted)
     text_bytes = len(_encoded([request.system_text, content, request.schema])) - base64_bytes
     if (
         text_bytes > vision.max_text_bytes
@@ -468,6 +499,8 @@ def wire_input(
         raise ValueError("OpenAI image context exhausted")
     if len(_encoded(content)) > settings.max_request_bytes:
         raise ValueError("OpenAI image wire size exceeded")
+    if records is not None:
+        records.extend(sent.record.as_dict() for sent, _ in fitted)
     return content
 
 
@@ -543,6 +576,33 @@ class OpenAIVlmProvider:
     def reviewed_variant_sha256(self) -> str:
         """The variant and trust anchors proved by this provider's grant."""
         return self._ledger.variant
+
+    def require_description_batch(self, requests: Sequence[ProviderRequest]) -> None:
+        """Check all reviewed import transfers and spend before the first call."""
+        if self.stage.role != DESCRIBE_ROLE:
+            raise ProviderSetupError("OpenAI store description requires its own grant")
+        if self._settings.api_key_file is None or not self._settings.credential_required:
+            raise ProviderSetupError("OpenAI description credential missing")
+        self._loader.validate_file(self._settings.api_key_file)
+        demands: dict[tuple[Mode, str], tuple[int, int]] = {}
+        for request in requests:
+            identity = request.identity
+            if identity is None or identity.stage != self.stage:
+                raise ProviderSetupError("OpenAI store description job is unbound")
+            key = (self.stage.mode, identity.original_sha256)
+            if key in demands or key not in self._ledger.jobs:
+                raise ProviderSetupError(
+                    "OpenAI store description job is duplicated or unregistered"
+                )
+            admission = CallAdmission(
+                role=DESCRIBE_ROLE,
+                mode=self.stage.mode,
+                original_sha256=identity.original_sha256,
+                source_receipts=identity.source_receipts,
+            )
+            _, output, _ = self._prepare(request, admission)
+            demands[key] = (1, output)
+        self._ledger.require_batch_capacity(demands)
 
     def admission_refusal(
         self,
@@ -718,6 +778,7 @@ class OpenAIVlmProvider:
             settings.max_output_tokens, settings.capability.max_output_tokens
         ):
             raise ValueError("invalid output cap")
+        records: list[dict[str, Any]] = []
         content = wire_input(
             replace(request, schema=fmt["schema"]),
             settings,
@@ -725,7 +786,9 @@ class OpenAIVlmProvider:
             grant,
             ledger=ledger,
             text_only_followup=contract.followup_prompt_sha256 is not None,
+            records=records,
         )
+        contract = replace(contract, transfers=tuple(records))
         body: dict[str, Any] = {"model": settings.capability.model_id, "store": False}
         if settings.require_service_tier:
             body["service_tier"] = "default"
@@ -783,6 +846,7 @@ class OpenAIVlmProvider:
         identity: AttemptIdentity,
         *,
         transferred: tuple[str, ...],
+        transfers: tuple[Mapping[str, Any], ...],
         source: _BoundSource | None,
         edit_references: LiveEditReferenceMedia | None = None,
         is_active: Callable[[], bool] | None = None,
@@ -917,8 +981,8 @@ class OpenAIVlmProvider:
             request.stream = httpx2.ByteStream(checked_body)
             seen.sent = True
             seen.image_transfers = tuple(
-                {"index": i, "receipt": receipt, "role": identity.admission.role}
-                for i, receipt in enumerate(transferred)
+                {"index": i, "receipt": receipt, "role": identity.admission.role, **record}
+                for i, (receipt, record) in enumerate(zip(transferred, transfers, strict=True))
             )
 
         async def check_status(response: httpx2.Response) -> None:
@@ -1057,7 +1121,12 @@ class OpenAIVlmProvider:
         ):
             raise ProviderSetupError("OpenAI debug logging refused")
         try:
-            body, output, contract = self._prepare(request, admitted)
+            if request.images:
+                # Scaling a picture is CPU work, so it stays off the event loop.
+                prepared = await run_non_abandonable_thread(self._prepare, request, admitted)
+            else:
+                prepared = self._prepare(request, admitted)
+            body, output, contract = prepared
         except Exception:
             raise ProviderSetupError("OpenAI stage request refused") from None
         if is_active is not None and not is_active():
@@ -1126,6 +1195,7 @@ class OpenAIVlmProvider:
                             else min(deadline, now + remaining),
                         ),
                         transferred=() if followup is not None else admitted.source_receipts,
+                        transfers=contract.transfers,
                         source=source,
                         edit_references=edit_references,
                         is_active=is_active,
@@ -1207,6 +1277,15 @@ class OpenAIVlmProvider:
                 digest,
                 usage,
             )
+        except _StoppedReplyError as stopped:
+            # The outcomes of the Claude and Gemini lanes. The reservation keeps its full amount.
+            if not stopped.truncated:
+                raise PlannerProviderError(PlannerAttemptOutcome.SAFETY_BLOCKED) from None
+            seen.code = "truncated"
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.RESPONSE_FAILURE,
+                escalation_failure_code=PlannerEscalationFailureCode.OUTPUT_TRUNCATED,
+            ) from None
         except Exception:
             seen.code = "content_blocks_invalid"
             raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE) from None
