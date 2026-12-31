@@ -207,31 +207,35 @@ Curator writes reuse a verified head graph within each command. The store binds 
 
 Use the same `--source`, `--rights-class` and optional `--attach FOLDER=CONCEPT_ID` in these commands:
 
-For `infor_import.declared_names.description_mode: model_describe`, first run
-`plan-folder-descriptions`. It seals the prepared source and reads existing image vectors
-without opening a VLM client. The report gives the role's provider and model, ordered calls,
-picture paths and hashes, counts by provider and folder, and `schedule_sha256`. Have the
-user approve that schedule. Run `run-folder-descriptions --approved-schedule-sha256 SHA256`
-with the same source and profiles. The result is the review manifest for step 2 below.
-`plan-folder-manifest` can reopen that review after the descriptions are complete.
+For `infor_import.declared_names.description_mode: model_describe`, run
+`fill-folder-description-vectors --embedding-profile PROFILE` with an image-capable
+managed embedding service profile. It uses the dataset's `image_index` permission and
+the configured local Qwen3-VL or Mistral embedding backend, pinned artifacts, devices
+and worker limits. It embeds unique sealed draft pictures in multi-name folders,
+reuses compatible cache entries, and closes the workers before returning. Set
+`description.vector_binding_sha256` to the returned binding.
 
-The planner uses the existing cosine representative selector on the bound cache entries for
-the prepared pictures in multi-name folders. Populate those entries before planning. The
-cache binding covers the embedding identity and image preprocessing. Use the exact binding
-in `description.vector_binding_sha256`. A missing vector or changed schedule refuses the
-run. The description stage keeps source text for single-name folders. The completed manifest
-shows each generated description and binds its planned request, answering model, picture
-hashes and reply digest. The curator still grants activation with the PIN.
+Create the configured journal directory in durable project storage. The example uses
+`runs/store-description-replies`. Run `plan-folder-descriptions` for the outstanding
+calls, provider, model, picture hashes, call count and maximum USD from the VLM profile.
+The plan shares the description limit across folders for a repeated concept and checks
+the largest canonical reply and manifest before approval. The description reply byte
+limit must also cover the selected VLM transport's response ceiling. Have the user approve
+`schedule_sha256`, then run `run-folder-descriptions --approved-schedule-sha256 SHA256`.
+`plan-folder-manifest` reopens the review. A null item appears as an absent description.
+Single-name folders keep their source descriptions.
 
-Make `description.journal_directory` a dedicated, durable project-local directory. Retain
-it through approval and import. A retry of an approved unchanged schedule reuses completed
-replies. An unresolved dispatch holds the schedule for reconciliation with the provider
-ledger. Both cloud lanes require the dataset's cloud VLM right and the runtime's cloud
-policy. Claude uses the configured named reader budget with zero SDK retries. OpenAI uses a
-`store_description` window grant with zero retries and a pinned job manifest. The plan
-outputs exact `job_grants` for the latter. Pin the updated OpenAI manifest in the VLM
-profile and re-plan before requesting approval. The local lane leases the configured
-backend with the existing audit transport bounds.
+Keep the journal across schedules and through import. Validated replies are reused for
+the same request digest, provider and model. A held call appears under `held_calls`.
+Reconcile it with the provider ledger, then use
+`resolve-folder-description --claim-id ID --action release` to make it eligible for a
+new approval, or `--action skip` to record an absent description without sending. A
+timeout may already have been billed. Release authorizes no spend by itself.
+Cloud lanes require dataset and runtime cloud VLM rights. Claude uses its named reader
+budget. OpenAI needs a pinned `store_description` grant for the reported `job_grants`.
+If the prior dispatch exhausted its job allowance, a separate authorized OpenAI window
+must cover the remaining job. Pin its manifest and re-plan before obtaining approval.
+Both cloud transports use zero automatic retries.
 
 1. `plan-folder-manifest` shows the store-scoped manifest ID, exact file paths and SHA-256, keywords, description hashes, effective permissions, license and attribution, and planned record count. An attachment shows the existing approved head, stored description hash and selected paths in filename order. The required `attachment_image_limit` is five in the example and selects within the separate folder inventory limits.
 2. The human curator runs `approve-folder-manifest --expect-manifest-id MANIFEST_ID --curator CURATOR_ID` in the development terminal and enters their PIN. Source and profile bytes are checked again before the store commits `manifest_approve`. Folder manifest v2 requires a fresh preview for older manifests.

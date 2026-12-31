@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from hashlib import sha256
@@ -38,6 +38,7 @@ class DescriptionItem:
     keyword: str
     context: str
     pictures: tuple[str, ...]
+    max_characters: int
 
     def prompt_data(self) -> dict[str, Any]:
         return {
@@ -45,6 +46,7 @@ class DescriptionItem:
             "keyword": self.keyword,
             "context": self.context,
             "picture_sha256": self.pictures,
+            "max_description_characters": self.max_characters,
         }
 
 
@@ -98,12 +100,14 @@ class DescriptionSchedule:
     vector_sha256: str
     call_limit: int
     calls: tuple[DescriptionCall, ...]
+    released_claims: tuple[str, ...] = ()
+    full_schedule_sha256: str | None = None
 
     def content(self) -> dict[str, Any]:
         per_folder: dict[str, int] = defaultdict(int)
         for call in self.calls:
             per_folder[call.folder] += 1
-        return {
+        content = {
             "version": DESCRIPTION_PROTOCOL,
             "provider": self.provider,
             "model": self.model,
@@ -119,6 +123,11 @@ class DescriptionSchedule:
             "calls_by_folder": dict(per_folder),
             "calls": [call.report() for call in self.calls],
         }
+        if self.released_claims:
+            content["released_claims"] = self.released_claims
+        if self.full_schedule_sha256 is not None:
+            content["full_schedule_sha256"] = self.full_schedule_sha256
+        return content
 
     @property
     def sha256(self) -> str:
@@ -150,6 +159,22 @@ def plan_description_calls(
     for topic in planned.origin.get("drafts", ()):
         by_folder[topic["folder"]].append(topic)
     eligible = {folder: rows for folder, rows in by_folder.items() if len(rows) > 1}
+    occurrences = Counter(topic["concept_id"] for rows in eligible.values() for topic in rows)
+    fixed: dict[str, set[str]] = defaultdict(set)
+    for rows in by_folder.values():
+        if len(rows) == 1:
+            fixed[rows[0]["concept_id"]].add(rows[0]["description"])
+    allowances = {}
+    for concept_id, count in occurrences.items():
+        texts = fixed[concept_id]
+        fixed_length = sum(map(len, texts)) + 2 * (len(texts) + count - 1)
+        available = max_description_characters - fixed_length
+        if available < count:
+            raise CuratorImportError(
+                f"max_description_characters={max_description_characters} for {concept_id} "
+                f"needs at least {fixed_length + count} characters across {count} model rows"
+            )
+        allowances[concept_id] = available // count
     pictures: dict[str, list[RepresentativePicture]] = defaultdict(list)
     by_path: dict[str, str] = {}
     vectors: dict[str, tuple[float, ...]] = {}
@@ -191,6 +216,7 @@ def plan_description_calls(
                 topic["keyword"],
                 topic["description"],
                 tuple(by_path[path] for path in paths),
+                allowances[concept_id],
             )
             trial = _make_call(
                 folder, (*batch, item), pictures[folder], sizes, max_description_characters
@@ -210,8 +236,6 @@ def plan_description_calls(
             calls.append(
                 _make_call(folder, batch, pictures[folder], sizes, max_description_characters)
             )
-    if len(calls) > settings.max_calls:
-        raise CuratorImportError("description schedule exceeds the configured call budget")
     return DescriptionSchedule(
         provider,
         model,
@@ -222,6 +246,32 @@ def plan_description_calls(
         settings.max_calls,
         tuple(calls),
     )
+
+
+def require_description_reply_capacity(
+    calls: Sequence[DescriptionCall], max_bytes: int, *, key: str = "max_reply_bytes"
+) -> None:
+    for call in calls:
+        # Valid description characters occupy at most four bytes in canonical UTF-8 JSON.
+        peak = len(
+            canonical_json_bytes(
+                {
+                    "items": [
+                        {
+                            "concept_id": item.concept_id,
+                            "picture_sha256": item.pictures,
+                            "description": MAX_UTF8_CHARACTER * item.max_characters,
+                        }
+                        for item in call.items
+                    ]
+                }
+            )
+        )
+        # A null value takes four bytes versus the six bytes for one maximum-width character.
+        if peak > max_bytes:
+            raise CuratorImportError(
+                f"{key}={max_bytes} needs {peak} canonical bytes for {call.folder}"
+            )
 
 
 def _make_call(
@@ -255,9 +305,12 @@ def _fits(call: DescriptionCall, settings: StoreDescriptionSettings) -> bool:
     )
 
 
+MAX_UTF8_CHARACTER = "\U00020000"
+
+
 def validate_description_reply(
     content: str, call: DescriptionCall, max_bytes: int
-) -> dict[str, str]:
+) -> dict[str, str | None]:
     raw, failure = read_strict_reply(content, max_bytes=max_bytes)
     if failure is not None:
         raise CuratorImportError(f"description reply refused ({failure})")
@@ -265,13 +318,18 @@ def validate_description_reply(
         reply = DescriptionReply.model_validate(raw)
     except ValidationError:
         raise CuratorImportError("description reply shape refused") from None
-    expected = {item.concept_id: item.pictures for item in call.items}
-    actual: dict[str, str] = {}
+    expected = {item.concept_id: item for item in call.items}
+    actual: dict[str, str | None] = {}
     for item in reply.items:
-        if item.concept_id in actual or expected.get(item.concept_id) != tuple(item.picture_sha256):
+        planned = expected.get(item.concept_id)
+        if (
+            planned is None
+            or item.concept_id in actual
+            or planned.pictures != tuple(item.picture_sha256)
+        ):
             raise CuratorImportError("description reply roster mismatch")
         value = item.description
-        if value is None or not value.strip() or len(value) > call.max_description_characters:
+        if value is not None and len(value) > planned.max_characters:
             raise CuratorImportError("description reply contains an unverifiable item")
         try:
             ReferenceConcept.validate_description(value)
@@ -285,11 +343,12 @@ def validate_description_reply(
 
 def apply_descriptions(
     planned: PlannedImport,
-    replies: Mapping[tuple[str, str], str],
+    replies: Mapping[tuple[str, str], str | None],
     evidence: Sequence[dict[str, Any]],
     *,
     single_name_folder_first: bool,
     max_characters: int,
+    upper_bound: bool = False,
 ) -> PlannedImport:
     """Rebuild concept drafts and review rows using the same validated descriptions."""
     drafts = planned.origin["drafts"]
@@ -302,13 +361,16 @@ def apply_descriptions(
         key = (draft["folder"], draft["concept_id"])
         multi_name = per_folder[key[0]] > 1
         description = replies[key] if multi_name else draft["description"]
-        grouped[key[1]].append((multi_name, description))
+        if description is not None:
+            grouped[key[1]].append((multi_name, description))
         updated_topics.append(
             {
                 **draft,
                 "description": description,
-                "description_characters": len(description),
-                "description_sha256": sha256(description.encode("utf-8")).hexdigest(),
+                "description_characters": 0 if description is None else len(description),
+                "description_sha256": (
+                    None if description is None else sha256(description.encode("utf-8")).hexdigest()
+                ),
             }
         )
     records = []
@@ -316,11 +378,16 @@ def apply_descriptions(
     for record in planned.records:
         payload = record.payload
         if isinstance(payload, ConceptPayload):
-            entries = grouped[record.record_id]
+            entries = grouped.get(record.record_id, [])
             if single_name_folder_first:
                 entries = sorted(entries, key=lambda entry: entry[0])
-            description = "\n\n".join(dict.fromkeys(value for _, value in entries))
-            if len(description) > max_characters:
+            if upper_bound:
+                fixed_values = dict.fromkeys(value for multi, value in entries if not multi)
+                values = [*fixed_values, *(value for multi, value in entries if multi)]
+            else:
+                values = list(dict.fromkeys(value for _, value in entries))
+            description = "\n\n".join(values) or None
+            if description is not None and len(description) > max_characters:
                 raise CuratorImportError("merged model description exceeds the configured limit")
             concept = type(payload.concept).model_validate(
                 {**payload.concept.model_dump(), "description": description}

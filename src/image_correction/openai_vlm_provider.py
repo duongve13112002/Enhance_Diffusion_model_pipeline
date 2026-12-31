@@ -581,6 +581,9 @@ class OpenAIVlmProvider:
         """Check all reviewed import transfers and spend before the first call."""
         if self.stage.role != DESCRIBE_ROLE:
             raise ProviderSetupError("OpenAI store description requires its own grant")
+        if self._settings.api_key_file is None or not self._settings.credential_required:
+            raise ProviderSetupError("OpenAI description credential missing")
+        self._loader.validate_file(self._settings.api_key_file)
         demands: dict[tuple[Mode, str], tuple[int, int]] = {}
         for request in requests:
             identity = request.identity

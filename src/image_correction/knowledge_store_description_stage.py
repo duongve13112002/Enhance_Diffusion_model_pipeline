@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from image_correction.claude_call_ledger import ClaudeLedgerError, StoreTransferWindowError
+from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.config import load_service_settings
 from image_correction.image_vector_cache import ImageVectorCache, resolve_cache_directory
 from image_correction.knowledge_curator_import import (
@@ -18,19 +19,30 @@ from image_correction.knowledge_curator_import import (
 )
 from image_correction.knowledge_runtime import KnowledgeRuntimeSettings
 from image_correction.knowledge_store_description import (
+    MAX_UTF8_CHARACTER,
+    DescriptionSchedule,
     apply_descriptions,
     digest,
     plan_description_calls,
+    require_description_reply_capacity,
 )
 from image_correction.knowledge_store_description_lanes import (
     OpenAIDescriptionSender,
+    description_transport_reply_limit,
+    maximum_description_usd,
     open_description_sender,
 )
-from image_correction.knowledge_store_description_run import run_descriptions
+from image_correction.knowledge_store_description_run import (
+    description_evidence,
+    inspect_descriptions,
+    run_descriptions,
+)
+from image_correction.local_filesystem import LocalFilesystemError
 from image_correction.openai_vlm_ledger import LedgerError
 from image_correction.qwen_client import QwenClientError
 from image_correction.requirement_planner import PlannerProviderError
 from image_correction.rights_classes import RightsClassUse
+from image_correction.secrets import SecretLoadError
 from image_correction.vlm_backends import bound_backend
 from image_correction.vlm_provider_ids import DESCRIBE_ROLE, PROVIDER_LOCAL, PROVIDER_OPENAI
 from image_correction.vlm_providers import ProviderSetupError
@@ -51,6 +63,7 @@ def describe_folder_snapshot(
     verify_input: Callable[[], None],
     plan_only: bool,
     approved_sha256: str | None,
+    check_manifest: Callable[[PlannedImport, str], int],
 ) -> tuple[PlannedImport, dict[str, Any]]:
     rule = profile.infor_import
     assert rule is not None and rule.declared_names is not None
@@ -89,7 +102,10 @@ def describe_folder_snapshot(
     if backend is None:
         raise CuratorImportError("description plan requires vlm_role_backends.store_description")
     if settings.max_images_per_call > backend.capabilities.max_images:
-        raise CuratorImportError("description image limit exceeds the selected VLM capability")
+        raise CuratorImportError(
+            f"max_images_per_call={settings.max_images_per_call} exceeds the selected VLM's "
+            f"{backend.capabilities.max_images}-image capacity"
+        )
     paid = backend.provider != PROVIDER_LOCAL
     uses = runtime.retrieval.rights_class_uses.get(rights_class, frozenset())
     if paid:
@@ -116,14 +132,6 @@ def describe_folder_snapshot(
         paid=paid,
         max_description_characters=rule.max_description_characters,
     )
-    report = schedule.report()
-    if backend.provider == PROVIDER_OPENAI:
-        report["job_grants"] = OpenAIDescriptionSender.grant_rows(
-            schedule.calls, {source.sha256: source for source in planned.sources.values()}
-        )
-    if plan_only:
-        verify_input()
-        return planned, report
 
     def verify() -> None:
         verify_input()
@@ -131,6 +139,35 @@ def describe_folder_snapshot(
             raise CuratorImportError("description VLM profile changed after plan")
 
     try:
+        outstanding, held = inspect_descriptions(root, settings, schedule)
+        if outstanding.calls:
+            transport_bound = description_transport_reply_limit(resolved, backend)
+            if settings.max_reply_bytes < transport_bound:
+                raise CuratorImportError(
+                    f"max_reply_bytes={settings.max_reply_bytes} cannot hold the configured "
+                    f"{transport_bound}-byte VLM response envelope"
+                )
+            require_description_reply_capacity(
+                outstanding.calls, transport_bound, key="VLM max_response_bytes"
+            )
+        report = outstanding.report()
+        report["full_schedule_sha256"] = schedule.sha256
+        report["held_calls"] = held
+        report["budget"]["maximum_usd"] = maximum_description_usd(
+            resolved, backend, len(outstanding.calls)
+        )
+        if backend.provider == PROVIDER_OPENAI:
+            report["job_grants"] = OpenAIDescriptionSender.grant_rows(
+                outstanding.calls, {source.sha256: source for source in planned.sources.values()}
+            )
+        if outstanding.calls or plan_only or approved_sha256 is not None:
+            upper = _largest_description_snapshot(
+                planned, schedule, max_characters=rule.max_description_characters
+            )
+            report["manifest_bytes_upper_bound"] = check_manifest(upper, schedule.sha256)
+        if plan_only:
+            verify()
+            return planned, report
         replies, evidence = run_descriptions(
             root,
             settings,
@@ -148,7 +185,11 @@ def describe_folder_snapshot(
         raise CuratorImportError(f"description provider refused ({error.outcome.value})") from None
     except (QwenClientError, StoreTransferWindowError) as error:
         raise CuratorImportError(f"description provider refused ({error.code})") from None
-    except (ClaudeLedgerError, LedgerError, ProviderSetupError) as error:
+    except SecretLoadError as error:
+        raise CuratorImportError(str(error)) from None
+    except LocalFilesystemError as error:
+        raise CuratorImportError(str(error)) from None
+    except (ClaudeLedgerError, ClaudeSetupError, LedgerError, ProviderSetupError) as error:
         raise CuratorImportError(f"description provider refused ({type(error).__name__})") from None
     result = apply_descriptions(
         planned,
@@ -158,3 +199,34 @@ def describe_folder_snapshot(
         max_characters=rule.max_description_characters,
     )
     return result, report
+
+
+def _largest_description_snapshot(
+    planned: PlannedImport,
+    schedule: DescriptionSchedule,
+    *,
+    max_characters: int,
+) -> PlannedImport:
+    replies = {
+        (call.folder, item.concept_id): MAX_UTF8_CHARACTER * item.max_characters
+        for call in schedule.calls
+        for item in call.items
+    }
+    evidence = [
+        description_evidence(
+            schedule,
+            call,
+            wire_request_sha256=call.sha256,
+            reply_sha256=call.sha256,
+            skipped_claim=None,
+        )
+        for call in schedule.calls
+    ]
+    return apply_descriptions(
+        planned,
+        replies,
+        evidence,
+        single_name_folder_first=False,
+        max_characters=max_characters,
+        upper_bound=True,
+    )

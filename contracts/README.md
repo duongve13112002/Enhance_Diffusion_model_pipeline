@@ -1,8 +1,9 @@
 # Application Contracts
 
 The curator's `knowledge-store-description-v1` plan binds ordered picture and concept rosters,
-profile bytes and vector evidence. The completed folder manifest binds each description to the
-planned request, the answering model and the reply digest before PIN approval.
+profile bytes and vector evidence. The dispatch approval covers outstanding calls only.
+The completed folder manifest binds each result to its planned request, provider, model
+and reply digest or explicit skip before PIN approval. A validated item may carry a null description.
 [Folder curation](../docs/knowledge-platform.md#folder-curation-at-scale)
 
 A correction deliverable may have kind `restored_candidate`. Its candidate

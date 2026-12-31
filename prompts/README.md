@@ -1,8 +1,8 @@
 # Runtime Prompt Registry
 
 The `knowledge-store-description-v1` prompt puts names and context in data fields and binds
-each concept to its whole-picture roster. A null description records an unverifiable item
-and holds the batch. [Pre-PIN protocol](../docs/note/R3-store-description.md)
+each concept to its whole-picture roster. A null description records an absent description
+for the curator to review. [Pre-PIN protocol](../docs/note/R3-store-description.md)
 
 `GEN_OBSERVATION_VERIFY_V05` (1116/1120) counts named subjects by default. `GEN_OBSERVATION_VERIFY_V06` (1128) adds the planner's scope to the blind noun in opted-in generation. Both omit the user's original count prompt. Each reader revision needs its own evidence.
 
@@ -20,6 +20,7 @@ Write runtime instructions and ordinary generated explanations in English. Origi
 
 | Prompt ID | Stage | Location | Required? |
 |---|---|---|---|
+| knowledge-store-description-v1 | Multi-name store import before curator review | [Prompt and reply contract](vlm/knowledge-store-description-v1.md) | When the curator profile selects model_describe. |
 | `VLM_BASE_V06` | Common local VLM rules | [base](vlm/base.md) | Every VLM call. |
 | `AUDIT_PLAN_V06` | Requirements, observations and proposed changes | [audit-plan](vlm/audit-plan.md) | Except explicitly labeled replay. |
 | `RETRIEVAL_QUERY_V06` | Additional internal evidence queries | [retrieval-query](vlm/retrieval-query.md) | Optional and bounded. |

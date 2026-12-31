@@ -6,17 +6,19 @@ import asyncio
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from decimal import ROUND_CEILING, Decimal, localcontext
 from fractions import Fraction
 from hashlib import sha256
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from image_correction.claude_call_ledger import (
     read_capacity_snapshot,
     require_store_transfer_window,
 )
+from image_correction.claude_capabilities import load_capabilities
 from image_correction.claude_client import ClaudeImage, ClaudeStageClient, ClaudeStageRequest
 from image_correction.claude_runtime import claude_stage_client_from_settings
-from image_correction.claude_usd_budget import price_for, worst_case_cost
+from image_correction.claude_usd_budget import ClaudeUsdCall, price_for, worst_case_cost
 from image_correction.config import ResolvedRuntimeSettings
 from image_correction.knowledge_curator_import import AssetSource, CuratorImportError
 from image_correction.knowledge_declared_names_settings import StoreDescriptionSettings
@@ -31,6 +33,7 @@ from image_correction.knowledge_store_description_wire import (
     DescriptionReply,
     description_picture_label,
 )
+from image_correction.openai_vlm_ledger import maximum_cost
 from image_correction.openai_vlm_media import transfer_receipt
 from image_correction.openai_vlm_provider import OpenAIVlmProvider, openai_provider_from_settings
 from image_correction.qwen_client import (
@@ -59,6 +62,53 @@ from image_correction.vlm_selection import role_settings
 # The local inline transport reads the existing audit profile's inference bounds.
 _LOCAL_TRANSPORT_STAGE: Final = "audit"
 _OPENAI_STAGE = StageBinding(DESCRIBE_ROLE, "generate")
+
+
+def description_transport_reply_limit(
+    resolved: ResolvedRuntimeSettings, backend: VlmBackendDefinition
+) -> int:
+    """Read the response byte ceiling of the same transport that will send the call."""
+    if backend.provider == PROVIDER_LOCAL:
+        bound = role_settings(resolved, _LOCAL_TRANSPORT_STAGE, backend_role=DESCRIBE_ROLE)
+        return cast(int, bound.settings.require_vision().max_response_bytes)
+    if backend.provider == PROVIDER_CLAUDE:
+        claude = resolved.settings.claude
+        assert claude is not None
+        return claude.max_response_bytes
+    openai = resolved.settings.openai_vlm
+    assert openai is not None
+    return openai.max_response_bytes
+
+
+def maximum_description_usd(
+    resolved: ResolvedRuntimeSettings, backend: VlmBackendDefinition, call_count: int
+) -> str:
+    """Quote an upper bound using the same pricing functions as the spend ledgers."""
+    if call_count == 0 or backend.provider == PROVIDER_LOCAL:
+        return "0"
+    if backend.provider == PROVIDER_CLAUDE:
+        settings = resolved.settings.claude
+        assert settings is not None
+        capability = load_capabilities(resolved.project_paths, settings)
+        price = price_for(settings.escalation.budget.usd, settings.model_id)
+        bound = ClaudeUsdCall(
+            settings.model_id,
+            capability.max_input_tokens - settings.max_output_tokens,
+            settings.max_output_tokens,
+            settings.inference_geo == "us",
+            settings.attempts_per_call,
+        )
+        per_call = max(
+            worst_case_cost(price, bound),
+            worst_case_cost(price.model_copy(update={"long_prompt": None}), bound),
+        )
+    else:
+        openai = resolved.settings.openai_vlm
+        assert openai is not None
+        per_call = maximum_cost(openai, openai.max_output_tokens)
+    total = call_count * per_call
+    with localcontext(rounding=ROUND_CEILING):
+        return str(Decimal(total.numerator) / Decimal(total.denominator))
 
 
 def _media(
@@ -173,6 +223,7 @@ class ClaudeDescriptionSender:
         self, calls: Sequence[DescriptionCall], sources: Mapping[str, AssetSource]
     ) -> None:
         paths = self.resolved.project_paths
+        self.client.require_description_credential()
         settings = self.client.settings
         budget = settings.escalation.budget
         price = price_for(budget.usd, settings.model_id)

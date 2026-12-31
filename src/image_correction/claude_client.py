@@ -1081,6 +1081,11 @@ class ClaudeStageClient:
             f"model={self.settings.model_id!r}, credentials=<redacted>)"
         )
 
+    def require_description_credential(self) -> None:
+        self._secret_loader.validate_file(
+            self.settings.api_key_file.replace("\\", "/").removeprefix("./")
+        )
+
     def usd_call(self, input_tokens_upper: int) -> ClaudeUsdCall:
         """The reservation bound of one logical call: this profile's model, output cap and
         inference geography, and 1 + ``sdk_max_retries`` attempts (decision 321(2))."""

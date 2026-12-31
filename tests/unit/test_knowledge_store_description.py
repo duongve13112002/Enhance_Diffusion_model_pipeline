@@ -8,18 +8,26 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
-from threading import Barrier
+from threading import Event
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from PIL import Image
 from pydantic import ValidationError
 
+from image_correction import knowledge_curator_cli as cli
 from image_correction import knowledge_store_description_run as journal
-from image_correction.knowledge_curator_import import AssetSource, CuratorImportError, PlannedImport
+from image_correction.knowledge_curator_import import (
+    AssetSource,
+    CuratorImportError,
+    CuratorImportProfile,
+    PlannedImport,
+)
 from image_correction.knowledge_declared_names_settings import (
     DeclaredNamesSettings,
     StoreDescriptionSettings,
@@ -38,7 +46,7 @@ from image_correction.knowledge_store_description_lanes import (
 )
 from image_correction.knowledge_store_description_run import DescriptionCompletion, run_descriptions
 from image_correction.reference_representatives import ReferenceSelectionSettings
-from tests.knowledge_curator_support import png_bytes
+from tests.knowledge_curator_support import example_profile, import_profile_payload, png_bytes
 
 BINDING = "a" * 64
 MODEL = "fixture-vision-model"
@@ -68,7 +76,7 @@ def settings(path: Path, **overrides: Any) -> StoreDescriptionSettings:
     )
 
 
-def _source() -> tuple[PlannedImport, dict[str, tuple[float, ...]]]:
+def _source(size: int = 2) -> tuple[PlannedImport, dict[str, tuple[float, ...]]]:
     drafts = []
     pictures = []
     assets = {}
@@ -85,7 +93,13 @@ def _source() -> tuple[PlannedImport, dict[str, tuple[float, ...]]]:
             for item in ids
         )
         for index, color in enumerate(colors):
-            data = png_bytes((color, 20, 30))
+            if size == 2:
+                data = png_bytes((color, 20, 30))
+            else:
+                output = BytesIO()
+                with Image.new("RGB", (size, size), (color, 20, 30)) as image:
+                    image.save(output, format="PNG")
+                data = output.getvalue()
             picture_hash = sha256(data).hexdigest()
             path = f"{folder}/{index}.png"
             pictures.append(
@@ -101,7 +115,7 @@ def _source() -> tuple[PlannedImport, dict[str, tuple[float, ...]]]:
                 "image/png",
                 len(data),
                 lambda data=data: data,
-                ValidatedRaster("image/png", 2, 2),
+                ValidatedRaster("image/png", size, size),
             )
             vectors[picture_hash] = (1.0, 0.0) if index == 0 else (0.0, 1.0)
     return PlannedImport((), assets, (), (), {"drafts": drafts, "pictures": pictures}), vectors
@@ -187,6 +201,7 @@ def test_schedule_matches_dispatch_and_completed_run_replays_without_sender(
     assert len(first[0]) == 4
     second = run_descriptions(*arguments, verify_input=lambda: None)
     assert first == second
+    assert first == run_descriptions(*arguments, verify_input=lambda: None, open_sender=sender.open)
     assert len(sender.sent) == 4
 
 
@@ -218,7 +233,7 @@ def test_changed_source_and_unapproved_schedule_refuse_before_sender(
 
 
 @pytest.mark.parametrize(
-    "fault", ["cut", "refusal", "wrong-picture", "duplicate", "off-roster", "nfd"]
+    "fault", ["cut", "blank", "wrong-picture", "duplicate", "off-roster", "nfd"]
 )
 def test_invalid_reply_publishes_no_reply_file(
     project_tmp: Path,
@@ -229,8 +244,8 @@ def test_invalid_reply_publishes_no_reply_file(
     schedule = plan(source, policy)
     document = reply(schedule.calls[0])
     items = document["items"]
-    if fault == "refusal":
-        items[0]["description"] = None
+    if fault == "blank":
+        items[0]["description"] = ""
     elif fault == "wrong-picture":
         items[0]["picture_sha256"] = [BINDING]
     elif fault == "duplicate":
@@ -274,10 +289,14 @@ def test_resume_after_first_reply_only_sends_remaining_call(
     policy = settings(project_tmp)
     schedule = plan(source, policy)
     real_publish = journal._publish
+    claim_count = 0
 
     def stop_before_second_claim(root: Path, target: Path, data: bytes) -> bool:
-        if target.name.endswith("-1.claim"):
-            raise KeyboardInterrupt
+        nonlocal claim_count
+        if target.suffix == ".claim":
+            claim_count += 1
+            if claim_count == 2:
+                raise KeyboardInterrupt
         return real_publish(root, target, data)
 
     sender = SenderDouble()
@@ -287,7 +306,19 @@ def test_resume_after_first_reply_only_sends_remaining_call(
         with pytest.raises(KeyboardInterrupt):
             run_descriptions(*arguments, verify_input=lambda: None, open_sender=sender.open)
     assert len(list(project_tmp.glob("*.json"))) == 1
-    run_descriptions(*arguments, verify_input=lambda: None, open_sender=sender.open)
+    pending, held = journal.inspect_descriptions(project_tmp.parent, policy, schedule)
+    assert not held and pending.calls == schedule.calls[1:]
+    with pytest.raises(CuratorImportError, match="approved description schedule"):
+        run_descriptions(*arguments, verify_input=lambda: None, open_sender=sender.open)
+    run_descriptions(
+        project_tmp.parent,
+        policy,
+        schedule,
+        pending.sha256,
+        source[0].sources,
+        verify_input=lambda: None,
+        open_sender=sender.open,
+    )
     assert tuple(sender.sent) == schedule.calls
 
 
@@ -339,11 +370,12 @@ def test_missing_or_exhausted_budget_refuses_all_dispatch(
 def test_concurrent_approved_runs_claim_each_call_once(
     project_tmp: Path, source: tuple[PlannedImport, dict[str, tuple[float, ...]]]
 ) -> None:
-    ready = Barrier(2)
+    ready, proceed = Event(), Event()
 
     class ConcurrentSenderDouble(SenderDouble):
         def preflight(self, calls: Any, sources: Any) -> None:
-            ready.wait(timeout=30)
+            ready.set()
+            assert proceed.wait(timeout=30)
 
     policy = settings(project_tmp)
     schedule = plan(source, policy)
@@ -365,11 +397,13 @@ def test_concurrent_approved_runs_claim_each_call_once(
         return "completed"
 
     with ThreadPoolExecutor(max_workers=2) as workers:
-        operations = (workers.submit(run), workers.submit(run))
-        assert {operation.result(timeout=30) for operation in operations} == {
-            "completed",
-            "description call is already claimed",
-        }
+        first = workers.submit(run)
+        try:
+            assert ready.wait(timeout=30)
+            assert workers.submit(run).result(timeout=30) == "description journal is already in use"
+        finally:
+            proceed.set()
+        assert first.result(timeout=30) == "completed"
     assert tuple(sender.sent) == schedule.calls
 
 
@@ -400,15 +434,27 @@ def test_each_enabled_profile_field_refuses_missing_or_invalid(
 
 
 @pytest.mark.parametrize(
-    "key", ["max_calls", "max_images_per_call", "max_image_bytes_per_call", "max_prompt_bytes"]
+    "key",
+    [
+        "max_calls",
+        "max_images_per_call",
+        "max_image_bytes_per_call",
+        "max_prompt_bytes",
+        "max_reply_bytes",
+    ],
 )
 def test_request_packing_limits_refuse_before_dispatch(
     project_tmp: Path,
     source: tuple[PlannedImport, dict[str, tuple[float, ...]]],
     key: str,
 ) -> None:
-    with pytest.raises(CuratorImportError, match=r"budget|envelope"):
-        plan(source, settings(project_tmp, **{key: 1}))
+    policy = settings(project_tmp, **{key: 1})
+    if key in {"max_calls", "max_reply_bytes"}:
+        with pytest.raises(CuratorImportError, match=f"{key}=1"):
+            journal.inspect_descriptions(project_tmp.parent, policy, plan(source, policy))
+    else:
+        with pytest.raises(CuratorImportError, match=r"max_reply_bytes|envelope"):
+            plan(source, policy)
 
 
 def test_model_describe_requires_explicit_block(project_tmp: Path) -> None:
@@ -549,3 +595,246 @@ def test_openai_static_grant_and_registered_codec_match_the_planned_call(
     contract.validate(reply(call))
     with pytest.raises(ValueError, match="differs from its codec"):
         codec(replace(request, user_text="Outside the reviewed schedule."), admission)
+
+
+def test_description_limit_is_shared_for_same_concept_across_folders(project_tmp: Path) -> None:
+    planned, vectors = _source()
+    planned.origin["drafts"][2]["concept_id"] = "concept-a-0"
+    for picture in planned.origin["pictures"][2:]:
+        picture["links"][0]["concept_id"] = "concept-a-0"
+    schedule = plan((planned, vectors), settings(project_tmp))
+    bounds = [
+        item.max_characters
+        for call in schedule.calls
+        for item in call.items
+        if item.concept_id == "concept-a-0"
+    ]
+    assert bounds == [63, 63]
+    result = reply(schedule.calls[0])
+    result["items"][0]["description"] = "x" * 100
+    with pytest.raises(CuratorImportError, match="unverifiable"):
+        validate_description_reply(json.dumps(result), schedule.calls[0], 10000)
+
+
+def test_skip_does_not_send_and_stale_resolution_cannot_change_it(project_tmp: Path) -> None:
+    source = _source()
+    policy = settings(project_tmp)
+    schedule = plan(source, policy)
+    sender = SenderDouble("null")
+    root = project_tmp.parent
+    with pytest.raises(CuratorImportError, match="shape refused"):
+        run_descriptions(
+            root,
+            policy,
+            schedule,
+            schedule.sha256,
+            source[0].sources,
+            verify_input=lambda: None,
+            open_sender=sender.open,
+        )
+    _, held = journal.inspect_descriptions(root, policy, schedule)
+    claim = held[0]["claim_id"]
+    journal.resolve_description_call(root, policy, claim, "skip")
+    with pytest.raises(CuratorImportError, match="already resolved"):
+        journal.resolve_description_call(root, policy, claim, "release")
+    outstanding, held = journal.inspect_descriptions(root, policy, schedule)
+    assert len(sender.sent) == 1 and not held and outstanding.calls == schedule.calls[1:]
+    sender.body = None
+    descriptions, evidence = run_descriptions(
+        root,
+        policy,
+        schedule,
+        outstanding.sha256,
+        source[0].sources,
+        verify_input=lambda: None,
+        open_sender=sender.open,
+    )
+    assert len(sender.sent) == 2 and descriptions[("a", "concept-a-0")] is None
+    assert evidence[0]["skipped_claim"] == claim
+
+
+@pytest.mark.parametrize("action", ["release", "skip"])
+def test_cli_resolves_one_held_call_without_a_sender(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    action: str,
+) -> None:
+    source = _source()
+    policy = settings(project_tmp)
+    schedule = plan(source, policy)
+    sender = SenderDouble("null")
+    with pytest.raises(CuratorImportError, match="shape refused"):
+        run_descriptions(
+            project_root,
+            policy,
+            schedule,
+            schedule.sha256,
+            source[0].sources,
+            verify_input=lambda: None,
+            open_sender=sender.open,
+        )
+    _, held = journal.inspect_descriptions(project_root, policy, schedule)
+    claim = held[0]["claim_id"]
+    legacy = example_profile(project_root, concept_labels=None)
+    payload = import_profile_payload(legacy)
+    payload["infor_import"]["declared_names"] = {
+        "separator": "|",
+        "visibility_mode": "trust_declaration",
+        "description_mode": "model_describe",
+        "description_order": "folder_order",
+        "description": policy.model_dump(),
+    }
+    profile = CuratorImportProfile.model_validate(payload)
+
+    def resolve(claim_id: str) -> int:
+        return cli.main(
+            [
+                "--project-root",
+                str(project_root),
+                "--config",
+                "configs/knowledge.yaml",
+                "--profile",
+                "configs/curator.yaml",
+                "resolve-folder-description",
+                "--claim-id",
+                claim_id,
+                "--action",
+                action,
+            ]
+        )
+
+    monkeypatch.setattr(cli, "load_import_profile", lambda *_: legacy)
+    assert resolve(claim) == cli.EXIT_REFUSED
+    assert "requires model_describe" in capsys.readouterr().err
+    monkeypatch.setattr(cli, "load_import_profile", lambda *_: profile)
+    for unknown, reason in ((BINDING, "does not exist"), ("../" + claim[3:], "SHA-256")):
+        assert resolve(unknown) == cli.EXIT_REFUSED
+        assert reason in capsys.readouterr().err
+    assert resolve(claim) == cli.EXIT_OK
+    assert json.loads(capsys.readouterr().out) == {"status": action, "claim_id": claim}
+    pending, held = journal.inspect_descriptions(project_root, policy, schedule)
+    assert not held and len(sender.sent) == 1
+    assert pending.calls == (schedule.calls if action == "release" else schedule.calls[1:])
+    assert pending.released_claims == ((claim,) if action == "release" else ())
+
+
+def test_replies_reuse_exact_request_model_and_provider_across_schedules(project_tmp: Path) -> None:
+    source = _source()
+    policy = settings(project_tmp)
+    schedule = plan(source, policy)
+
+    class WhitespaceSenderDouble(SenderDouble):
+        def send(self, call: DescriptionCall, call_id: str, sources: Any) -> DescriptionCompletion:
+            receipt = super().send(call, call_id, sources)
+            content = receipt.content + " " * 3000
+            return receipt.model_copy(
+                update={"content": content, "reply_sha256": sha256(content.encode()).hexdigest()}
+            )
+
+    sender = WhitespaceSenderDouble()
+    root = project_tmp.parent
+    run_descriptions(
+        root,
+        policy,
+        schedule,
+        schedule.sha256,
+        source[0].sources,
+        verify_input=lambda: None,
+        open_sender=sender.open,
+    )
+    replan = plan(source, policy, input_sha256="b" * 64)
+    smaller = settings(project_tmp, max_reply_bytes=2000)
+    outstanding, held = journal.inspect_descriptions(root, smaller, replan)
+    assert not outstanding.calls and not held
+    replay, _ = run_descriptions(
+        root, smaller, replan, None, source[0].sources, verify_input=lambda: None
+    )
+    assert len(replay) == 4 and len(sender.sent) == 2
+    for changed in (replace(replan, model="other-model"), replace(replan, provider="openai")):
+        outstanding, held = journal.inspect_descriptions(root, policy, changed)
+        assert outstanding.calls == schedule.calls and not held
+
+
+def test_null_is_a_roster_bound_reply_and_prompt_is_documented(project_root: Path) -> None:
+    from image_correction.knowledge_store_description_wire import DESCRIPTION_SYSTEM
+
+    prompt = project_root / "prompts/vlm/knowledge-store-description-v1.md"
+    assert DESCRIPTION_SYSTEM in prompt.read_text(encoding="utf-8")
+    call = plan(_source(), settings(Path("."))).calls[0]
+    payload = reply(call)
+    item = payload["items"][0]
+    item["description"] = None
+    values = validate_description_reply(json.dumps(payload), call, 10000)
+    assert values[item["concept_id"]] is None and len(values) == 2
+    item["picture_sha256"] = []
+    with pytest.raises(CuratorImportError, match="roster mismatch"):
+        validate_description_reply(json.dumps(payload), call, 10000)
+
+
+def test_release_binds_new_approval_to_held_claim(project_tmp: Path) -> None:
+    source = _source()
+    policy = settings(project_tmp)
+    schedule = plan(source, policy)
+    root = project_tmp.parent
+
+    class InterruptingSenderDouble(SenderDouble):
+        def send(self, call: DescriptionCall, call_id: str, sources: Any) -> DescriptionCompletion:
+            result = super().send(call, call_id, sources)
+            if len(self.sent) == 2:
+                raise TimeoutError
+            return result
+
+    sender = InterruptingSenderDouble()
+
+    def run(approval: str) -> None:
+        run_descriptions(
+            root,
+            policy,
+            schedule,
+            approval,
+            source[0].sources,
+            verify_input=lambda: None,
+            open_sender=sender.open,
+        )
+
+    with pytest.raises(TimeoutError):
+        run(schedule.sha256)
+    _, held = journal.inspect_descriptions(root, policy, schedule)
+    claim_id = held[0]["claim_id"]
+    journal.resolve_description_call(root, policy, claim_id, "release")
+    pending, held = journal.inspect_descriptions(root, policy, schedule)
+    assert not held and pending.released_claims == (claim_id,)
+    assert pending.calls == schedule.calls[1:]
+    with pytest.raises(CuratorImportError, match="approved description schedule"):
+        run(schedule.sha256)
+    run(pending.sha256)
+    assert sender.sent == [schedule.calls[0], schedule.calls[1], schedule.calls[1]]
+
+
+@given(
+    st.sampled_from(("provider", "model", "planned_request_sha256", "schedule_sha256")),
+    st.binary(min_size=1, max_size=24),
+)
+def test_completed_reply_refuses_a_different_binding(field: str, payload: bytes) -> None:
+    sources, vectors = _source()
+    policy = settings(Path("."))
+    schedule = plan((sources, vectors), policy)
+    call = schedule.calls[0]
+    completion = SenderDouble().send(call, "fixture", sources.sources)
+    receipt = journal._StoredReply(
+        schedule_sha256=schedule.sha256, planned_request_sha256=call.sha256, completion=completion
+    )
+    journal._validate_completion(receipt, schedule, call, policy.max_reply_bytes, schedule.sha256)
+    other = sha256(payload).hexdigest()
+    if field in {"provider", "model"}:
+        altered = receipt.model_copy(
+            update={"completion": completion.model_copy(update={field: other})}
+        )
+    else:
+        altered = receipt.model_copy(update={field: other})
+    with pytest.raises(CuratorImportError, match="reply binding mismatch"):
+        journal._validate_completion(
+            altered, schedule, call, policy.max_reply_bytes, schedule.sha256
+        )

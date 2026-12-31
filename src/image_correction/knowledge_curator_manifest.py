@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from itertools import islice
@@ -241,6 +241,8 @@ def prepare_folder_manifest(
     description_plan_only: bool = False,
     approved_description_sha256: str | None = None,
     verify_description_profiles: Callable[[], None] | None = None,
+    fill_description_vectors: Callable[[PlannedImport, Callable[[], None]], dict[str, Any]]
+    | None = None,
 ) -> Iterator[PreparedFolderManifest]:
     """Seal the source bytes in owned staging and derive the exact planned import."""
     rule = profile.infor_import
@@ -249,7 +251,11 @@ def prepare_folder_manifest(
         raise CuratorImportError("folder manifests need infor settings and a declared rights class")
     declared = rule.declared_names is not None
     description = None if rule.declared_names is None else rule.declared_names.description
-    if description is None and (description_plan_only or approved_description_sha256 is not None):
+    if description is None and (
+        description_plan_only
+        or approved_description_sha256 is not None
+        or fill_description_vectors is not None
+    ):
         raise CuratorImportError("description commands require model_describe")
     if declared and attachments:
         raise CuratorImportError("folder attachments are not implemented yet for declared names")
@@ -323,8 +329,11 @@ def prepare_folder_manifest(
                 if any(_file_stamp(path) != stamp for path, stamp in live_stamps.items()):
                     raise CuratorPreviewError("folder manifest source changed during verification")
                 verify_screen_profile()
-                if description is not None and description_profile_digest != _sha256(
-                    read_curator_config(root, description.vlm_profile)
+                if (
+                    description is not None
+                    and description_profile_digest is not None
+                    and description_profile_digest
+                    != _sha256(read_curator_config(root, description.vlm_profile))
                 ):
                     raise CuratorPreviewError("description VLM profile changed after preview")
                 if verify_description_profiles is not None:
@@ -398,25 +407,6 @@ def prepare_folder_manifest(
         )
         description_profile_digest = None
         description_schedule = None
-        if description is not None:
-            from image_correction.knowledge_store_description_stage import describe_folder_snapshot
-
-            description_profile_digest = _sha256(read_curator_config(root, description.vlm_profile))
-            planned, description_schedule = describe_folder_snapshot(
-                root,
-                profile,
-                runtime,
-                planned,
-                files,
-                source=source_dir.relative_to(root).as_posix(),
-                rights_class=rights_class,
-                store_binding=store.manifest_store_binding,
-                profile_bindings=profile_bindings or {},
-                read_config=read_curator_config,
-                verify_input=verify_input,
-                plan_only=description_plan_only,
-                approved_sha256=approved_description_sha256,
-            )
         difference = None
         if declared:
             difference, unchanged = _declared_difference(
@@ -431,8 +421,10 @@ def prepare_folder_manifest(
                     if record_id in prior_guards
                 }
             )
-            if prior_guards is not None and (
-                guards != prior_guards or difference["changed"] or difference["missing"]
+            if (
+                description is None
+                and prior_guards is not None
+                and (guards != prior_guards or difference["changed"] or difference["missing"])
             ):
                 raise CuratorImportError("folder manifest dependency head changed or went missing")
         else:
@@ -445,17 +437,7 @@ def prepare_folder_manifest(
                 max_records_per_transaction=runtime.store_limits.max_records_per_transaction,
             )
         )
-        known = set(guards)
-        chunk_inventory: list[list[tuple[str, str]]] = []
-        for chunk in chunks:
-            fresh = [
-                (record.record_id, record.payload_sha256)
-                for record in chunk.records
-                if record.record_id not in known
-            ]
-            chunk_inventory.append(fresh)
-            known.update(record_id for record_id, _ in fresh)
-        count = sum(map(len, chunk_inventory))
+        count, chunk_digests = _chunk_inventory(chunks, guards)
         if count == 0 and not declared:
             raise CuratorImportError("folder manifest has no new records")
         drafts = []
@@ -484,7 +466,7 @@ def prepare_folder_manifest(
             "importer_id": profile.importer_id,
             "guard_heads": guards,
             "record_count": count,
-            "chunk_digests": [_sha256(canonical_json_bytes(chunk)) for chunk in chunk_inventory],
+            "chunk_digests": chunk_digests,
             "vlm_prescreen_enabled": profile.vlm_prescreen_enabled,
             "vlm_prescreen_profile_sha256": screen_digest,
             "vlm_prescreen_stage": profile.vlm_prescreen_stage,
@@ -499,14 +481,93 @@ def prepare_folder_manifest(
             )
             if "skipped_duplicates" in planned.origin:
                 content["skipped_duplicates"] = planned.origin["skipped_duplicates"]
-        if description_schedule is not None:
-            content["description_schedule_sha256"] = description_schedule["schedule_sha256"]
+        if fill_description_vectors is not None:
+            description_schedule = fill_description_vectors(planned, verify_input)
+        elif description is not None:
+            from image_correction.knowledge_store_description_stage import describe_folder_snapshot
+
+            def check_manifest(upper: PlannedImport, full_sha256: str) -> int:
+                # Description text cannot change record IDs, links, rights, asset bytes or chunks.
+                # Any matching prior head may become a guard depending on the text returned.
+                possible_guards = {
+                    record.record_id: heads[record.record_id].version_id
+                    for record in upper.records
+                    if record.record_id in heads
+                }
+                worst = {
+                    **content,
+                    "topics": [{**draft, "attachment": None} for draft in upper.origin["drafts"]],
+                    "concepts": upper.origin["concepts"],
+                    "guard_heads": possible_guards,
+                    "record_count": len(upper.records),
+                    "description_schedule_sha256": full_sha256,
+                    "description_state": "complete",
+                    "description_evidence": upper.origin["description_evidence"],
+                }
+                complete_bytes = canonical_folder_manifest(worst)[1]
+                _check_manifest_size(complete_bytes, profile)
+                _check_manifest_size(
+                    canonical_folder_manifest(
+                        {
+                            **content,
+                            "description_schedule_sha256": full_sha256,
+                            "description_state": "planned",
+                        }
+                    )[1],
+                    profile,
+                )
+                return len(complete_bytes)
+
+            description_profile_digest = _sha256(read_curator_config(root, description.vlm_profile))
+            planned, description_schedule = describe_folder_snapshot(
+                root,
+                profile,
+                runtime,
+                planned,
+                files,
+                source=source_dir.relative_to(root).as_posix(),
+                rights_class=rights_class,
+                store_binding=store.manifest_store_binding,
+                profile_bindings=profile_bindings or {},
+                read_config=read_curator_config,
+                verify_input=verify_input,
+                plan_only=description_plan_only,
+                approved_sha256=approved_description_sha256,
+                check_manifest=check_manifest,
+            )
+            content["description_schedule_sha256"] = description_schedule["full_schedule_sha256"]
             content["description_state"] = "planned" if description_plan_only else "complete"
             if not description_plan_only:
-                content["description_evidence"] = planned.origin["description_evidence"]
+                difference, unchanged = _declared_difference(
+                    planned, heads, declared_source_scope(source_dir.relative_to(root)), profile
+                )
+                guards = (
+                    unchanged
+                    if prior_guards is None
+                    else {key: value for key, value in unchanged.items() if key in prior_guards}
+                )
+                if prior_guards is not None and (
+                    guards != prior_guards or difference["changed"] or difference["missing"]
+                ):
+                    raise CuratorImportError(
+                        "folder manifest dependency head changed or went missing"
+                    )
+                updated = {record.record_id: record for record in planned.records}
+                chunks = tuple(
+                    replace(chunk, records=tuple(updated[row.record_id] for row in chunk.records))
+                    for chunk in chunks
+                )
+                count, chunk_digests = _chunk_inventory(chunks, guards)
+                content.update(
+                    topics=[{**draft, "attachment": None} for draft in planned.origin["drafts"]],
+                    concepts=planned.origin["concepts"],
+                    guard_heads=guards,
+                    record_count=count,
+                    chunk_digests=chunk_digests,
+                    description_evidence=planned.origin["description_evidence"],
+                )
         manifest_id, encoded = canonical_folder_manifest(content)
-        if len(encoded) > profile.manifest_max_bytes:
-            raise CuratorImportError("folder manifest exceeds its configured document byte bound")
+        _check_manifest_size(encoded, profile)
         if approval is not None and (
             manifest_id != approval.manifest_id or encoded != approval.document
         ):
@@ -536,6 +597,33 @@ def prepare_folder_manifest(
             verify_screen_profile,
             description_schedule,
         )
+
+
+def _check_manifest_size(encoded: bytes, profile: CuratorImportProfile) -> None:
+    if len(encoded) > profile.manifest_max_bytes:
+        raise CuratorImportError(
+            f"manifest_max_bytes={profile.manifest_max_bytes} needs {len(encoded)} document bytes "
+            "(configured document byte bound)"
+        )
+
+
+def _chunk_inventory(
+    chunks: Sequence[ImportChunk],
+    guards: Mapping[str, str],
+) -> tuple[int, list[str]]:
+    known = set(guards)
+    digests = []
+    count = 0
+    for chunk in chunks:
+        fresh = [
+            (record.record_id, record.payload_sha256)
+            for record in chunk.records
+            if record.record_id not in known
+        ]
+        count += len(fresh)
+        known.update(record_id for record_id, _ in fresh)
+        digests.append(_sha256(canonical_json_bytes(fresh)))
+    return count, digests
 
 
 def _attachment_targets(

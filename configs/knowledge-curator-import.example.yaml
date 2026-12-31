@@ -213,14 +213,15 @@ knowledge_curator_import:
     #   description_order: single_name_folder_first
     #   description:
     #     vlm_profile: configs/store-description-vlm.local.yaml
-    #     journal_directory: .tmp/store-description-replies
+    #     journal_directory: runs/store-description-replies
     #     vector_binding_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
     #     max_calls: 114
     #     max_items_per_call: 4
     #     max_images_per_call: 8
     #     max_image_bytes_per_call: 67108864
     #     max_prompt_bytes: 294912
-    #     max_reply_bytes: 1048576
+    #     # Must cover the selected VLM transport's max_response_bytes.
+    #     max_reply_bytes: 25165824
     #     timeout_seconds: 120.0
     infor_filename: infor.txt
     max_infor_bytes: 16384

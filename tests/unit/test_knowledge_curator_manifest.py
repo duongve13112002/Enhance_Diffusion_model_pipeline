@@ -252,62 +252,109 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from image_correction import knowledge_curator_manifest, knowledge_store_description_stage
-    from image_correction.image_vector_cache import ImageVectorCache, ImageVectorSettings
+    from image_correction import (
+        knowledge_curator_manifest,
+        knowledge_store_description_stage,
+        knowledge_store_description_vectors,
+    )
+    from image_correction.embedding_families import (
+        QWEN3_VL_EMBEDDING_MODEL,
+        QWEN3_VL_EMBEDDING_REVISION,
+    )
+    from image_correction.image_vector_cache import ImageVectorSettings
+    from image_correction.managed_embeddings import ManagedEmbeddingBackendResult
+    from image_correction.rights_classes import RightsClassUse
     from image_correction.vlm_backends import bound_backend
     from tests.unit.test_knowledge_store_description import (
-        BINDING,
         SELECTION,
         SenderDouble,
         reply,
         settings,
     )
+    from tests.unit.test_managed_embeddings import settings as embedding_settings
 
     store, runtime, legacy = declared_store
     path = project_tmp / "description-replies"
     path.mkdir()
     config = settings(path, vlm_profile="configs/sealed-vlm.yaml")
     payload = import_profile_payload(legacy)
+    description_policy = config.model_dump()
     payload["infor_import"]["declared_names"] = {
         "separator": "|",
         "visibility_mode": "trust_declaration",
         "description_mode": "model_describe",
         "description_order": "single_name_folder_first",
-        "description": config.model_dump(),
+        "description": description_policy,
     }
-    profile = CuratorImportProfile.model_validate(payload)
     vector_directory = project_tmp / "vectors"
     vector_settings = ImageVectorSettings(
         max_new_images_per_build=2,
-        image_max_soft_tokens=None,
+        image_max_soft_tokens=256,
         max_image_bytes=1024,
         max_image_pixels=1024,
         allowed_media_types=("image/png",),
         cache_directory=str(vector_directory),
     )
-    assert runtime.managed_embedding is not None
-    dimension = runtime.managed_embedding.dimensions
-    runtime = replace(runtime, image_vectors=vector_settings, reference_selection=SELECTION)
+    engine = embedding_settings(
+        project_tmp,
+        idle_timeout_seconds=0.0,
+        family="qwen3_vl_embedding",
+        model=QWEN3_VL_EMBEDDING_MODEL,
+        revision=QWEN3_VL_EMBEDDING_REVISION,
+        dimensions=64,
+        max_length_tokens=512,
+        modalities=("text", "image"),
+        image_max_soft_tokens=256,
+        max_images_per_input=1,
+        max_image_bytes=1024,
+        max_image_pixels=1024,
+        allowed_image_media_types=("image/png",),
+    )
+    rights = runtime.retrieval.rights_class_uses
+    runtime = replace(
+        runtime,
+        image_vectors=vector_settings,
+        reference_selection=SELECTION,
+        managed_embedding=engine,
+        external_embedding=None,
+        retrieval=runtime.retrieval.model_copy(
+            update={
+                "rights_class_uses": {
+                    **rights,
+                    RIGHTS: rights[RIGHTS] | {RightsClassUse.IMAGE_INDEX},
+                }
+            }
+        ),
+    )
     source = project_tmp / "source"
     folder = write_declared_folder(source, "a", "Áo dài | Khăn vấn", "Curated context.", (10, 11))
-    cache = ImageVectorCache(
-        vector_directory, project_root=project_root, binding_sha256=BINDING, dimensions=dimension
-    )
-    for index, picture in enumerate(sorted(folder.glob("*.png"))):
-        vector = tuple(float(position == index) for position in range(dimension))
-        cache.write(sha256(picture.read_bytes()).hexdigest(), vector)
 
     vlm = managed_knowledge_dev_payload(project_root)
     vlm["vlm_role_backends"]["store_description"] = vlm["vlm_role_backends"]["edit_planner"]
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(vlm), project_root)
     backend = bound_backend(resolved.settings, "store_description")
     assert backend is not None and backend.provider == "local"
+    transport_limit = knowledge_store_description_stage.description_transport_reply_limit(
+        resolved, backend
+    )
+    description_policy["max_reply_bytes"] = transport_limit
+    profile = CuratorImportProfile.model_validate(payload)
 
     class LocalSenderDouble(SenderDouble):
         def send(self, call: Any, call_id: str, sources: Any) -> Any:
             captured = super().send(call, call_id, sources)
-            assert json.loads(captured.content) == reply(call)
-            return captured.model_copy(update={"provider": "local", "model": backend.model_id})
+            result = json.loads(captured.content)
+            assert result == reply(call)
+            result["items"][-1]["description"] = None
+            content = json.dumps(result)
+            return captured.model_copy(
+                update={
+                    "provider": "local",
+                    "model": backend.model_id,
+                    "content": content,
+                    "reply_sha256": sha256(content.encode()).hexdigest(),
+                }
+            )
 
     sender = LocalSenderDouble()
     accessed_profiles = []
@@ -319,6 +366,34 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
 
     monkeypatch.setattr(knowledge_curator_manifest, "read_curator_config", read_config)
     monkeypatch.setattr(cli, "read_curator_config", read_config)
+    vectors = knowledge_store_description_vectors
+    monkeypatch.setattr(vectors, "read_curator_config", read_config)
+    monkeypatch.setattr(vectors, "load_service_settings", lambda *a, **k: resolved)
+    monkeypatch.setattr(vectors, "assemble_embedding_service_settings", lambda *a: (engine, None))
+    embedded = []
+    closed = []
+
+    class CpuBackendDouble:
+        async def encode_role(self, inputs: Any, *, role: str) -> ManagedEmbeddingBackendResult:
+            assert role == "image"
+            embedded.extend(image.sha256 for image in inputs)
+            return ManagedEmbeddingBackendResult(
+                vectors=tuple(
+                    (1.0, float(int(image.sha256[-1], 16)), 0.5) + (0.0,) * (engine.dimensions - 3)
+                    for image in inputs
+                ),
+                token_counts=tuple(1 for _ in inputs),
+            )
+
+        async def aclose(self) -> None:
+            closed.append("cpu")
+
+    async def cpu_factory(settings: Any, *, device_id: str) -> CpuBackendDouble:
+        assert settings is engine and device_id == "cpu"
+        return CpuBackendDouble()
+
+    monkeypatch.setattr(vectors, "_backend", lambda *_: cpu_factory)
+    monkeypatch.setattr(vectors, "leased_embedding_backend_factory", lambda _, factory: factory)
     monkeypatch.setattr(
         knowledge_store_description_stage, "load_service_settings", lambda *a, **k: resolved
     )
@@ -348,10 +423,60 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
         }
         return cli._run_folder_manifest(args, project_root, profile, console, None)
 
+    with pytest.raises(CuratorImportError, match="missing 2 picture vectors"):
+        command("plan-folder-descriptions")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            vectors,
+            "assemble_embedding_service_settings",
+            lambda *a: (embedding_settings(project_tmp), None),
+        )
+        with pytest.raises(CuratorImportError, match="requires a supported local image embedding"):
+            command(
+                "fill-folder-description-vectors", "--embedding-profile", "configs/embedding.yaml"
+            )
+    complete_runtime = runtime
+    runtime = replace(
+        runtime, image_vectors=vector_settings.model_copy(update={"max_new_images_per_build": 1})
+    )
+    with pytest.raises(CuratorImportError, match="max_new_images_per_build=1 is below 2"):
+        command("fill-folder-description-vectors", "--embedding-profile", "configs/embedding.yaml")
+    runtime = complete_runtime
+    assert not embedded and not closed
+    assert (
+        command("fill-folder-description-vectors", "--embedding-profile", "configs/embedding.yaml")
+        == cli.EXIT_OK
+    )
+    fill = json.loads(capsys.readouterr().out)
+    assert fill["devices"] == ["cpu"] and fill["embedded"] == fill["pictures"] == 2
+    assert len(embedded) == 2 and closed == ["cpu"] and not store.list_current(100)
+    assert (
+        command("fill-folder-description-vectors", "--embedding-profile", "configs/embedding.yaml")
+        == cli.EXIT_OK
+    )
+    assert json.loads(capsys.readouterr().out)["embedded"] == 0
+    assert len(embedded) == 2 and closed == ["cpu"]
+    description_policy["vector_binding_sha256"] = fill["vector_binding_sha256"]
+    profile = CuratorImportProfile.model_validate(payload)
+    complete_profile = profile
+    description_policy["max_reply_bytes"] = transport_limit - 1
+    profile = CuratorImportProfile.model_validate(payload)
+    with pytest.raises(CuratorImportError, match=f"{transport_limit}-byte VLM response envelope"):
+        command("plan-folder-descriptions")
+    profile = complete_profile
     assert command("plan-folder-descriptions") == cli.EXIT_OK
     plan_report = json.loads(capsys.readouterr().out)
     schedule = plan_report["description_schedule"]
+    peak = schedule["manifest_bytes_upper_bound"]
+    roomy = profile
+    profile = profile.model_copy(update={"manifest_max_bytes": peak - 1})
+    with pytest.raises(
+        CuratorImportError, match=f"manifest_max_bytes={peak - 1} needs {peak} document bytes"
+    ):
+        command("plan-folder-descriptions")
+    profile = roomy
     assert schedule["budget"]["planned_calls"] == 1
+    assert schedule["budget"]["maximum_usd"] == "0"
     assert not sender.sent and not console.prompts
     assert config.vlm_profile in accessed_profiles
     assert not store.list_current(100)
@@ -376,7 +501,9 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
     assert review["description_schedule"] == schedule
     assert review["manifest"]["description_state"] == "complete"
     assert len(review["manifest"]["description_evidence"]) == 1
-    assert all("A visual description" in row["description"] for row in review["manifest"]["topics"])
+    topic_descriptions = [row["description"] for row in review["manifest"]["topics"]]
+    assert sum(value is None for value in topic_descriptions) == 1
+    assert any(value and "A visual description" in value for value in topic_descriptions)
     assert len(sender.sent) == 1 and not console.prompts
     assert not store.list_current(100)
 
@@ -395,11 +522,9 @@ def test_model_descriptions_are_reviewed_before_pin_and_imported(
     descriptions = [
         row.payload.concept.description
         for row in store.list_current(100)
-        if isinstance(row.payload, ConceptPayload) and row.payload.concept.description is not None
+        if isinstance(row.payload, ConceptPayload)
     ]
-    assert sorted(descriptions) == sorted(
-        row["description"] for row in review["manifest"]["topics"]
-    )
+    assert len(descriptions) == 2 and set(descriptions) == set(topic_descriptions)
 
 
 @pytest.fixture

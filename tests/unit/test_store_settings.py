@@ -127,6 +127,11 @@ def test_curator_declared_names_is_required_and_null_keeps_the_digest() -> None:
     assert isinstance(profile.infor_import, InforImportRule)
     assert profile.infor_import.declared_names is None
     assert "declared_names" not in profile.infor_import.model_dump()
+    assert hashlib.sha256(canonical_json_bytes(profile)).hexdigest() != HEAD_DIGESTS[CURATOR]
+    # The digest binds the example's earlier folder limit. S7 raised it to fit its source.
+    assert block["max_images_per_folder"] == 69
+    block["max_images_per_folder"] = 16
+    profile = load_import_profile(CURATOR, ROOT, encoded=yaml.safe_dump(raw).encode())
     assert hashlib.sha256(canonical_json_bytes(profile)).hexdigest() == HEAD_DIGESTS[CURATOR]
 
 
@@ -159,7 +164,6 @@ def test_all_declared_name_settings_are_required(field: str) -> None:
         ("visibility_mode", "model_check", "not implemented yet"),
         ("visibility_mode", "automatic", "trust_declaration"),
         ("description_mode", "model_extract", "not implemented yet"),
-        ("description_mode", "model_describe", "not implemented yet"),
         ("description_mode", "unknown", "shared_paragraph"),
         ("description_order", "unknown", "single_name_folder_first"),
     ],
@@ -174,9 +178,21 @@ def test_invalid_or_unimplemented_declared_settings_are_refused(
         load_import_profile(CURATOR, ROOT, encoded=yaml.safe_dump(raw).encode())
 
 
+def test_model_describe_without_its_description_block_is_refused() -> None:
+    raw = load_profile_yaml((ROOT / CURATOR).read_text(encoding="utf-8"))
+    infor = raw["knowledge_curator_import"]["infor_import"]
+    infor["declared_names"] = DECLARED_BLOCK | {"description_mode": "model_describe"}
+    with pytest.raises(
+        CuratorImportError, match=r"declared_names: .*description is required exactly"
+    ):
+        load_import_profile(CURATOR, ROOT, encoded=yaml.safe_dump(raw).encode())
+
+
 def test_declared_block_loads_and_changes_the_curator_profile_digest() -> None:
     raw = load_profile_yaml((ROOT / CURATOR).read_text(encoding="utf-8"))
     infor = raw["knowledge_curator_import"]["infor_import"]
+    # Keep the digest's folder limit, so the declared block is the only difference.
+    infor["max_images_per_folder"] = 16
     infor["declared_names"] = DECLARED_BLOCK
     profile = load_import_profile(CURATOR, ROOT, encoded=yaml.safe_dump(raw).encode())
     assert profile.infor_import is not None
