@@ -170,7 +170,8 @@ async def test_a_pipeline_caller_cannot_pass_a_value_that_is_no_boolean(project_
     )
     for value in (1, 0, "off", {"enabled": True}):
         with pytest.raises(GenerationPipelineError, match="keep_unchanged_invalid"):
-            await finish(service, replace(EDIT, keep_unchanged=value), (INPUT,))  # type: ignore[arg-type]
+            request = replace(EDIT, keep_unchanged=value)  # type: ignore[arg-type]
+            await finish(service, request, (INPUT,))
     await service.aclose()
 
 
