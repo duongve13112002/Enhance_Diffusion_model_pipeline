@@ -1,57 +1,78 @@
-"""Exercise the source witness checks on isolated, synthetic scanner inputs."""
+"""Exercise the scope-aware binder of ``tests/support/ast_bindings.py`` on synthetic sources."""
 
 from __future__ import annotations
 
 import ast
-import json
-import os
 import re
-import stat
 import sys
 import types
-from pathlib import Path
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from tests.support import ast_bindings, language_table_scan, le_cap_scan
-from tests.support import ratchet_witnesses as witness
+from tests.support import ast_bindings
 
 
-@pytest.mark.parametrize(
-    ("replacement", "error"),
-    [
-        ("LABELS = ('left', 'above')\n", "changed source witness"),
-        ("LABELS = ('left', 'right')\nLABELS = ('left', 'right')\n", "missing source witness"),
-    ],
-)
-def test_table_witness_binds_contents_and_all_assignments(
-    tmp_path: Path, replacement: str, error: str
-) -> None:
-    copied = tmp_path / "snippet.py"
-    source = "LABELS = ('left', 'right')\n"
-    original = witness.table_witnesses(language_table_scan.scan_occurrences(source, copied.name))
-    copied.write_text(replacement, encoding="utf-8")
-    hits = language_table_scan.scan_occurrences(copied.read_text(encoding="utf-8"), copied.name)
-    assert {hit.table.name for hit in hits} == {"LABELS"}
-    assert {hit.table.entries for hit in hits} == {2}
-    with pytest.raises(AssertionError, match=error):
-        witness.assert_source_witnesses(witness.table_witnesses(hits), original)
+@dataclass(frozen=True)
+class Read:
+    """What the binder proves about the names one expression reads."""
+
+    binding_evidence: tuple[str, ...]
+    unbound: tuple[str, ...]
+    refusals: tuple[ast_bindings.Refusal, ...]
 
 
-def test_cap_witness_binds_an_imported_owner_under_the_same_key(tmp_path: Path) -> None:
-    copied = tmp_path / "snippet.py"
+def _binder(
+    tree: ast.Module, path: str, owner: Callable[[str], bytes | None] | None
+) -> ast_bindings.Bindings:
+    read = owner or (lambda _relative: None)
+    return ast_bindings.Bindings(tree, ast_bindings.project_star_source(path, read))
+
+
+def _call_reads(
+    source: str, owner: Callable[[str], bytes | None] | None = None, path: str = "snippet.py"
+) -> list[Read]:
+    """The reads of every call that passes ``max_bytes`` (its callee and that operand)."""
+
+    tree = ast.parse(source)
+    binder = _binder(tree, path, owner)
+    return [
+        Read(*binder.explain(node.func, keyword.value))
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        for keyword in node.keywords
+        if keyword.arg == "max_bytes"
+    ]
+
+
+def _table_reads(
+    source: str, owner: Callable[[str], bytes | None] | None = None, path: str = "snippet.py"
+) -> list[Read]:
+    """The reads of every ``LABELS`` assignment and every ``maketrans`` call."""
+
+    tree = ast.parse(source)
+    binder = _binder(tree, path, owner)
+    values = [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(name, ast.Name) and name.id == "LABELS" for name in node.targets)
+    ]
+    values += [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and ast.unparse(node.func).endswith(".maketrans")
+    ]
+    return [Read(*binder.explain(value)) for value in values]
+
+
+def test_an_imported_owner_is_evidence() -> None:
     source = "from owner_a import take as read\ndata = read(max_bytes=12)\n"
-    original = le_cap_scan.scan_modules([(copied.name, source)])
-    copied.write_text(source.replace("owner_a", "owner_b"), encoding="utf-8")
-    actual = le_cap_scan.scan_modules([(copied.name, copied.read_text(encoding="utf-8"))])
-    assert [(cap.key, cap.call) for cap in actual] == [(cap.key, cap.call) for cap in original]
-    with pytest.raises(AssertionError, match="changed source witness"):
-        witness.assert_source_witnesses(
-            witness.cap_witnesses(actual), witness.cap_witnesses(original)
-        )
+    assert _call_reads(source) != _call_reads(source.replace("owner_a", "owner_b"))
 
 
 # (before, after) pairs that keep the scanner key and change only the source of an owner that the
@@ -70,7 +91,7 @@ CAP_OWNER_FORMS = {
         "f = lambda n=2: call(max_bytes=n)\n",
     ),
     # Loop, ``with``, ``except``, ``match`` and walrus targets bind inside a function here: at
-    # module level they are conditional bindings, which the witness refuses (tested separately).
+    # module level they are conditional bindings, which the binder refuses (tested separately).
     "for-target": (
         "def f():\n    for n in (1, 2):\n        call(max_bytes=n)\n",
         "def f():\n    for n in (1, 2000):\n        call(max_bytes=n)\n",
@@ -149,22 +170,15 @@ CAP_OWNER_FORMS = {
 
 
 @pytest.mark.parametrize("form", sorted(CAP_OWNER_FORMS))
-def test_cap_witness_binds_every_owner_form_under_the_same_key(form: str) -> None:
+def test_call_evidence_binds_every_owner_form_under_the_same_key(form: str) -> None:
     # Names the snippets read but do not define: imported, so that only the form under test varies.
     prelude = "from stubs import A, B, call, holder, x, opener_a, opener_b, src_a, src_b\n"
     prelude += "from stubs import wrap_a, wrap_b\n"
     before, after = (prelude + text for text in CAP_OWNER_FORMS[form])
-    original = le_cap_scan.scan_modules([("snippet.py", before)])
-    actual = le_cap_scan.scan_modules([("snippet.py", after)])
-    assert original and [cap.key for cap in actual] == [cap.key for cap in original]
-    assert not any(cap.unbound for cap in (*original, *actual))
-    with pytest.raises(AssertionError, match="changed source witness"):
-        witness.assert_source_witnesses(
-            witness.cap_witnesses(actual), witness.cap_witnesses(original)
-        )
-    witness.assert_source_witnesses(
-        witness.cap_witnesses(original), witness.cap_witnesses(original)
-    )
+    original, actual = _call_reads(before), _call_reads(after)
+    assert original and len(actual) == len(original)
+    assert not any(read.unbound for read in (*original, *actual))
+    assert actual != original
 
 
 # The same forms for a table statement: the statement text and the entry count stay equal and only
@@ -211,28 +225,22 @@ TABLE_OWNER_FORMS = {
 
 
 @pytest.mark.parametrize("form", sorted(TABLE_OWNER_FORMS))
-def test_table_witness_binds_every_owner_form_under_the_same_key(form: str) -> None:
+def test_table_evidence_binds_every_owner_form_under_the_same_key(form: str) -> None:
     prelude = "from stubs import opener_a, opener_b, settings\n"
     before, after = (prelude + text for text in TABLE_OWNER_FORMS[form])
-    original = language_table_scan.scan_occurrences(before, "snippet.py")
-    actual = language_table_scan.scan_occurrences(after, "snippet.py")
-    assert original
-    assert [hit.table for hit in actual] == [hit.table for hit in original]
-    assert not any(hit.unbound for hit in (*original, *actual))
-    with pytest.raises(AssertionError, match="changed source witness"):
-        witness.assert_source_witnesses(
-            witness.table_witnesses(actual), witness.table_witnesses(original)
-        )
+    original, actual = _table_reads(before), _table_reads(after)
+    assert original and len(actual) == len(original)
+    assert not any(read.unbound for read in (*original, *actual))
+    assert actual != original
 
 
 @pytest.mark.parametrize(
     "source", ["data = call(max_bytes=MISSING)\n", "data = missing.read(max_bytes=5)\n"]
 )
-def test_cap_witness_refuses_a_name_no_binding_form_defines(source: str) -> None:
-    caps = le_cap_scan.scan_modules([("snippet.py", source)])
+def test_a_call_read_refuses_a_name_no_binding_form_defines(source: str) -> None:
+    caps = _call_reads(source)
     assert caps[0].unbound
-    with pytest.raises(witness.UnboundOwnerError, match="unbound owner"):
-        witness.cap_witnesses(caps)
+    assert {refusal.form for refusal in caps[0].refusals} == {"unbound"}
 
 
 # Scope resolution (4A fix round 2). Each case reads ``LIMIT`` or ``n`` at one site whose live
@@ -251,30 +259,14 @@ def _owner_source(relative: str) -> bytes | None:
     return b"LIMIT = 7\nEXTRA = ('x',)\n" if relative == "owner.py" else None
 
 
-def _assert_refused(rows: list[Any], witnesses: Any, name: str = "", form: str = "") -> None:
-    """The rows read a name with no single proven binding (4A fix round 4).
-
-    A name nothing binds fails at once. Any other refusal becomes a ``refused`` witness: a gate
-    without that exact frozen row names it (file, line, name, form) and fails; frozen verbatim it
-    is admitted, so only reviewed refusals pass.
-    """
+def _assert_refused(rows: list[Read], name: str = "", form: str = "") -> None:
+    """The rows read a name with no single proven binding (4A fix round 4)."""
     refusals = [refusal for row in rows for refusal in row.refusals]
     assert refusals and any(row.unbound for row in rows), [row.binding_evidence for row in rows]
     if name or form:
         assert any(
             refusal.name == (name or refusal.name) and form in refusal.form for refusal in refusals
         ), refusals
-    if any(refusal.form == "unbound" for refusal in refusals):
-        with pytest.raises(witness.UnboundOwnerError, match="unbound owner"):
-            witnesses(rows)
-        return
-    found = witnesses(rows)
-    assert any(item.refused for item in found)
-    expected = r"refused source witness.*snippet\.py.*line \d+: .*"
-    expected += f"{re.escape(name)}: [^;]*{re.escape(form)}" if name and form else ""
-    with pytest.raises(witness.WitnessError, match=expected):
-        witness.assert_source_witnesses(found, [])
-    witness.assert_source_witnesses(found, found)
 
 
 @pytest.mark.parametrize(
@@ -336,10 +328,10 @@ def _assert_refused(rows: list[Any], witnesses: Any, name: str = "", form: str =
         }
     ),
 )
-def test_cap_witness_refuses_when_the_live_binding_cannot_be_fixed(source: str) -> None:
-    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + source)], _owner_source)
+def test_a_call_read_refuses_when_the_live_binding_cannot_be_fixed(source: str) -> None:
+    caps = _call_reads(_PRELUDE + source, _owner_source)
     assert len(caps) == 1
-    _assert_refused(caps, witness.cap_witnesses)
+    _assert_refused(caps)
 
 
 # Cases are (source, statements the evidence must contain, statements it must not contain).
@@ -425,17 +417,16 @@ def test_cap_witness_refuses_when_the_live_binding_cannot_be_fixed(source: str) 
         }
     ),
 )
-def test_cap_witness_evidence_follows_python_scoping(
+def test_call_evidence_follows_python_scoping(
     source: str, included: list[str], excluded: list[str]
 ) -> None:
-    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + source)])
+    caps = _call_reads(_PRELUDE + source)
     assert len(caps) == 1 and not caps[0].unbound
     joined = "\n".join(caps[0].binding_evidence)
     for statement in included:
         assert statement in joined, (statement, caps[0].binding_evidence)
     for statement in excluded:
         assert statement not in joined, (statement, caps[0].binding_evidence)
-    witness.cap_witnesses(caps)
 
 
 def _scope_forms() -> dict[str, tuple[str, str, str]]:
@@ -613,7 +604,7 @@ def _check_scope_form(name: str, values: dict[str, int]) -> None:
     for letter, value in values.items():
         source = source.replace(f"@{letter}@", str(value))
     live = _live_values(source)
-    caps = le_cap_scan.scan_modules([("form.py", source)])
+    caps = _call_reads(source)
     assert len(caps) == 1 and not caps[0].unbound, caps[0].binding_evidence
     evidence = set(caps[0].binding_evidence)
     for letter, value in values.items():
@@ -625,7 +616,6 @@ def _check_scope_form(name: str, values: dict[str, int]) -> None:
             assert value not in live, (letter, live)  # the declared form must match CPython
         if value in live:
             assert statement in evidence, (letter, live, evidence)
-    witness.cap_witnesses(caps)
 
 
 @pytest.mark.parametrize("name", list(_scope_forms()))
@@ -651,12 +641,8 @@ def test_a_changed_class_name_stales_a_type_alias_in_the_class_body() -> None:
     template = (
         "from stubs import call\nN = 1\n\n\nclass C:\n    N = {}\n    type B = call(max_bytes=N)\n"
     )
-    before, after = (
-        witness.cap_witnesses(le_cap_scan.scan_modules([("s.py", template.format(n))]))
-        for n in (5, 9)
-    )
-    with pytest.raises(AssertionError, match="changed source witness"):
-        witness.assert_source_witnesses(after, before)
+    before, after = (_call_reads(template.format(n)) for n in (5, 9))
+    assert after != before
 
 
 _FUTURE = "from __future__ import annotations\n\nfrom stubs import call\n\nN = 1\n\n\n"
@@ -683,27 +669,23 @@ _FUTURE = "from __future__ import annotations\n\nfrom stubs import call\n\nN = 1
     ),
 )
 def test_a_deferred_annotation_reading_a_class_name_is_refused(source: str) -> None:
-    caps = le_cap_scan.scan_modules([("snippet.py", source)])
+    caps = _call_reads(source)
     assert len(caps) == 1
     assert caps[0].unbound == ("N",), caps[0].binding_evidence
-    _assert_refused(caps, witness.cap_witnesses, "N", "deferred class annotation")
+    _assert_refused(caps, "N", "deferred class annotation")
 
 
 def test_a_deferred_annotation_reading_a_module_name_is_resolved() -> None:
     source = _FUTURE + "class C:\n    def f(self, x: call(max_bytes=N)) -> None:\n        pass\n"
-    caps = le_cap_scan.scan_modules([("snippet.py", source)])
+    caps = _call_reads(source)
     assert len(caps) == 1 and not caps[0].unbound
     assert "N = 1" in caps[0].binding_evidence
-    witness.cap_witnesses(caps)
 
 
-def test_an_unrelated_same_name_edit_does_not_stale_the_witness() -> None:
+def test_an_unrelated_same_name_edit_does_not_change_the_evidence() -> None:
     template = "LIMIT = 5\n\n\ndef unrelated():\n    LIMIT = {}\n\n\ndata = call(max_bytes=LIMIT)\n"
-    before, after = (
-        witness.cap_witnesses(le_cap_scan.scan_modules([("s.py", _PRELUDE + template.format(n))]))
-        for n in (9, 10)
-    )
-    witness.assert_source_witnesses(after, before)
+    before, after = (_call_reads(_PRELUDE + template.format(n)) for n in (9, 10))
+    assert after == before
 
 
 @pytest.mark.parametrize(
@@ -723,21 +705,17 @@ def test_an_unrelated_same_name_edit_does_not_stale_the_witness() -> None:
         }
     ),
 )
-def test_table_witness_refuses_when_the_live_binding_cannot_be_fixed(source: str) -> None:
-    hits = language_table_scan.scan_occurrences(source, "snippet.py", _owner_source)
-    _assert_refused([hit for hit in hits if hit.unbound], witness.table_witnesses)
+def test_a_table_read_refuses_when_the_live_binding_cannot_be_fixed(source: str) -> None:
+    hits = _table_reads(source, _owner_source)
+    _assert_refused([hit for hit in hits if hit.unbound])
 
 
-def _labels_hit(source: str) -> language_table_scan.TableOccurrence:
-    (hit,) = (
-        item
-        for item in language_table_scan.scan_occurrences(source, "snippet.py", _owner_source)
-        if item.table.name == "LABELS"
-    )
+def _labels_hit(source: str) -> Read:
+    (hit,) = _table_reads(source, _owner_source)
     return hit
 
 
-def test_table_witness_evidence_follows_python_scoping() -> None:
+def test_table_evidence_follows_python_scoping() -> None:
     source = (
         "EXTRA = ('x',)\n\n\ndef unrelated():\n    EXTRA = ('y',)\n    return EXTRA\n\n\n"
         "LABELS = ('left', *EXTRA)\n"
@@ -752,236 +730,17 @@ def test_table_global_write_is_refused() -> None:
     source = "def setup():\n    global EXTRA\n    EXTRA = ('x',)\n\n\nLABELS = ('left', *EXTRA)\n"
     hit = _labels_hit(source)
     assert "EXTRA = ('x',)" in hit.binding_evidence  # the candidate still binds the digest
-    _assert_refused([hit], witness.table_witnesses, "EXTRA", "global write")
+    _assert_refused([hit], "EXTRA", "global write")
 
 
-def test_table_witness_refuses_a_name_no_binding_form_defines() -> None:
-    hits = language_table_scan.scan_occurrences("LABELS = ('left', *MISSING)\n", "snippet.py")
+def test_a_table_read_refuses_a_name_no_binding_form_defines() -> None:
+    hits = _table_reads("LABELS = ('left', *MISSING)\n")
     assert hits[0].unbound == ("MISSING",)
-    with pytest.raises(witness.UnboundOwnerError, match="unbound owner"):
-        witness.table_witnesses(hits)
 
 
 def test_builtins_and_module_globals_are_not_unbound_owners() -> None:
-    caps = le_cap_scan.scan_modules(
-        [("snippet.py", "data = len(max_bytes=len(__file__ + __name__))\n")]
-    )
+    caps = _call_reads("data = len(max_bytes=len(__file__ + __name__))\n")
     assert caps and not caps[0].unbound
-
-
-@pytest.mark.parametrize(
-    ("source", "reduced"),
-    [
-        ("data = read(max_bytes=5)\ndata = read(max_bytes=5)\n", "data = read(max_bytes=5)\n"),
-        ("data = read(max_bytes=5)\ndata = read(max_bytes=7)\n", "data = read(max_bytes=5)\n"),
-    ],
-)
-def test_cap_witness_refuses_a_dropped_occurrence(source: str, reduced: str) -> None:
-    caps = [*le_cap_scan.scan_modules([("snippet.py", "read = len\n" + source)])]
-    kept = le_cap_scan.scan_modules([("snippet.py", "read = len\n" + reduced)])
-    assert len(kept) < len(caps)
-    with pytest.raises(AssertionError, match="stale source witness"):
-        witness.assert_source_witnesses(witness.cap_witnesses(kept), witness.cap_witnesses(caps))
-
-
-@pytest.mark.parametrize(
-    ("source", "reduced"),
-    [
-        (
-            "LABELS = ('left', 'right')\nLABELS = ('left', 'right')\n",
-            "LABELS = ('left', 'right')\n",
-        ),
-        ("LABELS = ('left', 'right')\nOTHER = ('up', 'down')\n", "LABELS = ('left', 'right')\n"),
-    ],
-)
-def test_table_witness_refuses_a_dropped_occurrence(source: str, reduced: str) -> None:
-    original = language_table_scan.scan_occurrences(source, "snippet.py")
-    kept = language_table_scan.scan_occurrences(reduced, "snippet.py")
-    assert len(kept) < len(original)
-    with pytest.raises(AssertionError, match="stale source witness"):
-        witness.assert_source_witnesses(
-            witness.table_witnesses(kept), witness.table_witnesses(original)
-        )
-
-
-def _synthetic_root(base: Path) -> Path:
-    """A tiny repository root: one cap site, empty registries, an existing ``tasks`` directory."""
-    root = base / "root"
-    (root / "src" / "image_correction").mkdir(parents=True)
-    (root / "src" / "image_correction" / "m.py").write_text(
-        "from provider import read\ndata = read(max_bytes=5)\n", encoding="utf-8"
-    )
-    (root / "tests" / "fixtures").mkdir(parents=True)
-    (root / "tests" / "fixtures" / "language_table_registry.json").write_text(
-        '{"tables": [], "reasons": {}}', encoding="utf-8"
-    )
-    (root / "tests" / "support").mkdir()
-    (root / "tests" / "support" / "le_cap_inventory.json").write_text(
-        '{"rows": []}', encoding="utf-8"
-    )
-    (root / "tasks").mkdir()
-    return root
-
-
-def _link_directory(link: Path, target: Path) -> None:
-    """Create a directory link without elevated rights: a junction on Windows, else a symlink."""
-    if sys.platform == "win32":
-        import _winapi
-
-        _winapi.CreateJunction(str(target), str(link))
-    else:
-        link.symlink_to(target, target_is_directory=True)
-
-
-def test_manifest_renderer_writes_inside_the_root_and_keeps_stdout(
-    tmp_path: Path, capsysbinary: pytest.CaptureFixture[bytes]
-) -> None:
-    root = _synthetic_root(tmp_path)
-    witness.main([str(root)])
-    printed = capsysbinary.readouterr().out
-    assert printed.startswith(b'{\n  "schema": "ratchet-source-witnesses-v1"')
-    witness.main([str(root), "--output", "tasks/relative.json"])
-    witness.main([str(root), "--output", str(root / "tasks" / "absolute.json")])
-    assert capsysbinary.readouterr().out == b""
-    assert (root / "tasks" / "relative.json").read_bytes() == printed
-    assert (root / "tasks" / "absolute.json").read_bytes() == printed
-
-
-@pytest.mark.parametrize("form", ["dotdot", "absolute", "link"])
-def test_manifest_renderer_refuses_an_output_outside_the_root(tmp_path: Path, form: str) -> None:
-    root = _synthetic_root(tmp_path)
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    if form == "dotdot":
-        output = Path("..") / "outside" / "stolen.json"
-    elif form == "absolute":
-        output = outside / "stolen.json"
-    else:
-        _link_directory(root / "tasks" / "escape", outside)
-        output = Path("tasks") / "escape" / "stolen.json"
-    with pytest.raises(witness.WitnessError, match="resolves outside the root"):
-        witness.main([str(root), "--output", str(output)])
-    assert list(outside.iterdir()) == []
-
-
-def test_manifest_renderer_does_not_write_through_a_hard_link(tmp_path: Path) -> None:
-    """An in-root hard link to a file outside the root must keep its old content."""
-    root = _synthetic_root(tmp_path)
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    victim = outside / "victim.json"
-    victim.write_text("outside content", encoding="utf-8")
-    try:
-        os.link(victim, root / "tasks" / "linked.json")
-    except OSError as error:
-        pytest.skip(f"hard links are unavailable here: {error}")
-    witness.main([str(root), "--output", "tasks/linked.json"])
-    assert victim.read_text(encoding="utf-8") == "outside content"
-    assert (root / "tasks" / "linked.json").read_bytes().startswith(b'{\n  "schema"')
-    assert [item.name for item in (root / "tasks").iterdir()] == ["linked.json"]
-
-
-def test_manifest_renderer_leaves_no_temporary_file_when_the_write_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = _synthetic_root(tmp_path)
-
-    def refuse(source: object, target: object) -> None:
-        raise OSError("replace refused")
-
-    monkeypatch.setattr(os, "replace", refuse)
-    with pytest.raises(OSError, match="replace refused"):
-        witness.main([str(root), "--output", "tasks/out.json"])
-    assert list((root / "tasks").iterdir()) == []
-
-
-def _read_only(path: Path) -> None:
-    path.chmod(stat.S_IREAD)
-
-
-def test_manifest_renderer_leaves_no_temporary_file_when_the_target_is_read_only(
-    tmp_path: Path,
-) -> None:
-    """Windows refuses to replace a read-only target; the copied mode must not strand the temp."""
-    root = _synthetic_root(tmp_path)
-    target = root / "tasks" / "locked.json"
-    target.write_text("old content", encoding="utf-8")
-    _read_only(target)
-    try:
-        try:
-            witness.main([str(root), "--output", "tasks/locked.json"])
-            replaced = True
-        except PermissionError:
-            replaced = False
-        assert [item.name for item in (root / "tasks").iterdir()] == ["locked.json"]
-        assert target.read_bytes().startswith(b'{\n  "schema"') == replaced
-    finally:
-        target.chmod(stat.S_IREAD | stat.S_IWRITE)
-
-
-def test_manifest_renderer_removes_a_read_only_temporary_file_after_a_refused_replace(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = _synthetic_root(tmp_path)
-    target = root / "tasks" / "locked.json"
-    target.write_text("old content", encoding="utf-8")
-    _read_only(target)
-
-    def refuse(source: object, destination: object) -> None:
-        raise PermissionError("replace refused")
-
-    monkeypatch.setattr(os, "replace", refuse)
-    try:
-        with pytest.raises(PermissionError, match="replace refused"):
-            witness.main([str(root), "--output", "tasks/locked.json"])
-        assert [item.name for item in (root / "tasks").iterdir()] == ["locked.json"]
-        assert target.read_text(encoding="utf-8") == "old content"
-    finally:
-        target.chmod(stat.S_IREAD | stat.S_IWRITE)
-
-
-def test_witness_module_gates_are_not_bare_assert_statements() -> None:
-    """``python -O`` strips ``assert``; a gate in the support module must be an explicit raise."""
-    path = Path(witness.__file__)
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    assert [node.lineno for node in ast.walk(tree) if isinstance(node, ast.Assert)] == []
-
-
-def test_missing_source_witness_does_not_admit_a_registered_key(tmp_path: Path) -> None:
-    source = "from provider import read\ndata = read(max_bytes=12)\n"
-    caps = le_cap_scan.scan_modules([("snippet.py", source)])
-    cap = caps[0]
-    registry_row = {"class": "protocol-bound", "reason": "Synthetic fixture wire extent"}
-    for field in ("key", "file", "scope", "field", "value", "bounds"):
-        registry_row[field] = getattr(cap, field)
-    document = witness.build_manifest(
-        caps, [], {"rows": [registry_row]}, {"tables": [], "reasons": {}}
-    )
-    assert document["slices"][0]["rows"][0][-2] == "unchanged"
-    document["slices"][0]["rows"] = []
-    copy = tmp_path / "manifest.json"
-    copy.write_text(witness.render_manifest(document), encoding="utf-8", newline="\n")
-    frozen = witness.manifest_witnesses(json.loads(copy.read_text(encoding="utf-8")), "C13")
-    with pytest.raises(AssertionError, match="missing source witness"):
-        witness.assert_source_witnesses(witness.cap_witnesses(caps), frozen)
-
-
-@given(shift=st.integers(min_value=1, max_value=200))
-def test_witnesses_ignore_line_shifts_and_comments(shift: int) -> None:
-    source = "from provider import read\nLABELS = ['left', 'right']\ndata = read(max_bytes=12)\n"
-    shifted = "\n" * shift + "# stable content\n" + source.replace("['left'", "[ 'left'")
-    original_cap = witness.cap_witnesses(le_cap_scan.scan_modules([("snippet.py", source)]))
-    shifted_cap = witness.cap_witnesses(le_cap_scan.scan_modules([("snippet.py", shifted)]))
-    original_table = witness.table_witnesses(
-        language_table_scan.scan_occurrences(source, "snippet.py")
-    )
-    shifted_table = witness.table_witnesses(
-        language_table_scan.scan_occurrences(shifted, "snippet.py")
-    )
-    assert shifted_cap[0].line != original_cap[0].line
-    assert shifted_table[0].line != original_table[0].line
-    witness.assert_source_witnesses(shifted_cap, original_cap)
-    witness.assert_source_witnesses(shifted_table, original_table)
 
 
 # 4A fix round 4: a module name the binder cannot prove is refused, never resolved by a guess.
@@ -1109,18 +868,11 @@ def _round4_readers() -> pytest.MarkDecorator:
     ),
 )
 def test_an_unprovable_module_binding_is_refused(form: str, expected: str, reader: str) -> None:
-    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + form + reader)], _owner_source)
+    caps = _call_reads(_PRELUDE + form + reader, _owner_source)
     assert len(caps) == 1
-    _assert_refused(caps, witness.cap_witnesses, "LIMIT", expected)
-    labels = language_table_scan.scan_occurrences(
-        _PRELUDE + form + "LABELS = ('left', *LIMIT)\n", "snippet.py", _owner_source
-    )
-    _assert_refused([_labels_hit_of(labels)], witness.table_witnesses, "LIMIT", expected)
-
-
-def _labels_hit_of(hits: list[language_table_scan.TableOccurrence]) -> Any:
-    (hit,) = (item for item in hits if item.table.name == "LABELS")
-    return hit
+    _assert_refused(caps, "LIMIT", expected)
+    labels = _table_reads(_PRELUDE + form + "LABELS = ('left', *LIMIT)\n", _owner_source)
+    _assert_refused(labels, "LIMIT", expected)
 
 
 @_round4_readers()
@@ -1150,15 +902,10 @@ def _labels_hit_of(hits: list[language_table_scan.TableOccurrence]) -> Any:
 def test_a_single_unconditional_module_binding_is_accepted(
     form: str, evidence: str, reader: str
 ) -> None:
-    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + form + reader)])
+    caps = _call_reads(_PRELUDE + form + reader)
     assert len(caps) == 1 and not caps[0].unbound and not caps[0].refusals, caps[0].refusals
     assert evidence in caps[0].binding_evidence
-    assert not any(item.refused for item in witness.cap_witnesses(caps))
-    hit = _labels_hit_of(
-        language_table_scan.scan_occurrences(
-            _PRELUDE + form + "LABELS = ('left', *LIMIT)\n", "snippet.py"
-        )
-    )
+    hit = _labels_hit(_PRELUDE + form + "LABELS = ('left', *LIMIT)\n")
     assert not hit.refusals and evidence in hit.binding_evidence
 
 
@@ -1186,8 +933,8 @@ def test_a_single_unconditional_module_binding_is_accepted(
     ),
 )
 def test_other_unprovable_reads_are_refused(source: str, name: str, form: str) -> None:
-    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + source)], _owner_source)
-    _assert_refused(caps, witness.cap_witnesses, name, form)
+    caps = _call_reads(_PRELUDE + source, _owner_source)
+    _assert_refused(caps, name, form)
 
 
 @pytest.mark.parametrize(
@@ -1213,54 +960,19 @@ def test_other_unprovable_reads_are_refused(source: str, name: str, form: str) -
     ),
 )
 def test_other_single_owner_reads_are_accepted(source: str, evidence: str) -> None:
-    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + source)], _owner_source)
+    caps = _call_reads(_PRELUDE + source, _owner_source)
     assert len(caps) == 1 and not caps[0].refusals, caps[0].refusals
     assert any(evidence in item for item in caps[0].binding_evidence), caps[0].binding_evidence
 
 
 def test_a_refused_row_stales_when_a_candidate_changes() -> None:
     before, after = (
-        witness.cap_witnesses(
-            le_cap_scan.scan_modules(
-                [
-                    (
-                        "snippet.py",
-                        _PRELUDE + f"LIMIT = 5\nLIMIT = {n}\ndata = call(max_bytes=LIMIT)\n",
-                    )
-                ]
-            )
-        )
+        _call_reads(_PRELUDE + f"LIMIT = 5\nLIMIT = {n}\ndata = call(max_bytes=LIMIT)\n")
         for n in (6, 7)
     )
-    assert before[0].refused and after[0].refused
-    witness.assert_source_witnesses(before, before)
-    with pytest.raises(witness.WitnessError, match=r"refused source witness.*LIMIT: rebound"):
-        witness.assert_source_witnesses(after, before)
-
-
-def test_an_unbound_name_names_its_file_and_line() -> None:
-    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + "data = call(max_bytes=MISSING)\n")])
-    with pytest.raises(witness.UnboundOwnerError, match=r"MISSING.*snippet\.py.*\(line 2\)"):
-        witness.cap_witnesses(caps)
-
-
-def test_the_manifest_carries_a_refused_row_under_its_own_status(tmp_path: Path) -> None:
-    source = _PRELUDE + "LIMIT = 5\nLIMIT = 6\ndata = call(max_bytes=LIMIT)\n"
-    caps = le_cap_scan.scan_modules([("image_correction/snippet.py", source)])
-    document = witness.build_manifest(caps, [], {"rows": []}, {"tables": [], "reasons": {}})
-    (row,) = document["slices"][0]["rows"]
-    assert document["slices"][0]["id"].startswith("4B-runtime")  # grouped by registry status
-    assert row[-2] == witness.REFUSED_STATUS and row[4].startswith("refused: LIMIT: rebound ")
-    copy = tmp_path / "manifest.json"
-    copy.write_text(witness.render_manifest(document), encoding="utf-8", newline="\n")
-    frozen = witness.manifest_witnesses(json.loads(copy.read_text(encoding="utf-8")), "C13")
-    witness.assert_source_witnesses(witness.cap_witnesses(caps), frozen)
-    for status, digest in (("unregistered", row[4]), (witness.REFUSED_STATUS, "0" * 64)):
-        tampered = json.loads(copy.read_text(encoding="utf-8"))
-        tampered["slices"][0]["rows"][0][4] = digest
-        tampered["slices"][0]["rows"][0][5] = status
-        with pytest.raises(witness.WitnessError):
-            witness.manifest_witnesses(tampered, "C13")
+    _assert_refused(before, "LIMIT", "rebound")
+    _assert_refused(after, "LIMIT", "rebound")
+    assert after != before
 
 
 @settings(max_examples=60)
@@ -1284,7 +996,7 @@ def test_a_module_read_is_accepted_only_with_one_unconditional_binding(chosen: l
     picked = [statements[index] for index in chosen]
     kinds = [kind for _, kind in picked]
     source = _PRELUDE + "".join(text for text, _ in picked) + "data = call(max_bytes=LIMIT)\n"
-    (cap,) = le_cap_scan.scan_modules([("snippet.py", source)])
+    (cap,) = _call_reads(source)
     module_records = [kind for kind in kinds if kind in {"bind", "del", "branch", "global"}]
     # A namespace write also refuses every other module or builtin name read (``call``).
     others = {refusal.name for refusal in cap.refusals} - {"LIMIT"}
@@ -1413,13 +1125,11 @@ def test_a_module_read_is_accepted_only_with_one_unconditional_binding(chosen: l
     ),
 )
 def test_a_round5_unprovable_form_is_refused(form: str, expected: str, reader: str) -> None:
-    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + form + reader)])
+    caps = _call_reads(_PRELUDE + form + reader)
     assert len(caps) == 1
-    _assert_refused(caps, witness.cap_witnesses, "LIMIT", expected)
-    hits = language_table_scan.scan_occurrences(
-        _PRELUDE + form + "LABELS = ('left', *LIMIT)\n", "snippet.py"
-    )
-    _assert_refused([_labels_hit_of(hits)], witness.table_witnesses, "LIMIT", expected)
+    _assert_refused(caps, "LIMIT", expected)
+    hits = _table_reads(_PRELUDE + form + "LABELS = ('left', *LIMIT)\n")
+    _assert_refused(hits, "LIMIT", expected)
 
 
 @_round4_readers()
@@ -1453,24 +1163,17 @@ def test_a_round5_unprovable_form_is_refused(form: str, expected: str, reader: s
     ),
 )
 def test_a_round5_single_binding_control_is_accepted(form: str, evidence: str, reader: str) -> None:
-    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + form + reader)])
+    caps = _call_reads(_PRELUDE + form + reader)
     assert len(caps) == 1 and not caps[0].refusals, caps[0].refusals
     assert any(evidence in item for item in caps[0].binding_evidence), caps[0].binding_evidence
-    assert not any(item.refused for item in witness.cap_witnesses(caps))
-    hit = _labels_hit_of(
-        language_table_scan.scan_occurrences(
-            _PRELUDE + form + "LABELS = ('left', *LIMIT)\n", "snippet.py"
-        )
-    )
+    hit = _labels_hit(_PRELUDE + form + "LABELS = ('left', *LIMIT)\n")
     assert not hit.refusals and any(evidence in item for item in hit.binding_evidence)
 
 
-def _round5_rows(source: str) -> list[Any]:
-    caps = le_cap_scan.scan_modules(
-        [("snippet.py", _PRELUDE + source + "data = call(max_bytes=LIMIT)\n")]
-    )
-    rows = witness.cap_witnesses(caps)
-    assert len(rows) == 1 and rows[0].refused, rows
+def _round5_rows(source: str) -> list[Read]:
+    rows = _call_reads(_PRELUDE + source + "data = call(max_bytes=LIMIT)\n")
+    assert len(rows) == 1
+    _assert_refused(rows, "LIMIT")
     return rows
 
 
@@ -1507,28 +1210,22 @@ def _round5_rows(source: str) -> list[Any]:
 )
 def test_a_refused_row_stales_when_any_cause_changes(before: str, after: str) -> None:
     frozen, edited = _round5_rows(before), _round5_rows(after)
-    witness.assert_source_witnesses(frozen, frozen)
-    assert frozen[0].digest != edited[0].digest
-    with pytest.raises(witness.WitnessError, match=r"refused source witness.*LIMIT: "):
-        witness.assert_source_witnesses(edited, frozen)
+    assert edited[0].binding_evidence != frozen[0].binding_evidence
 
 
 def test_a_star_refusal_freezes_every_source_it_may_load() -> None:
     source = _PRELUDE + "from owner import *\ndata = call(max_bytes=LIMIT)\n"
 
-    def rows(owner: bytes, deeper: bytes) -> list[Any]:
-        files = {"owner.py": owner, "deeper.py": deeper}
-        return witness.cap_witnesses(le_cap_scan.scan_modules([("snippet.py", source)], files.get))
+    def rows(owner: bytes, deeper: bytes) -> list[Read]:
+        return _call_reads(source, {"owner.py": owner, "deeper.py": deeper}.get)
 
     frozen = rows(b"from deeper import *\nLIMIT = 7\n", b"OTHER = 1\n")
-    assert frozen[0].refused and "star import" in frozen[0].digest
+    _assert_refused(frozen, "LIMIT", "star import")
     for edited in (
         rows(b"from deeper import *\nLIMIT = 8\n", b"OTHER = 1\n"),
         rows(b"from deeper import *\nLIMIT = 7\n", b"LIMIT = 9\n"),
     ):
-        assert edited[0].digest != frozen[0].digest
-        with pytest.raises(witness.WitnessError, match="star import"):
-            witness.assert_source_witnesses(edited, frozen)
+        assert edited[0].binding_evidence != frozen[0].binding_evidence
     assert rows(b"from deeper import *\nLIMIT = 7\n", b"OTHER = 1\n") == frozen
 
 
@@ -1550,9 +1247,7 @@ def test_a_star_import_without_a_project_source_is_a_hard_error(
     importer: str, source: str, files: dict[str, bytes]
 ) -> None:
     with pytest.raises(ast_bindings.StarSourceError, match="star import"):
-        le_cap_scan.scan_modules([(importer, source)], files.get)
-    with pytest.raises(ast_bindings.StarSourceError, match="star import"):
-        language_table_scan.scan_occurrences(source, importer, files.get)
+        _call_reads(source, files.get, importer)
     with pytest.raises(ast_bindings.StarSourceError, match="no project source resolver"):
         ast_bindings.Bindings(ast.parse(source))
 
@@ -1605,9 +1300,7 @@ def test_an_accepted_module_read_matches_cpython_execution(chosen: list[int]) ->
         "0 < 1 > (LIMIT := 14)\n",
     ]
     body = "".join(pool[index] for index in chosen)
-    (cap,) = le_cap_scan.scan_modules(
-        [("snippet.py", _PRELUDE + body + "data = call(max_bytes=LIMIT)\n")]
-    )
+    (cap,) = _call_reads(_PRELUDE + body + "data = call(max_bytes=LIMIT)\n")
     sink: list[int] = []
     try:
         # A fresh dict display: this scanned module must not write its own namespace.

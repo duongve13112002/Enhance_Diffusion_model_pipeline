@@ -1,13 +1,14 @@
 """Scope-resolved owner evidence for the names and attributes an expression reads.
 
-The ratchet witnesses bind a reviewed call or table statement to the source that defines its
-owners. A name is resolved the way Python resolves it at the use site: the innermost function,
-comprehension or type-parameter scope that binds it, then enclosing function scopes (class bodies
-are invisible to nested scopes, except to an annotation scope immediately within one: a ``type``
-alias value, a type-parameter list, or a generic ``def`` or ``class`` header; Python 3.12 language
-reference, Execution model, "Annotation scopes"), then the module, then the builtins, with
-``global`` and ``nonlocal`` declarations honoured. Only the bindings of the scope that owns the
-name become evidence, so a same-named assignment in an unrelated function does not.
+A test that proves which definition a reviewed statement reads (``test_client_failure_codes.py``)
+resolves its names here. A name is resolved the way Python resolves it at the use site: the
+innermost function, comprehension or type-parameter scope that binds it, then enclosing function
+scopes (class bodies are invisible to nested scopes, except to an annotation scope immediately
+within one: a ``type`` alias value, a type-parameter list, or a generic ``def`` or ``class``
+header; Python 3.12 language reference, Execution model, "Annotation scopes"), then the module,
+then the builtins, with ``global`` and ``nonlocal`` declarations honoured. Only the bindings of the
+scope that owns the name become evidence, so a same-named assignment in an unrelated function does
+not.
 
 Invariant (fail-closed allowlist): a value is accepted only from a binding proven to execute
 exactly once, at module scope, before the read, in a namespace no unseen code can write: one

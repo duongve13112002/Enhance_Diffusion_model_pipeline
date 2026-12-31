@@ -85,7 +85,7 @@ def test_data_scope_is_not_a_path_based_exemption(tmp_path: Path, path: str) -> 
         "tests/support/operator.txt",
     ],
 )
-def test_other_executable_and_data_formats_need_content_bound_review(tmp_path, path):
+def test_other_executable_and_data_formats_need_a_review(tmp_path, path):
     file = tmp_path / path
     file.parent.mkdir(parents=True)
     file.write_text("first configured choice", encoding="utf-8")
@@ -93,12 +93,8 @@ def test_other_executable_and_data_formats_need_content_bound_review(tmp_path, p
     before = literal_table_scan.scan(tmp_path / "src", literal_table_scan.load()["patterns"])
     assert len(before) == 1 and before[0].kind == "format-review"
     assert before[0].file == path and before[0].line == 1
-    file.write_text("second configured choice", encoding="utf-8")
-    after = literal_table_scan.scan(tmp_path / "src", literal_table_scan.load()["patterns"])
-    assert before[0].source_sha256 != after[0].source_sha256
-    assert literal_table_scan.compare(
-        after, [{"key": before[0].key, "source_sha256": before[0].source_sha256}]
-    )[0]
+    assert literal_table_scan.compare(before, []) == ([before[0].key], [])
+    assert literal_table_scan.compare(before, [{"key": before[0].key}]) == ([], [])
 
 
 @pytest.mark.parametrize(

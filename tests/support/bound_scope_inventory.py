@@ -3,7 +3,7 @@
 ``tests/support/bound_scope_inventory.json`` holds one row per bound found by ``bound_scan``
 (``lt=`` in the runtime source, ``le=``/``lt=`` in ``scripts/``, numeric ``Field(default=N)``);
 ``tasks/R3_CONFIG_CLEANUP_BOUND_SCOPE.md`` is the table rendered from that original A4 inventory.
-The supplementary review covers the later scanner expansion and stores a source witness per row.
+The supplementary review covers the later scanner expansion under the same keys.
 Classes follow CLAUDE.md section 5 and are shared with ``le_cap_inventory``.
 """
 

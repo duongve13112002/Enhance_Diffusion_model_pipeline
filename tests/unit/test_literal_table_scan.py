@@ -20,7 +20,7 @@ from tests.support import literal_table_scan as scan
 from tests.support.source_root import source_root
 
 PATTERNS = scan.load()["patterns"]
-LEGACY = "image_correction/claude_settings.py::<module>::decision-table::412,429"
+LEGACY = "image_correction/claude_settings.py::LEGACY_ARM_GRANTS::decision-table::412,429"
 
 GRANTS_SOURCE = """
 from types import MappingProxyType
@@ -44,7 +44,7 @@ def keys(text: str) -> list[str]:
 def test_a_grant_table_keyed_by_window_ids_is_found_through_a_wrapper() -> None:
     found = scan_text(GRANTS_SOURCE, "image_correction/claude_settings.py")
     assert LEGACY in [t.key for t in found]
-    assert found[0].kind == scan.KIND_DECISION_TABLE and found[0].scope == "<module>"
+    assert found[0].kind == scan.KIND_DECISION_TABLE and found[0].scope == "LEGACY_ARM_GRANTS"
 
 
 @pytest.mark.parametrize(
@@ -164,11 +164,13 @@ def test_nested_strings_are_candidates_even_without_a_decision_key(source: str) 
         assert scan_text(source) == [], source
 
 
-def test_a_second_identical_table_gets_its_own_ordinal() -> None:
-    source = 'A = {"vllm": 1}\nB = {"vllm": 2}\n'
+def test_a_table_is_keyed_by_its_symbol_and_a_repeat_gets_an_ordinal() -> None:
+    source = 'A = {"vllm": 1}\nB = {"vllm": 2}\nB = {"vllm": 3}\nprint({"vllm": 4})\n'
     assert keys(source) == [
+        "image_correction/m.py::A::name-table::vllm",
+        "image_correction/m.py::B::name-table::vllm",
+        "image_correction/m.py::B::name-table::vllm#2",
         "image_correction/m.py::<module>::name-table::vllm",
-        "image_correction/m.py::<module>::name-table::vllm#2",
     ]
 
 
@@ -177,39 +179,48 @@ def test_the_key_does_not_depend_on_line_numbers() -> None:
 
 
 def test_a_reviewed_table_survives_edits_elsewhere_in_its_file(tmp_path: Path) -> None:
-    # Self-verification overhead (decision 1012): a row binds its own statement, not the file, so
-    # lines inserted above it and unrelated code added around it keep it reviewed.
+    # A row names its symbol, not a line or a digest (decision 1230, D2), so lines inserted above
+    # it and unrelated code added around it keep it reviewed.
     before = scan.scan(tree(tmp_path / "before", GRANTS_SOURCE), PATTERNS)
-    rows = [{"key": table.key, "source_sha256": table.source_sha256} for table in before]
+    rows = [{"key": table.key} for table in before]
     edited = "# note\n" * 63 + "OTHER = 7\n" + GRANTS_SOURCE + "\n\ndef helper():\n    return 3\n"
     after = scan.scan(tree(tmp_path / "after", edited), PATTERNS)
     assert [t.key for t in after] == [t.key for t in before]
     assert scan.compare(after, rows) == ([], [])
 
 
-def test_a_changed_table_statement_needs_a_new_review_even_with_the_same_keys(
-    tmp_path: Path,
-) -> None:
-    source = 'PROVIDERS = {"claude": 1}\n'
-    before = scan.scan(tree(tmp_path / "before", source), PATTERNS)
-    rows = [{"key": table.key, "source_sha256": table.source_sha256} for table in before]
-    edits = (source.replace("1", "2"), source.replace("PROVIDERS", "RENAMED"))
-    for number, changed in enumerate(edits):
-        after = scan.scan(tree(tmp_path / f"after-{number}", changed), PATTERNS)
-        assert [t.key for t in after] == [t.key for t in before]
-        keys = [t.key for t in before]
-        assert scan.compare(after, rows) == (keys, keys)
+@pytest.mark.parametrize(
+    "changed",
+    [
+        'RENAMED = {"claude": 1}\n',
+        'PROVIDERS = {"claude": 1, "gemini": 2}\n',
+        'PROVIDERS = {"claude": 1, "another key": 2}\n',
+        'PROVIDERS = {"claude"}\n',
+        'class Moved:\n    PROVIDERS = {"claude": 1}\n',
+    ],
+)
+def test_a_renamed_or_extended_table_needs_a_new_review(tmp_path: Path, changed: str) -> None:
+    before = scan.scan(tree(tmp_path / "before", 'PROVIDERS = {"claude": 1}\n'), PATTERNS)
+    rows = [{"key": table.key} for table in before]
+    after = scan.scan(tree(tmp_path / "after", changed), PATTERNS)
+    assert scan.compare(after, rows) == ([after[0].key], [before[0].key])
+
+
+def test_an_entry_past_the_key_preview_still_changes_a_gate_key() -> None:
+    names = [f'"claude-{number:03d}"' for number in range(20)]
+    (short,), (long,) = (keys(f"X = {{{', '.join(names[:count])}}}\n") for count in (19, 20))
+    assert short.endswith(",claude-018") and long.endswith(",claude-018,claude-019")
 
 
 def test_a_new_table_beside_reviewed_ones_is_unclassified_after_a_line_shift(
     tmp_path: Path,
 ) -> None:
     before = scan.scan(tree(tmp_path / "before", GRANTS_SOURCE), PATTERNS)
-    rows = [{"key": table.key, "source_sha256": table.source_sha256} for table in before]
+    rows = [{"key": table.key} for table in before]
     edited = "# note\n" * 10 + GRANTS_SOURCE + '\nEXTRA = {"gemini": 1}\n'
     after = scan.scan(tree(tmp_path / "after", edited), PATTERNS)
     unclassified, stale = scan.compare(after, rows)
-    assert unclassified == ["image_correction/claude_settings.py::<module>::name-table::gemini"]
+    assert unclassified == ["image_correction/claude_settings.py::EXTRA::name-table::gemini"]
     assert stale == []
 
 
@@ -222,7 +233,10 @@ def test_a_planted_window_table_in_the_real_claude_settings_is_unreviewed() -> N
         name_key=PATTERNS["name_key"],
     )
     unclassified, _ = scan.compare(found, scan.load()["rows"])
-    assert "image_correction/claude_settings.py::<module>::decision-table::601" in unclassified
+    assert (
+        "image_correction/claude_settings.py::NEW_WINDOW_GRANTS::decision-table::601"
+        in unclassified
+    )
 
 
 def tree(tmp_path: Path, text: str) -> Path:
@@ -240,7 +254,7 @@ def test_removing_legacy_arm_grants_makes_its_row_stale_on_a_synthetic_tree(
     tmp_path: Path,
 ) -> None:
     before = scan.scan(tree(tmp_path / "before", GRANTS_SOURCE), PATTERNS)
-    rows = [{"key": table.key, "source_sha256": table.source_sha256} for table in before]
+    rows = [{"key": table.key} for table in before]
     assert scan.compare(before, rows) == ([], [])
     # Decision 530 deletes the table: the unchanged inventory row now fails as stale.
     after = scan.scan(tree(tmp_path / "after", "VALUE = 1\n"), PATTERNS)
@@ -250,12 +264,12 @@ def test_removing_legacy_arm_grants_makes_its_row_stale_on_a_synthetic_tree(
 def test_a_new_table_is_unclassified_until_it_has_a_row(tmp_path: Path) -> None:
     found = scan.scan(tree(tmp_path, GRANTS_SOURCE + '\nEXTRA = {"gemini": 1}\n'), PATTERNS)
     rows = [
-        {"key": table.key, "source_sha256": table.source_sha256}
+        {"key": table.key}
         for table in found
-        if table.key != "image_correction/claude_settings.py::<module>::name-table::gemini"
+        if table.key != "image_correction/claude_settings.py::EXTRA::name-table::gemini"
     ]
     unclassified, stale = scan.compare(found, rows)
-    assert unclassified == ["image_correction/claude_settings.py::<module>::name-table::gemini"]
+    assert unclassified == ["image_correction/claude_settings.py::EXTRA::name-table::gemini"]
     assert stale == []
 
 
@@ -315,7 +329,7 @@ def test_a_table_outside_the_gate_scope_never_needs_a_row(tmp_path: Path) -> Non
 def test_a_reviewed_row_outside_the_gate_scope_is_not_stale(tmp_path: Path) -> None:
     found = scan_tree(tmp_path)
     script = next(t for t in found if t.file == "scripts/s.py" and t.kind == scan.KIND_NAME_SET)
-    row = {"key": script.key, "source_sha256": script.source_sha256}
+    row = {"key": script.key}
     assert scan.compare(found, [row])[1] == []
     assert scan.compare(scan.gate_scope(found), [row])[1] == [script.key]
 

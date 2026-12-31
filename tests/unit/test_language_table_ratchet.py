@@ -1,6 +1,9 @@
 """Ratchet on natural-language word tables in source (T-LANG-MODEL-FIRST, decisions 576/577).
 
-Every detected alphabetic table must be in the registry with a class.
+Every detected alphabetic table must be in the registry with a class. A row is keyed by file and
+symbol name (decision 1230, D2): no line and no source digest, so an edit elsewhere in the file
+never fails here, while a new symbol, a second table under a registered name or a table that grew
+does.
 Only the ``residual-*`` rows and the ``configs/languages`` data files are language lists; their
 count (and their entry count) may only go down. A list moved into JSON stays counted, so deleting a
 table from source without removing its registry row, or adding a new list anywhere, fails here.
@@ -10,24 +13,15 @@ from __future__ import annotations
 
 import ast
 import json
+from collections import Counter
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from image_correction.config import STANDALONE_SECTIONS, RuntimeSettings
-from tests.support.language_table_scan import (
-    FoundTable,
-    TableOccurrence,
-    scan_language_occurrences,
-    scan_module,
-)
-from tests.support.ratchet_witnesses import (
-    assert_source_witnesses,
-    load_manifest,
-    manifest_witnesses,
-    table_witnesses,
-)
+from tests.support.language_table_scan import FoundTable, scan_language_tables, scan_module
 from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -61,8 +55,35 @@ def registry() -> dict[str, list[dict[str, Any]]]:
 
 
 @pytest.fixture(scope="module")
-def found_tables() -> list[TableOccurrence]:
-    return scan_language_occurrences(ROOT)
+def found_tables() -> list[FoundTable]:
+    return scan_language_tables(ROOT)
+
+
+def table_failures(
+    found: Iterable[FoundTable], rows: Iterable[dict[str, Any]]
+) -> tuple[list[str], list[str], list[str]]:
+    """Unregistered tables, stale rows and tables larger than their row, keyed by symbol name.
+
+    ``occurrences`` (default 1) is how often a file assigns the same name in the same scope.
+    """
+
+    registered: Counter[tuple[str, str]] = Counter()
+    entries: dict[tuple[str, str], int] = {}
+    for row in rows:
+        key = str(row["file"]), str(row["name"])
+        registered[key] += int(row.get("occurrences", 1))
+        entries[key] = int(row["entries"])
+    tables = list(found)
+    actual = Counter((table.file, table.name) for table in tables)
+    return (
+        sorted("::".join(key) for key in actual - registered),
+        sorted("::".join(key) for key in registered - actual),
+        sorted(
+            f"{table.file}::{table.name} {table.entries} > {entries[table.file, table.name]}"
+            for table in tables
+            if table.entries > entries.get((table.file, table.name), table.entries)
+        ),
+    )
 
 
 @pytest.mark.parametrize(
@@ -80,32 +101,68 @@ def test_short_alternations_and_long_phrases_are_checked(literal: str, entries: 
 
 
 def test_every_table_in_source_is_registered_and_every_row_is_real(
-    found_tables: list[TableOccurrence],
+    found_tables: list[FoundTable],
 ) -> None:
-    rows = {(row["file"], row["name"]): row for row in registry()["tables"]}
-    found = {(hit.table.file, hit.table.name) for hit in found_tables}
-    assert found - rows.keys() == set(), "unregistered language table: add a row or delete it"
-    assert rows.keys() - found == set(), "stale registry row: delete it and lower the ceiling"
+    unregistered, stale, grown = table_failures(found_tables, registry()["tables"])
+    assert not unregistered, f"unregistered language table: add a row or delete it: {unregistered}"
+    assert not stale, f"stale registry row: delete it and lower the ceiling: {stale}"
+    assert not grown, f"a table grew beyond its registered entry count: {grown}"
 
 
-def test_no_table_grew_beyond_its_registered_entry_count(
-    found_tables: list[TableOccurrence],
-) -> None:
-    rows = {(row["file"], row["name"]): row for row in registry()["tables"]}
-    grown = [
-        f"{table.file}::{table.name} {table.entries} > {rows[(table.file, table.name)]['entries']}"
-        for table in (hit.table for hit in found_tables)
-        if (table.file, table.name) in rows
-        and table.entries > int(rows[(table.file, table.name)]["entries"])
-    ]
-    assert not grown, grown
+def test_row_names_are_unique_and_only_repeated_names_count_occurrences() -> None:
+    rows = registry()["tables"]
+    names = [(row["file"], row["name"]) for row in rows]
+    assert len(names) == len(set(names))
+    assert all(type(row.get("occurrences", 2)) is int for row in rows)
+    assert all(row.get("occurrences", 2) >= 2 for row in rows)
 
 
-def test_every_table_occurrence_has_a_matching_full_expression_witness(
-    found_tables: list[TableOccurrence],
-) -> None:
-    assert_source_witnesses(
-        table_witnesses(found_tables), manifest_witnesses(load_manifest(), "C25")
+TABLE_FILE = "src/image_correction/config.py"
+
+
+def _real_module_failures(edit: Callable[[str], str]) -> tuple[list[str], list[str], list[str]]:
+    """The gate's answer for one real registered module after ``edit`` changed its text."""
+
+    text = (ROOT / TABLE_FILE).read_text(encoding="utf-8")
+    rows = [row for row in registry()["tables"] if row["file"] == TABLE_FILE]
+    assert rows
+    return table_failures(scan_module(edit(text), TABLE_FILE), rows)
+
+
+def test_moved_lines_and_unrelated_edits_of_a_registered_file_never_fail() -> None:
+    assert _real_module_failures(lambda text: text) == ([], [], [])
+    assert _real_module_failures(
+        lambda text: "# note\n" * 7 + text + "\n\ndef unrelated() -> int:\n    return 3\n"
+    ) == ([], [], [])
+
+
+@pytest.mark.parametrize(
+    ("planted", "expected"),
+    [
+        ('PLANTED_WORDS = {"red", "blue"}', "PLANTED_WORDS"),
+        ('class Planted:\n    WORDS = ("red",)', "Planted.WORDS"),
+        # A second table under a registered name is a new table, not a reviewed one.
+        (
+            'STANDALONE_OPTIONAL_SECTIONS = {"red": ("blue",)}',
+            "STANDALONE_OPTIONAL_SECTIONS",
+        ),
+    ],
+)
+def test_a_new_table_in_a_registered_file_is_refused(planted: str, expected: str) -> None:
+    assert _real_module_failures(lambda text: f"{text}\n{planted}\n") == (
+        [f"{TABLE_FILE}::{expected}"],
+        [],
+        [],
+    )
+
+
+def test_a_removed_or_grown_table_is_refused() -> None:
+    row = {"file": "m.py", "name": "WORDS", "entries": 1}
+    assert table_failures(scan_module("OTHER = 1\n", "m.py"), [row]) == ([], ["m.py::WORDS"], [])
+    assert table_failures(scan_module('WORDS = {"red", "blue"}\n', "m.py"), [row]) == (
+        [],
+        [],
+        ["m.py::WORDS 2 > 1"],
     )
 
 
