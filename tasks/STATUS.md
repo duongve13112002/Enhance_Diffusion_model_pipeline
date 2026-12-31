@@ -14,17 +14,19 @@ One file for the project state and the audit findings (decision 1229). Update it
 
 ## 2. Needs the user's decision
 
-| # | Question | PM proposal |
+Nothing open. D1 to D9 were answered on 2026-12-31 (decision 1230):
+
+| # | Answer | Follow-up task |
 |---|---|---|
-| D1 | Remove the Antigravity worker stack (about 38,000 lines of tools and tests, O2)? Row 1110 says "for now" no Antigravity. | Remove; git keeps it if it is ever wanted again. |
-| D2 | Loosen the inventories that go red on unrelated edits (O3: line and digest witnesses of the literal and table ratchets)? | Keep one scan per rule keyed by symbol name, drop the line and digest witnesses. The rule "no hardcoded choice" stays checked. |
-| D3 | Smaller brief and less mandatory reading for small, non-runtime tasks (O10, O11)? | Yes: goal, finish line, scope and footer only; the full template for large or runtime work. |
-| D4 | `wp8_*` evaluation package (about 30,000 lines with tests, O6) has no current requirement. Retire it? | First confirm no gate evidence depends on it, then retire. |
-| D5 | T55b.3 (blind extra COUNT reading for generated pictures) was never reviewed or merged; it sits as commit b35cd3a2 in worktree `oaicount2`, on an old base. Finish it or drop it? | Finish: review, rebase, merge after the queue. T43 needs it. |
-| D6 | Five worktrees whose commits are all in the branch under other hashes (`mcmessy`, `oaiident`, `refedit1230`, `allow1230`, `unplanned1230`): delete? `allow1230` holds the T64 plan, `unplanned1230` holds the store import source (905 pictures). | Delete `mcmessy`, `oaiident`, `refedit1230` now; copy the T64 plan out, then delete `allow1230`; keep `unplanned1230` until the user says the import source is no longer needed. |
-| D7 | 501 closed task files stay in `tasks/` because a test, tool or document still names them. Rewrite those references so they can move too? | Yes, as one small task; no behaviour changes. |
-| D8 | `configs/dev.yaml:2410` has `with_references: enhance` while decision 1102 says today's value sends the typed prompt. Inactive while enhancement is off. Which one holds? | Follow 1102: change the committed value. |
-| D9 | Latency (R-261: 30/30/40 s, 60 s per step) is checked only in the judging report; run-time stage deadlines are far larger (1,800 s on H200). Intended? | Keep as measured-only until the L40S run, then decide. |
+| D1 | The Antigravity worker stack stays ("có thể xài") | none; O2 closed |
+| D2 | Inventories keyed by symbol name; line and digest witnesses go | T65, not started |
+| D3 | Short brief for small non-runtime tasks | T66 (template, footer, brief lint), not started |
+| D4 | Retire `wp8_*` once no gate evidence depends on it | T67, not started |
+| D5 | Finish T55b.3 | review of commit b35cd3a2, then rebase and merge after the queue |
+| D6 | Merged worktrees deleted (`mcmessy`, `oaiident`, `refedit1230`, `allow1230`); `unplanned1230` stays | done; T64 plan copied to `.tmp/pm-state/plans/T64-PLAN.md` |
+| D7 | Rewrite references so the 501 remaining closed task files can move | T68, not started |
+| D8 | `with_references: enhance` is the default; the typed prompt is used when no enhanced prompt exists | none: `configs/dev.yaml:2410` already says so |
+| D9 | Latency stays measured-only until the L40S run | none |
 
 ## 3. Work state
 
@@ -51,7 +53,7 @@ Verified on 2026-12-31 in git or code, not taken from documents. "Branch" = `r3-
 | Item | Where | Waits for |
 |---|---|---|
 | T59 waiting queue, slices A and B (1205) | worktree `add1230`, head a25c72fc; third review PASS 19:30 | Merge into the branch: 41 conflicted files, merge in progress in worktree `placement1230` (Codex console `intq2`); then tests, push, CI |
-| T55b.3 blind extra COUNT reading | worktree `oaicount2`, commit b35cd3a2 (unreviewed) | D5 |
+| T55b.3 blind extra COUNT reading | worktree `oaicount2`, commit b35cd3a2 (unreviewed) | Review, rebase onto the branch, merge after the queue (D5) |
 
 ### Group 3: in progress
 
@@ -113,7 +115,7 @@ State: open / fixing / done. P = pipeline off course, C = code against the rules
 | C6 | `editor_process.py:445-446`, `sam3_process.py:167-168` | Missing environment variable falls back to a source default path (inside the root) | Require the variable | open |
 | C7 | `qwen_service.py:1083`, `orchestration.py:290-305` | Hidden default argument; an unused one-worker queue class | Make required; delete | open |
 | O1 | `tasks/` | 1,130 closed records moved to the archive today; 501 stay because something names them | D7 | fixing |
-| O2 | `tools/agent-workflow/agy_*`, tests | Antigravity stack, about 38,000 lines, unused | D1 | open |
+| O2 | `tools/agent-workflow/agy_*`, tests | Antigravity stack, about 38,000 lines, unused | Kept by the user (D1) | done |
 | O3 | ratchet and registry files, about 55 test files | Line and digest witnesses fail on unrelated edits (three red CI runs in two days) | D2 | open |
 | O4 | brief template, footer, lint; about 63,000 characters of mandatory reading per agent | Heavier than "result first" | D3 | open |
 | O5 | `wp8_*`, 9 modules | Old evaluation package | D4 | open |
@@ -133,8 +135,9 @@ Checked and clean in source: no stub or TODO in required paths, no write outside
 
 1. Get batch 2 green on CI and promote main (run 52976307586; if red, fix the named test, one more run).
 2. Finish the queue merge (41 conflicts in `placement1230`), run the registry and role-table tests before the push, then batch 3 CI.
-3. T64 with the rotated-photo and OpenAI-reference work (P2, P3, P4), after the user answers D1 to D3 so the work runs on the lighter process.
+3. T55b.3 review and merge (D5), then T64 with the rotated-photo and OpenAI-reference work (P2, P3, P4); T65 to T68 (lighter process and archive rest) run beside them.
 
 ## 6. Log
 
+- 2026-12-31. User answered D1-D9 (decision 1230); four merged worktrees deleted.
 - 2026-12-31. First audit under decision 1229. Rule file: AGENTS.md is the one rule file, CLAUDE.md points to it; added "read rules and status first, update status after, only what was asked, ask before adding, archive is reference only, source priority". Archived 1,130 closed task records to `tasks/archive/closed-20261231/` and the old status file. Marked four worker documents OUTDATED. Fixed the Step 0 conflict in PM_WORKFLOW_RULES. Protected T55b.3 with a local commit. Memory: three notes corrected (FLUX wording, peer names, handoff pointer).
