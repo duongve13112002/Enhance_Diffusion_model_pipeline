@@ -3839,6 +3839,9 @@ def generation_service_from_runtime(
         cloud_authorized=cloud_authorized,
         planless_edit=_planless_edit_options(resolved),
         user_mask_pixel_change_threshold=mask_threshold,
+        restore_override_refused=(
+            correction is not None and bool(correction.keep_unchanged_refusing_routes)
+        ),
     )
 
 

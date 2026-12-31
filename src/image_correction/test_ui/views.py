@@ -331,6 +331,10 @@ def generation_details(
             None if prompt_text is None else prompt_text.get("requirements_omitted"),
         ),
         "preservation": None,
+        # What the restore step did to the delivered edit, as the correction half recorded it.
+        "keep_unchanged": _bounded(
+            None if correction is None else _mapping(correction.get("keep_unchanged"))
+        ),
         "references": _bounded(references if any(references.values()) else None),
         "stage_timings": _bounded(
             None

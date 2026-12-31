@@ -1096,6 +1096,11 @@ def _encode_submission(submission: GenerationSubmission) -> bytes:
                 if submission.edit_scope is None
                 else {"edit_scope": {"kind": submission.edit_scope}}
             ),
+            **(
+                {}
+                if submission.keep_unchanged is None
+                else {"keep_unchanged": submission.keep_unchanged}
+            ),
             "input_image": (
                 None if image is None else {"sha256": image.sha256, "media_type": image.media_type}
             ),

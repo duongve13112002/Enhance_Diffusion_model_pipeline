@@ -30,7 +30,7 @@ _T58_ROUTE_SETTINGS = {
     "transition_width": 60.0,
     "color_match": True,
     "max_global_restored_fraction": 0.0,
-    "global_edit_policy": "restore_with_limit",
+    "global_edit_policy": "skip_restore",
     "request_override": "allow",
 }
 
@@ -52,7 +52,7 @@ def pre_t58_base_profile_bytes(data: bytes) -> bytes:
         b"        transition_width: 60.0\n"
         b"        color_match: true\n"
         b"        max_global_restored_fraction: 0.0\n"
-        b"        global_edit_policy: restore_with_limit\n"
+        b"        global_edit_policy: skip_restore\n"
         b"        request_override: allow\n",
         b"",
     )

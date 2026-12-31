@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 
 from image_correction.config import (
     ResolvedRuntimeSettings,
@@ -19,6 +20,7 @@ from image_correction.deterministic_composite import (
     CandidateColorMetadata,
     PreservationStrategyName,
 )
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 # R-024/R-172 (decision 203a): Qwen and FLUX.2 Klein routes are native_only and SDXL keeps
@@ -127,7 +129,7 @@ _KEEP_UNCHANGED = {
     "transition_width": 60.0,
     "color_match": True,
     "max_global_restored_fraction": 0.0,
-    "global_edit_policy": "restore_with_limit",
+    "global_edit_policy": "skip_restore",
     "request_override": "allow",
 }
 
@@ -469,15 +471,42 @@ def test_global_edit_policy_must_be_explicit_and_maps_per_route() -> None:
         with pytest.raises(ValueError, match="global_edit_policy"):
             RuntimeSettings.model_validate(payload)
 
-    route["keep_unchanged"]["global_edit_policy"] = "skip_restore"
+    route["keep_unchanged"]["global_edit_policy"] = "restore_with_limit"
     profiles = technical_profiles_from_runtime(_resolved(RuntimeSettings.model_validate(payload)))
     assert {
         service: profile.keep_unchanged.settings.global_edit_policy
         for service, profile in profiles.items()
     } == {
-        service: "skip_restore" if service == route_id else "restore_with_limit"
+        service: "restore_with_limit" if service == route_id else "skip_restore"
         for service in profiles
     }
+
+
+def test_every_committed_route_leaves_a_whole_picture_edit_unrestored_by_default() -> None:
+    """Decision 1212: a request that says nothing gets no restore on a whole-picture edit; a
+    local or masked edit keeps it, and the request may choose either way."""
+    from image_correction.keep_unchanged import KeepUnchangedSettings, restoration_enabled
+
+    found = 0
+    for path in tracked_configs(ROOT):
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        correction = document.get("correction") if isinstance(document, dict) else None
+        routes = (correction or {}).get("preservation") or {}
+        for route_id, route in routes.items():
+            found += 1
+            settings = KeepUnchangedSettings.model_validate(route["keep_unchanged"])
+            choices = {
+                (requested, global_edit, mask): restoration_enabled(
+                    settings, requested, global_edit=global_edit, has_user_mask=mask
+                )
+                for requested in (None, True, False)
+                for global_edit in (True, False)
+                for mask in (True, False)
+            }
+            assert choices == {
+                key: key != (None, True, False) if key[0] is None else key[0] for key in choices
+            }, (path.name, route_id)
+    assert found, "no committed profile states a preservation route"
 
 
 def test_request_override_is_required_and_refuse_reaches_runtime() -> None:
@@ -497,6 +526,28 @@ def test_request_override_is_required_and_refuse_reaches_runtime() -> None:
     route["request_override"] = "refuse"
     resolved = _resolved(RuntimeSettings.model_validate(payload))
     assert correction_settings_from_runtime(resolved).keep_unchanged_refusing_routes == (route_id,)
+
+    # A later route of the chain refuses too: admission happens before a route is chosen.
+    correction = resolved.settings.correction
+    assert correction is not None
+    later = "sdxl-images-edit"
+    refusing = correction.preservation[later].keep_unchanged.model_copy(
+        update={"request_override": "refuse"}
+    )
+    chained = correction.model_copy(
+        update={
+            "candidate_policy": correction.candidate_policy.model_copy(
+                update={"fallback_service_ids": (later,)}
+            ),
+            "preservation": {
+                **correction.preservation,
+                later: correction.preservation[later].model_copy(
+                    update={"keep_unchanged": refusing}
+                ),
+            },
+        }
+    )
+    assert chained.keep_unchanged_refusing_routes == (route_id, later)
 
 
 def test_automatic_composite_example_override_reaches_configured_route() -> None:

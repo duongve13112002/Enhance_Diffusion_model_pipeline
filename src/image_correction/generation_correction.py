@@ -59,6 +59,7 @@ from image_correction.correction_jobs_api import (
     CorrectionJobSubmissionEnvelope,
     CorrectionUserMaskPart,
     DurableCorrectionDispatcher,
+    applied_restoration,
 )
 from image_correction.correction_licence import delivered_licence
 from image_correction.deliverable_label import REASON_VERIFIER_VIOLATION_UNPLANNED
@@ -443,6 +444,10 @@ class InProcessGenerationCorrector:
         # The frozen contract mapping cannot be re-validated with a nested mapping inside.
         for key, value in sorted(handoff.generator_identity.items()):
             metadata[f"generator_{key}"] = value
+        # The policy refuses an explicit null: a request that chose nothing leaves the field out.
+        restore_choice: dict[str, Any] = (
+            {} if handoff.keep_unchanged is None else {"keep_unchanged": handoff.keep_unchanged}
+        )
         request = CorrectionRequest(
             request_id=job_id,
             original_prompt=handoff.original_prompt,
@@ -474,6 +479,7 @@ class InProcessGenerationCorrector:
                 # follow the deployment cap.
                 max_extra_vlm_calls=settings.max_extra_vlm_calls,
                 extra_vlm_calls_unlimited=settings.max_extra_vlm_calls is None,
+                **restore_choice,
             ),
             provider_profile_id=cast(str, settings.provider_profile_id),
             output_dir=f"{self._output_root}/{handoff.job_id}/{_OUTPUT_LEAF}",
@@ -718,6 +724,7 @@ class InProcessGenerationCorrector:
             partial_result=None if delivered is not None else read_partial_result(self._store, job),
             delivered_sha256=offered_sha256,
             delivered_label=offered_label,
+            keep_unchanged=applied_restoration(self._store, job_id),
             user_references_not_sent=stored_unsent_reason(self._store, job_id),
             licence=licence,
             licence_unreadable=licence_unreadable,

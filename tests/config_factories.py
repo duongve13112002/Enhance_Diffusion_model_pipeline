@@ -645,7 +645,7 @@ def keep_unchanged_off_payload() -> dict[str, object]:
         "transition_width": 60.0,
         "color_match": True,
         "max_global_restored_fraction": 0.0,
-        "global_edit_policy": "restore_with_limit",
+        "global_edit_policy": "skip_restore",
         "request_override": "allow",
     }
 

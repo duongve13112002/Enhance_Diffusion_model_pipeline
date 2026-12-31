@@ -27,6 +27,8 @@ EDIT_CASE_KEYS: Final = frozenset({"case_id", "prompt", "source_image", "source_
 # A generation case that sends images (an edit through the pipeline). Its stored plan names each
 # image by project path and digest, and the prompt by digest only.
 IMAGE_CASE_KEYS: Final = frozenset({"input_image", "user_references"})
+# Decision 1211: an image case may state the user's restore choice; most say nothing.
+RESTORE_CASE_KEY: Final = "keep_unchanged"
 INPUT_IMAGE_KEYS: Final = frozenset({"path", "sha256", "media_type"})
 REFERENCE_KEYS: Final = INPUT_IMAGE_KEYS | {"label", "allow_cloud_comparison"}
 STORED_IMAGE_CASE_KEYS: Final = (
@@ -187,7 +189,15 @@ def planned_case(
     cases = plan.get("cases")
     if not isinstance(cases, list) or not cases:
         raise EvidenceError(PLAN_FILE, "cases_missing")
-    case_keys = (EDIT_CASE_KEYS,) if is_edit else (GENERATION_CASE_KEYS, STORED_IMAGE_CASE_KEYS)
+    case_keys = (
+        (EDIT_CASE_KEYS,)
+        if is_edit
+        else (
+            GENERATION_CASE_KEYS,
+            STORED_IMAGE_CASE_KEYS,
+            STORED_IMAGE_CASE_KEYS | {RESTORE_CASE_KEY},
+        )
+    )
     by_id: dict[str, Mapping[str, Any]] = {}
     for case in cases:
         if not isinstance(case, Mapping) or frozenset(case) not in case_keys:

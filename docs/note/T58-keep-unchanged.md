@@ -27,15 +27,16 @@ next to local regions:
 
 | Value | Restore step | Pass |
 |---|---|---|
-| `restore_with_limit` (every committed profile) | Runs | Blocked above `max_global_restored_fraction` |
-| `skip_restore` | Does not run; the raw picture is delivered with skip reason `global_edit` | Ordinary verification decides |
+| `restore_with_limit` | Runs | Blocked above `max_global_restored_fraction` |
+| `skip_restore` (every committed profile, decision 1212) | Does not run; the raw picture is delivered with skip reason `global_edit` | Ordinary verification decides |
 
 - A local edit is restored under both values.
 - A user mask bounds the edit, so a masked request is restored under both values even with
   a global region. Pixels inside the mask are never rolled back. Under `skip_restore`
   the limit does not apply to it.
 - A plan-less request without a mask needs whole-image scope and receives one global
-  region. Plan-less local scope requires a user mask.
+  region, so under `skip_restore` it is delivered as the model painted it, even when the
+  instruction names one small change. Plan-less local scope requires a user mask.
 - Colour, exposure or drift changes that the editor made by mistake in a global edit stay
   under `skip_restore`; only verification can find them.
 
@@ -43,8 +44,8 @@ Under `restore_with_limit`, 89 of 104 correct synthetic whole-picture edits were
 `0.0`, exposure x1.20 lost more than half of its change on 4 of 7 pictures, and no fixed
 limit separated kept from rolled-back edits (CPU review probe, no real editor).
 
-Under `restore_with_limit`, `max_global_restored_fraction` measures the
-share of the total canvas that differed in the raw response and exactly matches the
+When a global edit is restored (`restore_with_limit`, or the request asks for it),
+`max_global_restored_fraction` measures the share of the total canvas that differed in the raw response and exactly matches the
 source after restoration. The eight stored 620-pixel sheets from the T58 comparison
 replayed at 0.019771% to 89.784035%. Profiles declare `0.0` so every measured rollback
 on a global edit blocks a pass. Local-edit pairs contribute measurements without
@@ -67,6 +68,11 @@ enablement before candidate-specific skips, the restored fraction and the skip
 reason. The opt-in details response projects these fields for delivered
 candidates, with a null requested value for profile-selected behavior.
 Earlier reports keep their original interpretation.
+
+An edit through the generation service carries the same choice as the optional
+`keep_unchanged` field of [`generation-jobs/2`](../generation-pipeline.md); the job
+record's `correction.keep_unchanged` holds the same projection. The
+[test page](../../scripts/r3_e2e/README.md) offers it on both edit forms.
 
 ## Measurements
 

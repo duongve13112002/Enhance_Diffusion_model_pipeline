@@ -331,6 +331,7 @@ from image_correction.json_depth import (
     loads_bounded,
     validate_json_bounded,
 )
+from image_correction.keep_unchanged import RESTORE_OVERRIDE_REFUSED
 from image_correction.licence_provenance import (
     LicenceProvenanceError,
     LicenceUse,
@@ -692,14 +693,16 @@ OPTIONAL_REQUEST_FIELDS: Final = (
     "user_references",
     "edit_scope",
     "user_mask",
+    "keep_unchanged",
 )
 # The optional fields this build consumes (the production capability set). ``text_check`` and
 # ``expected_text`` have no consumer yet (batch E2, stage E2e) and are refused by name;
 # ``input_image`` and ``user_references`` are consumed by the request-image stages of
 # ``_execute`` (batch E1). ``edit_scope`` is consumed only while the profile lets an edit reach the
-# editor without a plan (``PlanlessEditOptions.from_generation``).
+# editor without a plan (``PlanlessEditOptions.from_generation``). ``keep_unchanged`` is consumed
+# by the correction stage, so a service without one refuses it.
 SUPPORTED_REQUEST_FIELDS: Final[frozenset[str]] = frozenset(
-    {"aspect_ratio", "size", "input_image", "user_references", "user_mask"}
+    {"aspect_ratio", "size", "input_image", "user_references", "user_mask", "keep_unchanged"}
 )
 # Protocol-bound: the correction stage's refusal for an editor whose capability takes no
 # references, and the request-level code the job record names it by when the user sent some.
@@ -770,6 +773,9 @@ class GenerationSubmission:
     # the edit is sent without a plan. Left out of the digest documents while None, as above.
     edit_scope: str | None = None
     user_mask: RequestMask | None = None
+    # Decision 1211: the user's restore choice for an ``input_image`` edit; None follows the
+    # correction route's profile. Left out of the digest documents while None, as above.
+    keep_unchanged: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -791,6 +797,10 @@ def _edit_scope_document(scope: str | None) -> dict[str, Any]:
     return {} if scope is None else {"edit_scope": {"kind": scope}}
 
 
+def _keep_unchanged_document(choice: bool | None) -> dict[str, Any]:
+    return {} if choice is None else {"keep_unchanged": choice}
+
+
 def _expected_text_document(texts: tuple[str, ...] | None) -> dict[str, Any]:
     return {} if texts is None else {"expected_text": list(texts)}
 
@@ -805,6 +815,7 @@ def _requested_values(submission: GenerationSubmission) -> dict[str, Any]:
         "text_check": submission.text_check,
         **_expected_text_document(submission.expected_text),
         **_edit_scope_document(submission.edit_scope),
+        **_keep_unchanged_document(submission.keep_unchanged),
     }
 
 
@@ -882,6 +893,7 @@ class ResolvedSubmission:
             "text_check": self.text_check,
             **self._expected_text_record(),
             **_edit_scope_document(self.requested.edit_scope),
+            **_keep_unchanged_document(self.requested.keep_unchanged),
             **_user_mask_document(self.requested.user_mask),
             "input_image_sha256": None if self.input_image is None else self.input_image.sha256,
             "user_reference_count": None if references is None else len(references),
@@ -1375,6 +1387,8 @@ class CorrectionHandoff:
     # The stored generation job that made exactly these bytes; None for an uploaded, retrieved or
     # resized picture.
     generated_source: GeneratedPicture | None = None
+    # Decision 1211: the user's restore choice, or None when the request made none.
+    keep_unchanged: bool | None = None
 
     def __post_init__(self) -> None:
         if type(self.source_generated) is not bool:
@@ -1439,6 +1453,9 @@ class CorrectionOutcome:
     # The correction job's stored record proves that it ended before its reference stage, so
     # the absent bundle ids mean "none stored yet". Absent: unproven, a binding mismatch.
     bundle_not_reached: bool = False
+    # Decision 1211: what the restore step did to the delivered picture (the correction job's
+    # details view of it), or None when its stored evidence names none.
+    keep_unchanged: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2728,6 +2745,7 @@ class GenerationPipelineService:
         cloud_authorized: bool | None = None,
         planless_edit: PlanlessEditOptions | None = None,
         user_mask_pixel_change_threshold: int | None = None,
+        restore_override_refused: bool = False,
     ) -> None:
         correction = settings.correction
         if correction is not None and correction.mode == "after_generation" and corrector is None:
@@ -2754,6 +2772,9 @@ class GenerationPipelineService:
             or user_mask_pixel_change_threshold is None
         ):
             self._capabilities -= {"user_mask"}
+        if correction is None or correction.mode != "after_generation":
+            self._capabilities -= {"keep_unchanged"}
+        self._restore_override_refused = restore_override_refused
         if text_checker is not None and text_checker.can_attest:
             self._capabilities |= {"text_check", "expected_text"}
         self._planless_edit = PlanlessEditOptions() if planless_edit is None else planless_edit
@@ -3152,6 +3173,14 @@ class GenerationPipelineService:
                 raise GenerationPipelineError("edit_scope_invalid")
             if input_image is None:
                 raise GenerationPipelineError("edit_scope_requires_input_image")
+        if submission.keep_unchanged is not None:
+            if type(submission.keep_unchanged) is not bool:
+                raise GenerationPipelineError("keep_unchanged_invalid")
+            if input_image is None:
+                raise GenerationPipelineError("keep_unchanged_requires_input_image")
+            if self._restore_override_refused:
+                # The correction service's own refusal, made before any stage has run.
+                raise GenerationPipelineError(RESTORE_OVERRIDE_REFUSED, 422)
         try:
             generator_id, generator = pipeline.select_generator(submission.generator_id)
             aspect_ratio, size = _resolve_geometry(generator, submission)
@@ -8344,6 +8373,7 @@ class GenerationPipelineService:
             planner_stop=run.record.get(_PLANNER_STOP),
             source_generated=self._is_generated(run, stored),
             generated_source=generated_source,
+            keep_unchanged=run.submission.requested.keep_unchanged,
         )
         pending.frozen_service_ids = handoff.frozen_service_ids
         bundle_id, bundle_sha256 = handoff.frozen_service_ids
@@ -8690,6 +8720,11 @@ class GenerationPipelineService:
                 {}
                 if outcome.reference_payload is None
                 else {"reference_payload": dict(outcome.reference_payload)}
+            ),
+            **(
+                {}
+                if outcome.keep_unchanged is None
+                else {"keep_unchanged": dict(outcome.keep_unchanged)}
             ),
             "status": "corrected" if verified else "not_corrected",
             "reason": reason,

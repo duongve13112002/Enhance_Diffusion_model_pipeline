@@ -117,6 +117,9 @@ class GenerationJobRequest(_ApiModel):
     user_references: list[GenerationUserReference] | None = None
     edit_scope: GenerationEditScope | None = None
     user_mask: GenerationRequestImage | None = None
+    # Decision 1211: the user's own restore choice for an ``input_image`` edit; omitted follows
+    # the correction route's profile.
+    keep_unchanged: StrictBool | None = None
 
     def submission(self) -> GenerationSubmission:
         image = self.input_image
@@ -134,6 +137,7 @@ class GenerationJobRequest(_ApiModel):
             text_check=self.text_check,
             expected_text=None if self.expected_text is None else tuple(self.expected_text),
             edit_scope=None if self.edit_scope is None else self.edit_scope.kind,
+            keep_unchanged=self.keep_unchanged,
             input_image=None if image is None else RequestImage(image.sha256, image.media_type),
             user_mask=None if mask is None else RequestMask(mask.sha256, mask.media_type),
             user_references=(

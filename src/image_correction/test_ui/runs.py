@@ -32,6 +32,7 @@ from image_correction.image_headers import (
     read_encoded_image_header,
     require_single_frame_image,
 )
+from image_correction.keep_unchanged import RESTORE_OVERRIDE_REFUSED
 from image_correction.test_ui.display import stage_images
 from image_correction.test_ui.documents import encode_document, has_lone_surrogate, read_document
 from image_correction.test_ui.ids import (
@@ -176,10 +177,12 @@ class ProfileStatus:
     ``reason`` is None when the entry can run (every runtime profile it needs exists, loads and
     has what its flows need), else one fixed code. ``paid_providers`` are the providers the
     loaded runtime profile can spend through for this entry's plan, derived from the profile and
-    never from the catalog's own ``paid`` block (R-267, S05)."""
+    never from the catalog's own ``paid`` block (R-267, S05). ``restore_choice_refused``: a route
+    of the entry's edit takes no per-request restore choice (``request_override: refuse``)."""
 
     reason: str | None
     paid_providers: frozenset[str]
+    restore_choice_refused: bool = False
 
 
 class FlowBackend(Protocol):
@@ -205,6 +208,7 @@ class FlowBackend(Protocol):
         prompt: str,
         source: SourceRef,
         references: tuple[ReferenceRef, ...] = (),
+        keep_unchanged: bool | None = None,
     ) -> StageOutcome: ...
 
     async def cancel_all(self) -> None: ...
@@ -230,6 +234,8 @@ class RunRecord:
     paid_calls_reserved: int = 0
     # The input images of the edit stage (``_InputImage.entry``), in role order.
     inputs: list[dict[str, Any]] = field(default_factory=list)
+    # The user's restore choice for the edit stage; None (and absent from the document): none made.
+    keep_unchanged: bool | None = None
 
     def document(self) -> dict[str, Any]:
         return {
@@ -247,7 +253,11 @@ class RunRecord:
             "stages": [dict(stage) for stage in self.stages],
             "paid_calls_reserved": self.paid_calls_reserved,
             "inputs": [dict(item) for item in self.inputs],
+            **self.restore_choice(),
         }
+
+    def restore_choice(self) -> dict[str, bool]:
+        return {} if self.keep_unchanged is None else {"keep_unchanged": self.keep_unchanged}
 
 
 def _route_field(profile: ProfileSettings) -> dict[str, str]:
@@ -357,6 +367,7 @@ class RunManager:
                 "unready_reason": statuses[item.profile_id].reason,
                 "max_reference_images": item.max_reference_images,
                 "reference_cloud_comparison": item.reference_cloud_comparison,
+                "restore_choice_refused": statuses[item.profile_id].restore_choice_refused,
                 "paid": None
                 if item.paid is None
                 else {
@@ -479,6 +490,7 @@ class RunManager:
         token: object,
         edit_prompt: object = None,
         references: Sequence[ReferenceUpload] = (),
+        keep_unchanged: object = None,
     ) -> dict[str, Any]:
         if self._closed:
             raise RunRefusedError("ui_shutting_down", 503)
@@ -491,7 +503,14 @@ class RunManager:
             edit_prompt = self._check_prompt(edit_prompt, "edit_prompt_invalid")
         elif edit_prompt is not None:
             raise RunRefusedError("edit_prompt_not_accepted", 422)
-        self._check_ready(profile.model_copy(update={"flows": (flow,)}))
+        if keep_unchanged is not None and not isinstance(keep_unchanged, bool):
+            raise RunRefusedError("keep_unchanged_invalid", 422)
+        if keep_unchanged is not None and flow == "generation":
+            raise RunRefusedError("keep_unchanged_not_accepted", 422)
+        status = self._check_ready(profile.model_copy(update={"flows": (flow,)}))
+        if keep_unchanged is not None and status.restore_choice_refused:
+            # The service's own refusal, given before a generate-then-edit run spends anything.
+            raise RunRefusedError(RESTORE_OVERRIDE_REFUSED, 422)
         source: _InputImage | None = None
         if flow == "edit":
             source = self._check_source(upload)
@@ -526,6 +545,7 @@ class RunManager:
                     created_at=datetime.now(UTC).isoformat(),
                     paid_calls_reserved=reserved,
                     inputs=[image.entry() for image in images],
+                    keep_unchanged=keep_unchanged,
                 )
                 if images:
                     written = self._store_inputs(run_id, images, new_directory=True)
@@ -568,7 +588,7 @@ class RunManager:
             with contextlib.suppress(OSError):
                 self._save(record)
 
-    def _check_ready(self, profile: ProfileSettings) -> None:
+    def _check_ready(self, profile: ProfileSettings) -> ProfileStatus:
         """Refuse an entry whose runtime profiles do not load, and a paid surface nobody declared.
 
         The providers the loaded runtime profile can spend through are derived from it (not from
@@ -581,6 +601,7 @@ class RunManager:
         declared = frozenset() if profile.paid is None else frozenset({profile.paid.provider})
         if status.paid_providers - declared:
             raise RunRefusedError("paid_surface_undeclared", 403)
+        return status
 
     def _store_inputs(
         self, run_id: str, images: Sequence[_InputImage], *, new_directory: bool
@@ -704,8 +725,11 @@ class RunManager:
     ) -> Any:
         suffix = "-e" if record.flow == "generate_edit" else ""
         stage_id = check_run_id(f"{record.run_id}{suffix}")
-        # Passed only when there are some: a run without references keeps the same call.
-        extra: dict[str, Any] = {"references": references} if references else {}
+        # Passed only when stated: a run without references or a restore choice keeps the same call.
+        extra: dict[str, Any] = {
+            **({"references": references} if references else {}),
+            **record.restore_choice(),
+        }
         return self._backend.edit(
             profile, run_id=stage_id, case_id=CASE_ID, prompt=prompt, source=source, **extra
         )

@@ -272,6 +272,7 @@ VALID_OPTIONAL: dict[str, Any] = {
     "user_references": (image(DIGEST_B, label="garment"),),
     "edit_scope": "whole_image",
     "user_mask": RequestMask(DIGEST_C, "image/png"),
+    "keep_unchanged": True,
 }
 
 
@@ -282,7 +283,8 @@ def test_the_production_service_refuses_exactly_the_fields_it_does_not_consume(
     assert service.unsupported_request_fields == tuple(
         field
         for field in OPTIONAL_REQUEST_FIELDS
-        if field not in SUPPORTED_REQUEST_FIELDS or field == "user_mask"
+        # Consumed only with a correction half, which this service lacks.
+        if field not in SUPPORTED_REQUEST_FIELDS or field in {"user_mask", "keep_unchanged"}
     )
     for name in service.unsupported_request_fields:
         submission = GenerationSubmission(PROMPT_TAGS, **{name: VALID_OPTIONAL[name]})
@@ -349,6 +351,7 @@ def test_service_info_lists_the_refused_fields_in_contract_order(tmp_path: Path)
         "user_references",
         "edit_scope",
         "user_mask",
+        "keep_unchanged",
     )
     context = SimpleNamespace(
         resolved=SimpleNamespace(
@@ -365,6 +368,7 @@ def test_service_info_lists_the_refused_fields_in_contract_order(tmp_path: Path)
         "user_references",
         "edit_scope",
         "user_mask",
+        "keep_unchanged",
     ]
     every = full_service(tmp_path / "all")
     assert _identity(context, every)["unsupported_fields"] == []  # type: ignore[arg-type]

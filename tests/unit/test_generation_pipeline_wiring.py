@@ -7,6 +7,7 @@ project root.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -108,6 +109,31 @@ def test_the_store_opens_at_the_profile_paths_with_the_profile_limits(
         limits.max_resumes_bound,
     ) == (1234, 77, 11, 9, "fail", 2, 10)
     assert not any(item for item in tmp_path.parent.glob("gen-x*"))
+
+
+@pytest.mark.parametrize("override", ["allow", "refuse"])
+def test_the_generation_service_learns_whether_a_route_refuses_the_restore_choice(
+    tmp_path: Path, scripted: list[ScriptedStages], override: str
+) -> None:
+    resolved = enabled_resolved(tmp_path)
+    correction = resolved.settings.correction
+    assert correction is not None
+    route = correction.candidate_policy.route_chain[0]
+    keep = correction.preservation[route].keep_unchanged.model_copy(
+        update={"request_override": override}
+    )
+    preservation = {
+        **correction.preservation,
+        route: correction.preservation[route].model_copy(update={"keep_unchanged": keep}),
+    }
+    settings = resolved.settings.model_copy(
+        update={"correction": correction.model_copy(update={"preservation": preservation})}
+    )
+    service = generation_service_from_runtime(
+        replace(resolved, settings=settings), requirement_runtime="runtime", config_sha256=SHA
+    )
+    assert service is not None
+    assert service._restore_override_refused is (override == "refuse")
 
 
 def test_generation_service_from_runtime_forwards_leak_readers_and_cloud_authorized(

@@ -288,6 +288,45 @@ def test_the_plan_record_names_the_sent_images_and_never_the_prompt(
             planned_case(record | {"plan": plan}, "case-1", project_root=tmp_path)
 
 
+@pytest.mark.parametrize("choice", [None, True, False])
+def test_the_restore_choice_reaches_the_submission_and_the_stored_plan(
+    run_edit: Any, tmp_path: Path, choice: bool | None
+) -> None:
+    service = Recorder()
+    edit(run_edit(service), entry(), tmp_path, keep_unchanged=choice)
+    assert service.calls[0]["submission"].keep_unchanged is choice
+    run = tmp_path / "runs" / "test-ui" / "runs" / "ui-1"
+    record = json.loads((run / "plan.json").read_bytes())
+    (case,) = record["plan"]["cases"]
+    assert ("keep_unchanged" in case) is (choice is not None)
+    assert case.get("keep_unchanged") is choice
+    assert planned_case(record, "case-1", project_root=tmp_path).kind == "generation"
+
+
+def test_only_an_image_case_may_state_a_boolean_restore_choice(tmp_path: Path) -> None:
+    source, references = inputs(tmp_path)
+    document = serve.pipeline_edit_plan_document(
+        driver,
+        entry(),
+        case_id="case-1",
+        prompt=PROMPT,
+        output_root="runs/x",
+        source=source,
+        references=references,
+        keep_unchanged=True,
+    )
+    assert driver.parse_plan(document).cases[0].keep_unchanged is True
+    (case,) = document["cases"]
+    for value in (None, 1, "on"):
+        document["cases"] = [case | {"keep_unchanged": value}]
+        with pytest.raises(driver.E2EError, match="plan_keep_unchanged_invalid"):
+            driver.parse_plan(document)
+    images = {"input_image", "user_references"}
+    document["cases"] = [{key: value for key, value in case.items() if key not in images}]
+    with pytest.raises(driver.E2EError, match="plan_case_keys_invalid"):
+        driver.parse_plan(document)
+
+
 def test_a_changed_upload_is_refused_before_anything_is_sent(run_edit: Any, tmp_path: Path) -> None:
     service = Recorder()
     source, references = inputs(tmp_path)
@@ -420,6 +459,7 @@ def runtime(**updates: Any) -> SimpleNamespace:
         "policy": SimpleNamespace(allow_cloud=True),
         "claude": None,
         "text_verification": None,
+        "correction": None,
     }
     return SimpleNamespace(**(values | updates))
 
@@ -469,6 +509,15 @@ def test_the_pipeline_route_needs_a_pipeline_that_can_edit(
     assert found.reason == reason
     if reason is None:
         assert found.paid_providers == {"claude"}
+
+
+@pytest.mark.parametrize("refusing", [(), ("sdxl-images-edit",)])
+def test_a_pipeline_entry_reports_a_profile_that_refuses_the_restore_choice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, refusing: tuple[str, ...]
+) -> None:
+    settings = runtime(correction=SimpleNamespace(keep_unchanged_refusing_routes=refusing))
+    found = status(monkeypatch, tmp_path, settings, entry())
+    assert (found.reason, found.restore_choice_refused) == (None, bool(refusing))
 
 
 # --- the Claude text reader of a profile with a share --------------------------------------------

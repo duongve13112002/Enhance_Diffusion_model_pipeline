@@ -2694,11 +2694,7 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
         allow_approved_placement=(resolved.settings.policy.placement_approval == "approved_scope"),
         require_same_size=resolved.settings.policy.require_same_size,
         change_kind_ceiling=resolved.settings.policy.change_kind_ceiling,
-        keep_unchanged_refusing_routes=tuple(
-            route
-            for route in correction.candidate_policy.route_chain
-            if correction.preservation[route].keep_unchanged.request_override == "refuse"
-        ),
+        keep_unchanged_refusing_routes=correction.keep_unchanged_refusing_routes,
         config_sha256=hashlib.sha256(
             json.dumps(
                 runtime_settings_identity_payload(resolved.settings),

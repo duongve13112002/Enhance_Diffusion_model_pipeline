@@ -106,6 +106,9 @@ from image_correction.e2e_job_evidence import (
     REFERENCE_KEYS as _REFERENCE_KEYS,
 )
 from image_correction.e2e_job_evidence import (
+    RESTORE_CASE_KEY as _RESTORE_KEY,
+)
+from image_correction.e2e_job_evidence import (
     RUN_ID as _RUN_ID,
 )
 from image_correction.edit_e2e_service import (
@@ -192,7 +195,8 @@ _EDIT_PLAN_KEYS: Final = (_PLAN_KEYS - {"gemini_success_budget"}) | {
     "policy",
 }
 # Every request permission of ``CorrectionPolicy``, stated in full (so none falls back to a
-# deployment default); its three safety invariants are always false and never plan input.
+# deployment default); its three safety invariants are always false and never plan input. The
+# restore choice (``_RESTORE_KEY``) may be left out: the route's profile then decides it.
 _EDIT_POLICY_KEYS: Final = frozenset(
     {
         "allow_cloud",
@@ -247,6 +251,8 @@ class CaseSpec:
     # order they are sent. ``None``: a text-to-image case.
     input_image: CaseImage | None = None
     user_references: tuple[CaseImage, ...] = ()
+    # The user's restore choice for the edit; ``None``: the correction route's profile decides.
+    keep_unchanged: bool | None = None
 
     @property
     def may_generate_in_cloud(self) -> bool:
@@ -460,8 +466,15 @@ def _parse_image(raw: object, keys: frozenset[str]) -> CaseImage:
 
 
 def _parse_case(raw: object) -> CaseSpec:
-    if not isinstance(raw, dict) or set(raw) not in (_CASE_KEYS, _CASE_KEYS | _IMAGE_CASE_KEYS):
+    image_keys = _CASE_KEYS | _IMAGE_CASE_KEYS
+    if not isinstance(raw, dict) or set(raw) not in (
+        _CASE_KEYS,
+        image_keys,
+        image_keys | {_RESTORE_KEY},
+    ):
         raise E2EError("plan_case_keys_invalid")
+    if _RESTORE_KEY in raw and type(raw[_RESTORE_KEY]) is not bool:
+        raise E2EError("plan_keep_unchanged_invalid")
     input_image: CaseImage | None = None
     references: tuple[CaseImage, ...] = ()
     if "input_image" in raw:
@@ -504,6 +517,7 @@ def _parse_case(raw: object) -> CaseSpec:
         size=size,
         input_image=input_image,
         user_references=references,
+        keep_unchanged=raw.get(_RESTORE_KEY),
     )
 
 
@@ -533,7 +547,7 @@ def _parse_edit_settings(raw: Mapping[str, Any]) -> EditRequestSettings:
     except ValueError:
         raise E2EError("plan_provider_profile_invalid") from None
     policy_raw = raw["policy"]
-    if not isinstance(policy_raw, dict) or set(policy_raw) != _EDIT_POLICY_KEYS:
+    if not isinstance(policy_raw, dict) or set(policy_raw) - {_RESTORE_KEY} != _EDIT_POLICY_KEYS:
         raise E2EError("plan_policy_keys_invalid")
     try:
         policy = CorrectionPolicy.model_validate(policy_raw)
@@ -1323,6 +1337,7 @@ def generation_submission(case: CaseSpec) -> GenerationSubmission:
             for item in references
         )
         or None,
+        keep_unchanged=case.keep_unchanged,
     )
 
 
@@ -1995,6 +2010,7 @@ def _case_document(case: CaseSpec | EditCaseSpec) -> dict[str, Any]:
         ).hexdigest(),
         "input_image": {key: source[key] for key in sorted(_INPUT_IMAGE_KEYS)},
         "user_references": [asdict(item) for item in case.user_references],
+        **({} if case.keep_unchanged is None else {_RESTORE_KEY: case.keep_unchanged}),
     }
 
 
@@ -2017,7 +2033,7 @@ def _plan_document(plan: RunPlan) -> dict[str, Any]:
         document["gemini_success_budget"] = plan.gemini_success_budget
     else:
         document["provider_profile_id"] = plan.edit.provider_profile_id
-        document["policy"] = plan.edit.policy.model_dump(include=set(_EDIT_POLICY_KEYS))
+        document["policy"] = plan.edit.policy.model_dump(include={*_EDIT_POLICY_KEYS, _RESTORE_KEY})
     return document
 
 

@@ -4,8 +4,9 @@ Every correction route declares `correction.preservation.<route>.keep_unchanged`
 `enabled`, `difference_threshold` (mean RGB difference on the 8-bit sample scale),
 `blur_sigma` and `transition_width` (pixels), `color_match`,
 `max_global_restored_fraction` (a fraction of the total canvas from 0 to 1) and
-`global_edit_policy`. Editing profiles enable the step and declare a global limit of
-`0.0` with `restore_with_limit`. Restoration requires an importable
+`global_edit_policy`. Committed profiles enable the step, with `skip_restore` for a
+whole-picture edit (decision 1212) and a global limit of `0.0` that applies when the
+request asks for the restore. Restoration requires an importable
 `opencv-python-headless`. The service checks it on startup for an enabled route and
 before editor dispatch for an explicit opt-in on a native route. Set `enabled: false`
 to leave restoration off when the request omits its choice. For an edit with global

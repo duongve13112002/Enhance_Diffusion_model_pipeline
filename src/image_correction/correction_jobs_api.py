@@ -2453,6 +2453,57 @@ def _stored_provider_failures(document: Mapping[str, Any]) -> list[EditProviderF
     return [EditProviderFailure.model_validate(item) for item in raw]
 
 
+def _delivered_summary(
+    store: CorrectionJobStore, job_id: str
+) -> tuple[str, str, dict[str, Any]] | None:
+    """The delivered candidate's route, picture digest and hash-checked report, if readable."""
+
+    try:
+        deliverable = store.current_deliverable(job_id)
+        if deliverable is None:
+            return None
+        records = [
+            item
+            for item in store.candidates_for_job(job_id)
+            if item.ordinal == deliverable.candidate_index
+        ]
+        if len(records) != 1:
+            return None
+        data = store.read_artifact(records[0].result_artifact_id)
+        if hashlib.sha256(data).hexdigest() != records[0].result_sha256:
+            return None
+        summary = loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)
+    except (CorrectionJobStoreError, OSError, ValueError, TypeError):
+        return None
+    if not isinstance(summary, dict) or summary.get("job_id") != job_id:
+        return None
+    return records[0].service_id, deliverable.sha256, summary
+
+
+def _restoration_view(summary: Mapping[str, Any], delivered_sha256: str) -> dict[str, Any] | None:
+    """The restore step's choice and result for exactly the delivered bytes, else ``None``."""
+
+    try:
+        evidence = KeepUnchangedEvidence.model_validate(summary.get("keep_unchanged"))
+    except ValueError:
+        return None
+    if evidence.effective is None or evidence.final_sha256 != delivered_sha256:
+        return None
+    return {
+        "requested": evidence.requested,
+        "effective": evidence.effective,
+        "restored_fraction": evidence.restored_fraction,
+        "skip_reason": evidence.skip_reason,
+    }
+
+
+def applied_restoration(store: CorrectionJobStore, job_id: str) -> dict[str, Any] | None:
+    """What the restore step did to the job's delivered picture (decision 1211)."""
+
+    delivered = _delivered_summary(store, job_id)
+    return None if delivered is None else _restoration_view(delivered[2], delivered[1])
+
+
 def _job_details(
     store: CorrectionJobStore,
     job: DurableCorrectionJob,
@@ -2478,41 +2529,17 @@ def _job_details(
         document["planning"] = planning_details(store, job, diagnostics=diagnostics)
         if diagnostics:
             document["planning"].update(_first_stop_details(store, job))
-    try:
-        deliverable = store.current_deliverable(job.job_id)
-        if deliverable is None:
-            return document
-        records = [
-            item
-            for item in store.candidates_for_job(job.job_id)
-            if item.ordinal == deliverable.candidate_index
-        ]
-        if len(records) != 1:
-            return document
-        data = store.read_artifact(records[0].result_artifact_id)
-        if hashlib.sha256(data).hexdigest() != records[0].result_sha256:
-            return document
-        summary = loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)
-    except (CorrectionJobStoreError, OSError, ValueError, TypeError):
+    delivered = _delivered_summary(store, job.job_id)
+    if delivered is None:
         return document
-    if not isinstance(summary, dict) or summary.get("job_id") != job.job_id:
-        return document
+    service_id, delivered_sha256, summary = delivered
     document["stage_timings"] = _details_timings(summary.get("stage_timings"))
-    if include_restoration and summary.get("keep_unchanged") is not None:
-        try:
-            restoration = KeepUnchangedEvidence.model_validate(summary["keep_unchanged"])
-        except ValueError:
-            pass
-        else:
-            if restoration.effective is not None and restoration.final_sha256 == deliverable.sha256:
-                document["keep_unchanged"] = {
-                    "requested": restoration.requested,
-                    "effective": restoration.effective,
-                    "restored_fraction": restoration.restored_fraction,
-                    "skip_reason": restoration.skip_reason,
-                }
+    if include_restoration:
+        restoration = _restoration_view(summary, delivered_sha256)
+        if restoration is not None:
+            document["keep_unchanged"] = restoration
     checks, preservation = _details_checks(summary)
-    texts = _details_requirement_texts(store, job.job_id, records[0].service_id)
+    texts = _details_requirement_texts(store, job.job_id, service_id)
     document["requirements"] = [
         {
             "id": item["requirement_id"],

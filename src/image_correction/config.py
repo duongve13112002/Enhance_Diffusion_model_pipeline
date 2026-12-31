@@ -10717,6 +10717,18 @@ class CorrectionSettings(FrozenConfigModel):
             self.candidate_policy.ordered_service_ids[0]
         )
 
+    @property
+    def keep_unchanged_refusing_routes(self) -> tuple[str, ...]:
+        """The routes of the chain that refuse a request's own restore choice (decision 1211).
+
+        Admission precedes route selection, so one refusing route refuses the choice."""
+
+        return tuple(
+            route
+            for route in self.candidate_policy.route_chain
+            if self.preservation[route].keep_unchanged.request_override == "refuse"
+        )
+
     @model_validator(mode="after")
     def validate_multipass_deadlines(self) -> CorrectionSettings:
         if self.references is not None and self.references.multipass.enabled:

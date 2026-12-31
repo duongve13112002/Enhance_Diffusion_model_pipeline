@@ -178,6 +178,11 @@ _REQUESTED_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {
 # Present only when the request carried ``expected_text`` (list of texts), so a request without
 # it keeps its digest document, and its stored shape, unchanged.
 _OPTIONAL_REQUEST_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {"expected_text": (list,)}
+# The caller's restore choice has no resolved twin: the correction route's profile decides it.
+_OPTIONAL_REQUESTED_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {
+    **_OPTIONAL_REQUEST_FIELDS,
+    "keep_unchanged": (bool,),
+}
 _RESOLVED_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {
     **_REQUESTED_FIELDS,
     "n": (int,),
@@ -217,7 +222,7 @@ def parse_request(document: Mapping[str, Any]) -> dict[str, Any]:
     value = document.get("submission")
     if not (
         _exactly_typed(value, _REQUEST_FIELDS)
-        and _exactly_typed(value["requested"], _REQUESTED_FIELDS, _OPTIONAL_REQUEST_FIELDS)
+        and _exactly_typed(value["requested"], _REQUESTED_FIELDS, _OPTIONAL_REQUESTED_FIELDS)
         and _exactly_typed(value["resolved"], _RESOLVED_FIELDS, _OPTIONAL_REQUEST_FIELDS)
         and all(
             type(text) is str

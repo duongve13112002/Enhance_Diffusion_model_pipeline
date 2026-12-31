@@ -30,6 +30,13 @@ table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:.2rem .5rem;t
 <p id="cloudNote" class="note">Reference pictures are also sent to the cloud judge for comparison.</p>
 <div id="references"></div>
 </div>
+<div id="restoreRow" hidden>
+<p><label>Keep the unchanged parts of the source <select id="keepUnchanged">
+<option value="">no choice (the profile decides)</option><option value="on">on</option><option value="off">off</option>
+</select></label></p>
+<p class="note">On keeps as much of the source picture as possible; weak changes to the whole picture (light, tone, weather) may be lost. Off returns the picture as the model painted it. With no choice the profile decides: normally on for a local or masked edit and off for a whole-picture edit. An edit without a mask and without a plan counts as a whole-picture edit.</p>
+<p id="restoreRefused" class="note" hidden>This profile does not accept a choice here: a run with on or off is refused.</p>
+</div>
 <p id="paidRow"><span id="paidText"></span> <button id="confirm" type="button">Confirm paid run</button></p>
 <p><button id="start" type="button">Start run</button> <span id="startMsg" class="err"></span></p>
 </fieldset>
@@ -107,8 +114,10 @@ async function readReferences() {
 function refreshFlowRows() {
   const flow = $("flow").value;
   const profile = currentProfile();
-  const references = Boolean(profile) && profile.max_reference_images > 0 &&
-    (flow === "edit" || flow === "generate_edit");
+  const edits = flow === "edit" || flow === "generate_edit";
+  $("restoreRow").hidden = !edits;
+  $("restoreRefused").hidden = !(profile && profile.restore_choice_refused);
+  const references = Boolean(profile) && profile.max_reference_images > 0 && edits;
   $("referenceRow").hidden = !references;
   $("cloudNote").hidden = !(references && profile.reference_cloud_comparison);
   refreshReferenceButton();
@@ -183,13 +192,29 @@ $("start").addEventListener("click", async () => {
       const references = await readReferences();
       if (references.length) body.references = references;
     }
+    const restore = $("keepUnchanged").value;
+    if (!$("restoreRow").hidden && restore) body.keep_unchanged = restore === "on";
     if (confirmToken) body.confirm_token = confirmToken;
     const run = await api("/api/runs", "POST", body);
     // The token is single use and spent only by an accepted start; a refused start keeps it.
     confirmToken = null;
     selected = run.run_id; await refreshRuns(); await showRun(selected);
-  } catch (e) { $("startMsg").textContent = e.message; }
+  } catch (e) { $("startMsg").textContent = e.message === RESTORE_REFUSED ? restoreRefusal() : e.message; }
 });
+const RESTORE_REFUSED = "keep_unchanged_override_refused";
+function restoreRefusal() {
+  return RESTORE_REFUSED + ": this profile does not let a request turn the restore step on or off. " +
+    "Nothing was edited. Choose \"no choice\" to run with the profile's own setting.";
+}
+// What the restore step did, from the service's own record of the delivered picture.
+function restoreText(r) {
+  if (!r) return "not reported by the service for this stage";
+  const by = r.requested === null || r.requested === undefined ? "the profile decided" : "your choice";
+  const why = r.skip_reason === "global_edit" ? ": this counts as a whole-picture edit" : "";
+  if (!r.effective) return "off (" + by + why + "). The picture is as the model painted it.";
+  if (r.skip_reason) return "on (" + by + "), but the step could not run (" + r.skip_reason + "). The picture is as the model painted it.";
+  return "on (" + by + "). " + (100 * r.restored_fraction).toFixed(1) + " % of the picture was put back from the source.";
+}
 async function refreshRuns() {
   const data = await api("/api/runs");
   const table = $("runs");
@@ -247,9 +272,11 @@ function stageBlock(run, stage) {
     box.append(kv("result", stage.outcome), kv("label", stage.label), kv("reason codes", stage.reason_codes),
                kv("passed", stage.passed), kv("service status", stage.status), kv("exit code", stage.exit_code),
                kv("seed used", stage.seed));
+    if ((stage.reason_codes || []).includes(RESTORE_REFUSED)) box.append(el("p", restoreRefusal(), "err"));
     const terminal = stage.terminal;
     if (terminal) box.append(kv("terminal row", terminal));
     const d = stage.details;
+    if (stage.kind === "edit") box.append(el("p", "Keep unchanged parts: " + restoreText(d && d.keep_unchanged)));
     const generationJob = stage.kind === "generation" || stage.route === "pipeline";
     if (generationJob) {
       const t = stage.prompt_text;
