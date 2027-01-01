@@ -162,21 +162,14 @@
       "reason": "GenerationCountRouteKind closes the count route vocabulary. The profile chooses the route and per-flow validators check its prerequisites."
     },
     {
-      "key": "image_correction/config.py::CountCounterKind::name-set::vlm,claude,sam,gemini",
+      "key": "image_correction/config.py::CountCounterKind::name-set::vlm,claude,sam,gemini,openai",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "CountCounterKind, the Literal of single-reader counters (vlm, claude, sam, gemini) that an agreement member or a method-B source counter may name; a profile names the counter and the Literal only closes the vocabulary."
+      "reason": "CountCounterKind, the Literal of single-reader counters (vlm, claude, sam, gemini, openai) that read a candidate count or a method-B SOURCE count; a profile names the counter and the Literal only closes the vocabulary. Agreement members have their own narrower Literal."
     },
     {
-      "key": "image_correction/config.py::CandidateCountKind::name-set::CountCounterKind,openai",
-      "class": "protocol-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "CandidateCountKind allows an OpenAI candidate reader alongside the existing counter kinds. It does not grant independent SOURCE or agreement authority."
-    },
-    {
-      "key": "image_correction/config.py::COUNT_COUNTER_KINDS::name-set::vlm,claude,sam,gemini",
+      "key": "image_correction/config.py::COUNT_COUNTER_KINDS::name-set::vlm,claude,sam,gemini,openai",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
@@ -309,14 +302,14 @@
       "reason": "CLOUD_CALL_ROUTES identifies the route evidence that requires ledger-budgeted cloud calls. The budget and chosen route are profile values."
     },
     {
-      "key": "image_correction/count_source.py::SourceCounterKind::name-set::vlm,claude,gemini",
+      "key": "image_correction/count_source.py::SourceCounterKind::name-set::vlm,claude,gemini,openai",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "SourceCounterKind literal: the call-based SOURCE counters a stored count-source record may name (vlm, claude, gemini); an unlisted spelling is never reusable and the profile picks the counter."
+      "reason": "SourceCounterKind literal: the call-based SOURCE counters a stored count-source record may name (vlm, claude, gemini, openai); an unlisted spelling is never reusable and the profile picks the counter."
     },
     {
-      "key": "image_correction/count_source.py::SOURCE_COUNTER_KINDS::name-set::vlm,claude,gemini",
+      "key": "image_correction/count_source.py::SOURCE_COUNTER_KINDS::name-set::vlm,claude,gemini,openai",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
@@ -428,32 +421,32 @@
       "reason": "SERVED_RUNTIME_DISTRIBUTIONS: the installed Python distributions (torch, diffusers, openai and others) whose versions the served-runtime report records; openai is a library name, not a provider choice."
     },
     {
-      "key": "image_correction/merged_concept_evidence.py::MergedRoute::name-set::local,claude,gemini",
+      "key": "image_correction/merged_concept_evidence.py::MergedRoute::name-set::local,claude,gemini,openai",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "MergedRoute literal of the merged-concept evidence record (local, claude, gemini): which route the stored reply came from; it labels evidence and the profile decides the route."
+      "reason": "MergedRoute literal of the merged-concept evidence record (local, claude, gemini, openai): which route the stored reply came from; it labels evidence and the profile decides the route."
     },
     {
-      "key": "image_correction/merged_concept_evidence.py::CLOUD_MERGED_ROUTES::name-set::claude,gemini",
+      "key": "image_correction/merged_concept_evidence.py::CLOUD_MERGED_ROUTES::name-set::claude,gemini,openai",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
       "reason": "CLOUD_MERGED_ROUTES: the stored merged routes whose reply came from a metered cloud provider, so the escalation label applies to them; a membership check on a record, not a route choice."
     },
     {
-      "key": "image_correction/merged_vlm_service.py::_CallState.__init__.self.route::name-set::local,claude,gemini",
+      "key": "image_correction/merged_vlm_service.py::_CallState.__init__.self.route::name-set::local,claude,gemini,openai",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "Annotation of _CallState.route (local, claude, gemini, or None until a reply is accepted): the stored route label of the merged call; it records the route used and does not pick it."
+      "reason": "Annotation of _CallState.route (local, claude, gemini, openai, or None until a reply is accepted): the stored route label of the merged call; it records the route used and does not pick it."
     },
     {
-      "key": "image_correction/merged_vlm_service.py::_cloud_route::name-set::claude,gemini",
+      "key": "image_correction/merged_vlm_service.py::_cloud_route::name-set::claude,gemini,openai",
       "class": "adapter-wiring",
       "action": "keep",
       "owner": "",
-      "reason": "Return type of _cloud_route, which turns a planner provider descriptor into the stored route label (claude or gemini) and refuses any other kind; the descriptor comes from the profile."
+      "reason": "Return type of _cloud_route, which turns a planner provider descriptor into the stored route label (claude, gemini or openai) and refuses any other kind; the descriptor comes from the profile."
     },
     {
       "key": "image_correction/openai_images_editor.py::ModelVariant::name-set::flux2-klein-4b,flux2-klein-9b,qwen-image-2.1,sdxl-inpaint-0.1,operator-declared",

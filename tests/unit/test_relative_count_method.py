@@ -1502,7 +1502,7 @@ async def test_method_b_stores_one_sam_count_in_the_hash_bound_grant(
             height=SIDE,
             routes=(ROUTE,),
             sam_executor=sam,
-            evaluated_at=datetime.now(UTC),
+            deadline_monotonic=1e12,
             tags=("en",),
             readings={},
         )
@@ -1709,7 +1709,7 @@ async def test_a_vlm_source_counter_stores_its_record_and_f1_reads_only_its_iden
             "height": SIDE,
             "routes": (ROUTE,),
             "sam_executor": sam,
-            "evaluated_at": datetime.now(UTC),
+            "deadline_monotonic": 1e12,
             "tags": ("en",),
             "readings": {},
         }
@@ -1778,7 +1778,7 @@ def test_a_count_without_validated_settings_is_refused_before_any_call() -> None
             height=SIDE,
             routes=(ROUTE,),
             sam_executor=sam,
-            evaluated_at=datetime.now(UTC),
+            deadline_monotonic=1e12,
             tags=("en",),
             readings=model_readings(real_plan()),
         )

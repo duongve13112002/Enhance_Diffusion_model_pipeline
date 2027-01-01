@@ -1,0 +1,89 @@
+# Merged planning on OpenAI (decisions 1210, 1214), layered over configs/dev.yaml alone. It cannot sit
+# on top of openai-vlm.example.yaml: that one binds edit_planner, which the merged step replaces.
+# Offline illustration. The decision, limits, prices and grants are synthetic placeholders and not a
+# claim about the model. Before any paid send a lead reviews the manifest, the variant and the limits.
+#
+# The lane is chosen by vlm_role_backends.merged_vlm alone. No other lane is ever tried.
+# An edit grant names one exact SOURCE receipt for merged_vlm, a generation grant none. The manifest
+# beside this file shows both; its all-zero SOURCE receipt is a placeholder that no picture matches.
+policy:
+  allow_cloud: true
+# The rewrite check counts only from a listed provider; without openai here it is not sent.
+verification:
+  attesting_providers: [local, openai]
+merged_vlm:
+  mode: "on"
+  # Null because a cloud lane makes no local call.
+  local_attempts: null
+  local_timeout_seconds: null
+  candidate_check: structured_then_vlm
+vlm_backends:
+  luna_vision:
+    provider: openai
+    model_id: gpt-6-luna
+    connection: null
+    capabilities: {image_input: true, max_images: 1, structured_output: json_schema}
+vlm_role_backends:
+  merged_vlm: luna_vision
+openai_vlm:
+  model: gpt-6-luna
+  merged:
+    # A refused reply may be repaired once (0 or 1).
+    max_repair_calls: 1
+    # Text-only calls of one rewrite check: 2 for an edit, 1 for a generation. 0 with structured_only.
+    max_check_calls: 2
+  capability:
+    model_id: gpt-6-luna
+    max_input_tokens: 922000
+    max_output_tokens: 128000
+    image_token_multiplier: 1.0
+    vision:
+      detail: high
+      mime_types: [image/png]
+      max_images: 1
+      max_image_bytes: 24000
+      max_total_bytes: 24000
+      patch_edge_pixels: 32
+      max_patches: 1024
+      max_text_bytes: 64000
+      image_transfer: {max_transfer_bytes: 24000, max_edge_px: 1024, min_edge_px: 256, max_aspect_error: 0.01}
+  base_url: https://api.openai.com/v1
+  tls_ca_bundle_file: null
+  max_retry_after_seconds: 30.0
+  wire_api: responses
+  credential_required: true
+  api_key_file: .secrets/openai.api-key
+  require_metadata: true
+  require_service_tier: true
+  require_store: true
+  timeout_seconds: 30.0
+  max_retries: 1
+  max_request_bytes: 120000
+  max_response_bytes: 65536
+  max_output_tokens: 16384
+  reasoning_effort: low
+  prices_usd_per_mtok:
+    input: 0.1
+    cached_input: 0.01
+    cache_write: 0.125
+    output: 0.5
+    long_context_threshold: 272000
+    long_input_factor: 2.0
+    long_output_factor: 1.5
+  # Placeholder decision, manifest and spend limits. No paid authorization.
+  window:
+    authorizing_decision: '1226'
+    arm_id: openai_merged_example
+    # One job: the call, its repair and its two check calls. A linked edit with its own grant needs 8.
+    role_limits: {merged_vlm: 4}
+    max_window_calls: 500
+    max_calls_per_job: 8
+    max_window_usd: 121.40
+    job_manifest_path: configs/overlays/openai-merged-jobs.example.json
+    job_manifest_sha256: '8ccb7d9372768c2264964951ab06180c025fb9d988f60f36b6fb34accbc678a2'
+  ledger:
+    path: runs/openai-merged-example.sqlite3
+    sqlite_driver: pysqlite3
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
+    busy_timeout_ms: 2000

@@ -1124,7 +1124,7 @@ def test_documented_inactive_openai_count_overlay_has_combined_retry_capacity() 
     )
     vision = (directory / "openai-vlm-vision.example.yaml").read_text(encoding="utf-8")
     merge_overlay(base, load_profile_yaml(vision))
-    addition = vision.split("# count_verification:\n", 1)[1].split("\nrequirement_planner:", 1)[0]
+    addition = vision.split("# count_verification:\n", 1)[1].split("\n#\n", 1)[0]
     merge_overlay(
         base,
         load_profile_yaml(

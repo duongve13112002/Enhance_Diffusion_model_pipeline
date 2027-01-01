@@ -611,6 +611,8 @@ IMPLEMENTATION_FILES = (
     "openai_reader_provider.py",
     "openai_reference_verifier.py",
     "openai_identity_judge.py",
+    "openai_merged_primary.py",
+    "openai_source_counter.py",
     "generation_reference_second_look.py",
     "openai_requirement_provider.py",
     "openai_visual_verifier.py",

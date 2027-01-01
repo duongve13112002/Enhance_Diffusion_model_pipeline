@@ -15,8 +15,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import itertools
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +29,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction import count_route_reading
+from image_correction import count_source_counter as source_counters
 from image_correction.config import CountVerificationSettings
 from image_correction.count_route_reading import (
     COUNT_ROUTE_CALL_FAILED,
@@ -44,10 +47,17 @@ from image_correction.gemini_count_route import (
     GeminiCountSetupRefusedError,
     gemini_source_refusal,
 )
+from image_correction.gemini_vlm_ledger import GeminiVlmCallLedger
 from image_correction.gemini_vlm_provider import GeminiVlmProvider
 from image_correction.gemini_vlm_settings import GEMINI_COUNT_STAGE
 from image_correction.secrets import SecretLoader
 from image_correction.vlm_providers import ProviderSetupError
+from tests.support.counter_handoff import (
+    HandoffClock,
+    delay_handoff,
+    pause_at,
+    pause_between_handoff_samples,
+)
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit import gemini_vlm_fixtures as fx
 from tests.unit.test_count_routes import block
@@ -305,7 +315,6 @@ def count_rig(root: Path, *, per_job: int = 4) -> ModeRig:
         }
     )
     settings, data = fx.bound(raw, [("edit", fx.job_digest(0))])
-    from image_correction.gemini_vlm_ledger import GeminiVlmCallLedger
     from image_correction.gemini_vlm_manifest import parse_gemini_job_manifest
     from image_correction.paths import ProjectPaths
 
@@ -540,6 +549,195 @@ def test_a_passed_deadline_makes_no_call(project_tmp: Path) -> None:
 
     assert statuses(records) == ["counter_unavailable"]
     assert rig.rows() == [] and clients == []
+
+
+@pytest.mark.parametrize("late", ["handoff", "reply"])
+def test_the_job_deadline_holds_across_the_handoff_and_the_reply(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, late: str
+) -> None:
+    rig = count_rig(project_tmp)
+    clock = HandoffClock(10.0)
+
+    counter, clients = counter_for(rig, [response('{"count": 3}')])
+    counter._monotonic = clock
+    if late == "handoff":
+        delay_handoff(monkeypatch, clock, 80.0)
+    else:
+        complete = GeminiVlmProvider.complete
+
+        async def slow(self: GeminiVlmProvider, *args: Any, **options: Any) -> Any:
+            answer = await complete(self, *args, **options)
+            clock.now = 80.0
+            return answer
+
+        monkeypatch.setattr(GeminiVlmProvider, "complete", slow)
+
+    (record,) = counter.count(
+        TARGETS[:1],
+        job_id="job-e",
+        source=source_image(project_tmp),
+        allow_cloud=True,
+        deadline_monotonic=70.0,
+        original_prompt_sha256=fx.job_digest(0),
+    )
+
+    sent = sum(len(client.models.calls) for client in clients)
+    if late == "handoff":
+        assert (record.status, record.count) == ("counter_unavailable", None)
+        assert rig.rows() == [] and sent == 0
+    else:
+        assert (record.status, record.count) == ("counter_failed", None)
+        assert len(rig.rows()) == sent == 1
+
+
+def test_a_pause_after_any_clock_read_before_the_gemini_debit_sends_and_debits_nothing(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = HandoffClock(10.0)
+    asked: list[int] = []
+    dispatch = GeminiVlmCallLedger.dispatch
+
+    def counted(self: GeminiVlmCallLedger, *args: Any) -> Any:
+        asked.append(clock.reads)  # The dispatch mark is the debit: a cancelled row is free.
+        return dispatch(self, *args)
+
+    def count(step: str) -> tuple[Any, list[str], int]:
+        rig = count_rig(project_tmp / step)
+        counter, clients = counter_for(rig, [response('{"count": 3}')])
+        counter._monotonic = clock
+        (record,) = counter.count(
+            TARGETS[:1],
+            job_id="job-e",
+            source=picture,
+            allow_cloud=True,
+            deadline_monotonic=70.0,
+            original_prompt_sha256=fx.job_digest(0),
+        )
+        with closing(sqlite3.connect(rig.root / fx.LEDGER_PATH)) as connection:
+            states = [
+                state
+                for (state,) in connection.execute("SELECT state FROM gemini_vlm_reservations")
+                if state != "cancelled"
+            ]
+        return record, states, sum(len(client.models.calls) for client in clients)
+
+    picture = source_image(project_tmp)
+    monkeypatch.setattr(GeminiVlmCallLedger, "dispatch", counted)
+    record, debited, sent = count("undisturbed")
+    assert (record.count, debited, sent) == (3, ["succeeded"], 1)
+    (reads,) = asked
+    for read in range(1, reads + 3):
+        clock = HandoffClock(10.0)
+        clock.pause_after(read, 80.0)
+        record, debited, sent = count(str(read))
+        assert record.status in {"counter_unavailable", "counter_failed"}, read
+        assert (record.count, debited, sent) == (None, [], 0), read
+
+    def committed(self: GeminiVlmCallLedger, *args: Any) -> None:
+        dispatch(self, *args)
+        clock.now = 80.0
+
+    clock = HandoffClock(10.0)
+    with monkeypatch.context() as patch:
+        patch.setattr(GeminiVlmCallLedger, "dispatch", committed)
+        record, debited, sent = count("committed")
+    assert (record.status, debited, sent) == ("counter_failed", [], 0)
+    # Time lost as a ledger step begins, whatever was read before it.
+    for step in ("reserve", "dispatch"):
+        clock = HandoffClock(10.0)
+        with monkeypatch.context() as patch:
+            pause_at(patch, GeminiVlmCallLedger, step, clock, 80.0)
+            record, debited, sent = count(step)
+        assert clock.now == 80.0, step
+        assert (record.status, debited, sent) == ("counter_failed", [], 0), step
+
+
+def test_gemini_a_two_second_reply_fits_the_five_second_call_after_a_four_second_handoff_pause(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def delayed() -> Any:
+        await asyncio.sleep(2)
+        return response('{"count": 3}')
+
+    rig = count_rig(project_tmp)
+    counter, clients = counter_for(rig, [delayed])
+    counter._timeout = 5.0
+    counter._monotonic = clock = HandoffClock(10.0)
+    pause_between_handoff_samples(monkeypatch, source_counters, clock)
+
+    (record,) = counter.count(
+        TARGETS[:1],
+        job_id="job-e",
+        source=source_image(project_tmp),
+        allow_cloud=True,
+        deadline_monotonic=70.0,
+        original_prompt_sha256=fx.job_digest(0),
+    )
+
+    assert record.count == 3 and sum(len(client.models.calls) for client in clients) == 1
+    assert rig.ledger.counts() == {"succeeded": 1}
+
+
+def test_nonlate_gemini_guard_preserves_the_settled_row_and_balances(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dispatch = GeminiVlmCallLedger.dispatch
+
+    def without_guard(self: GeminiVlmCallLedger, reservation: Any, _guard: Any) -> None:
+        dispatch(self, reservation)
+
+    def snapshot(root: Path) -> tuple[Any, ...]:
+        rig = count_rig(root)
+        counter, clients = counter_for(rig, [response('{"count": 3}')])
+        counter._monotonic = HandoffClock(10.0)
+        (record,) = counter.count(
+            TARGETS[:1],
+            job_id="job-e",
+            source=source_image(root),
+            allow_cloud=True,
+            deadline_monotonic=70.0,
+            original_prompt_sha256=fx.job_digest(0),
+        )
+        assert record.count == 3 and sum(len(client.models.calls) for client in clients) == 1
+        with closing(sqlite3.connect(root / fx.LEDGER_PATH)) as db:
+            rows = db.execute(
+                "SELECT call_id, request_sha256, stage, job_id, state, receipt_json, "
+                "reserved_at, settled_at, attempts FROM gemini_vlm_reservations"
+            ).fetchall()
+        assert len(rows) == 1 and rows[0][4] == "succeeded"
+        return rows, rig.ledger.window_status(), rig.ledger.usd_status()
+
+    guarded = snapshot(project_tmp / "guarded")
+    monkeypatch.setattr(GeminiVlmCallLedger, "dispatch", without_guard)
+    assert snapshot(project_tmp / "control") == guarded
+
+
+@pytest.mark.parametrize(
+    ("end", "expected"), [(1000.0, 30.0), (19.0, 5.0)], ids=["call-timeout", "job-deadline"]
+)
+def test_gemini_setup_time_is_charged_to_the_job_and_not_to_the_call_timeout(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, end: float, expected: float
+) -> None:
+    counter, _ = counter_for(count_rig(project_tmp), [response('{"count": 3}')])
+    counter._monotonic = clock = HandoffClock(10.0)
+    left: list[float] = []
+    complete = GeminiVlmProvider.complete
+
+    async def timed(self: GeminiVlmProvider, *args: Any, **options: Any) -> Any:
+        left.append(options["deadline"] - asyncio.get_running_loop().time())
+        return await complete(self, *args, **options)
+
+    monkeypatch.setattr(GeminiVlmProvider, "complete", timed)
+    delay_handoff(monkeypatch, clock, 14.0)
+    (record,) = counter.count(
+        TARGETS[:1],
+        job_id="job-e",
+        source=source_image(project_tmp),
+        allow_cloud=True,
+        deadline_monotonic=end,
+        original_prompt_sha256=fx.job_digest(0),
+    )
+    assert record.count == 3 and left == [pytest.approx(expected, abs=2.0)]
 
 
 @pytest.mark.parametrize("cap", [0, -1, True, 1.5, "1"])

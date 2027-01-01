@@ -2220,6 +2220,25 @@ def openai_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     }
 
 
+def openai_source_reader_identity(settings: RuntimeSettings) -> dict[str, Any]:
+    """The OpenAI SOURCE counter's reader: the model, SDK, wire, vision and grant settings."""
+
+    from image_correction.openai_vlm_settings import SOURCE_COUNT_STAGE
+
+    block = settings.openai_vlm
+    if block is None or block.capability.vision is None:
+        raise CountQualificationError("the OpenAI source count vision window is not configured")
+    return {
+        "provider_id": PROVIDER_OPENAI,
+        "model_id": block.model,
+        "runtime_revision": f"openai-{SDK_VERSION}",
+        "role": SOURCE_COUNT_STAGE,
+        "wire": block.wire_api,
+        "grant_settings_sha256": block.grant_sha256,
+        "manifest_sha256": block.window.job_manifest_sha256,
+    }
+
+
 def vlm_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     """The local VLM counter: every value that changes the reading, plus the prompt fingerprints.
 

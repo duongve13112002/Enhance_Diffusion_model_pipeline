@@ -52,6 +52,8 @@ NON_RUNTIME_TOOL_PROFILES: dict[str, str] = {
 OPENAI_SELECTOR_OVERLAY = "openai-vlm.example.yaml"
 # Vision audit and enhancement fragment layered over the base and OpenAI selector.
 OPENAI_VISION_OVERLAY = "openai-vlm-vision.example.yaml"
+# Decision 1214: merged planning on OpenAI over the base, tested by test_openai_merged_primary.
+OPENAI_MERGED_OVERLAY = "openai-merged.example.yaml"
 # Decision 1158: hosted image fragment, disabled, tested by test_openai_image_settings.
 OPENAI_IMAGE_OVERLAY = "openai-image.example.yaml"
 IMAGE_CHANNEL_OVERLAY = "image-channel.example.yaml"
@@ -110,6 +112,7 @@ def is_partial_overlay(path: str) -> bool:
                 IMAGE_CHANNEL_OVERLAY,
                 OPENAI_SELECTOR_OVERLAY,
                 OPENAI_VISION_OVERLAY,
+                OPENAI_MERGED_OVERLAY,
                 OPENAI_IMAGE_OVERLAY,
                 DEMO_STORE_READER_OVERLAY,
                 C11_LAPTOP_OVERLAY,

@@ -152,14 +152,25 @@ class ClaudeEscalationController:
         deadline: float | None = None,
         role_cap: int | None = None,
         named_sam: ClaudeNamedSamAdmission | None = None,
+        is_active: Callable[[], bool] | None = None,
     ) -> ClaudeStageCompletion[T]:
+        """One admitted call. ``is_active`` is asked at the debit (under the ledger lock, so it
+        must read no store) and before the send."""
+
         if request.role not in CLAUDE_ESCALATION_CALL_ROLES or not self.allows(request.role):
             raise ClaudeSetupError("Claude escalation role is not admitted by the profile")
         if not escalation_label_admitted(request.role, trigger):
             raise ClaudeSetupError("Claude escalation label does not admit the call role")
         arm = self.arm_admission() if trigger == CLAUDE_PRIMARY_VLM_TRIGGER else None
         ticket = ClaudeEscalationTicket(job_id, trigger, role_cap, arm, named_sam)
-        return await self._client.complete(request, validator, deadline=deadline, escalation=ticket)
+        return await self._client.complete(
+            request,
+            validator,
+            deadline=deadline,
+            escalation=ticket,
+            is_active=is_active,
+            dispatch_is_active=is_active,
+        )
 
 
 def escalation_controller_from_settings(

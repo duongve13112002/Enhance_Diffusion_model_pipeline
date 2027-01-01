@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -846,10 +847,13 @@ def _automatic_authorization(
     resolved = composition.resolved
     if not isinstance(resolved, ResolvedRuntimeSettings):
         raise CorrectionProductionError("automatic authorization settings are unavailable")
+    # Before the wall clock, so building the collaborators below is spent job time.
+    started = time.monotonic()
     return register_automatic_plan(
         composition,
         job_id,
         evaluated_at=datetime.now(UTC),
+        started_monotonic=started,
         sam_executor=_support_preview_executor(resolved),
         count_selector=(
             None

@@ -1,5 +1,20 @@
 # Implementation Notes
 
+## OpenAI lane for SOURCE count, image numbers and merged planning (T64 slice A, decision 1214, R-261, R-267)
+
+Decision 1214 wants every VLM role on all lanes. `count_source`, `image_reader` and `merged_vlm` now run on OpenAI when a profile binds and grants them; no lane falls back to another. Offline evidence only, 0 live calls. [Settings and examples](docs/note/OAIPLAN-1227.md)
+
+Deployment effect: generation records with stored references from older code are refused on resume once, because the reference fingerprint now names 105 modules.
+
+Accepted residuals of the final review:
+
+1. A pause after the last check before the send gives 1 send, 1 debit and no count. No check can close that gap.
+2. A crash, or a release that itself fails, leaves an unsent call charged. This is the safe direction.
+3. A Gemini COUNT row left `reserved` by a crash is not taken over by the same call id on resume: no send, no count.
+4. A Claude call cut off while waiting settles `no_response`, which counts toward no call cap; the USD caps still weigh it (decision 236).
+5. An older process refuses an OpenAI ledger that holds a `cancelled` row, so do not mix versions on one ledger.
+6. The fingerprint guard is part rule, part list: it misses a new deciding helper called from a function outside its seven listed callers. A rule needs its own task.
+
 ## Editor media transport (1216, 1217, R-261, R-267)
 
 Transport keeps source orientation separate from canvas resizing and derives hosted

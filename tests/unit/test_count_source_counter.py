@@ -15,9 +15,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,9 +28,16 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-from image_correction.claude_call_ledger import ClaudeBudgetExhaustedError, ClaudeLedgerError
+from image_correction import count_source_counter as source_counters
+from image_correction.claude_call_ledger import (
+    ClaudeBudgetExhaustedError,
+    ClaudeCallLedger,
+    ClaudeLedgerError,
+)
 from image_correction.claude_capabilities import ClaudeSetupError
+from image_correction.claude_client import ClaudeStageClient
 from image_correction.claude_escalation import escalation_call_id
+from image_correction.config import ClaudeCountRouteSettings
 from image_correction.count_source import (
     CLAUDE_CROSS_CHECK,
     COUNT_SOURCE_SCHEMA,
@@ -42,16 +52,26 @@ from image_correction.count_source_counter import (
     CLAUDE_SOURCE_CALL_PREFIX,
     SOURCE_COUNT_REVISION,
     ClaudeSourceCounter,
+    SourceCountExpiredError,
     SourceImage,
     VlmSourceCounter,
+    _handoff_deadline,
     parse_source_count,
     run_counter_sources,
     source_count_prompt_sha256,
     source_count_user_text,
 )
 from image_correction.qwen_client import QwenClientError, QwenValidatedResult
+from tests.support.counter_handoff import (
+    HandoffClock,
+    delay_handoff,
+    pause_at,
+    pause_between_handoff_samples,
+)
+from tests.unit.claude_fixtures import message
+from tests.unit.test_claude_count_attestation import png
 from tests.unit.test_claude_count_route import _reserve
-from tests.unit.test_claude_escalation import ledger_at
+from tests.unit.test_claude_escalation import controller_for, ledger_at
 
 VLM = SourceCounterIdentity("vlm", "1" * 64)
 CLAUDE = SourceCounterIdentity("claude", "2" * 64)
@@ -265,6 +285,217 @@ def test_the_claude_counter_makes_one_labelled_count_call_per_target(tmp_path: P
         assert call["job_id"] == "job-1" and call["role_cap"] == 3
         (image,) = call["request"].images
         assert image.sha256 == source.sha256
+
+
+@pytest.mark.parametrize("late", ["handoff", "reply"])
+def test_the_job_deadline_holds_across_the_handoff_and_the_claude_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late: str
+) -> None:
+    clock = HandoffClock(10.0)
+
+    class Slow(Controller):
+        async def complete(self, request: Any, validator: Any, **arguments: Any) -> Any:
+            answer = await super().complete(request, validator, **arguments)
+            clock.now = 80.0
+            return answer
+
+    controller = Slow([2])
+    counter = claude_counter(controller)
+    counter._monotonic = clock
+    if late == "handoff":
+        delay_handoff(monkeypatch, clock, 80.0)
+    (record,) = counter.count(
+        TARGETS[:1], job_id="job-1", source=source_image(tmp_path), allow_cloud=True,
+        deadline_monotonic=70.0,
+    )  # fmt: skip
+    status = "counter_unavailable" if late == "handoff" else "counter_failed"
+    assert (record.status, record.count) == (status, None)
+    # The controller owns the reservation and the send: no call to it is no debit.
+    assert len(controller.calls) == (0 if late == "handoff" else 1)
+
+
+def test_the_handoff_uses_the_absolute_job_end_and_starts_the_call_clock_after_the_pause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # In production the loop and the counter read one clock.
+    clock = HandoffClock(10.0)
+    monkeypatch.setattr(asyncio, "get_running_loop", lambda: SimpleNamespace(time=clock))
+    assert _handoff_deadline(70.0, 100.0, clock) == 70.0
+    clock.pause_after(clock.reads + 1, 40.0)
+    assert _handoff_deadline(70.0, 100.0, clock) == 70.0
+    clock.now = 10.0
+    clock.pause_after(clock.reads + 1, 14.0)
+    assert _handoff_deadline(70.0, 5.0, clock) == 19.0
+    clock.now = 10.0
+    clock.pause_after(clock.reads + 1, 80.0)
+    with pytest.raises(SourceCountExpiredError):
+        _handoff_deadline(70.0, 100.0, clock)
+
+
+def test_a_pause_after_any_clock_read_before_the_claude_debit_sends_and_debits_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = HandoffClock(10.0)
+    asked: list[int] = []
+    dispatch = ClaudeCallLedger.adispatch
+
+    async def counted(self: ClaudeCallLedger, *args: Any) -> Any:
+        asked.append(clock.reads)  # The dispatch mark is the debit: a cancelled row is free.
+        return await dispatch(self, *args)
+
+    def count(step: str) -> tuple[CountSourceRecord, int, int]:
+        """The real controller, client and ledger; only the SDK client is a labelled double."""
+
+        (root := tmp_path / step).mkdir()
+        controller, store, factory = controller_for(root, message('{"count": 2}'))
+        counter = claude_counter(controller)  # type: ignore[arg-type]
+        counter._monotonic = clock
+        (record,) = counter.count(
+            TARGETS[:1], job_id="job-1", source=picture, allow_cloud=True, deadline_monotonic=70.0
+        )
+        held = store.escalation_counts()
+        assert held["in_flight"] == 0
+        return record, held["consumed_or_held_24h"], len(factory.client.calls)
+
+    data = png(40, (4, 3))  # The real client inspects the picture.
+    picture = replace(source_image(tmp_path), data=data, sha256=hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr(ClaudeCallLedger, "adispatch", counted)
+    record, debited, sent = count("undisturbed")
+    assert (record.count, debited, sent) == (2, 1, 1)
+    (reads,) = asked
+    for read in range(1, reads + 3):
+        clock = HandoffClock(10.0)
+        clock.pause_after(read, 80.0)
+        record, debited, sent = count(str(read))
+        assert record.status in {"counter_unavailable", "counter_failed"}, read
+        assert (record.count, debited, sent) == (None, 0, 0), read
+
+    # Force a pause after commit independently of the number of clock samples.
+    async def committed(self: ClaudeCallLedger, *args: Any) -> None:
+        await dispatch(self, *args)
+        clock.now = 80.0
+
+    clock = HandoffClock(10.0)
+    with monkeypatch.context() as patch:
+        patch.setattr(ClaudeCallLedger, "adispatch", committed)
+        record, debited, sent = count("committed")
+    assert (record.status, debited, sent) == ("counter_failed", 0, 0)
+    # Time lost as a step begins, whatever was read before it.
+    for owner, step in (
+        (ClaudeCallLedger, "reserve_escalation"),
+        (ClaudeStageClient, "_open_client"),
+        (ClaudeCallLedger, "dispatch"),
+    ):
+        clock = HandoffClock(10.0)
+        with monkeypatch.context() as patch:
+            pause_at(patch, owner, step, clock, 80.0)
+            record, debited, sent = count(step)
+        assert clock.now == 80.0, step
+        assert (record.status, debited, sent) == ("counter_failed", 0, 0), step
+
+
+def test_claude_a_two_second_reply_fits_the_five_second_call_after_a_four_second_handoff_pause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    response = message('{"count": 2}')
+    controller, store, factory = controller_for(tmp_path, response)
+    create = factory.client.create
+
+    async def delayed(**options: Any) -> Any:
+        await asyncio.sleep(2)
+        return await create(**options)
+
+    monkeypatch.setattr(factory.client, "create", delayed)
+    limits = ClaudeCountRouteSettings(
+        model_id=controller.client.settings.model_id, max_calls_per_job=3, timeout_seconds=5.0
+    )
+    counter = ClaudeSourceCounter(
+        CLAUDE,
+        controller,
+        max_calls_per_job=limits.max_calls_per_job,
+        timeout_seconds=limits.timeout_seconds,
+    )
+    counter._monotonic = clock = HandoffClock(10.0)
+    pause_between_handoff_samples(monkeypatch, source_counters, clock)
+    data = png(40, (4, 3))
+    picture = replace(source_image(tmp_path), data=data, sha256=hashlib.sha256(data).hexdigest())
+
+    (record,) = counter.count(
+        TARGETS[:1], job_id="job-1", source=picture, allow_cloud=True, deadline_monotonic=70.0
+    )
+
+    assert record.count == 2 and len(factory.client.calls) == 1
+    assert store.escalation_counts()["consumed_or_held_24h"] == 1
+
+
+@pytest.mark.parametrize(
+    "timeout", [{}, {"timeout_seconds": 0.0}, {"timeout_seconds": float("inf")}]
+)
+def test_claude_source_timeout_must_be_explicit_finite_and_positive(
+    timeout: dict[str, float],
+) -> None:
+    with pytest.raises(ValidationError, match="timeout_seconds"):
+        ClaudeCountRouteSettings.model_validate(
+            {"model_id": "claude-haiku-5-5", "max_calls_per_job": 3, **timeout}
+        )
+
+
+def test_claude_nonlate_guard_preserves_the_ledger_rows_and_balances(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adispatch = ClaudeCallLedger.adispatch
+
+    async def without_guard(self: ClaudeCallLedger, reservation: Any, _guard: Any) -> None:
+        await adispatch(self, reservation)
+
+    def snapshot(root: Path) -> tuple[Any, ...]:
+        root.mkdir()
+        controller, store, factory = controller_for(root, message('{"count": 2}'))
+        counter = claude_counter(controller)  # type: ignore[arg-type]
+        data = png(40, (4, 3))
+        picture = replace(source_image(root), data=data, sha256=hashlib.sha256(data).hexdigest())
+        (record,) = counter.count(
+            TARGETS[:1], job_id="job-1", source=picture, allow_cloud=True, deadline_monotonic=FAR
+        )
+        assert record.count == 2 and len(factory.client.calls) == 1
+        with closing(sqlite3.connect(store._path)) as db:
+            rows = db.execute(
+                "SELECT call_id, request_sha256, role, state, receipt_json, purpose, job_id "
+                "FROM claude_call_reservations"
+            ).fetchall()
+        assert len(rows) == 1 and rows[0][3] == "succeeded"
+        return (
+            rows,
+            store.escalation_counts(),
+            store.usd_status(controller.client.settings.escalation.budget),
+        )
+
+    guarded = snapshot(tmp_path / "guarded")
+    monkeypatch.setattr(ClaudeCallLedger, "adispatch", without_guard)
+    assert snapshot(tmp_path / "control") == guarded
+
+
+@pytest.mark.parametrize(
+    ("end", "expected"), [(1000.0, 30.0), (19.0, 5.0)], ids=["call-timeout", "job-deadline"]
+)
+def test_claude_setup_time_is_charged_to_the_job_and_not_to_the_call_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, end: float, expected: float
+) -> None:
+    left: list[float] = []
+
+    class Timed(Controller):
+        async def complete(self, request: Any, validator: Any, **arguments: Any) -> Any:
+            left.append(arguments["deadline"] - asyncio.get_running_loop().time())
+            return await super().complete(request, validator, **arguments)
+
+    counter = claude_counter(Timed([2]))
+    counter._monotonic = clock = HandoffClock(10.0)
+    delay_handoff(monkeypatch, clock, 14.0)
+    (record,) = counter.count(
+        TARGETS[:1], job_id="job-1", source=source_image(tmp_path), allow_cloud=True,
+        deadline_monotonic=end,
+    )  # fmt: skip
+    assert record.count == 2 and left == [pytest.approx(expected, abs=2.0)]
 
 
 def test_a_job_that_forbids_the_cloud_makes_no_call(tmp_path: Path) -> None:

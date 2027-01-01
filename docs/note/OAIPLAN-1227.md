@@ -26,6 +26,14 @@ Each paid attempt, including a retry, rechecks exact SOURCE with the generation 
 
 Tests of [the audit](../../tests/unit/test_openai_added_object_audit.py) and of [the linked edit](../../tests/unit/test_openai_generated_source.py) use a transport double. Live quality is unmeasured.
 
+**SOURCE count, image numbers and merged planning (decisions 1210, 1214).** Each role runs on OpenAI only when its `vlm_role_backends` binding names it and the window grants it. None gives attestation or edit authority, and a refused or failed call never moves to another lane.
+
+- `count_source`: `count_verification.relative_count.source_counter: openai` with `count_verification.openai_source`. One call per target shows SOURCE and the blind noun. An unsent, late or invalid answer is no count. The count route needs another provider.
+- `image_reader`: `requirement_planner.language_fields.image_reader` with `provider_id: openai` and `role: image_reader`. Text only. The role limit holds both linked flows.
+- `merged_vlm`: `openai_vlm.merged` sets the repair (0 or 1) and the text-only rewrite-check calls. An edit grant names one exact SOURCE receipt, a generation none. Local attempts are `null`. The raw reply stays the evidence. Nullable placeholders are dropped only in a local view.
+
+The [vision example](../../configs/overlays/openai-vlm-vision.example.yaml) holds the first two as commented blocks. Merged planning has its [own example](../../configs/overlays/openai-merged.example.yaml) over `configs/dev.yaml`. Tests with a transport double: [count](../../tests/unit/test_openai_source_counter.py), [image numbers](../../tests/unit/test_openai_image_reader.py), [merged](../../tests/unit/test_openai_merged_primary.py). Live quality is unmeasured.
+
 **Wire and correlation.** On Responses, picture calls send one user message containing the ordered text and image parts. The framing counts toward the byte and input limits. OpenAI attesting roles require `openai_vlm.require_metadata: true` and verify that each reply echoes the binding for its exact attempt. Both reference stages check live job cancellation before sending a retry. The reference check records exact image transfers when a dispatched request fails. [Example](../../configs/overlays/openai-vlm.example.yaml)
 
 The lead checked [Structured Outputs limits](https://platform.openai.com/docs/guides/structured-outputs#supported-schemas) on 2026-12-27 and the `gpt-6-luna` model ID on 2026-12-26. The local 15,000-character single-enum guard was outside the lead's check. The OpenAI SDK is pinned to 3.13.0. The offline matrix measured 32 final schemas with maxima of 272 properties, 7 expanded levels, 418 enum values, and 5,844 name and choice characters. The 8 inventory schemas reached 161 properties, 7 levels, 247 enum values, and 3,596 characters. Neither set had an enum over 250 values. [Schema matrix](../../tests/unit/test_openai_planner_schema.py)

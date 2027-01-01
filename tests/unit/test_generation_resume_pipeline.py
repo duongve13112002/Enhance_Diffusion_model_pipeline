@@ -49,6 +49,7 @@ from image_correction.generation_resume import (
     REQUEST_UNAVAILABLE,
     RETRIEVAL_PARTIAL,
 )
+from tests.support.source_edit import SourceEdit, source_edit  # noqa: F401  (a fixture)
 from tests.unit.auto_reference_doubles import NOW
 from tests.unit.generation_pipeline_doubles import (
     GENERATOR,
@@ -1119,6 +1120,59 @@ async def test_a_resume_over_a_stored_bundle_re_verifies_it_and_refuses_a_tamper
     # Every stored reference is sent again, byte for byte, to the remaining generator call.
     sent = second.calls["generate_args"][0][2]
     assert len(sent) == len(crashed.store.artifacts(crashed.job_id, "reference")) > 0
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_rb_a_changed_second_look_keeps_the_resume_over_a_stored_bundle(
+    tmp_path: Path,
+    source_edit: SourceEdit,  # noqa: F811
+) -> None:
+    from tests.unit.test_generation_pipeline_failures import retrieval_setup
+
+    settings, stages, _service = retrieval_setup()
+    crashed = await crash(
+        tmp_path, at="generate2", stages=stages, settings=settings, service_kwargs=DATED
+    )
+    # It judges candidates only, so the stored references stay what they were.
+    source_edit("generation_reference_second_look.py")
+    service, second, recovered = await restart(
+        crashed, tmp_path, stages=_clone(stages, settings), **DATED
+    )
+    assert recovered == () and job_of(crashed).state is State.COMPLETED
+    sent = second.calls["generate_args"][0][2]
+    assert len(sent) == len(crashed.store.artifacts(crashed.job_id, "reference")) > 0
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "module",
+    [
+        "openai_merged_primary.py",
+        "openai_vlm_ledger.py",
+        "openai_audit_enhancement.py",
+        "route_a_reply_capture.py",
+        "gemini_visual_transport.py",
+    ],
+)
+async def test_rb_a_changed_deciding_module_refuses_the_resume_over_a_stored_bundle(
+    module: str,
+    tmp_path: Path,
+    source_edit: SourceEdit,  # noqa: F811
+) -> None:
+    from tests.unit.test_generation_pipeline_failures import retrieval_setup
+
+    settings, stages, _service = retrieval_setup()
+    crashed = await crash(
+        tmp_path, at="generate2", stages=stages, settings=settings, service_kwargs=DATED
+    )
+    source_edit(module)
+    service, second, recovered = await restart(
+        crashed, tmp_path, stages=_clone(stages, settings), **DATED
+    )
+    assert recovered == ((crashed.job_id, State.FAILED, "resume_retrieval_unavailable"),)
+    assert second.names() == []
     await service.aclose()
 
 

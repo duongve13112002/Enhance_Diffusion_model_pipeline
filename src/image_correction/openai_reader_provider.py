@@ -16,8 +16,10 @@ from . import auto_reference_negation_judge as negation
 from . import generation_untrusted_keywords as generation
 from . import model_text_reader as model_text
 from .claude_escalation import escalation_call_id
+from .image_references import USER_REQUEST_PATH
 from .model_text_contract import ReadingReply, parse_reply
 from .openai_vlm_settings import (
+    IMAGE_READER_STAGE,
     MAX_STRICT_ENUM_CHOICES,
     MODEL_TEXT_READER_STAGE,
     REVIEWED_READER_STAGE,
@@ -51,7 +53,9 @@ from .vlm_providers import (
 if TYPE_CHECKING:
     from .config import ResolvedRuntimeSettings, RuntimeSettings
 
-ReaderRole = Literal["reviewed_second_reader", "model_text_reader"]
+ReaderRole = Literal["reviewed_second_reader", "model_text_reader", "image_reader"]
+# Protocol-bound: these roles share the ``ModelTextReader`` question and its reply contract.
+_IMAGE_NUMBER_ROLES = (MODEL_TEXT_READER_STAGE, IMAGE_READER_STAGE)
 
 
 def _digest(text: str) -> str:
@@ -104,7 +108,7 @@ class ReaderCodec:
         self.role = role
         self.max_request_bytes = block.max_request_bytes
         self.schemas: tuple[dict[str, Any], ...]
-        if role == MODEL_TEXT_READER_STAGE:
+        if role in _IMAGE_NUMBER_ROLES:
             self.schemas = (_model_text_schema("0" * 64, "1" * 64),)
         else:
             pipeline = settings.generation_pipeline
@@ -126,7 +130,7 @@ class ReaderCodec:
     def render(self, job: ReaderJob, system: str, user: str) -> StageContract:
         document = parse_single_json_object(user, self.max_request_bytes)
         reply_pin = document["request_sha256"]
-        if self.role == MODEL_TEXT_READER_STAGE:
+        if self.role in _IMAGE_NUMBER_ROLES:
             return self._model_text_contract(job, system, document)
         request_hash = _digest(document["request_text"])
         if request_hash != job.original_sha256:
@@ -188,6 +192,8 @@ class ReaderCodec:
         ):
             raise ValueError("OpenAI model text reader input is invalid")
         rows = _rows(document, "fields", "field_id", "F")
+        if self.role == IMAGE_READER_STAGE and [row["path"] for row in rows] != [USER_REQUEST_PATH]:
+            raise ValueError("the OpenAI image reader reads the user's request alone")
         schema = _model_text_schema(job.original_sha256, binding)
 
         offered = [(row["field_id"], row["image_indexes"]) for row in rows]

@@ -22,6 +22,7 @@ from .openai_vlm_media import EDIT_LEAD_LABELS
 from .openai_vlm_settings import (
     COUNT_STAGE,
     IDENTITY_STAGE,
+    SOURCE_COUNT_STAGE,
     STAGE,
     AttemptIdentity,
     CallAdmission,
@@ -313,8 +314,13 @@ class OpenAILedger:
             raise LedgerError()
         count = self._store.admitted(db, arm.authorizing_decision)
         self._store.check_witness(arm, count, self._instance)
+        cancelled = db.execute(
+            "SELECT COUNT(*) FROM openai_calls c JOIN openai_attempts a ON a.call_id=c.call_id "
+            "WHERE c.authorizing_decision=? AND a.state='cancelled' AND a.role=? AND a.charged='0'",
+            (arm.authorizing_decision, SOURCE_COUNT_STAGE),
+        ).fetchone()[0]
         if (
-            count != self._store.used(db, arm.authorizing_decision)
+            count != self._store.used(db, arm.authorizing_decision) + cancelled
             or count != db.execute("SELECT COUNT(*) FROM openai_attempts").fetchone()[0]
         ):
             raise LedgerError()
@@ -324,7 +330,7 @@ class OpenAILedger:
         used, _ = self._store.preview(db, self._arm, self._instance)
         remaining = Fraction(str(window.max_window_usd))
         for state, cost in db.execute("SELECT state, charged FROM openai_attempts").fetchall():
-            if state not in {"dispatched", "settled"} or Fraction(cost) < 0:
+            if state not in {"dispatched", "settled", "cancelled"} or Fraction(cost) < 0:
                 raise LedgerError()
             remaining -= Fraction(cost)
         return Capacity(window.max_window_calls - used, remaining)
@@ -362,7 +368,7 @@ class OpenAILedger:
             if unused_jobs:
                 used_jobs = db.execute(
                     "SELECT DISTINCT job FROM openai_attempts "
-                    "WHERE variant=? AND role=? AND mode=?",
+                    "WHERE variant=? AND role=? AND mode=? AND state<>'cancelled'",
                     (self.variant, role, self.stage.mode),
                 )
                 if any(job in unused_jobs for (job,) in used_jobs):
@@ -375,7 +381,8 @@ class OpenAILedger:
             for parent, calls in parents.items():
                 attempts, logical = db.execute(
                     "SELECT COUNT(*), COUNT(DISTINCT CASE WHEN role=? THEN logical_id END) "
-                    "FROM openai_attempts WHERE variant=? AND parent_sha256=?",
+                    "FROM openai_attempts WHERE variant=? AND parent_sha256=? "
+                    "AND state<>'cancelled'",
                     (role, self.variant, parent),
                 ).fetchone()
                 if (
@@ -393,7 +400,7 @@ class OpenAILedger:
             return int(
                 db.execute(
                     "SELECT COUNT(*) FROM openai_attempts "
-                    "WHERE variant=? AND job=? AND role=? AND mode=?",
+                    "WHERE variant=? AND job=? AND role=? AND mode=? AND state<>'cancelled'",
                     (self.variant, job, self.stage.role, self.stage.mode),
                 ).fetchone()[0]
             )
@@ -460,7 +467,10 @@ class OpenAILedger:
             or role != self.stage.role
             or registered_stage(role, admission.mode) != self.stage
             or role not in self.settings.window.role_limits
-            or (dispatch_current is not None and role not in (COUNT_STAGE, IDENTITY_STAGE))
+            or (
+                dispatch_current is not None
+                and role not in (COUNT_STAGE, IDENTITY_STAGE, SOURCE_COUNT_STAGE)
+            )
             or not self.authorize(admission, job)
             or not job
             or not call_id
@@ -507,12 +517,14 @@ class OpenAILedger:
             ):
                 raise LedgerError()
             attempts = db.execute(
-                "SELECT COUNT(*) FROM openai_attempts WHERE variant=? AND parent_sha256=?",
+                "SELECT COUNT(*) FROM openai_attempts WHERE variant=? AND parent_sha256=? "
+                "AND state<>'cancelled'",
                 (self.variant, parent),
             ).fetchone()[0]
             picks, retries = db.execute(
                 "SELECT COUNT(DISTINCT logical_id), COALESCE(SUM(logical_id=?),0) "
-                "FROM openai_attempts WHERE variant=? AND parent_sha256=? AND role=?",
+                "FROM openai_attempts WHERE variant=? AND parent_sha256=? AND role=? "
+                "AND state<>'cancelled'",
                 (logical, self.variant, parent, role),
             ).fetchone()
             ordinal = 0 if attempt is None else attempt.ordinal
@@ -568,10 +580,34 @@ class OpenAILedger:
             db.execute("INSERT INTO openai_calls VALUES (?,?)", (row, arm.authorizing_decision))
             if dispatch is not None:
                 dispatch.require_active()
+            if (
+                role == SOURCE_COUNT_STAGE
+                and dispatch_current is not None
+                and not dispatch_current()
+            ):
+                raise TimeoutError
             self._store.write_witness(
                 arm, self._store.admitted(db, arm.authorizing_decision), self._instance
             )
         return owner
+
+    def cancel_unsent_source(self, owner: str) -> None:
+        """Release SOURCE capacity when its owner never handed the request to HTTP transport.
+
+        The row and its id remain as an admission witnessed on disk. A new SOURCE attempt has
+        its own logical id, just as it does after a refusal on the other count lanes.
+        """
+
+        if self.stage.role != SOURCE_COUNT_STAGE or not owner:
+            raise LedgerError()
+        with self._transaction() as db:
+            updated = db.execute(
+                "UPDATE openai_attempts SET state='cancelled', charged='0' "
+                "WHERE owner=? AND variant=? AND role=? AND mode=? AND state='dispatched'",
+                (owner, self.variant, SOURCE_COUNT_STAGE, self.stage.mode),
+            )
+            if updated.rowcount != 1:
+                raise LedgerError()
 
     def settle(self, owner: str, response_id: str, digest: str, usage: Usage) -> None:
         cost = quote(

@@ -328,7 +328,7 @@ def _relative_count_sources(
     height: int,
     routes: tuple[str, ...],
     sam_executor: SamSupportExecutor,
-    evaluated_at: datetime,
+    deadline_monotonic: float,
     source_counter: SourceCounter | None = None,
     source_image: SourceImage | None = None,
     allow_cloud: bool = False,
@@ -346,12 +346,15 @@ def _relative_count_sources(
     the ``sam`` route uses (``concepts_for``; verbatim for exactly English, else one counted model
     call), and a claim with no accepted concept is a ``concept_refused`` record (G2i, G2j).
 
-    The configured counter reads it: SAM (one batched request), or the vlm, claude or gemini
-    counter (one single-image call per target, ``count_source_counter``; the gemini counter is
-    admitted under the job's original prompt digest). An earlier grant of this job holds the
-    records the key reuse may answer from (decision 305.3); an unreadable earlier grant offers
-    none, so the counter is asked again. A counter that is not composed records nothing (the
-    form stays unverifiable).
+    The configured counter reads it: SAM (one batched request), or the vlm, claude, gemini or
+    openai counter (one single-image call per target, ``count_source_counter``; the gemini and
+    openai counters are admitted under the job's original prompt digest). An earlier grant of
+    this job holds the records the key reuse may answer from (decision 305.3); an unreadable
+    earlier grant offers none, so the counter is asked again. A counter that is not composed
+    records nothing (the form stays unverifiable).
+
+    ``deadline_monotonic`` is the job deadline as the mint fixed it at its start: the time the
+    support preview and the count selection took is spent, never given back to the counter.
     """
 
     targets = plan_relative_targets(plan, readings)
@@ -366,7 +369,6 @@ def _relative_count_sources(
     method = relative_count_method(count_block)
     store = composition.runtime.store
     prior = _prior_count_sources(store, job.job_id, routes)
-    remaining = (job.deadline_at - evaluated_at).total_seconds()
     if method != SAM_CROSS_CHECK:
         if (
             source_counter is None
@@ -380,7 +382,7 @@ def _relative_count_sources(
             job_id=job.job_id,
             source=source_image,
             allow_cloud=allow_cloud,
-            deadline_monotonic=time.monotonic() + remaining,
+            deadline_monotonic=deadline_monotonic,
             prior=prior,
             original_prompt_sha256=original_prompt_sha256,
         )
@@ -440,7 +442,7 @@ def _relative_count_sources(
         # R-256: the SAM counter's own cap (cap+1 sentinel, at most 127) and deadline.
         max_plural_candidates=sam_counter.max_count,
         timeout_seconds=sam_counter.timeout_seconds,
-        deadline_monotonic=time.monotonic() + remaining,
+        deadline_monotonic=deadline_monotonic,
         languages=claim,
         basis=basis,
         convert=convert,
@@ -1991,8 +1993,13 @@ def register_automatic_plan(
     sam_executor: SamSupportExecutor,
     count_selector: CountSelector | None = None,
     source_counter: SourceCounter | None = None,
+    started_monotonic: float | None = None,
 ) -> AutomaticAuthorizationResult:
     """Mint the per-job route authorization of an automatic job (PM rule 2, D-A1).
+
+    ``started_monotonic`` is a monotonic sample the caller took no later than
+    ``evaluated_at``; the job deadline is fixed from that pair. Without it the entry of this
+    call stands in, which gives back any time spent since ``evaluated_at``.
 
     It reuses ``register_human_reviewed_plan`` for each configured ordered route, so the
     record, store path and validation are exactly those of a human grant; only the
@@ -2005,6 +2012,7 @@ def register_automatic_plan(
     exactly k of its frozen SAM instances.
     """
 
+    started = time.monotonic() if started_monotonic is None else started_monotonic
     if not isinstance(composition, CorrectionProductionComposition):
         raise TypeError("correction composition is invalid")
     if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
@@ -2275,6 +2283,18 @@ def register_automatic_plan(
     ):
         # Decisions 304, 317(3) method B: only a route qualified to attest a count spends
         # the source count; every outcome is recorded, none refuses the grant.
+        generated_source = None
+        if source_counter is not None:
+            try:
+                generated_source = composition.registry.resolve_review_bundle(
+                    job_id,
+                    actor_id=job.actor_id,
+                    expected_bundle_sha256=record.sha256,
+                    audit_context=context,
+                ).generated_source
+            except ReviewedAuthorizationError:
+                # The grant below resolves the same bundle and refuses it. No proof, no send.
+                generated_source = None
         count_sources = _relative_count_sources(
             composition,
             job,
@@ -2287,7 +2307,7 @@ def register_automatic_plan(
             height=request.source_size.height,
             routes=routes,
             sam_executor=sam_executor,
-            evaluated_at=evaluated_at,
+            deadline_monotonic=started + (job.deadline_at - evaluated_at).total_seconds(),
             source_counter=source_counter,
             source_image=SourceImage(
                 image_id=request.source_image_id,
@@ -2297,6 +2317,7 @@ def register_automatic_plan(
                 height=request.source_size.height,
                 path=store.artifact_path(assets.source_record.artifact_id),
                 data=assets.source_bytes,
+                generated_source=generated_source,
             ),
             allow_cloud=request.policy.allow_cloud is True,
             original_prompt_sha256=bundle.original_prompt_sha256,

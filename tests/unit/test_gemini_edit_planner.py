@@ -189,8 +189,8 @@ def test_the_plan_is_authored_by_the_gemini_identity_never_the_local_one(
     assert (descriptor.provider_id, descriptor.model_id) == ("gemini", MODEL)
 
 
-def test_the_route_label_vocabulary_adds_gemini_and_keeps_the_stored_values() -> None:
-    assert frozenset({"claude", "gemini"}) == CLOUD_MERGED_ROUTES
+def test_the_route_label_vocabulary_names_each_cloud_lane_and_keeps_the_stored_values() -> None:
+    assert frozenset({"claude", "gemini", "openai"}) == CLOUD_MERGED_ROUTES
     assert "local" not in CLOUD_MERGED_ROUTES
 
 

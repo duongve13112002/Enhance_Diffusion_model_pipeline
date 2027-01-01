@@ -56,6 +56,8 @@ from image_correction.verification_contracts import VerificationRelation
 _QUESTION_TEXT: Final = "image number {index}"
 # Protocol-bound: the wire id of the question about one attached image number.
 _QUESTION_ID: Final = "image-{index}"
+# Protocol-bound: the field path of the one text reader 2 is asked about.
+USER_REQUEST_PATH: Final = "user.request"
 # Protocol-bound closed reason: a stated number that names no attached image.
 IMAGE_INDEX_UNBOUND: Final = "image_reference_index_unbound"
 # Protocol-bound closed review reasons of reader 2 (``ImageReading.review``).
@@ -276,8 +278,11 @@ def run_image_reader(
     reader_identity: Mapping[str, Any] | None = None,
     reference_roster: tuple[str, ...] | None = None,
     max_envelope_bytes: int | None = None,
+    mode: Literal["generate", "edit"] = "edit",
 ) -> ImageReading:
     """Read user text with the same whole-text/per-index contract as model text.
+
+    ``mode`` is the job's own flow; a lane with per-flow grants admits the call under it.
 
     Zero attachments still require the presence question. Missing identity, real roster or
     envelope configuration refuses; no image digest or model identity is invented from a count.
@@ -321,10 +326,11 @@ def run_image_reader(
         cancelled=cancelled,
         remaining_seconds=remaining_seconds,
         replay=False,
+        mode=mode,
     ) as session:
         try:
             receipt = configured.read(
-                (UserTextField("user.request", request_text, stated),), reference_roster
+                (UserTextField(USER_REQUEST_PATH, request_text, stated),), reference_roster
             )
         except ModelTextReadingError as error:
             review = (

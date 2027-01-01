@@ -40,6 +40,7 @@ from image_correction.claude_settings import (
     CLAUDE_ARM_DECISION,
     CLAUDE_ARM_ID,
     CLAUDE_ARM_ROLES,
+    CLAUDE_COUNT_ROLE,
     CLAUDE_ESCALATION_CALL_ROLES,
     CLAUDE_ESCALATION_STORAGE_BOUND,
     CLAUDE_ESCALATION_TRIGGERS,
@@ -141,6 +142,10 @@ _V2_COLUMNS = (
 class ClaudeLedgerError(RuntimeError):
     def __init__(self) -> None:
         super().__init__("Claude call ledger refused the operation")
+
+
+class ClaudeDispatchExpiredError(ClaudeLedgerError):
+    """The caller's deadline passed before the dispatch mark; the row is still only reserved."""
 
 
 class ClaudeNamedEditSlotReservedError(ClaudeLedgerError):
@@ -1770,8 +1775,14 @@ class ClaudeCallLedger:
             spent, _by_role, _errors = _window_spent(connection, settings)
         return spent, settings.max_successful_calls
 
-    def dispatch(self, reservation: ClaudeReservation) -> None:
+    def dispatch(
+        self, reservation: ClaudeReservation, is_active: Callable[[], bool] | None = None
+    ) -> None:
+        """Mark the call as sent. ``is_active`` is asked under the lock, after any wait for it."""
+
         with self._transaction() as connection:
+            if is_active is not None and not is_active():
+                raise ClaudeDispatchExpiredError()
             updated = connection.execute(
                 "UPDATE claude_call_reservations SET state='dispatch_started' WHERE call_id=? "
                 "AND request_sha256=? AND role=? AND commit_token=? AND state='reserved'",
@@ -1784,12 +1795,16 @@ class ClaudeCallLedger:
             )
             if updated.rowcount != 1:
                 raise ClaudeLedgerError()
+            if is_active is not None and not is_active():
+                raise ClaudeDispatchExpiredError()
 
     def settle(
         self,
         reservation: ClaudeReservation,
         state: ClaudeCallState,
         receipt: dict[str, object] | None = None,
+        *,
+        unsent_after_mark: bool = False,
     ) -> None:
         if state not in _TERMINAL_STATES:
             raise ClaudeLedgerError()
@@ -1866,10 +1881,13 @@ class ClaudeCallLedger:
                 if row[0] != state or row[1] != raw:
                     raise ClaudeLedgerError()
                 return
-            # Only a dispatched escalation call can end without a response.
+            # Only the SOURCE dispatch owner can attest that it never entered the SDK.
+            release_mark = (
+                unsent_after_mark and escalation and reservation.role == CLAUDE_COUNT_ROLE
+            )
             if (
                 row[0] not in {"reserved", "dispatch_started"}
-                or (row[0] == "dispatch_started" and state == "cancelled")
+                or (row[0] == "dispatch_started" and state == "cancelled" and not release_mark)
                 or (state == "no_response" and row[0] != "dispatch_started")
             ):
                 raise ClaudeLedgerError()
@@ -2068,16 +2086,25 @@ class ClaudeCallLedger:
     async def aexempt_interrupted_escalation_calls(self, job_id: str) -> int:
         return await run_non_abandonable_thread(self.exempt_interrupted_escalation_calls, job_id)
 
-    async def adispatch(self, reservation: ClaudeReservation) -> None:
-        await run_non_abandonable_thread(self.dispatch, reservation)
+    async def adispatch(
+        self, reservation: ClaudeReservation, is_active: Callable[[], bool] | None = None
+    ) -> None:
+        await run_non_abandonable_thread(self.dispatch, reservation, is_active)
 
     async def asettle(
         self,
         reservation: ClaudeReservation,
         state: ClaudeCallState,
         receipt: dict[str, object] | None = None,
+        *,
+        unsent_after_mark: bool = False,
     ) -> None:
-        await run_non_abandonable_thread(self.settle, reservation, state, receipt)
+        if unsent_after_mark:
+            await run_non_abandonable_thread(
+                self.settle, reservation, state, receipt, unsent_after_mark=True
+            )
+        else:
+            await run_non_abandonable_thread(self.settle, reservation, state, receipt)
 
 
 def claude_window_budget_hash(settings: ClaudeLedgerSettings) -> str:

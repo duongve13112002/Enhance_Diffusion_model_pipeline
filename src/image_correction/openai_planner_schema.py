@@ -50,6 +50,33 @@ def project_openai_planner_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def merged_wire_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Project a merged-step reply schema; its own contract keeps every bound dropped here.
+
+    Text lengths are not on the strict wire. They stay with the merged contract, so an overlong
+    text is a refused reply that the step may repair, not a transport failure.
+    """
+
+    def relax(node: Any) -> Any:
+        if isinstance(node, list):
+            return [relax(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        kept = {key: value for key, value in node.items() if key not in {"minLength", "maxLength"}}
+        if kept.get("type") == "array" and "items" not in kept:
+            # A reply to a request without concepts lists none; the strict wire names a type.
+            kept["items"] = {"type": "string"}
+        return {
+            key: {name: relax(child) for name, child in value.items()}
+            if key in {"properties", "$defs"}
+            else relax(value)
+            for key, value in kept.items()
+            if not (key == "$defs" and not value)
+        }
+
+    return project_openai_planner_schema(relax(schema))
+
+
 def planner_payload_from_wire(value: Any, schema: Mapping[str, Any]) -> Any:
     """Translate only the nulls that the projected schema introduced for optional keys."""
     from .reader_judges import _validate_reader_payload
@@ -71,7 +98,7 @@ def planner_payload_from_wire(value: Any, schema: Mapping[str, Any]) -> Any:
             if item is not None or name in required or name not in fields
         }
     if schema.get("type") == "array" and isinstance(value, list):
-        return [planner_payload_from_wire(item, schema["items"]) for item in value]
+        return [planner_payload_from_wire(item, schema.get("items", {})) for item in value]
     return value
 
 

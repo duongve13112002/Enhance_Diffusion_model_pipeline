@@ -59,6 +59,7 @@ from image_correction.gemini_vlm_ledger import (
     GeminiVlmBudgetExhaustedError,
     GeminiVlmCallLedger,
     GeminiVlmCallState,
+    GeminiVlmDispatchExpiredError,
     GeminiVlmLedgerError,
     GeminiVlmReservation,
     GeminiVlmUnregisteredJobError,
@@ -606,11 +607,19 @@ class GeminiVlmProvider:
         deadline: float,
         role_cap: int | None,
         seen: ReplyCapture,
+        is_active: Callable[[], bool] | None = None,
     ) -> ProviderReply:
+        """One admitted call. ``is_active`` is the caller's own deadline, asked at each use.
+
+        It is asked before the reservation, under the ledger lock at the dispatch mark (a
+        cancelled row costs nothing) and before the send, so it must read no store.
+        """
+
         settings = self._settings
         seen.code = seen.text = None
         seen.image_transfers = ()
         seen.sent = False
+        guarded_count = self._stage == GEMINI_COUNT_STAGE and is_active is not None
         binding = _JOB_BINDING.get()
         if binding is None:
             # No admission of this job reached this task: nothing is read, reserved or sent.
@@ -662,6 +671,10 @@ class GeminiVlmProvider:
         }
         reserve_task: asyncio.Task[GeminiVlmReservation] | None = None
         try:
+            if is_active is not None and not is_active():
+                raise PlannerProviderError(
+                    PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False
+                )
             reserve_task = asyncio.create_task(
                 asyncio.to_thread(
                     self._ledger.reserve,
@@ -678,12 +691,21 @@ class GeminiVlmProvider:
             reservation = await self._reserved(reserve_task)
             if reservation.created:
                 settle_as = "cancelled"  # reserved, nothing sent yet
+            elif guarded_count:
+                raise PlannerProviderError(
+                    PlannerAttemptOutcome.PROVIDER_FAILURE, request_sent=False
+                )
             try:
-                await run_non_abandonable_thread(self._ledger.dispatch, reservation)
+                await run_non_abandonable_thread(self._ledger.dispatch, reservation, is_active)
+            except GeminiVlmDispatchExpiredError:
+                raise PlannerProviderError(
+                    PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False
+                ) from None
             except GeminiVlmLedgerError:
                 # A row that is not ours to send (already dispatched, or settled): no second call.
                 raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
-            settle_as = "ambiguous"  # from here a crash or a cancel leaves the worst case counted
+            if not guarded_count:
+                settle_as = "ambiguous"
             remaining = min(remaining, deadline - asyncio.get_running_loop().time())
             if remaining <= 0:
                 raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
@@ -693,8 +715,14 @@ class GeminiVlmProvider:
                 async with asyncio.timeout(remaining):
                     contents = self._contents(request, prepared)
                     config = self._config(request, prepared, remaining)
+                    generate_content = client.aio.models.generate_content
+                    if (guarded_count and asyncio.get_running_loop().time() >= deadline) or (
+                        is_active is not None and not is_active()
+                    ):
+                        raise TimeoutError  # Mapped below like any other expired call.
+                    settle_as = "ambiguous"
                     seen.sent = True
-                    response = await client.aio.models.generate_content(
+                    response = await generate_content(
                         model=settings.model,
                         contents=contents,
                         config=config,
@@ -702,13 +730,14 @@ class GeminiVlmProvider:
             except Exception as error:
                 failure = _transport_failure(error)
                 receipt["failure_code"] = failure
-                settle_as = FAILURE_CLASSES[failure].state
+                if not guarded_count or seen.sent:
+                    settle_as = FAILURE_CLASSES[failure].state
                 raise _provider_error(failure) from None
             settle_as = "succeeded"  # a response arrived: it is billed whatever it holds
             return self._read_reply(response, validate, seen, receipt, api_key)
         finally:
             ledger_failed = await self._settle_and_close(
-                reservation, reserve_task, settle_as, receipt, client
+                reservation, reserve_task, settle_as, receipt, client, guarded_count=guarded_count
             )
             if ledger_failed and sys.exc_info()[0] is None:
                 # The settlement could not be written: the row stays counted at its worst case.
@@ -737,6 +766,8 @@ class GeminiVlmProvider:
         settle_as: GeminiVlmCallState | None,
         receipt: dict[str, object],
         client: _GeminiClient,
+        *,
+        guarded_count: bool,
     ) -> bool:
         """Settle and close in an owned task (a cancel cannot abandon either); ``True`` when the
         ledger could not record the settlement."""
@@ -765,9 +796,18 @@ class GeminiVlmProvider:
                     settle_state = settle_as
                 if owned is not None and settle_state is not None:
                     try:
-                        await run_non_abandonable_thread(
-                            self._ledger.settle, owned, settle_state, receipt
-                        )
+                        if guarded_count and settle_state == "cancelled":
+                            await run_non_abandonable_thread(
+                                self._ledger.settle,
+                                owned,
+                                settle_state,
+                                receipt,
+                                unsent_after_mark=True,
+                            )
+                        else:
+                            await run_non_abandonable_thread(
+                                self._ledger.settle, owned, settle_state, receipt
+                            )
                     except Exception:
                         failed = True
                         _LOGGER.warning("gemini_vlm_settlement_failed")

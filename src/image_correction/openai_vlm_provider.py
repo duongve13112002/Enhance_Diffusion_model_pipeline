@@ -51,8 +51,10 @@ from .openai_vlm_settings import (
     ATTESTING_ROLES,
     COUNT_STAGE,
     IDENTITY_STAGE,
+    MERGED_STAGE,
     ROLE_CONTRACTS,
     SDK_VERSION,
+    SOURCE_COUNT_STAGE,
     STAGE,
     AttemptIdentity,
     CallAdmission,
@@ -445,7 +447,7 @@ def wire_input(
         or (spec.maximum_images is not None and count > spec.maximum_images)
         or (admission.role == "edit_verifier" and not settings.accepts_edit_verifier_images(count))
         or (
-            (admission.role != "prompt_enhancement" or count != 0)
+            (admission.role not in ("prompt_enhancement", MERGED_STAGE) or count != 0)
             if text_only_followup
             else count != len(receipts)
         )
@@ -750,6 +752,18 @@ class OpenAIVlmProvider:
             return False
         return True
 
+    async def admits_calls(self, original_sha256: str, calls: int) -> bool:
+        """Advisory: whether the job and the window can still hold ``calls`` and their retries."""
+
+        try:
+            await run_non_abandonable_thread(
+                self._ledger.require_batch_capacity,
+                {(self.stage.mode, original_sha256): (calls, self._settings.max_output_tokens)},
+            )
+        except LedgerError:
+            return False
+        return True
+
     @asynccontextmanager
     async def session(self, seconds: float) -> AsyncIterator[None]:
         yield
@@ -866,6 +880,8 @@ class OpenAIVlmProvider:
     ) -> tuple[str, bytes, str]:
         settings = self._settings
         dispatched = False
+        attempt_sent = False
+        source_count = identity.admission.role == SOURCE_COUNT_STAGE
         owner = ""
         request_sha256 = ""
         chat = settings.wire_api == "chat_completions"
@@ -885,8 +901,14 @@ class OpenAIVlmProvider:
                 and type(request.stream) is httpx2.ByteStream
             )
 
+        def record_owner(reserve: Callable[[], str]) -> str:
+            # The worker can commit before cancellation interrupts its await.
+            nonlocal owner
+            owner = reserve()
+            return owner
+
         async def authorize(request: httpx2.Request) -> None:
-            nonlocal dispatched, owner, request_sha256
+            nonlocal dispatched, attempt_sent, owner, request_sha256
             if is_active is not None and not is_active():
                 raise TimeoutError()
             checked_body = request.content
@@ -914,7 +936,11 @@ class OpenAIVlmProvider:
                 identity,
             )
             try:
-                if source is None and identity.admission.role in (COUNT_STAGE, IDENTITY_STAGE):
+                if source is None and identity.admission.role in (
+                    COUNT_STAGE,
+                    IDENTITY_STAGE,
+                    SOURCE_COUNT_STAGE,
+                ):
                     cancelled = Event()
 
                     def dispatch_current() -> bool:
@@ -922,8 +948,9 @@ class OpenAIVlmProvider:
                             dispatch_is_active is None or dispatch_is_active()
                         )
 
-                    owner = await _run_source_worker(
-                        partial(reserve, dispatch_current=dispatch_current), cancelled
+                    await _run_source_worker(
+                        partial(record_owner, partial(reserve, dispatch_current=dispatch_current)),
+                        cancelled,
                     )
                 elif source is None and edit_references is None:
                     owner = await run_non_abandonable_thread(reserve)
@@ -932,7 +959,10 @@ class OpenAIVlmProvider:
 
                     def dispatch_cancelled() -> bool:
                         return cancelled.is_set() or (
-                            edit_references is not None
+                            (
+                                edit_references is not None
+                                or identity.admission.role == SOURCE_COUNT_STAGE
+                            )
                             and dispatch_is_active is not None
                             and not dispatch_is_active()
                         )
@@ -950,12 +980,16 @@ class OpenAIVlmProvider:
                         guarded = partial(
                             guarded, source_guard=_guard_source(source.owner, dispatch)
                         )
+                        if source_count:
+                            guarded = partial(
+                                guarded, dispatch_current=lambda: not dispatch_cancelled()
+                            )
                     if edit_references is not None:
                         guarded = partial(
                             guarded,
                             edit_reference_guard=_guard_edit_references(edit_references, dispatch),
                         )
-                    owner = await _run_source_worker(guarded, cancelled)
+                    await _run_source_worker(partial(record_owner, guarded), cancelled)
                     if is_active is not None and not is_active():
                         raise TimeoutError()
 
@@ -979,6 +1013,12 @@ class OpenAIVlmProvider:
                 raise
             if not matches_request(request, checked_body) or request.content != checked_body:
                 raise ValueError("invalid SDK request at handoff")
+            # HTTPX2 transport reads the stream. Use the same bytes that the ledger bound.
+            wire_stream = httpx2.ByteStream(checked_body)
+            image_transfers = tuple(
+                {"index": i, "receipt": receipt, "role": identity.admission.role, **record}
+                for i, (receipt, record) in enumerate(zip(transferred, transfers, strict=True))
+            )
             if (
                 asyncio.get_running_loop().time() >= identity.deadline
                 or (is_active is not None and not is_active())
@@ -989,13 +1029,10 @@ class OpenAIVlmProvider:
                 )
             ):
                 raise TimeoutError()
-            # HTTPX2 transport reads the stream. Use the same bytes that the ledger bound.
-            request.stream = httpx2.ByteStream(checked_body)
+            request.stream = wire_stream
+            seen.image_transfers = image_transfers
+            attempt_sent = True
             seen.sent = True
-            seen.image_transfers = tuple(
-                {"index": i, "receipt": receipt, "role": identity.admission.role, **record}
-                for i, (receipt, record) in enumerate(zip(transferred, transfers, strict=True))
-            )
 
         async def check_status(response: httpx2.Response) -> None:
             # Prevent SDK error handling from buffering arbitrary error bodies.
@@ -1054,6 +1091,9 @@ class OpenAIVlmProvider:
                 ):
                     raise exc.__cause__ from None
                 raise
+            finally:
+                if source_count and owner and not attempt_sent:
+                    await run_non_abandonable_thread(self._ledger.cancel_unsent_source, owner)
 
     async def complete(
         self,

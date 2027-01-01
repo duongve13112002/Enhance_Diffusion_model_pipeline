@@ -542,9 +542,9 @@ def test_a_call_result_is_all_or_nothing() -> None:
     with pytest.raises(ValueError, match="more replies than calls"):
         MergedCallResult(rendered, good.reply, None, "m", "local", 0, good.replies)
     with pytest.raises(ValueError, match="route"):
-        MergedCallResult(rendered, good.reply, None, "m", "openai", 1, good.replies)
-    # Decision 526: a cloud route (claude or gemini) must carry its escalation label.
-    for cloud in ("claude", "gemini"):
+        MergedCallResult(rendered, good.reply, None, "m", "unknown", 1, good.replies)
+    # Decisions 526, 1214: a cloud route must carry its escalation label.
+    for cloud in ("claude", "gemini", "openai"):
         with pytest.raises(ValueError, match="escalation label"):
             MergedCallResult(rendered, good.reply, None, "m", cloud, 1, good.replies)
     wrong_stage = StoredReply(

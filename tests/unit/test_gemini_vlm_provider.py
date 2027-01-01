@@ -1655,10 +1655,10 @@ def test_a_cancel_while_the_dispatch_mark_is_written_sends_nothing_and_never_und
     entered = threading.Event()
     release = threading.Event()
 
-    def held(reservation: Any) -> None:
+    def held(reservation: Any, is_active: Any = None) -> None:
         entered.set()
         assert release.wait(20)
-        original(reservation)
+        original(reservation, is_active)
 
     monkeypatch.setattr(rig.ledger, "dispatch", held)
 

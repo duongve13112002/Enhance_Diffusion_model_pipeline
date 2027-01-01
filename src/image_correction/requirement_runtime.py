@@ -666,11 +666,14 @@ def requirement_audit_runtime_from_settings(
             failure_capture=planner_failure_capture_from_settings(
                 resolved.project_paths, planner_settings, resolved.settings.capture_neighbours()
             ),
-            # These are the merged role's own metered primary grants (decision 1011).
-            escalation=_merged_claude_route(
-                resolved, claude_client=claude_client, claude_ledger=claude_ledger
-            )
-            or _merged_gemini_route(resolved, client_factory=gemini_vlm_client_factory),
+            # The merged role's own metered primary grant (decision 1011), on its bound lane only.
+            escalation=_merged_route(
+                resolved,
+                provider=None if merged_binding is None else merged_binding.provider,
+                claude_client=claude_client,
+                claude_ledger=claude_ledger,
+                gemini_client_factory=gemini_vlm_client_factory,
+            ),
             order_check=(
                 None
                 if order_check_timeout is None
@@ -1197,7 +1200,7 @@ def _openai_reader_client(
 
     if settings.mode != "judge" or settings.provider_id != PROVIDER_OPENAI:
         return None
-    if surface not in ("reviewed_second_reader", "model_text_reader"):
+    if surface not in ("reviewed_second_reader", "model_text_reader", "image_reader"):
         raise ValueError("this surface has no OpenAI reader grant")
     if resolved.settings.named_edit_verification is not None:
         raise ValueError("named edit cannot authorize an OpenAI reader")
@@ -1780,6 +1783,36 @@ def placement_limits_from_settings(
         max_schema_repairs=settings.max_schema_repairs,
         request_timeout_seconds=settings.request_timeout_seconds,
     )
+
+
+def _merged_route(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    provider: str | None,
+    claude_client: ClaudeStageClient | None,
+    claude_ledger: ClaudeCallLedger | None,
+    gemini_client_factory: Any | None,
+) -> MergedEscalationRoute | None:
+    """The cloud route of the lane ``vlm_role_backends.merged_vlm`` names, ``None`` for local.
+
+    A cloud binding whose own route cannot be built never falls back to another lane.
+    """
+
+    if provider == PROVIDER_CLAUDE:
+        route = _merged_claude_route(
+            resolved, claude_client=claude_client, claude_ledger=claude_ledger
+        )
+    elif provider == PROVIDER_GEMINI:
+        route = _merged_gemini_route(resolved, client_factory=gemini_client_factory)
+    elif provider == PROVIDER_OPENAI:
+        from image_correction.openai_merged_primary import openai_merged_route
+
+        route = openai_merged_route(resolved)
+    else:
+        return None
+    if route is None:
+        raise ValueError(f"the merged_vlm role is bound to {provider} but has no usable grant")
+    return route
 
 
 def _merged_claude_route(

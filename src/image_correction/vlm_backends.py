@@ -1242,7 +1242,11 @@ def role_readings(settings: Any) -> dict[str, RoleReading]:
                 (local_count_member(settings, "count_source"),),
                 1,
             )
-        elif source is not None and source in {PROVIDER_CLAUDE, PROVIDER_GEMINI}:
+        elif source is not None and source in {
+            PROVIDER_CLAUDE,
+            PROVIDER_GEMINI,
+            PROVIDER_OPENAI,
+        }:
             found["count_source"] = RoleReading("count_source", (LegacyMember(source),), 1)
     if count is not None and count.sam is not None and count.sam.concept_provider_id is not None:
         found["sam_concept"] = RoleReading(
@@ -1258,10 +1262,20 @@ def role_readings(settings: Any) -> dict[str, RoleReading]:
     if merged is not None and merged.mode == "on":
         claude = settings.claude
         gemini = settings.gemini_vlm
+        backend = bound_backend(settings, "merged_vlm")
+        bound = PROVIDER_LOCAL if backend is None else backend.provider
+        arms: list[str] = []
         if claude is not None and claude.enabled and claude.escalation.allows("merged_vlm_primary"):
-            member = LegacyMember(PROVIDER_CLAUDE, None)
-        elif gemini is not None and gemini.enabled and "edit_planner" in gemini.stages:
-            member = LegacyMember(PROVIDER_GEMINI, None)
+            arms.append(PROVIDER_CLAUDE)
+        if gemini is not None and gemini.enabled and "edit_planner" in gemini.stages:
+            arms.append(PROVIDER_GEMINI)
+        # The binding selects the lane. A granted arm that it does not name is a conflict, and the
+        # reading reports that arm so the binding check refuses the profile.
+        unbound = [arm for arm in arms if arm != bound]
+        if unbound:
+            member = LegacyMember(unbound[0], None)
+        elif arms or bound == PROVIDER_OPENAI:
+            member = LegacyMember(bound, None)
         else:
             member = _cloud_or_bound_stage(settings, "merged_vlm", PROVIDER_LOCAL, "planner")
         found["merged_vlm"] = RoleReading("merged_vlm", (member,), 1 if edits else 0)

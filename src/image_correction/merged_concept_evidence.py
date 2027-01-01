@@ -37,10 +37,10 @@ RowDropCode = Literal[
     "rule_excluded", "vlm_excluded", "both_excluded", "vlm_unclear", "merged_vlm_unavailable"
 ]
 MergedStatus = Literal["applied", "unavailable"]
-MergedRoute = Literal["local", "claude", "gemini"]
+MergedRoute = Literal["local", "claude", "gemini", "openai"]
 # Protocol-bound: the routes whose reply came from a metered cloud provider (the escalation label
 # names them; ``claude_calls`` and ``claude_failure`` keep their stored names for every one).
-CLOUD_MERGED_ROUTES: Final[frozenset[str]] = frozenset({"claude", "gemini"})
+CLOUD_MERGED_ROUTES: Final[frozenset[str]] = frozenset({"claude", "gemini", "openai"})
 # The labels of a merged call that went to Claude: the two decision-236 fallbacks and the primary
 # Haiku VLM arm of decision 412 (the count route's label is none of them).
 EscalationTrigger = Literal["per_request", "failure_rate_window", "primary_vlm_route"]

@@ -198,9 +198,12 @@ from .openai_vlm_settings import (
 )
 from .openai_vlm_settings import (
     GENERATION_COUNT_STAGE,
+    IMAGE_READER_STAGE,
+    MERGED_STAGE,
     MODEL_TEXT_READER_STAGE,
     PLANNER_STAGE,
     REVIEWED_READER_STAGE,
+    SOURCE_COUNT_STAGE,
     OpenAIVlmSettings,
     check_selection_schema,
 )
@@ -5498,7 +5501,11 @@ class ImageReaderSettings(ReaderPolicySettings):
     @field_validator("role")
     @classmethod
     def validate_role(cls, value: str, _info: ValidationInfo) -> str:
-        if _info.data.get("provider_id") == PROVIDER_OPENAI and value == MODEL_TEXT_READER_STAGE:
+        # OpenAI names its readers' own roles; ``LanguageFieldsSettings`` holds each to its name.
+        if _info.data.get("provider_id") == PROVIDER_OPENAI and value in (
+            MODEL_TEXT_READER_STAGE,
+            IMAGE_READER_STAGE,
+        ):
             return value
         return super().validate_role(value, _info)
 
@@ -5574,6 +5581,16 @@ class LanguageFieldsSettings(FrozenConfigModel):
         # Which judge re-judges a split depends on the path that reads the budget (generation:
         # the second reader; edit: ``references.negation_judgement``), so that cross-field rule
         # is ``RuntimeSettings.validate_mixed_span_repair_route`` (C11 fix E).
+        return self
+
+    @model_validator(mode="after")
+    def openai_readers_name_their_own_role(self) -> LanguageFieldsSettings:
+        for name in (MODEL_TEXT_READER_STAGE, IMAGE_READER_STAGE):
+            reader = getattr(self, name)
+            if reader.provider_id == PROVIDER_OPENAI and reader.role != name:
+                raise ValueError(
+                    f"language_fields.{name}.role must be {name} with provider_id openai"
+                )
         return self
 
     @model_validator(mode="after")
@@ -8499,9 +8516,14 @@ class CountVerifierQualificationSettings(FrozenConfigModel):
 # R3-COUNT-ROUTES (decisions 313, 316, 317, R-256): the count verifier is a configured route.
 GenerationCountRouteKind = Literal["vlm", "claude", "sam", "gemini", "agreement", "none", "openai"]
 CountRouteKind = GenerationCountRouteKind
-CountCounterKind = Literal["vlm", "claude", "sam", "gemini"]
-CandidateCountKind = Literal[CountCounterKind, "openai"]
-COUNT_COUNTER_KINDS: Final[tuple[CountCounterKind, ...]] = ("vlm", "claude", "sam", "gemini")
+CountCounterKind = Literal["vlm", "claude", "sam", "gemini", "openai"]
+COUNT_COUNTER_KINDS: Final[tuple[CountCounterKind, ...]] = (
+    "vlm",
+    "claude",
+    "sam",
+    "gemini",
+    "openai",
+)
 # Protocol-bound: the counters an agreement route pairs (decision 555, part 1A leaves ``gemini``
 # out: an agreement of a metered cloud counter is a separate qualification, not built here).
 AgreementMemberKind = Literal["vlm", "claude", "sam"]
@@ -8583,6 +8605,20 @@ class GeminiCountRouteSettings(FrozenConfigModel):
     # Count calls one job may make: the stage's own per-job cap in the ledger reservation, beside
     # the window's per-job cap. ``null`` is no per-stage cap (every call is still counted).
     max_calls_per_job: CallLimit
+
+
+class OpenAISourceCountSettings(FrozenConfigModel):
+    """Decisions 1210, 1214: OpenAI as method B's SOURCE counter (role ``count_source``).
+
+    The model, credential, retries and window are ``openai_vlm``'s. This block holds the choices
+    that are the SOURCE counter's alone; the OpenAI COUNT route does not read it.
+    """
+
+    # Seconds one source count may wait (the job's deadline can shorten it).
+    timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    # Source counts one job may make, inside the role's own allowance. The OpenAI window is
+    # finite, so there is no unlimited value.
+    max_calls_per_job: StrictInt = Field(ge=1)
 
 
 class SamCountRouteSettings(FrozenConfigModel):
@@ -8784,6 +8820,9 @@ class CountVerificationSettings(FrozenConfigModel):
     gemini: GeminiCountRouteSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    openai_source: OpenAISourceCountSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     agreement: AgreementCountRouteSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -8807,7 +8846,7 @@ class CountVerificationSettings(FrozenConfigModel):
         )
         return translates or self.source_counter() == "vlm"
 
-    def counters(self) -> tuple[CandidateCountKind, ...]:
+    def counters(self) -> tuple[CountCounterKind, ...]:
         """The counters that read the candidate count (empty for ``none``)."""
 
         if self.route == "none":
@@ -8855,6 +8894,10 @@ class CountVerificationSettings(FrozenConfigModel):
                     f"the {kind} block belongs exactly to a route, agreement member or "
                     f"source counter {kind}"
                 )
+        if (source == "openai") != (self.openai_source is not None):
+            raise ValueError(
+                "count_verification.openai_source belongs exactly to source counter openai"
+            )
         # G2j: every SAM use names its English concept (the route, an agreement member and method
         # B's source counter), so a source count asks SAM English, never the claim's own words.
         if self.sam is not None and self.sam.concept_timeout_seconds is None:
@@ -15316,10 +15359,9 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     def _validate_openai_readers(self, fields: LanguageFieldsSettings) -> int:
-        if fields.image_reader.provider_id == PROVIDER_OPENAI:
-            raise ValueError("image_reader has no OpenAI adapter")
         reviewed = fields.reviewed_second_reader
         model_text = fields.model_text_reader
+        image_reader = fields.image_reader
         demands: dict[
             OpenAIRole, tuple[ReviewedSecondReaderSettings | ImageReaderSettings, int, int]
         ]
@@ -15329,6 +15371,11 @@ class RuntimeSettings(FrozenConfigModel):
                 model_text,
                 model_text.max_calls,
                 model_text.max_unbound_rereads,
+            ),
+            IMAGE_READER_STAGE: (
+                image_reader,
+                image_reader.max_calls,
+                image_reader.max_unbound_rereads,
             ),
         }
         block = self.openai_vlm
@@ -16188,6 +16235,45 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
+    def validate_openai_source_count(self) -> RuntimeSettings:
+        """The OpenAI SOURCE counter needs its own grant, one picture and room for its calls."""
+        block = self.count_verification
+        limits = None if block is None else block.openai_source
+        window = self.openai_vlm
+        granted = window is not None and SOURCE_COUNT_STAGE in window.window.role_limits
+        if (limits is not None) != granted:
+            raise ValueError(
+                "the OpenAI count_source grant belongs exactly to "
+                "count_verification.relative_count.source_counter openai"
+            )
+        if limits is None or window is None:
+            return self
+        backend = bound_backend(self, SOURCE_COUNT_STAGE)
+        if (
+            self.correction is None
+            or window.capability.vision is None
+            or backend is None
+            or backend.provider != PROVIDER_OPENAI
+            or backend.model_id != window.model
+            or self.policy.allow_cloud is not True
+            or not verifier_may_attest(PROVIDER_OPENAI, self.verification.attesting_providers)
+        ):
+            raise ValueError(
+                "the OpenAI source counter needs its bound vision backend, a correction profile, "
+                "policy.allow_cloud and openai in verification.attesting_providers"
+            )
+        calls = limits.max_calls_per_job
+        if (
+            calls > window.window.role_limits[SOURCE_COUNT_STAGE]
+            or calls * (1 + window.max_retries) > window.window.max_calls_per_job
+        ):
+            raise ValueError(
+                "count_verification.openai_source.max_calls_per_job with openai_vlm.max_retries "
+                "exceeds the OpenAI role or job allowance"
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_count_verification(self) -> RuntimeSettings:
         """R-256: the count route block is explicit and its counters are configured.
 
@@ -16229,7 +16315,7 @@ class RuntimeSettings(FrozenConfigModel):
 
             validate_selection(self)
         candidate_counters = block.counters()
-        counters: set[CandidateCountKind] = set(candidate_counters)
+        counters: set[CountCounterKind] = set(candidate_counters)
         source = block.source_counter()
         if source is not None:
             counters.add(source)
@@ -17861,6 +17947,37 @@ class RuntimeSettings(FrozenConfigModel):
             )
         return self
 
+    def _require_openai_merged(self, merged: MergedVlmSettings) -> None:
+        """The OpenAI lane of the merged step: its grant, its transport and its check allowance."""
+
+        block = self.openai_vlm
+        if (
+            block is None
+            or block.merged is None
+            or not block.credential_required
+            or not block.base_url.startswith("https://")
+            or self.policy.allow_cloud is not True
+            or self.loopback_test_security is not None
+        ):
+            raise ValueError(
+                "merged_vlm on OpenAI needs openai_vlm.merged, its role limit, an HTTPS "
+                "credentialed endpoint and policy.allow_cloud"
+            )
+        checks = block.merged.max_check_calls
+        # Protocol-bound: an edit rewrite is extracted and compared, a generation only extracted.
+        needed = 2 if self.correction is not None else 1
+        if merged.candidate_check == "structured_only":
+            if checks:
+                raise ValueError(
+                    "openai_vlm.merged.max_check_calls is 0 when merged_vlm.candidate_check is "
+                    "structured_only (no rewrite check is sent)"
+                )
+        elif checks < needed:
+            raise ValueError(
+                f"openai_vlm.merged.max_check_calls must hold the {needed} text-only calls of one "
+                "structured_then_vlm rewrite check"
+            )
+
     @model_validator(mode="after")
     def validate_merged_vlm(self) -> RuntimeSettings:
         """R3-MERGED-VLM: ``mode: on`` replaces three separate steps and must fit their deadlines.
@@ -17883,28 +18000,34 @@ class RuntimeSettings(FrozenConfigModel):
         claude_block = self.claude
         gemini_block = self.gemini_vlm
         # The cloud-first routes of the merged step make no local call: the Haiku arm (decision
-        # 412) and the Gemini edit planner (decision 526); the edit-stage validator keeps them
-        # exclusive.
+        # 412), the Gemini edit planner (decision 526) and an OpenAI binding (decision 1214). The
+        # edit-stage validator and the role binding keep them exclusive.
+        merged_backend = bound_backend(self, MERGED_STAGE)
+        openai_arm = merged_backend is not None and merged_backend.provider == PROVIDER_OPENAI
         primary_arm = (
-            claude_block is not None and claude_block.escalation.allows("merged_vlm_primary")
-        ) or (
-            gemini_block is not None
-            and gemini_block.enabled
-            and "edit_planner" in gemini_block.stages
+            openai_arm
+            or (claude_block is not None and claude_block.escalation.allows("merged_vlm_primary"))
+            or (
+                gemini_block is not None
+                and gemini_block.enabled
+                and "edit_planner" in gemini_block.stages
+            )
         )
         if merged is None or merged.mode != "on":
             if merged is not None and merged.local_attempts is None:
                 raise ValueError(
                     "merged_vlm.local_attempts and local_timeout_seconds are null only under the "
-                    "primary Haiku VLM arm of a profile whose merged step is on"
+                    "primary cloud arm of a profile whose merged step is on"
                 )
             return self
+        if openai_arm:
+            self._require_openai_merged(merged)
         if (merged.local_attempts is None) != primary_arm:
             raise ValueError(
                 "merged_vlm.local_attempts and local_timeout_seconds are null exactly when "
                 "claude.escalation.roles.merged_vlm_primary or the gemini_vlm stage edit_planner "
-                "is on (a setting that is set there would be ignored, and one that is null "
-                "elsewhere leaves no local call)"
+                "is on, or merged_vlm is bound to an OpenAI backend (a setting that is set there "
+                "would be ignored, and one that is null elsewhere leaves no local call)"
             )
         correction = self.correction
         references = None if correction is None else correction.references

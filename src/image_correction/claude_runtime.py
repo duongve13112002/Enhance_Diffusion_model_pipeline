@@ -119,6 +119,7 @@ class NamedEditStageClient(ClaudeStageClient):
         named_edit_binding: Mapping[str, object] | None = None,
         exact_evaluation_candidate: bool = False,
         is_active: Callable[[], bool] | None = None,
+        dispatch_is_active: Callable[[], bool] | None = None,
     ) -> ClaudeStageCompletion[T]:
         from image_correction.named_edit_verification import admit_edit_call
         from image_correction.resources import run_non_abandonable_thread
@@ -132,6 +133,7 @@ class NamedEditStageClient(ClaudeStageClient):
                 or named_edit_binding is not None
                 or exact_evaluation_candidate
                 or is_active is not None
+                or dispatch_is_active is not None
             ):
                 raise ClaudePreDispatchError("request_admission", "named_edit_call_refused")
             call_id, source, candidate = admit_edit_call(

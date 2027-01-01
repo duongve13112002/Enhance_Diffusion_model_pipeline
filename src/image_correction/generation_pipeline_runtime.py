@@ -1662,6 +1662,7 @@ class ProductionGenerationStages:
                     owner_run_id=context.job_id,
                     cancelled=context.cancelled,
                     remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
+                    mode="edit" if context.submission.input_image is not None else "generate",
                 )
 
         reading = await run_non_abandonable_thread(read)

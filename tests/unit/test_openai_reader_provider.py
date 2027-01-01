@@ -118,8 +118,9 @@ def resolve(
     roles: tuple[str, ...] = ("edit_planner", REVIEWED, MODEL_TEXT),
     generate_roles: tuple[str, ...] | None = None,
     edit_prompt: str = EDIT_ORIGINAL,
+    generate_prompt: str = ORIGINAL,
 ) -> ResolvedRuntimeSettings:
-    original = {"mode": "generate", "original_sha256": digest(ORIGINAL)}
+    original = {"mode": "generate", "original_sha256": digest(generate_prompt)}
     linked = {"mode": "edit", "original_sha256": digest(edit_prompt)}
     raw_block = raw["openai_vlm"]
     block = OpenAIVlmSettings.model_validate(raw_block)
@@ -572,12 +573,15 @@ def test_reader_role_cap_must_equal_linked_demand(role: str, cap: int, offset: i
         RuntimeSettings.model_validate(raw)
 
 
-def test_openai_is_refused_on_image_reader() -> None:
+@pytest.mark.parametrize(
+    ("reader_name", "role"), [("image_reader", MODEL_TEXT), (MODEL_TEXT, "image_reader")]
+)
+def test_an_openai_reader_names_only_its_own_role(reader_name: str, role: str) -> None:
     raw = reader_profile()
-    raw["requirement_planner"]["language_fields"]["image_reader"].update(
-        mode="judge", provider_id="openai", role=MODEL_TEXT
+    raw["requirement_planner"]["language_fields"][reader_name].update(
+        mode="judge", provider_id="openai", role=role
     )
-    with pytest.raises(ValidationError, match="image_reader has no OpenAI adapter"):
+    with pytest.raises(ValidationError, match=f"{reader_name}.role must be {reader_name}"):
         RuntimeSettings.model_validate(raw)
 
 

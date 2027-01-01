@@ -185,7 +185,7 @@ def test_reader_identity_names_the_gemini_provider_and_model_only() -> None:
 
 
 def test_the_source_counter_kinds_are_an_exact_allowlist() -> None:
-    assert SOURCE_COUNTER_KINDS == ("vlm", "claude", "gemini")
+    assert SOURCE_COUNTER_KINDS == ("vlm", "claude", "gemini", "openai")
     for kind in ("Gemini", "gemini ", "gemini_flash_lite", "", "sam", "agreement"):
         with pytest.raises(ValueError, match="source counter identity is invalid"):
             SourceCounterIdentity(kind, SHA_A)  # type: ignore[arg-type]

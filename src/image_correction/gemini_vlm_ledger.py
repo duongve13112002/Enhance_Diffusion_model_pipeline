@@ -40,6 +40,7 @@ from image_correction.call_limits import (
 from image_correction.claude_usd_budget import UsdRefusal, UsdSpend, UsdStatus
 from image_correction.gemini_vlm_manifest import GeminiJobManifest
 from image_correction.gemini_vlm_settings import (
+    GEMINI_COUNT_STAGE,
     GEMINI_VLM_STAGES,
     GeminiVlmError,
     GeminiVlmSettings,
@@ -117,6 +118,10 @@ _USAGE_FIELDS: Final = (
 class GeminiVlmLedgerError(RuntimeError):
     def __init__(self) -> None:
         super().__init__("Gemini VLM call ledger refused the operation")
+
+
+class GeminiVlmDispatchExpiredError(GeminiVlmLedgerError):
+    """The caller's deadline passed before the dispatch mark; the row is still only reserved."""
 
 
 class GeminiVlmBudgetExhaustedError(GeminiVlmLedgerError):
@@ -874,8 +879,14 @@ class GeminiVlmCallLedger:
             ).fetchall()
         return tuple(str(row[0]) for row in rows)
 
-    def dispatch(self, reservation: GeminiVlmReservation) -> None:
+    def dispatch(
+        self, reservation: GeminiVlmReservation, is_active: Callable[[], bool] | None = None
+    ) -> None:
+        """Mark the call as sent. ``is_active`` is asked under the lock, after any wait for it."""
+
         with self._transaction() as connection:
+            if is_active is not None and not is_active():
+                raise GeminiVlmDispatchExpiredError()
             updated = connection.execute(
                 "UPDATE gemini_vlm_reservations SET state='dispatch_started' WHERE call_id=? "
                 "AND request_sha256=? AND stage=? AND commit_token=? AND state='reserved'",
@@ -888,12 +899,16 @@ class GeminiVlmCallLedger:
             )
             if updated.rowcount != 1:
                 raise GeminiVlmLedgerError()
+            if is_active is not None and not is_active():
+                raise GeminiVlmDispatchExpiredError()
 
     def settle(
         self,
         reservation: GeminiVlmReservation,
         state: GeminiVlmCallState,
         receipt: dict[str, object] | None = None,
+        *,
+        unsent_after_mark: bool = False,
     ) -> None:
         if state not in _TERMINAL_STATES:
             raise GeminiVlmLedgerError()
@@ -923,11 +938,15 @@ class GeminiVlmCallLedger:
                 if row[0] != state or row[1] != raw:
                     raise GeminiVlmLedgerError()
                 return
-            # Only a dispatched call can end without a response; a dispatched one is never
-            # cancelled (it may have been billed).
+            # Only a newly created SOURCE reservation is owned by this unsent dispatch.
+            release_mark = (
+                unsent_after_mark
+                and reservation.created
+                and reservation.stage == GEMINI_COUNT_STAGE
+            )
             if (
                 row[0] not in {"reserved", "dispatch_started"}
-                or (row[0] == "dispatch_started" and state == "cancelled")
+                or (row[0] == "dispatch_started" and state == "cancelled" and not release_mark)
                 or (state == "no_response" and row[0] != "dispatch_started")
             ):
                 raise GeminiVlmLedgerError()

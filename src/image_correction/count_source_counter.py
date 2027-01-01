@@ -1,12 +1,13 @@
-"""Method B's vlm, claude and gemini SOURCE counters (decision 317(3); R3-COUNT-ROUTES 2e).
+"""Method B's vlm, claude, gemini and openai SOURCE counters (decision 317(3)).
 
 A relative COUNT ("add two more mugs") passes method B only when an independent counter
 reads the same SOURCE count M >= 1 as the route (``count_source.cross_check_attests``). With
-``relative_count.source_counter: vlm``, ``claude`` or ``gemini`` that counter reads M at automatic
-authorization, before any edit, so both the editor route's F1 lift and F4 compare with the
-same stored record. The verification request cannot carry it (a candidate must differ from
-the source), so the counter makes its own single-image call, ``SOURCE_ENTITY_COUNT_V01``: the
-SOURCE image and the one bound ENTITY text, answered with strict JSON ``{"count": n | null}``.
+``relative_count.source_counter: vlm``, ``claude``, ``gemini`` or ``openai``
+(``openai_source_counter``) that counter reads M at automatic authorization, before any edit,
+so both the editor route's F1 lift and F4 compare with the same stored record. The verification
+request cannot carry it (a candidate must differ from the source), so the counter makes its own
+single-image call, ``SOURCE_ENTITY_COUNT_V01``: the SOURCE image and the one bound ENTITY text,
+answered with strict JSON ``{"count": n | null}``.
 
 The call is not qualified: its count can only refuse (the route's own qualified M must equal
 it). Every outcome is a ``CountSourceRecord`` naming the counter, its identity digest and,
@@ -48,6 +49,7 @@ from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
 
 if TYPE_CHECKING:
+    from image_correction.audit_receipt import LiveGeneratedSource
     from image_correction.claude_escalation import ClaudeEscalationController
     from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
     from image_correction.gemini_vlm_provider import GeminiVlmProvider
@@ -135,7 +137,7 @@ def parse_source_count(payload: Mapping[str, Any]) -> int | None:
 
 
 def source_counter_identity(settings: RuntimeSettings) -> SourceCounterIdentity | None:
-    """The configured vlm or claude SOURCE counter, or ``None`` (SAM, method A, no route).
+    """The configured call-based SOURCE counter, or ``None`` (SAM, method A, no route).
 
     The digest covers the prompt revision and fingerprint and every reader value that
     changes the answer: for ``vlm`` the verification provider, model, vision fields and
@@ -147,6 +149,7 @@ def source_counter_identity(settings: RuntimeSettings) -> SourceCounterIdentity 
         _translator_identity,
         claude_route_identity,
         gemini_route_identity,
+        openai_source_reader_identity,
     )
     from image_correction.vlm_selection import identity_digest
 
@@ -160,6 +163,8 @@ def source_counter_identity(settings: RuntimeSettings) -> SourceCounterIdentity 
         reader = claude_route_identity(settings)
     elif kind == "gemini":
         reader = gemini_route_identity(settings)
+    elif kind == "openai":
+        reader = openai_source_reader_identity(settings)
     else:
         return None
     identity = {
@@ -246,6 +251,8 @@ class SourceImage:
     height: int
     path: Path
     data: bytes
+    # The generation service's proof of a linked job's SOURCE (an OpenAI runtime slot).
+    generated_source: LiveGeneratedSource | None = None
 
     @property
     def manifest(self) -> ImageManifestEntry:
@@ -332,6 +339,45 @@ def _answered(count: int | None) -> CountSourceStatus:
 def _remaining(deadline_monotonic: float, monotonic: Callable[[], float]) -> float | None:
     remaining = deadline_monotonic - monotonic()
     return remaining if math.isfinite(remaining) and remaining > 0 else None
+
+
+class SourceCountExpiredError(Exception):
+    """The job deadline passed before the call was handed to the provider."""
+
+
+def _job_active(deadline_monotonic: float, monotonic: Callable[[], float]) -> Callable[[], bool]:
+    """Asks the one absolute job deadline again on each call, on the counter's own clock.
+
+    The provider asks it at its debit and at its send, so time that passes after the handoff
+    cannot be given back. It reads no store and is safe under a ledger lock.
+    """
+
+    return lambda: _remaining(deadline_monotonic, monotonic) is not None
+
+
+def _handoff_deadline(
+    deadline_monotonic: float, timeout: float, monotonic: Callable[[], float]
+) -> float:
+    """The end of the provider call on the running loop's clock; raises once the job expired.
+
+    The default event loop and the job use the same monotonic clock. An injected clock with a
+    different origin is projected onto the loop; the counter still checks job expiry on its own
+    clock at dispatch and acceptance.
+    """
+
+    loop_clock = asyncio.get_running_loop().time
+    remaining = _remaining(deadline_monotonic, monotonic)
+    if remaining is None:
+        raise SourceCountExpiredError
+    handed_over = loop_clock()
+    job_end = (
+        deadline_monotonic
+        if monotonic is time.monotonic or monotonic is loop_clock
+        else handed_over + remaining
+    )
+    if handed_over >= job_end:
+        raise SourceCountExpiredError
+    return min(handed_over + timeout, job_end)
 
 
 class VlmSourceCounter:
@@ -586,8 +632,8 @@ class ClaudeSourceCounter:
         from image_correction.claude_escalation import escalation_call_id
         from image_correction.claude_settings import CLAUDE_COUNT_ROLE, CLAUDE_COUNT_TRIGGER
 
-        remaining = _remaining(deadline_monotonic, self._monotonic)
-        if remaining is None:
+        active = _job_active(deadline_monotonic, self._monotonic)
+        if not active():
             return record(target, "counter_unavailable")
         # The first ask keeps the plain id; a re-ask of an unanswered target (the earlier
         # attempt failed) is a new ledger call, reserved at the worst case like any other
@@ -617,10 +663,9 @@ class ClaudeSourceCounter:
             )
         except Exception:  # A request the client refuses to build is a setup refusal.
             return record(target, "counter_refused")
-        budget = min(remaining, self._timeout)
 
         async def call() -> Any:
-            deadline = asyncio.get_running_loop().time() + budget
+            deadline = _handoff_deadline(deadline_monotonic, self._timeout, self._monotonic)
             return await self._controller.complete(
                 request,
                 parse_source_count,
@@ -628,15 +673,18 @@ class ClaudeSourceCounter:
                 trigger=CLAUDE_COUNT_TRIGGER,
                 deadline=deadline,
                 role_cap=self._max_calls_per_job,
+                is_active=active,
             )
 
         try:
             completed = _run_coroutine(call)
+        except SourceCountExpiredError:
+            return record(target, "counter_unavailable")
         except Exception as error:  # Classified below; never a crash.
             return record(
                 target, "counter_failed" if route_refusal(error) is None else "counter_refused"
             )
-        if _remaining(deadline_monotonic, self._monotonic) is None:
+        if not active():
             return record(target, "counter_failed")
         count = completed.value
         if count is not None and type(count) is not int:
@@ -760,8 +808,8 @@ class GeminiSourceCounter:
         from image_correction.route_a_reply_capture import ReplyCapture
         from image_correction.vlm_providers import ProviderImage, ProviderRequest
 
-        remaining = _remaining(deadline_monotonic, self._monotonic)
-        if remaining is None:
+        active = _job_active(deadline_monotonic, self._monotonic)
+        if not active():
             return record(target, "counter_unavailable")
         try:
             asyncio.get_running_loop()
@@ -775,7 +823,6 @@ class GeminiSourceCounter:
         id_parts: tuple[str, ...] = (source.sha256, target[0])
         if attempt > 0:
             id_parts += (f"attempt-{attempt}",)
-        budget = min(remaining, self._timeout)
         user_text = source_count_user_text(target[1])
 
         async def call() -> Any:
@@ -795,7 +842,7 @@ class GeminiSourceCounter:
                 schema=dict(SOURCE_COUNT_SCHEMA),
                 images=(ProviderImage(_SOURCE_LABEL, source.media_type, source.data),),
             )
-            deadline = asyncio.get_running_loop().time() + budget
+            deadline = _handoff_deadline(deadline_monotonic, self._timeout, self._monotonic)
             return await provider.complete(
                 request,
                 parse_source_count,
@@ -803,10 +850,13 @@ class GeminiSourceCounter:
                 deadline=deadline,
                 role_cap=self._max_calls_per_job,
                 seen=ReplyCapture(),
+                is_active=active,
             )
 
         try:
             reply = asyncio.run(call())
+        except SourceCountExpiredError:
+            return record(target, "counter_unavailable")
         except (Exception, asyncio.CancelledError) as error:
             # Classified below; never a crash. ``asyncio.run`` owns this private loop, so a
             # cancelled SDK call (a BaseException) is this target's failed call, not the
@@ -814,7 +864,7 @@ class GeminiSourceCounter:
             return record(
                 target, "counter_refused" if gemini_source_refusal(error) else "counter_failed"
             )
-        if _remaining(deadline_monotonic, self._monotonic) is None:
+        if not active():
             return record(target, "counter_failed")
         if not reply.identity_verified:
             # Billed, but a reply that does not prove the profile's model is no evidence.
@@ -985,7 +1035,7 @@ def sam_concept_client(
 
 
 def source_counter_from_settings(resolved: ResolvedRuntimeSettings) -> SourceCounter | None:
-    """The configured vlm or claude SOURCE counter under ``use: attest``, else ``None``.
+    """The configured call-based SOURCE counter under ``use: attest``, else ``None``.
 
     Inert until a mint counts (no credential, no model start). A Claude counter the
     profile does not admit raises ``ValueError``.
@@ -1016,6 +1066,14 @@ def source_counter_from_settings(resolved: ResolvedRuntimeSettings) -> SourceCou
             max_calls_per_job=gemini.max_calls_per_job,
             timeout_seconds=float(gemini.timeout_seconds),
         )
+    if identity.kind == "openai":
+        from image_correction.openai_source_counter import (
+            openai_source_counter_from_settings,
+        )
+
+        return openai_source_counter_from_settings(resolved, identity)
+    if identity.kind != "claude":  # A kind without its own adapter never reads on another.
+        raise ValueError(f"source counter {identity.kind} has no adapter")
     from image_correction.claude_escalation import escalation_controller_from_settings
     from image_correction.claude_settings import CLAUDE_COUNT_ROLE
 

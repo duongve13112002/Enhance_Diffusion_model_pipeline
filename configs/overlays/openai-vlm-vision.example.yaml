@@ -115,6 +115,54 @@
 #   window:
 #     role_limits: {count: 4}
 #     max_calls_per_job: 40
+#
+# Independent SOURCE reading of a relative COUNT ("add two more") on OpenAI, beside a count route
+# of another lane. Off here: uncomment these lines in an own overlay. It counts only under
+# count_verification.use: attest, which needs the route's own passing report; its number can refuse
+# a relative COUNT and never attests one. Add count_source to the edit grant's roles with SOURCE
+# alone: {role: count_source, receipts: [<SOURCE receipt>]}, or [{runtime: source}] when the grant
+# names its generation as parent. Update the reviewed manifest and its SHA-256.
+# source-count-block-begin
+# verification:
+#   attesting_providers: [local, openai]
+# vlm_role_backends:
+#   count_source: luna_vision
+# count_verification:
+#   relative_count: {method: cross_check, source_counter: openai}
+#   openai_source: {max_calls_per_job: 2, timeout_seconds: 60.0}
+#   local_vlm: null
+#   sam: null
+# openai_vlm:
+#   window:
+#     role_limits: {count_source: 4}
+#     max_calls_per_job: 40
+# source-count-block-end
+#
+# Second reader of the request's image numbers ("like image 2") on OpenAI. Text only. Off here:
+# uncomment these lines in an own overlay. Add image_reader to the roles of each reviewed job that
+# may ask it, with no transfers entry; a generation and its linked edit have their own grants. The
+# role limit is two flows of max_calls + max_unbound_rereads. Update the reviewed manifest.
+# image-reader-block-begin
+# requirement_planner:
+#   language_fields:
+#     mode: required
+#     mixed_span_repair_max_calls: 0
+#     mixed_span_repair_timeout_seconds: 30.0
+#     mixed_span_repair_max_split_items: 64
+#     image_reader:
+#       mode: judge
+#       provider_id: openai
+#       role: image_reader
+#       max_calls: 1
+#       max_unbound_rereads: 1
+#       timeout_seconds: 30.0
+# vlm_role_backends:
+#   image_reader: luna
+# openai_vlm:
+#   window:
+#     role_limits: {image_reader: 4}
+#     max_calls_per_job: 40
+# image-reader-block-end
 requirement_planner:
   audit_provider_id: openai
 vlm:

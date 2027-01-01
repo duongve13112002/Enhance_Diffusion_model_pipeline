@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, ValidationErr
 
 from image_correction.image_references import EnhancerImageReference
 from image_correction.language_fields import payload_has_fields
+from image_correction.openai_planner_schema import planner_payload_from_wire
 from image_correction.planner_schema_diagnostics import (
     PlannerSchemaClassification,
     classify_planner_validation_error,
@@ -878,9 +879,17 @@ def _render(request: MergedRequest, edit_instruction: bool) -> RenderedMergedReq
 
 
 def parse_merged_reply(
-    content: str, request: MergedRequest, *, max_response_bytes: int
+    content: str,
+    request: MergedRequest,
+    *,
+    max_response_bytes: int,
+    null_optionals: bool = False,
 ) -> MergedReply:
-    """Parse and validate one reply text; raise ``MergedReplyError`` with a closed code."""
+    """Parse and validate one reply text; raise ``MergedReplyError`` with a closed code.
+
+    ``null_optionals`` is the OpenAI lane, whose strict output writes an omitted optional field as
+    null. Only those nulls are read as omissions, and the reply digest stays that of ``content``.
+    """
 
     if not isinstance(content, str) or not _encodable(content):
         raise MergedReplyError("not_json")
@@ -893,9 +902,21 @@ def parse_merged_reply(
             "response_too_large" if error.code == "response_too_large" else "not_json"
         )
         raise MergedReplyError(code) from None
+    if null_optionals:
+        payload = planner_payload_from_wire(payload, project_merged_reply_schema(request))
     return validate_merged_payload(
         payload, request, reply_sha256=hashlib.sha256(content.encode("utf-8")).hexdigest()
     )
+
+
+def without_wire_nulls(content: str, request: MergedRequest, *, max_response_bytes: int) -> str:
+    """A refused OpenAI reply as the repair rules read it; unreadable text stays as it is."""
+
+    try:
+        payload = parse_single_json_object(content, max_response_bytes)
+    except (JsonStructureError, QwenClientError):
+        return content
+    return _canonical(planner_payload_from_wire(payload, project_merged_reply_schema(request)))
 
 
 def validate_merged_payload(

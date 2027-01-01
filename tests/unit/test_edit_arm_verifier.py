@@ -600,8 +600,11 @@ BASE_LEDGER_STACK: Final = {
     # Decisions 1087/1088 add the window share: two additive tables written only by a profile that
     # declares ``window_share``, its cap on the three reserve paths and read-only status fields.
     # 75f660b5... is the sha before it. Without a share no table or reservation rule changed.
+    # Decision 1214 (T64 slice A) lets a caller's deadline refuse the dispatch mark under the lock
+    # and lets the SOURCE count owner release a mark it never sent; 52bf0095... is the sha before
+    # it. A call that is not late writes the same rows, and no table or reservation rule changed.
     "src/image_correction/claude_call_ledger.py": (
-        "52bf0095869497b2e7bcecfddf677fc0ff78d3670ef3ba0390857cb6b17b1879"
+        "d59cba588deab7ef4ef967c7545534dcc6821232010124c99d479d6fe117d498"
     ),
     "src/image_correction/arm_window_store.py": (
         "460ef741404625f7aabf298179dabc0a965a396b08b370544a389ef1c0643be0"

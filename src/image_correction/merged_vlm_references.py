@@ -60,6 +60,7 @@ from image_correction.route_a_evidence import (
     picture_binding_outcome,
     route_a_reference_outcome,
 )
+from image_correction.vlm_provider_ids import PROVIDER_OPENAI
 
 if TYPE_CHECKING:
     from image_correction.auto_reference_evidence import AutoExcludedRequirement
@@ -138,7 +139,7 @@ class MergedCallResult:
         if type(self.calls) is not int or self.calls < 0:
             raise ValueError("calls must be a non-negative integer")
         if self.route is not None and self.route not in _ROUTES:
-            raise ValueError("route must be local, claude or gemini")
+            raise ValueError("route must be local, claude, gemini or openai")
         if self.model is not None and not 1 <= len(self.model) <= 256:
             raise ValueError("model must be a non-empty id")
         if any(
@@ -171,6 +172,7 @@ class MergedCallResult:
                 content,
                 self.rendered.request,
                 max_response_bytes=len(content.encode("utf-8")),
+                null_optionals=self.route == PROVIDER_OPENAI,
             )
         except MergedReplyError:
             raise ValueError("the accepted reply does not parse from its stored text") from None

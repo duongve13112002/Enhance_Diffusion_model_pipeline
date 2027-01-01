@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import ast
 from dataclasses import replace
+from functools import cache
+from inspect import getsource
 from pathlib import Path
+from textwrap import dedent
 from typing import Any
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from image_correction import generation_keyword_evidence as evidence
 from image_correction.generation_keyword_evidence import (
     NO_REQUESTABLE_KEYWORDS,
     KeywordDecision,
     keyword_decision_record,
     no_request_resolution,
+    reference_stage_record,
+    valid_reference_stage_record,
 )
 from image_correction.generation_references import build_generation_bundle, reference_trim_record
 from image_correction.generation_retrieval import keyword_decisions, retrieve_generation_references
@@ -22,6 +29,7 @@ from image_correction.generation_untrusted_keywords import JudgeOutcome, apply_j
 from scripts.r3_e2e import list_zero_reference_jobs as reasons
 from scripts.r3_e2e import preflight_check as preflight
 from scripts.r3_e2e import previous_job_gate as gate
+from tests.support.source_edit import SourceEdit, source_edit  # noqa: F401  (a fixture)
 from tests.unit.test_generation_pipeline_failures import dated, finished, retrieval_setup
 from tests.unit.test_r3_previous_job_gate import gate_config
 
@@ -51,6 +59,263 @@ def _record() -> dict[str, Any]:
             "keyword_judge": {"requested": 0},
         },
     }
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "openai_merged_primary",
+        "openai_reader_provider",
+        "openai_requirement_provider",
+        "merged_vlm_service",
+        "claude_merged_primary",
+        "gemini_merged_primary",
+        # The admission side of the three lanes: ledger, controller, manifest, window, media.
+        "openai_vlm_ledger",
+        "openai_audit_enhancement",
+        "route_a_reply_capture",
+        "gemini_visual_transport",
+        "openai_vlm_provider",
+        "openai_vlm_media",
+        "gemini_vlm_ledger",
+        "gemini_vlm_manifest",
+        "claude_escalation",
+        "claude_call_ledger",
+        "claude_arm_manifest",
+        "arm_window_store",
+        "job_manifest",
+        "verifier_attestation",
+        "generation_media_authority",
+        "rights_classes",
+        # What the judge's reply, the prompt text and the transferred text must look like.
+        "count_reader",
+        "prompts",
+        "auto_reference_safety",
+    ],
+)
+def test_a_change_of_one_deciding_module_makes_the_reference_record_stale(
+    module: str,
+    source_edit: SourceEdit,  # noqa: F811
+) -> None:
+    binding = {"job_id": JOB, "profile_sha256": PROMPT, "bundle_sha256": BUNDLE}
+    record = reference_stage_record(binding)
+    assert valid_reference_stage_record(record, **binding)
+    source_edit(f"{module}.py")
+    assert not valid_reference_stage_record(record, **binding)
+
+
+@pytest.mark.parametrize(
+    "module",
+    ["generation_reference_second_look", "merged_reference_leak", "merged_vlm_equivalence"],
+)
+def test_a_change_of_a_candidate_stage_module_leaves_the_reference_record_valid(
+    module: str,
+    source_edit: SourceEdit,  # noqa: F811
+) -> None:
+    binding = {"job_id": JOB, "profile_sha256": PROMPT, "bundle_sha256": BUNDLE}
+    record = reference_stage_record(binding)
+    source_edit(f"{module}.py")
+    assert valid_reference_stage_record(record, **binding)
+
+
+PACKAGE = Path(evidence.__file__).parent
+# A module defining one of these admits or refuses something; whether it is a stored reference
+# decision is then stated by the scope or by the exemption below.
+ADMISSION_NAMES = frozenset(
+    {
+        "admission_refusal",
+        "admit_primary_job",
+        "admits",
+        "admitted",
+        "allows",
+        "authorize",
+        "dispatch",
+        "permits",
+        "require_batch_capacity",
+        "reserve",
+    }
+)
+NOT_A_REFERENCE_DECISION = {
+    "correction_jobs": "the edit job store",
+    "correction_pipeline": "the edit job pipeline",
+    "count_qualification": "qualifies the candidate count route",
+    "generation_count_reader": "reads the count of a candidate",
+    "generation_request_images": "size limits of the corrective edit of a candidate",
+    "merged_reference_leak": "judges the rewritten prompt and the candidate, not a reference",
+    "merged_vlm_equivalence": "judges the rewritten edit prompt, not a reference",
+    "openai_identity_judge": "compares a candidate with an admitted reference",
+    "openai_image_backend": "admits an image generation or edit call",
+    "planning_dispatch": "admits an edit whose planning is incomplete",
+    "resources": "admits a resident model to RAM and VRAM budgets",
+}
+
+
+@cache
+def _statements(name: str) -> tuple[ast.AST, ...]:
+    """The imports and function definitions of one package module, at any depth."""
+    kinds = (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef)
+    tree = ast.parse((PACKAGE / f"{name}.py").read_text(encoding="utf-8"))
+    return tuple(node for node in ast.walk(tree) if isinstance(node, kinds))
+
+
+def _imports(name: str) -> set[str]:
+    """Package modules ``name`` imports anywhere, lazily or for types too."""
+    found: set[str] = set()
+    for node in _statements(name):
+        if isinstance(node, ast.ImportFrom):
+            module = (node.module or "").removeprefix("image_correction").lstrip(".")
+            found |= {module} if module else {item.name for item in node.names}
+        elif isinstance(node, ast.Import):
+            found |= {item.name.removeprefix("image_correction.") for item in node.names}
+    return {item for item in found if (PACKAGE / f"{item}.py").is_file()}
+
+
+def _admits(name: str) -> bool:
+    return any(
+        isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name in ADMISSION_NAMES
+        for node in _statements(name)
+    )
+
+
+def _named_modules(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    named: set[str] = set()
+    original = Path.read_bytes
+
+    def watched(path: Path) -> bytes:
+        named.add(path.stem)
+        return original(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", watched)
+        # ``__wrapped__``: the real function without its per-process cache.
+        evidence._reference_source_sha256.__wrapped__()
+    return named
+
+
+def test_every_admission_module_the_reference_scope_reaches_is_named_or_exempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Rule: a module is in the scope exactly when its bytes can change which stored reference
+    # decision is admitted. The walk starts at the named modules and passes on only through
+    # admission modules, so a ledger, manifest or controller that is split or added must be named.
+    named = _named_modules(monkeypatch)
+    exempt = set(NOT_A_REFERENCE_DECISION)
+    seen = set(named)
+    work = sorted(named)
+    reached: set[str] = set()
+    while work:
+        found = {item for item in _imports(work.pop()) - seen if _admits(item)}
+        seen |= found
+        reached |= found
+        work += sorted(found - exempt)
+    assert reached - exempt == set()
+    assert not named & exempt and "generation_reference_second_look" not in named
+    # No exemption outlives its module, and the walk sees real admission modules.
+    assert reached >= {item for item in exempt if _admits(item)}
+    assert {"openai_vlm_ledger", "gemini_vlm_ledger", "claude_call_ledger"} <= {
+        item for item in named if _admits(item)
+    }
+
+
+def test_the_reference_scope_names_every_lane_module_its_lanes_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A merged or OpenAI lane module that is split or added enters the scope with its importer.
+    lanes = (
+        "openai_merged_primary",
+        "openai_reader_provider",
+        "openai_requirement_provider",
+        "merged_vlm_generation",
+        "merged_vlm_service",
+    )
+    needed = set(lanes).union(*(_imports(lane) for lane in lanes))
+    needed = {name for name in needed if name.startswith(("merged_", "openai_"))}
+    assert len(needed) > len(lanes)
+    assert needed - set(NOT_A_REFERENCE_DECISION) <= _named_modules(monkeypatch)
+
+
+def _called_binding_modules(function: Any) -> dict[str, str]:
+    """Resolve the named call targets of a concrete factory, including its local imports."""
+
+    statements = tuple(ast.walk(ast.parse(dedent(getsource(function)))))
+    calls = {
+        node.func.id
+        for node in statements
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
+    bindings = {name: getattr(function.__globals__.get(name), "__module__", "") for name in calls}
+    for node in statements:
+        if isinstance(node, ast.ImportFrom) and node.module is not None:
+            module = f"image_correction.{node.module}" if node.level == 1 else node.module
+            bindings.update(
+                (item.asname or item.name, module)
+                for item in node.names
+                if (item.asname or item.name) in calls
+            )
+    return {
+        call: module.removeprefix("image_correction.")
+        for call, module in bindings.items()
+        if module.startswith("image_correction.")
+    }
+
+
+def test_the_reference_scope_covers_the_concrete_factories_registry_and_reply_callbacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from image_correction import generation_pipeline_runtime as runtime
+    from image_correction import openai_reference_verifier as openai_reference
+    from image_correction import route_a_provider, route_a_reply_capture, vlm_providers
+    from image_correction.gemini_generation_verifiers import (
+        GeminiGenerationVerifier,
+        gemini_generation_verifier_from_settings,
+    )
+
+    named = _named_modules(monkeypatch)
+    paths = (
+        (runtime.concept_selection_stage_from_settings, {"route_a_provider_from_registry"}),
+        (route_a_provider.route_a_provider_from_registry, {"provider_from_registry"}),
+        (
+            runtime.reference_verifier_from_settings,
+            {
+                "qwen_reference_verifier",
+                "claude_reference_verifier_from_settings",
+                "gemini_generation_verifier_from_settings",
+                "openai_reference_verifier_from_settings",
+            },
+        ),
+        (openai_reference.openai_reference_verifier_from_settings, {"role_provider"}),
+        (gemini_generation_verifier_from_settings, {"gemini_provider_from_settings"}),
+        (GeminiGenerationVerifier._call, {"reservation_refused"}),
+        (route_a_reply_capture._CapturingMessages.__init__, {"classify_message"}),
+    )
+    for caller, required_calls in paths:
+        bindings = _called_binding_modules(caller)
+        assert required_calls <= bindings.keys(), caller
+        assert {bindings[name] for name in required_calls} <= named, caller
+    capture_calls = ast.walk(
+        ast.parse(dedent(getsource(route_a_reply_capture._CapturingMessages.create)))
+    )
+    assert any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "_classify"
+        for node in capture_calls
+    )
+
+    # The route invokes the registered callables. Their imports alone do not show which
+    # branch builds the deployed provider or which Claude client wrapper is applied.
+    calls_by_provider = {
+        "local": {"local_provider_from_settings"},
+        "claude": {"escalation_controller_from_settings", "capturing_client_factory"},
+        "gemini": {"gemini_provider_from_settings"},
+        "openai": {"openai_provider_from_settings"},
+    }
+    assert calls_by_provider.keys() == vlm_providers.VLM_PROVIDERS.keys()
+    for provider, entry in vlm_providers.VLM_PROVIDERS.items():
+        assert entry.factory is not None and entry.factory.__module__.split(".")[-1] in named
+        bindings = _called_binding_modules(entry.factory)
+        assert calls_by_provider[provider] <= bindings.keys()
+        assert set(bindings.values()) <= named
 
 
 def test_refused_cohort_is_blocking_even_beside_merged_no_concept() -> None:

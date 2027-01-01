@@ -26,6 +26,7 @@ from image_correction.claude_call_ledger import (
     ClaudeBudgetExhaustedError,
     ClaudeCallLedger,
     ClaudeCallState,
+    ClaudeDispatchExpiredError,
     ClaudeLedgerError,
     ClaudeNamedEditSlotReservedError,
     ClaudeNamedSamAdmission,
@@ -50,6 +51,7 @@ from image_correction.claude_schema import (
 )
 from image_correction.claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
+    CLAUDE_COUNT_ROLE,
     CLAUDE_ESCALATION_TRIGGERS,
     CLAUDE_NAMED_EDIT_PROFILE_CONTEXT,
     CLAUDE_NAMED_PRIMARY_TRIGGER,
@@ -1339,8 +1341,13 @@ class ClaudeStageClient:
         named_edit_binding: Mapping[str, object] | None = None,
         exact_evaluation_candidate: bool = False,
         is_active: Callable[[], bool] | None = None,
+        dispatch_is_active: Callable[[], bool] | None = None,
     ) -> ClaudeStageCompletion[T]:
         """One bounded call; ``escalation`` selects the decision-236 budget and counting.
+
+        ``is_active`` is asked before the reservation, after it and before the send.
+        ``dispatch_is_active`` is asked under the ledger lock at the dispatch mark, so it must
+        read no store.
 
         Escalation counting: any HTTP 200 succeeds (per-job and per-day caps), a non-200
         status is an API error (error stop only), and a call with no status line at all
@@ -1472,6 +1479,7 @@ class ClaudeStageClient:
         )
         reservation: ClaudeReservation | None = None
         state: ClaudeCallState = "cancelled"
+        guarded_count = request.role == CLAUDE_COUNT_ROLE and dispatch_is_active is not None
         thinking: _ThinkingSummary | None = None
         bad_request_diagnostic: dict[str, str] | None = None
         reply_diagnostic: dict[str, str] = {}
@@ -1543,9 +1551,15 @@ class ClaudeStageClient:
                 client, credential = await self._open_client(
                     kwargs, remaining, role=request.role, named_edit=named_edit_binding is not None
                 )
-            state = "ambiguous"
+            if not guarded_count:
+                state = "ambiguous"
             try:
-                await self._ledger.adispatch(reservation)
+                await self._ledger.adispatch(reservation, dispatch_is_active)
+            except ClaudeDispatchExpiredError:
+                state = "cancelled"  # The mark was not written and nothing was sent.
+                raise PlannerProviderError(
+                    PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False
+                ) from None
             except ClaudeLedgerError as error:
                 record_claude_refusal(
                     request.role, "ledger_dispatch", "claude_ledger_refused", error
@@ -1573,13 +1587,24 @@ class ClaudeStageClient:
                         schema_block = kwargs["messages"][0]["content"][-2]["text"]
                         redactions.append(schema_block[len(_REPLY_SCHEMA_LABEL) :])
                     client.bind_diagnostic_redactions(*redactions)
+                create_message = client.messages.create
+                if guarded_count:
+                    if deadline is not None:
+                        remaining = min(remaining, deadline - asyncio.get_running_loop().time())
+                    if remaining <= 0 or (is_active is not None and not is_active()):
+                        raise TimeoutError
                 async with asyncio.timeout(remaining):
-                    message = await client.messages.create(**kwargs)
+                    state = "ambiguous"
+                    message = await create_message(**kwargs)
             except Exception as error:
                 import anthropic
 
                 # Caller-facing failure details contain only the class and status.
                 detail = provider_failure_detail(error)
+                if isinstance(error, TimeoutError) and state == "cancelled":
+                    raise PlannerProviderError(
+                        PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False
+                    ) from None
                 if isinstance(error, ClaudeHttp200Error):
                     state = "succeeded"
                     raise PlannerProviderError(
@@ -1779,7 +1804,12 @@ class ClaudeStageClient:
                     ):
                         reservation = reserve_task.result()
                     if reservation is not None:
-                        await self._ledger.asettle(reservation, state, receipt)
+                        if guarded_count and state == "cancelled":
+                            await self._ledger.asettle(
+                                reservation, state, receipt, unsent_after_mark=True
+                            )
+                        else:
+                            await self._ledger.asettle(reservation, state, receipt)
                         evidence_receipt: dict[str, object] = receipt | reply_diagnostic
                         if bad_request_diagnostic is not None:
                             evidence_receipt["api_error"] = bad_request_diagnostic

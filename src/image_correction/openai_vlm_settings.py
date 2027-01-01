@@ -56,9 +56,12 @@ STAGE: Final[Role] = "concept_select"
 PLANNER_STAGE: Final[Role] = "edit_planner"
 REVIEWED_READER_STAGE: Final = "reviewed_second_reader"
 MODEL_TEXT_READER_STAGE: Final = "model_text_reader"
+IMAGE_READER_STAGE: Final = "image_reader"
+MERGED_STAGE: Final = "merged_vlm"
 REFERENCE_STAGE: Final = "reference_verifier"
 IDENTITY_STAGE: Final = "identity_judge"
 COUNT_STAGE: Final = "count"
+SOURCE_COUNT_STAGE: Final = "count_source"
 GENERATION_COUNT_STAGE: Final = "generation_count"
 # Safety-bound: these OpenAI verdicts require proof of which request produced them.
 ATTESTING_ROLES: Final = frozenset(
@@ -76,6 +79,8 @@ MAX_STRICT_ENUM_CHOICES: Final = 1000  # Protocol-bound Structured Outputs enum 
 MANIFEST_SCHEMA: Final = "openai-vlm-jobs-v2"
 # Protocol-bound: an audit reads the picture, then proposes edits. A placement comes on top.
 AUDIT_READING_CALLS: Final = 2
+# Protocol-bound: ``merged_concept_evidence.MAX_ESCALATION_CALLS`` is the call and one repair.
+MAX_MERGED_REPAIR_CALLS: Final = 1
 Positive = Annotated[StrictInt, Field(gt=0)]
 Money = Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)]
 RetryWait = Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)]
@@ -91,7 +96,9 @@ Role = Literal[
     "concept_select",
     "reviewed_second_reader",
     "model_text_reader",
+    "image_reader",
     "edit_planner",
+    "merged_vlm",
     "audit",
     "prompt_enhancement",
     "edit_verifier",
@@ -99,6 +106,7 @@ Role = Literal[
     "reference_verifier",
     "identity_judge",
     "count",
+    "count_source",
     "store_description",
     "generation_count",
 ]
@@ -135,7 +143,15 @@ ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
     "model_text_reader": RoleContract(
         modes=frozenset({"generate", "edit"}), minimum_images=0, maximum_images=0
     ),
+    # It reads the request's words about its images, never a picture.
+    IMAGE_READER_STAGE: RoleContract(
+        modes=frozenset({"generate", "edit"}), minimum_images=0, maximum_images=0
+    ),
     "edit_planner": RoleContract(
+        modes=frozenset({"generate", "edit"}), minimum_images=0, maximum_images=1
+    ),
+    # The merged request shows an edit its SOURCE and a generation nothing, on every lane.
+    MERGED_STAGE: RoleContract(
         modes=frozenset({"generate", "edit"}), minimum_images=0, maximum_images=1
     ),
     # SOURCE, then the user references it is compared with. ``vision.max_images`` bounds them.
@@ -156,6 +172,8 @@ ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
         modes=frozenset({"generate"}), minimum_images=2, maximum_images=None
     ),
     COUNT_STAGE: RoleContract(modes=frozenset({"edit"}), minimum_images=2, maximum_images=2),
+    # SOURCE alone: the independent reading of a relative count, never an attestation.
+    SOURCE_COUNT_STAGE: RoleContract(modes=frozenset({"edit"}), minimum_images=1, maximum_images=1),
     DESCRIBE_ROLE: RoleContract(
         modes=frozenset({"generate"}), minimum_images=1, maximum_images=None
     ),
@@ -293,6 +311,18 @@ def _model_text_reader_codec(settings: Any) -> RoleCodec:
     return ReaderCodec(settings, MODEL_TEXT_READER_STAGE)
 
 
+def _image_reader_codec(settings: Any) -> RoleCodec:
+    from .openai_reader_provider import ReaderCodec
+
+    return ReaderCodec(settings, IMAGE_READER_STAGE)
+
+
+def _merged_codec(settings: Any) -> RoleCodec:
+    from .openai_merged_primary import MergedCodec
+
+    return MergedCodec(settings)
+
+
 def _audit_codec(settings: Any) -> RoleCodec:
     from .openai_audit_enhancement import AuditCodec
 
@@ -333,6 +363,12 @@ def _count_codec(settings: Any) -> RoleCodec:
     from .openai_visual_verifier import VisualVerifierCodec
 
     return VisualVerifierCodec(settings, COUNT_STAGE)
+
+
+def _source_count_codec(settings: Any) -> RoleCodec:
+    from .openai_source_counter import SourceCountCodec
+
+    return SourceCountCodec()
 
 
 class _StoreDescriptionCodec:
@@ -377,6 +413,8 @@ REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
         PLANNER_STAGE: Registration(PLANNER_STAGE, _planner_codec),
         REVIEWED_READER_STAGE: Registration(REVIEWED_READER_STAGE, _reviewed_reader_codec),
         MODEL_TEXT_READER_STAGE: Registration(MODEL_TEXT_READER_STAGE, _model_text_reader_codec),
+        IMAGE_READER_STAGE: Registration(IMAGE_READER_STAGE, _image_reader_codec),
+        MERGED_STAGE: Registration(MERGED_STAGE, _merged_codec),
         "audit": Registration("audit", _audit_codec, dynamic_schema=True),
         "prompt_enhancement": Registration("prompt_enhancement", _enhancement_codec),
         "edit_verifier": Registration("edit_verifier", _edit_verifier_codec, dynamic_schema=True),
@@ -385,6 +423,7 @@ REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
         ),
         REFERENCE_STAGE: Registration(REFERENCE_STAGE, _reference_codec),
         COUNT_STAGE: Registration(COUNT_STAGE, _count_codec, dynamic_schema=True),
+        SOURCE_COUNT_STAGE: Registration(SOURCE_COUNT_STAGE, _source_count_codec),
         IDENTITY_STAGE: Registration(IDENTITY_STAGE, _identity_codec),
         DESCRIBE_ROLE: Registration(DESCRIBE_ROLE, _store_description_codec),
         GENERATION_COUNT_STAGE: Registration(
@@ -521,6 +560,17 @@ class JobGrant(JobKey):
             raise ValueError("only edits can link to a generation")
         if self.mode == "generate" and self.receipts("edit_planner"):
             raise ValueError("generation planning is text-only")
+        if MERGED_STAGE in self.roles:
+            # A correction of a generated picture reuses that job's plan, so the merged call never
+            # waits for a runtime SOURCE.
+            shown = self.receipts(MERGED_STAGE)
+            if len(shown) != (1 if self.mode == "edit" else 0) or any(
+                isinstance(slot, RuntimeSlot) for slot in shown
+            ):
+                raise ValueError(
+                    "OpenAI merged_vlm needs one exact SOURCE receipt for an edit and none for a "
+                    "generation"
+                )
         bound = [item.role for item in self.transfers]
         if len(set(bound)) != len(bound) or not set(bound) <= set(self.roles):
             raise ValueError("OpenAI transfers need one entry per granted role")
@@ -742,6 +792,19 @@ class PlannerAttempts(_Profile):
         )
 
 
+class MergedCalls(_Profile):
+    """What one job's merged step may send beyond its first call."""
+
+    # Protocol-bound upper limit: the stored merged evidence records at most one repair.
+    max_repair_calls: StrictInt = Field(ge=0, le=MAX_MERGED_REPAIR_CALLS)
+    # The text-only calls of one rewrite check; 0 exactly when the profile makes none.
+    max_check_calls: StrictInt = Field(ge=0)
+
+    @property
+    def calls_per_job(self) -> int:
+        return 1 + self.max_repair_calls + self.max_check_calls
+
+
 class EditVerifierMediaSettings(_Profile):
     reference_media: EditReferenceMode
 
@@ -771,9 +834,20 @@ class OpenAIVlmSettings(_Profile):
     edit_verifier: EditVerifierMediaSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    merged: MergedCalls | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def coherent(self) -> Self:
+        if (MERGED_STAGE in self.window.role_limits) != (self.merged is not None):
+            raise ValueError("OpenAI merged_vlm requires its explicit openai_vlm.merged settings")
+        if (
+            self.merged is not None
+            and self.window.role_limits[MERGED_STAGE] < self.merged.calls_per_job
+        ):
+            raise ValueError(
+                "openai_vlm.window.role_limits.merged_vlm cannot hold one merged call, its "
+                "repair and its rewrite check"
+            )
         if (PLANNER_STAGE in self.window.role_limits) != (self.planner is not None):
             raise ValueError("OpenAI edit_planner requires its explicit planner attempt settings")
         if ("edit_verifier" in self.window.role_limits) != (self.edit_verifier is not None):
@@ -929,6 +1003,14 @@ class OpenAIVlmSettings(_Profile):
                 if role in (COUNT_STAGE, GENERATION_COUNT_STAGE):
                     parent = grant.parent or grant
                     parent_demand[parent.mode, parent.original_sha256, role] += 1
+                    continue
+                if role == MERGED_STAGE:
+                    assert self.merged is not None  # ``coherent`` ties the block to the role.
+                    if grant.receipts(role) and self.capability.vision is None:
+                        raise ValueError("OpenAI merged_vlm SOURCE requires image capability")
+                    parent = grant.parent or grant
+                    calls = self.merged.calls_per_job
+                    parent_demand[parent.mode, parent.original_sha256, role] += calls
                     continue
                 if role not in ("audit", "prompt_enhancement"):
                     continue

@@ -24,7 +24,16 @@
   {"file": "tests/unit/test_storepick.py", "name": "ROBE_NAME", "class": "test-only", "entries": 1, "reason": "Synthetic Vietnamese concept name of the picture choice fixtures."},
   {"file": "tests/unit/test_storepool.py", "name": "FIELDS", "class": "test-only", "entries": 5, "reason": "Synthetic concept pool wire row of the pool contract tests."},
   {"file": "src/image_correction/openai_generation_count.py", "name": "_MODE", "class": "protocol-bound", "entries": 1, "reason": "The OpenAI generation qualification runner checks the generation grant and never selects a job mode."},
-  {"file": "src/image_correction/config.py", "name": "CandidateCountKind", "class": "protocol-bound", "entries": 1, "reason": "Candidate-specific counter vocabulary includes OpenAI and grants no SOURCE or agreement authority."},
+  {"file": "src/image_correction/openai_merged_primary.py", "name": "__all__", "class": "protocol-bound", "entries": 3, "reason": "exports"},
+  {"file": "src/image_correction/openai_source_counter.py", "name": "__all__", "class": "protocol-bound", "entries": 2, "reason": "exports"},
+  {"file": "tests/unit/test_openai_merged_primary.py", "name": "DEPENDENT", "class": "test-only", "entries": 1, "reason": "Synthetic dependency fields of the merged reply fixtures."},
+  {"file": "tests/unit/test_openai_merged_primary.py", "name": "WIRES", "class": "test-only", "entries": 1, "reason": "The two OpenAI wire formats that the merged lane tests run on."},
+  {"file": "tests/unit/test_openai_source_counter.py", "name": "ADMISSION", "class": "test-only", "entries": 1, "reason": "Synthetic call admission of the SOURCE counter codec tests."},
+  {"file": "tests/unit/test_openai_source_counter.py", "name": "ORIGINAL", "class": "test-only", "entries": 1, "reason": "Synthetic original prompt digest of the SOURCE counter tests."},
+  {"file": "tests/unit/test_openai_source_counter.py", "name": "PARENT", "class": "test-only", "entries": 1, "reason": "Synthetic parent generation digest of the SOURCE counter tests."},
+  {"file": "tests/unit/test_openai_source_counter.py", "name": "TARGETS", "class": "test-only", "entries": 2, "reason": "Synthetic count targets of the SOURCE counter tests."},
+  {"file": "tests/unit/test_generation_keyword_evidence.py", "name": "ADMISSION_NAMES", "class": "test-only", "entries": 7, "reason": "Python function names that the reference fingerprint guard looks for in source modules."},
+  {"file": "tests/unit/test_generation_keyword_evidence.py", "name": "NOT_A_REFERENCE_DECISION", "class": "test-only", "entries": 10, "reason": "Modules that the reference fingerprint guard exempts, each with its stated reason."},
   {"file": "src/image_correction/openai_visual_verifier.py", "name": "VerifierRole", "class": "protocol-bound", "entries": 1, "reason": "The visual codec recognizes three exact provider stage identifiers."},
   {"file": "src/image_correction/openai_vlm_settings.py", "name": "COUNT_STAGE", "class": "protocol-bound", "entries": 1, "reason": "The stage identifier binds the OpenAI edit count grant, codec and ledger role."},
   {"file": "src/image_correction/openai_vlm_media.py", "name": "EDIT_LEAD_LABELS", "class": "protocol-bound", "entries": 2, "reason": "Fixed SOURCE and CANDIDATE wire labels ahead of the ordered reference roster."},
@@ -1718,14 +1727,14 @@
    "file": "src/image_correction/config.py",
    "name": "CountCounterKind",
    "class": "protocol-bound",
-   "entries": 4,
+   "entries": 5,
    "reason": "wire-vocabulary"
   },
   {
    "file": "src/image_correction/config.py",
    "name": "COUNT_COUNTER_KINDS",
    "class": "protocol-bound",
-   "entries": 4,
+   "entries": 5,
    "reason": "wire-vocabulary"
   },
   {
@@ -2078,21 +2087,21 @@
    "file": "src/image_correction/count_source.py",
    "name": "CROSS_CHECK_COUNTERS",
    "class": "protocol-bound",
-   "entries": 4,
+   "entries": 5,
    "reason": "wire-vocabulary"
   },
   {
    "file": "src/image_correction/count_source.py",
    "name": "SourceCounterKind",
    "class": "protocol-bound",
-   "entries": 3,
+   "entries": 4,
    "reason": "wire-vocabulary"
   },
   {
    "file": "src/image_correction/count_source.py",
    "name": "SOURCE_COUNTER_KINDS",
    "class": "protocol-bound",
-   "entries": 3,
+   "entries": 4,
    "reason": "wire-vocabulary"
   },
   {
@@ -4024,14 +4033,14 @@
    "file": "src/image_correction/merged_concept_evidence.py",
    "name": "MergedRoute",
    "class": "protocol-bound",
-   "entries": 3,
+   "entries": 4,
    "reason": "wire-vocabulary"
   },
   {
    "file": "src/image_correction/merged_concept_evidence.py",
    "name": "CLOUD_MERGED_ROUTES",
    "class": "protocol-bound",
-   "entries": 2,
+   "entries": 3,
    "reason": "wire-vocabulary"
   },
   {
@@ -9693,7 +9702,7 @@
   {"file": "src/image_correction/openai_vlm_settings.py", "name": "Role", "class": "protocol-bound", "entries": 2, "reason": "Closed stage role names of the OpenAI provider contract, matched exactly; not a language table."},
   {"file": "src/image_correction/openai_vlm_settings.py", "name": "REGISTRY", "class": "protocol-bound", "entries": 2, "reason": "Closed stage role names of the OpenAI provider contract, matched exactly; not a language table."},
   {"file": "src/image_correction/openai_vlm_settings.py", "name": "Mode", "class": "protocol-bound", "entries": 2, "reason": "Closed job mode names of the OpenAI provider contract, matched exactly; not a language table."},
-  {"file": "src/image_correction/openai_vlm_settings.py", "name": "ROLE_CONTRACTS", "class": "protocol-bound", "entries": 18, "reason": "OpenAI role modes and transfer cardinalities include the edit count role's exact SOURCE and CANDIDATE pair, the generation identity judge, the store description stage and the single-picture generation count reading."},
+  {"file": "src/image_correction/openai_vlm_settings.py", "name": "ROLE_CONTRACTS", "class": "protocol-bound", "entries": 23, "reason": "OpenAI role modes and transfer cardinalities include the edit count role's exact SOURCE and CANDIDATE pair, the single-SOURCE count reading, the merged call, the text-only readers, the generation identity judge, the store description stage and the single-picture generation count reading."},
   {"file": "src/image_correction/openai_vlm_settings.py", "name": "_Profile.model_config", "class": "protocol-bound", "entries": 1, "reason": "Pydantic schema controls define object parsing and serialization behavior."},
   {"file": "src/image_correction/vlm_provider_ids.py", "name": "PROVIDER_OPENAI", "class": "protocol-bound", "entries": 1, "reason": "Canonical provider identity used by the backend registry and attribution."},
   {"file": "src/image_correction/vlm_provider_ids.py", "name": "PROVIDER_CLAUDE", "class": "protocol-bound", "entries": 1,"reason": "Reviewed R3_T93_RATCHET_EVIDENCE_4C-runtime-08.md:86 for the full expression and consumer."},

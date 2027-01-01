@@ -52,6 +52,7 @@ from image_correction.merged_vlm_contract import (
     build_merged_request,
     parse_merged_reply,
     render_merged_request,
+    without_wire_nulls,
 )
 from image_correction.merged_vlm_references import ConceptBinding, MergedCallResult
 from image_correction.merged_vlm_repair import (
@@ -148,7 +149,9 @@ CLAUDE_JOB_NOT_REGISTERED: Final = "claude_job_not_registered"
 # Protocol-bound: the planner provider kinds a merged cloud route may have (decision 526) and the
 # stored route label each one writes; a refusal label is ``<route>_setup_refused`` and
 # ``<route>_job_not_registered`` (the Claude values above).
-_CLOUD_ROUTE_KINDS: Final = frozenset({PlannerProviderKind.CLAUDE, PlannerProviderKind.GEMINI})
+_CLOUD_ROUTE_KINDS: Final = frozenset(
+    {PlannerProviderKind.CLAUDE, PlannerProviderKind.GEMINI, PlannerProviderKind.OPENAI}
+)
 _OWNER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _FAMILY = re.compile(r"[a-z0-9][a-z0-9_]{0,31}")
 # Outcomes after which a second local attempt cannot help (the deadline is spent, or a refusal or
@@ -158,14 +161,16 @@ _NO_RETRY: Final = frozenset(
 )
 
 
-def _cloud_route(descriptor: PlannerProviderDescriptor) -> Literal["claude", "gemini"]:
+def _cloud_route(descriptor: PlannerProviderDescriptor) -> Literal["claude", "gemini", "openai"]:
     """The stored route label of a cloud route's descriptor; any other kind is refused."""
 
     if descriptor.provider_kind is PlannerProviderKind.CLAUDE:
         return "claude"
     if descriptor.provider_kind is PlannerProviderKind.GEMINI:
         return "gemini"
-    raise ValueError("a merged cloud route is a Claude or Gemini route")
+    if descriptor.provider_kind is PlannerProviderKind.OPENAI:
+        return "openai"
+    raise ValueError("a merged cloud route is a Claude, Gemini or OpenAI route")
 
 
 def _repair_issue_codes(
@@ -780,8 +785,8 @@ class MergedVlmService:
             or not escalation.primary
         ):
             raise ValueError(
-                "the merged cloud route must be a primary Claude or Gemini route with 0 or 1 "
-                "repair (decision 1011: no local-first escalation)"
+                "the merged cloud route must be a primary Claude, Gemini or OpenAI route with 0 or "
+                "1 repair (decision 1011: no local-first escalation)"
             )
         # Decision 412: a cloud route makes no local call, so the local attempt keys are null
         # exactly then (the profile validator says the same; this keeps the service honest alone).
@@ -1318,6 +1323,7 @@ class MergedVlmService:
         previous: tuple[str, MergedReply | None] | None = None
         for repair in (False, True):
             first_content = None
+            readable_first = None
             negative_scopes = None
             retag = None
             if repair:
@@ -1330,6 +1336,15 @@ class MergedVlmService:
                 ):
                     return
                 first_content, first = previous
+                readable_first = (
+                    without_wire_nulls(
+                        first_content,
+                        rendered.request,
+                        max_response_bytes=self._planning.max_response_bytes,
+                    )
+                    if descriptor.provider_kind is PlannerProviderKind.OPENAI
+                    else first_content
+                )
                 if operation_issue_from_attempts(state.attempts) is not None:
                     retag = state.retag
                     if retag is None or not retag.replays(first_content, state.attempts):
@@ -1337,7 +1352,7 @@ class MergedVlmService:
                 if plan_required:
                     negative_scopes = _reply_negative_scopes(
                         step.original,
-                        first_content,
+                        readable_first,
                         max_response_bytes=self._planning.max_response_bytes,
                         edit_instruction=step.edit_instruction,
                         merged=True,
@@ -1465,7 +1480,7 @@ class MergedVlmService:
                 trigger=trigger,
                 hold=repair,
                 first=first,
-                first_content=first_content,
+                first_content=readable_first,
                 negative_scopes=negative_scopes,
                 retag=retag,
             )
@@ -1550,6 +1565,7 @@ class MergedVlmService:
                 completion.content,
                 rendered.request,
                 max_response_bytes=planning.max_response_bytes,
+                null_optionals=descriptor.provider_kind is PlannerProviderKind.OPENAI,
             )
         except MergedReplyError as error:
             too_large = error.code == "response_too_large"
@@ -1932,7 +1948,7 @@ class _CallState:
         self.ledger: RequirementLedger | None = None
         self.reply: MergedReply | None = None
         self.model: str | None = None
-        self.route: Literal["local", "claude", "gemini"] | None = None
+        self.route: Literal["local", "claude", "gemini", "openai"] | None = None
         # The reply of the latest ``_accept`` that parsed (a repair is held to the first one).
         self.parsed: MergedReply | None = None
         # Decision 236: why Claude was asked and what the Claude side did (None: never asked).

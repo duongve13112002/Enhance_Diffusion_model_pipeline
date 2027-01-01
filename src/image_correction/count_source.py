@@ -84,6 +84,7 @@ SAM_CROSS_CHECK: Final = "sam_cross_check"
 VLM_CROSS_CHECK: Final = "vlm_cross_check"
 CLAUDE_CROSS_CHECK: Final = "claude_cross_check"
 GEMINI_CROSS_CHECK: Final = "gemini_cross_check"
+OPENAI_CROSS_CHECK: Final = "openai_cross_check"
 UNVERIFIED: Final = "unverified"
 CROSS_CHECK_COUNTERS: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -91,6 +92,7 @@ CROSS_CHECK_COUNTERS: Final[Mapping[str, str]] = MappingProxyType(
         VLM_CROSS_CHECK: "vlm",
         CLAUDE_CROSS_CHECK: "claude",
         GEMINI_CROSS_CHECK: "gemini",
+        OPENAI_CROSS_CHECK: "openai",
     }
 )
 RELATIVE_COUNT_METHODS: Final = (
@@ -98,12 +100,18 @@ RELATIVE_COUNT_METHODS: Final = (
     VLM_CROSS_CHECK,
     CLAUDE_CROSS_CHECK,
     GEMINI_CROSS_CHECK,
+    OPENAI_CROSS_CHECK,
     UNVERIFIED,
 )
-SourceCounterKind = Literal["vlm", "claude", "gemini"]
+SourceCounterKind = Literal["vlm", "claude", "gemini", "openai"]
 # Protocol-bound: the call-based SOURCE counters a stored record may name (an exact allowlist; a
 # retired or differently spelled kind is never reusable).
-SOURCE_COUNTER_KINDS: Final[tuple[SourceCounterKind, ...]] = ("vlm", "claude", "gemini")
+SOURCE_COUNTER_KINDS: Final[tuple[SourceCounterKind, ...]] = (
+    "vlm",
+    "claude",
+    "gemini",
+    "openai",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1072,6 +1080,7 @@ __all__ = [
     "COUNT_SOURCE_SCHEMA",
     "CROSS_CHECK_COUNTERS",
     "GEMINI_CROSS_CHECK",
+    "OPENAI_CROSS_CHECK",
     "RELATIVE_COUNT_METHODS",
     "SAM_CROSS_CHECK",
     "SOURCE_COUNTER_KINDS",
