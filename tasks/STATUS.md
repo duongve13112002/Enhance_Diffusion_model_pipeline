@@ -4,7 +4,7 @@ One file for the project state and the audit findings (decision 1229). Update it
 
 ## 1. Updated and conclusion
 
-**Updated 2026-12-31 21:30 ICT** (audit by the PM with five read-only agents; branch `r3-batch-20261011` at cd9e6bbd plus the audit commit).
+**Updated 2027-01-01 11:45 ICT** (new PM session since 09:00; the audit below is of 2026-12-31). Today: the audit commits are green on CI and GitHub `main` = abc11990 (run 53072921135, repository private again, checked 11:13). Batch 3 is local and NOT pushed: the queue merge (c3ff3a0b), T55b.3 (50c2c9ac) and decisions 1232 to 1236; its last focused test run is in progress. The cloud pull request 1 (T65 to T68) is red on two tests and is merged after batch 3 with a repair (section 3, group 3).
 
 **Is the project on course? Partly.**
 - The product direction is right: generation, edit and generate-then-correct exist in code with the planner, references, verification and delivery steps the user asked for; no rule violation of the worst class was found in source.
@@ -59,8 +59,8 @@ Verified on 2026-12-31 in git or code, not taken from documents. "Branch" = `r3-
 
 | Item | State |
 |---|---|
-| T55b.3 merge | Review FAIL 21:50 (three fail-closed settings defects), Codex repair e866da5f, Claude delta review PASS 22:17. Left: rebase onto the branch after the queue merge, add the four registry rows that are missing at its base, merge. |
-| This audit | Sections 2 and 4 wait for the user. |
+| Batch 3 (local, not pushed) | Queue 560f5974 merged as c3ff3a0b with no conflict (1,438 focused tests passed; 2 witness rows fixed by regenerating the manifest). T55b.3 squashed onto it as 50c2c9ac: 9 keep-both conflicts resolved by the PM, the stale `MAX_REPORT_BYTES` fixture row dropped, VLM role vocabulary 21, OpenAI `ROLE_CONTRACTS` 18 (763 focused tests passed). Uncommitted repairs after the pre-push lint: two flake8 findings, and `NamedEditStageClient.complete` (`claude_runtime.py`) now takes and refuses the two new base arguments (PM's own runtime change, fail-closed, NOT reviewed by a worker). `test_a_job_that_waits_too_long_expires` was red under machine load (submissions 0.3-0.45 s against a 0.3 s wait bound, measured by a probe; red on the queue tree too): bound raised to 3 s in the test. Left: last test run, commit, lint ALL CLEAN, push, CI. |
+| Cloud pull request 1 (T65 to T68) | Built and reviewed in the cloud session (12 commits, no AI attribution in commits). CI run 53073147166: 8,596 passed, 2 failed (`test_demo_overlay_655.py`: T68 edited two byte-pinned profiles `configs/evaluation/r3-gen-8gb*.example.yaml`). The user confirmed the merge (1236) and that WP8 stays (1234). Left: merge after batch 3 is green, keep our bytes of the two profiles, batch 4 CI. |
 
 ### Group 4: not started
 
@@ -133,12 +133,15 @@ Checked and clean in source: no stub or TODO in required paths, no write outside
 
 ## 5. Next three tasks
 
-1. Push the audit commits with one CI run, then merge the queue commit 560f5974 (worktree `placement1230`) into the branch, run the registry and role-table tests before the push, then batch 3 CI.
-2. T55b.3: rebase e866da5f onto the branch after the queue, fix the four registry rows, merge (D5).
-3. T64 with the rotated-photo and OpenAI-reference work (P2, P3, P4); T65 to T68 (lighter process and archive rest) run beside them.
+1. Push batch 3 (queue + T55b.3) with one CI run; promote main when green; repository private.
+2. Merge the cloud pull request 1 with the two-profile repair; batch 4 CI.
+3. T64 with the rotated-photo and OpenAI-reference work (P2, P3, P4) through CLI workers; then the FLUX requalification (T4g) and the live laptop rounds the user allowed (1235).
+
+Dates and slips: `.tmp/pm-state/next-tasks.md`.
 
 ## 6. Log
 
+- 2027-01-01. CI run 53072921135 on abc11990 green 10:13; main promoted to abc11990, repository private 11:13. Queue and T55b.3 merged locally (batch 3, not pushed). Cloud pull request 1 exists, its CI red on two byte-pin tests. Decisions 1232 to 1236 (peer sessions by recent activity, WP8 stays, live rounds allowed inside the ledgers, local work only, cloud pull request merged by the PM). The old PM session archived, two stale peer sessions deleted with the user's go.
 - 2026-12-31. Decision 1231: T65 to T68 and the 16 stale markers go to ONE cloud session on branch `cloud/process-t65-t68` (cut from `r3-batch-20261011`), which reviews with in-app QA agents, commits as `duongve` with no AI attribution, pushes only its branch and opens a draft pull request; the local PM runs CI and merges. The user starts it; not started when this line was written.
 - 2026-12-31. Audit commits pushed to the branch 22:46 (head 34669d9c), no CI run on them yet.
 - 2026-12-31. T55b.3 repaired (e866da5f) and delta review PASS 22:17; not yet in the branch.
