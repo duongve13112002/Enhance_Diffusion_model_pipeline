@@ -117,12 +117,22 @@ class NamedEditStageClient(ClaudeStageClient):
         escalation: ClaudeEscalationTicket | None = None,
         reserve_before_credentials: bool = False,
         named_edit_binding: Mapping[str, object] | None = None,
+        exact_evaluation_candidate: bool = False,
+        is_active: Callable[[], bool] | None = None,
     ) -> ClaudeStageCompletion[T]:
         from image_correction.named_edit_verification import admit_edit_call
         from image_correction.resources import run_non_abandonable_thread
 
         try:
-            if escalation is not None or deadline is None or named_edit_binding is not None:
+            # The generation count options of the base client have no meaning for a named edit
+            # call: a caller that sets one is refused before any spend.
+            if (
+                escalation is not None
+                or deadline is None
+                or named_edit_binding is not None
+                or exact_evaluation_candidate
+                or is_active is not None
+            ):
                 raise ClaudePreDispatchError("request_admission", "named_edit_call_refused")
             call_id, source, candidate = admit_edit_call(
                 self._resolved, request, phase=self._phase, deadline=deadline, reader=self._reader

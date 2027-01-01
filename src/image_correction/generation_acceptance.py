@@ -354,11 +354,11 @@ class GenerationCountGate:
             raise GenerationAcceptanceError("count_gate_invalid")
         if self.route == "openai" and self.enforcement != "qualified_route":
             raise GenerationAcceptanceError("count_gate_invalid")
+        from image_correction.generation_count_reader import QualifiedGenerationRoute
+
         for route in (self.qualification, self.projection_qualification):
             if route is None:
                 continue
-            from image_correction.generation_count_reader import QualifiedGenerationRoute
-
             if not isinstance(route, QualifiedGenerationRoute) or self.route == "none":
                 raise GenerationAcceptanceError("count_gate_invalid")
 

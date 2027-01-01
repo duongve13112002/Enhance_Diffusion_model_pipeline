@@ -244,8 +244,10 @@ async def test_a_stale_etag_does_not_cancel_a_waiting_correction(project_tmp: Pa
 
 @both
 async def test_a_job_that_waits_too_long_expires(project_tmp: Path, kind: str) -> None:
+    # The wait bound must exceed the time three submissions take on a loaded machine (0.3 to
+    # 0.45 s each was measured): a shorter bound expires the first two before they are claimed.
     async with ServiceRig(
-        kind, project_tmp, max_wait_seconds=0.3, scan_interval_seconds=0.05
+        kind, project_tmp, max_wait_seconds=3.0, scan_interval_seconds=0.05
     ) as rig:
         for index in range(3):
             await rig.submit(f"expire-{index}")
@@ -511,7 +513,8 @@ async def test_a_queued_correction_keeps_each_part_in_its_role(bundle: bytes, ma
     receipt = SimpleNamespace(job_id="job-1", request_sha256=prepared.request_sha256)
 
     def restore(items: tuple[bytes, ...]) -> tuple[PreparedCorrection, str]:
-        return PreparedCorrection.from_queue(SimpleNamespace(receipt=receipt, parts=items))  # type: ignore[arg-type]
+        claimed = SimpleNamespace(receipt=receipt, parts=items)
+        return PreparedCorrection.from_queue(claimed)  # type: ignore[arg-type]
 
     assert restore(parts) == (prepared, "key-1")
     broken = [parts[:-1], (*parts, b"surplus"), (parts[0], parts[2], parts[1], *parts[3:])]
