@@ -19,9 +19,9 @@ uses compact UTF-8 JSON, so the empty-slot JSON length plus the ASCII data URL l
 determines the encoded body length before dispatch. Gemini retains the pinned
 Interactions client and its ordered inline image blocks.
 
-Self-hosted editor examples select `upright` on the binding and its project listener.
-The byte-pinned `r3-gen-8gb` and `r3-gen-8gb-correction` profiles retain their explicit
-`preserve_bytes` values. Untagged images keep their bytes with either setting. A
+Self-hosted editor examples, including `r3-gen-8gb` and `r3-gen-8gb-correction`, select
+`upright` on the binding and its project listener. Both 8 GB profiles select
+`preserve_bytes` for Gemini. Untagged images keep their bytes with either setting. A
 transport that requires an upright encoded source refuses `preserve_bytes` when a
 displayed-frame mask would disagree. The hosted OpenAI editor also refuses different
 stored and displayed canvas dimensions before dispatch for an unmasked edit.

@@ -698,18 +698,30 @@ async def test_valid_native_mask_reference_request_uses_ordered_memory_tuples() 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "policy", ["preserve_bytes", "upright", None], ids=["preserve", "upright", "dev"]
+    ("policy", "profile"),
+    [
+        pytest.param("preserve_bytes", None, id="preserve"),
+        pytest.param("upright", None, id="upright"),
+        pytest.param(None, "configs/dev.yaml", id="dev"),
+        pytest.param(None, "configs/evaluation/r3-gen-8gb.example.yaml", id="gen-8gb"),
+        pytest.param(
+            None, "configs/evaluation/r3-gen-8gb-correction.example.yaml", id="correction-8gb"
+        ),
+    ],
 )
-async def test_multipart_source_orientation_uses_the_binding_policy(policy: str | None) -> None:
+async def test_multipart_source_orientation_uses_the_binding_policy(
+    policy: str | None, profile: str | None
+) -> None:
     from test_editor_client import rotated_request
 
     request = rotated_request(edit_request())
     original = request.source.data
-    if policy is None:
+    if profile is not None:
         root = Path(__file__).resolve().parents[2]
-        editor = load_runtime_settings("configs/dev.yaml", root).settings.editor
+        editor = load_runtime_settings(profile, root).settings.editor
         policy = editor.openai_images_routes["sdxl-images-edit"].edit_source_orientation
         assert editor.local_services["sdxl"].edit_source_orientation == policy == "upright"
+    assert policy is not None
     settings = config(edit_source_orientation=policy)
     transport = FakeTransport()
     client = adapter(transport, settings=settings)

@@ -302,7 +302,7 @@ editor:
   openai_images_routes:
     sdxl-images-edit:
       reference_manifest_required: false
-      edit_source_orientation: preserve_bytes
+      edit_source_orientation: upright
       reference_transfer: null
       reference_long_side: null
       protocol: openai_images_edit
@@ -348,7 +348,7 @@ editor:
       capability_evidence_sha256: "b5f3d04918774c3a5874967eb60c85132d2b28538aaff562d70fa2db09bb57e6"
     flux2-klein-images-edit:
       reference_manifest_required: false
-      edit_source_orientation: preserve_bytes
+      edit_source_orientation: upright
       reference_transfer: null
       reference_long_side: null
       protocol: openai_images_edit
@@ -413,7 +413,7 @@ editor:
     # qualifies it (see configs/dev.yaml).
     flux2-klein-global-images-edit:
       reference_manifest_required: false
-      edit_source_orientation: preserve_bytes
+      edit_source_orientation: upright
       reference_transfer: null
       reference_long_side: null
       protocol: openai_images_edit
@@ -475,7 +475,7 @@ editor:
       capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
     qwen-image-images-edit:
       reference_manifest_required: false
-      edit_source_orientation: preserve_bytes
+      edit_source_orientation: upright
       reference_transfer: null
       reference_long_side: null
       protocol: openai_images_edit
@@ -556,7 +556,7 @@ editor:
     # carries no preservation or technical-verification entry for it.
     qwen-image-base-images-edit:
       reference_manifest_required: false
-      edit_source_orientation: preserve_bytes
+      edit_source_orientation: upright
       reference_transfer: null
       reference_long_side: null
       protocol: openai_images_edit
@@ -629,7 +629,7 @@ editor:
     # its evidence comes from images_edit_capacity_one_qualification.
     qwen-image-2048-images-edit:
       reference_manifest_required: false
-      edit_source_orientation: preserve_bytes
+      edit_source_orientation: upright
       reference_transfer: null
       reference_long_side: null
       protocol: openai_images_edit
@@ -729,7 +729,7 @@ editor:
     transport_retries: 0
   local: &sdxl_editor
     reference_manifest_required: false
-    edit_source_orientation: preserve_bytes
+    edit_source_orientation: upright
     backend: sdxl_inpainting
     model_package_id: null
     model_family: null
@@ -860,7 +860,7 @@ editor:
       negative_prompt: null
       max_negative_prompt_characters: 1024
       reference_manifest_required: true
-      edit_source_orientation: preserve_bytes
+      edit_source_orientation: upright
       backend: flux2_klein_native_mask
       flux_global_edit:
         guidance_scale: 1.0
@@ -1059,7 +1059,7 @@ editor:
       negative_prompt: null
       max_negative_prompt_characters: 1024
       reference_manifest_required: true
-      edit_source_orientation: preserve_bytes
+      edit_source_orientation: upright
       backend: qwen_image_2_1
       prompt_contract:
         model_family: qwen-image-2.1
@@ -1272,7 +1272,7 @@ editor:
       negative_prompt: null
       max_negative_prompt_characters: 1024
       reference_manifest_required: true
-      edit_source_orientation: preserve_bytes
+      edit_source_orientation: upright
       backend: qwen_image_2_1
       prompt_contract:
         model_family: qwen-image-2.1

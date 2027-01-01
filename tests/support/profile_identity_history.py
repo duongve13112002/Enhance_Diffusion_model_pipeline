@@ -112,6 +112,63 @@ def _pre_t59_base_profile_bytes(data: bytes) -> bytes:
     return text.encode("utf-8")
 
 
+_T64_GEMINI_REFERENCE_TRANSFER = {
+    "max_edge_px": 2048,
+    "min_edge_px": 1,
+    "max_pixels": 4194304,
+    "max_transfer_bytes": 14680064,
+    "max_total_transfer_bytes": 14680064,
+    "max_original_bytes": 67108864,
+    "max_decode_pixels": 16777216,
+    "max_total_decode_pixels": 67108864,
+    "max_aspect_error": 0.02,
+}
+_T64_THIRD_PARTY_REFERENCE_TRANSFER = _T64_GEMINI_REFERENCE_TRANSFER | {
+    "max_transfer_bytes": 16777216,
+    "max_total_transfer_bytes": 67108864,
+}
+_T64_OPENAI_REFERENCE_TRANSFER = _T64_GEMINI_REFERENCE_TRANSFER | {
+    "max_edge_px": 1024,
+    "max_pixels": 1048576,
+    "max_transfer_bytes": 4194304,
+    "max_total_transfer_bytes": 6291456,
+    "max_original_bytes": 33554432,
+    "max_total_decode_pixels": 33554432,
+}
+
+
+def restore_pre_t64(payload: dict[str, Any]) -> None:
+    """Remove the committed source-orientation and reference-transfer additions."""
+    editor = payload.get("editor") or {}
+    for listener in (editor.get("local"), *(editor.get("local_services") or {}).values()):
+        if listener is not None and "edit_source_orientation" in listener:
+            assert listener.pop("edit_source_orientation") == "upright"
+
+    bindings = editor.get("openai_images_routes") or {}
+    for binding in (editor.get("openai_images"), *bindings.values()):
+        if binding is None or "edit_source_orientation" not in binding:
+            continue
+        boundary = binding["data_boundary"]
+        assert boundary in ("self_hosted", "third_party")
+        if boundary == "self_hosted":
+            assert binding.pop("edit_source_orientation") == "upright"
+            assert binding.pop("reference_transfer") is None
+        else:
+            assert binding.pop("edit_source_orientation") == "preserve_bytes"
+            assert binding.pop("reference_transfer") == _T64_THIRD_PARTY_REFERENCE_TRANSFER
+
+    gemini = editor.get("gemini")
+    if gemini is not None and "edit_source_orientation" in gemini:
+        assert gemini.pop("edit_source_orientation") == "preserve_bytes"
+        assert gemini.pop("max_input_pixels") == 16777216
+        assert gemini.pop("reference_transfer") == _T64_GEMINI_REFERENCE_TRANSFER
+
+    openai = payload.get("openai_image")
+    if openai is not None and "edit_source_orientation" in openai:
+        assert openai.pop("edit_source_orientation") == "upright"
+        assert openai.pop("reference_transfer") == _T64_OPENAI_REFERENCE_TRANSFER
+
+
 def _restore_pre_t6_generation_mask(payload: dict[str, Any]) -> None:
     """Reverse the shipped generation mask policy for older profile pins."""
     images = (payload.get("generation_pipeline") or {}).get("request_images")
@@ -497,8 +554,9 @@ def _replace_key_in_place(
 def restore_pre_store_pages(payload: dict[str, Any]) -> dict[str, Any]:
     """Reverse T17's committed scan and artifact settings for historical profile pins.
 
-    Reverse the queue, restoration and mask settings that followed T17 first.
+    Reverse the editor media, queue, restoration and mask settings that followed T17 first.
     """
+    restore_pre_t64(payload)
     restore_pre_t59(payload)
     restore_pre_t58(payload)
     _restore_pre_t6_generation_mask(payload)

@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1126** in 138 files. Classes: protocol-bound 835, artifact-bound 141, safety-bound 150.
+Total caps: **1127** in 139 files. Classes: protocol-bound 836, artifact-bound 141, safety-bound 150.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1145,6 +1145,7 @@ Total caps: **1126** in 138 files. Classes: protocol-bound 835, artifact-bound 1
 | 1124 | `config.py` | `QueueSettings` | `disk_budget_bytes` | `SQLITE_COUNT_LIMIT_MAX` | `gt=0` | artifact-bound | keep | R605 |
 | 1125 | `job_queue.py` | `DurableJobQueue._read_parts` | `-` | `max_bytes=row.spool_size` | - | safety-bound | keep | R606 |
 | 1126 | `config.py` | `GenerationCountProjectionSettings` | `max_calls_per_job` | `MAX_GENERATION_COUNT_PROJECTION_CALLS` | `ge=0` | protocol-bound | keep | R607 |
+| 1127 | `editor_source_media.py` | `SourceOrientationRecord` | `exif_orientation` | `_LAST_EXIF_ORIENTATION` | `ge=_IDENTITY_ORIENTATION` | protocol-bound | keep | R608 |
 
 ## Reasons
 
@@ -1757,6 +1758,7 @@ Total caps: **1126** in 138 files. Classes: protocol-bound 835, artifact-bound 1
 | R605 | artifact-bound | 1 | The queue spool counter uses SQLite INTEGER. The shared bound leaves headroom for arithmetic on recorded byte counts. |
 | R606 | safety-bound | 1 | The claimed spool is read up to its recorded exact byte length. The same read checks its length and SHA-256 before any parts are used. |
 | R607 | protocol-bound | 1 | A generation job owns one projection slot and one job-scoped COUNT request ID. A second reading would reuse the same request identity. |
+| R608 | protocol-bound | 1 | EXIF Orientation (tag 274) defines exactly eight values from 1 through 8. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

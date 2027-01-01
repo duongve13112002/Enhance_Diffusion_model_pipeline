@@ -130,8 +130,9 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
     # Decisions 1216 and 1217 added only explicit editor transport declarations.
     previous = path.read_bytes()
     for declaration, count in (
-        (b"\n    edit_source_orientation: preserve_bytes\n", 2),
-        (b"\n      edit_source_orientation: preserve_bytes\n", 9),
+        (b"\n    edit_source_orientation: preserve_bytes\n", 1),
+        (b"\n    edit_source_orientation: upright\n", 1),
+        (b"\n      edit_source_orientation: upright\n", 9),
         (b"\n      reference_transfer: null\n", 6),
         (
             b"\n    max_input_pixels: 16777216\n"
