@@ -88,6 +88,8 @@ CLOUD_OPT_IN_FILES = frozenset(
         "configs/external-openai-images.example.yaml",
         "configs/overlays/claude-haiku-primary-arm.example.yaml",
         "configs/overlays/gemini-edit-vlm.example.yaml",
+        # Decision 1214: the Gemini generation verifier fragment, shipped with its window off.
+        "configs/overlays/gemini-generation-verifier.example.yaml",
         "configs/overlays/gemini-generator.example.yaml",
         "configs/overlays/gemini-vlm.example.yaml",
         "configs/overlays/haiku-planner-fold-check.example.yaml",

@@ -30,7 +30,7 @@ from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
 
-from .claude_settings import CLAUDE_CALL_ROLES
+from .claude_settings import CLAUDE_CALL_ROLES, CLAUDE_EDIT_PLANNING_ROLES
 from .openai_vlm_settings import ROLE_CONTRACTS, load_codec, registered_role
 from .verifier_attestation import verifier_may_attest
 from .vlm_provider_ids import (
@@ -428,8 +428,8 @@ CLAUDE_ROLE_GRANTS: Final[Mapping[str, str | None]] = {
     "merged_vlm": "merged_vlm_primary",
     "prompt_enhancement": "prompt_enhancement_primary",
     "concept_select": "concept_select_primary",
-    "edit_concept_select": None,
-    "reference_judge": None,
+    "edit_concept_select": "edit_concept_select",
+    "reference_judge": "reference_judge",
     "reviewed_second_reader": "reader",
     "image_reader": "reader",
     "model_text_reader": "reader",
@@ -442,7 +442,7 @@ GEMINI_ROLE_STAGES: Final[Mapping[str, str | None]] = {
     "edit_planner": "edit_planner",
     "audit": "audit",
     "edit_verifier": "edit_verifier",
-    "generation_verifier": None,
+    "generation_verifier": "generation_verifier",
     "generation_count": None,
     "reference_verifier": "reference_verify",
     "identity_judge": "reference_verify",
@@ -894,6 +894,20 @@ def _fill(target: dict[str, Any], path: tuple[str, ...], value: str) -> None:
     node[path[-1]] = value
 
 
+# The legacy policy block whose identity leaves a binding may fill. ``generation_verifier`` is not
+# legacy: it states its whole policy, so an absent identity stays absent and is refused at load.
+_NAMED_CLAUDE_POLICY: Final = ("generation_pipeline", "named_claude_verification")
+
+
+def _generation_policy_path(raw: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """The generation verifier's own policy block, when the profile declares one."""
+
+    for path in (_NAMED_CLAUDE_POLICY, ("generation_pipeline", "generation_verifier")):
+        if _dig(raw, path) is not None:
+            return path
+    return None
+
+
 def compile_role_leaves(raw: Mapping[str, Any]) -> Mapping[str, Any]:
     """Fill the legacy role leaves a binding determines, only where the profile left them out.
 
@@ -927,11 +941,17 @@ def compile_role_leaves(raw: Mapping[str, Any]) -> Mapping[str, Any]:
             role == "edit_verifier"
             and raw.get("correction") is None
             and definition("generation_verifier") is not None
-            and _dig(result, ("generation_pipeline", "named_claude_verification")) is None
+            and _generation_policy_path(result) is None
         ):
             continue
         backend = definition(role)
         if backend is None:
+            continue
+        # These hosted edit grants pin the provider fields as well as the registry binding.
+        if role in {"edit_concept_select", "reference_judge"} and backend.get("provider") in {
+            "claude",
+            "openai",
+        }:
             continue
         for path, kind in leaves:
             if path[-2:] == ("mark_inventory", "provider_id") or path[-1] == "model_id":
@@ -948,11 +968,13 @@ def compile_role_leaves(raw: Mapping[str, Any]) -> Mapping[str, Any]:
                 apply(path, backend.get("model_id"))
     generation = definition("generation_verifier")
     if generation is not None:
-        named_path = ("generation_pipeline", "named_claude_verification")
-        if _dig(result, named_path) is not None:
-            apply((*named_path, "provider_id"), generation.get("provider"))
-            apply((*named_path, "model_id"), generation.get("model_id"))
-        elif raw.get("correction") is None or definition("edit_verifier") is None:
+        policy_path = _generation_policy_path(result)
+        if policy_path == _NAMED_CLAUDE_POLICY:
+            apply((*policy_path, "provider_id"), generation.get("provider"))
+            apply((*policy_path, "model_id"), generation.get("model_id"))
+        elif policy_path is None and (
+            raw.get("correction") is None or definition("edit_verifier") is None
+        ):
             apply(("verification", "provider_id"), generation.get("provider"))
             apply(("verification", "model_id"), generation.get("model_id"))
     members = bindings.get("model_memory")
@@ -1367,6 +1389,7 @@ def family_facts(settings: Any) -> FamilyFacts:
             "sam_concept",
             "prompt_enhancement_primary",
             "merged_vlm_primary",
+            *CLAUDE_EDIT_PLANNING_ROLES,
             "count",
         ):
             if claude.escalation.allows(role):

@@ -192,6 +192,20 @@ def _named_modules(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     return named
 
 
+def test_resume_fingerprint_binds_the_reference_judge_and_its_reply_admission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _named_modules(monkeypatch) >= {
+        "auto_reference_artifacts",
+        "auto_reference_audit",
+        "auto_reference_judge_receipt",
+        "auto_reference_split_replay",
+        "auto_reference_stage",
+        "reference_judge_providers",
+        "reviewed_authorizations",
+    }
+
+
 def test_every_admission_module_the_reference_scope_reaches_is_named_or_exempt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -193,6 +193,8 @@ claude:
     merged_vlm_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     verification_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     concept_select_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    edit_concept_select: null
+    reference_judge: null
     reference_verify_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     prompt_enhancement_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     model_memory_confirm: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
@@ -276,6 +278,8 @@ claude:
       # configs/overlays/claude-haiku-primary-arm.example.yaml.
       merged_vlm_primary:
         enabled: false
+      edit_concept_select: null
+      reference_judge: null
     budget:
       max_calls_per_job: 3
       # Per-key rolling 24 h ceiling (decision 312c); this host share below must not exceed it.

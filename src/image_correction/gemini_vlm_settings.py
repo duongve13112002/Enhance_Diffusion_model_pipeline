@@ -52,6 +52,7 @@ GeminiVlmStage = Literal[
     "sam_concept",
     "reader",
     "edit_concept_select",
+    "generation_verifier",
 ]
 GEMINI_VLM_STAGES: Final[tuple[GeminiVlmStage, ...]] = (
     "concept_select",
@@ -66,6 +67,7 @@ GEMINI_VLM_STAGES: Final[tuple[GeminiVlmStage, ...]] = (
     "sam_concept",
     "reader",
     GEMINI_EDIT_CONCEPT_STAGE,
+    "generation_verifier",
 )
 # Protocol-bound: the manifest job mode a stage's jobs are registered under (route A runs on
 # generation jobs; the edit planner and the post-edit verifier run on edit jobs, decision 526).
@@ -94,6 +96,9 @@ GEMINI_SAM_CONCEPT_STAGE: Final = "sam_concept"
 # generation job (the trusted judge) and in an edit job, so it admits both manifest modes and each
 # call is admitted under the mode the pinned manifest registers its prompt for.
 GEMINI_READER_STAGE: Final = "reader"
+# Decision 1214: the verifier of a generated candidate. It runs on generation jobs only and is not
+# the edit verifier's stage: an edit window (decision 526) never admits or pays for its calls.
+GEMINI_GENERATION_VERIFIER_STAGE: Final = "generation_verifier"
 GEMINI_VLM_STAGE_MODE_SETS: Final[Mapping[str, frozenset[str]]] = {
     "concept_select": frozenset({"generate"}),
     GEMINI_EDIT_CONCEPT_STAGE: frozenset({"edit"}),
@@ -107,6 +112,7 @@ GEMINI_VLM_STAGE_MODE_SETS: Final[Mapping[str, frozenset[str]]] = {
     GEMINI_MODEL_MEMORY_STAGE: frozenset({"generate"}),
     GEMINI_SAM_CONCEPT_STAGE: frozenset({"edit"}),
     GEMINI_READER_STAGE: frozenset({"generate", "edit"}),
+    GEMINI_GENERATION_VERIFIER_STAGE: frozenset({"generate"}),
 }
 # The mode of a single-mode stage (the stages that predate mode sets); a stage with two modes has
 # no entry, so a caller that never states a mode for it is refused rather than guessed.
@@ -464,6 +470,7 @@ __all__ = [
     "GEMINI_EDIT_PLANNER_STAGE",
     "GEMINI_EDIT_VERIFIER_STAGE",
     "GEMINI_ENHANCEMENT_STAGE",
+    "GEMINI_GENERATION_VERIFIER_STAGE",
     "GEMINI_MODEL_MEMORY_STAGE",
     "GEMINI_READER_STAGE",
     "GEMINI_REFERENCE_JUDGE_STAGE",

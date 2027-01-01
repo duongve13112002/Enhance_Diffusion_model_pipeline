@@ -285,7 +285,15 @@ def resolved(
         settings=SimpleNamespace(
             correction=SimpleNamespace(references=references),
             gemini_vlm=SimpleNamespace(enabled=enabled, stages=stages, model="gem-model"),
-            claude=SimpleNamespace(enabled=enabled, model_id="claude-model"),
+            claude=SimpleNamespace(
+                enabled=enabled,
+                model_id="claude-model",
+                escalation=SimpleNamespace(allows=lambda role: role == "reference_judge"),
+            ),
+            openai_vlm=SimpleNamespace(
+                model="openai-model",
+                window=SimpleNamespace(role_limits={"reference_judge": 2} if enabled else {}),
+            ),
         )
     )
 
@@ -298,6 +306,9 @@ def test_configured_identity_follows_the_profile() -> None:
     assert configured_judge_identity(resolved("claude")) == ConfiguredJudgeIdentity(
         "claude", "claude_live", "claude-model"
     )
+    assert configured_judge_identity(resolved("openai")) == ConfiguredJudgeIdentity(
+        "openai", "openai_live", "openai-model"
+    )
 
 
 @pytest.mark.parametrize(
@@ -306,6 +317,7 @@ def test_configured_identity_follows_the_profile() -> None:
         resolved("gemini", enabled=False),
         resolved("gemini", stages=("count",)),
         resolved("claude", enabled=False),
+        resolved("openai", enabled=False),
         resolved("other"),
         SimpleNamespace(settings=SimpleNamespace(correction=SimpleNamespace(references=None))),
         SimpleNamespace(),

@@ -78,6 +78,8 @@ ROUTE_GEMINI_CLOUD: Final = "gemini_cloud"
 GEMINI_CONCEPT_STAGE: Final = "concept_select"
 GEMINI_EDIT_CONCEPT_STAGE: Final = "edit_concept_select"
 GEMINI_CONCEPT_STAGES: Final = (GEMINI_CONCEPT_STAGE, GEMINI_EDIT_CONCEPT_STAGE)
+# Wire roles distinguish edit authority from a generation catalogue grant.
+OPENAI_CONCEPT_ROLES: Final = ("concept_select", "edit_concept_select")
 # Decisions 456/457: the ids are the registry's (``vlm_provider_ids``); ``claude`` was
 # ``claude-api`` and ``local`` was ``vlm-role``.
 EVIDENCE_CLASS_OPENAI: Final = "experimental_openai_route_a"
@@ -630,10 +632,10 @@ class ConceptSelectionRecord(_Model):
                 self.evidence_class != EVIDENCE_CLASS_OPENAI
                 or self.route != ROUTE_OPENAI_CLOUD
                 or any(item is None for item in arm)
-                or self.arm_role != "concept_select"
+                or self.arm_role not in OPENAI_CONCEPT_ROLES
                 or self.vlm_stage is not None
             ):
-                raise ValueError("OpenAI route A must name the concept_select window")
+                raise ValueError("OpenAI route A must name its catalogue role and window")
         elif current == PROVIDER_GEMINI:
             if (
                 self.evidence_class != EVIDENCE_CLASS_GEMINI
@@ -808,7 +810,10 @@ class StageFailureRecord(_Model):
                 in (EVIDENCE_CLASS, EVIDENCE_CLASS_GEMINI, EVIDENCE_CLASS_OPENAI)
                 and not has_arm
             )
-            or (self.evidence_class == EVIDENCE_CLASS_OPENAI and self.arm_role != "concept_select")
+            or (
+                self.evidence_class == EVIDENCE_CLASS_OPENAI
+                and self.arm_role not in OPENAI_CONCEPT_ROLES
+            )
             or (self.evidence_class == EVIDENCE_CLASS_LOCAL and not has_none)
             or (
                 self.evidence_class == EVIDENCE_CLASS_GEMINI

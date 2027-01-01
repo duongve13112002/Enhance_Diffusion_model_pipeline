@@ -1536,10 +1536,12 @@ def test_linked_edit_scope_is_checked_without_enabling_dispatch(tmp_path: Path) 
 
 
 def test_role_scope_and_unknown_modes() -> None:
-    assert len(ROLE_CONTRACTS) == 16
+    assert len(ROLE_CONTRACTS) == 18
     assert set(ROLE_CONTRACTS) == ACTIVE_ROLES
     assert {
         "concept_select",
+        "edit_concept_select",
+        "reference_judge",
         "edit_planner",
         "merged_vlm",
         "reviewed_second_reader",
@@ -2120,7 +2122,14 @@ def test_closed_flow_matrix() -> None:
             "generation_count",
         ):
             modes = {"generate"}
-        if role in ("audit", "edit_verifier", "count", "count_source"):
+        if role in (
+            "audit",
+            "edit_verifier",
+            "count",
+            "count_source",
+            "edit_concept_select",
+            "reference_judge",
+        ):
             modes = {"edit"}
         assert spec.modes == modes
         for mode in ("generate", "edit"):

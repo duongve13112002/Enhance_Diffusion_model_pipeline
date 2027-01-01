@@ -135,6 +135,7 @@ from image_correction.route_a_provider import (
 from image_correction.route_a_reply_capture import CREDENTIAL_IN_REPLY, ReplyCapture
 from image_correction.route_a_reply_failure import reply_failure_row
 from image_correction.secrets import SecretLoadError
+from image_correction.vlm_provider_ids import PROVIDER_OPENAI
 from image_correction.vlm_providers import JobIdentity, StageBinding
 
 if TYPE_CHECKING:
@@ -303,6 +304,8 @@ class ConceptSelectionJobRecord:
     # The VLM role a ``local`` provider served the calls through (``None`` on Claude).
     vlm_stage: str | None = None
     admission: JobIdentity | None = field(default=None, repr=False)
+    deadline_monotonic: float | None = field(default=None, repr=False)
+    cancelled: Callable[[], bool] | None = field(default=None, repr=False)
     calls_dispatched: int = 0
     calls_ok: int = 0
     ledger_calls: int | None = None
@@ -389,6 +392,7 @@ class ConceptSelectionStage:
         manifest: ArmJobManifest | None = None,
         glossary: CompiledGlossary | None = None,
         apply_to_concept_selection: bool = True,
+        edit_catalogue: bool = False,
     ) -> None:
         if provider is None:
             if controller is None or manifest is None:
@@ -411,6 +415,11 @@ class ConceptSelectionStage:
         self._pool_client = pool_client
         self._glossary = glossary
         self._apply_to_concept_selection = apply_to_concept_selection
+        self._stage = (
+            StageBinding("edit_concept_select", "edit")
+            if edit_catalogue
+            else StageBinding("concept_select", "generate")
+        )
 
     @property
     def prompt(self) -> SelectionPrompt:
@@ -456,6 +465,8 @@ class ConceptSelectionStage:
         keywords: Sequence[GenerationKeyword],
         record: ConceptSelectionJobRecord,
         sources: PromptSources | None = None,
+        deadline_monotonic: float | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> ConceptSelection:
         """The picks of one job's requested keywords; never raises, always leaves ``record``.
 
@@ -472,9 +483,17 @@ class ConceptSelectionStage:
         if refusal is not None:
             # Before any pool request, ledger access or transport: nothing is reserved or sent.
             return self._refuse(record, keywords, refusal)
-        record.admission = JobIdentity(
-            StageBinding("concept_select", "generate"), original_prompt_sha256
-        )
+        record.admission = JobIdentity(self._stage, original_prompt_sha256)
+        if self._stage.mode == "edit" and self._provider.provider_id in (
+            PROVIDER_CLAUDE,
+            PROVIDER_OPENAI,
+        ):
+            record.deadline_monotonic = deadline_monotonic
+            if record.deadline_monotonic is None:
+                record.deadline_monotonic = (
+                    asyncio.get_running_loop().time() + self._settings.stage_seconds
+                )
+            record.cancelled = cancelled
         # A job that already holds route-A ledger rows is a resumed run (the crash re-planned it
         # from the request): the stage never spends the job's calls twice, so every keyword takes
         # the cosine path. This also keeps ``existing + dispatched <= max_calls_per_job``: with
@@ -1121,6 +1140,7 @@ class ConceptSelectionStage:
         sent = True
         seen = ReplyCapture()
         try:
+            cancelled = record.cancelled
             request = SelectionRequest(
                 call_id=await self._provider.call_id(job_id, call_key),
                 prompt_revision=prompt_id,
@@ -1128,12 +1148,18 @@ class ConceptSelectionStage:
                 user_text=user_text,
                 schema=schema,
                 identity=record.admission,
+                call_timeout_seconds=(
+                    None if record.deadline_monotonic is None else settings.call_timeout_seconds
+                ),
+                job_is_current=None if cancelled is None else lambda: not cancelled(),
             )
             now = asyncio.get_running_loop().time()
             deadline = now + settings.call_timeout_seconds
             # A rounded-up deadline can give the receiver more than the configured interval.
             if deadline - now > settings.call_timeout_seconds:
                 deadline = math.nextafter(deadline, now)
+            if record.deadline_monotonic is not None:
+                deadline = record.deadline_monotonic
             completion = await self._provider.complete(
                 request,
                 validated,
@@ -1160,6 +1186,12 @@ class ConceptSelectionStage:
             row.outcome = STAGE_TIMEOUT
             raise
         else:
+            if record.deadline_monotonic is not None and (
+                asyncio.get_running_loop().time() >= record.deadline_monotonic
+                or (record.cancelled is not None and record.cancelled())
+            ):
+                row.outcome = STAGE_TIMEOUT
+                return None
             row.reply_sha256 = completion.sha256
             if not completion.identity_verified:
                 row.outcome = MODEL_UNVERIFIED

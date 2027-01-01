@@ -127,9 +127,12 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
 ) -> None:
     path = ROOT / f"configs/evaluation/{name}.example.yaml"
 
-    # Decisions 1216 and 1217 added only explicit editor transport declarations.
+    # Decisions 1216 and 1217 added only explicit editor transport declarations. T64 slice B
+    # (decision 1214) added the two edit planning roles, off, to both Claude role tables.
     previous = path.read_bytes()
     for declaration, count in (
+        (b"\n    edit_concept_select: null\n    reference_judge: null\n", 1),
+        (b"\n      edit_concept_select: null\n      reference_judge: null\n", 1),
         (b"\n    edit_source_orientation: preserve_bytes\n", 1),
         (b"\n    edit_source_orientation: upright\n", 1),
         (b"\n      edit_source_orientation: upright\n", 9),

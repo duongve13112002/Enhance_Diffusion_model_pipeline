@@ -1313,13 +1313,22 @@ class VisualVerifier:
                     raise edit_reference_store_busy_refusal() from None
                 raise
         retries_left = self._settings.transport_error_retries
+        # A metered transport that starts its timer at the hand-over and asks the absolute deadline
+        # itself is not cut from outside: a cut between its debit and its send would be paid for
+        # without a call.
+        owns_timer = getattr(self._transport, "bounds_its_calls", False) is True
         while True:
             try:
+                if owns_timer:
+                    return await self._transport(call)
                 return await asyncio.wait_for(self._transport(call), timeout=timeout)
             except Exception as error:
                 if (
                     retries_left < 1
-                    or isinstance(error, WindowRefusedError | ClaudeSetupError | TimeoutError)
+                    or isinstance(
+                        error,
+                        WindowRefusedError | ClaudeSetupError | TimeoutError | VisualVerifierError,
+                    )
                     or failure_reason(error) != TRANSPORT_ERROR_REASON
                 ):
                     raise
@@ -1366,7 +1375,9 @@ class VisualVerifier:
                 "Visual verification exceeded its deadline.",
             ) from error
         except Exception as error:
-            if self.provider_id == PROVIDER_OPENAI and isinstance(error, VisualVerifierError):
+            if self.provider_id in (PROVIDER_OPENAI, PROVIDER_GEMINI) and isinstance(
+                error, VisualVerifierError
+            ):
                 raise
             reason = failure_reason(error)
             if reason in IMAGE_TRANSFER_CODES:
@@ -1446,9 +1457,10 @@ class VisualVerifier:
     def build_generation_call(self, request: GenerationVerificationRequest) -> VisualVerifierCall:
         """Build the generation observation call: CANDIDATE and references, no SOURCE.
 
-        Allowlist: only the observation-first protocol, on the local Qwen provider or on the
-        labelled Claude escalation (preflighted like an edit verification: cloud policy, no
-        guarded automatic reference, a valid orientation). The full-payload V06 prompt
+        Allowlist: only the observation-first protocol, on the local provider or on a cloud
+        provider with a preflight (as an edit verification: cloud policy, no guarded automatic
+        reference, and the provider's own image rules, such as a valid orientation on Claude and
+        Gemini). The full-payload V06 prompt
         speaks of an edit, so it refuses instead of judging a generated image by an edit
         prompt.
         """
@@ -1467,10 +1479,15 @@ class VisualVerifier:
             )
         elif self.provider_id == PROVIDER_OPENAI:
             self._openai_preflight(request)
+        elif self.provider_id == PROVIDER_GEMINI:
+            self._gemini_preflight(
+                request.allow_cloud,
+                [request.candidate, *(item.image for item in request.references)],
+            )
         elif self._settings.verifier_provider_id != PROVIDER_LOCAL:
             raise VisualVerifierError(
                 "generation_verification_provider_unsupported",
-                "Generation verification is qualified only for Qwen and the Claude escalation.",
+                "Generation verification has no adapter for the configured provider.",
             )
         images = self._check_budgets(_generation_attachments(request))
         call = self.render_generation_observation(

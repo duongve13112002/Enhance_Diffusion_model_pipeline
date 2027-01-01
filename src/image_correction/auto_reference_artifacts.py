@@ -34,6 +34,11 @@ from typing import Any, Literal, cast
 
 from image_correction.audit_receipt import STORED_REPLY_PREFIX, AuditReceiptView
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
+from image_correction.auto_reference_judge_receipt import (
+    KIND_AUDIT,
+    KIND_NEGATION,
+    JudgeExecutionReceipt,
+)
 from image_correction.correction_jobs import (
     AutoReferencePurgeError,
     AutoReferencePurgeResult,
@@ -86,6 +91,10 @@ _CALL_REPLY_KEYS = _REPLY_KEYS | {"request_sha256", "owner"}
 # (``audit_receipt.audit_picture_proof``), so its receipt has a witness outside itself.
 AUTO_REFERENCE_PICTURE_REPLY_VERSION = "auto-reference-reply-v3"
 _PICTURE_REPLY_KEYS = _REPLY_KEYS | {"picture_proof"}
+# Protocol-bound: hosted judge replies carry the receipt binding independently of split replay.
+AUTO_REFERENCE_HOSTED_REPLY_VERSION = "auto-reference-reply-v4"
+_HOSTED_REPLY_KEYS = _REPLY_KEYS | {"request_sha256", "receipt_sha256"}
+_JUDGE_REPLY_STAGES = frozenset({KIND_AUDIT, KIND_NEGATION})
 _SPLIT_STAGE = "requirement_split_span"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 # The ``RegistryId`` grammar (contracts): an owner is a ledger requirement id.
@@ -101,8 +110,10 @@ class StoredReply:
     """One received reply: its stage, the client digest and the exact UTF-8 text.
 
     A call record (v2) also names ``request_sha256``, the digest of the request bytes sent, and
-    for a split call its ``owner`` (the split ledger requirement); a split record has both.
-    A cloud placement record (v3) names the ``picture_proof`` of its call instead.
+    for a split call its ``owner`` (the split ledger requirement); a split record has both, a
+    re-judge record only its request. A cloud placement record (v3) names the ``picture_proof``
+    of its call instead. A hosted judge record (v4) names the reviewed wire receipt digest in
+    ``receipt_sha256``, and a hosted re-judge its request as well.
     """
 
     stage: ReplyStage
@@ -111,6 +122,7 @@ class StoredReply:
     request_sha256: str | None = None
     owner: str | None = None
     picture_proof: str | None = None
+    receipt_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if self.picture_proof is not None and (
@@ -129,6 +141,12 @@ class StoredReply:
             or _SHA256.fullmatch(self.request_sha256) is None
         ):
             raise StoredReplyError("stored reply request digest is invalid")
+        if self.receipt_sha256 is not None and (
+            self.stage not in _JUDGE_REPLY_STAGES
+            or not _digest_or_none(self.receipt_sha256)
+            or (self.stage == KIND_AUDIT and self.request_sha256 is not None)
+        ):
+            raise StoredReplyError("stored reply judge receipt digest is invalid")
         if self.owner is not None and (
             not isinstance(self.owner, str) or _OWNER.fullmatch(self.owner) is None
         ):
@@ -158,7 +176,13 @@ class StoredReply:
             "sha256": self.sha256,
             "content": self.content,
         }
-        if self.request_sha256 is not None:
+        if self.receipt_sha256 is not None:
+            record.update(
+                schema_version=AUTO_REFERENCE_HOSTED_REPLY_VERSION,
+                request_sha256=self.request_sha256,
+                receipt_sha256=self.receipt_sha256,
+            )
+        elif self.request_sha256 is not None:
             record.update(
                 schema_version=AUTO_REFERENCE_CALL_REPLY_VERSION,
                 request_sha256=self.request_sha256,
@@ -377,6 +401,8 @@ def decode_record(data: bytes) -> AutoReferenceRecord:
         keys = _CALL_REPLY_KEYS
     elif version == AUTO_REFERENCE_PICTURE_REPLY_VERSION:
         keys = _PICTURE_REPLY_KEYS
+    elif version == AUTO_REFERENCE_HOSTED_REPLY_VERSION:
+        keys = _HOSTED_REPLY_KEYS
     else:
         raise StoredReplyError("stored reply version is unsupported")
     if set(payload) != keys:
@@ -390,6 +416,7 @@ def decode_record(data: bytes) -> AutoReferenceRecord:
         request_sha256=payload.get("request_sha256"),
         owner=payload.get("owner"),
         picture_proof=payload.get("picture_proof"),
+        receipt_sha256=payload.get("receipt_sha256"),
     )
     if reply.encode() != data:
         raise StoredReplyError("stored reply is not canonical")
@@ -470,6 +497,34 @@ def verify_placement_pictures(
     for (_, digest), proof in zip(receipt.artifacts, receipt.picture_proofs, strict=True):
         if proof is None or (digest, proof) not in present:
             raise StoredReplyError("a stored placement reply does not prove its pictures")
+
+
+def judge_reply_binding(receipt: JudgeExecutionReceipt) -> str:
+    """Bind the job, prompt, ledger, model, and ordered wire and media identities."""
+    return hashlib.sha256(_canonical(receipt.model_dump(mode="json"))).hexdigest()
+
+
+def verify_stored_judge_replies(
+    store: CorrectionJobStore, job_id: str, receipt: JudgeExecutionReceipt | None
+) -> None:
+    """Re-admit hosted judge replies only with their independently stored receipt bindings."""
+    if receipt is not None and receipt.request_id != job_id:
+        raise StoredReplyError("the judge receipt belongs to another job")
+    expected = set()
+    if receipt is not None:
+        binding = judge_reply_binding(receipt)
+        expected = {
+            (call.kind, call.response_sha256, binding)
+            for call in receipt.calls
+            if call.wire_sha256 is not None and call.response_sha256 is not None
+        }
+    observed = {
+        (reply.stage, reply.sha256, reply.receipt_sha256)
+        for reply in stored_replies(store, job_id)
+        if reply.receipt_sha256 is not None
+    }
+    if expected != observed:
+        raise StoredReplyError("a stored judge reply has a different request binding")
 
 
 def purge_and_report(

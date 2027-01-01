@@ -11,7 +11,12 @@ from typing import Any
 
 import pytest
 
-from image_correction.claude_settings import CLAUDE_CALL_ROLES, ClaudeCallRole, ClaudeSettings
+from image_correction.claude_settings import (
+    CLAUDE_CALL_ROLES,
+    CLAUDE_EDIT_PLANNING_ROLES,
+    ClaudeCallRole,
+    ClaudeSettings,
+)
 from image_correction.requirement_planner import PlannerProviderError
 from tests.unit.claude_fixtures import (
     DUMMY_KEY,
@@ -31,7 +36,8 @@ def table(**rows: dict[str, Any]) -> dict[str, Any]:
 
     value = profile()["role_inference"]
     for role, fields in rows.items():
-        value[role] = {**value[role], **fields}
+        row = value[role] if value[role] is not None else value["concept_select_primary"]
+        value[role] = {**row, **fields}
     return value
 
 
@@ -79,7 +85,9 @@ def test_an_unknown_role_has_no_row() -> None:
         settings().role_inference.for_role("invented")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("role", CLAUDE_CALL_ROLES)
+@pytest.mark.parametrize(
+    "role", [role for role in CLAUDE_CALL_ROLES if role not in CLAUDE_EDIT_PLANNING_ROLES]
+)
 def test_a_missing_role_row_is_refused(role: str) -> None:
     raw = profile()
     del raw["role_inference"][role]

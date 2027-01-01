@@ -221,6 +221,7 @@ from image_correction.generation_untrusted_keywords import (
     planner_entity_quotes,
 )
 from image_correction.generation_verifier_route import (
+    GeminiGenerationVerifierSource,
     GenerationVerifier,
     GenerationVerifierSession,
     GenerationVerifierSource,
@@ -1074,6 +1075,15 @@ class ProductionGenerationStages:
             )
         ):
             raise StageReviewError("openai_verifier_candidate_allowance")
+        if (
+            isinstance(self._verifier_source, GeminiGenerationVerifierSource)
+            and submission.input_image is None
+            and not self._verifier_source.admits_candidates(
+                self._settings.verification_candidates(submission.n_bound)
+            )
+        ):
+            # Before any planning or generation is paid for. A typed edit books no call here.
+            raise StageReviewError("gemini_verifier_candidate_allowance")
         merged: MergedGenerationPlan | None = None
         try:
             if self._merged is None:
@@ -2892,7 +2902,10 @@ class ProductionGenerationStages:
                 },
                 is_active=lambda: not context.cancelled(),
             )
-        elif isinstance(source, NamedClaudeGenerationVerifierSource) and record is not None:
+        elif (
+            isinstance(source, NamedClaudeGenerationVerifierSource | GeminiGenerationVerifierSource)
+            and record is not None
+        ):
             requests = {}
             verification_skipped = (
                 not is_trusted_generation_ledger(plan.ledger)
@@ -2918,14 +2931,28 @@ class ProductionGenerationStages:
                         ),
                     )
                     requests[request.request_id] = request
-            session = source.session(
-                job_id=context.job_id,
-                allow_cloud=allow_cloud,
-                original_prompt_sha256=plan.ledger.original_prompt_sha256,
-                record=record,
-                expected_requests=requests,
-                verification_skipped=verification_skipped,
-            )
+            common: GenerationVerifierSession = {
+                "job_id": context.job_id,
+                "allow_cloud": allow_cloud,
+                "original_prompt_sha256": plan.ledger.original_prompt_sha256,
+                "record": record,
+            }
+            if isinstance(source, GeminiGenerationVerifierSource):
+                session = source.session(
+                    **common,
+                    expected_requests=requests,
+                    verification_skipped=verification_skipped,
+                    is_active=lambda: not context.cancelled(),
+                    # An adopted source of a typed edit is not a generated candidate, whatever
+                    # its prompt is registered as.
+                    job_mode="edit" if context.submission.input_image is not None else "generate",
+                )
+            else:
+                session = source.session(
+                    **common,
+                    expected_requests=requests,
+                    verification_skipped=verification_skipped,
+                )
         elif source is not None and record is not None:
             session = source.session(
                 job_id=context.job_id,
@@ -3315,6 +3342,11 @@ def build_production_stages(
                 settings, selection=selection, verifier_role="generation_verifier"
             ),
         )
+    elif selection.provider_id == PROVIDER_GEMINI:
+        verifier = RefusedGenerationVerifier(
+            "generation_verifier_not_local", "Gemini verification needs its bound job."
+        )
+        verifier_source = GeminiGenerationVerifierSource(resolved)
     elif cloud_verifier:
         verifier = RefusedGenerationVerifier(
             "generation_verifier_not_local", "The arm verifier has no local verifier."

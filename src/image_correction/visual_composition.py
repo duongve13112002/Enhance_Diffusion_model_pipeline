@@ -1123,7 +1123,8 @@ def visual_verifier_settings_from_runtime(
             block is None
             or not block.enabled
             or block.images is None
-            or "edit_verifier" not in block.stages
+            # Protocol-bound: each verifier role books under the stage of its own name.
+            or verifier_role not in block.stages
         ):
             raise ValueError("Gemini verification is not enabled by the runtime profile")
         return VisualVerifierSettings(

@@ -21,8 +21,8 @@ from .call_limits import CALL_LIMIT_STORAGE_BOUND
 from .openai_vlm_media import EDIT_LEAD_LABELS
 from .openai_vlm_settings import (
     COUNT_STAGE,
+    GUARDED_DISPATCH_ROLES,
     IDENTITY_STAGE,
-    SOURCE_COUNT_STAGE,
     STAGE,
     AttemptIdentity,
     CallAdmission,
@@ -314,10 +314,12 @@ class OpenAILedger:
             raise LedgerError()
         count = self._store.admitted(db, arm.authorizing_decision)
         self._store.check_witness(arm, count, self._instance)
+        role_markers = ",".join("?" for _ in GUARDED_DISPATCH_ROLES)
         cancelled = db.execute(
             "SELECT COUNT(*) FROM openai_calls c JOIN openai_attempts a ON a.call_id=c.call_id "
-            "WHERE c.authorizing_decision=? AND a.state='cancelled' AND a.role=? AND a.charged='0'",
-            (arm.authorizing_decision, SOURCE_COUNT_STAGE),
+            "WHERE c.authorizing_decision=? AND a.state='cancelled' "
+            f"AND a.role IN ({role_markers}) AND a.charged='0'",
+            (arm.authorizing_decision, *GUARDED_DISPATCH_ROLES),
         ).fetchone()[0]
         if (
             count != self._store.used(db, arm.authorizing_decision) + cancelled
@@ -405,6 +407,20 @@ class OpenAILedger:
                 ).fetchone()[0]
             )
 
+    def booked_judge_calls(self, job: str) -> dict[str, tuple[str, str | None]]:
+        """Read the independent wire and reply identities for this job and judge role."""
+        if self.stage.role != "reference_judge":
+            raise LedgerError()
+        with self._transaction() as db:
+            return {
+                call_id: (request, reply)
+                for call_id, request, reply in db.execute(
+                    "SELECT call_id,request_sha256,reply_sha256 FROM openai_attempts "
+                    "WHERE variant=? AND job=? AND role=? AND mode=? AND state<>'cancelled'",
+                    (self.variant, job, self.stage.role, self.stage.mode),
+                )
+            }
+
     def seal(self, admission: CallAdmission) -> CallAdmission:
         """Seal ordered receipts assembled at the trusted producer boundary."""
         return admission.model_copy(update={"runtime_proof": self._proof(admission)})
@@ -469,7 +485,7 @@ class OpenAILedger:
             or role not in self.settings.window.role_limits
             or (
                 dispatch_current is not None
-                and role not in (COUNT_STAGE, IDENTITY_STAGE, SOURCE_COUNT_STAGE)
+                and role not in (COUNT_STAGE, IDENTITY_STAGE, *GUARDED_DISPATCH_ROLES)
             )
             or not self.authorize(admission, job)
             or not job
@@ -581,7 +597,7 @@ class OpenAILedger:
             if dispatch is not None:
                 dispatch.require_active()
             if (
-                role == SOURCE_COUNT_STAGE
+                role in GUARDED_DISPATCH_ROLES
                 and dispatch_current is not None
                 and not dispatch_current()
             ):
@@ -592,19 +608,18 @@ class OpenAILedger:
         return owner
 
     def cancel_unsent_source(self, owner: str) -> None:
-        """Release SOURCE capacity when its owner never handed the request to HTTP transport.
+        """Release a guarded call when its owner never handed the request to HTTP transport.
 
-        The row and its id remain as an admission witnessed on disk. A new SOURCE attempt has
-        its own logical id, just as it does after a refusal on the other count lanes.
+        The cancelled row remains an admission witnessed on disk.
         """
 
-        if self.stage.role != SOURCE_COUNT_STAGE or not owner:
+        if self.stage.role not in GUARDED_DISPATCH_ROLES or not owner:
             raise LedgerError()
         with self._transaction() as db:
             updated = db.execute(
                 "UPDATE openai_attempts SET state='cancelled', charged='0' "
                 "WHERE owner=? AND variant=? AND role=? AND mode=? AND state='dispatched'",
-                (owner, self.variant, SOURCE_COUNT_STAGE, self.stage.mode),
+                (owner, self.variant, self.stage.role, self.stage.mode),
             )
             if updated.rowcount != 1:
                 raise LedgerError()

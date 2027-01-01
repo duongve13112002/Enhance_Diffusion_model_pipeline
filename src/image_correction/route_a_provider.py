@@ -28,7 +28,11 @@ from typing import TYPE_CHECKING, Any, Final
 from image_correction.claude_arm_manifest import ArmJobManifest
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_escalation import ClaudeEscalationController
-from image_correction.claude_settings import CLAUDE_CONCEPT_SELECT_ROLE
+from image_correction.claude_settings import (
+    CLAUDE_CONCEPT_SELECT_ROLE,
+    CLAUDE_EDIT_CONCEPT_SELECT_ROLE,
+    ClaudeCallRole,
+)
 from image_correction.concept_selection_schema import (
     GEMINI_CONCEPT_STAGE,
     PROVIDER_CLAUDE,
@@ -139,31 +143,38 @@ def route_a_provider_from_registry(
         if entry.edit_catalogue_role is not None:
             gemini_stage = entry.edit_catalogue_role
     gemini_prefix = GEMINI_CALL_PREFIX if not edit_catalogue else f"{GEMINI_CALL_PREFIX}-edit"
+    stage = (
+        StageBinding("edit_concept_select", "edit")
+        if edit_catalogue
+        else StageBinding("concept_select", "generate")
+    )
+    claude_role: ClaudeCallRole = (
+        CLAUDE_EDIT_CONCEPT_SELECT_ROLE if edit_catalogue else CLAUDE_CONCEPT_SELECT_ROLE
+    )
+    claude_prefix = f"{CLAUDE_CALL_PREFIX}-edit" if edit_catalogue else CLAUDE_CALL_PREFIX
     return provider_from_registry(
         selection.provider_id,
         resolved,
         ProviderBuild(
             model_id=selection.model_id,
             call_prefix=(
-                "openai-concept-select"
+                ("openai-edit-concept-select" if edit_catalogue else "openai-concept-select")
                 if hosted
-                else CLAUDE_CALL_PREFIX
+                else claude_prefix
                 if claude
                 else gemini_prefix
                 if gemini
                 else VLM_ROLE_CALL_PREFIX
             ),
-            claude_role=CLAUDE_CONCEPT_SELECT_ROLE if claude else None,
+            claude_role=claude_role if claude else None,
             arm_role=selection.arm_role,
             window_key=selection.window_key,
             vlm_stage=selection.vlm_stage,
             managed_clients=managed_clients,
             ledger=ledger,
             gemini_stage=gemini_stage if gemini else None,
-            backend_role="edit_concept_select" if edit_catalogue else "concept_select",
-            stage_identity=StageBinding("concept_select", "generate")
-            if hosted and not edit_catalogue
-            else None,
+            backend_role=stage.role,
+            stage_identity=stage if hosted else None,
         ),
         field="generation concept_selection.provider_id",
     )

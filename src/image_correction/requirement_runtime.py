@@ -127,7 +127,11 @@ from image_correction.reader_judges import (
     reader_judge,
     require_reader_independence,
 )
-from image_correction.reference_judge_providers import gemini_reference_judge_from_settings
+from image_correction.reference_judge_providers import (
+    CloudReferenceJudge,
+    gemini_reference_judge_from_settings,
+    hosted_reference_judge_from_settings,
+)
 from image_correction.references import StoreReaderPolicy
 from image_correction.region_replan import RegionReplanHook
 from image_correction.requirement_ledger import LOCAL_PLANNER_PROVIDER_ID
@@ -1498,8 +1502,7 @@ def auto_reference_stage_from_settings(
     disputed requirement ``split_route_unsupported``.
 
     ``references.judge_provider_id`` picks the planning judges (decision 555, 1A): ``local``
-    leases the Qwen client; ``gemini`` composes the budgeted ``reference_judge`` stage (the
-    correction route plans an edit, so its mode is ``edit``). ``claude`` is refused at load.
+    leases the Qwen client. A configured cloud lane composes its budgeted edit judge.
 
     Construction is inert: the knowledge key and CA bundle are read only inside
     one retrieval, and the audit judge leases the same Qwen client factory as the
@@ -1550,7 +1553,7 @@ def auto_reference_stage_from_settings(
         )
 
     judge_provider = references.judge_provider_id
-    cloud_judge = None
+    cloud_judge: CloudReferenceJudge | None = None
     max_source_bytes = resolved.settings.require_vision().max_image_bytes
     if judge_provider == PROVIDER_GEMINI:
         cloud_judge = gemini_reference_judge_from_settings(
@@ -1560,7 +1563,7 @@ def auto_reference_stage_from_settings(
             secret_loader=secret_loader,
         )
     elif judge_provider != PROVIDER_LOCAL:
-        raise ValueError("the reference judge provider is unsupported")
+        cloud_judge = hosted_reference_judge_from_settings(resolved)
     else:
         override = local_backend_override(resolved.settings, "reference_judge", "audit")
         from image_correction.vlm_selection import role_settings
@@ -1592,6 +1595,7 @@ def auto_reference_stage_from_settings(
             return ConceptSelectionStage(
                 settings=selection,
                 pool_client=configured_concept_pool_client(resolved, knowledge, selection),
+                edit_catalogue=True,
                 provider=route_a_provider_from_registry(
                     resolved,
                     selection,

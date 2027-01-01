@@ -50,8 +50,8 @@ from image_correction.claude_schema import (
 )
 from image_correction.claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
-    CLAUDE_COUNT_ROLE,
     CLAUDE_ESCALATION_TRIGGERS,
+    CLAUDE_GUARDED_DISPATCH_ROLES,
     CLAUDE_NAMED_EDIT_PROFILE_CONTEXT,
     CLAUDE_NAMED_PRIMARY_TRIGGER,
     CLAUDE_NAMED_SAM_CONCEPT_TRIGGER,
@@ -707,6 +707,7 @@ class ClaudeStageRequest:
     max_output_tokens: int | None = None
     planner_payload_version: Literal["5", "6"] | None = None
     planner_anchor_roles: bool = False
+    call_timeout_seconds: float | None = None
 
     @property
     def contextual_planner(self) -> bool:
@@ -1521,7 +1522,9 @@ class ClaudeStageClient:
         )
         reservation: ClaudeReservation | None = None
         state: ClaudeCallState = "cancelled"
-        guarded_count = request.role == CLAUDE_COUNT_ROLE and dispatch_is_active is not None
+        guarded_dispatch = (
+            request.role in CLAUDE_GUARDED_DISPATCH_ROLES and dispatch_is_active is not None
+        )
         thinking: _ThinkingSummary | None = None
         bad_request_diagnostic: dict[str, str] | None = None
         reply_diagnostic: dict[str, str] = {}
@@ -1593,7 +1596,7 @@ class ClaudeStageClient:
                 client, credential = await self._open_client(
                     kwargs, remaining, role=request.role, named_edit=named_edit_binding is not None
                 )
-            if not guarded_count:
+            if not guarded_dispatch:
                 state = "ambiguous"
             try:
                 await self._ledger.adispatch(reservation, dispatch_is_active)
@@ -1630,11 +1633,13 @@ class ClaudeStageClient:
                         redactions.append(schema_block[len(_REPLY_SCHEMA_LABEL) :])
                     client.bind_diagnostic_redactions(*redactions)
                 create_message = client.messages.create
-                if guarded_count:
+                if guarded_dispatch:
                     if deadline is not None:
                         remaining = min(remaining, deadline - asyncio.get_running_loop().time())
                     if remaining <= 0 or (is_active is not None and not is_active()):
                         raise TimeoutError
+                if request.call_timeout_seconds is not None:
+                    remaining = min(remaining, request.call_timeout_seconds)
                 async with asyncio.timeout(remaining):
                     state = "ambiguous"
                     message = await create_message(**kwargs)
@@ -1846,7 +1851,7 @@ class ClaudeStageClient:
                     ):
                         reservation = reserve_task.result()
                     if reservation is not None:
-                        if guarded_count and state == "cancelled":
+                        if guarded_dispatch and state == "cancelled":
                             await self._ledger.asettle(
                                 reservation, state, receipt, unsent_after_mark=True
                             )

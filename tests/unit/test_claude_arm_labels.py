@@ -61,6 +61,8 @@ ARM_ROLES = (
     "reference_verify_primary",  # R3-REFVERIFY-B: the reference verifier shares the arm's label
     "model_memory_confirm",  # T-E2f: the model-memory confirmer shares the arm's label
     "sam_concept",  # T-VLM-GAPS-1B: the SAM English-concept call shares the arm's label
+    "edit_concept_select",  # T64 slice B: the edit planning roles share the arm's label
+    "reference_judge",
 )
 
 
@@ -75,6 +77,7 @@ def test_the_names_of_the_new_role_and_label_are_the_documented_ones() -> None:
     role=st.sampled_from([*CLAUDE_ESCALATION_CALL_ROLES, "other", "", "MERGED_VLM_PRIMARY"]),
     trigger=st.sampled_from([*CLAUDE_ESCALATION_TRIGGERS, "other", "", "Primary_VLM_Route"]),
 )
+@example(role="planner", trigger="primary_vlm_route")
 @example(role="sam_concept", trigger="named_sam_concept")
 @example(role="merged_vlm_primary", trigger="named_sam_concept")
 @example(role="concept_select_primary", trigger="named_primary_route")
@@ -89,7 +92,8 @@ def test_property_a_label_is_admitted_exactly_by_the_closed_pairing_table(
     elif role == "prompt_enhancement_primary":
         # Decision 755: the primary rewrite takes only the named primary label.
         expected = trigger == "named_primary_route"
-    elif role == "reader":
+    elif role in {"planner", "reader"}:
+        # The standalone arm admits its planner and its reader under the arm's label.
         expected = trigger == CLAUDE_PRIMARY_VLM_TRIGGER
     elif role in ARM_ROLES:
         expected = (

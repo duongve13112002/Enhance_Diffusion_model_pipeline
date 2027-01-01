@@ -9,7 +9,9 @@ the Qwen verifier, and the Qwen route never reaches the cloud. A job that is not
 or not in the arm's pre-registered manifest gets a verifier that refuses every candidate before
 the ledger is touched. A verifier whose provider the profile's ``verification.attesting_providers``
 does not list is refused the same way (decision 537): its verdict could never attest, so no call
-is made and nothing is reserved; the candidate ends unverified (``verifier_not_listed``). The
+is made and nothing is reserved; the candidate ends unverified (``verifier_not_listed``).
+``gemini`` (decision 1214) has its own policy, ``generation_pipeline.generation_verifier``, and its
+own stage of the ``gemini_vlm`` window; the same rules hold, with no fallback either way. The
 per-job record is what ``job.json`` carries, so a reader can check the route without reading the
 run's arm file.
 """
@@ -52,12 +54,13 @@ from image_correction.visual_verifier import (
     VisualVerifierSettings,
     generation_prompt_sha256,
 )
-from image_correction.vlm_provider_ids import PROVIDER_OPENAI
+from image_correction.vlm_provider_ids import PROVIDER_GEMINI, PROVIDER_OPENAI
 
 if TYPE_CHECKING:
     from image_correction.claude_call_ledger import ClaudeCallLedger
     from image_correction.claude_escalation import ClaudeEscalationController
     from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
+    from image_correction.gemini_vlm_provider import GeminiClientFactory
     from image_correction.visual_composition import VisualEvidenceStore
     from image_correction.visual_verifier import OpenAIGenerationCountEvidence
 
@@ -66,6 +69,7 @@ VERIFIER_ROUTE_LOCAL: Final = "local"
 VERIFIER_ROUTE_PRIMARY_CLOUD: Final = "primary_cloud"
 VERIFIER_ROUTE_NAMED_CLAUDE: Final = "named_claude"
 VERIFIER_ROUTE_OPENAI: Final = "openai"
+VERIFIER_ROUTE_GEMINI: Final = "gemini"
 CLAUDE_GENERATION_ROUTES: Final = frozenset(
     {VERIFIER_ROUTE_PRIMARY_CLOUD, VERIFIER_ROUTE_NAMED_CLAUDE}
 )
@@ -79,6 +83,7 @@ REFUSAL_NAMED_VERIFIER_PROFILE: Final = "named_verifier_profile_invalid"
 REFUSAL_VERIFIER_BINDING: Final = "verification_binding_mismatch"
 VERIFICATION_SKIPPED: Final = "verification_skipped"
 REFUSAL_NAMED_BUDGET: Final = "budget_exhausted"
+REFUSAL_GEMINI_LEDGER: Final = "gemini_ledger_unavailable"
 # Decision 537: the profile does not list the verifier's provider (the closed reason of the edit
 # path, so a job record and a verdict name it the same way on both).
 REFUSAL_VERIFIER_NOT_LISTED: Final = VERIFIER_NOT_LISTED_REASON
@@ -128,6 +133,9 @@ class VerifierJobRecord:
     reader_window: str | None = None
     verification_skipped: bool = False
     count_projection: dict[str, Any] | None = None
+    # Gemini route: per verdict, the digest of the request it is bound to, of its ledger call id,
+    # of the reply and of the verdict (computed by the application, never read from the reply).
+    observations: list[dict[str, str]] = field(default_factory=list)
 
     def image_transfers(self) -> list[dict[str, Any]]:
         if self.transfers is None:
@@ -156,8 +164,14 @@ class VerifierJobRecord:
             "arm_id": self.arm_id,
             "window_decision": self.window_decision,
         }
-        if self.route in (VERIFIER_ROUTE_PRIMARY_CLOUD, VERIFIER_ROUTE_OPENAI):
+        if self.route in (
+            VERIFIER_ROUTE_PRIMARY_CLOUD,
+            VERIFIER_ROUTE_OPENAI,
+            VERIFIER_ROUTE_GEMINI,
+        ):
             record["ledger_calls"] = self.ledger_calls
+        if self.observations:
+            record["observations"] = [dict(item) for item in self.observations]
         if self.route == VERIFIER_ROUTE_NAMED_CLAUDE:
             record["reader_window"] = self.reader_window
             record["evaluation_call_ids"] = [
@@ -630,6 +644,135 @@ class OpenAIGenerationVerifierSource:
                 record.ledger_calls = transport.ledger_calls
 
 
+class GeminiGenerationVerifierSource:
+    """The ``gemini`` route: stage ``generation_verifier`` of the ``gemini_vlm`` window.
+
+    The composition is inert (no key is read and nothing is sent); it opens the window's ledger and
+    pinned job list. A profile without the policy block or the stage fails here, never a fallback.
+    """
+
+    def __init__(
+        self,
+        resolved: ResolvedRuntimeSettings,
+        *,
+        client_factory: GeminiClientFactory | None = None,
+    ) -> None:
+        from image_correction.gemini_generation_observation import GENERATION_VERIFIER_CALL_PREFIX
+        from image_correction.gemini_vlm_provider import gemini_provider_from_settings
+        from image_correction.gemini_vlm_settings import GEMINI_GENERATION_VERIFIER_STAGE
+        from image_correction.visual_composition import visual_verifier_settings_from_runtime
+        from image_correction.vlm_providers import ProviderSetupError
+
+        settings = resolved.settings
+        pipeline = settings.generation_pipeline
+        policy = None if pipeline is None else pipeline.generation_verifier
+        block = settings.gemini_vlm
+        if policy is None or block is None or policy.provider_id != PROVIDER_GEMINI:
+            raise ProviderSetupError("the Gemini generation verifier is not configured")
+        self._resolved = resolved
+        self._policy = policy
+        self._window = block.window
+        self._verifier = visual_verifier_settings_from_runtime(
+            settings, selection=policy, verifier_role="generation_verifier"
+        )
+        self._provider = gemini_provider_from_settings(
+            resolved,
+            stage=GEMINI_GENERATION_VERIFIER_STAGE,
+            model_id=policy.model_id,
+            call_prefix=GENERATION_VERIFIER_CALL_PREFIX,
+            client_factory=client_factory,
+        )
+
+    def new_record(self) -> VerifierJobRecord:
+        return VerifierJobRecord(
+            PROVIDER_GEMINI,
+            self._policy.model_id,
+            VERIFIER_ROUTE_GEMINI,
+            arm_id=self._window.arm_id,
+            window_decision=self._window.authorizing_decision,
+            transfers=ImageTransferLog(),
+        )
+
+    def admits_candidates(self, candidates: int) -> bool:
+        return candidates <= self._policy.max_calls_per_job
+
+    @asynccontextmanager
+    async def session(
+        self,
+        *,
+        job_id: str,
+        allow_cloud: bool,
+        original_prompt_sha256: str,
+        record: VerifierJobRecord,
+        expected_requests: Mapping[str, GenerationVerificationRequest] | None = None,
+        verification_skipped: bool = False,
+        is_active: Callable[[], bool] | None = None,
+        evidence_store: VisualEvidenceStore | None = None,
+        job_mode: str | None = None,
+    ) -> AsyncIterator[GenerationVerifier]:
+        from image_correction.gemini_generation_observation import (
+            BoundGeminiGenerationVerifier,
+            GeminiGenerationVerifierTransport,
+        )
+        from image_correction.visual_composition import VisualEvidenceStore
+
+        if verification_skipped and not expected_requests:
+            record.verification_skipped = True
+            yield RefusedGenerationVerifier(VERIFICATION_SKIPPED, "No verification was planned.")
+            return
+        record.verification_skipped = False
+        if not verifier_may_attest(PROVIDER_GEMINI, self._policy.attesting_providers):
+            record.refusal = REFUSAL_VERIFIER_NOT_LISTED
+            yield RefusedGenerationVerifier(REFUSAL_VERIFIER_NOT_LISTED, _NOT_LISTED_MESSAGE)
+            return
+        if (
+            (record.provider_id, record.model_id) != (PROVIDER_GEMINI, self._policy.model_id)
+            or record.route != VERIFIER_ROUTE_GEMINI
+            or record.arm_id != self._window.arm_id
+            or record.window_decision != self._window.authorizing_decision
+            or record.transfers is None
+            or not expected_requests
+            # The window is asked under the job's real mode; a caller that states none gets none.
+            or job_mode is None
+        ):
+            record.refusal = REFUSAL_VERIFIER_BINDING
+            yield RefusedGenerationVerifier(record.refusal, "Gemini verifier binding differs.")
+            return
+        transport = GeminiGenerationVerifierTransport(
+            self._provider,
+            job_id=job_id,
+            job_mode=job_mode,
+            original_prompt_sha256=original_prompt_sha256,
+            allow_cloud=allow_cloud,
+            role_cap=self._policy.max_calls_per_job,
+            call_timeout_seconds=self._policy.timeout_seconds,
+            expected_requests=expected_requests,
+            watermark_check=self._verifier.watermark_check,
+            evidence_store=evidence_store if evidence_store is not None else VisualEvidenceStore(),
+            transfers=record.transfers,
+            is_active=is_active,
+        )
+        refusal = await run_non_abandonable_thread(transport.verification_slot_refusal)
+        if refusal is None and await self._provider.reservations(job_id) is None:
+            # The ledger cannot hold this job (or cannot be read): known before the key is read.
+            refusal = REFUSAL_GEMINI_LEDGER
+        if refusal is not None:
+            record.refusal = refusal
+            yield RefusedGenerationVerifier(refusal, "Gemini verifier did not admit the job.")
+            return
+        verifier = VisualVerifier(self._resolved.project_paths.root, self._verifier, transport)
+        try:
+            yield _CountingVerifier(
+                BoundGeminiGenerationVerifier(
+                    verifier, transport, expected_requests, record.observations
+                ),
+                record,
+            )
+        finally:
+            transport.close()
+            record.ledger_calls = await self._provider.reservations(job_id)
+
+
 @dataclass(frozen=True, slots=True)
 class ClaudeArmVerifierSettings:
     """The validated inputs of the arm verifier, resolved once at composition."""
@@ -795,10 +938,12 @@ __all__ = [
     "REFUSAL_CLOUD_NOT_ALLOWED",
     "REFUSAL_JOB_NOT_REGISTERED",
     "REFUSAL_VERIFIER_NOT_LISTED",
+    "VERIFIER_ROUTE_GEMINI",
     "VERIFIER_ROUTE_LOCAL",
     "VERIFIER_ROUTE_PRIMARY_CLOUD",
     "ClaudeArmGenerationVerifierSource",
     "ClaudeArmVerifierSettings",
+    "GeminiGenerationVerifierSource",
     "GenerationVerifier",
     "GenerationVerifierSource",
     "LocalGenerationVerifierSource",

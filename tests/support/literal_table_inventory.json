@@ -113,7 +113,7 @@
       "reason": "Provider vocabulary for stored audit-execution-v2 receipts. The receipt records audit provenance, including OpenAI observations, independently of configuration, budgets, and attestation authority."
     },
     {
-      "key": "image_correction/auto_reference_judge_receipt.py::JudgeExecutionReceipt.provider_id::name-set::claude,gemini",
+      "key": "image_correction/auto_reference_judge_receipt.py::JudgeExecutionReceipt.provider_id::name-set::claude,gemini,openai",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
@@ -573,6 +573,13 @@
       "action": "keep",
       "owner": "",
       "reason": "The path key tuple that resolve_pinned_window_ids walks in a stored profile (claude, escalation, primary_vlm_arm, authorizing_decision); a schema path, and nothing is granted by it."
+    },
+    {
+      "key": "image_correction/vlm_backends.py::compile_role_leaves::name-set::claude,openai",
+      "class": "adapter-wiring",
+      "action": "keep",
+      "owner": "",
+      "reason": "The hosted edit role adapters require the profile to declare its pinned provider fields explicitly. The named role binding selects the provider before this check."
     },
     {
       "key": "image_correction/vlm_runtime.py::VlmRuntime::name-set::llama_cpp,vllm,sglang",

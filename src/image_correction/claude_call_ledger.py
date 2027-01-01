@@ -40,14 +40,15 @@ from image_correction.claude_settings import (
     CLAUDE_ARM_DECISION,
     CLAUDE_ARM_ID,
     CLAUDE_ARM_ROLES,
-    CLAUDE_COUNT_ROLE,
     CLAUDE_ESCALATION_CALL_ROLES,
     CLAUDE_ESCALATION_STORAGE_BOUND,
     CLAUDE_ESCALATION_TRIGGERS,
+    CLAUDE_GUARDED_DISPATCH_ROLES,
     CLAUDE_NAMED_PRIMARY_ROLES,
     CLAUDE_NAMED_SAM_CONCEPT_TRIGGER,
     CLAUDE_PRIMARY_REWRITE_ROLE,
     CLAUDE_PROVIDER_ID,
+    CLAUDE_REFERENCE_JUDGE_ROLE,
     CLAUDE_ROLES,
     CLAUDE_SAM_CONCEPT_ROLE,
     CLAUDE_STANDALONE_ARM_ROLES,
@@ -1448,6 +1449,25 @@ class ClaudeCallLedger:
                 return True
         return False
 
+    def edit_judge_calls(self, job_id: str) -> dict[str, tuple[str, str | None]]:
+        """The wire and reply identities from this job's non-cancelled judge calls."""
+        with self._transaction(read_only=True) as connection:
+            self._check_rows(connection, self._settings)
+            rows = connection.execute(
+                "SELECT call_id, request_sha256, receipt_json FROM claude_call_reservations "
+                "WHERE purpose='escalation' AND job_id=? AND role=? AND state!='cancelled'",
+                (job_id, CLAUDE_REFERENCE_JUDGE_ROLE),
+            )
+            records: dict[str, tuple[str, str | None]] = {}
+            for call_id, request, receipt in rows:
+                response = (
+                    None if receipt is None else _stored_mapping(receipt).get("response_sha256")
+                )
+                if response is not None and not isinstance(response, str):
+                    raise ClaudeLedgerError()
+                records[call_id] = (request, response)
+            return records
+
     def escalation_role_reservations_under(self, job_prefix: str, role: ClaudeCallRole) -> int:
         """Read-only: the escalation reservations of ``role`` whose job id starts with
         ``job_prefix`` and that were not cancelled (as ``escalation_role_reservations``, over a
@@ -1921,9 +1941,11 @@ class ClaudeCallLedger:
                 if row[0] != state or row[1] != raw:
                     raise ClaudeLedgerError()
                 return
-            # Only the SOURCE dispatch owner can attest that it never entered the SDK.
+            # Only the dispatch owner can attest that it never entered the SDK.
             release_mark = (
-                unsent_after_mark and escalation and reservation.role == CLAUDE_COUNT_ROLE
+                unsent_after_mark
+                and escalation
+                and reservation.role in CLAUDE_GUARDED_DISPATCH_ROLES
             )
             if (
                 row[0] not in {"reserved", "dispatch_started"}

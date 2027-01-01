@@ -144,6 +144,8 @@ def escalation_raw(
     block = raw["escalation"]
     block["enabled"] = True
     for name, switch in block["roles"].items():
+        if switch is None:
+            continue
         switch["enabled"] = name in roles
     block["budget"].update(budget)
     return raw
@@ -306,7 +308,15 @@ ARM_ROWS = (
     "primary_vlm_arm.job_manifest_sha256",
     "primary_vlm_arm.granted_roles",
 )
-ESCALATION_LEAVES = {*VALUE_ROWS, *SWITCH_ROWS, *REFUSAL_ONLY_ROWS, *ARM_ROWS}
+ESCALATION_LEAVES = {
+    *VALUE_ROWS,
+    *SWITCH_ROWS,
+    *REFUSAL_ONLY_ROWS,
+    *ARM_ROWS,
+    # Their active-path tests are in test_t64b_edit_planning.
+    "roles.edit_concept_select",
+    "roles.reference_judge",
+}
 
 
 def _leaves(value: dict[str, Any], prefix: str = "") -> set[str]:

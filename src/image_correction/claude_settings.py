@@ -80,6 +80,8 @@ ClaudeCallRole = Literal[
     "merged_vlm_primary",
     "verification_primary",
     "concept_select_primary",
+    "edit_concept_select",
+    "reference_judge",
     "reference_verify_primary",
     "model_memory_confirm",
     "sam_concept",
@@ -99,6 +101,8 @@ CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "merged_vlm_primary",
     "verification_primary",
     "concept_select_primary",
+    "edit_concept_select",
+    "reference_judge",
     "reference_verify_primary",
     "model_memory_confirm",
     "sam_concept",
@@ -145,6 +149,14 @@ CLAUDE_PRIMARY_VERIFY_ROLE: Final = "verification_primary"
 # role it has no profile switch of its own (the arm switch enables it) and takes the arm's label
 # and window; the generation profile's ``concept_selection`` block decides whether it is ever used.
 CLAUDE_CONCEPT_SELECT_ROLE: Final = "concept_select_primary"
+CLAUDE_EDIT_CONCEPT_SELECT_ROLE: Final = "edit_concept_select"
+CLAUDE_REFERENCE_JUDGE_ROLE: Final = "reference_judge"
+CLAUDE_EDIT_PLANNING_ROLES: Final[tuple[ClaudeCallRole, ...]] = (
+    CLAUDE_EDIT_CONCEPT_SELECT_ROLE,
+    CLAUDE_REFERENCE_JUDGE_ROLE,
+)
+# An invocation in these roles can release its own dispatch mark before entering the SDK.
+CLAUDE_GUARDED_DISPATCH_ROLES: Final = (CLAUDE_COUNT_ROLE, *CLAUDE_EDIT_PLANNING_ROLES)
 # R3-REFVERIFY-B (decisions 454, 457, 477): the reference verifier's Claude calls. Its own role, so
 # the arm verifier's ``ledger_calls`` (role ``verification_primary``) never counts them and the
 # client does not treat the images as spatial evidence (an EXIF-rotated reference is transposed).
@@ -173,6 +185,7 @@ CLAUDE_ARM_ROLES: Final = (
     CLAUDE_PRIMARY_VLM_ROLE,
     CLAUDE_PRIMARY_VERIFY_ROLE,
     CLAUDE_CONCEPT_SELECT_ROLE,
+    *CLAUDE_EDIT_PLANNING_ROLES,
     CLAUDE_REFERENCE_VERIFY_ROLE,
     CLAUDE_MODEL_MEMORY_ROLE,
     CLAUDE_SAM_CONCEPT_ROLE,
@@ -192,6 +205,8 @@ ClaudeArmRole = Literal[
     "merged_vlm_primary",
     "verification_primary",
     "concept_select_primary",
+    "edit_concept_select",
+    "reference_judge",
     "reference_verify_primary",
     "model_memory_confirm",
     "sam_concept",
@@ -926,6 +941,27 @@ class ClaudeEscalationRoles(ClaudeConfigModel):
     # Decision 412: the primary Haiku VLM arm of the merged step (no local call first); on exactly
     # when ``claude.escalation.primary_vlm_arm`` is declared.
     merged_vlm_primary: ClaudeRoleSwitch
+    edit_concept_select: ClaudeRoleSwitch | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    reference_judge: ClaudeRoleSwitch | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(
+            value, CLAUDE_EDIT_PLANNING_ROLES
+        ):
+            raise ValueError("Claude profile must declare every setting explicitly")
+        return value
+
+    def grants_edit_planning(self, role: str) -> bool:
+        if role not in CLAUDE_EDIT_PLANNING_ROLES:
+            return False
+        switch = getattr(self, role)
+        return switch is not None and switch.enabled is True
 
     @model_validator(mode="before")
     @classmethod
@@ -1168,13 +1204,13 @@ class ClaudePrimaryVlmArm(ClaudeConfigModel):
                 or binding.manifest_sha256 != self.job_manifest_sha256
             ):
                 raise ValueError("the standalone arm does not match its pinned window and manifest")
-        if (
-            len(set(self.granted_roles)) != len(self.granted_roles)
-            or CLAUDE_PRIMARY_VLM_ROLE not in self.granted_roles
+        if len(set(self.granted_roles)) != len(self.granted_roles) or not (
+            CLAUDE_PRIMARY_VLM_ROLE in self.granted_roles
+            or (self.granted_roles and set(self.granted_roles) <= set(CLAUDE_EDIT_PLANNING_ROLES))
         ):
             raise ValueError(
                 "claude.escalation.primary_vlm_arm.granted_roles lists each role once and "
-                "includes the merged call's role"
+                "grants the merged role or only edit planning roles"
             )
         if not CLAUDE_ARM_DECISION.fullmatch(self.authorizing_decision):
             raise ValueError(
@@ -1349,7 +1385,20 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
     def explicit_route(self) -> Self:
         _under(self.disagreement_directory, "runs")
         primary = self.roles.merged_vlm_primary.enabled
-        standalone = self.primary_vlm_arm.standalone
+        arm = self.primary_vlm_arm
+        standalone = arm.standalone
+        edit_planning = any(arm.grants(role) for role in CLAUDE_EDIT_PLANNING_ROLES)
+        for role in CLAUDE_EDIT_PLANNING_ROLES:
+            if self.roles.grants_edit_planning(role) != arm.grants_explicitly(role):
+                raise ValueError(
+                    f"Claude {role} requires its explicit switch and reviewed arm grant"
+                )
+        if (
+            edit_planning
+            and not primary
+            and (arm.grants(CLAUDE_PRIMARY_VLM_ROLE) or arm.repair_attempts)
+        ):
+            raise ValueError("an edit-only Claude arm cannot grant merged planning or its repairs")
         if primary and standalone:
             raise ValueError("standalone Claude arm excludes the merged role switch")
         if self.named_sam_concept is not None and (
@@ -1363,12 +1412,12 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
                 "claude.escalation.named_primary_roles needs enabled escalation outside the "
                 "primary arm"
             )
-        if (primary or standalone) != self.primary_vlm_arm.declared:
+        if (primary or standalone or edit_planning) != arm.declared:
             raise ValueError(
                 "claude.escalation.roles.merged_vlm_primary is on exactly when "
                 "claude.escalation.primary_vlm_arm is declared"
             )
-        if (primary or standalone) and not self.enabled:
+        if arm.declared and not self.enabled:
             raise ValueError(
                 "the primary VLM arm requires claude.escalation.enabled (it would "
                 "otherwise be silently ignored)"
@@ -1382,6 +1431,7 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
             and self.named_sam_concept is None
             and self.named_primary_roles is None
             and not standalone
+            and not edit_planning
             and not any(getattr(self.roles, role).enabled for role in CLAUDE_ESCALATION_ROLES)
         ):
             raise ValueError("enabled Claude escalation requires an explicit role")
@@ -1401,6 +1451,12 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
             return self.enabled and named.grants(role)
         if role == CLAUDE_PRIMARY_REWRITE_ROLE:
             return False
+        if role in CLAUDE_EDIT_PLANNING_ROLES:
+            return (
+                self.enabled
+                and self.roles.grants_edit_planning(role)
+                and (self.primary_vlm_arm.grants_explicitly(role))
+            )
         # The arm's verification and concept-pick roles have no switch of their own: it is the
         # arm switch.
         # The window's profile grants each arm role by name (``primary_vlm_arm.granted_roles``).
@@ -1527,6 +1583,12 @@ class ClaudeRoleInferenceTable(ClaudeConfigModel):
     merged_vlm_primary: ClaudeRoleInference
     verification_primary: ClaudeRoleInference
     concept_select_primary: ClaudeRoleInference
+    edit_concept_select: ClaudeRoleInference | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    reference_judge: ClaudeRoleInference | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     reference_verify_primary: ClaudeRoleInference
     model_memory_confirm: ClaudeRoleInference
     sam_concept: ClaudeRoleInference
@@ -1534,10 +1596,21 @@ class ClaudeRoleInferenceTable(ClaudeConfigModel):
     # Decision 755: the named primary rewrite.
     prompt_enhancement_primary: ClaudeRoleInference
 
+    @model_validator(mode="before")
+    @classmethod
+    def explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(
+            value, CLAUDE_EDIT_PLANNING_ROLES
+        ):
+            raise ValueError("Claude profile must declare every setting explicitly")
+        return value
+
     def for_role(self, role: ClaudeCallRole) -> ClaudeRoleInference:
         if role not in CLAUDE_CALL_ROLES:
             raise ValueError("unknown Claude role")
-        row: ClaudeRoleInference = getattr(self, role)
+        row: ClaudeRoleInference | None = getattr(self, role)
+        if row is None:
+            raise ValueError(f"Claude needs an explicit inference row for {role}")
         return row
 
 
@@ -1679,7 +1752,13 @@ class ClaudeSettings(ClaudeConfigModel):
         _under(self.evidence_directory, "runs")
         if (self.prompt_cache == "system") != (self.prompt_cache_ttl is not None):
             raise ValueError("Claude cache TTL must be explicit exactly when system caching is on")
-        rows = [self.role_inference.for_role(role) for role in CLAUDE_CALL_ROLES]
+        rows = [
+            self.role_inference.for_role(role)
+            for role in CLAUDE_CALL_ROLES
+            if role not in CLAUDE_EDIT_PLANNING_ROLES
+            or self.escalation.allows(role)
+            or getattr(self.role_inference, role) is not None
+        ]
         if any(
             row.thinking_budget_tokens is not None
             and row.thinking_budget_tokens >= self.max_output_tokens

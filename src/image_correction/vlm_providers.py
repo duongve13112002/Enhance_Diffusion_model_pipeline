@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import hashlib
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
@@ -37,12 +38,15 @@ from image_correction.call_limits import admits
 from image_correction.claude_arm_manifest import ArmJobManifest, admit_primary_job
 from image_correction.claude_call_ledger import ClaudeNamedSamAdmission, claude_window_budget_hash
 from image_correction.claude_capabilities import ClaudeSetupError
-from image_correction.claude_client import ClaudeStageRequest
+from image_correction.claude_client import ClaudeImage, ClaudeStageRequest
 from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
 from image_correction.claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
+    CLAUDE_EDIT_CONCEPT_SELECT_ROLE,
+    CLAUDE_EDIT_PLANNING_ROLES,
     CLAUDE_NAMED_PRIMARY_TRIGGER,
     CLAUDE_PRIMARY_VLM_TRIGGER,
+    CLAUDE_REFERENCE_JUDGE_ROLE,
     ArmLimits,
     ClaudeCallRole,
 )
@@ -157,6 +161,8 @@ class ProviderImage:
     label: str
     mime_type: str
     data: bytes = field(repr=False)
+    image_id: str | None = None
+    geometry: tuple[int, int] | None = None
 
 
 def image_label_text(label: str) -> str:
@@ -180,6 +186,9 @@ class ProviderRequest:
     # bound); ``None`` keeps the provider's. A provider that cannot honour it refuses the call.
     max_output_tokens: int | None = None
     identity: JobIdentity | None = None
+    # These bounds are authored by the stage and do not go into the provider payload.
+    call_timeout_seconds: float | None = None
+    job_is_current: Callable[[], bool] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,10 +320,21 @@ class ClaudeVlmProvider:
         self._manifest = manifest
         self._role = role
         self._call_prefix = call_prefix
+        self.timeout_seconds = settings.request_timeout_seconds
+        self._edit_stage = role in CLAUDE_EDIT_PLANNING_ROLES
+        self._original: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+            "claude_edit_planning_original", default=None
+        )
 
     def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
+        self._original.set(None)
         if allow_cloud is not True:
             return CLOUD_NOT_ALLOWED
+        if self._edit_stage:
+            if not self._manifest.admits(mode="edit", original_sha256=original_prompt_sha256):
+                return JOB_NOT_REGISTERED
+            self._original.set(original_prompt_sha256)
+            return None
         if not admit_primary_job(
             self._manifest,
             self._controller.client.settings,
@@ -339,6 +359,9 @@ class ClaudeVlmProvider:
         except Exception:
             return None
 
+    def booked_calls(self, job_id: str) -> Mapping[str, tuple[str, str | None]]:
+        return self._controller.ledger.edit_judge_calls(job_id)
+
     @asynccontextmanager
     async def session(self, seconds: float) -> AsyncIterator[None]:
         yield
@@ -353,9 +376,38 @@ class ClaudeVlmProvider:
         role_cap: int | None,
         seen: ReplyCapture,
     ) -> ProviderReply:
-        if request.images:
+        if request.images and self._role != CLAUDE_REFERENCE_JUDGE_ROLE:
             # This adapter sends text only; the refusal precedes any ledger count.
             raise ProviderSetupError("the claude provider sends no images in this build")
+        is_active = None
+        images: list[ClaudeImage] = []
+        if self._edit_stage:
+            if (
+                request.identity
+                != JobIdentity(StageBinding(self._role, "edit"), self._original.get() or "")
+                or self._original.get() is None
+            ):
+                raise ProviderSetupError("Claude edit planning requires its own reviewed job")
+
+            def current() -> bool:
+                return time.monotonic() < deadline and (
+                    request.job_is_current is None or request.job_is_current()
+                )
+
+            is_active = current
+            for image in request.images:
+                if image.image_id is None or image.geometry is None:
+                    raise ProviderSetupError("Claude reference judgement requires image metadata")
+                images.append(
+                    ClaudeImage(
+                        image.label.replace("REFERENCE ", "REFERENCE:", 1),
+                        image.image_id,
+                        image.mime_type,
+                        *image.geometry,
+                        hashlib.sha256(image.data).hexdigest(),
+                        image.data,
+                    )
+                )
         named_admission = None
         if self._named_role_cap is not None:
             if role_cap != self._named_role_cap:
@@ -375,6 +427,8 @@ class ClaudeVlmProvider:
             system_text=request.system_text,
             user_text=request.user_text,
             schema=request.schema,
+            images=tuple(images),
+            call_timeout_seconds=request.call_timeout_seconds,
         )
         # The capture wrapper (route_a_reply_capture) keeps the raw reply the client discards.
         with capturing(seen):
@@ -390,11 +444,20 @@ class ClaudeVlmProvider:
                 deadline=deadline,
                 role_cap=role_cap,
                 named_sam=named_admission,
+                is_active=is_active,
             )
+        if self._role == CLAUDE_REFERENCE_JUDGE_ROLE:
+            transfers = completion.receipt.get("images")
+            if isinstance(transfers, (list, tuple)):
+                seen.image_transfers = tuple(transfers)
+        if is_active is not None and not is_active():
+            raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=True)
         return ProviderReply(
             completion.content,
             completion.sha256,
             completion.receipt.get("response_identity_verified") is True,
+            request.call_id if self._edit_stage else None,
+            completion.request_sha256 if self._edit_stage else None,
         )
 
 
@@ -603,7 +666,11 @@ def _claude_factory(resolved: Any, build: ProviderBuild) -> VlmProvider:
     from image_correction.route_a_reply_capture import capturing_client_factory
 
     claude = resolved.settings.claude
-    if build.claude_role is None or claude is None or build.ledger is None:
+    if (
+        build.claude_role is None
+        or claude is None
+        or (build.ledger is None and build.claude_role not in CLAUDE_EDIT_PLANNING_ROLES)
+    ):
         raise ClaudeSetupError(
             "a claude provider needs the Claude profile, its ledger and the stage's Claude role"
         )
@@ -700,7 +767,11 @@ VLM_PROVIDERS: Final[Mapping[str, ProviderEntry]] = MappingProxyType(
             PROVIDER_LOCAL, cloud=False, metered=False, factory=_local_factory
         ),
         PROVIDER_CLAUDE: ProviderEntry(
-            PROVIDER_CLAUDE, cloud=True, metered=True, factory=_claude_factory
+            PROVIDER_CLAUDE,
+            cloud=True,
+            metered=True,
+            factory=_claude_factory,
+            edit_catalogue_role=CLAUDE_EDIT_CONCEPT_SELECT_ROLE,
         ),
         PROVIDER_GEMINI: ProviderEntry(
             PROVIDER_GEMINI,
@@ -714,6 +785,7 @@ VLM_PROVIDERS: Final[Mapping[str, ProviderEntry]] = MappingProxyType(
             cloud=True,
             metered=True,
             factory=_openai_factory,
+            edit_catalogue_role="edit_concept_select",
             planner_factory=_openai_planner_factory,
         ),
     }

@@ -16,7 +16,7 @@ Requirements R-090, R-250, R-254, R-256, R-261 and R-267. The approved plan cove
 | `edit_planner` | Local descriptor, Gemini planner or Claude primary planner; one bound route and bounded attempts. The local transport follows this binding independently of the legacy planner-stage template. |
 | `audit` | Its own local, Claude audit or Gemini audit backend. Audit receipts and placement independence bind the actual selected reader and model. |
 | `edit_verifier` | Local, Claude verification or Gemini edit verifier. Effective family listing and independence policy apply. |
-| `generation_verifier` | Local or eligible Claude arm/named-window verifier; independent of edit. The named-window selection carries its own complete verifier policy and listing. |
+| `generation_verifier` | Local, eligible Claude arm/named-window, OpenAI or Gemini (stage `generation_verifier`, decision 1214) verifier; independent of edit. The named-window and Gemini selections each carry their own complete verifier policy and listing. |
 | `reference_verifier`, `identity_judge` | Independent local or admitted metered reference verification routes; existing reference gate and aggregate provider limits apply. The latter is required for every enabled generation pipeline, including when the optional DINO metric is off. |
 | `merged_vlm` | Local merged backend, eligible Claude primary arm, Gemini edit-planner grant, or OpenAI with `openai_vlm.merged` and its own role grant. It authors the merged prompt and configured checks. |
 | `prompt_enhancement` | Local, eligible named Claude rewrite or Gemini enhancement, including generation-only direct rewrites/checks. |

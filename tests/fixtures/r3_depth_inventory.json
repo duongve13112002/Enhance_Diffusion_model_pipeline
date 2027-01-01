@@ -3351,6 +3351,16 @@
     "reason": "Explicit MAX_STORED_JSON_DEPTH guard before validating the managed receipt; the response body is byte-bounded and strictly decoded first."
   },
   {
+    "file": "reference_judge_providers.py",
+    "function": "_judge_contract",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(request.user_text, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Checks the audit or negation input against its closed schema and roster before credentials or dispatch."
+  },
+  {
     "file": "requirement_planner.py",
     "function": "_previous_excerpts",
     "parser": "loads_bounded",

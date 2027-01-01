@@ -17,7 +17,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from image_correction import claude_client
 from image_correction.claude_call_ledger import ClaudeReservation
 from image_correction.claude_capabilities import ClaudeSetupError
-from image_correction.claude_settings import CLAUDE_CALL_ROLES, ClaudeCallRole
+from image_correction.claude_settings import (
+    CLAUDE_CALL_ROLES,
+    CLAUDE_EDIT_PLANNING_ROLES,
+    ClaudeCallRole,
+)
 from image_correction.config import PlannerSchemaFailureCaptureSettings
 from image_correction.immutables import deep_thaw
 from image_correction.paths import ProjectPaths
@@ -31,6 +35,7 @@ from tests.unit.claude_fixtures import (
     FakeClient,
     client,
     message,
+    profile,
     request,
     settings,
 )
@@ -65,9 +70,14 @@ async def test_all_claude_roles_bind_and_validate_replies(
     text = FORMS[form]
     fake = FakeClient(message(text))
     capture = PlannerSchemaFailureCaptureSettings(enabled=True, directory="runs/reply-refusals")
+    # The profile leaves the two optional edit planning rows null (off): give them a row here.
+    rows = profile()["role_inference"]
+    rows.update({name: dict(rows["concept_select_primary"]) for name in CLAUDE_EDIT_PLANNING_ROLES})
     transport, ledger, _ = client(
         tmp_path,
-        configured=settings(response_format_mode=mode, role_response_format_modes={}),
+        configured=settings(
+            response_format_mode=mode, role_response_format_modes={}, role_inference=rows
+        ),
         fake=fake,
         failure_capture=PlannerFailureCapture(ProjectPaths(tmp_path), capture.directory),
     )

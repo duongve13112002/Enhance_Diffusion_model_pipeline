@@ -163,6 +163,16 @@
 #     role_limits: {image_reader: 4}
 #     max_calls_per_job: 40
 # image-reader-block-end
+#
+# Edit planning roles stay inactive in this window. A reviewed catalogue
+# overlay binds edit_concept_select to luna and adds its own role limit.
+# A reviewed automatic reference judge overlay binds reference_judge to
+# luna_vision and adds its own role limit.
+# The catalogue selector uses arm_role: edit_concept_select, the window decision
+# and no pictures. Select judge_provider_id: openai for automatic reference judging.
+# Each judge grant lists the exact ordered original SOURCE and sample receipts;
+# the text-only negation call sends none. Review the separate edit job manifests
+# and update their pins before enabling these roles.
 requirement_planner:
   audit_provider_id: openai
 vlm:

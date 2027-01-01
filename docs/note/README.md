@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [Hosted edit planning lanes](T64-edit-planning-lanes.md) covers role setup, edit grants, call capacity and durable judge receipts. Windows CPU doubles exercise dispatch and authorization reload.
+
 - [Editor media transport](T64-editor-media.md) covers orientation, pre-dispatch canvas checks and consented reference fitting. Use it when migrating editor profiles, including the 8 GB examples, or reading dispatch evidence. Verification uses Windows CPU doubles.
 
 - [Durable job waiting](T59-queue-core.md) documents dispatch commits, upload ownership, result lookup and restart clocks for both services. Verification covers Windows CPU with synthetic inputs, including lock contention.

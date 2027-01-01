@@ -61,6 +61,7 @@ from image_correction.auto_reference_artifacts import (
     AutoReferenceCallRecord,
     StoredReply,
     call_records_digest,
+    judge_reply_binding,
 )
 from image_correction.auto_reference_audit import (
     JudgeCallable,
@@ -221,12 +222,16 @@ from image_correction.reader_judges import (
     bound_reader_request_policy,
     ledger_model_authors,
 )
-from image_correction.reference_judge_providers import GeminiReferenceJudge, bound_judge_session
+from image_correction.reference_judge_providers import (
+    CloudReferenceJudge,
+    bound_judge_session,
+    judge_owner_run_id,
+)
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.reviewed_placement import PendingPlacementEvidence
 from image_correction.vlm_backends import VlmBackendDefinition
 from image_correction.vlm_prompts import RenderedVlmPrompt
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
 
 # Protocol-bound retrieval-failure codes recorded in evidence (never exception text).
 _LOG = logging.getLogger(__name__)
@@ -339,7 +344,7 @@ class AutoReferenceStage:
         placement_transport: PlacementTransport | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         negation_judge: NegationJudgeCallable | None = None,
-        cloud_judge: GeminiReferenceJudge | None = None,
+        cloud_judge: CloudReferenceJudge | None = None,
         model_text_reader: ModelTextReader | None = None,
         placement_writer_provider_id: str | None = None,
         span_splitter: SyncSpanSplitter | None = None,
@@ -365,7 +370,10 @@ class AutoReferenceStage:
             raise ValueError("the automatic reference stage needs references mode auto")
         # Decision 555 (1A): the profile's ``judge_provider_id`` decides which judge runs, and the
         # stage holds exactly that one. A cloud judge brings its own audit and negation callables.
-        if (settings.judge_provider_id == PROVIDER_GEMINI) != (cloud_judge is not None):
+        if (settings.judge_provider_id != PROVIDER_LOCAL) != (cloud_judge is not None) or (
+            cloud_judge is not None
+            and cloud_judge.identity.provider_id != settings.judge_provider_id
+        ):
             raise ValueError(
                 "the cloud judge must be the provider references.judge_provider_id names"
             )
@@ -486,10 +494,13 @@ class AutoReferenceStage:
         merged: MergedConceptInput | None = None,
         model_writer: ReaderIdentity | None = None,
         count_review: StagedCountReview | None = None,
+        deadline_monotonic: float | None = None,
     ) -> AutoReferenceStageResult:
         return self._execute_with_cloud_judge(
             request=request,
             ledger=ledger,
+            cancelled=cancelled,
+            deadline=deadline_monotonic,
             runner=lambda: self._run(
                 request=request,
                 original=original,
@@ -503,6 +514,7 @@ class AutoReferenceStage:
                 merged=merged,
                 model_writer=model_writer,
                 count_review=count_review,
+                deadline_monotonic=deadline_monotonic,
             ),
         )
 
@@ -523,12 +535,15 @@ class AutoReferenceStage:
         model_writer: ReaderIdentity | None = None,
         placement_answerers: tuple[str, ...] = (),
         count_review: StagedCountReview | None = None,
+        deadline_monotonic: float | None = None,
     ) -> AutoReferenceStageResult:
         """Bind automatic references to an auditor-planned Path A placement proposal."""
 
         return self._execute_with_cloud_judge(
             request=request,
             ledger=ledger,
+            cancelled=cancelled,
+            deadline=deadline_monotonic,
             runner=lambda: self._run_for_placement(
                 request=request,
                 original=original,
@@ -544,6 +559,7 @@ class AutoReferenceStage:
                 model_writer=model_writer,
                 placement_answerers=placement_answerers,
                 count_review=count_review,
+                deadline_monotonic=deadline_monotonic,
             ),
         )
 
@@ -553,6 +569,8 @@ class AutoReferenceStage:
         request: CorrectionRequest,
         ledger: RequirementLedger,
         runner: Callable[[], AutoReferenceStageResult],
+        cancelled: Callable[[], bool],
+        deadline: float | None,
     ) -> AutoReferenceStageResult:
         cloud = self._cloud
         if cloud is None:
@@ -565,6 +583,9 @@ class AutoReferenceStage:
             ledger_sha256=ledger.sha256,
             original_prompt_sha256=prompt_sha256,
             allow_cloud=request.policy.allow_cloud is True,
+            source_sha256=request.source_sha256,
+            deadline=deadline,
+            cancelled=cancelled,
         )
         with bound_judge_session(session):
             result = runner()
@@ -590,7 +611,21 @@ class AutoReferenceStage:
         )
         payload = evidence.model_dump(mode="python")
         payload.update(destination="cloud", judge_receipt=receipt)
-        return replace(result, evidence=AutoReferenceEvidence.model_validate(payload))
+        hosted_replies = {
+            (call.kind, call.response_sha256)
+            for call in receipt.calls
+            if call.wire_sha256 is not None and call.response_sha256 is not None
+        }
+        binding = judge_reply_binding(receipt)
+        replies = tuple(
+            replace(reply, receipt_sha256=binding)
+            if (reply.stage, reply.sha256) in hosted_replies
+            else reply
+            for reply in result.replies
+        )
+        return replace(
+            result, evidence=AutoReferenceEvidence.model_validate(payload), replies=replies
+        )
 
     def _language_decisions(
         self, ledger: RequirementLedger, original: PromptEnvelope, run: NegationRun | None
@@ -906,6 +941,7 @@ class AutoReferenceStage:
         merged: MergedConceptInput | None,
         model_writer: ReaderIdentity | None,
         count_review: StagedCountReview | None,
+        deadline_monotonic: float | None,
     ) -> AutoReferenceStageResult | _PreparedAudit:
         settings = self._settings
         if merged is not None:
@@ -972,7 +1008,7 @@ class AutoReferenceStage:
                     request_text=original.raw_content,
                     ledger=ledger,
                     timeout_seconds=self._negation_timeout,
-                    owner_run_id=f"{request.request_id}.auto-reference-negation"[:256],
+                    owner_run_id=judge_owner_run_id(request.request_id, KIND_NEGATION),
                     cancelled=cancelled,
                 )
             if second_reader and run.verdicts is not None:
@@ -1137,7 +1173,14 @@ class AutoReferenceStage:
                         }
             else:
                 retrieved, failure, failure_detail, catalogue_outcomes, selection_calls = (
-                    self._retrieve(request, ledger, requested, cancelled, repair_spent)
+                    self._retrieve(
+                        request,
+                        ledger,
+                        requested,
+                        cancelled,
+                        repair_spent,
+                        deadline_monotonic=deadline_monotonic,
+                    )
                 )
                 repair_spent += selection_calls
         bundle = None if retrieved is None else retrieved.bundle
@@ -1216,7 +1259,7 @@ class AutoReferenceStage:
                         max_references_per_call=settings.max_audit_reference_images,
                         # The C11 e3 split and re-judge calls are already spent (Q4).
                         max_extra_calls=request.policy.extra_vlm_calls_left(repair_spent),
-                        owner_run_id=f"{request.request_id}.auto-reference-audit"[:256],
+                        owner_run_id=judge_owner_run_id(request.request_id, KIND_AUDIT),
                         remaining_seconds=lambda: 0.0 if cancelled() else 1.0,
                     )
                     audit_extra_spent = max(0, run.attempted_calls - 1)
@@ -1389,6 +1432,7 @@ class AutoReferenceStage:
         model_writer: ReaderIdentity | None,
         placement_answerers: tuple[str, ...],
         count_review: StagedCountReview | None,
+        deadline_monotonic: float | None,
     ) -> AutoReferenceStageResult:
         prepared = self._prepare_stage_audit(
             request=request,
@@ -1402,6 +1446,7 @@ class AutoReferenceStage:
             merged=merged,
             model_writer=model_writer,
             count_review=count_review,
+            deadline_monotonic=deadline_monotonic,
         )
         if isinstance(prepared, AutoReferenceStageResult):
             return replace(
@@ -1501,6 +1546,7 @@ class AutoReferenceStage:
         merged: MergedConceptInput | None,
         model_writer: ReaderIdentity | None,
         count_review: StagedCountReview | None,
+        deadline_monotonic: float | None,
     ) -> AutoReferenceStageResult:
         prepared = self._prepare_stage_audit(
             request=request,
@@ -1514,6 +1560,7 @@ class AutoReferenceStage:
             merged=merged,
             model_writer=model_writer,
             count_review=count_review,
+            deadline_monotonic=deadline_monotonic,
         )
         if isinstance(prepared, AutoReferenceStageResult):
             return prepared
@@ -1820,7 +1867,7 @@ class AutoReferenceStage:
                     items=items,
                     max_references_per_call=per_call,
                     max_extra_calls=0,
-                    owner_run_id=f"{request.request_id}.auto-reference-audit"[:256],
+                    owner_run_id=judge_owner_run_id(request.request_id, KIND_AUDIT),
                     remaining_seconds=lambda: 0.0 if cancelled() else 1.0,
                 )
                 calls += run.attempted_calls
@@ -1925,6 +1972,8 @@ class AutoReferenceStage:
         requested: tuple[KeywordCandidate, ...],
         cancelled: Callable[[], bool],
         spent: int,
+        *,
+        deadline_monotonic: float | None = None,
     ) -> tuple[
         RetrievedBundle | None,
         str | None,
@@ -2002,6 +2051,10 @@ class AutoReferenceStage:
             async def select() -> None:
                 nonlocal picks
                 overrun = False
+                clock = asyncio.get_running_loop().time
+                deadline = clock() + catalogue.selection.stage_seconds
+                if deadline_monotonic is not None:
+                    deadline = min(deadline, deadline_monotonic)
 
                 async def watch_cancel() -> None:
                     while not cancelled():
@@ -2020,16 +2073,18 @@ class AutoReferenceStage:
                                     {"original": request.original_prompt},
                                     {"original": ledger.original_prompt_sha256},
                                 ),
+                                deadline_monotonic=deadline,
+                                cancelled=cancelled,
                             )
                         )
                         watch = group.create_task(watch_cancel())
                         done, _ = await asyncio.wait(
                             (pending_selection, watch),
-                            timeout=catalogue.selection.stage_seconds,
+                            timeout=max(0.0, deadline - clock()),
                             return_when=asyncio.FIRST_COMPLETED,
                         )
                         watch.cancel()
-                        if pending_selection not in done or cancelled():
+                        if pending_selection not in done or clock() >= deadline or cancelled():
                             pending_selection.cancel()
                             overrun = not cancelled()
                         else:

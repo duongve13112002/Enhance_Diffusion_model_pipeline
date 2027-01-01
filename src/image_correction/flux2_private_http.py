@@ -599,6 +599,7 @@ IMPLEMENTATION_FILES = (
     # Decision 555 (1B): the provider-neutral reference verifier, memory confirmers, concept call.
     "claude_reference_verifier.py",
     "concept_provider_clients.py",
+    "gemini_generation_observation.py",
     "gemini_generation_verifiers.py",
     "generation_reference_verification.py",
     "gemini_merged_primary.py",

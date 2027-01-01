@@ -1,8 +1,7 @@
 """T-VLM-GAPS-1A part C (decision 555): the profile key of the auto-reference planning judges.
 
-Fail-closed allowlist invariant under test: ``correction.references.judge_provider_id`` is spelled
-exactly ``local`` or ``gemini`` (``claude`` is refused until a later batch); the Gemini
-``reference_judge`` stage is listed exactly when it is ``gemini``; a Gemini judge needs references
+The configured judge provider must match its role binding and grant. The Gemini
+``reference_judge`` stage is listed exactly when the provider is ``gemini``. It needs references
 mode ``auto``, an enabled window with images, the cloud policy, no generation retrieval and limits
 that hold one audit call. Every ``references`` block names the key.
 """
@@ -82,7 +81,7 @@ SPELLINGS: tuple[object, ...] = (
     "qwen",
     "vlm-role",
     "gemini_flash_lite",
-    "openai",
+    "OpenAI",
     "",
     None,
     1,
@@ -98,14 +97,18 @@ def test_judge_provider_id_refusals(spelling: object) -> None:
         CorrectionReferenceSettings.model_validate(block)
 
 
-def test_a_retired_spelling_is_named_and_claude_is_not_available_yet() -> None:
+def test_a_retired_provider_spelling_is_refused() -> None:
     with pytest.raises(ValidationError, match="vlm_provider_legacy_id"):
         CorrectionReferenceSettings.model_validate(_references(judge_provider_id="claude-api"))
+
+
+@pytest.mark.parametrize("provider", ["claude", "openai"])
+def test_a_hosted_judge_requires_its_own_role_binding(provider: str) -> None:
     raw = judge_raw()
-    raw["correction"]["references"]["judge_provider_id"] = "claude"
+    raw["correction"]["references"]["judge_provider_id"] = provider
     raw["gemini_vlm"]["stages"].remove(GEMINI_REFERENCE_JUDGE_STAGE)
     del raw["gemini_vlm"]["stage_limits"][GEMINI_REFERENCE_JUDGE_STAGE]
-    refused(raw, "judge_provider_id claude is not available yet")
+    refused(raw, "reference_judge")
 
 
 def test_a_missing_judge_provider_id_is_refused() -> None:
@@ -126,7 +129,7 @@ def test_every_references_block_names_its_judge_provider() -> None:
         if not isinstance(references, dict) or "mode" not in references:
             continue
         checked += 1
-        assert references.get("judge_provider_id") in {"local", "gemini"}, path
+        assert references.get("judge_provider_id") in PROVIDER_IDS, path
     assert checked >= 10
 
 

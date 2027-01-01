@@ -1688,7 +1688,11 @@ def _validate_retargeted_profile(text: str) -> str:
         if raw.get("correction") is not None:
             require_mirror("edit_verifier", raw["verification"]["model_id"])
         generation = raw.get("generation_pipeline") or {}
-        if generation.get("enabled") and generation.get("named_claude_verification") is None:
+        if (
+            generation.get("enabled")
+            and generation.get("named_claude_verification") is None
+            and generation.get("generation_verifier") is None
+        ):
             require_mirror("generation_verifier", raw["verification"]["model_id"])
         count = CountVerificationSettings.model_validate(raw["count_verification"])
         if count.local_vlm is not None:

@@ -1,0 +1,95 @@
+# Local overlay example (decision 1214): Gemini verifies each generated candidate through the stage
+# `generation_verifier` of its own gemini_vlm window. Apply it to an untracked copy of
+# configs/dev.yaml or configs/linux-h200.yaml whose generation_pipeline is enabled and loads: the
+# other roles an enabled pipeline uses (identity_judge at least) are bound in that base, not here.
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself; no committed
+# profile declares `gemini_vlm`, so Gemini is off wherever you do not add it.
+#
+# It ships `enabled: false`: with the window off, the policy block below is refused at load (a used
+# role must be granted), so nothing runs until the administrator flips `gemini_vlm.enabled` after a
+# paid go. The numbers are EXAMPLES; write the ones the user authorized.
+#
+# One Gemini call per candidate, reserved in the window before it is sent. A window, budget or
+# job-list refusal leaves the candidate unverified: never a pass, never another verifier. This window
+# cannot list an edit stage (edit_planner, edit_verifier, audit, count): an edit window neither
+# admits nor pays for a generation verification. A COUNT row is never attested by this verifier
+# alone. Candidates, prompts and allowed reference pictures leave the host (data_boundary).
+#
+# A cap is an integer or an explicit `null` (no limit). The prices are PLACEHOLDERS.
+vlm_backends:
+  gemini_vlm:
+    provider: gemini
+    model_id: gemini-3.1-flash-lite  # must equal gemini_vlm.model
+    connection: null
+    capabilities:
+      image_input: true
+      structured_output: json_schema
+      max_images: 4  # at most gemini_vlm.images.max_images_per_call
+vlm_role_backends:
+  generation_verifier: gemini_vlm
+policy:
+  allow_cloud: true
+gemini:
+  approved_models: [gemini-3.1-flash-lite]  # keep any model other blocks already list
+generation_pipeline:
+  part_instruction: null  # as configs/dev.yaml; every file with this block states it
+  generation_verifier: # the whole verifier policy; nothing is inherited from `verification`
+    provider_id: gemini
+    model_id: gemini-3.1-flash-lite  # must equal gemini_vlm.model
+    protocol: observation_first_v1
+    timeout_seconds: 60.0  # at most gemini_vlm.timeout_seconds; starts when the call is handed over
+    independence_scope: trust_all  # model | provider make a same-model verifier untrusted
+    attesting_providers: [gemini]  # this verifier's own list; Gemini attests only when listed
+    max_response_bytes: 65536  # at most gemini_vlm.max_response_bytes; a larger reply is no verdict
+    max_prompt_bytes: 294912  # at most the API's inline request limit
+    max_images: 4  # candidate and references of one call; at most the window's images per call
+    transport_error_retries: 1  # a call that was reserved is never sent twice whatever this says
+    output_failure_capture: {enabled: false, directory: ./runs/generation-verifier-output-failures, max_bytes: 262144}
+    max_calls_per_job: 4  # at least the candidates one job can have
+gemini_vlm:
+  enabled: false  # flip to true for a paid run, with the user's go
+  model: gemini-3.1-flash-lite  # approved + reviewed as a text model + priced (checked at load)
+  api_key_file: ./.secrets/gemini-vlm.api-key  # a direct child of .secrets, used by this block only
+  data_boundary: third_party
+  stages: [generation_verifier]
+  send_images: true
+  images:
+    image_transfer: {max_transfer_bytes: 4194304, max_edge_px: 1024, min_edge_px: 256, max_aspect_error: 0.01}
+    max_images_per_call: 4  # at most the reviewed capacity of the model
+    image_tokens_upper: 2240  # per-image input-token bound the USD worst case charges
+  timeout_seconds: 60.0
+  max_response_bytes: 65536  # a larger reply is refused whole
+  max_output_tokens: 2048
+  thinking_level: minimal  # minimal | low | medium | high; null sends no thinking config
+  thinking_tokens_upper: 1024  # the USD guard prices this many thinking tokens as output per call
+  sampling_temperature: 0.0  # 0 to 2; null keeps the API default
+  max_calls_per_job: 4
+  max_calls_per_day: 200
+  max_calls_per_key_per_day: 200
+  stage_limits:  # exactly the listed stages; at most the per-day cap
+    generation_verifier: 100
+  max_api_errors: 5  # stop after this many API errors held in the day window
+  day_window_seconds: 86400
+  transport:
+    trust_env: false  # true: HTTPS_PROXY, SSL_CERT_FILE and similar apply
+  window:
+    authorizing_decision: "1214"  # the user decision that granted the calls (the window key)
+    arm_id: gemini-generation-verifier-1214
+    max_window_calls: 100
+    job_manifest_path: configs/evaluation/gemini-generation-verifier-jobs.json  # PM-registered
+    job_manifest_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  usd:
+    time_zone: UTC
+    pacing: even_daily  # `off` keeps only the monthly hard cap
+    monthly_credit_usd:
+      "2026-11": 10.0  # a month that is absent refuses every call; null is no USD cap
+    prices_usd_per_mtok:
+      gemini-3.1-flash-lite:
+        standard: {input: 1.0, cached_input: 0.1, output: 1.0}  # PLACEHOLDER prices
+        long_prompt: null
+  ledger:
+    sqlite_driver: pysqlite3  # as the other ledgers of configs/dev.yaml
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
+    path: .tmp/gemini-generation-verifier-call-ledger.sqlite3  # under runs/ or .tmp/
+    busy_timeout_ms: 5000

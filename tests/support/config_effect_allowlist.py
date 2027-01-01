@@ -205,6 +205,11 @@ _RECORD = (
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
+        "auto_reference_judge_receipt.JudgeExecutionReceipt",
+        "Durable planning evidence assembled from the configured judge and its provider ledger. "
+        "Its digests and outcomes are derived from the run.",
+    ),
+    (
         "keep_unchanged.KeepUnchangedEvidence",
         "Durable candidate evidence. The nested settings are already scanned through each route.",
     ),
@@ -860,6 +865,15 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
     ),
     *_mapping(
         "claude_settings.py",
+        "ClaudeEscalationRoles.grants_edit_planning",
+        "The role selects the explicit switch checked against the reviewed edit arm grant.",
+        (
+            "claude_settings.ClaudeEscalationRoles.edit_concept_select",
+            "claude_settings.ClaudeEscalationRoles.reference_judge",
+        ),
+    ),
+    *_mapping(
+        "claude_settings.py",
         "ClaudeRoleInferenceTable.for_role",
         (
             "decision 540: the row of a call role is read by role name (getattr(self, role)) by "
@@ -878,6 +892,8 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
                 "merged_vlm_primary",
                 "verification_primary",
                 "concept_select_primary",
+                "edit_concept_select",
+                "reference_judge",
                 "reference_verify_primary",
                 "model_memory_confirm",
                 "sam_concept",

@@ -9,6 +9,7 @@ import ssl
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, Protocol, Self
@@ -94,6 +95,8 @@ class _Profile(BaseModel):
 # Registry keys are protocol vocabulary. Only roles with a reviewed adapter may send.
 Role = Literal[
     "concept_select",
+    "edit_concept_select",
+    "reference_judge",
     "reviewed_second_reader",
     "model_text_reader",
     "image_reader",
@@ -110,6 +113,8 @@ Role = Literal[
     "store_description",
     "generation_count",
 ]
+EDIT_PLANNING_ROLES: Final[tuple[Role, ...]] = ("edit_concept_select", "reference_judge")
+GUARDED_DISPATCH_ROLES: Final[tuple[Role, ...]] = (SOURCE_COUNT_STAGE, *EDIT_PLANNING_ROLES)
 Mode = Literal["generate", "edit"]
 
 
@@ -136,6 +141,12 @@ class RoleContract(_Profile):
 ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
     "concept_select": RoleContract(
         modes=frozenset({"generate"}), minimum_images=0, maximum_images=0
+    ),
+    "edit_concept_select": RoleContract(
+        modes=frozenset({"edit"}), minimum_images=0, maximum_images=0
+    ),
+    "reference_judge": RoleContract(
+        modes=frozenset({"edit"}), minimum_images=0, maximum_images=None
     ),
     "reviewed_second_reader": RoleContract(
         modes=frozenset({"generate", "edit"}), minimum_images=0, maximum_images=0
@@ -225,8 +236,12 @@ class Registration:
 
 
 class SelectionCodec:
-    def __init__(self, settings: Any) -> None:
-        self.selection = settings.generation_pipeline.retrieval.concept_selection
+    def __init__(self, settings: Any, *, edit: bool = False) -> None:
+        self.selection = (
+            settings.correction.references.catalogue.selection
+            if edit
+            else settings.generation_pipeline.retrieval.concept_selection
+        )
         self.schemas = _selection_schemas(self.selection)
 
     def __call__(self, request: ProviderRequest, admission: CallAdmission) -> StageContract:
@@ -293,6 +308,16 @@ class SelectionCodec:
 
 
 # A lane adds exactly one reviewed import factory here. No caller-supplied registrations.
+def _edit_selection_codec(settings: Any) -> RoleCodec:
+    return SelectionCodec(settings, edit=True)
+
+
+def _reference_judge_codec(settings: Any) -> RoleCodec:
+    from .reference_judge_providers import ReferenceJudgeCodec
+
+    return ReferenceJudgeCodec(settings)
+
+
 def _planner_codec(settings: Any) -> RoleCodec:
     from .openai_requirement_provider import PlannerCodec
 
@@ -410,6 +435,10 @@ def _generation_count_codec(settings: Any) -> RoleCodec:
 REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
     {
         STAGE: Registration(STAGE, SelectionCodec),
+        "edit_concept_select": Registration("edit_concept_select", _edit_selection_codec),
+        "reference_judge": Registration(
+            "reference_judge", _reference_judge_codec, dynamic_schema=True
+        ),
         PLANNER_STAGE: Registration(PLANNER_STAGE, _planner_codec),
         REVIEWED_READER_STAGE: Registration(REVIEWED_READER_STAGE, _reviewed_reader_codec),
         MODEL_TEXT_READER_STAGE: Registration(MODEL_TEXT_READER_STAGE, _model_text_reader_codec),
@@ -582,6 +611,18 @@ class JobGrant(JobKey):
         ):
             raise ValueError("OpenAI COUNT trial grant must bind only its standalone registration")
         for role in self.roles:
+            if role == "reference_judge" and (
+                len(self.receipts(role)) < 2
+                or any(isinstance(item, RuntimeSlot) for item in self.receipts(role))
+            ):
+                raise ValueError("OpenAI reference_judge requires exact SOURCE and sample receipts")
+            if role == "reference_judge":
+                receipts = self.receipts(role)
+                source = receipts[0]
+                if receipts[-1] == source or any(
+                    left == right == source for left, right in pairwise(receipts)
+                ):
+                    raise ValueError("OpenAI reference_judge SOURCE must lead each nonempty group")
             if role == IDENTITY_STAGE:
                 if self.receipts(role) != (
                     RuntimeSlot(runtime="candidate"),
@@ -637,6 +678,18 @@ class JobGrant(JobKey):
 
     def permits(self, admission: CallAdmission) -> bool:
         slots = self.receipts(admission.role)
+        if admission.role == "reference_judge":
+            offered = admission.source_receipts
+            if not offered:
+                slots = ()
+            else:
+                if not slots:
+                    return False
+                starts = [index for index, receipt in enumerate(slots) if receipt == slots[0]]
+                starts.append(len(slots))
+                if not any(slots[start:end] == offered for start, end in pairwise(starts)):
+                    return False
+                slots = offered
         if admission.role == IDENTITY_STAGE:
             if len(admission.source_receipts) < ROLE_CONTRACTS[IDENTITY_STAGE].minimum_images:
                 return False

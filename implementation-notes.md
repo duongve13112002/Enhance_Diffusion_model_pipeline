@@ -1,5 +1,21 @@
 # Implementation Notes
 
+## Edit planning on OpenAI and Claude (T64 slice B, decision 1214, R-261, R-267)
+
+The edit catalogue and reference judgement roles use explicit edit grants. The
+judge checks wire and reply digests against the selected lane's ledger and stores a
+separate replay binding. The reference resume fingerprint includes the judge and
+reply admission modules. Prior fingerprints require a fresh reference decision.
+[Profile settings and evidence](docs/note/T64-edit-planning-lanes.md)
+
+Integration with slice E: the hosted judge reply is stored as `auto-reference-reply-v4`, because v3 is the cloud placement reply with its picture proof. Replies of v1, v2 and v3 load as before.
+
+## Gemini verifier of generated candidates (T64 slice D, decision 1214, R-261, R-267)
+
+Stage `generation_verifier` of the `gemini_vlm` window checks each generated candidate under its own complete policy block. It admits generation jobs only and never falls back to another lane. Offline evidence only, 0 live calls. [Job behaviour](docs/generation-pipeline.md), [settings](configs/README.md)
+
+Accepted residual: stages granted together share the window's aggregate allowance, so a typed edit can spend through another granted stage such as `concept_select`. This is existing behaviour and is not changed.
+
 ## Rotated photos in the cloud picture checks and audits (T64 slice E, decisions 1215, 1221, R-261, R-267)
 
 Claude, Gemini and OpenAI checks accept a rotated photo and send it upright. Receipts, SOURCE counts and replies bind the original and the sent hash; each cloud audit call stores its own picture record beside the reply. Offline evidence only, 0 live calls. [Transfer rules](docs/note/R3-vlm-image-transfer-limits.md), [Claude forms](docs/note/N070-claude-provider-implementation.md)
@@ -30,7 +46,7 @@ Accepted residuals of the final review:
 
 Decision 1214 wants every VLM role on all lanes. `count_source`, `image_reader` and `merged_vlm` now run on OpenAI when a profile binds and grants them; no lane falls back to another. Offline evidence only, 0 live calls. [Settings and examples](docs/note/OAIPLAN-1227.md)
 
-Deployment effect: generation records with stored references from older code are refused on resume once, because the reference fingerprint now names 105 modules.
+Deployment effect: generation records with stored references from older code are refused on resume once, because the reference fingerprint names more modules (105 with slice A, 112 with slice B).
 
 Accepted residuals of the final review:
 

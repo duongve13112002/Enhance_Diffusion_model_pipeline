@@ -8,7 +8,11 @@ from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
-from image_correction.claude_settings import CLAUDE_CALL_ROLES, ClaudeSettings
+from image_correction.claude_settings import (
+    CLAUDE_CALL_ROLES,
+    CLAUDE_EDIT_PLANNING_ROLES,
+    ClaudeSettings,
+)
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, validate_json_bounded
 from image_correction.paths import ProjectPaths
 
@@ -184,6 +188,8 @@ def validate_capabilities(model: ClaudeModelCapabilities, settings: ClaudeSettin
     # Every row of the table is checked, whether or not its role is enabled (decision 540): the
     # profile is one reviewed artifact, and a row for a disabled role must not rot unnoticed.
     for role in CLAUDE_CALL_ROLES:
+        if role in CLAUDE_EDIT_PLANNING_ROLES and getattr(settings.role_inference, role) is None:
+            continue
         row = settings.role_inference.for_role(role)
         if row.thinking_mode != "default" and row.thinking_mode not in model.thinking_types:
             raise ClaudeSetupError(f"Claude model snapshot does not cover the {role} thinking type")

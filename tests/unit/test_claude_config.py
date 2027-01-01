@@ -16,7 +16,11 @@ from image_correction.claude_capabilities import (
     load_capabilities,
     resolve_claude_storage,
 )
-from image_correction.claude_settings import CLAUDE_CALL_ROLES, ClaudeSettings
+from image_correction.claude_settings import (
+    CLAUDE_CALL_ROLES,
+    CLAUDE_EDIT_PLANNING_ROLES,
+    ClaudeSettings,
+)
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
 from tests.config_factories import declared_vlm_identity, verification_settings
@@ -86,6 +90,14 @@ for _role in CLAUDE_CALL_ROLES:
         OVERRIDES[f"role_inference.{_role}.{_field}"] = _pair
 
 
+def inference_profile() -> dict[str, Any]:
+    raw = profile()
+    rows = raw["role_inference"]
+    for role in CLAUDE_EDIT_PLANNING_ROLES:
+        rows[role] = dict(rows["concept_select_primary"])
+    return raw
+
+
 def with_role(role: str, **fields: Any) -> dict[str, Any]:
     """A ``role_inference`` update: the profile's table with ``fields`` changed on one row."""
 
@@ -105,7 +117,7 @@ def set_leaf(value: dict[str, Any], key: str, item: Any) -> None:
 @pytest.mark.parametrize("key", OVERRIDES)
 def test_every_config_leaf_has_override_and_refusal(key: str) -> None:
     override, invalid = OVERRIDES[key]
-    raw = profile()
+    raw = inference_profile()
     if key in {"prompt_cache", "prompt_cache_ttl"}:
         raw["prompt_cache"] = "system"
         raw["prompt_cache_ttl"] = "5m"
@@ -303,7 +315,7 @@ def test_planner_repair_requires_the_primary_role_to_be_enabled() -> None:
 
 @pytest.mark.parametrize("role", CLAUDE_CALL_ROLES)
 def test_enabled_thinking_budget_is_validated_and_not_ignored(role: str) -> None:
-    raw = profile()
+    raw = inference_profile()
     row = raw["role_inference"][role]
     row.update(thinking_mode="enabled", thinking_budget_tokens=2048)
     configured = ClaudeSettings.model_validate(raw)
@@ -344,7 +356,9 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
         | {f"escalation.{leaf}" for leaf in ESCALATION_LEAVES}
     )
     # The USD guard leaves (decision 297c) are tracked in test_claude_usd_budget.py.
-    assert {item for item in leaves(profile()) if ".budget.usd." not in f".{item}"} == covered
+    assert {
+        item for item in leaves(inference_profile()) if ".budget.usd." not in f".{item}"
+    } == covered
 
 
 def test_approved_model_ids_override_and_refusals() -> None:

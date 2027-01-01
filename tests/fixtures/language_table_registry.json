@@ -2680,6 +2680,13 @@
    "reason": "wire-vocabulary"
   },
   {
+   "file": "src/image_correction/gemini_generation_observation.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
    "file": "src/image_correction/gemini_generation_verifiers.py",
    "name": "__all__",
    "class": "protocol-bound",
@@ -2823,7 +2830,7 @@
    "file": "src/image_correction/gemini_vlm_settings.py",
    "name": "GEMINI_VLM_STAGE_MODE_SETS",
    "class": "protocol-bound",
-   "entries": 13,
+   "entries": 14,
    "reason": "Closed Gemini stage workflow discriminators, including reader admission for generate and edit."
   },
   {
@@ -3342,7 +3349,7 @@
    "file": "src/image_correction/generation_verifier_route.py",
    "name": "__all__",
    "class": "protocol-bound",
-   "entries": 8,
+   "entries": 9,
    "reason": "exports"
   },
   {
@@ -9611,6 +9618,7 @@
   {"file": "src/image_correction/generation_resume.py", "name": "CLOUD_FINISHED", "class": "protocol-bound", "entries": 1,"reason": "Reviewed R3_T93_RATCHET_EVIDENCE_4C-runtime-04.md:64 for the full expression and consumer."},
   {"file": "src/image_correction/generation_untrusted_keywords.py", "name": "_ENTITY_REFUSAL_BY_VERDICT", "class": "protocol-bound", "entries": 2,"reason": "Maps typed model verdicts to refusal codes for the reference query."},
   {"file": "src/image_correction/generation_verifier_route.py", "name": "ARM_GENERATION_MODE", "class": "protocol-bound", "entries": 1,"reason": "Reviewed R3_T93_RATCHET_EVIDENCE_4C-runtime-04.md:65 for the full expression and consumer."},
+  {"file": "src/image_correction/generation_verifier_route.py", "name": "VERIFIER_ROUTE_GEMINI", "class": "protocol-bound", "entries": 1, "reason": "wire-vocabulary"},
   {"file": "src/image_correction/generation_verifier_route.py", "name": "VERIFIER_ROUTE_LOCAL", "class": "protocol-bound", "entries": 1,"reason": "Reviewed R3_T93_RATCHET_EVIDENCE_4C-runtime-04.md:66 for the full expression and consumer."},
   {"file": "src/image_correction/generation_verifier_route.py", "name": "VERIFIER_ROUTE_OPENAI", "class": "protocol-bound", "entries": 1, "reason": "wire-vocabulary"},
   {"file": "src/image_correction/global_edits.py", "name": "AutomaticGlobalRegionApproval.approval_source", "class": "protocol-bound", "entries": 1,"reason": "Reviewed R3_T93_RATCHET_EVIDENCE_4C-runtime-04.md:67 for the full expression and consumer."},
@@ -9710,8 +9718,11 @@
   {"file": "src/image_correction/openai_vlm_settings.py", "name": "Role", "class": "protocol-bound", "entries": 2, "reason": "Closed stage role names of the OpenAI provider contract, matched exactly; not a language table."},
   {"file": "src/image_correction/openai_vlm_settings.py", "name": "REGISTRY", "class": "protocol-bound", "entries": 2, "reason": "Closed stage role names of the OpenAI provider contract, matched exactly; not a language table."},
   {"file": "src/image_correction/openai_vlm_settings.py", "name": "Mode", "class": "protocol-bound", "entries": 2, "reason": "Closed job mode names of the OpenAI provider contract, matched exactly; not a language table."},
-  {"file": "src/image_correction/openai_vlm_settings.py", "name": "ROLE_CONTRACTS", "class": "protocol-bound", "entries": 23, "reason": "OpenAI role modes and transfer cardinalities include the edit count role's exact SOURCE and CANDIDATE pair, the single-SOURCE count reading, the merged call, the text-only readers, the generation identity judge, the store description stage and the single-picture generation count reading."},
+  {"file": "src/image_correction/openai_vlm_settings.py", "name": "ROLE_CONTRACTS", "class": "protocol-bound", "entries": 25, "reason": "OpenAI stage identities, edit or generation modes, and ordered image cardinalities. The edit catalogue selector and reference judge have edit-only contracts."},
   {"file": "src/image_correction/openai_vlm_settings.py", "name": "_Profile.model_config", "class": "protocol-bound", "entries": 1, "reason": "Pydantic schema controls define object parsing and serialization behavior."},
+  {"file": "src/image_correction/auto_reference_judge_receipt.py", "name": "JudgeMediaBinding.model_config", "class": "protocol-bound", "entries": 1, "reason": "The hosted attachment proof uses a closed Pydantic record schema."},
+  {"file": "tests/unit/test_t64b_edit_planning.py", "name": "AUDITED", "class": "test-only", "entries": 4, "reason": "Synthetic response in the labelled reference audit transport double."},
+  {"file": "tests/unit/test_t64b_edit_planning.py", "name": "SELECTED", "class": "test-only", "entries": 4, "reason": "Synthetic response in the labelled edit catalogue selector double."},
   {"file": "src/image_correction/vlm_provider_ids.py", "name": "PROVIDER_OPENAI", "class": "protocol-bound", "entries": 1, "reason": "Canonical provider identity used by the backend registry and attribution."},
   {"file": "src/image_correction/vlm_provider_ids.py", "name": "PROVIDER_CLAUDE", "class": "protocol-bound", "entries": 1,"reason": "Reviewed R3_T93_RATCHET_EVIDENCE_4C-runtime-08.md:86 for the full expression and consumer."},
   {"file": "src/image_correction/vlm_provider_ids.py", "name": "PROVIDER_GEMINI", "class": "protocol-bound", "entries": 1,"reason": "Reviewed R3_T93_RATCHET_EVIDENCE_4C-runtime-08.md:87 for the full expression and consumer."},

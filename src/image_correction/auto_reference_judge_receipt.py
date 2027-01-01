@@ -31,14 +31,14 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_
 from pydantic import model_validator as pydantic_model_validator
 
 from image_correction.contracts import RegistryId, Sha256Digest
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI
 
 # Protocol-bound schema identifier. A change is an evidence contract change.
 JUDGE_RECEIPT_VERSION: Final = "judge-execution-v1"
-JudgeEvidenceSource = Literal["claude_live", "gemini_live"]
+JudgeEvidenceSource = Literal["claude_live", "gemini_live", "openai_live"]
 # Protocol-bound: the evidence source each cloud judge provider carries (exact match, no aliasing).
 JUDGE_EVIDENCE_SOURCES: Final[Mapping[str, JudgeEvidenceSource]] = MappingProxyType(
-    {PROVIDER_CLAUDE: "claude_live", PROVIDER_GEMINI: "gemini_live"}
+    {PROVIDER_CLAUDE: "claude_live", PROVIDER_GEMINI: "gemini_live", PROVIDER_OPENAI: "openai_live"}
 )
 # Protocol-bound: the call kinds a planning judge makes; they are also the stored reply stage names.
 KIND_AUDIT: Final = "reference_audit"
@@ -56,6 +56,15 @@ class JudgeReceiptError(ValueError):
     """The receipt does not bind this request, ledger, scope or configured judge identity."""
 
 
+class JudgeMediaBinding(BaseModel):
+    """One ordered original and fitted image identity."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    original_sha256: Sha256Digest
+    transfer_sha256: Sha256Digest
+
+
 class JudgeCallRecord(BaseModel):
     """One provider call of a judge scope."""
 
@@ -67,6 +76,10 @@ class JudgeCallRecord(BaseModel):
     # without carrying a value that names a job.
     call_id_sha256: Sha256Digest
     request_sha256: Sha256Digest
+    wire_sha256: Sha256Digest | None = Field(default=None, exclude_if=lambda value: value is None)
+    media: tuple[JudgeMediaBinding, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     outcome: JudgeOutcome
     response_sha256: Sha256Digest | None
     answering_model_id: StrictStr | None = Field(min_length=1, max_length=256)
@@ -106,8 +119,8 @@ class JudgeExecutionReceipt(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     schema_version: Literal["judge-execution-v1"] = JUDGE_RECEIPT_VERSION
-    provider_id: Literal["claude", "gemini"]
-    evidence_source: Literal["claude_live", "gemini_live"]
+    provider_id: Literal["claude", "gemini", "openai"]
+    evidence_source: JudgeEvidenceSource
     request_id: RegistryId
     ledger_sha256: Sha256Digest
     original_prompt_sha256: Sha256Digest
@@ -132,6 +145,13 @@ class JudgeExecutionReceipt(BaseModel):
             raise ValueError("judge receipt repeats a ledger call")
         if any(item.answering_model_id not in {None, self.model_id} for item in self.calls):
             raise ValueError("every judge reply must come from the receipt model")
+        if self.provider_id in (PROVIDER_CLAUDE, PROVIDER_OPENAI) and any(
+            call.wire_sha256 is None
+            or (call.kind == KIND_NEGATION and call.media)
+            or (call.kind == KIND_AUDIT and call.outcome == "answered" and not call.media)
+            for call in self.calls
+        ):
+            raise ValueError("every judge call must name its independent wire digest and media")
         if not _sequence_valid(tuple(item.kind for item in self.calls)):
             raise ValueError("judge call sequence is not one the planning stage produces")
         return self
@@ -196,9 +216,14 @@ def configured_judge_identity(resolved: object) -> ConfiguredJudgeIdentity | Non
         return ConfiguredJudgeIdentity(provider, "gemini_live", block.model)
     if provider == PROVIDER_CLAUDE:
         claude = settings.claude
-        if claude is None or not claude.enabled:
+        if claude is None or not claude.enabled or not claude.escalation.allows("reference_judge"):
             raise JudgeReceiptError("the profile does not enable the Claude reference judge")
         return ConfiguredJudgeIdentity(provider, "claude_live", claude.model_id)
+    if provider == PROVIDER_OPENAI:
+        block = settings.openai_vlm
+        if block is None or "reference_judge" not in block.window.role_limits:
+            raise JudgeReceiptError("the profile does not enable the OpenAI reference judge")
+        return ConfiguredJudgeIdentity(provider, "openai_live", block.model)
     raise JudgeReceiptError("the profile names an unknown judge provider")
 
 

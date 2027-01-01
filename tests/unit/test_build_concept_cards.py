@@ -670,7 +670,8 @@ def card_claude() -> ClaudeSettings:
     block = raw["escalation"]
     block["enabled"] = False
     for switch in block["roles"].values():
-        switch["enabled"] = False
+        if switch is not None:  # null is off: the optional edit planning roles (T64 slice B)
+            switch["enabled"] = False
     raw["enabled"] = False
     return ClaudeSettings.model_validate(raw)
 

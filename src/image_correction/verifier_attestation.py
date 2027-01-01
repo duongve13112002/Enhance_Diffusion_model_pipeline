@@ -59,10 +59,11 @@ class UnlistedVerifierProviderError(ValueError):
 
 
 # Protocol-bound: the providers of this build that can run a visual verifier. ``gemini`` verifies
-# an edit inside its own ``gemini_vlm`` window (decision 526, stage ``edit_verifier``); route-A
-# concept selection (decisions 454, 456, 475) is a different surface of the same provider and
-# never attests. ``openai`` serves only the roles registered in ``openai_vlm_settings`` (decision
-# 1151). A provider without a row verifies nothing and attests nothing.
+# an edit (decision 526, stage ``edit_verifier``) or a generated candidate (decision 1214, stage
+# ``generation_verifier``) inside its own ``gemini_vlm`` window; route-A concept selection
+# (decisions 454, 456, 475) is a different surface of the same provider and never attests.
+# ``openai`` serves only the roles registered in ``openai_vlm_settings`` (decision 1151). A
+# provider without a row verifies nothing and attests nothing.
 VERIFIER_PROVIDER_RULES: Final[Mapping[str, VerifierProviderRule]] = MappingProxyType(
     {
         PROVIDER_LOCAL: VerifierProviderRule(cloud=False, evidence_source="local_live"),

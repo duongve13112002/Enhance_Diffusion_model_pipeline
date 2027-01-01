@@ -1371,6 +1371,7 @@ class ReviewedExecutionRegistry:
             StoredReplyError,
             bundle_belongs_to_job,
             purge_and_report,
+            verify_stored_judge_replies,
             verify_stored_replies,
         )
         from image_correction.auto_reference_client import (
@@ -1389,6 +1390,7 @@ class ReviewedExecutionRegistry:
         if evidence is None:
             return None
         try:
+            verify_stored_judge_replies(self._store, job_id, evidence.judge_receipt)
             negation = evidence.negation_judgement
             if negation is not None:
                 # Option 4: the VLM negation reply binds a stored reply even without a bundle.

@@ -51,6 +51,8 @@ from .openai_vlm_media import transfer_receipt as transfer_receipt
 from .openai_vlm_settings import (
     ATTESTING_ROLES,
     COUNT_STAGE,
+    EDIT_PLANNING_ROLES,
+    GUARDED_DISPATCH_ROLES,
     IDENTITY_STAGE,
     MERGED_STAGE,
     ROLE_CONTRACTS,
@@ -595,6 +597,25 @@ class OpenAIVlmProvider:
         """The variant and trust anchors proved by this provider's grant."""
         return self._ledger.variant
 
+    @property
+    def timeout_seconds(self) -> float:
+        return self._settings.timeout_seconds
+
+    def booked_calls(self, job_id: str) -> Mapping[str, tuple[str, str | None]]:
+        return self._ledger.booked_judge_calls(job_id)
+
+    def bind_judge_transfers(self, job_id: str, images: tuple[ProviderImage, ...]) -> JobIdentity:
+        admission = self._original.get()
+        self._original.set(None)
+        if admission is None or self.stage.role != "reference_judge":
+            raise ProviderSetupError("OpenAI reference_judge needs an admitted job")
+        receipts = tuple(transfer_receipt(index, image) for index, image in enumerate(images))
+        admission = admission.model_copy(update={"source_receipts": receipts})
+        if not self._ledger.authorize(admission, job_id):
+            raise ProviderSetupError("OpenAI reference_judge transfer scope refused")
+        self._original.set(admission)
+        return JobIdentity(self.stage, admission.original_sha256, receipts)
+
     def require_description_batch(self, requests: Sequence[ProviderRequest]) -> None:
         """Check all reviewed import transfers and spend before the first call."""
         if self.stage.role != DESCRIBE_ROLE:
@@ -808,7 +829,7 @@ class OpenAIVlmProvider:
             or _encoded(request.schema) != _encoded(schema)
         ):
             raise ValueError("unsupported OpenAI stage input")
-        if contract.validate is None and admission.role != STAGE:
+        if contract.validate is None and admission.role not in (STAGE, "edit_concept_select"):
             raise ValueError("missing stage validator")
         if type(request.images) is not tuple:
             raise ValueError("ordered immutable image records required")
@@ -893,11 +914,14 @@ class OpenAIVlmProvider:
         edit_references: LiveEditReferenceMedia | None = None,
         is_active: Callable[[], bool] | None = None,
         dispatch_is_active: Callable[[], bool] | None = None,
+        call_timer: asyncio.Timeout | None = None,
+        work_seconds: float | None = None,
     ) -> tuple[str, bytes, str]:
         settings = self._settings
         dispatched = False
         attempt_sent = False
         source_count = identity.admission.role == SOURCE_COUNT_STAGE
+        guarded_role = identity.admission.role in GUARDED_DISPATCH_ROLES
         owner = ""
         request_sha256 = ""
         chat = settings.wire_api == "chat_completions"
@@ -958,7 +982,7 @@ class OpenAIVlmProvider:
                 if source is None and identity.admission.role in (
                     COUNT_STAGE,
                     IDENTITY_STAGE,
-                    SOURCE_COUNT_STAGE,
+                    *GUARDED_DISPATCH_ROLES,
                 ):
                     cancelled = Event()
 
@@ -1048,6 +1072,10 @@ class OpenAIVlmProvider:
                 )
             ):
                 raise TimeoutError()
+            if call_timer is not None and work_seconds is not None:
+                call_timer.reschedule(
+                    min(identity.deadline, asyncio.get_running_loop().time() + work_seconds)
+                )
             request.stream = wire_stream
             seen.image_transfers = image_transfers
             seen.sent_pictures = sent_pictures
@@ -1112,7 +1140,7 @@ class OpenAIVlmProvider:
                     raise exc.__cause__ from None
                 raise
             finally:
-                if source_count and owner and not attempt_sent:
+                if guarded_role and owner and not attempt_sent:
                     await run_non_abandonable_thread(self._ledger.cancel_unsent_source, owner)
 
     async def complete(
@@ -1164,6 +1192,22 @@ class OpenAIVlmProvider:
             raise ProviderSetupError("OpenAI job requires cloud consent and admission")
         original = admitted.original_sha256
         settings = self._settings
+        edit_planning = admitted.role in EDIT_PLANNING_ROLES
+        work_seconds = None
+        if edit_planning:
+
+            def current() -> bool:
+                return time.monotonic() < deadline and (
+                    request.job_is_current is None or request.job_is_current()
+                )
+
+            is_active = dispatch_is_active = current
+            work_seconds = min(
+                settings.timeout_seconds,
+                settings.timeout_seconds
+                if request.call_timeout_seconds is None
+                else request.call_timeout_seconds,
+            )
         needs_edit_references = self.stage.role == "edit_verifier" and (
             len(admitted.source_receipts) > len(EDIT_LEAD_LABELS)
         )
@@ -1211,6 +1255,21 @@ class OpenAIVlmProvider:
             if followup is not None and candidate != (job_id, admitted, followup):
                 raise ProviderSetupError("OpenAI enhancement ledger requires its admitted rewrite")
         key = ""
+        if edit_planning:
+            try:
+                wire, _ = bound_attempt_body(
+                    body,
+                    settings,
+                    admitted,
+                    variant=self._ledger.variant,
+                    job_id=job_id,
+                    call_id=f"{request.call_id}-0",
+                    revision=request.prompt_revision,
+                )
+                if len(_encoded(wire)) > settings.max_request_bytes:
+                    raise ValueError("OpenAI edit planning wire exceeds the byte budget")
+            except ValueError:
+                raise ProviderSetupError("OpenAI edit planning wire bound refused") from None
         if settings.credential_required:
             if settings.api_key_file is None:
                 raise ProviderSetupError("OpenAI credential missing")
@@ -1240,14 +1299,16 @@ class OpenAIVlmProvider:
                 revision=request.prompt_revision,
             )
             now = asyncio.get_running_loop().time()
-            remaining = min(settings.timeout_seconds, deadline - now)
+            remaining = deadline - now
+            if not edit_planning:
+                remaining = min(settings.timeout_seconds, remaining)
             if remaining <= 0 or (is_active is not None and not is_active()):
                 raise PlannerProviderError(
                     PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=seen.sent
                 )
             try:
                 source = self._generated_source.get()
-                async with asyncio.timeout(remaining):
+                async with asyncio.timeout(remaining) as timer:
                     owner, raw, request_sha256 = await self._attempt(
                         wire,
                         job_id,
@@ -1258,7 +1319,7 @@ class OpenAIVlmProvider:
                         role_cap,
                         seen,
                         key,
-                        remaining,
+                        min(settings.timeout_seconds, remaining),
                         AttemptIdentity(
                             admission=admitted,
                             logical_id=request.call_id,
@@ -1273,6 +1334,8 @@ class OpenAIVlmProvider:
                         edit_references=edit_references,
                         is_active=is_active,
                         dispatch_is_active=dispatch_is_active,
+                        call_timer=timer if edit_planning else None,
+                        work_seconds=work_seconds,
                     )
             except (TransferNotCurrentError, EditReferenceStoreBusyError):
                 raise

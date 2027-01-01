@@ -33,6 +33,7 @@ from image_correction.claude_client import (
     ClaudeStageRequest,
 )
 from image_correction.claude_settings import (
+    CLAUDE_EDIT_PLANNING_ROLES,
     CLAUDE_ESCALATION_CALL_ROLES,
     CLAUDE_NAMED_PRIMARY_TRIGGER,
     CLAUDE_PRIMARY_REWRITE_ROLE,
@@ -119,7 +120,11 @@ class ClaudeEscalationController:
 
         arm = self._settings.primary_vlm_arm
         if (
-            not (self.allows(CLAUDE_PRIMARY_VLM_ROLE) or arm.standalone)
+            not (
+                self.allows(CLAUDE_PRIMARY_VLM_ROLE)
+                or arm.standalone
+                or any(self.allows(role) for role in CLAUDE_EDIT_PLANNING_ROLES)
+            )
             or arm.authorizing_decision is None
             or arm.arm_id is None
             or arm.job_manifest_sha256 is None

@@ -605,8 +605,11 @@ BASE_LEDGER_STACK: Final = {
     # it. A call that is not late writes the same rows, and no table or reservation rule changed.
     # Decisions 1215/1221 (T64 slice E) add the read-only ``escalation_pictures_held`` (one SELECT
     # over settled rows); d59cba58... is the sha before it. Nothing else in the file changed.
+    # Decision 1214 (T64 slice B) adds the read-only ``edit_judge_calls`` and lets the owners of the
+    # two edit planning roles release a mark they never sent, as the SOURCE count owner does;
+    # 82491d97... is the sha before it. No table or reservation rule changed.
     "src/image_correction/claude_call_ledger.py": (
-        "82491d9717fc9f02634a4acfb326bf444fa6e17d5c4488944f0f7824e4e408fb"
+        "dc69ffb6aef56f1daaff535d40e7eab15a938766fb1e154645ae5698b7eb1a18"
     ),
     "src/image_correction/arm_window_store.py": (
         "460ef741404625f7aabf298179dabc0a965a396b08b370544a389ef1c0643be0"

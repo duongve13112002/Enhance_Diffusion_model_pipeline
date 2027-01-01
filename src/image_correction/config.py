@@ -68,10 +68,12 @@ from .change_kinds import (
 from .claude_capabilities import ClaudeModelCapabilities, load_capabilities, resolve_claude_storage
 from .claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
+    CLAUDE_EDIT_CONCEPT_SELECT_ROLE,
     CLAUDE_MODEL_MEMORY_ROLE,
     CLAUDE_NAMED_EDIT_PROFILE_CONTEXT,
     CLAUDE_PRIMARY_REWRITE_ROLE,
     CLAUDE_PROVIDER_ID,
+    CLAUDE_REFERENCE_JUDGE_ROLE,
     CLAUDE_REFERENCE_VERIFY_ROLE,
     CLAUDE_SAM_CONCEPT_ROLE,
     ClaudeCallRole,
@@ -143,6 +145,7 @@ from .gemini_vlm_settings import (
     GEMINI_EDIT_PLANNER_STAGE,
     GEMINI_EDIT_VERIFIER_STAGE,
     GEMINI_ENHANCEMENT_STAGE,
+    GEMINI_GENERATION_VERIFIER_STAGE,
     GEMINI_MODEL_MEMORY_STAGE,
     GEMINI_READER_STAGE,
     GEMINI_REFERENCE_JUDGE_STAGE,
@@ -9582,10 +9585,10 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     # the negation judgement). Every block names it, ``off`` included, and a dump keeps it so a dump
     # loads again; the evidence of a ``local`` judge carries no receipt, so its bytes are unchanged.
     judge_provider_id: StrictStr
-    # Decision 555 (1A) fix round 1: the per-job call limit of the Gemini reference_judge stage
-    # (audit and negation calls), passed to the ledger as the stage role cap. An integer of at
-    # least one, or an explicit null (unlimited; the window, day, stage and USD caps still
-    # hold). Required in every block; read only when judge_provider_id is gemini.
+    # Decision 555 (1A): the per-job call limit of the metered reference_judge stage
+    # (audit, negation and split re-judge calls), passed to the ledger as the stage role cap.
+    # An integer of at least one, or an explicit null (the window, day, stage and USD caps still
+    # hold). Required in every block and consumed by the selected cloud judge.
     judge_max_calls_per_job: CallLimit
     # Required key with no default (G9b, decision 315); always dumped, so a dump loads again.
     negation_judgement: CorrectionNegationJudgementSettings
@@ -9595,7 +9598,7 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     @field_validator("judge_provider_id", mode="before")
     @classmethod
     def require_current_judge_provider_id(cls, value: object) -> str:
-        return role_provider_id(value, field="correction.references.judge_provider_id")
+        return profile_provider_id(value, field="correction.references.judge_provider_id")
 
     @model_validator(mode="before")
     @classmethod
@@ -10124,6 +10127,7 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
             GEMINI_CONCEPT_STAGES,
             LOCAL_VLM_STAGES,
             MISSING_CONTEXT_POLICIES,
+            OPENAI_CONCEPT_ROLES,
             ORDER_POLICIES,
             PROVIDERS,
             evidence_class_of,
@@ -10173,12 +10177,12 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
                 f"(one of {LOCAL_VLM_STAGES}) and arm_role and window_key null"
             )
         elif self.provider_id == PROVIDER_OPENAI and (
-            self.arm_role != "concept_select"
+            self.arm_role not in OPENAI_CONCEPT_ROLES
             or self.window_key is None
             or self.vlm_stage is not None
         ):
             raise ValueError(
-                "OpenAI concept_select requires arm_role, window_key and vlm_stage null"
+                "OpenAI catalogue selection requires its arm_role and window_key and vlm_stage null"
             )
         elif self.provider_id == PROVIDER_GEMINI and (
             self.arm_role not in GEMINI_CONCEPT_STAGES
@@ -11367,6 +11371,28 @@ class VerificationSettings(FrozenConfigModel):
         return attesting_provider_ids(value, field="verification.attesting_providers")
 
 
+class GenerationVerifierSettings(VerificationSettings):
+    """The generation verifier's own policy on the Gemini lane (decision 1214).
+
+    The whole verifier policy is stated here, so nothing is inherited from ``verification`` (the
+    edit verifier) and its ``attesting_providers`` is the list that lets this verifier attest. The
+    calls are booked under the stage ``generation_verifier`` of the ``gemini_vlm`` window. The
+    other lanes take their policy from ``verification`` or ``named_claude_verification``.
+    """
+
+    # Required, no source ceiling: the verification calls one job may book under this stage.
+    max_calls_per_job: StrictInt = Field(ge=1)
+
+    @model_validator(mode="after")
+    def require_gemini_lane(self) -> Self:
+        if self.provider_id != PROVIDER_GEMINI:
+            raise ValueError(
+                "generation_pipeline.generation_verifier is the gemini lane's policy; another "
+                "provider's generation verifier is selected by its role backend"
+            )
+        return self
+
+
 # Protocol-bound refusal texts (stable, searchable codes before the colon).
 GENERATION_CLAUDE_VERIFIER_CODE = "generation_claude_verifier"
 CLAUDE_VERIFIER_BESIDE_ARM_CODE = "claude_verifier_beside_primary_arm"
@@ -12338,6 +12364,11 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     named_claude_verification_max_n: StrictInt | None = Field(
         default=None, ge=1, exclude_if=lambda value: value is None
     )
+    # Decision 1214: the Gemini lane's generation verifier. Omission never enables it; a role bound
+    # to Gemini without this block is refused at load.
+    generation_verifier: GenerationVerifierSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -12352,6 +12383,7 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             "variant_selection",
             "named_claude_verification",
             "named_claude_verification_max_n",
+            "generation_verifier",
         }
         missing = set(cls.model_fields) - set(value) - optional
         _require_pending_store_keys(missing, {"part_instruction"})
@@ -12382,6 +12414,15 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             raise ValueError(
                 "generation model_memory_pass on cannot run with count_reseed enabled: reseeded "
                 "candidates would be unconfirmed"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_one_generation_verifier_policy(self) -> Self:
+        if self.generation_verifier is not None and self.named_claude_verification is not None:
+            raise ValueError(
+                "generation_pipeline declares one generation verifier: generation_verifier or "
+                "named_claude_verification, not both"
             )
         return self
 
@@ -13746,6 +13787,7 @@ class RuntimeSettings(FrozenConfigModel):
             if (
                 selection.model_id != block.model
                 or selection.window_key != block.window.authorizing_decision
+                or selection.arm_role != "concept_select"
             ):
                 raise ValueError("OpenAI concept_select model or window mismatch")
             if (
@@ -14839,6 +14881,9 @@ class RuntimeSettings(FrozenConfigModel):
         named = self.named_generation_verification
         if named is not None:
             return named
+        pipeline = self.generation_pipeline
+        if pipeline is not None and pipeline.generation_verifier is not None:
+            return pipeline.generation_verifier
         backend = bound_backend(self, "generation_verifier")
         selection = self.verification
         if (
@@ -14855,6 +14900,58 @@ class RuntimeSettings(FrozenConfigModel):
             selection.model_dump(mode="python")
             | {"provider_id": backend.provider, "model_id": backend.model_id}
         )
+
+    @model_validator(mode="after")
+    def validate_gemini_generation_verifier(self) -> RuntimeSettings:
+        """Decision 1214: the Gemini generation verifier has its own stage, policy and attesters.
+
+        Each limit of the policy is this role's own bound inside the window: a stricter value
+        decides, and a value above what the window or the API admits could never take effect, so it
+        is refused. The edit stages stay apart (``_validate_gemini_edit_stages`` refuses them
+        beside a Gemini generation verifier), so this role never spends from an edit window.
+        """
+
+        pipeline = self.generation_pipeline
+        policy = None if pipeline is None else pipeline.generation_verifier
+        used = pipeline is not None and pipeline.enabled and policy is not None
+        self._require_gemini_stage_listed_exactly(
+            GEMINI_GENERATION_VERIFIER_STAGE, used=used, subject="the generation verifier"
+        )
+        if pipeline is None or policy is None or not pipeline.enabled:
+            return self
+        subject = "generation_pipeline.generation_verifier"
+        self._validate_attesting_providers(policy)
+        require_listed_verifier(PROVIDER_GEMINI, policy.attesting_providers)
+        block = self._require_gemini_window(
+            GEMINI_GENERATION_VERIFIER_STAGE,
+            subject=subject,
+            images=policy.max_images,
+            job_cap=policy.max_calls_per_job,
+        )
+        if policy.model_id != block.model:
+            raise ValueError(f"{subject}.model_id must equal gemini_vlm.model")
+        if policy.protocol != "observation_first_v1":
+            raise ValueError(f"{subject} is observation_first_v1 only")
+        if policy.timeout_seconds > block.timeout_seconds:
+            raise ValueError(f"{subject}.timeout_seconds cannot exceed gemini_vlm.timeout_seconds")
+        if policy.max_response_bytes > block.max_response_bytes:
+            raise ValueError(
+                f"{subject}.max_response_bytes cannot exceed gemini_vlm.max_response_bytes"
+            )
+        if policy.max_prompt_bytes > GEMINI_INLINE_REQUEST_BYTE_LIMIT:
+            raise ValueError(
+                f"{subject}.max_prompt_bytes cannot exceed the API's inline request limit "
+                f"({GEMINI_INLINE_REQUEST_BYTE_LIMIT})"
+            )
+        if pipeline.verification_candidates(pipeline.n.upper_bound()) > policy.max_calls_per_job:
+            raise ValueError(f"{subject}.max_calls_per_job cannot hold the configured candidates")
+        count = self.count_verification
+        if count is not None and count.enforcement.generation != "qualified_route":
+            # Decision 309: a cloud verifier never decides a COUNT row on its own status.
+            raise ValueError(
+                f"{subject} needs count_verification.enforcement.generation qualified_route"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_managed_generation_binding(self) -> RuntimeSettings:
@@ -15420,8 +15517,9 @@ class RuntimeSettings(FrozenConfigModel):
         if self.openai_vlm is not None:
             block = self.openai_vlm
             logical_calls = sum(block.window.role_limits.values())
-            # The linked legs share one parent cap. Unbound rereads and blind counts send once.
+            # Linked legs share one parent cap. These roles send once per logical call.
             single_shot_calls += block.window.role_limits.get(GENERATION_COUNT_STAGE, 0)
+            single_shot_calls += block.window.role_limits.get("reference_judge", 0)
             attempts = logical_calls + (logical_calls - single_shot_calls) * block.max_retries
             if attempts > block.window.max_calls_per_job:
                 raise ValueError(
@@ -15806,9 +15904,9 @@ class RuntimeSettings(FrozenConfigModel):
         planning judges. The Gemini ``reference_judge`` stage is listed exactly when it names
         ``gemini``. A cloud judge sends the source and the retrieved reference images to a third
         party, so it needs the cloud policy and image transport, and the limits must hold one
-        audit and (in negation mode ``vlm``) the negation call. Generation retrieval freezes
-        ``local`` bundles only, so a cloud judge is refused beside it (the references' rights
-        would not clear a third party).
+        audit, the configured negation call, and the re-judge when split repair is enabled.
+        Generation retrieval freezes ``local`` bundles only, so a cloud judge is refused beside it
+        (the references' rights would not clear a third party).
         """
 
         correction = self.correction
@@ -15826,6 +15924,62 @@ class RuntimeSettings(FrozenConfigModel):
                 "correction.references.judge_provider_id is gemini"
             )
         if provider == PROVIDER_LOCAL:
+            return self
+        planner = self.requirement_planner
+        split_calls = (
+            None if planner is None else planner.language_fields.mixed_span_repair_max_calls
+        )
+        # Protocol-bound: one audit group, one VLM negation call, and at most one re-judge of
+        # all repaired spans. More audit groups use the request's extra-call allowance.
+        has_negation = references.negation_judgement.mode == "vlm"
+        needed = 1 + has_negation + (has_negation and bool(split_calls))
+        if provider in (PROVIDER_OPENAI, PROVIDER_CLAUDE):
+            backend = bound_backend(self, "reference_judge")
+            max_images = 1 + references.max_audit_reference_images
+            if (
+                not self.policy.allow_cloud
+                or backend is None
+                or backend.provider != provider
+                or backend.capabilities.max_images < max_images
+                or not fits_within(needed, references.judge_max_calls_per_job)
+                or references.negation_judgement.mode == "second_reader"
+            ):
+                raise ValueError(
+                    "reference_judge needs its named cloud role, image and call capacity"
+                )
+            if (
+                self.generation_pipeline is not None
+                and self.generation_pipeline.retrieval.mode != "off"
+            ):
+                raise ValueError("a cloud reference judge is refused beside generation retrieval")
+            if provider == PROVIDER_OPENAI:
+                openai = self.openai_vlm
+                if (
+                    openai is None
+                    or openai.capability.vision is None
+                    or openai.window.role_limits.get("reference_judge", 0) < needed
+                ):
+                    raise ValueError(
+                        "OpenAI reference_judge needs a reviewed image role and window"
+                    )
+            else:
+                claude = self.claude
+                if (
+                    claude is None
+                    or not claude.enabled
+                    or not claude.escalation.allows(CLAUDE_REFERENCE_JUDGE_ROLE)
+                    or not fits_within(
+                        needed * claude.attempts_per_call,
+                        claude.escalation.budget.max_calls_per_job,
+                    )
+                    or not fits_within(
+                        needed * claude.attempts_per_call,
+                        claude.escalation.primary_vlm_arm.max_window_calls,
+                    )
+                ):
+                    raise ValueError(
+                        "Claude reference_judge needs its reviewed edit role and window"
+                    )
             return self
         if provider != PROVIDER_GEMINI:
             raise ValueError(
@@ -15853,10 +16007,6 @@ class RuntimeSettings(FrozenConfigModel):
                 "a cloud reference judge is refused beside generation retrieval "
                 "(generation bundles are frozen for a local destination only)"
             )
-        # Protocol-bound: one audit call and, in negation mode vlm, the one negation call. More
-        # keyword groups spend the request's extra-call allowance. The identity judgement is not a
-        # planning judge: it runs on the route's own visual verifier.
-        needed = 1 + (1 if references.negation_judgement.mode == "vlm" else 0)
         if (
             not fits_within(needed, block.stage_limits[GEMINI_REFERENCE_JUDGE_STAGE])
             or not fits_within(needed, block.max_calls_per_job)
@@ -15866,7 +16016,7 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "gemini_vlm limits and correction.references.judge_max_calls_per_job cannot "
                 "hold one reference judgement "
-                f"({needed} calls: one audit and the configured negation judgement)"
+                f"({needed} calls including the configured negation and split re-judge)"
             )
         return self
 
@@ -16881,7 +17031,8 @@ class RuntimeSettings(FrozenConfigModel):
             self._validate_openai_picture_verifier(
                 self.generation_verification, "generation_verifier"
             )
-        elif self.named_generation_verification is None:
+        elif pipeline.generation_verifier is None and self.named_generation_verification is None:
+            # The Gemini lane needs its own policy block (``validate_gemini_generation_verifier``).
             raise ValueError("generation_verifier provider has no generation verifier adapter")
         if self.service_profile not in (None, "correction"):
             raise ValueError("generation_pipeline can only be hosted by the correction service")
@@ -18136,6 +18287,13 @@ class RuntimeSettings(FrozenConfigModel):
                     pipeline.named_claude_verification.output_failure_capture.directory,
                 )
             )
+        if pipeline is not None and pipeline.generation_verifier is not None:
+            captures.append(
+                (
+                    "generation_pipeline.generation_verifier.output_failure_capture.directory",
+                    pipeline.generation_verifier.output_failure_capture.directory,
+                )
+            )
         if planner is not None:
             captures.extend(
                 (
@@ -18302,7 +18460,10 @@ class RuntimeSettings(FrozenConfigModel):
             if entry.cloud:
                 if entry.edit_catalogue_role is None:
                     raise ValueError("correction catalogue selector provider has no edit role")
-                self._validate_gemini_selection(selection, edit_role=entry.edit_catalogue_role)
+                if selection.provider_id == PROVIDER_GEMINI:
+                    self._validate_gemini_selection(selection, edit_role=entry.edit_catalogue_role)
+                else:
+                    self._validate_hosted_edit_catalogue(selection, entry.edit_catalogue_role)
             else:
                 self._validate_vlm_role_selection(
                     selection,
@@ -18314,6 +18475,53 @@ class RuntimeSettings(FrozenConfigModel):
                 self._require_pool_deadline_order("correction", selection)
             self._require_planning_holds_catalogue(references.catalogue)
         return self
+
+    def _validate_hosted_edit_catalogue(
+        self, selection: GenerationConceptSelectionSettings, role: str
+    ) -> None:
+        backend = bound_backend(self, "edit_concept_select")
+        if (
+            not self.policy.allow_cloud
+            or selection.arm_role != role
+            or backend is None
+            or backend.provider != selection.provider_id
+            or backend.model_id != selection.model_id
+        ):
+            raise ValueError("edit_concept_select requires its named cloud role and window")
+        if selection.provider_id == PROVIDER_OPENAI:
+            from .openai_vlm_settings import check_selection_schema
+
+            block = self.openai_vlm
+            if (
+                block is None
+                or block.model != selection.model_id
+                or block.window.authorizing_decision != selection.window_key
+                or "edit_concept_select" not in block.window.role_limits
+                or not fits_within(
+                    selection.max_calls_per_job, block.window.role_limits["edit_concept_select"]
+                )
+            ):
+                raise ValueError(
+                    "OpenAI edit_concept_select needs its reviewed model and role limit"
+                )
+            check_selection_schema(selection)
+        elif selection.provider_id == PROVIDER_CLAUDE:
+            claude = self.claude
+            if (
+                claude is None
+                or not claude.enabled
+                or not claude.escalation.allows(CLAUDE_EDIT_CONCEPT_SELECT_ROLE)
+                or claude.model_id != selection.model_id
+                or claude.escalation.primary_vlm_arm.authorizing_decision != selection.window_key
+                or not fits_within(
+                    selection.max_calls_per_job, claude.escalation.budget.max_calls_per_job
+                )
+            ):
+                raise ValueError(
+                    "Claude edit_concept_select needs its reviewed model and role limit"
+                )
+        else:
+            raise ValueError("edit_concept_select provider has no hosted adapter")
 
     def _require_planning_holds_catalogue(
         self, catalogue: CorrectionReferenceCatalogueSettings
@@ -19260,11 +19468,13 @@ def _verify_attestation_listings(settings: RuntimeSettings) -> None:
         require(settings.verification.provider_id, "verification.provider_id")
     if pipeline is not None and pipeline.enabled:
         generation = settings.generation_verification
-        if generation.provider_id == PROVIDER_OPENAI and not verifier_may_attest(
-            PROVIDER_OPENAI, generation.attesting_providers
-        ):
+        if generation.provider_id in (
+            PROVIDER_GEMINI,
+            PROVIDER_OPENAI,
+        ) and not verifier_may_attest(generation.provider_id, generation.attesting_providers):
             raise ConfigurationError(
-                "generation_verifier needs openai listed in its effective attesting_providers"
+                f"generation_verifier needs {generation.provider_id} listed in its effective "
+                "attesting_providers"
             )
     count = settings.count_verification
     if count is None:
