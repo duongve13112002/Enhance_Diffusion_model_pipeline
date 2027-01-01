@@ -43,6 +43,7 @@ from tests.unit.audit_provider_rig import (
     cloud_invocation,
 )
 from tests.unit.test_auto_reference_synthesis import CAT_ID, LEDGER, UNCHANGED, _decide, _keyword
+from tests.unit.test_cloud_audit_service import EDIT_REPLY, ONE_WRONG
 from tests.unit.test_count_removal import (
     COUNT_REGION,
     T1_PROMPT,
@@ -63,6 +64,8 @@ from tests.unit.test_missing_object_placement import (
     reviewed,
 )
 from tests.unit.test_missing_object_placement import LIMITS as PLACEMENT_LIMITS
+from tests.unit.test_observation_audit import ledger as trusted_ledger
+from tests.unit.test_observation_audit import observations
 
 pytestmark = [
     pytest.mark.usefixtures("no_network"),
@@ -679,10 +682,6 @@ def test_the_gemini_projection_keeps_an_integer_constant_as_a_one_value_range() 
 def test_a_region_replan_is_one_hinted_call_in_its_own_namespace(
     provider: str, tmp_path: Path
 ) -> None:
-    from tests.unit.test_cloud_audit_service import EDIT_REPLY, ONE_WRONG
-    from tests.unit.test_observation_audit import ledger as trusted_ledger
-    from tests.unit.test_observation_audit import observations
-
     invoked = replace(
         cloud_invocation(tmp_path), trusted_requirement_ledger=trusted_ledger(tagged=True)
     )

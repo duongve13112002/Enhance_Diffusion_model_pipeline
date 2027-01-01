@@ -6,11 +6,15 @@
 # The lane is chosen by vlm_role_backends.merged_vlm alone. No other lane is ever tried.
 # An edit grant names one exact SOURCE receipt for merged_vlm, a generation grant none. The manifest
 # beside this file shows both; its all-zero SOURCE receipt is a placeholder that no picture matches.
+#
+# The rewrite check counts only from a listed provider. Off here: without openai in the list it is
+# not sent. Uncomment these lines in an own overlay on top of this one to send it.
+# rewrite-check-block-begin
+# verification:
+#   attesting_providers: [local, openai]
+# rewrite-check-block-end
 policy:
   allow_cloud: true
-# The rewrite check counts only from a listed provider; without openai here it is not sent.
-verification:
-  attesting_providers: [local, openai]
 merged_vlm:
   mode: "on"
   # Null because a cloud lane makes no local call.

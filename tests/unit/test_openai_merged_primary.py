@@ -100,7 +100,13 @@ def example() -> dict[str, Any]:
 
 
 def merged_profile(wire: str = "responses", **merged: Any) -> dict[str, Any]:
+    """The example with its commented rewrite-check block applied, as an operator would."""
+
     raw = example()
+    text = (ROOT / "configs/overlays" / OPENAI_MERGED_OVERLAY).read_text(encoding="utf-8")
+    block = text.split("# rewrite-check-block-begin\n")[1].split("# rewrite-check-block-end\n")[0]
+    uncommented = "".join(line.removeprefix("# ") for line in block.splitlines(keepends=True))
+    merge_overlay(raw, load_profile_yaml(uncommented))
     # Wall time of a loaded test machine is not what these tests measure.
     raw["merged_vlm"].update(escalation_timeout_seconds=90.0, edit_check_timeout_seconds=90.0)
     raw["openai_vlm"].update(wire_api=wire, max_output_tokens=2048, timeout_seconds=60.0)

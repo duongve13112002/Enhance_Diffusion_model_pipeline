@@ -107,6 +107,8 @@ CLOUD_OPT_IN_FILES = frozenset(
         "configs/overlays/planner-effort-ab.example.yaml",
         # Decision 1122. The selector example still needs consent and an approved manifest.
         "configs/overlays/openai-vlm.example.yaml",
+        # Decision 1214. The merged planning example: synthetic grants, and the same two conditions.
+        "configs/overlays/openai-merged.example.yaml",
         # AUD-042: the hosted Vast overlays (vast-edit, vast-generation, vast-knowledge-service)
         # left this list; decision 262 keeps cloud credentials off a rented host.
         "configs/r1-c06-three-route-evaluation.example.yaml",

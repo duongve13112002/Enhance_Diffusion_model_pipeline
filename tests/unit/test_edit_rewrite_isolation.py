@@ -103,6 +103,9 @@ MODEL_CHECK_READERS = {
     "correction_gate.py": "binds the admitted record into the bundle and checks its pairs",
     "gemini_merged_primary.py": "planning text-stage IDs for ledger call identity",
     "knowledge_declared_names_settings.py": "declared-name visibility mode, refused at load",
+    "openai_merged_primary.py": (
+        "planning text-stage IDs, and the codec that rebuilds the check request before sending"
+    ),
     "merged_vlm_edit.py": "the planner: admission and the bound record",
     "merged_vlm_equivalence.py": "the contract itself",
     "merged_vlm_generation.py": "passes the configured check to the planner",
