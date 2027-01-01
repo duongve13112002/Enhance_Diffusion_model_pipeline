@@ -121,6 +121,8 @@ count_verification:
   generation:
     route: claude
     use: qualify_only
+    projection: null
+    inline_qualification: null
     qualification:
       set_sha256: "<registered SHA-256>"
       report_path: null

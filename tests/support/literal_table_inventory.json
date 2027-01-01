@@ -256,6 +256,14 @@
       "source_sha256": "ac5262e4efe745136a6f451fd7dbfb630e14e8d0c4260471cf5fa8263aaa2e6d"
     },
     {
+      "key": "image_correction/config.py::GenerationCountProjectionSettings::name-set::openai,claude",
+      "class": "protocol-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "Closed identifiers of the implemented candidate-only adapters. The profile selects the provider and its model and may leave the projection disabled.",
+      "source_sha256": "e867e7d3b957f62c661b910f5d2d3114bd2c12cabea49c069fa6f0df195a8012"
+    },
+    {
       "key": "image_correction/config.py::EditorServiceSelectionSettings::name-set::gemini",
       "class": "protocol-bound",
       "action": "keep",

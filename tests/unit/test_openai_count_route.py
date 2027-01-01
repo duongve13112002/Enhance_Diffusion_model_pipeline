@@ -1109,6 +1109,8 @@ def test_openai_count_profile_overrides_and_refusals(invalid: str) -> None:
             "route": "openai",
             "use": "qualify_only",
             "qualification": raw["count_verification"]["qualification"],
+            "projection": None,
+            "inline_qualification": None,
         }
     with pytest.raises(ValidationError):
         RuntimeSettings.model_validate(raw)

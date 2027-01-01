@@ -155,7 +155,7 @@ SINGLE_ROLES = [role for role in VLM_ROLES if role not in vb.LIST_ROLES]
 
 def test_role_block_keys_are_exactly_the_role_vocabulary() -> None:
     assert set(VlmRoleBackendsSettings.model_fields) == set(VLM_ROLES)
-    assert len(set(VLM_ROLES)) == len(VLM_ROLES) == 20
+    assert len(set(VLM_ROLES)) == len(VLM_ROLES) == 21
     assert vb.CLAUDE_ROLE_GRANTS.keys() == vb.GEMINI_ROLE_STAGES.keys() == set(VLM_ROLES)
     assert vb.GEMINI_ROLE_STAGES[DESCRIBE_ROLE] is None
 

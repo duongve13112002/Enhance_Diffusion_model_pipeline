@@ -59,6 +59,16 @@ def qualification() -> dict[str, object]:
     }
 
 
+def generation_profile() -> dict[str, Any]:
+    return {
+        "route": "claude",
+        "use": "qualify_only",
+        "qualification": qualification(),
+        "projection": None,
+        "inline_qualification": None,
+    }
+
+
 def picture(scope: str = "main_subject") -> gen.Picture:
     return gen.Picture.model_validate(
         {
@@ -80,11 +90,7 @@ def picture(scope: str = "main_subject") -> gen.Picture:
 def test_generation_reader_identity_and_scope_probe() -> None:
 
     raw = raw_profile()
-    raw["count_verification"]["generation"] = {
-        "route": "claude",
-        "use": "qualify_only",
-        "qualification": qualification(),
-    }
+    raw["count_verification"]["generation"] = generation_profile()
     raw["requirement_planner"]["language_fields"]["mode"] = "required"
     settings = RuntimeSettings.model_validate(raw)
     renderer = gen._renderer(settings, ProjectPaths(Path(__file__).resolve().parents[2]))
@@ -124,7 +130,7 @@ def test_scope_cannot_inject_text(value: str) -> None:
 )
 def test_config_rejects(key: str, bad: object) -> None:
     inputs = qualification()
-    settings = {"route": "claude", "use": "qualify_only", "qualification": inputs}
+    settings = generation_profile() | {"qualification": inputs}
     GenerationCountSettings.model_validate(settings)
     inputs[key] = bad
     with pytest.raises(ValueError):
@@ -136,11 +142,7 @@ def test_config_rejects(key: str, bad: object) -> None:
 
 def test_select_named_reader() -> None:
     raw = raw_profile()
-    raw["count_verification"]["generation"] = {
-        "route": "claude",
-        "use": "qualify_only",
-        "qualification": qualification(),
-    }
+    raw["count_verification"]["generation"] = generation_profile()
     raw["requirement_planner"]["language_fields"]["mode"] = "required"
     settings = RuntimeSettings.model_validate(raw)
     assert gen.selection(settings).route == settings.generation_verification.provider_id
@@ -149,16 +151,26 @@ def test_select_named_reader() -> None:
         RuntimeSettings.model_validate(raw)
 
 
-@pytest.mark.parametrize("key", ["route", "use", "qualification"])
+@pytest.mark.parametrize(
+    "key", ["route", "use", "qualification", "projection", "inline_qualification"]
+)
 def test_flow_fields_are_required(key: str) -> None:
-    values: dict[str, object] = {
-        "route": "claude",
-        "use": "qualify_only",
-        "qualification": qualification(),
-    }
+    values = generation_profile()
     del values[key]
-    with pytest.raises(ValueError):
+    with pytest.raises(ValidationError) as error:
         GenerationCountSettings.model_validate(values)
+    assert [(item["loc"], item["type"]) for item in error.value.errors()] == [((key,), "missing")]
+
+
+def test_generation_profile_round_trips_explicit_nulls() -> None:
+    raw = raw_profile()
+    raw["count_verification"]["generation"] = generation_profile()
+    raw["requirement_planner"]["language_fields"]["mode"] = "required"
+    settings = RuntimeSettings.model_validate(raw)
+    dumped = settings.model_dump(mode="json")["count_verification"]["generation"]
+    assert dumped["projection"] is None
+    assert dumped["inline_qualification"] is None
+    assert GenerationCountSettings.model_validate(dumped) == gen.selection(settings)
 
 
 def test_flow_uses_separate_proof() -> None:
@@ -169,16 +181,13 @@ def test_flow_uses_separate_proof() -> None:
         RuntimeSettings.model_validate(raw)
     for key in ("use", "route"):
         with pytest.raises(ValueError):
-            GenerationCountSettings.model_validate(
-                {"route": "claude", "use": "qualify_only", "qualification": qualification()}
-                | {key: "unsupported"}
-            )
+            GenerationCountSettings.model_validate(generation_profile() | {key: "unsupported"})
     for mode in ("qualify_only", "attest"):
         for path, checksum in ((None, "a" * 64), ("runs/reader.json", None)):
             with pytest.raises(ValueError):
                 GenerationCountSettings.model_validate(
-                    {
-                        "route": "claude",
+                    generation_profile()
+                    | {
                         "use": mode,
                         "qualification": qualification()
                         | {"report_path": path, "report_sha256": checksum},
@@ -213,11 +222,7 @@ def trials() -> tuple[gen.PictureSet, tuple[gen.Result, ...], RuntimeSettings]:
     from image_correction.visual_verifier import GenerationVerificationProvenance
 
     raw = raw_profile()
-    raw["count_verification"]["generation"] = {
-        "route": "claude",
-        "use": "qualify_only",
-        "qualification": qualification(),
-    }
+    raw["count_verification"]["generation"] = generation_profile()
     raw["requirement_planner"]["language_fields"]["mode"] = "required"
     settings = RuntimeSettings.model_validate(raw)
     source = gen._renderer(settings, ProjectPaths(ROOT))
@@ -360,7 +365,7 @@ def test_report_rebind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             report.model_dump() | {"summary": report.summary.model_copy(update={"passed": False})}
         )
     image = edit._payload(edit._probe_png(0), ImageRole.CANDIDATE, ImageMediaType.PNG, 1, 1)
-    monkeypatch.setattr(gen, "_image", lambda *_: image)
+    monkeypatch.setattr(gen, "_image", lambda *_, profile=None: image)
     monkeypatch.setattr(gen, "_renderer", lambda *_: renderer)
     paths = ProjectPaths(tmp_path)
     (tmp_path / "runs").mkdir(exist_ok=True)
@@ -374,8 +379,7 @@ def test_report_rebind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             report_path="runs/" + filename,
             report_sha256=edit.write_report(item, tmp_path / "runs" / filename),
         )
-        raw["count_verification"]["generation"] = {
-            "route": "claude",
+        raw["count_verification"]["generation"] = generation_profile() | {
             "use": "attest",
             "qualification": profile,
         }
@@ -559,8 +563,12 @@ async def test_checked_scope(scope: Any) -> None:
 
 
 @pytest.mark.asyncio
-async def test_scripted_qualification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("projection", [False, True], ids=["inline", "projection"])
+async def test_scripted_qualification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, projection: bool
+) -> None:
     """Real binding, entry points and SQLite reservations with a scripted local client."""
+    import base64
     import hashlib
     import shutil
 
@@ -578,11 +586,19 @@ async def test_scripted_qualification(tmp_path: Path, monkeypatch: pytest.Monkey
     raw = raw_profile(limit=6)
     raw["generation_pipeline"]["named_claude_verification"]["transport_error_retries"] = 0
     raw["requirement_planner"]["language_fields"]["mode"] = "required"
-    raw["count_verification"]["generation"] = {
-        "route": "claude",
-        "use": "qualify_only",
+    raw["count_verification"]["generation"] = generation_profile() | {
         "qualification": qualification() | {"set_sha256": pictures.digest(), "min_cases": 1},
     }
+    if projection:
+        raw["count_verification"]["generation"]["projection"] = {
+            "enabled": True,
+            "provider_id": "claude",
+            "max_calls_per_job": 1,
+        }
+        pipeline = raw["generation_pipeline"]
+        pipeline["deadlines"]["verification_seconds"] = 2 * int(
+            pipeline["named_claude_verification"]["timeout_seconds"]
+        )
     raw["claude"] = shared(raw["claude"], max_calls=6)
     settings = RuntimeSettings.model_validate(raw)
     assert settings.claude and settings.claude.escalation.named_primary_roles
@@ -630,6 +646,31 @@ async def test_scripted_qualification(tmp_path: Path, monkeypatch: pytest.Monkey
     report = await gen.run_generation(resolved, pictures, concurrency=1, confirm_live=True)
     assert report.summary.passed
     assert len(ledger_rows(ledger)) == len(fake.calls) == 3
+    if projection:
+        for sent in fake.calls:
+            parts = sent["messages"][-1]["content"]
+            images = [part for part in parts if part["type"] == "image"]
+            assert len(images) == 1
+            assert base64.b64decode(images[0]["source"]["data"]) == location.read_bytes()
+            assert "2 cups" not in str(sent)
+        inline = gen._identity(settings, gen._renderer(settings, stage._paths), inline=True)
+        assert isinstance(report, gen.GenerationReport)
+        assert report.route_sha256 != inline
+        inline_report = report.model_copy(update={"route_sha256": inline})
+        profile = raw["count_verification"]["generation"]
+        profile["use"] = "attest"
+        profile["qualification"].update(
+            report_path="runs/projection.json",
+            report_sha256=edit.write_report(report, tmp_path / "runs/projection.json"),
+        )
+        inline_digest = edit.write_report(inline_report, tmp_path / "runs/inline.json")
+        profile["inline_qualification"] = profile["qualification"] | {
+            "report_path": "runs/inline.json",
+            "report_sha256": inline_digest,
+        }
+        attesting = RuntimeSettings.model_validate(raw)
+        bound = gen.verified_generation_route(attesting, stage._paths, inline=True)
+        assert bound.report_sha256 == inline_digest
     with pytest.raises(ValueError):
         await gen.run_generation(resolved, pictures, concurrency=1, confirm_live=True)
     assert len(ledger_rows(ledger)) == len(fake.calls) == 3
@@ -864,11 +905,7 @@ def test_only_a_generation_count_block_scopes_the_gate() -> None:
         )
 
     assert gate().scoped_counts is False
-    raw["count_verification"]["generation"] = {
-        "route": "claude",
-        "use": "qualify_only",
-        "qualification": qualification(),
-    }
+    raw["count_verification"]["generation"] = generation_profile()
     assert gate().scoped_counts is True
 
 

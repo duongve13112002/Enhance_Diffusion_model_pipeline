@@ -47,7 +47,11 @@ from image_correction.visual_verifier import (
 from image_correction.vlm_selection import identity_digest
 
 if TYPE_CHECKING:
-    from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
+    from image_correction.config import (
+        GenerationQualificationSettings,
+        ResolvedRuntimeSettings,
+        RuntimeSettings,
+    )
     from image_correction.paths import ProjectPaths
 
 # Protocol-bound: this report measures the existing verifier's generation stage.
@@ -71,6 +75,17 @@ def validate_openai_selection(settings: RuntimeSettings) -> None:
     ):
         raise ValueError("OpenAI generation count requires its configured generation verifier")
     VisualVerifierCodec(settings, _ROLE)
+    projection = gen.active_projection(settings)
+    if projection is not None:
+        from image_correction.openai_vlm_settings import GENERATION_COUNT_STAGE
+
+        if (
+            block.window.role_limits.get(GENERATION_COUNT_STAGE, 0) < projection.max_calls_per_job
+            or block.window.max_calls_per_job <= projection.max_calls_per_job
+            or block.window.max_window_calls <= projection.max_calls_per_job
+        ):
+            raise ValueError("generation projection requires its OpenAI role and attempt room")
+        VisualVerifierCodec(settings, GENERATION_COUNT_STAGE)
     if not verification_trust(
         verification_relation(*gen._planner(settings), selection.provider_id, selection.model_id),
         selection.independence_scope,
@@ -80,7 +95,7 @@ def validate_openai_selection(settings: RuntimeSettings) -> None:
 
 class RouteIdentity(edit._Model):
     mode: Literal["generate"]
-    stage: Literal["generation_verifier"]
+    stage: Literal["generation_verifier", "generation_count"]
     revision: Literal["GEN_OBSERVATION_VERIFY_V06"]
     wire_api: Literal["responses", "chat_completions"]
     sdk: StrictStr
@@ -144,7 +159,14 @@ class _Trial:
 
 
 class _Qualification:
-    def __init__(self, settings: RuntimeSettings, paths: ProjectPaths) -> None:
+    def __init__(
+        self,
+        settings: RuntimeSettings,
+        paths: ProjectPaths,
+        *,
+        profile: GenerationQualificationSettings | None = None,
+        inline: bool = False,
+    ) -> None:
         self.settings = settings
         self.paths = paths
         block = settings.openai_vlm
@@ -153,9 +175,15 @@ class _Qualification:
         if version("openai") != SDK_VERSION:
             raise ValueError("OpenAI generation qualification SDK version mismatch")
         self.block = block
+        self.profile = profile
+        from image_correction.openai_vlm_settings import GENERATION_COUNT_STAGE
+
+        self.stage: Literal["generation_verifier", "generation_count"] = (
+            GENERATION_COUNT_STAGE if not inline and gen.active_projection(settings) else _ROLE
+        )
         self.grants, _, variant = block.resolve_grant(paths)
         self.renderer = gen._renderer(settings, paths)
-        self.codec = VisualVerifierCodec(settings, _ROLE)
+        self.codec = VisualVerifierCodec(settings, self.stage)
         selection = settings.generation_verification
         planner = gen._planner(settings)
         source_files = (
@@ -170,7 +198,7 @@ class _Qualification:
         )
         self.route = RouteIdentity(
             mode=_MODE,
-            stage=_ROLE,
+            stage=self.stage,
             revision=GEN_SCOPED_REVISION,
             wire_api=block.wire_api,
             sdk=SDK_VERSION,
@@ -195,7 +223,7 @@ class _Qualification:
         )
 
     def prepare(self, job: str, picture: gen.Picture, label: edit.ClaimLabel) -> _Trial:
-        image = gen._image(self.settings, self.paths, picture)
+        image = gen._image(self.settings, self.paths, picture, profile=self.profile)
         request = gen._request(picture, label, image, self.route.planner, job).model_copy(
             update={"original_prompt": trial_original_prompt(job, label)}
         )
@@ -210,13 +238,13 @@ class _Qualification:
         if (
             grant is None
             or grant.parent is not None
-            or grant.roles != (_ROLE,)
-            or grant.receipts(_ROLE) != (receipt,)
+            or grant.roles != (self.stage,)
+            or grant.receipts(self.stage) != (receipt,)
         ):
             raise ValueError("generation qualification needs an exact standalone candidate grant")
-        logical = escalation_call_id(f"openai-{_ROLE}", job, request.request_id)
+        logical = escalation_call_id(f"openai-{self.stage}", job, request.request_id)
         admission = CallAdmission(
-            role=_ROLE, mode=_MODE, original_sha256=original, source_receipts=(receipt,)
+            role=self.stage, mode=_MODE, original_sha256=original, source_receipts=(receipt,)
         )
         body, _, _ = OpenAIVlmProvider.prepare(
             VisualStageRequest(
@@ -265,6 +293,7 @@ class _Qualification:
         if (
             proof is None
             or not proof.binds(provenance)
+            or proof.projection is (self.stage == _ROLE)
             or not provenance.is_trusted_verifier
             or row.request_id != request.request_id
             or row.prompt_sha256 != call.prompt_sha256
@@ -288,11 +317,17 @@ class _Qualification:
 
 
 def verify_openai_report(
-    settings: RuntimeSettings, paths: ProjectPaths, raw: object, report_sha256: str
+    settings: RuntimeSettings,
+    paths: ProjectPaths,
+    raw: object,
+    profile: GenerationQualificationSettings,
+    *,
+    inline: bool = False,
 ) -> gen.QualifiedGenerationRoute:
-    profile = gen.selection(settings).qualification
+    if profile.report_sha256 is None:
+        raise ValueError("missing OpenAI generation report pin")
     report = OpenAIGenerationReport.model_validate(raw)
-    qualification = _Qualification(settings, paths)
+    qualification = _Qualification(settings, paths, profile=profile, inline=inline)
     if (
         report.set_sha256 != profile.set_sha256
         or report.thresholds != edit.thresholds_of(profile)
@@ -306,7 +341,7 @@ def verify_openai_report(
         if label.expected_total == picture.true_total and row.status is RequirementStatus.SATISFIED:
             cells.add((picture.scope, edit.tag_languages((picture.language,)), picture.true_total))
     return gen.QualifiedGenerationRoute(
-        report_sha256,
+        profile.report_sha256,
         report.route_sha256,
         report.provider,
         report.provider,
@@ -316,6 +351,7 @@ def verify_openai_report(
         report.flow,
         report.route.variant_sha256,
         report.route.manifest_sha256,
+        projection=report.route.stage != _ROLE,
     )
 
 
@@ -333,8 +369,10 @@ async def run_openai_generation(
         prepared[job] = trial.wire_binding_sha256
         demands[_MODE, trial.original] = (1, block.max_output_tokens)
     try:
-        ledger = OpenAILedger(paths, block, stage=registered_stage(_ROLE, _MODE))
-        ledger.require_batch_capacity(demands, unused_jobs=frozenset(prepared))
+        ledger = OpenAILedger(paths, block, stage=registered_stage(qualification.stage, _MODE))
+        ledger.require_batch_capacity(
+            demands, unused_jobs=frozenset(prepared), send_once=qualification.stage != _ROLE
+        )
     except LedgerError as error:
         raise ValueError("OpenAI generation trial batch has no reviewed capacity") from error
     source = OpenAIGenerationVerifierSource(
@@ -344,6 +382,7 @@ async def run_openai_generation(
             selection=settings.generation_verification,
             verifier_role=_ROLE,
         ),
+        projection=qualification.stage != _ROLE,
     )
     slots = asyncio.Semaphore(concurrency)
 

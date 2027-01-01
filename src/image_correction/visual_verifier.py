@@ -686,6 +686,7 @@ class OpenAIGenerationCountEvidence(VerificationModel):
     """The settled, first-attempt observation made by the owned generation verifier."""
 
     request_id: RegistryId
+    projection: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     candidate_sha256: Sha256Digest
     original_prompt_sha256: Sha256Digest
     prompt_sha256: Sha256Digest

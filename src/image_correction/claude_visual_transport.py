@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
@@ -130,6 +130,8 @@ class ClaudeVisualVerifierTransport:
         escalation: ClaudeVisualEscalationBinding | None = None,
         transfers: ImageTransferLog | None = None,
         reserve_before_credentials: bool = False,
+        exact_evaluation_candidate: bool = False,
+        is_active: Callable[[], bool] | None = None,
     ) -> None:
         from image_correction.visual_composition import VisualEvidenceStore
 
@@ -138,6 +140,8 @@ class ClaudeVisualVerifierTransport:
         self._client = client
         self._escalation = escalation
         self._reserve_before_credentials = reserve_before_credentials
+        self._exact_evaluation_candidate = exact_evaluation_candidate
+        self._is_active = is_active
         self._allow_cloud = allow_cloud is True
         self._evidence = evidence_store or VisualEvidenceStore()
         # Memory-only per-image transfer entries of the completed calls, for the job record.
@@ -172,6 +176,8 @@ class ClaudeVisualVerifierTransport:
                     dict,
                     deadline=call.deadline_monotonic,
                     reserve_before_credentials=True,
+                    exact_evaluation_candidate=self._exact_evaluation_candidate,
+                    is_active=self._is_active,
                 )
             elif escalation is None:
                 completed = await self._client.complete(

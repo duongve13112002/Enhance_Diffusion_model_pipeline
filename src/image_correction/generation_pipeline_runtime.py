@@ -63,6 +63,7 @@ from image_correction.claude_settings import CLAUDE_MODEL_MEMORY_ROLE
 from image_correction.concept_pool_client import KnowledgeConceptPoolClient
 from image_correction.config import (
     _REFERENCE_DECODE_PIXELS_LIMIT,
+    GenerationCountProjectionSettings,
     GenerationPipelineSettings,
     GenerationReferenceSendSettings,
     RequirementPlannerSettings,
@@ -221,6 +222,7 @@ from image_correction.generation_untrusted_keywords import (
 )
 from image_correction.generation_verifier_route import (
     GenerationVerifier,
+    GenerationVerifierSession,
     GenerationVerifierSource,
     LocalGenerationVerifierSource,
     NamedClaudeGenerationVerifierSource,
@@ -327,9 +329,12 @@ from image_correction.route_a_evidence import RouteAPick
 from image_correction.user_supplied_references import USER_REFERENCES_CLOUD_NOT_ALLOWED
 from image_correction.verifier_attestation import configured_verifier_rule, verifier_may_attest
 from image_correction.visual_verifier import (
+    GenerationVerificationReport,
     GenerationVerificationRequest,
     VerificationReference,
     VisualVerifier,
+    VisualVerifierError,
+    generation_prompt_sha256,
 )
 from image_correction.vlm_backends import VlmBackendDefinition, backend_image_refusal, bound_backend
 from image_correction.vlm_provider_ids import (
@@ -672,6 +677,10 @@ class ProductionGenerationStages:
         reference_backend: VlmBackendDefinition | None = None,
         reference_admission: Callable[..., str | None] | None = None,
         count_gate: GenerationCountGate | None = None,
+        count_projection: GenerationCountProjectionSettings | None = None,
+        count_projection_source: GenerationVerifierSource | None = None,
+        count_projection_timeout: float | None = None,
+        count_projection_media: Callable[[ImagePayload], bool] | None = None,
         merged: MergedGenerationStep | None = None,
         merged_edit_target: MergedTarget | None = None,
         verifier_source: GenerationVerifierSource | None = None,
@@ -722,6 +731,11 @@ class ProductionGenerationStages:
         self._merged_edit_target = merged_edit_target
         # R-256: the configured count route; absent fails closed (no COUNT row attests).
         self._count_gate = count_gate
+        self._count_projection = count_projection
+        self._count_projection_source = count_projection_source
+        self._count_projection_timeout = count_projection_timeout
+        self._count_projection_media = count_projection_media
+        self._count_projection_resumed: set[str] = set()
         self._resume_job = resume_job
         # R3-REF-VERIFY: without a configured verifier every check fails closed (the job is
         # text-only and capped), never skipped.
@@ -2777,6 +2791,10 @@ class ProductionGenerationStages:
     ) -> GenerationAcceptanceResult:
         from .model_text_reader import ModelTextReadingError, require_model_text_promotions_active
 
+        phase_deadline = min(
+            context.deadline_monotonic, time.monotonic() + self._settings.verification_stage_seconds
+        )
+
         try:
             require_model_text_promotions_active()
         except ModelTextReadingError as error:
@@ -2916,6 +2934,16 @@ class ProductionGenerationStages:
             )
         else:
             session = nullcontext(self._verifier)
+
+        async def read_count(
+            request: GenerationVerificationRequest, rich_request_id: str
+        ) -> GenerationVerificationReport | None:
+            if record is None:
+                return None
+            return await self._read_count_projection(
+                context, record, request, rich_request_id, phase_deadline
+            )
+
         async with session as verifier:
             return await accept_generation_candidates(
                 job_id=context.job_id,
@@ -2948,7 +2976,100 @@ class ProductionGenerationStages:
                 media_authority=context.media_authority,
                 verification_media_refused=refused,
                 source_text=context.source_text,
+                count_reader=read_count if self._count_projection is not None else None,
             )
+
+    async def _read_count_projection(
+        self,
+        context: StageContext,
+        record: VerifierJobRecord,
+        request: GenerationVerificationRequest,
+        rich_request_id: str,
+        phase_deadline: float,
+    ) -> GenerationVerificationReport | None:
+        from image_correction.generation_count_projection import require_blind_generation_count
+
+        settings = self._count_projection
+        source = self._count_projection_source
+        timeout = self._count_projection_timeout
+        if settings is None or source is None or timeout is None or not settings.max_calls_per_job:
+            return None
+        if (
+            record.count_projection is not None
+            or context.job_id in self._count_projection_resumed
+            or context.cancelled()
+            or context.submission.input_image is not None
+            or time.monotonic() + timeout > phase_deadline
+            or (
+                self._count_projection_media is not None
+                and not self._count_projection_media(request.candidate)
+            )
+            or (context.stopped is not None and await run_non_abandonable_thread(context.stopped))
+        ):
+            return None
+        require_blind_generation_count(request)
+        projected_record = source.new_record()
+        if projected_record.provider_id != settings.provider_id:
+            return None
+        # Claim the one slot synchronously before any provider or ledger work.
+        if record.count_projection is not None:
+            return None
+        evidence: dict[str, Any] = {
+            "request_id": request.request_id,
+            "rich_request_id": rich_request_id,
+            "status": "unverified",
+        }
+        record.count_projection = evidence
+        common: GenerationVerifierSession = {
+            "job_id": context.job_id,
+            "allow_cloud": request.allow_cloud,
+            "original_prompt_sha256": generation_prompt_sha256(request.original_prompt),
+            "record": projected_record,
+        }
+        session: AbstractAsyncContextManager[GenerationVerifier]
+
+        def is_active() -> bool:
+            return not context.cancelled() and (context.stopped is None or not context.stopped())
+
+        if isinstance(source, OpenAIGenerationVerifierSource):
+            session = source.session(
+                **common,
+                candidate_sha256s={request.request_id: request.candidate.descriptor.sha256},
+                is_active=is_active,
+            )
+        elif isinstance(source, NamedClaudeGenerationVerifierSource):
+            session = source.session(
+                **common,
+                expected_requests={request.request_id: request},
+                exact_candidate=True,
+                is_active=is_active,
+            )
+        else:
+            session = source.session(**common)
+        try:
+            deadline = time.monotonic() + timeout
+            if deadline > phase_deadline or not await run_non_abandonable_thread(is_active):
+                return None
+            async with session as verifier:
+                answer = await verifier.verify_generation_live(request, deadline_monotonic=deadline)
+            if (
+                context.cancelled()
+                or time.monotonic() > deadline
+                or (
+                    context.stopped is not None
+                    and await run_non_abandonable_thread(context.stopped)
+                )
+            ):
+                return None
+            evidence["report"] = answer.model_dump(mode="json")
+            evidence["status"] = "answered"
+            return answer
+        except VisualVerifierError as error:
+            evidence["reason"] = error.code
+            return None
+        finally:
+            evidence["verifier"] = projected_record.as_record()
+            projected_record.release()
 
     def _identity_judge(
         self, context: Any, plan: Any, candidates: Sequence[GenerationCandidate]
@@ -3012,6 +3133,8 @@ class ProductionGenerationStages:
         flight stop counting against its per-job cap (the day count is unchanged). Hosted
         generation needs nothing here: its calls are never re-sent."""
 
+        if self._count_projection is not None:
+            self._count_projection_resumed.add(job_id)
         if self._resume_job is not None:
             await self._resume_job(job_id)
 
@@ -3024,6 +3147,7 @@ class ProductionGenerationStages:
             self._cloud_references.pop(job_id, None)
             self._enhancement_timing.pop(job_id, None)
             verifier_record = self._verifier_records.pop(job_id, None)
+            self._count_projection_resumed.discard(job_id)
             self._second_look_budgets.pop(job_id, None)
             if self._identity_route is not None:
                 self._identity_route.release(job_id)
@@ -3240,6 +3364,32 @@ def build_production_stages(
             attesting_providers=selection.attesting_providers,
             transfers=transport.image_transfers,
         )
+    from image_correction.generation_count_reader import active_projection
+
+    projection = active_projection(settings)
+    count_block = settings.count_verification
+    if (
+        count_block is None
+        or count_block.generation is None
+        or count_block.generation.use != "attest"
+    ):
+        projection = None
+    projection_source = verifier_source
+    projection_media: Callable[[ImagePayload], bool] | None = None
+    if projection is not None and projection.provider_id == PROVIDER_LOCAL:
+        from image_correction.generation_count_projection import local_count_candidate_fits
+
+        projection_media = partial(
+            local_count_candidate_fits, vision=settings.local_verifier_vision("generation_verifier")
+        )
+    if projection is not None and projection.provider_id == PROVIDER_OPENAI:
+        projection_source = OpenAIGenerationVerifierSource(
+            resolved,
+            visual_verifier_settings_from_runtime(
+                settings, selection=selection, verifier_role="generation_verifier"
+            ),
+            projection=True,
+        )
     retrieval = pipeline.retrieval
 
     def retrieval_client() -> Any:
@@ -3347,6 +3497,10 @@ def build_production_stages(
         reference_backend=bound_backend(settings, "reference_verifier"),
         reference_admission=reference_admission,
         count_gate=generation_count_gate(resolved, source=verifier_source),
+        count_projection=projection,
+        count_projection_source=projection_source if projection is not None else None,
+        count_projection_timeout=selection.timeout_seconds if projection is not None else None,
+        count_projection_media=projection_media,
         concept_stage=concept_stage,
         second_reader=getattr(requirement_runtime, "second_reader", None),
         second_reader_identity=getattr(requirement_runtime, "second_reader_identity", None),
@@ -3722,11 +3876,24 @@ def generation_count_gate(
         raise StageFailureError("count_verification_not_configured")
     generation = block.generation
     qualification = None
+    projection_qualification = None
     if generation is not None and generation.use == "attest":
-        from image_correction.generation_count_reader import verified_generation_route
+        from image_correction.generation_count_reader import (
+            active_projection,
+            verified_generation_route,
+        )
 
         try:
             qualification = verified_generation_route(resolved.settings, resolved.project_paths)
+            if active_projection(resolved.settings) is not None:
+                projection_qualification = qualification
+                qualification = (
+                    verified_generation_route(
+                        resolved.settings, resolved.project_paths, inline=True
+                    )
+                    if generation.inline_qualification is not None
+                    else None
+                )
         except ValueError as error:
             raise StageFailureError("count_qualification_refused") from error
     settings = resolved.settings
@@ -3736,6 +3903,7 @@ def generation_count_gate(
         enforcement=block.enforcement.generation,
         route="none" if generation is None and route == "openai" else route,
         qualification=qualification,
+        projection_qualification=projection_qualification,
         # Decision 309: the committed primary Claude arm's verification never attests a count on
         # its own. Allowlist, not deny-list: a provider the table does not know, or the profile's
         # ``verification.attesting_providers`` does not list, attests nothing (decision 457).

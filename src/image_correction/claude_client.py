@@ -1337,6 +1337,8 @@ class ClaudeStageClient:
         escalation: ClaudeEscalationTicket | None = None,
         reserve_before_credentials: bool = False,
         named_edit_binding: Mapping[str, object] | None = None,
+        exact_evaluation_candidate: bool = False,
+        is_active: Callable[[], bool] | None = None,
     ) -> ClaudeStageCompletion[T]:
         """One bounded call; ``escalation`` selects the decision-236 budget and counting.
 
@@ -1345,6 +1347,14 @@ class ClaudeStageClient:
         (timeout or connection failure) is ``no_response`` and counts toward nothing.
         """
 
+        if exact_evaluation_candidate and (
+            not reserve_before_credentials
+            or request.role != "verification"
+            or escalation is not None
+        ):
+            raise ClaudeSetupError("exact candidate reads need named evaluation verification")
+        if is_active is not None and not is_active():
+            raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False)
         if escalation is not None and not isinstance(escalation, ClaudeEscalationTicket):
             raise ClaudeSetupError("Claude escalation ticket is invalid")
         if (
@@ -1426,7 +1436,11 @@ class ClaudeStageClient:
                 raise ClaudeSetupError("named SAM concept requires the profile's manifest grant")
         try:
             kwargs, receipt = await run_non_abandonable_thread(
-                lambda: self.prepare(request, escalation=escalation is not None)
+                lambda: self.prepare(
+                    request,
+                    escalation=escalation is not None,
+                    exact_images=exact_evaluation_candidate,
+                )
             )
         except (ClaudeImageTransferError, ClaudeSpatialEvidenceError):
             raise
@@ -1515,6 +1529,10 @@ class ClaudeStageClient:
                 raise ClaudePreDispatchError(
                     "ledger_reservation", "claude_ledger_refused", error
                 ) from None
+            if is_active is not None and not is_active():
+                raise PlannerProviderError(
+                    PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False
+                )
             if client is None:
                 if deadline is not None:
                     remaining = min(remaining, deadline - asyncio.get_running_loop().time())
@@ -1542,7 +1560,7 @@ class ClaudeStageClient:
                 if deadline is None
                 else min(remaining, deadline - asyncio.get_running_loop().time())
             )
-            if remaining <= 0:
+            if remaining <= 0 or (is_active is not None and not is_active()):
                 raise PlannerProviderError(
                     PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False
                 )

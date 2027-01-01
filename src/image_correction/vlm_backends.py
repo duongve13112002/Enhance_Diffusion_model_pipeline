@@ -65,6 +65,7 @@ VLM_ROLES: Final[tuple[str, ...]] = (
     "audit",
     "edit_verifier",
     "generation_verifier",
+    "generation_count",
     "reference_verifier",
     "identity_judge",
     "count",
@@ -187,6 +188,9 @@ class VlmRoleBackendsSettings(SelectionModel):
     generation_verifier: BackendName | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    generation_count: BackendName | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     reference_verifier: BackendName | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -261,6 +265,7 @@ def role_bound(bindings: VlmRoleBackendsSettings, role: str) -> tuple[str, ...] 
         "audit": bindings.audit,
         "edit_verifier": bindings.edit_verifier,
         "generation_verifier": bindings.generation_verifier,
+        "generation_count": bindings.generation_count,
         "reference_verifier": bindings.reference_verifier,
         "identity_judge": bindings.identity_judge,
         "count": bindings.count,
@@ -415,6 +420,7 @@ CLAUDE_ROLE_GRANTS: Final[Mapping[str, str | None]] = {
     "audit": "audit",
     "edit_verifier": "verification",
     "generation_verifier": "verification",
+    "generation_count": None,
     "reference_verifier": "reference_verify_primary",
     "identity_judge": "reference_verify_primary",
     "count": "count",
@@ -437,6 +443,7 @@ GEMINI_ROLE_STAGES: Final[Mapping[str, str | None]] = {
     "audit": "audit",
     "edit_verifier": "edit_verifier",
     "generation_verifier": None,
+    "generation_count": None,
     "reference_verifier": "reference_verify",
     "identity_judge": "reference_verify",
     "count": "count",
@@ -1136,6 +1143,20 @@ def role_readings(settings: Any) -> dict[str, RoleReading]:
             1,
             attesting_providers=tuple(generation.attesting_providers),
         )
+        count_block = settings.count_verification
+        generation_count = None if count_block is None else count_block.generation
+        projection = None if generation_count is None else generation_count.projection
+        if (
+            projection is not None
+            and projection.enabled
+            and projection.provider_id == PROVIDER_OPENAI
+        ):
+            found["generation_count"] = RoleReading(
+                "generation_count",
+                (_verifier_member(settings, "generation_verifier", generation),),
+                1,
+                attesting_providers=tuple(generation.attesting_providers),
+            )
         reference = pipeline.retrieval.reference_verification
         if reference.mode == "on" and (
             pipeline.retrieval.mode == "auto"

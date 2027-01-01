@@ -20,7 +20,7 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, TypedDict
 
 from image_correction.claude_arm_manifest import (
     ArmJobManifest,
@@ -39,6 +39,7 @@ from image_correction.claude_visual_transport import (
     claude_evaluation_verification_id,
 )
 from image_correction.image_transfer import ImageTransferLog
+from image_correction.openai_vlm_settings import GENERATION_COUNT_STAGE
 from image_correction.requirement_ledger import PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
 from image_correction.resources import run_non_abandonable_thread
@@ -126,6 +127,7 @@ class VerifierJobRecord:
     request_ids: list[str] = field(default_factory=list, repr=False, compare=False)
     reader_window: str | None = None
     verification_skipped: bool = False
+    count_projection: dict[str, Any] | None = None
 
     def image_transfers(self) -> list[dict[str, Any]]:
         if self.transfers is None:
@@ -170,6 +172,8 @@ class VerifierJobRecord:
         sent = self.image_transfers()
         if sent:
             record["image_transfers"] = sent
+        if self.count_projection is not None:
+            record["count_projection"] = dict(self.count_projection)
         return record
 
 
@@ -329,6 +333,8 @@ class NamedClaudeGenerationVerifierSource:
         record: VerifierJobRecord,
         expected_requests: Mapping[str, GenerationVerificationRequest] | None = None,
         verification_skipped: bool = False,
+        exact_candidate: bool = False,
+        is_active: Callable[[], bool] | None = None,
     ) -> AsyncIterator[GenerationVerifier]:
         if verification_skipped and expected_requests == {}:
             record.verification_skipped = True
@@ -369,7 +375,14 @@ class NamedClaudeGenerationVerifierSource:
 
         assert expected_requests is not None
         verifier = _BoundNamedVerifier(
-            self._resolved, self._ledger, record, expected_requests, job_id, original_prompt_sha256
+            self._resolved,
+            self._ledger,
+            record,
+            expected_requests,
+            job_id,
+            original_prompt_sha256,
+            exact_candidate=exact_candidate,
+            is_active=is_active,
         )
         try:
             yield _CountingVerifier(verifier, record)
@@ -386,6 +399,9 @@ class _BoundNamedVerifier:
         expected_requests: Mapping[str, GenerationVerificationRequest],
         job_id: str,
         original_prompt_sha256: str,
+        *,
+        exact_candidate: bool,
+        is_active: Callable[[], bool] | None,
     ) -> None:
         self._resolved = resolved
         self._ledger = ledger
@@ -393,6 +409,8 @@ class _BoundNamedVerifier:
         self._expected = expected_requests
         self._job_id = job_id
         self._original_prompt_sha256 = original_prompt_sha256
+        self._exact_candidate = exact_candidate
+        self._is_active = is_active
         self._transport: ClaudeVisualVerifierTransport | None = None
         self._verifier: VisualVerifier | None = None
 
@@ -436,6 +454,8 @@ class _BoundNamedVerifier:
                 allow_cloud=True,
                 transfers=self._record.transfers,
                 reserve_before_credentials=True,
+                exact_evaluation_candidate=self._exact_candidate,
+                is_active=self._is_active,
             )
             self._verifier = VisualVerifier(
                 self._resolved.project_paths.root, verifier_settings, self._transport
@@ -459,6 +479,13 @@ class _BoundNamedVerifier:
     def close(self) -> None:
         if self._transport is not None:
             self._transport.close()
+
+
+class GenerationVerifierSession(TypedDict):
+    job_id: str
+    allow_cloud: bool
+    original_prompt_sha256: str
+    record: VerifierJobRecord
 
 
 class GenerationVerifierSource(Protocol):
@@ -520,13 +547,22 @@ class LocalGenerationVerifierSource:
 class OpenAIGenerationVerifierSource:
     """Bind generation verification to the stage's owned candidates and one paid arm."""
 
-    def __init__(self, resolved: ResolvedRuntimeSettings, verifier: VisualVerifierSettings) -> None:
+    def __init__(
+        self,
+        resolved: ResolvedRuntimeSettings,
+        verifier: VisualVerifierSettings,
+        *,
+        projection: bool = False,
+    ) -> None:
         block = resolved.settings.openai_vlm
         if block is None or verifier.verifier_provider_id != PROVIDER_OPENAI:
             raise ValueError("OpenAI generation verification needs its configured window")
         self._resolved = resolved
         self._verifier = verifier
         self._window = block.window
+        self._role: Literal["generation_count", "generation_verifier"] = (
+            GENERATION_COUNT_STAGE if projection else "generation_verifier"
+        )
 
     def new_record(self) -> VerifierJobRecord:
         return VerifierJobRecord(
@@ -539,7 +575,7 @@ class OpenAIGenerationVerifierSource:
         )
 
     def admits_candidates(self, candidates: int) -> bool:
-        return candidates <= self._window.role_limits.get("generation_verifier", 0)
+        return candidates <= self._window.role_limits.get(self._role, 0)
 
     @asynccontextmanager
     async def session(
@@ -570,7 +606,7 @@ class OpenAIGenerationVerifierSource:
             return
         transport = OpenAIVisualTransport(
             self._resolved,
-            role="generation_verifier",
+            role=self._role,
             job_id=job_id,
             original_sha256=original_prompt_sha256,
             allow_cloud=allow_cloud,

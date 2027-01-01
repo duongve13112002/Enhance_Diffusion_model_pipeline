@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from pydantic import ValidationError
 
 from image_correction import generation_count_reader as gen
 from image_correction import openai_generation_count as oai
@@ -24,11 +25,12 @@ from image_correction.generation_acceptance import (
     build_generation_verification_request,
     judge_candidate,
 )
+from image_correction.generation_count_projection import project_generation_count
 from image_correction.generation_pipeline_runtime import generation_count_gate
 from image_correction.generation_verifier_route import OpenAIGenerationVerifierSource
 from image_correction.openai_vlm_ledger import OpenAILedger
 from image_correction.openai_vlm_provider import transfer_receipt
-from image_correction.openai_vlm_settings import OpenAIVlmSettings
+from image_correction.openai_vlm_settings import GENERATION_COUNT_STAGE, OpenAIVlmSettings
 from image_correction.paths import ProjectPaths
 from image_correction.result_gate import FinalResultStatus
 from image_correction.secrets import SecretLoader
@@ -66,18 +68,34 @@ def scoped_profile() -> dict[str, Any]:
         "route": "openai",
         "use": "qualify_only",
         "qualification": qualification_settings() | {"min_cases": 1},
+        "projection": None,
+        "inline_qualification": None,
     }
     return bind_used_roles(raw)
 
 
 def fixture(
-    root: Path, chat: bool, *, bad_grant: str | None = None
+    root: Path, chat: bool, *, bad_grant: str | None = None, projection: bool = False
 ) -> tuple[
     ResolvedRuntimeSettings,
     gen.PictureSet,
     dict[str, Any],
 ]:
     raw = scoped_profile()
+    qualification_role = GENERATE
+    if projection:
+        qualification_role = GENERATION_COUNT_STAGE
+        raw["count_verification"]["generation"]["projection"] = {
+            "enabled": True,
+            "provider_id": "openai",
+            "max_calls_per_job": 1,
+        }
+        raw["openai_vlm"]["window"]["role_limits"][qualification_role] = 1
+        raw["vlm_role_backends"][qualification_role] = raw["vlm_role_backends"][GENERATE]
+        raw["generation_pipeline"]["deadlines"]["verification_seconds"] = 2 * int(
+            raw["verification"]["timeout_seconds"]
+        )
+        raw = bind_used_roles(raw)
     raw["openai_vlm"]["wire_api"] = "chat_completions" if chat else "responses"
     candidate = generation_candidate(color="red").image
     original = "two cups"
@@ -111,6 +129,15 @@ def fixture(
         },
     }
     receipt = transfer_receipt(0, ProviderImage("CANDIDATE", "image/png", candidate.data))
+    if projection and bad_grant != "no-projection":
+        production = manifest["limits"]["grants"][0]
+        production["roles"].append(qualification_role)
+        production["transfers"].append(
+            {
+                "role": qualification_role,
+                "receipts": [{"runtime": "candidate"}],
+            }
+        )
     for index, (job, _, label) in enumerate(gen._trials(pictures)):
         if bad_grant == "absent" and index == 1:
             continue
@@ -129,9 +156,9 @@ def fixture(
         manifest["limits"]["grants"].append(
             key
             | {
-                "roles": [GENERATE],
+                "roles": [qualification_role],
                 "parent": None,
-                "transfers": [{"role": GENERATE, "receipts": [slot]}],
+                "transfers": [{"role": qualification_role, "receipts": [slot]}],
             }
         )
     data = json.dumps(manifest).encode()
@@ -150,6 +177,21 @@ def pin(
     data["use"] = "attest"
     data["qualification"].update(report_path="runs/report.json", report_sha256=digest)
     return replace(settings, settings=RuntimeSettings.model_validate(raw))
+
+
+@pytest.mark.parametrize("projection", [False, True], ids=["ordinary", "projection"])
+def test_openai_generation_profile_refuses_inline_qualification(
+    tmp_path: Path, projection: bool
+) -> None:
+    resolved, _, raw = fixture(tmp_path, False, projection=projection)
+    assert gen.selection(pin(resolved, raw, "a" * 64).settings).inline_qualification is None
+    generation = raw["count_verification"]["generation"]
+    generation["inline_qualification"] = generation["qualification"] | {
+        "report_path": "runs/ordinary.json",
+        "report_sha256": "b" * 64,
+    }
+    with pytest.raises(ValidationError, match="inline_qualification is unsupported for OpenAI"):
+        RuntimeSettings.model_validate(raw)
 
 
 def offline_sdk(
@@ -182,6 +224,7 @@ async def ordinary_request(
     *,
     scope: str = "main_subject",
     consent: bool = True,
+    projection: bool = False,
 ) -> tuple[Any, Any, Any, OpenAIGenerationVerifierSource]:
     ledger = (await _plan_cups(_cups_reply(scope))).ledger
     candidate = generation_candidate()
@@ -203,8 +246,51 @@ async def ordinary_request(
             selection=resolved.settings.generation_verification,
             verifier_role=GENERATE,
         ),
+        projection=projection,
     )
     return ledger, candidate, request, source
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat", [False, True], ids=["responses", "chat-completions"])
+async def test_projection_uses_the_qualified_role_and_exact_candidate_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chat: bool
+) -> None:
+    resolved, pictures, raw = fixture(tmp_path, chat, projection=True)
+    calls = offline_sdk(monkeypatch, resolved, chat, 4)
+    qualification = await gen.run_generation(resolved, pictures, concurrency=1, confirm_live=True)
+    assert isinstance(qualification, oai.OpenAIGenerationReport)
+    assert qualification.route.stage == GENERATION_COUNT_STAGE and qualification.summary.passed
+    active = pin(resolved, raw, write_report(qualification, tmp_path / "runs/report.json"))
+    ledger, _, rich, source = await ordinary_request(active, projection=True)
+    projection = project_generation_count(ledger, rich, job_id=JOB)
+    assert projection is not None
+    answer = await verify(source, projection.request)
+    proof = answer.provenance.openai_count
+    assert proof is not None and proof.projection and projection.binds(answer.provenance)
+    assert len(calls) == 4
+    parts = calls[-1]["messages"][1]["content"] if chat else calls[-1]["input"][0]["content"]
+    assert sum(part["type"] in {"input_image", "image_url"} for part in parts) == 1
+    assert "two cups" not in json.dumps(calls[-1])
+    gate = generation_count_gate(active)
+    assert gate.projection_qualification is not None and gate.projection_qualification.projection
+    with pytest.raises(VisualVerifierError, match="No approved attempt remains"):
+        await verify(source, projection.request)
+    assert len(calls) == 4
+
+
+@pytest.mark.asyncio
+async def test_ordinary_grant_cannot_send_a_projection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved, _, _ = fixture(tmp_path, False, projection=True, bad_grant="no-projection")
+    calls = offline_sdk(monkeypatch, resolved, False, 0)
+    ledger, _, rich, source = await ordinary_request(resolved, projection=True)
+    projection = project_generation_count(ledger, rich, job_id=JOB)
+    assert projection is not None
+    with pytest.raises(VisualVerifierError):
+        await verify(source, projection.request)
+    assert not calls
 
 
 async def verify(
@@ -535,7 +621,7 @@ def test_openai_count_proof_refuses_another_owner(value: str) -> None:
     from image_correction.visual_verifier import OpenAIGenerationCountEvidence
 
     digest = "a" * 64
-    names = OpenAIGenerationCountEvidence.model_fields.keys() - {"request_id"}
+    names = OpenAIGenerationCountEvidence.model_fields.keys() - {"request_id", "projection"}
     proof = OpenAIGenerationCountEvidence.model_validate(
         dict.fromkeys(names, digest) | {"request_id": "offline"}
     )

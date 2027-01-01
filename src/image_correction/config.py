@@ -195,6 +195,7 @@ from .openai_vlm_settings import (
     ATTESTING_ROLES as OPENAI_ATTESTING_ROLES,
 )
 from .openai_vlm_settings import (
+    GENERATION_COUNT_STAGE,
     MODEL_TEXT_READER_STAGE,
     PLANNER_STAGE,
     REVIEWED_READER_STAGE,
@@ -8681,15 +8682,43 @@ class GenerationQualificationSettings(CountVerifierQualificationSettings):
     max_image_bytes: StrictInt = Field(ge=1)
 
 
+# Protocol-bound: a job owns one projection slot and one job-scoped COUNT request ID.
+MAX_GENERATION_COUNT_PROJECTION_CALLS: Final = 1
+
+
+class GenerationCountProjectionSettings(FrozenConfigModel):
+    enabled: StrictBool
+    provider_id: Literal["openai", "claude", "local"]
+    max_calls_per_job: Annotated[StrictInt, Field(ge=0, le=MAX_GENERATION_COUNT_PROJECTION_CALLS)]
+
+    @model_validator(mode="after")
+    def check_activation(self) -> Self:
+        if self.enabled is not bool(self.max_calls_per_job):
+            raise ValueError("generation count projection activation and allowance disagree")
+        return self
+
+
 class GenerationCountSettings(FrozenConfigModel):
     route: GenerationCountRouteKind
     use: Literal["attest", "qualify_only"]
     qualification: GenerationQualificationSettings
+    projection: GenerationCountProjectionSettings | None
+    inline_qualification: GenerationQualificationSettings | None
 
     @model_validator(mode="after")
     def check_binding(self) -> Self:
+        if self.inline_qualification is not None and self.route == "openai":
+            raise ValueError("inline_qualification is unsupported for OpenAI. Set it to null.")
         if (self.use == "attest") != (self.qualification.report_path is not None):
             raise ValueError("generation attest alone requires a bound generation report")
+        if self.inline_qualification is not None and (
+            self.use != "attest"
+            or self.projection is None
+            or not self.projection.enabled
+            or self.route == "vlm"
+            or self.inline_qualification.report_path is None
+        ):
+            raise ValueError("inline qualification needs an active cloud projection and report")
         return self
 
 
@@ -15311,7 +15340,8 @@ class RuntimeSettings(FrozenConfigModel):
         if self.openai_vlm is not None:
             block = self.openai_vlm
             logical_calls = sum(block.window.role_limits.values())
-            # The linked legs share one parent cap. Unbound rereads send once.
+            # The linked legs share one parent cap. Unbound rereads and blind counts send once.
+            single_shot_calls += block.window.role_limits.get(GENERATION_COUNT_STAGE, 0)
             attempts = logical_calls + (logical_calls - single_shot_calls) * block.max_retries
             if attempts > block.window.max_calls_per_job:
                 raise ValueError(
@@ -16792,6 +16822,11 @@ class RuntimeSettings(FrozenConfigModel):
                 # Decision 929: an unset n is priced at its count-conditional bound.
                 else pipeline.verification_candidates(pipeline.resolve_count_bound(candidates))
             )
+            from .generation_count_reader import active_projection
+
+            projection = active_projection(self)
+            if projection is not None and projection.provider_id == PROVIDER_CLAUDE:
+                demand["evaluation", "verification"] += projection.max_calls_per_job
         grant = claude.escalation.named_primary_roles
         if grant is not None and grant.grants(CLAUDE_PRIMARY_REWRITE_ROLE):
             assert self.vlm is not None and grant.rewrite_max_calls_per_job is not None
@@ -19100,6 +19135,8 @@ def _verify_count_qualification(settings: RuntimeSettings, project_paths: Projec
 
         try:
             verified_generation_route(settings, project_paths)
+            if block.generation.inline_qualification is not None:
+                verified_generation_route(settings, project_paths, inline=True)
         except ValueError as error:
             raise ConfigurationError(f"count_verification.generation: {error}") from error
     if block is None or block.use != "attest":

@@ -59,9 +59,17 @@ MODEL_TEXT_READER_STAGE: Final = "model_text_reader"
 REFERENCE_STAGE: Final = "reference_verifier"
 IDENTITY_STAGE: Final = "identity_judge"
 COUNT_STAGE: Final = "count"
+GENERATION_COUNT_STAGE: Final = "generation_count"
 # Safety-bound: these OpenAI verdicts require proof of which request produced them.
 ATTESTING_ROLES: Final = frozenset(
-    {REFERENCE_STAGE, IDENTITY_STAGE, "edit_verifier", "generation_verifier", COUNT_STAGE}
+    {
+        REFERENCE_STAGE,
+        IDENTITY_STAGE,
+        "edit_verifier",
+        "generation_verifier",
+        COUNT_STAGE,
+        GENERATION_COUNT_STAGE,
+    }
 )
 SDK_VERSION: Final = "3.13.0"  # Artifact-bound to requirements.txt.
 MAX_STRICT_ENUM_CHOICES: Final = 1000  # Protocol-bound Structured Outputs enum budget.
@@ -92,6 +100,7 @@ Role = Literal[
     "identity_judge",
     "count",
     "store_description",
+    "generation_count",
 ]
 Mode = Literal["generate", "edit"]
 
@@ -149,6 +158,9 @@ ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
     COUNT_STAGE: RoleContract(modes=frozenset({"edit"}), minimum_images=2, maximum_images=2),
     DESCRIBE_ROLE: RoleContract(
         modes=frozenset({"generate"}), minimum_images=1, maximum_images=None
+    ),
+    GENERATION_COUNT_STAGE: RoleContract(
+        modes=frozenset({"generate"}), minimum_images=1, maximum_images=1
     ),
 }
 
@@ -353,6 +365,12 @@ def _store_description_codec(settings: Any) -> RoleCodec:
     return _StoreDescriptionCodec()
 
 
+def _generation_count_codec(settings: Any) -> RoleCodec:
+    from .openai_visual_verifier import VisualVerifierCodec
+
+    return VisualVerifierCodec(settings, GENERATION_COUNT_STAGE)
+
+
 REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
     {
         STAGE: Registration(STAGE, SelectionCodec),
@@ -369,6 +387,9 @@ REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
         COUNT_STAGE: Registration(COUNT_STAGE, _count_codec, dynamic_schema=True),
         IDENTITY_STAGE: Registration(IDENTITY_STAGE, _identity_codec),
         DESCRIBE_ROLE: Registration(DESCRIBE_ROLE, _store_description_codec),
+        GENERATION_COUNT_STAGE: Registration(
+            GENERATION_COUNT_STAGE, _generation_count_codec, dynamic_schema=True
+        ),
     }
 )
 ACTIVE_ROLES: Final = frozenset(REGISTRY)
@@ -535,7 +556,7 @@ class JobGrant(JobKey):
                     if slot.runtime == "reference":
                         raise ValueError("runtime references belong to the reference verifier")
                     if slot.runtime == "candidate" and not (
-                        (role == "generation_verifier" and index == 0)
+                        (role in ("generation_verifier", GENERATION_COUNT_STAGE) and index == 0)
                         or (role == "edit_verifier" and index == 1)
                         or (role == COUNT_STAGE and index == 1)
                     ):
@@ -905,7 +926,7 @@ class OpenAIVlmSettings(_Profile):
                     len(grant.receipts(role))
                 ):
                     raise ValueError("OpenAI edit verifier grant exceeds its enabled media scope")
-                if role == COUNT_STAGE:
+                if role in (COUNT_STAGE, GENERATION_COUNT_STAGE):
                     parent = grant.parent or grant
                     parent_demand[parent.mode, parent.original_sha256, role] += 1
                     continue

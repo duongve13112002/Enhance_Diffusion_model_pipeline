@@ -263,6 +263,7 @@ COUNT_ROUTE_MODULES = frozenset(
         "claude_count_route",
         "count_route_reading",
         "count_source_counter",
+        "generation_count_projection",
         "process_origin",
         "sam_count_route",
     }

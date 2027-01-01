@@ -338,9 +338,10 @@ class OpenAILedger:
         demands: Mapping[tuple[Mode, str], tuple[int, int]],
         *,
         unused_jobs: frozenset[str] = frozenset(),
+        send_once: bool = False,
     ) -> None:
         """Advisory preflight for a reviewed batch; each attempt still reserves atomically."""
-        attempts_per_call = self.settings.max_retries + 1
+        attempts_per_call = 1 if send_once else self.settings.max_retries + 1
         role = self.stage.role
         parents: dict[str, int] = {}
         total_attempts = 0

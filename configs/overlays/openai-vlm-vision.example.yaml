@@ -177,6 +177,8 @@ openai_vlm:
 #   generation:
 #     route: openai
 #     use: qualify_only
+#     projection: null
+#     inline_qualification: null
 #     qualification:
 #       set_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
 #       report_path: null
@@ -187,3 +189,9 @@ openai_vlm:
 #       confidence: 0.95
 #       max_image_pixels: 1048576
 #       max_image_bytes: 24000
+# For rich jobs, use this projection value in the separate qualification overlay:
+#     projection: {enabled: true, provider_id: openai, max_calls_per_job: 1}
+# Add a reviewed vlm_role_backends.generation_count binding and window role allowance.
+# A trial grant names only generation_count and one exact candidate receipt. The production
+# grant names that role separately from ordinary generation verification. Bind the projection
+# report under qualification with use: attest. OpenAI requires inline_qualification: null.

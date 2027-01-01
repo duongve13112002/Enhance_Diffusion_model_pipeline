@@ -738,6 +738,18 @@ class OpenAIVlmProvider:
         except Exception:
             return None
 
+    async def admits_one_attempt(self, job_id: str, original_sha256: str) -> bool:
+        try:
+            await run_non_abandonable_thread(
+                self._ledger.require_batch_capacity,
+                {(self.stage.mode, original_sha256): (1, self._settings.max_output_tokens)},
+                unused_jobs=frozenset({job_id}),
+                send_once=True,
+            )
+        except LedgerError:
+            return False
+        return True
+
     @asynccontextmanager
     async def session(self, seconds: float) -> AsyncIterator[None]:
         yield

@@ -36,7 +36,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from enum import IntEnum
@@ -68,6 +68,7 @@ from image_correction.dino_identity_client import (
     DinoImage,
 )
 from image_correction.editor_contracts import ImagePayload, ImageRole
+from image_correction.generation_count_projection import project_generation_count
 from image_correction.generation_identity_judge import IdentityJudgeRecord, judge_provenance
 from image_correction.generation_media_authority import (
     CLOUD_MEDIA_NOT_AUTHORIZED,
@@ -331,6 +332,9 @@ class GenerationCountGate:
     # Empty = nobody. Keyword-only so the positional route and qualification arguments stay.
     attesting_providers: tuple[str, ...] = dataclass_field(kw_only=True)
     scoped_counts: bool = dataclass_field(default=False, kw_only=True)
+    projection_qualification: QualifiedGenerationRoute | None = dataclass_field(
+        default=None, kw_only=True
+    )
 
     def __post_init__(self) -> None:
         if (
@@ -350,10 +354,12 @@ class GenerationCountGate:
             raise GenerationAcceptanceError("count_gate_invalid")
         if self.route == "openai" and self.enforcement != "qualified_route":
             raise GenerationAcceptanceError("count_gate_invalid")
-        if self.qualification is not None:
+        for route in (self.qualification, self.projection_qualification):
+            if route is None:
+                continue
             from image_correction.generation_count_reader import QualifiedGenerationRoute
 
-            if not isinstance(self.qualification, QualifiedGenerationRoute) or self.route == "none":
+            if not isinstance(route, QualifiedGenerationRoute) or self.route == "none":
                 raise GenerationAcceptanceError("count_gate_invalid")
 
     def unattested_reasons(self) -> tuple[str, ...]:
@@ -530,6 +536,77 @@ def _qualification_admits(
             ),
         ),
     )
+
+
+def _verified_projection(
+    gate: GenerationCountGate,
+    ledger: RequirementLedger,
+    rich_request: GenerationVerificationRequest,
+    rich_report: GenerationVerificationReport,
+    report: GenerationVerificationReport,
+    *,
+    job_id: str,
+) -> tuple[str, int, int] | None:
+    from image_correction.generation_count_reader import MeasuredReading
+
+    route = gate.projection_qualification
+    projection = project_generation_count(ledger, rich_request, job_id=job_id)
+    proof = report.provenance
+    if (
+        route is None
+        or route.route_kind != gate.route
+        or not gate.verifier_may_attest
+        or not may_attest(proof.verifier_provider_id, gate.attesting_providers)
+        or projection is None
+        or rich_request.request_id != rich_report.provenance.request_id
+        or rich_request.candidate.descriptor.sha256 != rich_report.provenance.candidate_sha256
+        or not projection.binds(proof)
+        or report.payload.preservation_checks
+        or report.payload.new_issues
+        or report.payload.uncertainties
+    ):
+        return None
+    requirement_id = projection.requirement.id
+    checks = {item.requirement_id: item for item in report.payload.checks}
+    if set(checks) != {projection.entity_id, requirement_id} or len(report.payload.checks) != 2:
+        return None
+    rich_check = next(
+        (item for item in rich_report.payload.checks if item.requirement_id == requirement_id), None
+    )
+    count = checks[requirement_id]
+    observation = count.count
+    if (
+        checks[projection.entity_id].status is not RequirementStatus.SATISFIED
+        or rich_check is None
+        or rich_check.status is not count.status
+        or observation is None
+        or rich_check.count != observation
+        or not observation.typed
+        or observation.form is not CountBound.EXACT
+        or observation.requested != projection.required
+        or observation.observed is None
+        or count.status
+        is not (
+            RequirementStatus.SATISFIED
+            if observation.observed == projection.required
+            else RequirementStatus.VIOLATED
+        )
+        or not route.admits(
+            proof,
+            (
+                MeasuredReading(
+                    projection.scope,
+                    projection.required,
+                    observation.observed,
+                    projection.requirement.text,
+                    (projection.noun,),
+                    projection.languages,
+                ),
+            ),
+        )
+    ):
+        return None
+    return requirement_id, observation.observed, projection.required
 
 
 @dataclass(frozen=True, slots=True)
@@ -1953,6 +2030,8 @@ def judge_candidate(
     leak_check: CandidateLeakEvidence | None = None,
     comparisons: tuple[VerificationReference, ...] = (),
     extra_references: Sequence[ImagePayload | AutomaticReferenceImage] = (),
+    count_projection: tuple[GenerationVerificationRequest, GenerationVerificationReport]
+    | None = None,
 ) -> CandidateVerdict:
     """Return the one verdict of one candidate.
 
@@ -2150,12 +2229,29 @@ def judge_candidate(
         if unverifiable:
             soft.append("mandatory_requirement_unverifiable")
         if count_basis == "qualified_route":
+            projected = (
+                None
+                if count_projection is None
+                else _verified_projection(
+                    gate,
+                    ledger,
+                    count_projection[0],
+                    report_used,
+                    count_projection[1],
+                    job_id=job_id,
+                )
+            )
             # R-256 (CR1): a satisfied COUNT row stands only with the route's attestation.
             count_unattested_ids = tuple(
                 item.requirement_id
                 for item in checks
                 if item.requirement_id in count_ids
                 and item.status is RequirementStatus.SATISFIED
+                and (
+                    projected is None
+                    or projected[0] != item.requirement_id
+                    or projected[1] != projected[2]
+                )
                 and not _count_row_attested(
                     gate, ledger, item.requirement_id, item.count, provenance
                 )
@@ -2177,6 +2273,8 @@ def judge_candidate(
                 )
                 is not None
             )
+            if projected is not None and projected[1] != projected[2] and not count_wrong:
+                count_wrong = (projected,)
             count_linked_ids = count_linked_negatives(
                 ledger,
                 {item[0] for item in count_wrong},
@@ -2741,6 +2839,7 @@ class _LocalResult:
     second_look: dict[str, SecondLookReading] | None = None
     # Audit 953 C3: bound post-generation OCR leak-check evidence.
     leak_check: CandidateLeakEvidence | None = None
+    count_projection: GenerationVerificationReport | None = None
 
 
 async def _verify_locally(
@@ -2838,6 +2937,9 @@ def _judge(
         comparisons=local.comparisons,
         leak_check=local.leak_check,
         extra_references=extra_references,
+        count_projection=(local.request, local.count_projection)
+        if local.request is not None and local.count_projection is not None
+        else None,
     )
 
 
@@ -2950,6 +3052,10 @@ async def accept_generation_candidates(
     media_authority: GenerationMediaAuthority | None = None,
     verification_media_refused: Collection[int] = (),
     source_text: SourceTextEvidence | None = None,
+    count_reader: Callable[
+        [GenerationVerificationRequest, str], Awaitable[GenerationVerificationReport | None]
+    ]
+    | None = None,
 ) -> GenerationAcceptanceResult:
     """Verify, judge identity, measure and rank every candidate of one job.
 
@@ -3093,6 +3199,70 @@ async def accept_generation_candidates(
             extra_references=extra_refs,
             media_authority=media_authority,
         )
+    result = rank_candidates(verdicts, identity_metric=mode)
+    if (
+        count_reader is None
+        or count_gate is None
+        or not count_gate.verifier_may_attest
+        or settings.selection != "automatic"
+        or count_gate.projection_qualification is None
+    ):
+        return result
+    qualified_projection = count_gate.projection_qualification
+    if qualified_projection.route_kind != count_gate.route or not may_attest(
+        qualified_projection.provider_id, count_gate.attesting_providers
+    ):
+        return result
+    selected = result.ranked[0]
+    local = locals_[selected.candidate_index]
+    if local.request is None or selected.verification is None or selected.count_wrong:
+        return result
+    projection = project_generation_count(ledger, local.request, job_id=job_id)
+    if projection is None or not qualified_projection.covers(
+        projection.scope, projection.languages, projection.required
+    ):
+        return result
+    count_id = projection.requirement.id
+    rich_count = next(
+        (
+            row.count
+            for row in selected.verification.payload.checks
+            if row.requirement_id == count_id
+        ),
+        None,
+    )
+    if rich_count is None or not qualified_projection.covers(
+        projection.scope, projection.languages, rich_count.observed
+    ):
+        return result
+    pending_match = selected.count_unattested_ids == (count_id,) and set(
+        selected.reason_codes
+    ) == set(count_gate.unattested_reasons())
+    pending_mismatch = (
+        selected.reason_codes == ("mandatory_requirement_failed",)
+        and selected.violated_count == 1
+        and selected.mandatory_satisfied == selected.mandatory_total - 1
+        and selected.identity_matches == selected.identity_total
+        and any(
+            row.requirement_id == count_id and row.status is RequirementStatus.VIOLATED
+            for row in selected.verification.payload.checks
+        )
+    )
+    if not (pending_match or pending_mismatch):
+        return result
+    local.count_projection = await count_reader(projection.request, local.request.request_id)
+    if local.count_projection is None:
+        return result
+    verdicts[verdicts.index(selected)] = _judge(
+        local,
+        job_id=job_id,
+        ledger=ledger,
+        refs=refs,
+        cap_reasons=cap_reasons,
+        count_gate=count_gate,
+        predicates=predicates,
+        extra_references=extra_refs,
+    )
     return rank_candidates(verdicts, identity_metric=mode)
 
 

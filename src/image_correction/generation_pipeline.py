@@ -5718,6 +5718,7 @@ class GenerationPipelineService:
             run.source_text = None if scope is None else SourceTextEvidence(scope)
         accept_context = replace(
             context,
+            stopped=partial(self._durably_stopped, run),
             extra_reference_images=run.extra_reference_images,
             reference_ocr_cache=run.reference_ocr_cache,
             source_text=run.source_text,
@@ -6809,6 +6810,7 @@ class GenerationPipelineService:
                 replace(
                     run.context(),
                     candidates_generated_here=all(self._is_generated(run, item) for item in fresh),
+                    stopped=partial(self._durably_stopped, run),
                 ),
                 plan,
                 candidates=candidates,

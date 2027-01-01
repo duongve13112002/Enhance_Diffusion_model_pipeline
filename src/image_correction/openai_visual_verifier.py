@@ -14,6 +14,7 @@ from .audit_receipt import LiveGeneratedSource
 from .claude_capabilities import ClaudeSetupError, refuse_noncanonical_spatial_exif
 from .correction_jobs import EditReferenceStoreBusyError
 from .editor_contracts import ImagePayload
+from .generation_count_projection import require_blind_generation_count
 from .image_transfer import ImageTransferLog
 from .immutables import deep_thaw
 from .observation_audit import EVIDENCE_PATTERN
@@ -30,6 +31,7 @@ from .openai_edit_reference_media import (
 from .openai_vlm_media import EXACT_USER_ROSTER
 from .openai_vlm_settings import (
     COUNT_STAGE,
+    GENERATION_COUNT_STAGE,
     CallAdmission,
     CountTrialGrant,
     JobGrant,
@@ -71,7 +73,7 @@ if TYPE_CHECKING:
     from .config import ResolvedRuntimeSettings, RuntimeSettings, VerificationSettings
     from .visual_composition import VisualEvidenceStore
 
-VerifierRole = Literal["edit_verifier", "generation_verifier", "count"]
+VerifierRole = Literal["edit_verifier", "generation_verifier", "count", "generation_count"]
 ObservationRequest = VisualVerificationRequest | GenerationVerificationRequest
 # Protocol-bound: the refusal of a generated SOURCE without a proof that is true now.
 SOURCE_PROVENANCE_REQUIRED = "openai_verifier_source_provenance_required"
@@ -297,9 +299,11 @@ class VisualVerifierCodec:
         expected: ObservationPrompt | VisualVerifierCall
         if (
             type(visual) is GenerationVerificationRequest
-            and self.role == "generation_verifier"
+            and self.role in ("generation_verifier", GENERATION_COUNT_STAGE)
             and admission.mode == "generate"
         ):
+            if self.role == GENERATION_COUNT_STAGE:
+                require_blind_generation_count(visual)
             expected = VisualVerifier.render_generation_observation(
                 visual,
                 images,
@@ -369,7 +373,7 @@ class OpenAIVisualTransport:
         self._resolved = resolved
         self._role = role
         self._mode: Literal["edit", "generate"] = (
-            "generate" if role == "generation_verifier" else "edit"
+            "generate" if role in ("generation_verifier", GENERATION_COUNT_STAGE) else "edit"
         )
         self._job_id = job_id
         self._original = original_sha256
@@ -530,7 +534,7 @@ class OpenAIVisualTransport:
                 )
         else:
             bound = (
-                self._role == "generation_verifier"
+                self._role in ("generation_verifier", GENERATION_COUNT_STAGE)
                 and self._candidate_sha256s is not None
                 and self._candidate_sha256s.get(visual.request_id)
                 == visual.candidate.descriptor.sha256
@@ -621,6 +625,10 @@ class OpenAIVisualTransport:
             )
             if refusal is not None:
                 raise ProviderSetupError("OpenAI verifier job was not admitted")
+            if self._role == GENERATION_COUNT_STAGE and not await provider.admits_one_attempt(
+                self._job_id, self._original
+            ):
+                raise VisualVerifierError("count_projection_budget", "No approved attempt remains.")
             identity = provider.bind_transfers(job_id=self._job_id, produced=pending)
             request = VisualStageRequest(
                 call_id=await provider.call_id(self._job_id, call.request_id),
@@ -645,6 +653,7 @@ class OpenAIVisualTransport:
                 deadline=deadline,
                 role_cap=block.window.role_limits[self._role],
                 seen=seen,
+                send_once=self._role == GENERATION_COUNT_STAGE,
                 capture_text=check_raw,
                 is_active=self._is_active,
                 dispatch_is_active=self._dispatch_is_active,
@@ -688,7 +697,7 @@ class OpenAIVisualTransport:
             if seen.image_transfers:
                 transfers = tuple(dict(record) for record in seen.image_transfers)
                 self._transfers.add(call.request_id, self._role, transfers)
-            if provider is not None and self._role == "generation_verifier":
+            if provider is not None and self._mode == "generate":
                 self.ledger_calls = await provider.reservations(self._job_id)
         if (
             reply.identity_verified is not True
@@ -719,6 +728,7 @@ class OpenAIVisualTransport:
             assert provider is not None
             self._generation_count_evidence[call.request_id] = OpenAIGenerationCountEvidence(
                 request_id=call.request_id,
+                projection=self._role == GENERATION_COUNT_STAGE,
                 candidate_sha256=visual.candidate.descriptor.sha256,
                 original_prompt_sha256=self._original,
                 prompt_sha256=call.prompt_sha256,

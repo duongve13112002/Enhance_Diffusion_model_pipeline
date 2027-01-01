@@ -17,23 +17,26 @@ from pydantic import Field, StrictInt, StrictStr, model_validator
 
 from image_correction import count_qualification as edit
 from image_correction.add_counts import COUNT_VALUE_MAX
-from image_correction.audit_plan import RequirementKind, RequirementStatus
+from image_correction.audit_plan import RequirementStatus
 from image_correction.claude_settings import CLAUDE_RUNTIME_REVISION
 from image_correction.claude_visual_transport import claude_evaluation_verification_id
 from image_correction.config import MAX_COUNT_QUALIFICATION_CASES
 from image_correction.contracts import Sha256Digest
 from image_correction.count_observation import CountObservation, attested_match, blind_count_status
 from image_correction.editor_contracts import ImageMediaType, ImagePayload, ImageRole
+from image_correction.generation_count_projection import (
+    blind_generation_count_request,
+    local_count_candidate_fits,
+)
 from image_correction.language_fields import CountReading as FieldCountReading
 from image_correction.observation_verify import GEN_SCOPED_REVISION
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.preservation_calibration import clopper_pearson_upper
 from image_correction.verification_contracts import VerificationEvidenceSource
+from image_correction.verifier_attestation import verifier_may_attest
 from image_correction.visual_verifier import (
     GenerationVerificationProvenance,
     GenerationVerificationRequest,
-    VerificationCountReading,
-    VerificationRequirementInput,
     VisualVerifier,
     VisualVerifierError,
     generation_prompt_sha256,
@@ -45,7 +48,9 @@ from image_correction.vlm_selection import identity_digest
 
 if TYPE_CHECKING:
     from image_correction.config import (
+        GenerationCountProjectionSettings,
         GenerationCountSettings,
+        GenerationQualificationSettings,
         ResolvedRuntimeSettings,
         RuntimeSettings,
     )
@@ -129,6 +134,7 @@ class QualifiedGenerationRoute:
     flow: Literal["generation"]
     openai_variant_sha256: str | None = None
     openai_manifest_sha256: str | None = None
+    projection: bool = False
 
     def reader_admits(
         self, counter: str, provenance: GenerationVerificationProvenance, kind: str
@@ -153,11 +159,18 @@ class QualifiedGenerationRoute:
             proof = provenance.openai_count
             return (
                 proof is not None
+                and proof.projection is self.projection
                 and proof.binds(provenance)
                 and proof.variant_sha256 == self.openai_variant_sha256
                 and proof.manifest_sha256 == self.openai_manifest_sha256
             )
-        return provenance.verifier_runtime_revision == CLAUDE_RUNTIME_REVISION
+        return provenance.verifier_runtime_revision == (
+            None if self.route_kind == "vlm" else CLAUDE_RUNTIME_REVISION
+        )
+
+    def covers(self, scope: str, languages: tuple[str, ...], number: int | None) -> bool:
+        tags = edit.tag_languages(languages)
+        return bool(tags) and type(number) is int and (scope, tags, number) in self.cells
 
     def admits(
         self, provenance: GenerationVerificationProvenance, readings: tuple[MeasuredReading, ...]
@@ -169,10 +182,8 @@ class QualifiedGenerationRoute:
             return False
         if len(row.entities) != 1 or not row.entities[0].strip():
             return False
-        languages = edit.tag_languages(row.languages)
-        return bool(languages) and all(
-            type(number) is int and (row.scope, languages, number) in self.cells
-            for number in (row.required, row.observed)
+        return all(
+            self.covers(row.scope, row.languages, number) for number in (row.required, row.observed)
         )
 
 
@@ -181,6 +192,16 @@ def selection(settings: RuntimeSettings) -> GenerationCountSettings:
     if block is None or block.generation is None:
         raise ValueError("no generation qualification configured")
     return block.generation
+
+
+def active_projection(settings: RuntimeSettings) -> GenerationCountProjectionSettings | None:
+    count = settings.count_verification
+    if count is None or count.generation is None:
+        return None
+    projection = count.generation.projection
+    if projection is None or not projection.enabled:
+        return None
+    return projection
 
 
 def validate_selection(settings: RuntimeSettings) -> None:
@@ -197,7 +218,32 @@ def validate_selection(settings: RuntimeSettings) -> None:
         or (settings.merged_vlm is not None and settings.merged_vlm.mode != "off")
     ):
         raise ValueError("generation count requires standalone planning with required fields")
-    if block.route != settings.generation_verification.provider_id:
+    verifier = settings.generation_verification
+    projection = active_projection(settings)
+    if projection is not None:
+        pipeline = settings.generation_pipeline
+        if (
+            projection.provider_id != verifier.provider_id
+            or pipeline is None
+            or not pipeline.enabled
+            or pipeline.acceptance.selection != "automatic"
+            or verifier.timeout_seconds * (1 + projection.max_calls_per_job)
+            > pipeline.deadlines.verification_seconds
+        ):
+            raise ValueError("generation projection requires its verifier and spare deadline")
+        if projection.provider_id == "local" and block.route == "vlm":
+            if verifier.protocol != "observation_first_v1" or not verifier_may_attest(
+                verifier.provider_id, verifier.attesting_providers
+            ):
+                raise ValueError("generation projection needs an attesting local verifier")
+            return
+        if projection.provider_id == "claude" and (
+            settings.claude is None
+            or settings.claude.attempts_per_call != 1
+            or verifier.transport_error_retries
+        ):
+            raise ValueError("generation projection requires one Claude transport attempt")
+    if block.route != verifier.provider_id:
         raise ValueError("generation count route must match an implemented named generation reader")
     if block.route == "openai":
         from image_correction.openai_generation_count import validate_openai_selection
@@ -247,41 +293,21 @@ def _request(
     planner: tuple[str, str],
     job_id: str,
 ) -> GenerationVerificationRequest:
-    noun = claim.noun_quote
-    return GenerationVerificationRequest(
+    return blind_generation_count_request(
         request_id=f"{job_id}-c0",
         allow_cloud=True,
         original_prompt=claim.text,
         ledger_sha256=identity_digest(
             {"case": case.model_dump(mode="json"), "claim": claim.model_dump(mode="json")}
         ),
-        requirements=(
-            VerificationRequirementInput(
-                requirement_id="subject", kind=RequirementKind.ENTITY, text=noun, mandatory=True
-            ),
-            VerificationRequirementInput(
-                requirement_id=edit.REQUIREMENT_ID,
-                kind=RequirementKind.COUNT,
-                text=claim.text,
-                mandatory=True,
-                applicable=True,
-                count_text=claim.text,
-                count_entities=(noun,),
-                count_fields=True,
-                count_scope=case.scope,
-                count_reading=VerificationCountReading(
-                    basis="total",
-                    value=claim.expected_total,
-                    value_high=None,
-                    unit="single",
-                    digit_bound=False,
-                    noun_quote=noun,
-                ),
-            ),
-        ),
-        candidate=image,
-        planner_provider_id=planner[0],
-        planner_model_id=planner[1],
+        entity_id="subject",
+        count_id=edit.REQUIREMENT_ID,
+        claim=claim.text,
+        noun=claim.noun_quote,
+        total=claim.expected_total,
+        scope=case.scope,
+        image=image,
+        planner=planner,
     )
 
 
@@ -297,11 +323,14 @@ def _contract_digest() -> str:
         "visual_verifier",
         "observation_verify",
         "count_observation",
+        "image_transfer",
         "language_fields",
         "requirement_ledger",
         "claude_visual_transport",
         "generation_count_reader",
+        "generation_count_projection",
         "generation_acceptance",
+        "qwen_client",
     )
     return identity_digest(
         {
@@ -311,11 +340,8 @@ def _contract_digest() -> str:
     )
 
 
-def _identity(settings: RuntimeSettings, renderer: VisualVerifier) -> str:
+def _identity(settings: RuntimeSettings, renderer: VisualVerifier, *, inline: bool = False) -> str:
     """Fingerprint real scoped calls without dispatch, including the output grammar."""
-    claude = settings.claude
-    assert claude is not None
-
     planner = _planner(settings)
     image = edit._payload(edit._probe_png(0), ImageRole.CANDIDATE, ImageMediaType.PNG, 1, 1)
     probes = []
@@ -341,14 +367,24 @@ def _identity(settings: RuntimeSettings, renderer: VisualVerifier) -> str:
         if call.prompt_revision != GEN_SCOPED_REVISION:
             raise ValueError("scoped generation revision mismatch")
         probes.append((call.prompt_revision, call.prompt_sha256))
+    selection_row = settings.generation_verification
+    identity = {
+        "flow": "generation",
+        "probes": probes,
+        "planner": planner,
+        "contract": _contract_digest(),
+        "selection": selection_row.model_dump(mode="json"),
+    }
+    if selection_row.provider_id == "local":
+        vision = settings.local_verifier_vision("generation_verifier")
+        return identity_digest(identity | {"vision": vision.model_dump(mode="json")})
+    claude = settings.claude
+    assert claude is not None
     return identity_digest(
-        {
-            "flow": "generation",
-            "probes": probes,
-            "planner": planner,
-            "contract": _contract_digest(),
-            "selection": settings.generation_verification.model_dump(mode="json"),
+        identity
+        | {
             "sdk": CLAUDE_RUNTIME_REVISION,
+            "exact_candidate": not inline and active_projection(settings) is not None,
             "reader": claude.role_inference.for_role("verification").model_dump(mode="json"),
             "format": claude.effective_response_format_mode("verification"),
             "client": {
@@ -428,8 +464,8 @@ class GenerationReport(edit._Model):
     set_sha256: Sha256Digest
     route_sha256: Sha256Digest
     thresholds: edit.Thresholds
-    share_id: StrictStr
-    reader_window: StrictStr
+    share_id: StrictStr | None
+    reader_window: StrictStr | None
     model: StrictStr
     provider: StrictStr
     rows: tuple[Result, ...]
@@ -459,10 +495,16 @@ def _bound_windows(settings: RuntimeSettings) -> tuple[str, str, int]:
     return window, grant.share_id, grant.max_calls
 
 
-def _image(settings: RuntimeSettings, paths: ProjectPaths, case: Picture) -> ImagePayload:
-    limits = selection(settings).qualification
+def _image(
+    settings: RuntimeSettings,
+    paths: ProjectPaths,
+    case: Picture,
+    *,
+    profile: GenerationQualificationSettings | None = None,
+) -> ImagePayload:
+    limits = selection(settings).qualification if profile is None else profile
     try:
-        return edit.read_image(
+        image = edit.read_image(
             paths,
             case.image,
             case.sha256,
@@ -472,6 +514,11 @@ def _image(settings: RuntimeSettings, paths: ProjectPaths, case: Picture) -> Ima
         )
     except edit.CountQualificationError as error:
         raise ValueError(str(error)) from error
+    if settings.generation_verification.provider_id == "local" and not local_count_candidate_fits(
+        image, settings.local_verifier_vision("generation_verifier")
+    ):
+        raise ValueError("local generation count needs an exact candidate transfer")
+    return image
 
 
 def _job(digest: str, index: int) -> str:
@@ -502,7 +549,7 @@ def _bindings(
         or provenance.verifier_provider_id != selection_row.provider_id
         or provenance.verifier_model_id != selection_row.model_id
         or provenance.verifier_runtime_revision
-        != (None if selection_row.provider_id == "openai" else CLAUDE_RUNTIME_REVISION)
+        != (CLAUDE_RUNTIME_REVISION if selection_row.provider_id == "claude" else None)
         or (provenance.planner_provider_id, provenance.planner_model_id) != _planner(settings)
         or provenance.escalation is not None
         or provenance.evidence_source is not VerificationEvidenceSource.LIVE_SERVICE
@@ -520,12 +567,17 @@ def _trials(pictures: PictureSet) -> Iterator[tuple[str, Picture, edit.ClaimLabe
 
 
 def verified_generation_route(
-    settings: RuntimeSettings, project_paths: ProjectPaths
+    settings: RuntimeSettings, project_paths: ProjectPaths, *, inline: bool = False
 ) -> QualifiedGenerationRoute:
     validate_selection(settings)
     block = selection(settings)
-    profile = block.qualification
-    if block.use != "attest" or not profile.report_path or not profile.report_sha256:
+    profile = block.inline_qualification if inline else block.qualification
+    if (
+        block.use != "attest"
+        or profile is None
+        or not profile.report_path
+        or not profile.report_sha256
+    ):
         raise ValueError("generation use attest requires a pinned report")
     path = project_paths.resolve(
         profile.report_path, approved_directories=edit.REPORT_DIRECTORIES, require_exists=True
@@ -537,31 +589,43 @@ def verified_generation_route(
         if block.route == "openai":
             from image_correction.openai_generation_count import verify_openai_report
 
-            return verify_openai_report(settings, project_paths, raw, profile.report_sha256)
+            return verify_openai_report(settings, project_paths, raw, profile, inline=inline)
         report = GenerationReport.model_validate(raw)
         renderer = _renderer(settings, project_paths)
+        local = block.route == "vlm"
+        if local:
+            if report.share_id is not None or report.reader_window is not None:
+                raise ValueError("local generation qualification has foreign cloud allowance")
+        elif (
+            settings.claude is None
+            or not report.share_id
+            or report.reader_window != settings.claude.ledger.reader_window
+        ):
+            raise ValueError("generation count report has no matching Claude allowance")
         if (
             report.set_sha256 != profile.set_sha256
             or report.thresholds != edit.thresholds_of(profile)
             or not report.summary.passed
-            or report.route_sha256 != _identity(settings, renderer)
+            or report.route_sha256 != _identity(settings, renderer, inline=inline)
             or report.model != settings.generation_verification.model_id
-            or report.provider != block.route
-            or settings.claude is None
-            or not report.share_id
-            or report.reader_window != settings.claude.ledger.reader_window
+            or report.provider != settings.generation_verification.provider_id
         ):
             raise ValueError("failed, stale or misbound generation report")
         measured = set()
         for (job, picture, label), row in zip(_trials(report.count_set), report.rows, strict=True):
-            image = _image(settings, project_paths, picture)
+            image = _image(settings, project_paths, picture, profile=profile)
             request = _request(picture, label, image, _planner(settings), job)
             call = renderer.build_generation_call(request)
             _bindings(request, call, row.provenance, settings)
             if (
                 row.request_id != request.request_id
                 or row.prompt_sha256 != call.prompt_sha256
-                or row.reservation_id != claude_evaluation_verification_id(request.request_id)
+                or row.reservation_id
+                != (
+                    request.request_id
+                    if local
+                    else claude_evaluation_verification_id(request.request_id)
+                )
             ):
                 raise ValueError("wrong generation job binding")
             if (
@@ -621,7 +685,13 @@ async def run_generation(
         read_capacity_snapshot,
         read_ledger_share_calls,
     )
-    from image_correction.generation_verifier_route import NamedClaudeGenerationVerifierSource
+    from image_correction.generation_verifier_route import (
+        GenerationVerifierSession,
+        GenerationVerifierSource,
+        LocalGenerationVerifierSource,
+        NamedClaudeGenerationVerifierSource,
+    )
+    from image_correction.visual_composition import qwen_visual_verifier_from_settings
 
     settings = resolved.settings
     paths = resolved.project_paths
@@ -646,20 +716,36 @@ async def run_generation(
     thresholds = edit.thresholds_of(profile)
     renderer = _renderer(settings, paths)
     route = _identity(settings, renderer)
-    window, share, _ = _bound_windows(settings)
     trials = list(_trials(pictures))
     # Freeze all inputs before admission. Re-read the bytes before each dispatch.
     for job, picture, label in trials:
         request = _request(picture, label, _image(settings, paths, picture), planner, job)
         renderer.build_generation_call(request)
-    require_capacity(resolved, len(trials))
-    assert settings.claude is not None
-    ledger_path = read_capacity_snapshot(paths, settings.claude.ledger).path
-    entries = read_ledger_share_calls(ledger_path, settings.claude.ledger)
-    if any(claude_evaluation_verification_id(f"{job}-c0") in entries for job, _, _ in trials):
-        raise ValueError("generation trial already reserved, request a reviewed run plan")
-    ledger = ClaudeCallLedger(paths, settings.claude.ledger)
-    source = NamedClaudeGenerationVerifierSource(resolved, ledger=ledger)
+    local = block.route == "vlm"
+    source: GenerationVerifierSource
+    window = share = ledger_path = transport = None
+    verification = settings.generation_verification
+    if local:
+        verifier, transport = qwen_visual_verifier_from_settings(
+            resolved, verifier_role="generation_verifier"
+        )
+        source = LocalGenerationVerifierSource(
+            verifier,
+            provider_id=verification.provider_id,
+            model_id=verification.model_id,
+            attesting_providers=verification.attesting_providers,
+            transfers=transport.image_transfers,
+        )
+    else:
+        window, share, _ = _bound_windows(settings)
+        require_capacity(resolved, len(trials))
+        assert settings.claude is not None
+        ledger_path = read_capacity_snapshot(paths, settings.claude.ledger).path
+        entries = read_ledger_share_calls(ledger_path, settings.claude.ledger)
+        if any(claude_evaluation_verification_id(f"{job}-c0") in entries for job, _, _ in trials):
+            raise ValueError("generation trial already reserved, request a reviewed run plan")
+        ledger = ClaudeCallLedger(paths, settings.claude.ledger)
+        source = NamedClaudeGenerationVerifierSource(resolved, ledger=ledger)
     slots = asyncio.Semaphore(concurrency)
 
     async def measure(job: str, picture: Picture, label: edit.ClaimLabel) -> Result:
@@ -668,22 +754,31 @@ async def run_generation(
             call = renderer.build_generation_call(request)
             record = source.new_record()
             started = time.monotonic()
-            async with source.session(
+            session_args = GenerationVerifierSession(
                 job_id=job,
-                allow_cloud=request.allow_cloud,
+                allow_cloud=not local,
                 original_prompt_sha256=generation_prompt_sha256(request.original_prompt),
                 record=record,
-                expected_requests={request.request_id: request},
-            ) as verifier:
-                answer = await verifier.verify_generation_live(
-                    request,
-                    deadline_monotonic=started + settings.generation_verification.timeout_seconds,
+            )
+            if isinstance(source, NamedClaudeGenerationVerifierSource):
+                session = source.session(
+                    **session_args,
+                    expected_requests={request.request_id: request},
+                    exact_candidate=active_projection(settings) is not None,
                 )
+            else:
+                session = source.session(**session_args)
+            try:
+                async with session as verifier:
+                    answer = await verifier.verify_generation_live(
+                        request, deadline_monotonic=started + verification.timeout_seconds
+                    )
+            finally:
+                record.release()
             if record.calls_dispatched != 1 or record.calls_ok != 1 or record.failures:
                 raise ValueError(
                     "generation trial needs one successful call and no failed attempts"
                 )
-            record.release()
             _bindings(request, call, answer.provenance, settings)
             checks = [
                 item for item in answer.payload.checks if item.requirement_id == edit.REQUIREMENT_ID
@@ -698,17 +793,26 @@ async def run_generation(
                 target=label.expected_total,
                 status=checks[0].status,
                 observation=checks[0].count,
-                reservation_id=claude_evaluation_verification_id(request.request_id),
+                reservation_id=request.request_id
+                if local
+                else claude_evaluation_verification_id(request.request_id),
                 elapsed=time.monotonic() - started,
                 provenance=answer.provenance,
             )
 
-    async with asyncio.TaskGroup() as group:
-        tasks = [group.create_task(measure(*trial)) for trial in trials]
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(measure(*trial)) for trial in trials]
+    finally:
+        if transport is not None:
+            from image_correction.resources import run_non_abandonable_thread
+
+            await run_non_abandonable_thread(transport.close)
     rows = tuple(task.result() for task in tasks)
-    entries = read_ledger_share_calls(ledger_path, settings.claude.ledger)
-    if any(entries.get(item.reservation_id) != share for item in rows):
-        raise ValueError("generation qualification reservation does not belong to the grant")
+    if ledger_path is not None and settings.claude is not None:
+        entries = read_ledger_share_calls(ledger_path, settings.claude.ledger)
+        if any(entries.get(item.reservation_id) != share for item in rows):
+            raise ValueError("generation qualification reservation does not belong to the grant")
     return GenerationReport(
         schema_version="generation-count-qualification/1",
         flow="generation",
@@ -719,7 +823,7 @@ async def run_generation(
         share_id=share,
         reader_window=window,
         model=settings.generation_verification.model_id,
-        provider=block.route,
+        provider=verification.provider_id,
         rows=rows,
         summary=score(pictures, rows, thresholds),
     )

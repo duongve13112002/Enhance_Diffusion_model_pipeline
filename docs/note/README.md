@@ -15,7 +15,7 @@
 
 - [Named empty placement regions](R3-auto-add.md#named-empty-placement-regions) describes the three votes, integer-grid containment and receipt-bound replay, including a completed reference stage that leaves a source-only placement unchanged. Use it to diagnose ADD occlusion refusals. Synthetic CPU verification only.
 
-- [Generation count scope and qualification](GENCOUNT-1226.md) describes set registration, separate Claude and OpenAI reports, route pins and measured cells. CPU contracts use doubles. Live reader quality is unmeasured.
+- [Generation count scope and qualification](GENCOUNT-1226.md) covers set registration, measured cells, the candidate-only reading and provider-specific report pins. CPU contracts use doubles. Live reader quality is unmeasured.
 
 - [Named reference subjects and repair coverage](R3-named-reference-1226.md) covers stored edit names, edit permissions and rewrite settings. CPU doubles cover G09/G02 and the review cases. Picture quality awaits live evaluation.
 
