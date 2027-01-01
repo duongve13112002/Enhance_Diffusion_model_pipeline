@@ -122,6 +122,12 @@ A mandatory violation, a mandatory UNVERIFIABLE check, any verifier disagreement
 
 `policy.allow_partial_result` is a required deployment key (no source default; committed `true` in `dev`, `linux-h200`, `services/correction.example`, `r1-gemini-planner-e2e` and `r1-white-mug-e2e` (decision 499), `false` elsewhere; `true` needs `correction.review.mode: automatic`). `generation_pipeline.correction.permissions.partial_result` and the request's own flag may only narrow it. When the stored request asked and the deployment allows it, the automatic disposition record carries `partial_result`: `label` `partial` (trusted verifier and at least one verified requirement) or `nothing_verified`, the verified requirement ids and every unmet requirement and preservation id. `passed` is constant false and the job ends `completed_unverified`; the label never turns a result into a pass. The status API returns `partial_result` (absent otherwise).
 
+## Rotated pictures on the cloud checks
+
+R-062. Claude, Gemini and OpenAI get a rotated photo upright, and a rotated CMYK JPEG as the named sRGB conversion `upright_cmyk_to_srgb_v1`. A cloud audit measures every picture in the request it sends. The picture record must equal that measurement and the original file in both hashes, sizes and byte lengths and in the transform name, or the audit ends with `audit-image-attribution-mismatch`. Transfer contract: [N070](note/N070-claude-provider-implementation.md) (forms, conversion, proof) and [record fields and limits](note/R3-vlm-image-transfer-limits.md).
+
+**JPEG on OpenAI needs a setting.** `openai_vlm.capability.vision.mime_types` lists the picture types a profile admits. Both example overlays ([vision](../configs/overlays/openai-vlm-vision.example.yaml), [merged](../configs/overlays/openai-merged.example.yaml)) admit `image/png` only, so every JPEG, rotated or not, is refused before the call. To check JPEG photos, set `[image/png, image/jpeg]` in your own profile; `image/png` stays required, because a converted or scaled picture is sent as PNG.
+
 ## OpenAI edit verification with user references
 
 The exact-reference verifier checks the durable roster at debit and again before HTTP.

@@ -52,6 +52,7 @@ from tests.unit.claude_fixtures import (
     settings,
 )
 from tests.unit.claude_fixtures import request as stage_request
+from tests.unit.cmyk_jpegs import BROKEN_PROFILES, cmyk_jpeg
 from tests.unit.gemini_edit_rig import make_edit_rig
 from tests.unit.test_gemini_edit_verifier import (
     edit_request,
@@ -440,7 +441,7 @@ def kind_of_photo(kind: str, orientation: int) -> tuple[bytes, str]:
 def test_every_lane_and_form_treats_one_kind_of_picture_the_same(
     tmp_path: Path, kind: str, orientation: int
 ) -> None:
-    """Each cell is upright, or refused by every form of its lane. OpenAI and Gemini share a fit."""
+    """Each cell is upright in every form of its lane. OpenAI and Gemini share a fit."""
 
     data, media_type = kind_of_photo(kind, orientation)
     size = displayed_size(orientation)
@@ -450,11 +451,6 @@ def test_every_lane_and_form_treats_one_kind_of_picture_the_same(
     supplied = ClaudeImage("CANDIDATE", "candidate", media_type, *size, _sha(data), data)
     request = stage_request(role="verification", images=(supplied,))
     for form in (False, True):
-        if kind == "jpeg-cmyk" and orientation != 1:
-            # No lossless upright CMYK form exists among the formats Claude reads.
-            with pytest.raises(ClaudeSetupError, match="CMYK"):
-                stage.prepare(request, exact_images=form)
-            continue
         (sent[f"claude exact={form}"],) = wire_images(stage.prepare(request, exact_images=form)[0])
     for name, item in sent.items():
         with Image.open(io.BytesIO(item)) as opened:
@@ -580,6 +576,8 @@ async def test_openai_judges_every_rotated_picture_upright_under_the_original_gr
 def unturnable(kind: str) -> tuple[bytes, str]:
     """A picture of ``STORED`` size that needs a turn no lane can make, and its media type."""
 
+    if kind in BROKEN_PROFILES:  # Its colours are unknown, so its RGB form would be a guess.
+        return cmyk_jpeg(kind, 6), "image/jpeg"
     if kind == "broken-pixels":  # Valid chunks and checksums around pixel data no decoder reads.
         return png_file(b"not-deflate", orientations=(6,)), "image/png"
     if kind in {"same-exif-twice", "conflicting-exif"}:
@@ -607,6 +605,7 @@ UNTURNABLE = (
     "same-exif-twice",
     "conflicting-exif",
     "jpeg-conflicting-exif",
+    *BROKEN_PROFILES,
 )
 
 
@@ -647,7 +646,10 @@ async def test_a_picture_that_cannot_be_turned_is_refused_before_key_and_spend(
         edit, generated = requests()
         # The job grant names these very bytes, so only the turn can refuse them.
         edit = edit.model_copy(update=change)
-        resolved = resolved_profile(project_tmp, raw_profile(), edit=edit, generated=generated)
+        raw = raw_profile()
+        # The profile of these tests admits PNG originals only: a JPEG must not fail for its type.
+        raw["openai_vlm"]["capability"]["vision"]["mime_types"] = ["image/png", "image/jpeg"]
+        resolved = resolved_profile(project_tmp, raw, edit=edit, generated=generated)
         posts = mock_sdk(monkeypatch, [], chat=True)
         before = _ledger(resolved, EDIT, "edit").capacity()
         with pytest.raises(VisualVerifierError):

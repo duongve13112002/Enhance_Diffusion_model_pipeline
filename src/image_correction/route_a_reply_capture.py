@@ -15,6 +15,7 @@ split forms). The key is read from the factory call and goes nowhere else.
 
 from __future__ import annotations
 
+import base64
 import inspect
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -23,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from image_correction.claude_client import ClaudeClientFactory, ClaudeHttp200Error
+from image_correction.image_transfer import SentPicture
 from image_correction.route_a_credential_shape import contains_key
 
 # Protocol-bound: the closed reply-failure code (a member of ``REPLY_PROVIDER_CODES``, pinned by a
@@ -43,6 +45,9 @@ class ReplyCapture:
     # the Gemini adapter, so a reference sent to a third party is in the job record); empty
     # otherwise. The digests and sizes only, never bytes.
     image_transfers: tuple[Mapping[str, Any], ...] = ()
+    # The pictures of the outgoing request in order, measured from that request and not from the
+    # records above, so a proof can compare the two. Digests and sizes only.
+    sent_pictures: tuple[SentPicture, ...] = ()
     sent: bool = False
     # OpenAI records this only when the initial attempt settled successfully.
     initial_response_id_sha256: str | None = None
@@ -113,6 +118,18 @@ def _unreadable_200(error: Exception) -> bool:
     )
 
 
+def _image_texts(messages: Any) -> tuple[str, ...]:
+    """The base64 text of every image block of a Claude request, in order."""
+
+    return tuple(
+        block["source"]["data"]
+        for message in messages
+        if isinstance(message["content"], list)
+        for block in message["content"]
+        if block["type"] == "image"
+    )
+
+
 class _CapturingMessages:
     def __init__(self, inner: Any, model_id: str, max_response_bytes: int, api_key: str) -> None:
         self._inner = inner
@@ -123,8 +140,11 @@ class _CapturingMessages:
 
     async def create(self, **kwargs: Any) -> Any:
         capture = _CAPTURE.get()
+        outgoing: tuple[str, ...] = ()
         if capture is not None:
-            capture.code, capture.text = None, None
+            capture.code, capture.text, capture.sent_pictures = None, None, ()
+            # Taken before the send; measured after the reply, so the call is not delayed.
+            outgoing = _image_texts(kwargs.get("messages", ()))
         try:
             message = await self._inner.create(**kwargs)
         except Exception as error:
@@ -132,6 +152,9 @@ class _CapturingMessages:
                 capture.code = "http200_unreadable"
             raise
         if capture is not None:
+            capture.sent_pictures = tuple(
+                SentPicture.of(base64.b64decode(text)) for text in outgoing
+            )
             capture.code, capture.text = self._classify(message)
         return message
 

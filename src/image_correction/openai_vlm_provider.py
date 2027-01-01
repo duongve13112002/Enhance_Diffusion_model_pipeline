@@ -29,6 +29,7 @@ from .claude_escalation import escalation_call_id
 from .concept_selection_prompts import read_strict_reply
 from .concept_selection_schema import CLOUD_NOT_ALLOWED, JOB_NOT_REGISTERED
 from .correction_jobs import EditReferenceStoreBusyError
+from .image_transfer import SentPicture
 from .job_manifest import reject_constant, reject_duplicate_keys
 from .openai_edit_reference_media import (
     EditReferenceMediaError,
@@ -112,6 +113,21 @@ def _document(raw: bytes) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("invalid Responses object")
     return data
+
+
+def _sent_pictures(body: Mapping[str, Any]) -> tuple[SentPicture, ...]:
+    """The pictures of one request body in order, in the form of either wire API."""
+
+    found: list[SentPicture] = []
+    messages = body.get("messages", body.get("input"))
+    for message in messages if isinstance(messages, list) else ():
+        content = message["content"]
+        for part in content if isinstance(content, list) else ():
+            if part["type"] in ("image_url", "input_image"):
+                link = part["image_url"]
+                url = link["url"] if isinstance(link, dict) else link
+                found.append(SentPicture.of(base64.b64decode(url.partition(",")[2])))
+    return tuple(found)
 
 
 def _absent(value: object) -> bool:
@@ -924,6 +940,9 @@ class OpenAIVlmProvider:
                 raise TransferNotCurrentError("OpenAI transfer lost its producer's proof")
             dispatched = True
             request_sha256 = _digest(checked_body)
+            # ``body`` equals the checked wire body here. Measured before the debit, so the time
+            # between the debit and the send stays the same.
+            sent_pictures = _sent_pictures(body)
             reserve = partial(
                 self._ledger.dispatch,
                 call_id,
@@ -1031,6 +1050,7 @@ class OpenAIVlmProvider:
                 raise TimeoutError()
             request.stream = wire_stream
             seen.image_transfers = image_transfers
+            seen.sent_pictures = sent_pictures
             attempt_sent = True
             seen.sent = True
 
@@ -1122,6 +1142,7 @@ class OpenAIVlmProvider:
         seen.text = seen.code = None
         seen.sent = False
         seen.image_transfers = ()
+        seen.sent_pictures = ()
         seen.initial_response_id_sha256 = None
         seen.initial_wire_binding_sha256 = None
         admitted = self._original.get()

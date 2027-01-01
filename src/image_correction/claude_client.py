@@ -73,16 +73,19 @@ from image_correction.image_transfer import (
     IMAGE_TRANSFER_MULTIFRAME,
     IMAGE_TRANSFER_OVERSIZED,
     IMAGE_TRANSFER_UNFITTABLE,
-    IMAGE_TRANSFER_UNSUPPORTED_MODE,
+    TONE_NONE,
+    TONE_UPRIGHT_CMYK_TO_SRGB,
     ImageTransferError,
     ImageTransferRecord,
     ImageTransferSettings,
     encode_png,
     fit_decoded,
     fit_total,
+    is_turned_cmyk,
     oriented_size,
     to_eight_bit,
     tone_transform_of,
+    turned_cmyk_to_srgb,
     upright_sixteen_bit_png,
 )
 from image_correction.immutables import deep_freeze, deep_thaw
@@ -138,6 +141,8 @@ _JSON_ESCAPE_CHARACTERS = str.maketrans("bfnrt", "\b\f\n\r\t")
 # Protocol-bound SDK origin when the profile explicitly selects null.
 CLAUDE_API_ORIGIN = "https://api.anthropic.com"
 _MEDIA_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
+# Protocol-bound: the recorded name of the ordinary picture form, the one every audit call sends.
+NORMALIZATION_REVISION = "exif-srgb-png-v1"
 _STOP_REASONS = frozenset(
     {
         "end_turn",
@@ -793,20 +798,6 @@ def _contains_escaped_credential(content: str, credential: str) -> bool:
     return credential in decoded
 
 
-def _refuse_rotated_cmyk(opened: Image.Image, orientation: int) -> None:
-    """Every Claude form refuses a rotated CMYK picture, for one reason.
-
-    The API reads JPEG, PNG, GIF and WebP. Only JPEG stores CMYK, and writing the turned picture
-    as a JPEG again changes its samples, so no lossless upright form exists.
-    """
-
-    if orientation != 1 and opened.mode == "CMYK":
-        raise ClaudeImageTransferError(
-            "Claude cannot receive a rotated CMYK image without loss",
-            code=IMAGE_TRANSFER_UNSUPPORTED_MODE,
-        )
-
-
 def _normalise_image(
     image: ClaudeImage,
     model: ClaudeModelCapabilities,
@@ -838,11 +829,11 @@ def _normalise_image(
                 permitted_geometry.add(opened.size)
             if (image.width, image.height) not in permitted_geometry:
                 raise ClaudeSetupError("Claude image geometry does not match its manifest")
-            _refuse_rotated_cmyk(opened, orientation)
+            turned_cmyk = is_turned_cmyk(opened, orientation)
             with displayed_image(image.data, opened) as oriented:
                 exif_present = 274 in opened.getexif()
                 # High-bit-depth samples are rescaled by value range (never clipped).
-                tone = tone_transform_of(oriented)
+                tone = TONE_UPRIGHT_CMYK_TO_SRGB if turned_cmyk else tone_transform_of(oriented)
                 narrowed = to_eight_bit(oriented)
                 output_mode = (
                     "RGBA"
@@ -851,7 +842,9 @@ def _normalise_image(
                 )
                 icc = oriented.info.get("icc_profile")
                 try:
-                    if icc:
+                    if turned_cmyk:
+                        normalized = turned_cmyk_to_srgb(opened, oriented)
+                    elif icc:
                         if not isinstance(icc, bytes):
                             raise ValueError("Claude ICC profile is invalid")
                         with io.BytesIO(icc) as profile_stream:
@@ -932,7 +925,7 @@ def _normalise_image(
         "declared_height": image.height,
         "exif_orientation": orientation,
         "exif_present": exif_present,
-        "normalization_revision": "exif-srgb-png-v1",
+        "normalization_revision": NORMALIZATION_REVISION,
         "transfer_media_type": "image/png",
         "bytes": len(data),
     }
@@ -957,7 +950,9 @@ def _exact_edit_image(
 
     A provider ignores the orientation tag, so a rotated attachment is sent as a lossless PNG of
     its displayed frame. Its manifest has its own revision and binds both identities. It is never
-    scaled: a derivative over a bound is refused like an original over it.
+    scaled: a derivative over a bound is refused like an original over it. A rotated CMYK
+    attachment has no such form (decision 1237): it is converted to sRGB, and its manifest says so
+    with a revision and a transform name of its own.
     """
     from image_correction.image_headers import read_png_structure, require_single_frame_image
 
@@ -975,13 +970,21 @@ def _exact_edit_image(
                 opened.size, orientation
             ) != (image.width, image.height):
                 raise ValueError("named edit image metadata mismatch")
+            revision, tone = "named-edit-exact-v1", TONE_NONE
             if orientation == 1:
                 opened.load()
                 sent, media_type = data, image.media_type
             else:
-                _refuse_rotated_cmyk(opened, orientation)
+                revision = "named-edit-upright-v1"
+                if is_turned_cmyk(opened, orientation):
+                    revision, tone = "named-edit-upright-srgb-v1", TONE_UPRIGHT_CMYK_TO_SRGB
+                    with (
+                        displayed_image(data, opened) as upright,
+                        turned_cmyk_to_srgb(opened, upright) as converted,
+                    ):
+                        sent = encode_png(converted)
                 # The decoder narrows 16-bit colour samples, which is more than a turn.
-                if (
+                elif (
                     opened.format == "PNG"
                     and read_png_structure(data).bit_depth == 16
                     and not opened.mode.startswith("I;16")
@@ -991,8 +994,8 @@ def _exact_edit_image(
                     with displayed_image(data, opened) as upright:
                         sent = encode_png(upright, icc_profile=upright.info.get("icc_profile"))
                 media_type = "image/png"
-    except ClaudeSetupError:
-        raise
+    except ImageTransferError as error:
+        raise ClaudeImageTransferError(f"Claude {error}", code=error.code) from None
     except (OSError, ValueError, Image.DecompressionBombError):
         raise ClaudeSetupError("named edit attachment is not a canonical image") from None
     if (
@@ -1014,11 +1017,10 @@ def _exact_edit_image(
         "original_bytes": len(data),
         "bytes": len(sent),
         "transfer_scaled": False,
-        "tone_transform": "none",
-        "normalization_revision": "named-edit-exact-v1",
+        "tone_transform": tone,
+        "normalization_revision": revision,
     }
     if orientation != 1:
-        manifest["normalization_revision"] = "named-edit-upright-v1"
         manifest["exif_orientation"] = orientation
     block: dict[str, object] = {
         "type": "image",

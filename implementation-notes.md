@@ -8,7 +8,15 @@ Integration with slice A: the OpenAI SOURCE counter now records both hashes too.
 
 Deployment effects: cloud jobs stopped under older code hold historical receipts and must be run again; older SOURCE counts are asked again within the caps.
 
-Owner decision open: a rotated CMYK JPEG is refused on Claude. The alternatives are a named RGB conversion or a lossless JPEG rotation tool.
+Rotated CMYK JPEG (decision 1237): every lane sends it upright by one shared conversion to sRGB, `upright_cmyk_to_srgb_v1`. Choices of the implementer:
+
+1. An embedded ICC profile decides the colours. Gemini and OpenAI used to ignore it for the pixels and attach it to the RGB PNG, which gave wrong colours. A profile that cannot be read or applied is a typed refusal before the key, the call and the ledger row.
+2. The sent PNG names no colour profile. The sRGB profile that lcms writes holds its creation time, so the sent hash could not be reproduced.
+3. A cloud audit checks every picture record against the original file and the picture measured in the outgoing request, never against the record itself, and repeats the conversion at the sent size. The conversion costs one decode and one PNG encode per rotated CMYK picture and call. Another Pillow or lcms build may give other bytes, so stored receipts are compared by their hashes and never converted again.
+4. A CMYK JPEG without an Adobe marker does not say whether its ink values are inverted. It is read as Adobe writes it, like the same file without a rotation.
+5. The ICC profile is joined from all APP2 parts before the scan by part number. Pillow joins only the parts before the frame header and accepts a repeated number. The name `ICC_PROFILE` alone marks a part: one with a damaged header (no NUL, wrong number or count) is refused, never read as a missing profile.
+
+Open: a CMYK JPEG with an ICC profile and without a rotation that Gemini or OpenAI must scale down still gets the wrong colours of item 1. An RGB JPEG, or a CMYK one without a rotation, whose profile stands after the frame header is still re-encoded without it.
 
 Accepted residuals of the final review:
 

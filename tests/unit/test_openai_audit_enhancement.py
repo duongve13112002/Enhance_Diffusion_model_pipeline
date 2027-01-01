@@ -146,15 +146,18 @@ def resolved(
         rewrite_max_output_tokens=2048,
         call_timeout_seconds=OFFLINE_CALL_TIMEOUT,
     )
+    pictures = []
+    for item in audit.comparison_images:
+        data = Path(item.path).read_bytes()
+        media_type = "image/jpeg" if data.startswith(b"\xff\xd8") else "image/png"
+        pictures.append(ProviderImage(item.manifest.label, media_type, data))
+    if any(picture.mime_type == "image/jpeg" for picture in pictures):
+        # The example profile admits PNG originals only, which would refuse a JPEG for its type.
+        raw["openai_vlm"]["capability"]["vision"]["mime_types"] = ["image/png", "image/jpeg"]
     block = OpenAIVlmSettings.model_validate(raw["openai_vlm"])
     original = {"mode": "generate", "original_sha256": digest(ORIGINAL)}
     edit = {"mode": "edit", "original_sha256": prompt_digest(audit)}
-    audited = [
-        transfer_receipt(
-            i, ProviderImage(item.manifest.label, "image/png", Path(item.path).read_bytes())
-        )
-        for i, item in enumerate(audit.comparison_images)
-    ]
+    audited = [transfer_receipt(i, picture) for i, picture in enumerate(pictures)]
     shown = [{"runtime": "source"}, *audited[1:]] if runtime_source else audited
     refs = [transfer_receipt(i, image) for i, image in enumerate(reference_images(references))]
     grant = {

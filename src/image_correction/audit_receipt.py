@@ -40,6 +40,7 @@ from pydantic import model_validator as pydantic_model_validator
 
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.evaluation_replay import PlannerEvidenceSource
+from image_correction.image_transfer import TONE_UPRIGHT_CMYK_TO_SRGB
 from image_correction.paths import ProjectPaths
 from image_correction.safe_artifact_io import read_at_most
 from image_correction.user_supplied_references import user_reference_id
@@ -207,9 +208,15 @@ class AuditImageTransfer(BaseModel):
     transfer_bytes: StrictInt = Field(gt=0)
     transfer_width: StrictInt = Field(gt=0)
     transfer_height: StrictInt = Field(gt=0)
+    # Decision 1237: named only when the sent picture is the converted form of a turned CMYK JPEG.
+    colour_conversion: Literal["upright_cmyk_to_srgb_v1"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @pydantic_model_validator(mode="after")
     def identical_bytes_bind_identical_metadata(self) -> AuditImageTransfer:
+        if self.colour_conversion is not None and self.original_sha256 == self.transfer_sha256:
+            raise ValueError("a converted audit image cannot have its original's bytes")
         if self.original_sha256 == self.transfer_sha256 and (
             self.original_bytes,
             self.original_width,
@@ -286,6 +293,11 @@ def bind_image_transfers(
                     transfer_bytes=transfer["transfer_bytes"],
                     transfer_width=transfer["transfer_width"],
                     transfer_height=transfer["transfer_height"],
+                    colour_conversion=(
+                        TONE_UPRIGHT_CMYK_TO_SRGB
+                        if transfer.get("tone_transform") == TONE_UPRIGHT_CMYK_TO_SRGB
+                        else None
+                    ),
                 )
             )
         except (KeyError, ValueError) as error:

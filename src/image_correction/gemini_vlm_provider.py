@@ -81,6 +81,7 @@ from image_correction.gemini_vlm_usd import GeminiUsdCall, input_tokens_bound
 from image_correction.image_transfer import (
     IMAGE_TRANSFER_TOTAL_UNFITTABLE,
     ImageTransferError,
+    SentPicture,
     fit_encoded_set,
     transfer_hashes_sha256,
 )
@@ -632,6 +633,7 @@ class GeminiVlmProvider:
         settings = self._settings
         seen.code = seen.text = None
         seen.image_transfers = ()
+        seen.sent_pictures = ()
         seen.sent = False
         guarded_count = self._stage == GEMINI_COUNT_STAGE and is_active is not None
         binding = _JOB_BINDING.get()
@@ -733,6 +735,11 @@ class GeminiVlmProvider:
             try:
                 async with asyncio.timeout(remaining):
                     contents = self._contents(request, prepared)
+                    seen.sent_pictures = tuple(
+                        SentPicture.of(part.inline_data.data or b"")
+                        for part in contents.parts or ()
+                        if part.inline_data is not None
+                    )
                     config = self._config(request, prepared, remaining)
                     generate_content = client.aio.models.generate_content
                     if (guarded_count and asyncio.get_running_loop().time() >= deadline) or (

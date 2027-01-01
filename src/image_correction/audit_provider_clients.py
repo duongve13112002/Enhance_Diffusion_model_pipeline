@@ -52,7 +52,12 @@ from image_correction.audit_reply_failure import (
 from image_correction.concept_selection_schema import REPLY_PROVIDER_CODES
 from image_correction.gemini_vlm_settings import GEMINI_AUDIT_STAGE, GEMINI_READER_STAGE
 from image_correction.image_headers import read_image_orientation
-from image_correction.image_transfer import MAX_SOURCE_READ_BYTES, oriented_size
+from image_correction.image_transfer import (
+    MAX_SOURCE_READ_BYTES,
+    SentPicture,
+    oriented_size,
+    transfer_is_proven,
+)
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import (
@@ -151,6 +156,8 @@ class _Answer:
     ledger_call_id: str
     image_transfers: tuple[Mapping[str, Any], ...] = ()
     request_sha256: str | None = None
+    # Measured from the outgoing request: what the records above are checked against.
+    sent_pictures: tuple[SentPicture, ...] = ()
 
 
 class _RejectedError(Exception):
@@ -158,6 +165,7 @@ class _RejectedError(Exception):
 
     ``image_transfers`` holds the pictures the refused call sent, or nothing when the provider
     does not report them. ``request_sha256`` is the digest of the request it sent, if known.
+    ``sent_pictures`` was measured from that request.
     """
 
     def __init__(
@@ -167,6 +175,7 @@ class _RejectedError(Exception):
         ledger_call_id: str,
         image_transfers: tuple[Mapping[str, Any], ...] = (),
         request_sha256: str | None = None,
+        sent_pictures: tuple[SentPicture, ...] = (),
     ) -> None:
         super().__init__(code)
         self.code = code
@@ -174,6 +183,7 @@ class _RejectedError(Exception):
         self.ledger_call_id = ledger_call_id
         self.image_transfers = image_transfers
         self.request_sha256 = request_sha256
+        self.sent_pictures = sent_pictures
 
 
 def _thaw(node: object) -> Any:
@@ -350,7 +360,11 @@ class _CloudAuditClient:
                 identity_verified=True,
                 # An accepted reply that still failed (its ledger row did not settle) is no
                 # refused reply, so nothing may complete a receipt with it.
-                image_transfers=() if holder.accepted else rejected.image_transfers,
+                image_transfers=(
+                    ()
+                    if holder.accepted
+                    else _proven_transfers(loaded, rejected.sent_pictures, rejected.image_transfers)
+                ),
             )
             classification = (
                 classify_audit_reply_error(holder.error) if holder.error is not None else None
@@ -374,7 +388,7 @@ class _CloudAuditClient:
             request_sha256=answer.request_sha256 or request_sha256,
             revision=revision,
             identity_verified=answer.identity_verified,
-            image_transfers=answer.image_transfers,
+            image_transfers=_proven_transfers(loaded, answer.sent_pictures, answer.image_transfers),
         )
         if raw is None or answer.sha256 != raw.sha256:
             raise _error("audit_reply_unstorable")
@@ -486,6 +500,25 @@ class _CloudAuditClient:
             identity_verified=identity_verified,
             image_transfers=image_transfers,
         )
+
+
+def _proven_transfers(
+    images: Sequence[_AuditImage],
+    sent: tuple[SentPicture, ...],
+    transfers: tuple[Mapping[str, Any], ...],
+) -> tuple[Mapping[str, Any], ...]:
+    """The call's picture records, or none when one differs from its original or the sent picture.
+
+    Without records the reply proves no picture, so the audit that needs them is refused.
+    """
+
+    if not len(images) == len(sent) == len(transfers):
+        return ()
+    proven = all(
+        transfer_is_proven(image.data, picture, transfer)
+        for image, picture, transfer in zip(images, sent, transfers, strict=True)
+    )
+    return transfers if proven else ()
 
 
 _PROTOCOL_REVISION = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
@@ -661,6 +694,7 @@ class ClaudeAuditClient(_CloudAuditClient):
                             error.call_id,
                             transfers,
                             error.request_sha256,
+                            seen.sent_pictures,
                         ) from None
                     # A readable reply the validator refused: keep it as the call's evidence.
                     raise _RejectedError("response_validation_failed", seen.text, call_id) from None
@@ -685,16 +719,26 @@ class ClaudeAuditClient(_CloudAuditClient):
         if not verified:
             raise _error("model_mismatch")
         transfers = _claude_transfers(completion.receipt.get("images"))
-        return _Answer(completion.content, completion.sha256, True, call_id, transfers)
+        return _Answer(
+            completion.content,
+            completion.sha256,
+            True,
+            call_id,
+            transfers,
+            sent_pictures=seen.sent_pictures,
+        )
 
 
 def _claude_transfers(manifests: object) -> tuple[Mapping[str, Any], ...]:
-    from image_correction.claude_client import transfer_entries
+    from image_correction.claude_client import NORMALIZATION_REVISION, transfer_entries
 
     if isinstance(manifests, (list, tuple)) and all(
         isinstance(item, Mapping) for item in manifests
     ):
         try:
+            # The record drops the revision, so it is checked here: an audit sends one form only.
+            if any(item["normalization_revision"] != NORMALIZATION_REVISION for item in manifests):
+                return ()
             return tuple(
                 entry | {"label": manifest["label"]}
                 for entry, manifest in zip(transfer_entries(manifests), manifests, strict=True)
@@ -794,7 +838,11 @@ class GeminiAuditClient(_CloudAuditClient):
         except PlannerProviderError as error:
             if error.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE and seen.text is not None:
                 raise _RejectedError(
-                    "response_validation_failed", seen.text, ledger_call_id, transferred()
+                    "response_validation_failed",
+                    seen.text,
+                    ledger_call_id,
+                    transferred(),
+                    sent_pictures=seen.sent_pictures,
                 ) from None
             reply_failure = _reply_failure_code(seen.code)
             if reply_failure is not None:
@@ -805,7 +853,14 @@ class GeminiAuditClient(_CloudAuditClient):
         if not reply.identity_verified:
             # Billed, but a reply that does not prove the profile's model is no evidence.
             raise _error("model_mismatch")
-        return _Answer(reply.content, reply.sha256, True, ledger_call_id, transferred())
+        return _Answer(
+            reply.content,
+            reply.sha256,
+            True,
+            ledger_call_id,
+            transferred(),
+            sent_pictures=seen.sent_pictures,
+        )
 
 
 class OpenAIAuditClient(_CloudAuditClient):
@@ -987,6 +1042,7 @@ class OpenAIAuditClient(_CloudAuditClient):
                         answered_id,
                         transferred(identity.source_receipts),
                         sent_sha256,
+                        seen.sent_pictures,
                     ) from None
                 if error.escalation_failure_code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED:
                     raise _error(
@@ -1010,6 +1066,7 @@ class OpenAIAuditClient(_CloudAuditClient):
             reply.ledger_call_id,
             transfers,
             reply.request_sha256,
+            seen.sent_pictures,
         )
 
 

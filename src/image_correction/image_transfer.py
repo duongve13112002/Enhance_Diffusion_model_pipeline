@@ -31,7 +31,7 @@ from threading import Lock
 from typing import Any, Final, Self
 
 import numpy as np
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageCms, UnidentifiedImageError
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -75,6 +75,8 @@ IMAGE_TRANSFER_CODES: Final = frozenset(
 # Protocol-bound names of the value transform a re-encode applies besides the uniform scale.
 TONE_NONE: Final = "none"
 TONE_RESCALE_16_TO_8: Final = "rescale_16_to_8"
+# ``turned_cmyk_to_srgb``. The version changes whenever the same original would give other pixels.
+TONE_UPRIGHT_CMYK_TO_SRGB: Final = "upright_cmyk_to_srgb_v1"
 # Safety-bound memory guard on ONE whole-file read from disk, independent of the host. The
 # bytes are held whole, the decoder then builds its own copy and the fit holds an encoded
 # candidate, so about three times this size is resident per image; 128 MiB caps that at roughly
@@ -89,6 +91,11 @@ _EIGHT_BIT_MAX: Final = 255
 # Protocol-bound EXIF orientation tag and the orientations that swap the axes.
 EXIF_ORIENTATION_TAG: Final = 274
 _AXIS_SWAPPING_ORIENTATIONS: Final = frozenset({5, 6, 7, 8})
+# Protocol-bound (ICC profile embedding in JPEG): each APP2 part starts with this name and a NUL,
+# then one byte for its number (from 1) and one for the number of parts.
+_ICC_NAME: Final = b"ICC_PROFILE"
+_ICC_SIGNATURE: Final = _ICC_NAME + b"\x00"
+_ICC_PART_HEADER_BYTES: Final = len(_ICC_SIGNATURE) + 2
 # Lossless PNG container setting (protocol-bound): it changes only the compressed bytes,
 # never a decoded pixel, and is fixed so the transfer digest is reproducible.
 PNG_COMPRESS_LEVEL: Final = 6
@@ -375,6 +382,148 @@ def to_eight_bit(image: Image.Image) -> Image.Image:
     return image
 
 
+def is_turned_cmyk(opened: Image.Image, orientation: int) -> bool:
+    """Whether the picture needs ``turned_cmyk_to_srgb``: only JPEG stores CMYK, and writing a
+    turned JPEG again changes its samples, so no provider can be sent its upright CMYK form."""
+
+    return orientation != 1 and opened.mode == "CMYK"
+
+
+def _jpeg_icc_profile(opened: Image.Image) -> bytes | None:
+    """The ICC profile joined from every APP2 part before the scan; ``None`` when there is none.
+
+    Pillow joins only the parts before the frame header and does not notice a repeated number. A
+    part may stand anywhere before the scan and in any order, but each number from 1 to the total
+    must be there exactly once. Anything else is refused: a guessed profile gives wrong colours.
+    The name alone marks a part, so one with a damaged header is refused and never read as absent.
+    """
+
+    payloads = [
+        payload
+        for marker, payload in getattr(opened, "applist", ())
+        if marker == "APP2" and payload.startswith(_ICC_NAME)
+    ]
+    if not payloads:
+        return None
+    parts = {
+        payload[_ICC_PART_HEADER_BYTES - 2]: payload[_ICC_PART_HEADER_BYTES:]
+        for payload in payloads
+        if payload.startswith(_ICC_SIGNATURE)
+        and len(payload) >= _ICC_PART_HEADER_BYTES
+        and payload[_ICC_PART_HEADER_BYTES - 1] == len(payloads)
+    }
+    if sorted(parts) != list(range(1, len(payloads) + 1)):
+        raise ImageTransferError(
+            "CMYK image has an unreadable ICC profile", code=IMAGE_TRANSFER_UNSUPPORTED_MODE
+        )
+    return b"".join(parts[number] for number in sorted(parts))
+
+
+def turned_cmyk_to_srgb(opened: Image.Image, displayed: Image.Image) -> Image.Image:
+    """The 8-bit sRGB pixels of a CMYK JPEG's ``displayed`` frame (``opened`` is the file).
+
+    The embedded ICC profile decides the colours; without one it is Pillow's CMYK to RGB. A
+    profile that cannot be read or applied is refused, because ignoring it gives wrong colours.
+    The result names no profile: an untagged PNG is read as sRGB, and the sRGB profile that lcms
+    writes carries its creation time, so the sent hash could not be reproduced.
+    """
+
+    icc = _jpeg_icc_profile(opened)
+    if icc is None:
+        return displayed.convert("RGB")
+    try:
+        with io.BytesIO(icc) as stream:
+            converted = ImageCms.profileToProfile(
+                displayed,
+                ImageCms.ImageCmsProfile(stream),
+                ImageCms.createProfile("sRGB"),
+                outputMode="RGB",
+            )
+    except (OSError, TypeError, ValueError, ImageCms.PyCMSError):
+        converted = None
+    if converted is None:
+        raise ImageTransferError(
+            "CMYK image has an unusable ICC profile", code=IMAGE_TRANSFER_UNSUPPORTED_MODE
+        )
+    converted.info.pop("icc_profile", None)
+    return converted
+
+
+@dataclass(frozen=True, slots=True)
+class SentPicture:
+    """One picture of an outgoing request, measured from the bytes in that request."""
+
+    sha256: str
+    byte_count: int
+    width: int
+    height: int
+
+    @classmethod
+    def of(cls, data: bytes) -> Self:
+        """Never raises: bytes that no decoder identifies have the size 0x0, as in their record."""
+
+        try:
+            with Image.open(io.BytesIO(data)) as opened:
+                width, height = opened.size
+        except (OSError, ValueError, Image.DecompressionBombError):
+            width = height = 0
+        return cls(hashlib.sha256(data).hexdigest(), len(data), width, height)
+
+
+def transfer_is_proven(original: bytes, sent: SentPicture, record: Mapping[str, Any]) -> bool:
+    """Whether ``record`` tells the truth about ``original`` and the picture that was ``sent``.
+
+    Every expected value comes from those two, never from the record. The sent picture of a turned
+    CMYK original must also be the named conversion of these very bytes, made again here.
+    """
+
+    original_sha256 = hashlib.sha256(original).hexdigest()
+    try:
+        with Image.open(io.BytesIO(original)) as opened:
+            orientation = read_image_orientation(original, opened)
+            size = oriented_size(opened.size, orientation)
+            if is_turned_cmyk(opened, orientation):
+                tone = TONE_UPRIGHT_CMYK_TO_SRGB
+                if not _is_srgb_conversion(original, opened, sent):
+                    return False
+            else:
+                tone = TONE_NONE if sent.sha256 == original_sha256 else tone_transform_of(opened)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return False
+    expected = ImageTransferRecord(
+        original_sha256,
+        len(original),
+        *size,
+        sent.sha256,
+        sent.byte_count,
+        sent.width,
+        sent.height,
+        tone,
+    ).as_dict()
+    # The type counts too: ``True`` equals 1 but is no size.
+    return all(
+        type(record.get(name)) is type(value) and record.get(name) == value
+        for name, value in expected.items()
+    )
+
+
+def _is_srgb_conversion(original: bytes, opened: Image.Image, sent: SentPicture) -> bool:
+    size = (sent.width, sent.height)
+    with (
+        displayed_image(original, opened) as displayed,
+        turned_cmyk_to_srgb(opened, displayed) as converted,
+    ):
+        # A fit only scales down.
+        if not (0 < sent.width <= converted.width and 0 < sent.height <= converted.height):
+            return False
+        if size == converted.size:
+            data = encode_png(converted)
+        else:
+            with converted.resize(size, Image.Resampling.LANCZOS) as scaled:
+                data = encode_png(scaled)
+    return hashlib.sha256(data).hexdigest() == sent.sha256
+
+
 def fit_total[T](
     items: Sequence[T],
     *,
@@ -531,14 +680,18 @@ def fit_encoded_image(
             icc = opened.info.get("icc_profile")
             icc_profile = icc if isinstance(icc, bytes) else None
             with displayed_image(data, opened) as oriented:
-                tone = tone_transform_of(oriented)
-                narrowed = to_eight_bit(oriented)
-                try:
-                    has_alpha = "A" in narrowed.getbands() or "transparency" in oriented.info
-                    converted = narrowed.convert("RGBA" if has_alpha else "RGB")
-                finally:
-                    if narrowed is not oriented:
-                        narrowed.close()
+                if is_turned_cmyk(opened, orientation):
+                    tone, icc_profile = TONE_UPRIGHT_CMYK_TO_SRGB, None
+                    converted = turned_cmyk_to_srgb(opened, oriented)
+                else:
+                    tone = tone_transform_of(oriented)
+                    narrowed = to_eight_bit(oriented)
+                    try:
+                        has_alpha = "A" in narrowed.getbands() or "transparency" in oriented.info
+                        converted = narrowed.convert("RGBA" if has_alpha else "RGB")
+                    finally:
+                        if narrowed is not oriented:
+                            narrowed.close()
     except ImageTransferError:
         raise
     except ImageFrameError:
